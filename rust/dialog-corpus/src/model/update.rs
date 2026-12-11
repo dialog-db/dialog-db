@@ -714,6 +714,14 @@ impl Changes {
         })
     }
 
+    /// Whether the batch records a change of the cell `the` of `of`
+    /// bound for the primary: two hash lookups, nothing walked.
+    pub fn writes_cell(&self, the: &Relation, of: &Entity) -> bool {
+        self.facts
+            .get(of)
+            .is_some_and(|attributes| attributes.contains_key(the))
+    }
+
     /// Whether any cell of this batch holds an assertion under
     /// cardinality one, which the transactor has yet to resolve.
     pub fn has_successions(&self) -> bool {

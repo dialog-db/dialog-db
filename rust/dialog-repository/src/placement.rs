@@ -749,6 +749,13 @@ impl Statement for Pointer<'_> {
     }
 }
 
+/// Whether `changes` write a cell of `layer`'s pointer bound for the
+/// primary (see [`Pointer`]): a probe of the two cells, nothing walked.
+pub(crate) fn writes_pointer(changes: &Changes, layer: &Entity) -> bool {
+    changes.writes_cell(&BRANCH_REVISION_ATTR, layer)
+        || changes.writes_cell(&BRANCH_TREE_ATTR, layer)
+}
+
 /// A tree as a durable layer's `dialog.branch/tree` fact carries it:
 /// its hash in base58, as the meta branch renders a branch's tree.
 pub(crate) fn tree_value(tree: &crate::TreeReference) -> Value {

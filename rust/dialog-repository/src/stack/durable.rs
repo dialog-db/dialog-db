@@ -204,6 +204,22 @@ pub(crate) fn elected(claims: &[Pointed]) -> Option<&Pointed> {
     claims.iter().max_by_key(|claim| claim.standing)
 }
 
+/// The revision `root`, a primary's tree, points `layer` at: the claim
+/// of its pointer `last` elects, read out of the tree it names. `None`
+/// when the tree points the layer nowhere.
+pub(crate) async fn pointer_at(
+    archive: &ArchiveScope,
+    root: &TreeReference,
+    layer: &Entity,
+    store: &dyn TreeEnv,
+) -> Result<Option<Revision>, CommitError> {
+    let claims = pointed(archive, root, layer, store).await?;
+    match elected(&claims) {
+        Some(claim) => Ok(Some(revision_of(archive, claim, store).await?)),
+        None => Ok(None),
+    }
+}
+
 /// The revision `pointed` names, read out of its tree: the record the
 /// revision wrote there, at its entity, gives all the head states but the
 /// tree, which the pointer gives, and the signature, which a head never
@@ -465,13 +481,7 @@ impl Durables {
         let mut revisions = Vec::with_capacity(self.layers.len());
         for layer in &self.layers {
             let revision = match primary {
-                Some(primary) => {
-                    let claims = pointed(&archive, &primary.tree, layer, store).await?;
-                    match elected(&claims) {
-                        Some(claim) => Some(revision_of(&archive, claim, store).await?),
-                        None => None,
-                    }
-                }
+                Some(primary) => pointer_at(&archive, &primary.tree, layer, store).await?,
                 None => None,
             };
             revisions.push(revision);
@@ -554,6 +564,17 @@ impl DurableLayer {
     /// The layer at the pinned revision, as a line a read sees.
     pub(crate) fn source(&self) -> Source {
         Source::detached(self.line.clone(), self.revision.clone())
+    }
+
+    /// Where `primary`, the tree of a commit of the primary, points the
+    /// layer (see [`pointer_at`]).
+    pub(crate) async fn pointed_by<Env: TreeEnv>(
+        &self,
+        primary: &TreeReference,
+        env: &Env,
+    ) -> Result<Option<Revision>, CommitError> {
+        let archive = ArchiveScope::new(self.line.subject());
+        pointer_at(&archive, primary, &self.layer, erased(env)).await
     }
 
     /// The layer at `base`, as a commit on it builds on.
