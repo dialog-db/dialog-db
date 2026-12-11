@@ -21,9 +21,9 @@ use dialog_repository::{Branch, CommitError, Revision, Stack};
 /// opened after builds them.
 const LAYERS: &str = r#"
 (claim (:note/text text) {:the :xyz.note/text :cardinality :one})
-(claim (:note/shown text) {:the :xyz.note/shown :cardinality :many})
+(claim (:note/shown* text) {:the :xyz.note/shown :cardinality :many})
 (claim (:note/copy text) {:the :xyz.note/copy :cardinality :one})
-(claim (:note/picked text) {:the :xyz.note/picked :cardinality :many})
+(claim (:note/picked* text) {:the :xyz.note/picked :cardinality :many})
 (claim (:note/layer entity) {:the :xyz.note/layer :cardinality :one})
 (induce {:assert #{(:memory claim/one {:the :dialog.layer/type :of session:a :is session:})
                    (:memory claim/one {:the :dialog.layer/type :of session:b :is session:})
@@ -374,6 +374,40 @@ on_both!(
     reads_the_layer_a_row_names,
     it_reads_the_layer_a_row_names_on_a_volatile_stack,
     it_reads_the_layer_a_row_names_on_a_filesystem_stack
+);
+
+/// The application selects the edit destination with a fact. Changing a
+/// todo in Draft keeps its original title readable from Base.
+async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
+    branch: &Branch,
+    operator: &E,
+) -> Result<()> {
+    let rule = r#"
+(command (:todo/rename! {:item entity :title text}) :app.todo/rename)
+(induce {:when #{(_ :todo/rename! {:item ?todo :title ?title})
+                 (:memory claim/one {:the :xyz.note/layer :of cfg:1 :is ?destination})}
+         :assert #{(?destination claim/one {:the :xyz.note/text :of ?todo :is ?title})}})"#;
+    let mut app = Layered::open(branch, operator, rule).await?;
+    app.write(&text_into(":memory", "todo:milk", "Milk"))
+        .await?;
+    app.write(&pick("memory:kept")).await?;
+    app.write("(:todo/rename! {:item todo:milk :title \"Oat milk\"})")
+        .await?;
+    assert_eq!(
+        app.rows(&texts_in("memory:kept")).await?,
+        [text_row("todo:milk", "Oat milk")]
+    );
+    assert_eq!(
+        app.rows(&texts_in(":memory")).await?,
+        [text_row("todo:milk", "Milk")]
+    );
+    Ok(())
+}
+
+on_both!(
+    edits_a_todo_in_the_selected_durable_layer,
+    it_edits_a_todo_in_the_selected_durable_layer_on_a_volatile_stack,
+    it_edits_a_todo_in_the_selected_durable_layer_on_a_filesystem_stack
 );
 
 /// A query of the notes in `session:a`, and a select of it.

@@ -1,12 +1,7 @@
 ; The chat's lists: what repeats a part of a view once per row. Read
 ; after chat.clj.
 ;
-; WAITS: #992 (`feat/notation-lists`). A list on screen is a deduction
-; whose write folds its rows, `(list ?row by: ?key)`, and a view reads the
-; folded value and puts it in its markup, as `haiku-list.clj` writes the
-; todo list's rows there. This branch does not store a fold, so
-; `tests/chat.rs` expands and resolves these forms and does not store
-; them.
+; The stored list folds supply ordered rows to the page view.
 
 ; A channel's lines, in the order of its log's keys. Derived, never
 ; written.

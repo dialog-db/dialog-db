@@ -201,56 +201,28 @@ fn it_shows_every_form_back_and_reads_it_again() -> Result<()> {
     Ok(())
 }
 
-/// The chat's lists expand and resolve, and every form shows back and
-/// reads back; the two that fold their rows, `(list ?row by: ?key)`, are
-/// refused where they are compiled, as this branch does not store a fold
-/// (#992 does), and nothing is stored. The page that reads them compiles.
+/// Store the page and its two list folds, then read a posted line through
+/// the folded channel value.
 #[dialog_common::test]
-async fn it_resolves_the_chat_lists_and_does_not_store_a_fold_yet() -> Result<()> {
+async fn it_stores_and_reads_the_chat_list_folds() -> Result<()> {
     let definitions = shown_back(CHAT, LIST)?;
-    let folds: Vec<String> = definitions
+    let folds = definitions
         .iter()
-        .map(|(primitive, _)| primitive.form().to_string())
-        .filter(|form| form.contains("(list ?"))
-        .collect();
-    assert_eq!(folds.len(), 2, "{folds:?}");
-    for (primitive, steps) in &definitions {
-        let refused = phase::compile(primitive);
-        match primitive.form().to_string().contains("(list ?") {
-            true => assert!(
-                matches!(&refused, Err(Error::Refused(message))
-                    if message.starts_with("(list ?") && message.contains("is not a term")),
-                "{refused:?}"
-            ),
-            false => assert_eq!(steps.len(), 1, "{}", primitive.form()),
-        }
-    }
-
-    // Submitted, the document is refused whole at the first fold, and
-    // nothing of it is stored.
+        .filter(|(form, _)| form.form().to_string().contains("(list ?"));
+    assert_eq!(folds.count(), 2);
     let mut notebook = chat().await?;
+    notebook.submit(LIST).await?;
     notebook.submit(PEOPLE).await?;
-    let submitted = notebook.submitted(LIST).await;
-    assert!(
-        submitted.as_ref().is_err_and(|error| matches!(
-            error.downcast_ref::<Error>(),
-            Some(Error::Refused(message)) if message.starts_with("(list ?line by: ?k)")
-        )),
-        "{submitted:?}"
-    );
-    for (asked, name) in [
-        ("(select (?p :chat/ui {:html ?h}))", ":chat/ui"),
-        ("(select (?c :channel/lines ?l))", ":channel/lines"),
-    ] {
-        let refused = notebook.submitted(asked).await;
-        assert!(
-            refused.as_ref().is_err_and(|error| matches!(
-                error.downcast_ref::<Error>(),
-                Some(Error::Undeclared(undeclared)) if undeclared == name
-            )),
-            "{asked}: {refused:?}"
-        );
-    }
+    notebook
+        .submit(&post("hello", "1", "person:ada", "b"))
+        .await?;
+    let lines = rows(
+        &mut notebook,
+        "(select (channel:general :channel/lines ?lines))",
+    )
+    .await?;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("hello"), "{lines:?}");
     Ok(())
 }
 
