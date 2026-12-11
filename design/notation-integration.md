@@ -8,6 +8,12 @@ Authors define derived relations with `concept`, markup with `view`, and writes 
 
 The next application demonstration is a running todo list with a live layer sidebar. It exercises notation commands, rules, concepts, subscribed views and the Dialog repository together. The subsequent Tonk library migration and palette installation remain release gates. Use the same todo app and interaction script for milestones 1 and 2 so that changing the election policy accounts for the visible differences. Milestone 3 exercises the view system with a Sapling-style chat.
 
+### Trying the current notebook
+
+Run `cargo run -p dialog-notation --example layered_todo` from the workspace root and open [the local prototype](http://127.0.0.1:8796). Base starts with “Milk”. Create Draft, save “Oat milk” there, then switch between Base and Draft. Each title follows its edit destination. The browser and the end-to-end tests use the same [notebook source](../rust/dialog-notation/tests/fixtures/layered-todo.clj).
+
+The example uses one shared session and an in-memory repository for the lifetime of the server. It exercises layer creation, qualified writes and two standing views. The table below specifies the remaining composition and persistence behavior as well as the interactions already available.
+
 ### Milestone 1 — top visible layer wins
 
 Create durable named memory layers at runtime. Keep the sidebar catalog (layer identity, display name, order and optional tint) accessible even while a content layer is hidden. Treat selection as the application's edit destination, represented as ordinary data. A command resolves that destination and its rule writes to exactly that layer. Toggling visibility changes the inputs to this view and preserves the layer's contents and identity. A visible lower layer can be selected for editing while an upper layer remains visible.
