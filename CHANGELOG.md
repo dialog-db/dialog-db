@@ -593,6 +593,10 @@ What this changes for you:
   `?invocation[0]`, in the core and primitive forms printed.
 - A rule about syntax's struct pattern, `(?op {... ?fields})`, takes a
   call's `of:` part beside named ones, as the reader reads `{:of …}`.
+- A payload's member named as a type word, `(:chat/say {:text "hi"})`,
+  is the member `:text` wherever a template puts it, never the keyed
+  collection's key type the bare word is, `{text entity}`; such a send
+  was refused against its own command.
 
 Why: the written spelling of commands may still move, and kept in one
 place, the expansion, it moves without touching anything below it; a
@@ -1034,6 +1038,14 @@ What this changes for you:
   answers as before.
 - A view of several definitions that an ask leaves open is refused as
   `Error::Several` where it was `Error::Ambiguous`.
+- A comparison of what a call binds, `(?k > "a")` or `(?k != "a")`
+  beside `(?c :chat/entry {:key ?k})`, is checked of each row the call
+  joins by Dialog-DB's own constraint (`LessThan::holds`,
+  `Equality::holds` and the rest, new in `dialog-query`); Dialog-DB
+  refused it when asked, its premises binding nothing it compares. A
+  check of an answer that is no scalar, bytes or a list, is refused when
+  asked, and a formula computed from what only a call binds is refused
+  when the query is defined, each saying which and why.
 - New: `Signature::constants` (each head constant by its parameter name,
   the entity's under `syntax::OF`), `Signature::fits(call)`,
   `definition::signed(form)`, which gives a definition closed over its

@@ -373,11 +373,29 @@ fn dots(key: &Syntax) -> bool {
 }
 
 /// The label a map's key is, where it is one: `:when`, written as a key
-/// or put there by a template.
+/// or put there by a template. A bare type word, `{text entity}`, is a
+/// keyed collection's key type and no label: the member `:text` is the
+/// keyword ([`crate::phase::member_key`]).
 fn key_label(key: &Syntax) -> Option<String> {
     match key {
-        Syntax::Reference(name) if !name.is_empty() && name != REST => Some(name.clone()),
+        Syntax::Reference(name)
+            if !name.is_empty() && name != REST && !crate::phase::is_type_word(name) =>
+        {
+            Some(name.clone())
+        }
+        Syntax::Reference(_) => None,
         other => other.as_label().map(str::to_string),
+    }
+}
+
+/// The field name a key of a struct of field names is: a name, `:title`,
+/// or a member named as a type word, the keyword `:text`.
+fn field_name(key: &Syntax) -> Option<&str> {
+    match key {
+        Syntax::Reference(name) => Some(name),
+        other => other
+            .as_label()
+            .filter(|name| crate::phase::is_type_word(name)),
     }
 }
 
@@ -399,7 +417,7 @@ fn struct_call(pattern: &Syntax) -> Option<(&Syntax, &Syntax)> {
     (!crate::select::is_set(fields)
         && entries
             .iter()
-            .all(|(key, _)| matches!(key, Syntax::Reference(name) if !name.is_empty())))
+            .all(|(key, _)| field_name(key).is_some_and(|name| !name.is_empty())))
     .then_some((&**operator, fields))
 }
 
@@ -420,9 +438,7 @@ fn called(tree: &Syntax) -> Option<Syntax> {
     }
     let mut parameters = Parameters::default();
     for (key, value) in entries {
-        let Syntax::Reference(label) = key else {
-            return None;
-        };
+        let label = field_name(key)?.to_string();
         if label.is_empty()
             || dots(key)
             || parameters
@@ -508,7 +524,7 @@ pub fn matches_in(
                 operand
                     .terms
                     .iter()
-                    .map(|(label, term)| (Syntax::Reference(label.clone()), term.clone())),
+                    .map(|(label, term)| (crate::phase::member_key(label), term.clone())),
             )
             .collect();
         return matches_in(&Syntax::Map(entries), fields, bindings, order);
@@ -830,7 +846,7 @@ pub fn fill_in(
             let mut filled: Vec<(Syntax, Syntax)> = Vec::new();
             let mut put = |key: Syntax, value: Syntax| {
                 let key = match key.as_label() {
-                    Some(label) => Syntax::Reference(label.to_string()),
+                    Some(label) => crate::phase::member_key(label),
                     None => key,
                 };
                 if !dots(&key) && filled.iter().any(|(said, _)| *said == key) {
@@ -845,7 +861,7 @@ pub fn fill_in(
                 match (dots(key), taken_row(value, bindings), entry(value)) {
                     (true, Some(taken), _) => {
                         for (label, item) in taken {
-                            put(Syntax::Reference(label.clone()), item.clone())?;
+                            put(crate::phase::member_key(label), item.clone())?;
                         }
                     }
                     (true, None, Some(entry)) => {
@@ -1234,6 +1250,44 @@ mod tests {
             None
         );
         assert_eq!(rewrite("(m {:a 1})", "(m {:a ?a :b #{p}})", "x"), None);
+    }
+
+    /// A member named as a type word, `:text`, is the keyword it is
+    /// written as wherever a template puts it, by a rest or by a key a
+    /// variable took, and so is no keyed collection's key type, the bare
+    /// word `{text entity}`, which a rest does not take.
+    #[test]
+    fn it_keeps_a_member_named_as_a_type_word_apart_from_a_key_type() {
+        for word in ["text", "entity", "boolean", "keyword", "any", "natural64"] {
+            assert_eq!(
+                rewrite(
+                    &format!("(m 1 {{:{word} 1 :b 2}})"),
+                    "(m ?x {:b ?b ... ?r})",
+                    "[{... ?r}]"
+                ),
+                Some(format!("[{{:{word} 1}}]")),
+                "{word}"
+            );
+            assert_eq!(
+                rewrite(&format!("(m {{:{word} 1}})"), "(m {... ?r})", "[{... ?r}]"),
+                Some(format!("[{{:{word} 1}}]")),
+                "{word}"
+            );
+            assert_eq!(
+                rewrite(&format!("(m :{word} 1)"), "(m ?k ?v)", "[{?k ?v}]"),
+                Some(format!("[{{:{word} 1}}]")),
+                "{word}"
+            );
+            assert_eq!(
+                rewrite(&format!("(m {{{word} entity}})"), "(m {... ?r})", "x"),
+                None,
+                "{word}"
+            );
+        }
+        assert_eq!(
+            rewrite("(m {text entity})", "(m ?type)", "[?type]").as_deref(),
+            Some("[{text entity}]")
+        );
     }
 
     /// A map's `... ?rest` takes the entries the pattern does not name,

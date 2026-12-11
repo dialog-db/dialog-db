@@ -46,11 +46,11 @@ const PEOPLE: &str = r#"(person:ada :person/name "ada")
 (person:cy :person/name "cy")
 (:chat/create {:channel channel:general :name "general" :position "a"})"#;
 
-/// A post to `general` from page:1, saying `body`, by `author`, at
+/// A post to `general` from page:1, saying `text`, by `author`, at
 /// `position`.
-fn post(body: &str, nonce: &str, author: &str, position: &str) -> String {
+fn post(text: &str, nonce: &str, author: &str, position: &str) -> String {
     format!(
-        r#"(:chat/post {{:channel channel:general :body "{body}" :page page:1 :nonce "{nonce}"
+        r#"(:chat/post {{:channel channel:general :text "{text}" :page page:1 :nonce "{nonce}"
                        :author {author} :time 10 :position "{position}"}})"#
     )
 }
@@ -555,7 +555,7 @@ async fn sends_into_the_layer_a_stack_selects<E: Writer>(
             &mut analyzer,
             branch,
             operator,
-            "(select (?i :chat/post {:body ?b}))"
+            "(select (?i :chat/post {:text ?b}))"
         )
         .await?
         .is_empty(),
@@ -777,7 +777,7 @@ async fn it_refuses_what_the_chat_does_not_say() -> Result<()> {
     );
     for (text, refused) in [
         (
-            r#"(:chat/post {:channel channel:general :body "hi" :page page:1 :nonce "1"
+            r#"(:chat/post {:channel channel:general :text "hi" :page page:1 :nonce "1"
                            :author person:ada :time 10})"#,
             (|error: &Error| {
                 matches!(error, Error::Refused(message)
@@ -821,18 +821,7 @@ async fn it_refuses_what_the_chat_does_not_say() -> Result<()> {
 
 /// A command whose payload has a member named as a type word, `:text`,
 /// is sent and received as any other. The old chat's post said `text:`.
-///
-/// Fails on this branch: the send `(:chat/say {:text "hi"})` is refused
-/// against its own command, "(?invocation :chat/say {text "hi"}) the
-/// member :text, and the record has `:text`". The send's payload comes
-/// out of the prelude's `send` rule with the member as the bare word
-/// `text`, which a record's member is not (`phase::member`, a bare type
-/// word is a keyed collection's key type), so it fits no member of the
-/// claim (`phase::claim::Type::misfit`). A fact of a claim's record with
-/// the same member, `(doc:1 :doc/meta {:text "hello"})`, is written
-/// (`tests/phases.rs`). The chat's post says `:body` until this is fixed.
 #[dialog_common::test]
-#[ignore = "a send of a member named as a type word is refused against its own command"]
 async fn it_sends_a_command_whose_member_is_named_as_a_type_word() -> Result<()> {
     let mut notebook = chat().await?;
     notebook
@@ -849,17 +838,144 @@ async fn it_sends_a_command_whose_member_is_named_as_a_type_word() -> Result<()>
     Ok(())
 }
 
+/// Every word a claim types a value by: a member may be named as any of
+/// them, `:text`, and the word written bare as a key, `{text entity}`, is
+/// a keyed collection's key type.
+const TYPE_WORDS: [&str; 22] = [
+    "text",
+    "natural",
+    "integer",
+    "float",
+    "boolean",
+    "entity",
+    "bytes",
+    "symbol",
+    "natural8",
+    "natural16",
+    "natural32",
+    "natural64",
+    "natural128",
+    "integer8",
+    "integer16",
+    "integer32",
+    "integer64",
+    "integer128",
+    "float32",
+    "float64",
+    "keyword",
+    "any",
+];
+
+/// A document whose every place a record's member is named names one
+/// `:{word}`: a claim's record type, a command's payload, a send written
+/// in a handler, a read of the command in a rule, a concept's head, a
+/// view's head and a query's head.
+fn named_as(word: &str) -> String {
+    format!(
+        r#"(claim (:doc/meta {{:{word} text :title text}})
+  {{:the :demo.doc/meta :cardinality :one}})
+(command (:doc/say {{:{word} text}}) {{:the :demo.doc/say}})
+(assert (?d :doc/meta {{:{word} ?t :title "said"}})
+  :name :doc/said
+  (_ :doc/say {{:{word} ?t}})
+  ({{:{word} ?t}} entity/from ?d))
+(claim (:doc/card {{:{word} text}}) {{:the :demo.doc/card :cardinality :many}})
+(concept (?d :doc/card {{:{word} ?t}})
+  (?d :doc/meta {{:{word} ?t}}))
+(claim (:doc/row {{:{word} text :html any}}) {{:the :demo.doc/row :cardinality :many}})
+(view (?d :doc/row {{:{word} ?t :html ?view}})
+  (?d :doc/meta {{:{word} ?t}})
+  (?view = [:button {{:onclick (:doc/say {{:{word} ?t}})}} ?t]))
+(query (?d :doc/seen {{:{word} ?t}})
+  (?d :doc/meta {{:{word} ?t}}))"#
+    )
+}
+
+/// A member named as a type word, `:text`, is the member it names in
+/// every place a member is named, for every type word, and never the
+/// keyed collection's key type the bare word is: each form shows back and
+/// reads back as itself as written, expanded and resolved, and no
+/// primitive form says the bare word where the member is; a send written
+/// as data is received by the rule that reads the command, `(_ :doc/say
+/// {:text ?t})`, which writes the record, and the
+/// concept, the view and the query each answer it; the view's handler,
+/// fired, sends the same command, which names the same record.
+#[dialog_common::test]
+async fn it_keeps_a_member_named_as_a_type_word_in_every_place() -> Result<()> {
+    use dialog_html::Fired;
+
+    for word in TYPE_WORDS {
+        assert!(phase::is_type_word(word), "{word}");
+        let document = named_as(word);
+        for (primitive, _) in shown_back("", &document)? {
+            let shown = primitive.form().to_string();
+            for bare in [
+                format!("{{{word} "),
+                format!(" {word} ?"),
+                format!(" {word} \""),
+            ] {
+                assert!(!shown.contains(&bare), "{word}: {shown}");
+            }
+        }
+        let mut notebook = Notebook::open().await?;
+        let (_, said) = notebook.submit(&document).await?;
+        assert!(said.is_empty(), "{word}: {said:?}");
+        let (_, said) = notebook
+            .submit(&format!(r#"(:doc/say {{:{word} "hi"}})"#))
+            .await?;
+        assert!(said.is_empty(), "{word}: {said:?}");
+        let [meta] = rows(
+            &mut notebook,
+            &format!("(select (?d :doc/meta {{:{word} ?t}}))"),
+        )
+        .await?
+        .try_into()
+        .map_err(|found| anyhow!("{word}: one record: {found:?}"))?;
+        assert!(meta.contains(&format!(r#":{word} "hi""#)), "{word}: {meta}");
+        for read in [
+            format!("(select (?d :doc/card {{:{word} ?t}}))"),
+            format!("(select (?d :doc/seen {{:{word} ?t}}))"),
+        ] {
+            let answered = rows(&mut notebook, &read).await?;
+            assert!(
+                matches!(answered.as_slice(), [one] if one.contains(&format!(r#":{word} "hi""#))),
+                "{word}: {read}: {answered:?}"
+            );
+        }
+        let [row] = rows(&mut notebook, "(select (?d :doc/row {:html ?h}))")
+            .await?
+            .try_into()
+            .map_err(|found| anyhow!("{word}: one row: {found:?}"))?;
+        let (page, ops) = drawn(&markup(&row, "row")?)?;
+        let (events, _) = bound(&ops);
+        let [binding] = events.as_slice() else {
+            bail!("{word}: one click: {events:?}");
+        };
+        let handler = page.fired(&Fired {
+            binding: binding.binding,
+            data: Vec::new(),
+        })?;
+        let send = phase::handler::send(&handler)?.form().to_string();
+        assert!(send.contains(&format!(r#":{word} "hi""#)), "{word}: {send}");
+        let (_, said) = notebook.submit(&send).await?;
+        assert!(said.is_empty(), "{word}: {said:?}");
+        assert_eq!(
+            rows(
+                &mut notebook,
+                &format!("(select (?d :doc/meta {{:{word} ?t}}))")
+            )
+            .await?,
+            [meta],
+            "{word}: the same send names the same record"
+        );
+    }
+    Ok(())
+}
+
 /// A query that reads another query's record and bounds a member of it
 /// by a comparison answers the rows between the bounds, as the same
 /// query written over the stored relations does.
-///
-/// Fails on this branch: asked, it is refused by Dialog-DB, "its premises
-/// do not bind what its head concludes under c0:", a rule the notation
-/// built and in Dialog-DB's terms, not the author's. The same read with no
-/// comparison answers, and so does the comparison over the stored
-/// relations, which is how the chat's `:chat/visible` is written.
 #[dialog_common::test]
-#[ignore = "a query bounding a member of a query it reads is refused by Dialog-DB when asked"]
 async fn it_reads_a_query_whose_member_a_comparison_bounds() -> Result<()> {
     let mut notebook = chat().await?;
     notebook.submit(PEOPLE).await?;
@@ -884,6 +1000,194 @@ async fn it_reads_a_query_whose_member_a_comparison_bounds() -> Result<()> {
     assert_eq!(
         rows(&mut notebook, "(select (?c :chat/after ?e))").await?,
         [r#"(chat/after channel:general is: {:key "b" :text "hello"})"#]
+    );
+    Ok(())
+}
+
+/// Each comparison of what a query it reads binds holds of the rows it
+/// holds of: `<`, `<=`, `>` and `>=`, a constant on either side; two
+/// members of the record read compared; a member compared with what a
+/// read of the query's own binds, the page's window; and numbers, by
+/// value. The keys are `a`, the channel's creation, `b` and `c`.
+#[dialog_common::test]
+async fn it_checks_each_comparison_of_what_a_query_it_reads_binds() -> Result<()> {
+    let mut notebook = chat().await?;
+    notebook.submit(PEOPLE).await?;
+    notebook
+        .submit(&format!(
+            "{}
+             {}
+             (:chat/open {{:page page:1 :channel channel:general}})
+             (:chat/scroll {{:page page:1 :from \"b\" :to \"c\"}})
+             (query (?c :chat/entry {{:key ?k :text ?x}})
+               (?c :channel/log {{?k ?m}})
+               (?m :message/text ?x))
+             (query (?m :chat/stamp {{:time ?t}})
+               (?m :message/time ?t))",
+            post("hello", "1", "person:ada", "b"),
+            post("bye", "2", "person:bob", "c")
+        ))
+        .await?;
+    let keys = |answered: Vec<String>| -> Vec<String> {
+        answered
+            .iter()
+            .filter_map(|row| {
+                let (_, key) = row.split_once(":key \"")?;
+                Some(key.split('"').next()?.to_string())
+            })
+            .collect()
+    };
+    for (at, (subject, premises, expected)) in [
+        ("?c", r#"(?c :chat/entry {:key ?k}) (?k < "b")"#, vec!["a"]),
+        (
+            "?c",
+            r#"(?c :chat/entry {:key ?k}) (?k <= "b")"#,
+            vec!["a", "b"],
+        ),
+        ("?c", r#"(?c :chat/entry {:key ?k}) (?k > "b")"#, vec!["c"]),
+        (
+            "?c",
+            r#"(?c :chat/entry {:key ?k}) (?k >= "b")"#,
+            vec!["b", "c"],
+        ),
+        ("?c", r#"(?c :chat/entry {:key ?k}) ("b" < ?k)"#, vec!["c"]),
+        (
+            "?c",
+            "(?c :chat/entry {:key ?k :text ?x}) (?k > ?x)",
+            vec!["c"],
+        ),
+        (
+            "?p",
+            "(?p :page/channel ?c :window/from ?lo :window/to ?hi)
+             (?c :chat/entry {:key ?k})
+             (?lo <= ?k)
+             (?k < ?hi)",
+            vec!["b"],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (_, said) = notebook
+            .submit(&format!(
+                "(query ({subject} :chat/bounded-{at} {{:key ?k}}) {premises})"
+            ))
+            .await?;
+        assert!(said.is_empty(), "{premises}: {said:?}");
+        assert_eq!(
+            keys(
+                rows(
+                    &mut notebook,
+                    &format!("(select (?s :chat/bounded-{at} ?r))")
+                )
+                .await?
+            ),
+            expected,
+            "{premises}"
+        );
+    }
+    notebook
+        .submit(
+            "(query (?m :chat/late {:time ?t})
+               (?m :chat/stamp {:time ?t})
+               (?t > 5))",
+        )
+        .await?;
+    let late = rows(&mut notebook, "(select (?m :chat/late ?r))").await?;
+    assert_eq!(
+        late.len(),
+        2,
+        "the two posts at 10, not the creation at 0: {late:?}"
+    );
+    assert!(late.iter().all(|row| row.contains(":time 10")), "{late:?}");
+    Ok(())
+}
+
+/// An inequality of what a query it reads binds, `(?k != "b")` where
+/// `?k` is a member of `:chat/entry`'s answer, is checked of each row the
+/// call joins, as Dialog-DB decides `!=`. An equality is not moved, and
+/// needs no moving: the analysis joins the call on the value or the
+/// variable it equates. A formula computed from what only the call binds
+/// is refused when the query is defined, saying which formula and why.
+#[dialog_common::test]
+async fn it_checks_an_inequality_of_what_a_query_it_reads_binds() -> Result<()> {
+    let mut notebook = chat().await?;
+    notebook.submit(PEOPLE).await?;
+    notebook
+        .submit(&format!(
+            "{}
+             {}
+             {}
+             (:chat/open {{:page page:1 :channel channel:general}})
+             (query (?c :chat/entry {{:key ?k :text ?x}})
+               (?c :channel/log {{?k ?m}})
+               (?m :message/text ?x))",
+            post("hello", "1", "person:ada", "b"),
+            post("bye", "2", "person:bob", "c"),
+            post("d", "3", "person:bob", "d")
+        ))
+        .await?;
+    let keys = |answered: Vec<String>| -> Vec<String> {
+        answered
+            .iter()
+            .filter_map(|row| {
+                let (_, key) = row.split_once(":key \"")?;
+                Some(key.split('"').next()?.to_string())
+            })
+            .collect()
+    };
+    for (at, (premises, expected)) in [
+        (
+            r#"(?c :chat/entry {:key ?k}) (?k != "b")"#,
+            vec!["a", "c", "d"],
+        ),
+        (
+            r#"(?c :chat/entry {:key ?k}) ("b" != ?k)"#,
+            vec!["a", "c", "d"],
+        ),
+        (
+            "(?c :chat/entry {:key ?k :text ?x}) (?k != ?x)",
+            vec!["a", "b", "c"],
+        ),
+        (r#"(?c :chat/entry {:key ?k}) (?k = "b")"#, vec!["b"]),
+        ("(?c :chat/entry {:key ?k :text ?x}) (?k = ?x)", vec!["d"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (_, said) = notebook
+            .submit(&format!(
+                "(query (?c :chat/unequal-{at} {{:key ?k}}) {premises})"
+            ))
+            .await?;
+        assert!(said.is_empty(), "{premises}: {said:?}");
+        assert_eq!(
+            keys(
+                rows(
+                    &mut notebook,
+                    &format!("(select (?s :chat/unequal-{at} ?r))")
+                )
+                .await?
+            ),
+            expected,
+            "{premises}"
+        );
+    }
+    let computed = notebook
+        .submitted(
+            "(query (?c :chat/next {:key ?more})
+               (?c :chat/entry {:key ?k})
+               ({:of ?k :with 1} math/sum ?more))",
+        )
+        .await;
+    assert!(
+        computed.as_ref().is_err_and(|error| matches!(
+            error.downcast_ref::<Error>(),
+            Some(Error::Refused(message))
+                if message.contains("math/sum")
+                    && message.contains("computes from ?k, which only a query this one reads binds")
+        )),
+        "{computed:?}"
     );
     Ok(())
 }

@@ -1487,3 +1487,156 @@ async fn it_refuses_collect_as_the_word_before_distinct() -> Result<()> {
     );
     Ok(())
 }
+
+/// A comparison of what a query reads from another query is decided as
+/// Dialog-DB decides it: for each pair of values, of every kind a
+/// comparison meets, and each comparison, the query that reads the pair
+/// with its own reads, whose comparison is a constraint of the rule
+/// Dialog-DB runs, and the query that reads the pair from another query,
+/// whose comparison is checked of each row that query's answer joins,
+/// keep the same pairs. So does each against a literal, which adapts to
+/// a number of another type where it can. A NaN is not among the pairs:
+/// Dialog-DB stores none (`NaN is not a value`), so no row holds one;
+/// `dialog-query`'s `it_holds_of_no_pair_with_a_nan` covers it.
+#[dialog_common::test]
+async fn it_compares_what_a_query_reads_from_another_as_dialog_db_does() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let entity = |name: &str| name.parse::<dialog_query::Entity>();
+    let pairs = vec![
+        (Value::UnsignedInt(1), Value::UnsignedInt(2)),
+        (Value::UnsignedInt(1), Value::Float(1.0)),
+        (Value::UnsignedInt(1), Value::Float(1.5)),
+        (Value::SignedInt(-1), Value::UnsignedInt(0)),
+        (Value::Float(2.5), Value::SignedInt(2)),
+        (Value::UnsignedInt(1), Value::String("1".into())),
+        (Value::String("a".into()), Value::String("b".into())),
+        (Value::String("b".into()), Value::String("b".into())),
+        (Value::String("aa".into()), Value::String("z".into())),
+        (
+            Value::Entity(entity("item:a")?),
+            Value::Entity(entity("item:b")?),
+        ),
+        (
+            Value::Entity(entity("item:a")?),
+            Value::String("item:a".into()),
+        ),
+        (
+            Value::Symbol("xyz.a/b".parse()?),
+            Value::Symbol("xyz.a/c".parse()?),
+        ),
+        (
+            Value::Symbol("xyz.a/b".parse()?),
+            Value::String("xyz.a/b".into()),
+        ),
+        (Value::Boolean(false), Value::Boolean(true)),
+    ];
+    // Bytes, which Dialog-DB orders by their encoding, a short run
+    // before a longer one it begins.
+    let blobs = [
+        (Value::Bytes(vec![1]), Value::Bytes(vec![1, 0])),
+        (Value::Bytes(vec![2]), Value::Bytes(vec![1, 9])),
+    ];
+    notebook
+        .submit(
+            "(claim (:pair/a any) {:the :xyz.pair/a :cardinality :one})
+             (claim (:pair/b any) {:the :xyz.pair/b :cardinality :one})
+             (claim (:blob/a any) {:the :xyz.blob/a :cardinality :one})
+             (claim (:blob/b any) {:the :xyz.blob/b :cardinality :one})
+             (query (?p :pair/both {:a ?a :b ?b}) (?p :pair/a ?a) (?p :pair/b ?b))
+             (query (?p :blob/both {:a ?a :b ?b}) (?p :blob/a ?a) (?p :blob/b ?b))",
+        )
+        .await?;
+    let statement =
+        |of: String, the: &str, is: &Value| -> Result<dialog_query::AttributeStatement> {
+            Ok(dialog_query::AttributeStatement {
+                the: the.parse()?,
+                of: entity(&of)?,
+                is: is.clone(),
+                cause: None,
+                cardinality: Some(dialog_query::Cardinality::One),
+            })
+        };
+    let mut written = Vec::new();
+    for (at, (a, b)) in pairs.iter().enumerate() {
+        written.push(statement(format!("pair:{at}"), "xyz.pair/a", a)?);
+        written.push(statement(format!("pair:{at}"), "xyz.pair/b", b)?);
+    }
+    for (at, (a, b)) in blobs.iter().enumerate() {
+        written.push(statement(format!("blob:{at}"), "xyz.blob/a", a)?);
+        written.push(statement(format!("blob:{at}"), "xyz.blob/b", b)?);
+    }
+    notebook
+        .branch
+        .transact(|transaction| {
+            let written = written.clone();
+            async move {
+                Ok::<_, dialog_repository::CommitError>(
+                    written
+                        .into_iter()
+                        .fold(transaction, |transaction, fact| transaction.assert(fact)),
+                )
+            }
+        })
+        .perform(&notebook.operator)
+        .await?;
+    // The pairs a query keeps, by the entity each is of.
+    async fn kept(notebook: &mut Notebook, name: &str) -> Result<Vec<String>> {
+        let mut kept: Vec<String> = report(notebook, &format!("(select (?p :{name} ?r))"))
+            .await?
+            .iter()
+            .filter_map(|row| row.split_whitespace().nth(1).map(str::to_string))
+            .collect();
+        kept.sort();
+        Ok(kept)
+    }
+    assert_eq!(kept(&mut notebook, "pair/both").await?.len(), pairs.len());
+    let mut decided = 0;
+    for (at, operator) in ["<", "<=", ">", ">=", "!="].into_iter().enumerate() {
+        for (side, compared) in [("pair", "?b"), ("literal", "1")] {
+            let (read, called) = (
+                format!("pair/read-{side}-{at}"),
+                format!("pair/called-{side}-{at}"),
+            );
+            notebook
+                .submit(&format!(
+                    "(query (?p :{read} {{:a ?a}})
+                       (?p :pair/a ?a) (?p :pair/b ?b) (?a {operator} {compared}))
+                     (query (?p :{called} {{:a ?a}})
+                       (?p :pair/both {{:a ?a :b ?b}}) (?a {operator} {compared}))"
+                ))
+                .await?;
+            let by_dialog_db = kept(&mut notebook, &read).await?;
+            assert_eq!(
+                kept(&mut notebook, &called).await?,
+                by_dialog_db,
+                "?a {operator} {compared}"
+            );
+            assert!(
+                by_dialog_db.len() < pairs.len(),
+                "?a {operator} {compared} leaves some pair out: {by_dialog_db:?}"
+            );
+            decided += by_dialog_db.len();
+        }
+    }
+    assert!(decided > 0, "some comparison holds of some pair");
+    // Bytes Dialog-DB compares; an answer holds them as the list of them,
+    // which does not say it is bytes, so the check is refused rather
+    // than decided otherwise.
+    notebook
+        .submit(
+            "(query (?p :blob/read {:a ?a}) (?p :blob/a ?a) (?p :blob/b ?b) (?a < ?b))
+             (query (?p :blob/called {:a ?a}) (?p :blob/both {:a ?a :b ?b}) (?a < ?b))",
+        )
+        .await?;
+    assert_eq!(kept(&mut notebook, "blob/read").await?, vec!["blob:0"]);
+    let asked = notebook.submitted("(select (?p :blob/called ?r))").await;
+    assert!(
+        asked.as_ref().is_err_and(|error| matches!(
+            error.downcast_ref::<Error>(),
+            Some(Error::Refused(message))
+                if message.contains("compares ?a") && message.contains("which is no scalar")
+        )),
+        "{asked:?}"
+    );
+    Ok(())
+}

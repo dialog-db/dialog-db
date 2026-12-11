@@ -279,6 +279,9 @@ struct Defined {
     head: Syntax,
     required: Option<Rows>,
     calls: Vec<Syntax>,
+    /// For each call, the comparisons checked of each row it joins: what
+    /// they compare a call binds ([`crate::expand::query`]).
+    checks: Vec<Vec<Syntax>>,
     collects: Vec<Collect>,
     shapes: Vec<(String, Syntax)>,
 }
@@ -480,6 +483,7 @@ impl Selection {
                 head: head.clone(),
                 required: None,
                 calls: Vec::new(),
+                checks: Vec::new(),
                 collects: Vec::new(),
                 shapes: Vec::new(),
             };
@@ -488,7 +492,10 @@ impl Selection {
                     (Some("required"), [columns, rules @ ..]) => {
                         defined.required = Some(selection.rows(columns, rules)?);
                     }
-                    (Some("call"), [call]) => defined.calls.push(call.clone()),
+                    (Some("call"), [call, checks @ ..]) => {
+                        defined.calls.push(call.clone());
+                        defined.checks.push(checks.to_vec());
+                    }
                     (
                         Some(word @ ("collect" | REPEAT)),
                         [Syntax::Variable(target), item, source],
@@ -772,6 +779,67 @@ impl Selection {
     }
 }
 
+/// Whether `row` holds where each of `checks` does: a comparison as the
+/// analyzer writes one, `(> ?k : "a")` or `(!= ?k is: "a")`, of what a
+/// call bound. Each is decided by the constraint Dialog-DB reads it as,
+/// so a check of a joined row and a premise of a rule never disagree.
+fn checked(checks: &[Syntax], row: &Row) -> Result<bool, Error> {
+    use crate::expand::query::{AT_LEAST, AT_MOST, GREATER, LESS};
+    use crate::primitive::UNEQUAL;
+    use dialog_query::constraint::{AtLeast, AtMost, Equality, GreaterThan, LessThan};
+    for check in checks {
+        // A side's value, `None` where the row has none (an optional
+        // member the answer leaves out), and whether it is a literal of
+        // the check. A row holds a value as it is written
+        // ([`written`]): a symbol as its name, and bytes as the list of
+        // them, which a list is too. Which of the two a list is the row
+        // does not say, and Dialog-DB decides the two otherwise, so a
+        // check of one is refused rather than decided otherwise.
+        let side = |term: Option<&Syntax>| match term {
+            Some(Syntax::Variable(name)) => match row.get(name) {
+                None => Ok(None),
+                Some(Syntax::Constant(value)) => Ok(Some((value.clone(), false))),
+                Some(Syntax::Reference(symbol)) => symbol
+                    .parse()
+                    .map(|symbol| Some((Value::Symbol(symbol), false)))
+                    .map_err(|_| malformed(check)),
+                Some(other) => Err(Error::Refused(format!(
+                    "{check} compares ?{name}, which a query this one reads answers with \
+                     {other}, which is no scalar: a comparison of what a query it reads \
+                     answers is decided of scalars only, as the answer does not say whether a \
+                     list is bytes"
+                ))),
+            },
+            Some(Syntax::Constant(value)) => Ok(Some((value.clone(), true))),
+            _ => Err(malformed(check)),
+        };
+        let operand = check.operand();
+        let with = match check.applies() {
+            Some(UNEQUAL) => "is",
+            _ => "",
+        };
+        let of = side(operand.and_then(|operand| operand.items.first()))?;
+        let with = side(operand.and_then(|operand| operand.terms.get(with)))?;
+        // As Dialog-DB reads a row: a side with no value orders against
+        // nothing, and is unequal to a side with one.
+        let holds = match (check.applies(), of, with) {
+            (Some(UNEQUAL), Some((of, _)), Some((with, _))) => !Equality::holds(&of, &with),
+            (Some(UNEQUAL), of, with) => of.is_some() != with.is_some(),
+            (Some(LESS | AT_MOST | GREATER | AT_LEAST), None, _)
+            | (Some(LESS | AT_MOST | GREATER | AT_LEAST), _, None) => false,
+            (Some(LESS), Some((of, a)), Some((with, b))) => LessThan::holds(&of, a, &with, b),
+            (Some(AT_MOST), Some((of, a)), Some((with, b))) => AtMost::holds(&of, a, &with, b),
+            (Some(GREATER), Some((of, a)), Some((with, b))) => GreaterThan::holds(&of, a, &with, b),
+            (Some(AT_LEAST), Some((of, a)), Some((with, b))) => AtLeast::holds(&of, a, &with, b),
+            _ => return Err(malformed(check)),
+        };
+        if !holds {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// What tells rows apart, and groups them: how each value is written.
 fn keyed<'a>(values: impl Iterator<Item = Option<&'a Syntax>>) -> String {
     values
@@ -867,10 +935,14 @@ impl Evaluation<'_> {
             Some(required) => self.rows(required)?,
             None => vec![Row::new()],
         };
-        for call in &defined.calls {
+        for (call, checks) in defined.calls.iter().zip(&defined.checks) {
             let mut joined = Vec::new();
             for row in &rows {
-                joined.extend(self.called(call, row)?);
+                for extended in self.called(call, row)? {
+                    if checked(checks, &extended)? {
+                        joined.push(extended);
+                    }
+                }
             }
             rows = joined;
         }
