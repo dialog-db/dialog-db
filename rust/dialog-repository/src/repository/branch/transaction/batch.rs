@@ -792,26 +792,27 @@ impl TransactionCommit<&Branch> {
             .into());
         }
 
-        // Through a stack with durable layers, the layers were read where
-        // the primary pointed them when the transaction opened. A primary
-        // the transaction pinned elsewhere than where they were read
-        // would have its commit point the layers at trees built on stale
-        // ones: they are read again, and the transaction refused as if
-        // its head had moved, so the caller runs it again on fresh ones.
+        // Validate the durable revisions used by this transaction at its
+        // pinned primary. Adding an empty layer invalidates the cache's tree
+        // marker even when every pinned revision is still correct.
         if let Some(stack) = &self.stack
             && stack.pinned.at != base.as_ref().map(|head| head.tree.clone())
             && !stack.state.layers().is_empty()
         {
-            // A layer that moved under the stack is a move a
-            // subscription may read: it schedules a poll.
-            if stack.state.refresh(base.as_ref(), env).await? {
+            let (resolved, moved) = stack
+                .state
+                .at(base.as_ref(), crate::repository::archive::erased(env))
+                .await?;
+            if moved {
                 stack.scheduled.store(true, Ordering::Release);
             }
-            return Err(PublishError::VersionMismatch {
-                expected: base_version,
-                current: Current::Unknown,
+            if resolved.revisions != stack.pinned.revisions {
+                return Err(PublishError::VersionMismatch {
+                    expected: base_version,
+                    current: Current::Unknown,
+                }
+                .into());
             }
-            .into());
         }
 
         // The line staged commits mint on: the branch's own identity,

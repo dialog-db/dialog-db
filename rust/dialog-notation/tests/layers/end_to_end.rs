@@ -10,7 +10,7 @@
 //! The layers are named: `session:a` and `session:b`, two session
 //! layers, and `memory:kept`, a durable one. No case uses `:active`.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use dialog_notation::apply::Writer;
 use dialog_notation::live::Live;
 use dialog_notation::{Analyzer, Answer, Checked, Selection, Step, Syntax, answer, check, stage};
@@ -66,7 +66,9 @@ impl<'a, E: Writer> Layered<'a, E> {
 
     /// `text` staged through the stack and committed.
     async fn write(&mut self, text: &str) -> Result<()> {
-        Ok(self.try_write(text).await??)
+        self.try_write(text)
+            .await?
+            .with_context(|| format!("writing {text}"))
     }
 
     /// Every row the selects of `text` answer through `stack`, sorted.
@@ -383,6 +385,9 @@ async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
     operator: &E,
 ) -> Result<()> {
     let rule = r#"
+(command (:todo/create-layer! {:layer entity}) :app.todo/create-layer)
+(induce {:when #{(_ :todo/create-layer! {:layer ?layer})}
+         :assert #{(:memory claim/one {:the :dialog.layer/type :of ?layer :is branch:})}})
 (command (:todo/rename! {:item entity :title text}) :app.todo/rename)
 (induce {:when #{(_ :todo/rename! {:item ?todo :title ?title})
                  (:memory claim/one {:the :xyz.note/layer :of cfg:1 :is ?destination})}
@@ -390,18 +395,22 @@ async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
     let mut app = Layered::open(branch, operator, &format!("{rule}\n{PICKED}")).await?;
     app.write(&text_into(":memory", "todo:milk", "Milk"))
         .await?;
-    let selection = app.selection(PICKED_QUERY)?;
-    let mut standing = app.live().standing(selection)?;
-    assert_eq!(said(standing.poll(operator).await?), Some(Vec::new()));
-    app.write("(induce {:assert #{(:memory claim/one {:the :dialog.layer/type :of memory:draft :is branch:})}})")
+    let plan = app.plan(
+        "(query (todo/line ?todo is: ?line)
+           (_ claim/many {:the :xyz.note/picked :of ?todo :is (text ?title)})
+           (view ?line [:p ?title]))
+         (select (todo/line ?todo is: ?line))",
+    )?;
+    let mut watched = app.live().watch(plan, None)?;
+    watched.poll(operator).await?;
+    assert_eq!(watched.tree().hiccup(), "");
+    app.write("(:todo/create-layer! {:layer memory:draft})")
         .await?;
     app.write(&pick("memory:draft")).await?;
     app.write("(:todo/rename! {:item todo:milk :title \"Oat milk\"})")
         .await?;
-    assert_eq!(
-        said(standing.poll(operator).await?),
-        Some(vec![r#"(note/picks todo:milk is: "Oat milk")"#.into()])
-    );
+    watched.poll(operator).await?;
+    assert_eq!(watched.tree().hiccup(), r#"[:p "Oat milk"]"#);
     assert_eq!(
         app.rows(&texts_in("memory:draft")).await?,
         [text_row("todo:milk", "Oat milk")]

@@ -1361,12 +1361,11 @@ async fn q6_switch_a_last_session_binding_alone() -> Result<()> {
     switch(Binding::Session, false, true).await
 }
 
-/// `view/shown(e) := t :- dialog.session/layer(s) = ?l, doc/title(e) = t
-/// in ?l`: the titles of the layer `Stack::select` selected, read through
-/// the selection row itself. With `last`, the selection is read
+/// `view/shown(e) := t :- cfg/layer(s) = ?l, doc/title(e) = t in ?l`:
+/// the titles of the layer named by the application selection row. With `last`, the selection is read
 /// single-valued under `last`.
 fn selected_rule(last: bool) -> Result<DeductiveRule> {
-    let mut layer = serde_json::json!({ "the": "dialog.session/layer", "as": "entity:" });
+    let mut layer = serde_json::json!({ "the": "cfg/layer", "as": "entity:" });
     if last {
         layer["pick"] = serde_json::json!("last");
     }
@@ -1398,6 +1397,17 @@ fn selected_rule(last: bool) -> Result<DeductiveRule> {
 /// What a reader of the selected layer's titles is delivered as the
 /// selection moves a, b, none: `(delivered, fresh read)` after each.
 type Moves = Vec<(Spelled, Vec<String>)>;
+
+/// Select A, switch to B, and clear the sidebar selection.
+fn sidebar_changes() -> [Changes; 3] {
+    let sidebar = entity("cfg:sidebar");
+    let session = session_layer();
+    [
+        binding(&sidebar, &a(), Some(&session)),
+        binding_changes(&sidebar, &a(), &b(), Some(&session)),
+        unbinding(&sidebar, &b(), Some(&session)),
+    ]
+}
 
 /// The expected [`Moves`] of case 7.
 fn selection_moves() -> Moves {
@@ -1437,8 +1447,8 @@ async fn follow_the_selection(last: bool) -> Result<()> {
     stack.settle(&operator).await?;
     assert_eq!(spell(&reader.poll(), concepts), asserting(&[]), "initial");
     let mut moves = Vec::new();
-    for layer in [Some(a()), Some(b()), None] {
-        stack.select(layer).perform(&operator).await?;
+    for change in sidebar_changes() {
+        stack.assert(change).perform(&operator).await?;
         stack.settle(&operator).await?;
         moves.push((
             spell(&reader.poll(), concepts),
@@ -1476,8 +1486,8 @@ async fn q7_a_laid_rule_follows_the_selection_row() -> Result<()> {
     let initial = subscription.poll(&operator).await?.expect("initial");
     assert_eq!(concepts(&initial.asserted), Vec::<String>::new());
     let mut moves = Vec::new();
-    for layer in [Some(a()), Some(b()), None] {
-        stack.select(layer).perform(&operator).await?;
+    for change in sidebar_changes() {
+        stack.assert(change).perform(&operator).await?;
         let delta = subscription.poll(&operator).await?;
         let delivered = delta
             .map(|delta| vec![(concepts(&delta.asserted), concepts(&delta.retracted))])
