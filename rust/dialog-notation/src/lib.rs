@@ -368,6 +368,7 @@ impl Error {
             Error::Starred(a) => Error::Starred(a),
             Error::Layered(a, b, c) => Error::Layered(a, b, c),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
+            Error::Unlike(a, b, c) => Error::Unlike(a, b, c),
         }
     }
 }
@@ -533,4 +534,12 @@ pub enum Error {
     /// the second given.
     #[error("{0} is a relation no claim declares; {1} is declared: write {1}")]
     Misnamed(String, String),
+    /// Two definitions of a concept that infers its claim whose heads
+    /// give different members: the first head, the second, and the
+    /// concept's name.
+    #[error(
+        "{0} and {1} define {2} with different members: every definition of a concept gives the \
+         record of its head the same members"
+    )]
+    Unlike(String, String, String),
 }

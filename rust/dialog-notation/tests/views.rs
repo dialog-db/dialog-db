@@ -700,8 +700,8 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
 
 /// A handler is a send like any other: one of a relation no claim
 /// declares is refused at the handler as written, and one that names the
-/// entity it writes is a write like any; a view of a short name no claim
-/// declares is refused naming it.
+/// entity it writes is a write like any; a view of a short name whose
+/// record no claim of the name has is refused naming it.
 #[dialog_common::test]
 fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
     let view = |handler: &str| {
@@ -733,11 +733,17 @@ fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
     );
     let refused = refusals(&view("(?item :grocery/toggle {:item ?item})"))?;
     assert!(refused.is_empty(), "{refused:?}");
-    let refused = refusals(
-        "(view (?item :grocery/line {:html ?view})
+    // A view of a short name no claim declares infers its claim, as a
+    // concept does (`tests/inferred.rs`); one whose record no claim of
+    // its name has is refused naming it.
+    let line = "(view (?item :grocery/line {:html ?view})
            (?item :grocery/name ?name)
-           (?view = [:li ?name]))",
-    )?;
+           (?view = [:li ?name]))";
+    assert!(refusals(line)?.is_empty());
+    let refused = refusals(&format!(
+        "(claim (:grocery/line {{:text text}}) {{:the :demo.grocery/line :cardinality :many}})
+         {line}"
+    ))?;
     assert!(
         matches!(refused.as_slice(), [(_, Error::Refused(message))]
             if message.contains(":grocery/line") && message.contains("no claim")),

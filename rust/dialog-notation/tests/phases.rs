@@ -1059,26 +1059,32 @@ fn it_refuses_an_attribute_whose_domain_has_no_dot() -> Result<()> {
 }
 
 /// A concept's relation is the claim declared for it, or written in
-/// full in its head; otherwise the concept is refused, naming the
-/// relation and saying both. A concept says no `:the`.
+/// full in its head, or, where no claim declares its name, the claim it
+/// infers (`tests/inferred.rs`). One whose record no claim of its name
+/// has is refused, naming the relation and saying what to write. A
+/// concept says no `:the`.
 #[dialog_common::test]
 async fn it_takes_a_concepts_relation_from_a_claim_or_from_its_head() -> Result<()> {
     let concept = "(concept (?item :grocery/entry {:name ?name})
        (?item :grocery/name ?name))";
-    let refused = refusals(concept)?;
-    assert!(
-        matches!(refused.as_slice(), [Error::Refused(message)]
-            if message.contains("`:grocery/entry`")
-                && message.contains("declare a claim for it")
-                && message.contains("write the relation in full")),
-        "{refused:?}"
-    );
+    assert!(refusals(concept)?.is_empty());
     assert!(
         refusals(&format!(
             "(claim (:grocery/entry {{:name text}}) {{:the :demo.grocery/entry :cardinality :many}})
              {concept}"
         ))?
         .is_empty()
+    );
+    let refused = refusals(&format!(
+        "(claim (:grocery/entry {{:label text}}) {{:the :demo.grocery/entry :cardinality :many}})
+         {concept}"
+    ))?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Refused(message)]
+            if message.contains("`:grocery/entry`")
+                && message.contains("declare a claim for it")
+                && message.contains("write the relation in full")),
+        "{refused:?}"
     );
     let said = refusals(
         "(concept (?item :grocery/entry {:name ?name}) :the :demo.grocery/entry

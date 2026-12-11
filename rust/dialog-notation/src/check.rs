@@ -709,6 +709,7 @@ mod tests {
             Error::Starred(_) => "starred",
             Error::Layered(..) => "layered",
             Error::Misnamed(..) => "misnamed",
+            Error::Unlike(..) => "unlike",
         }
     }
 

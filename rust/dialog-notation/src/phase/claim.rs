@@ -338,6 +338,11 @@ pub fn attribute_shape(attribute: &str) -> bool {
             .is_ok()
 }
 
+/// The domain the claim a concept infers for itself keeps its facts
+/// under, before the domain of its short name: `:todo/model` is kept
+/// under `concept.todo/model` ([`Claim::inferred`]).
+pub const INFERRED: &str = "concept";
+
 /// How many claims a cell holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cardinality {
@@ -763,6 +768,49 @@ impl Claim {
             )
         })
     }
+
+    /// The claim a concept of a short name infers for itself where no
+    /// claim declares its name: of `value`, in no layer, as `cardinality`
+    /// says, kept under its short name without the star in the domain
+    /// [`INFERRED`]: `concept.todo/model` for `:todo/model`,
+    /// `concept.todo/tag` for `:todo/tag*`. A concept of premises is
+    /// many, each match a fact.
+    ///
+    /// The domain is a stand-in, flagged for the maintainer: Dialog-DB
+    /// keeps the short name itself, `todo/model`, but the notation reads
+    /// a domain with no `.` as the name of a concept of the older
+    /// spelling (`syntax::named`, `Named::Declarable`), and refuses a
+    /// read of it where none is declared (`primitive::read`).
+    pub fn inferred(name: &str, value: Type, cardinality: Cardinality) -> Claim {
+        let the = format!("{INFERRED}.{}", name.trim_end_matches(['*', '!']));
+        let said = match cardinality {
+            Cardinality::One => "one",
+            Cardinality::Many => "many",
+        };
+        let form = super::apply(
+            "claim",
+            vec![
+                head(name, &value),
+                Syntax::Map(vec![
+                    (Syntax::Reference("the".into()), super::keyword(&the)),
+                    (
+                        Syntax::Reference("cardinality".into()),
+                        super::keyword(said),
+                    ),
+                ]),
+            ],
+        );
+        Claim {
+            name: name.to_string(),
+            value,
+            the,
+            cardinality,
+            layer: None,
+            form,
+            concept: true,
+            command: false,
+        }
+    }
 }
 
 /// Whether `typed` is `other`, or says more of it: a member, an entry's
@@ -962,9 +1010,9 @@ impl Relations {
     ///
     /// - `:the` is the relation the head writes in full,
     ///   `:demo.grocery/item`, held to what any claim's is. A head of a
-    ///   short name declares no claim: it derives into one declared for
-    ///   it ([`Relations::has_concept`]). Where a concept's attribute
-    ///   comes from is otherwise not decided.
+    ///   short name derives into the claim a document declares for it
+    ///   ([`Relations::has_concept`]), or, where none declares its name,
+    ///   into the one it infers ([`Claim::inferred`]).
     /// - The value is the record of the head's members, each typed as
     ///   the body's facts type the variable it holds, `members`, optional
     ///   where the head or the body reads it through `(option …)`.

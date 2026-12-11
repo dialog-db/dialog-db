@@ -142,9 +142,9 @@
                                          ... {?key ?attribute}})))}
          :name   :concept})
 
-; A short name, `:grocery/item`, declares nothing: the concept derives
-; into the claim of that name and record declared for it, and is refused
-; where there is none.
+; A short name, `:grocery/item`, derives into the claim of that name
+; declared for it, or, where none is, into the claim it infers for
+; itself, its record typed by its premises (`document.rs`).
 (deduce {:when   #{(expand (concept (?subject ?relation ?value)
                              ... {?key ?attribute} ... ?premise))
                    (:keyword ?relation)}

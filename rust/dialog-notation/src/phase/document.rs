@@ -13,7 +13,7 @@ use crate::diagnostic::Diagnostic;
 use crate::syntax::{Named, Syntax};
 use crate::written::{Path, Segment};
 
-use super::claim::{Claim, Relations};
+use super::claim::{Cardinality, Claim, Relations, Type};
 use super::expand::{Expanded, Rule, Rules, owned};
 use super::{Refusal, ask, is_fact, node_at, resolve};
 
@@ -329,6 +329,9 @@ fn infer(
 ) -> Vec<(usize, Refusal)> {
     let mut refused = Vec::new();
     let mut inferred = Vec::new();
+    // The head of the first definition of each concept that infers its
+    // claim, and the record it gave.
+    let mut heads: Vec<(String, Syntax, Type)> = Vec::new();
     for &at in deriving {
         let tree = &trees[at];
         let Expanded { cores, claims } = match rules.expanded_all(tree) {
@@ -353,7 +356,40 @@ fn infer(
         }
         for core in &cores {
             let declared = owned(&claims, core);
+            let own = declared.is_none();
             match declare_concept(tree, core, declared, relations) {
+                // Every definition of a concept that infers its claim gives
+                // its head the same members.
+                Ok(Some(claim)) if own => {
+                    let head = core.assert.first().map(|head| head.form.clone());
+                    let members = |value: &Type| match value {
+                        Type::Record(members) => {
+                            members.iter().map(|(name, _)| name.clone()).collect()
+                        }
+                        _ => Vec::new(),
+                    };
+                    let unlike = heads.iter().find(|(name, _, value)| {
+                        *name == claim.name && members(value) != members(&claim.value)
+                    });
+                    match (unlike, head) {
+                        (Some((name, first, _)), Some(head)) => refused.push((
+                            at,
+                            (
+                                vec![Segment::Item(0)],
+                                crate::Error::Unlike(
+                                    first.to_string(),
+                                    head.to_string(),
+                                    format!(":{name}"),
+                                ),
+                            ),
+                        )),
+                        (None, Some(head)) => {
+                            heads.push((claim.name.clone(), head, claim.value.clone()));
+                            inferred.push(claim);
+                        }
+                        (_, None) => inferred.push(claim),
+                    }
+                }
                 Ok(Some(claim)) => inferred.push(claim),
                 Ok(None) => {}
                 Err(error) => refused.push((at, (vec![Segment::Item(0)], error))),
@@ -366,8 +402,10 @@ fn infer(
 
 /// The claim the rule `core`, of the form `tree`, derives into, as
 /// `relations` type its body: the claim it expands to, `declared`, typed
-/// by its body. With no `:the` it declares none, and is refused where no
-/// claim of its name and signature is declared.
+/// by its body. A concept of a short name derives into the claim a
+/// document declares of its name, and is refused where none has its
+/// record; where no claim declares its name, it infers its own
+/// ([`Claim::inferred`]), its record typed by its body.
 fn declare_concept(
     tree: &Syntax,
     core: &super::Core,
@@ -386,18 +424,22 @@ fn declare_concept(
     let Some(head) = core.assert.first() else {
         return Ok(None);
     };
-    let members = resolve::concept_members(&head.form, &when);
+    let members = resolve::concept_members(&head.form, &when, &core.when, relations);
     match declared {
         Some(claim) => Relations::concept(&claim, &members)
             .map(Some)
             .map_err(|(_, error)| error),
-        None if !relations.has_concept(name, &super::claim::Type::Record(members.clone())) => {
+        // No claim declares its name: it infers its own.
+        None if relations.claims(name).iter().all(|claim| claim.concept) => Ok(Some(
+            Claim::inferred(name, Type::Record(members), Cardinality::Many),
+        )),
+        None if !relations.has_concept(name, &Type::Record(members.clone())) => {
             Err(crate::Error::Refused(format!(
                 "{tree} derives `:{name}`, and no claim of `:{name}` with its record is \
                  declared: declare a claim for it, `(claim (:{name} {}) {{:the \
                  :domain.name/{} :cardinality :many}})`, or write the relation in full \
                  in its head, `:domain.name/{}`",
-                super::claim::Type::Record(members.clone()).form(),
+                Type::Record(members.clone()).form(),
                 name.rsplit('/').next().unwrap_or(name),
                 name.rsplit('/').next().unwrap_or(name)
             )))

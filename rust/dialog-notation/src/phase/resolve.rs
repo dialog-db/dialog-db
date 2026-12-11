@@ -806,16 +806,71 @@ pub(crate) fn member_domain(the: &str) -> String {
 
 /// The members of a concept's record, typed as `when`, the concept's
 /// body resolved, types the variables each holds: what
-/// [`Relations::concept`] declares.
-pub(crate) fn concept_members(head: &Syntax, when: &[Premise]) -> Vec<(String, Field)> {
-    let mut members = typed_members(head, when);
+/// [`Relations::concept`] declares. A variable a fact of the body reads
+/// is typed by the claim the fact fits, `written` the body as written
+/// ([`claimed`]), so a member of an enum is the enum, `[:done :todo]`,
+/// where the type word of its read would say `entity`.
+pub(crate) fn concept_members(
+    head: &Syntax,
+    when: &[Premise],
+    written: &[Member],
+    relations: &Relations,
+) -> Vec<(String, Field)> {
+    let mut members = typed_members(head, when, claimed(written, relations));
     members.sort_by(|(a, _), (b, _)| a.cmp(b));
     members
 }
 
-/// The members of a concept's record, in the order its head writes them.
-fn typed_members(head: &Syntax, when: &[Premise]) -> Vec<(String, Field)> {
-    let mut known: Vec<(String, Type, bool)> = Vec::new();
+/// The type each variable the facts of `written` read holds, by the
+/// claim each fact fits in `relations`: a variable a fact's value is,
+/// the claim's value; one a record's member is, the member's. A fact
+/// that fits no one claim types nothing.
+fn claimed(written: &[Member], relations: &Relations) -> Vec<(String, Type, bool)> {
+    fn bind(value: &Syntax, kind: &Type, optional: bool, known: &mut Vec<(String, Type, bool)>) {
+        if let Some(inner) = option(value) {
+            return bind(inner, kind, true, known);
+        }
+        if let Some((_, inner)) = typed(value) {
+            return bind(inner, kind, optional, known);
+        }
+        match (value, kind) {
+            (Syntax::Variable(name), kind) => known.push((name.clone(), kind.clone(), optional)),
+            (Syntax::Map(entries), Type::Record(fields)) => {
+                for (key, value) in entries {
+                    let field =
+                        member(key).and_then(|name| fields.iter().find(|(field, _)| field == name));
+                    if let Some((_, field)) = field {
+                        bind(value, &field.kind, optional || field.optional, known);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut known = Vec::new();
+    for member in written {
+        let Some((Some(subject), relation, value)) = fact_parts(&member.form) else {
+            continue;
+        };
+        let Some(claim) = relation
+            .as_label()
+            .and_then(|name| relations.fitting(name, subject, &value).ok())
+        else {
+            continue;
+        };
+        bind(&value, &claim.value, false, &mut known);
+    }
+    known
+}
+
+/// The members of a concept's record, in the order its head writes them,
+/// `known` the types the claims its body fits say.
+fn typed_members(
+    head: &Syntax,
+    when: &[Premise],
+    known: Vec<(String, Type, bool)>,
+) -> Vec<(String, Field)> {
+    let mut known = known;
     fn learn(value: &Syntax, optional: bool, known: &mut Vec<(String, Type, bool)>) {
         if let Some(inner) = option(value) {
             return learn(inner, true, known);
