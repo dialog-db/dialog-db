@@ -84,6 +84,51 @@ fn a_current_body_with_a_key_this_release_does_not_know_is_undecodable() {
     }
 }
 
+/// A key in the parameter record of a concept a type's `as` lists,
+/// which no concept has, refuses the body by name, as an unknown key in
+/// a type's member does.
+#[dialog_common::test]
+fn a_current_body_refuses_a_key_beside_a_concept_a_type_conforms_to() {
+    let rule = deduce(json!({
+        "deduce": { "with": { "value": { "the": "demo.t/kept" } } },
+        "when": [
+            {
+                "assert": { "with": { "value": { "the": "demo.t/value" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "value": { "?": { "name": "value" } }
+                }
+            },
+            {
+                "assert": "type",
+                "where": {
+                    "of": { "?": { "name": "value" } },
+                    "is": { "type": { "entity": {} }, "as": [{ "concept:a": {} }] }
+                }
+            }
+        ]
+    }));
+    let stored = rule.encode();
+    assert!(DeductiveRule::read(&stored).is_ok(), "the body as written");
+    let mut body: Value = serde_ipld_dagcbor::from_slice(&stored).expect("a body");
+    let entry = body["rule"]["when"]
+        .as_array_mut()
+        .and_then(|premises| {
+            premises
+                .iter_mut()
+                .find(|premise| premise["assert"] == "type")
+        })
+        .map(|premise| &mut premise["where"]["is"]["as"][0]["concept:a"])
+        .expect("the conformance entry");
+    *entry = json!({ "junk": 1 });
+    let bytes = serde_ipld_dagcbor::to_vec(&body).expect("a body");
+    let read = DeductiveRule::read(&bytes);
+    assert!(
+        matches!(&read, Err(BodyError::Undecodable(reason)) if reason.contains("as.concept:a.junk")),
+        "refused, the key named: {read:?}"
+    );
+}
+
 /// In an earlier format, the same keys are read as the release that
 /// wrote the body read them, and the rule is the rule without the key. A
 /// key in a struct is ignored. A binding of a name the concept does not

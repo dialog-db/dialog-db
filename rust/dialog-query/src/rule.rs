@@ -15,6 +15,7 @@
 //! [`AnalyzerError`](crate::AnalyzerError)) reference, so error
 //! reporting is uniform across both kinds.
 
+use crate::Constraint;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Value;
 use crate::error::{AnalysisError, TypeError};
@@ -26,6 +27,8 @@ use crate::proposition::Proposition;
 use crate::reduce::ReduceSpec;
 use crate::rule::analyzer::Authored;
 use crate::term::Term;
+use crate::type_system::Type as Kind;
+use crate::type_system::wire::{uninhabited, unspellable};
 use crate::{Environment, Type};
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
@@ -561,12 +564,38 @@ fn encodable_constants(
             .flat_map(|(_, field)| field.descriptor().among())
             .try_for_each(refuse)
     };
+    // A type whose bounds no value of it lies within is refused: its
+    // interval is advisory, so it would admit every value of its members.
+    // So is a type bounded by a float that is not finite and left (an
+    // infinity at the end of its side bounds nothing and is no longer
+    // there): it has no spelling a body reads back (see
+    // `wire::unspellable`), and is refused as a constant no body can carry
+    // is. Emptiness first, so `{int} >= inf` is named for what it is.
+    let spelled = |kind: Option<Kind>| -> Result<(), TypeError> {
+        if let Some(bounds) = kind.as_ref().and_then(uninhabited) {
+            return Err(TypeError::EmptyInterval { bounds });
+        }
+        match kind.as_ref().and_then(unspellable) {
+            Some((bound, reason)) => Err(TypeError::UnencodableConstant {
+                value: format!("{bound:?}"),
+                reason: reason.to_string(),
+            }),
+            None => Ok(()),
+        }
+    };
     listed(conclusion)?;
     for premise in premises {
         for (_, term) in premise.parameters().iter() {
-            if let Term::Constant(value) = term {
-                refuse(value)?;
+            match term {
+                Term::Constant(value) => refuse(value)?,
+                variable => spelled(variable.kind())?,
             }
+        }
+        if let Premise::Assert(Proposition::Constraint(Constraint::TypeOf(type_of)))
+        | Premise::Unless(Negation(Proposition::Constraint(Constraint::TypeOf(type_of)))) =
+            premise
+        {
+            spelled(Some(type_of.is.clone()))?;
         }
         // A constant inside a map or a list of terms is stored as one
         // is anywhere else.

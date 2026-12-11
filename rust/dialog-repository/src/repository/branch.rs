@@ -159,6 +159,10 @@ mod rule_field_identity_tests;
 #[cfg(test)]
 mod rule_layer_tests;
 #[cfg(test)]
+mod rule_type_corpus_tests;
+#[cfg(test)]
+mod rule_type_name_tests;
+#[cfg(test)]
 mod segment_tests;
 #[cfg(test)]
 mod session_retraction_tests;

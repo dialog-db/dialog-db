@@ -14,6 +14,276 @@ says how to cut a release.
 
 ## Unreleased
 
+### A stored rule names its types
+
+[#976](https://github.com/dialog-db/dialog-db/pull/976).
+
+A type in a rule, the type of a typed variable and the one a `type`
+constraint demands, is now written by the names of its members, as a
+`/query` request already wrote it: `{"type": {"boolean": {}}}`, with
+its refinements in named slots beside it (`domain` or `starts-with`,
+`name`, `views`, `as`, and the bounds `>=`, `>`, `<=`, `<`). Before, it
+was written by the derived serde of the query's type lattice,
+`{"primitive": {"bits": 2}}` or `{"refined": [...]}`, so a stored body,
+and the identity hashed from it, held a bit mask: a stored toggle typed
+its variables `{"primitive": {"bits": 2}}`.
+
+What this changes for you:
+
+- A rule that types a variable, or holds a `type` constraint, has
+  another body and another entity than it had. A rule that types
+  nothing keeps both. A rule holding a `boolean/not` moves too, since
+  that formula types its slots. A comparison (`<`, `<=`, `>`, `>=`) or
+  an `==` over variables no type constrains types nothing, and keeps
+  its entity and its body.
+- `type_system::Type` serializes as its named form everywhere (in a
+  rule descriptor, a schema's `Field`, a formula's `Cell`). It reads the
+  named form exactly as written and still reads the derived one.
+  `Primitive`, `Refinement`, `Interval` and `IntervalBound` no longer
+  implement `Serialize`: nothing writes the bits.
+- The new `type_system::wire::read` reads a type in the named form
+  exactly as written, each slot as the refinement it spells with
+  nothing narrowed, so a type read and written again keeps its
+  spelling; it is what `Type`'s `Deserialize` reads for that form, and
+  it refuses a slot it does not know. It reads only what the writer
+  writes: a `domain` naming more than one segment (`"a/b"`) or none, a
+  `starts-with` that names a domain (`"todo.list/"`) or nothing, and an
+  `as` entry naming two concepts are refused with `WireError::Malformed`;
+  a prefix, name shape or `as` on a type with no member that carries one
+  with `WireError::Uninhabited`; a bound no member of the type orders
+  (`{text} >= {"symbol:": "a/b"}`, `{boolean} >= true`) with
+  `WireError::Bound`. Within a rule body, a key beside a concept `as`
+  lists refuses the body by name, as any unknown key does.
+  `wire::decode` still reads
+  a `/query` request's type in either form, each constraint narrowing
+  the set.
+- An interval bound is written as the literal it came from, tagged by
+  its type where bare JSON would read back as another
+  (`{"symbol:": "todo.list/name"}`, `{"integer:": 3}`); a `/query`
+  request reads the tagged form too. A bare bound reads as it did. An
+  integer bound past 64 bits, which no number in a body holds, is
+  tagged with its decimal digits as text
+  (`{"natural:": "1180591620717411303424"}`), so a `type` constraint
+  `uint >= 2^70` keeps its bound and is not the rule demanding any
+  `uint`; the digits of an integer within 64 bits are refused.
+- An integer bound is written and read in the one integer type its
+  values take, a natural where no bound of the type is negative and an
+  integer where one is: a numeric comparison adapts its literal to each
+  row, so the tag said nothing. `>=: 5` and `>=: {"integer:": 5}` are
+  one rule with one body, written `>=: 5`, and so are a wide bound's
+  digits tagged `natural:` and `integer:`. A `>=: -3` beside
+  `<=: {"natural:": 5}`, refused before as bounds of two types, now
+  reads. A known fault remains: a type of integers alone with a lower
+  bound that is not negative (`{"int": {}}` at least 0 or at least 5)
+  admits no value, the integer 7 included
+  ([#1005](https://github.com/dialog-db/dialog-db/issues/1005)).
+- A bound that does not read is refused naming the bound and what is
+  wrong with it, with the new `WireError::Bound { slot, reason }`; a
+  `type` premise that does not read reports the constraint's error, not
+  that `type` names no formula.
+- An infinity at the end of its side is no bound: a type bounded
+  `<= inf`, `< inf`, `>= -inf` or `> -inf` is the type without that
+  bound, built so by `Type::with_interval` and read so from a body the
+  previous release stored. `{int} <= inf` is the rule `{int}` is, with
+  its body and its identity, and `{int} >= 5 <= inf` is `{int} >= 5`.
+  Every number lies on that side of such a bound; each of the 54 rules
+  of the corpus below the previous release stored bounded so (all of
+  them `<= inf` or `< inf`) derives here the rows it derived there. The
+  strict bound on a float type (`{float} < inf`) is dropped too: it
+  would hold back `inf` alone, and a type's interval is advisory, not a
+  filter on the values a rule derives.
+- An infinity at the far end of a side is a bound. A type whose every
+  member is a number, admitting no absence, bounded past it (`> inf`,
+  `< -inf`), or at it with no float member (`{int} >= inf`), is refused
+  with `TypeError::EmptyInterval`: no number lies past an infinity, and
+  no integer is one. A type with a float member bounded at it
+  (`{float} >= inf`) admits that infinity alone, since infinities are
+  values; it is not empty, and is not widened to every float either: no
+  body spells the bound, and it is refused with
+  `TypeError::UnencodableConstant`, as before. So is a type admitting
+  absence (`{int?} >= inf`), which a bound never empties, and a type
+  bounded by NaN.
+- A rule whose type, every member of it a number, has integer bounds
+  out of order (at least 5 and at most 3, or more than 3 and less than
+  3), or is of naturals only and bounded below zero (at most -1, less
+  than 0), is refused when it compiles, with the new
+  `TypeError::EmptyInterval`. Before, it compiled, and since a type's
+  interval is advisory, its `type` constraint admitted every `uint`. The
+  bounds are checked as the body writes them, so a whole float bound is
+  read as the integer it equals and an integer bound in the one integer
+  type its values take: `{uint} < 0.0`, `{uint} <= -1.0`,
+  `{int} >= 5.0 <= 3.0` and `{uint} < {"integer:": 0}` are refused as
+  `{uint} < 0` is. Every rule that compiles stores a body that reads
+  back as the same rule, and a rule whose body would not is refused
+  when it compiles, not when a commit installs it. The bounds are
+  checked as written too, so `{float} >= 5 <= 3`, refused before bounds
+  had one spelling, still is. A
+  type with members other than numbers (`uint` or `text`, at most -1)
+  is not refused: the bounds hold back none of its texts. Nor is a type
+  that admits absence (`uint` or `option`, at most -1): it still admits
+  a missing value.
+- That check is not a complete test of whether bounds leave a value.
+  Bounds that leave none only for the type's step or range (a `uint`
+  more than 5 and less than 6, or more than the greatest natural), a
+  float bound on naturals (a `uint` less than -0.5), and float or text
+  bounds out of order (a `float` at least 5.0 and at most 3.0, a `text`
+  at least `"b"` and at most `"a"`) still compile, and their `type`
+  constraint admits every value of its members, as before.
+- A numeric bound written as a whole number and as its float (`>=: 5`,
+  `>=: 5.0`) is one bound, as it already was in the rule's identity, and
+  now has one body too: a type with an integer member writes a whole
+  bound as an integer, and a type whose only number is the float writes
+  an integer bound as a float. Before, the two spellings were one
+  identity with two bodies, so installing both stored two bodies under
+  one entity. A constant in a premise
+  (`"other": 5` and `"other": 5.0`, or a `>=` premise `with` either)
+  still has one identity and two bodies: the body writes the constant as
+  given, and that is a change to how a term's constant is encoded, not
+  to a type's, left for a later change
+  ([#1006](https://github.com/dialog-db/dialog-db/issues/1006)).
+  Installing both stores two bodies under the entity, and the rule
+  derives; retracting either withdraws both, with every index, as a
+  retraction withdraws every body stored for its rule.
+- Bounds of two types say what is wrong with them: a float beside an
+  integer (write both as floats), or integers no one integer type holds
+  (`>= -3` beside a natural past the greatest integer). Before, both
+  read as "malformed bounds of two types".
+- Within a format 4 or 5 body, a slot of a named type this release does
+  not know refuses the body, by name, as an unknown key anywhere else
+  in it does.
+- A rule the previous release stored with one of those refused types
+  derived rows there, and derives none here: its body no longer
+  decodes, so the rule is inert, and `Branch::upgrade_rules` lists it
+  under `undecodable`. The shapes are a type bounded past an infinity,
+  or at it (see above), integer bounds out of order
+  (`{int} >= 5 <= 3`), and a type of naturals bounded below zero
+  (`{uint} < 0`, `{uint} <= -5`, `{uint} < 0.0`). The bounds were
+  advisory, so what such a rule derived there depended on where the
+  type sat. In a `type` constraint it derived the values of the type's
+  numbers, every one of them (`{float} >= inf` every float,
+  `{uint} < 0` every natural), except its signed integers wherever the
+  type had a lower bound, which the scan held back
+  ([#1005](https://github.com/dialog-db/dialog-db/issues/1005)):
+  `{int} >= inf` and `{int} >= 5 <= 3` derived nothing, and
+  `{int | float} >= inf` its floats alone. As the type of a variable
+  an attribute premise reads, it held back nothing: the rule derived
+  every value the attribute held. Under `unless` it derived every
+  value of the attribute outside the type's numbers. The author
+  rewrites the rule: drops the bound, makes it finite, or puts it in
+  order. A rule bounded by the infinity at the end of its side is not
+  one of them: it is the rule without the bound, and derives what it
+  derived. Of a corpus of 2039 rules typed every way the previous
+  release typed a value, 144 are such rules (54 bounded at or past an
+  infinity, 90 by bounds that leave no value), and 132 of them derived
+  rows there; the 12 that derived none are `type` constraints whose
+  only numbers are signed integers, bounded below. Such a rule is answered under
+  `dialog.rule/error` with a diagnostic that begins `ill-typed:` and
+  says which bounds are refused, and under `dialog.rule/invalid` with
+  the same reason, begun `undecodable:`.
+- `Branch::upgrade_rules` never fails a branch over one body. A body
+  that decodes as a rule whose body, as this release writes it, a
+  commit would refuse is listed under `undecodable` and left in place,
+  with its indexes, and every other rule is upgraded. Before, such a
+  body made the upgrade fail and nothing on the branch was upgraded.
+- `Branch::upgrade_rules` also keeps a body it does not move, with
+  every index under its entity, where that entity holds other bodies
+  that do move: bytes that decode as no rule or as a refused rule
+  (listed under `undecodable`), or a body no rewriting reads with its
+  meaning (listed under `unmapped`). The bodies that move are withdrawn
+  from the entity, and nothing else is. Before, the upgrade withdrew
+  every fact under such an entity, the kept body and its indexes
+  included, so the bytes it listed were gone from the branch.
+
+Why: a bit mask means something else once the lattice's bits are
+reordered or extended, and a rule's identity must not depend on them.
+
+#### Compatibility and migration
+
+- A replica on the previous release holds every rule that types a
+  variable with its types as bit masks, under the entity computed from
+  that spelling. This release reads such a body as the rule it was, but
+  its identity is now computed from the names, so it is not the entity
+  the body is under, and the rule is inert (no read finds it, no commit
+  fires it) until `Branch::upgrade_rules` runs. The upgrade reinstalls
+  it under its identity, in the bytes this release writes, every bound
+  included (one past 64 bits as its digits), and withdraws its rule
+  facts from the earlier entity. The body format
+  number does not change (4, or 5 for a rule holding a pattern). An
+  embedder runs `Branch::upgrade_rules` on each branch after upgrading,
+  and again after pulling rules a replica on the previous release
+  wrote. A rule retracted on this release before the upgrade runs stays
+  retracted: the retraction withdraws the earlier body, found through
+  the index of what the rule concludes, with its indexes, so the
+  upgrade does not install it again.
+- The previous release does not read a body this one writes for a rule
+  that types a variable: it refuses the named type, so the rule is
+  inert there.
+- A body the previous release stored whose type is bounded by the
+  infinity at the end of its side (`<= inf`, `< inf`, which it wrote)
+  is read as the rule without that bound. `Branch::upgrade_rules`
+  reinstalls it under that rule's identity, in that rule's body, lists
+  it under `reinstalled`, and it derives the rows it derived there. The
+  identity of `{int} <= inf` is now the identity of `{int}`, so a branch
+  holding both as the previous release stored them, under two entities,
+  has both moved to the one identity, each listed under `reinstalled`,
+  with one body stored there and no row lost or doubled; one moved onto
+  `{int}` already installed by this release leaves one body there too.
+- A body the previous release stored whose type is bounded at or past
+  an infinity (`>= inf`, `> inf`, which it wrote) no longer decodes:
+  the rule it holds is refused when it compiles, as above.
+  `Branch::upgrade_rules` lists its entity under `undecodable` and
+  leaves the body and its indexes in place, and upgrades every other
+  rule. On the previous release the rule derived by where its type
+  sat, as above (`{float} >= inf`
+  in a `type` constraint every float, `{int} >= inf` there nothing,
+  either in a typed premise every value the attribute held), and
+  derives none here: its rows vanish on upgrade. Its author drops the
+  bound.
+- A body the previous release stored with a bounded type is reinstalled
+  by `Branch::upgrade_rules` as every other body it stored is, in the
+  one spelling of its bounds this release writes, whatever integer type
+  the previous release recorded for a bound. No release stored a named
+  bound in another spelling: only a build of this change before its
+  bounds had one spelling did, writing an integer bound tagged by
+  another integer type than its value takes, a whole bound as a float
+  on a type with an integer member, or an integer bound on a type whose
+  only number is the float. Such a body is under the rule's identity
+  already, and `Branch::upgrade_rules` rewrites it in place, listing its
+  entity under `rewritten`.
+- A body the previous release stored whose type is refused as above
+  (integer bounds out of order, or naturals bounded below zero, whole
+  or as a float, with no member but numbers and no absence) no longer
+  decodes: the rule it holds is refused when it compiles.
+  `Branch::upgrade_rules` lists its entity under `undecodable` and
+  leaves the body and its indexes in place, inert, and upgrades every
+  other rule. Under the previous release it derived by where its type
+  sat, as above (`{uint} < 0` in a `type` constraint every natural,
+  `{int} >= 5 <= 3` there nothing, either in a typed premise every
+  value the attribute held); here it derives none, so its rows vanish
+  on upgrade. Its author drops or fixes the bounds. A
+  body whose bounds leave no value in a way the check does not see is
+  read, moved and derives as before.
+- A replica on the previous release may hold, under one entity, a body
+  that moves on upgrade (one typed with bit masks, or one of the bodies
+  rules that differ only in the layer they read shared there) beside
+  one that does not: bytes that decode as no
+  rule, a body this release refuses, or one no rewriting reads.
+  `Branch::upgrade_rules` installs each body that moves under its own
+  identity and withdraws it, alone, from that entity; the other body
+  stays there with every index under the entity, listed under
+  `undecodable` or `unmapped`, and a second upgrade writes nothing.
+  The release before emptied such an entity. To clear what is left, a
+  user retracts its bytes (the entity's `dialog.rule/source` fact) and
+  the indexes beside them.
+- Of a corpus of 2039 rules the previous release stored (every way it
+  types a value, the comparisons and equalities it reads untyped, and a
+  `boolean/not`), the upgrade moves 1858 under their identity (the 54
+  bounded by the infinity at the end of their side among them) and keeps
+  37 where they are (the untyped comparisons and `==`), each deriving
+  the rows it derived there, and lists 144 under `undecodable`, 132 of
+  which derived rows there. No body fails the upgrade. A sample of it is
+  pinned as a fixture.
+
 ### A fact is its relation, entity and value, with no per-fact cause
 
 [#1018](https://github.com/dialog-db/dialog-db/pull/1018).
@@ -411,7 +681,7 @@ their body is stored under, or one replaces the other and neither fires.
   more than once (with its fields named otherwise, say): such a rule is
   stored in its new canonical spelling, as a rule naming no layer is
   (below). Of the 148 random rules reading constant layers alone that the
-  identity property test compiles, 77 are. A rule naming a variable layer
+  identity property test compiles, 90 are. A rule naming a variable layer
   is stored in its new canonical spelling, its slots renamed. Every rule
   the earlier release compiled compiles here but one whose head writes
   into a variable layer its body binds nowhere, or an inductive one
@@ -419,9 +689,12 @@ their body is stored under, or one replaces the other and neither fires.
   (above), and none it refused does (the same 1789 of the property
   test's 2000 random rules, whose heads name no layer).
 - A rule can keep its entity and still be stored in another body: of
-  those 1789 rules, 70 keep the entity the earlier release gave them
-  with a body it did not write (59 naming no layer, 2 naming constant
-  layers alone and 9 naming a variable one). An older replica holds the
+  those 1789 rules, 64 keep the entity the earlier release gave them
+  with a body it did not write (58 naming no layer, 2 naming constant
+  layers alone and 4 naming a variable one). (Before rules named their
+  types, above, it was 70: six more now have another entity, which the
+  names of their types give them, and `Branch::upgrade_rules`
+  reinstalls them there.) An older replica holds the
   earlier body under that entity, and this release reads it as the
   rule, which fires. `Branch::upgrade_rules` lists such an entity under
   `rewritten`, withdraws the earlier body and leaves the one this

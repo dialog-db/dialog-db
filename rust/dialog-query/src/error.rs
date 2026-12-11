@@ -444,6 +444,22 @@ pub enum TypeError {
     #[error("Application requires at least one non-blank parameter")]
     UnparameterizedApplication,
 
+    /// A type of numbers only, admitting no absence, whose integer bounds
+    /// no value of it lies within: a natural at most -1, or a number at
+    /// least 5 and at most 3. So is one bounded past the infinity at the
+    /// far end of a side, which no number lies beyond (`> inf`), and, when
+    /// no member is a float, at it (`>= inf`): no integer is infinite. An
+    /// infinity at the end of its own side (`<= inf`) bounds nothing, and
+    /// is no bound. Its interval is advisory, so it would admit
+    /// every value of its members. Only those bounds are read: a natural
+    /// more than 5 and less than 6, or float or text bounds out of order,
+    /// are not refused.
+    #[error("A type no value inhabits: no value of the type is {bounds}")]
+    EmptyInterval {
+        /// The bounds, as written.
+        bounds: String,
+    },
+
     /// A rule's variables are too symmetric for its canonical spelling
     /// to be found: telling them apart would try more than `bound`
     /// spellings, and the best of the ones tried would depend on the

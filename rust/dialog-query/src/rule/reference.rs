@@ -1138,15 +1138,19 @@ mod tests {
         );
     }
 
-    /// A rule that names no layer keeps the entity it had before the
-    /// layer was part of a rule's identity, so a rule stored without one
-    /// is found where it was. Captured at 9459be00, where all three
-    /// spellings of the toggle had this entity.
+    /// A rule that names no layer is identified as it was before the
+    /// layer was part of a rule's identity: naming no layer adds nothing
+    /// to its reference. At 9459be00, where all three spellings of the
+    /// toggle shared one entity, it was
+    /// `rule:4ZJR3ppeERC74yJuvChp6qahS15qxgpeDrj3ymZdJMBx`; the toggle
+    /// types its `boolean/not` variables, and a type is now written by
+    /// its names rather than the lattice's bits, so this pins the entity
+    /// it has with its types named.
     #[dialog_common::test]
     fn it_keeps_the_identity_of_a_rule_that_names_no_layer() {
         assert_eq!(
             toggle(None).this().to_string(),
-            "rule:4ZJR3ppeERC74yJuvChp6qahS15qxgpeDrj3ymZdJMBx"
+            "rule:2YKQm1KqbAs9EwGoNHtyr1UQ9c5Ga9S6E1WCHR3uV1PR"
         );
     }
 
@@ -1223,6 +1227,11 @@ mod tests {
             variable_layers("a", "b", ["heard", "seen"]).this(),
             "each field read in the layer of the other"
         );
+        assert_ne!(
+            rule.this(),
+            variable_layers("b", "a", ["heard", "seen"]).this(),
+            "the slots swapped between the fields, each still bound as named"
+        );
         assert_eq!(
             rule.this(),
             variable_layers("b", "a", ["seen", "heard"]).this(),
@@ -1234,6 +1243,17 @@ mod tests {
             variable_layers("b", "a", ["seen", "heard"]).encode(),
             "the slots renamed, one body"
         );
+        for (first, second) in [("x", "y"), ("c", "d")] {
+            let named = variable_layers(first, second, ["seen", "heard"]);
+            let swapped = variable_layers(second, first, ["seen", "heard"]);
+            assert_eq!(named.this(), rule.this(), "{first}, {second}: renamed");
+            assert_eq!(named.this(), swapped.this(), "{first}, {second}: swapped");
+            assert_eq!(
+                named.encode(),
+                swapped.encode(),
+                "{first}, {second}: one body"
+            );
+        }
     }
 
     /// A rule whose one premise reads `ping` in the layer slot `first`
@@ -1557,19 +1577,21 @@ mod tests {
         assert_eq!(constant_layer_rules(), expected);
     }
 
-    /// Captured at 7c143bf5, in the order of [`constant_layer_rules`].
+    /// Captured at 7c143bf5, in the order of [`constant_layer_rules`]. The
+    /// three toggles type their variables, and a stored rule names its
+    /// types, so theirs are as named types store them.
     const CONSTANT_LAYERS: [(&str, &str); 7] = [
         (
-            "rule:4ZJR3ppeERC74yJuvChp6qahS15qxgpeDrj3ymZdJMBx",
-            "ca05d1a0484fdf84c8e4faa348ea9fe81c38c30dd3588a84e4ee15df94e8068e",
+            "rule:2YKQm1KqbAs9EwGoNHtyr1UQ9c5Ga9S6E1WCHR3uV1PR",
+            "31ca8d177b4faf0740a9811ed141b97d8df62d344181b05fc77171324ea4febc",
         ),
         (
-            "rule:2JEV1wr6DALNGbSk7pgbTUAcPQhQgZf3ZrmTSn5m9sFL",
-            "f6a41c995e39312b8449a65eb842a04eb74e8512e08dace6fc2b445d7e8774b5",
+            "rule:CCqKfwFxDPYwMvvS77s6niSatVMwjzYUEeGR7QaytvEL",
+            "4e255971cdb1d5d87689cd7da27ba3e21de993b4eead7521c1e1be16c2457fb3",
         ),
         (
-            "rule:AbHyefqA74F33erMK2vNJtXorraTGWiX3AA8Dihnn1cf",
-            "b3f6ded8b6b0fedf127bbc75893d009cac06d2ac28a02d445263e2b6f23ff339",
+            "rule:2jvX4mRKo5dbpP2Kw7FYyAfysfiVAzCEwv9UzECsAqRV",
+            "0c0911e9a1967f6ae7b2710063c91163e8c19f48ea2d6fb15c90ab48a3a7cb36",
         ),
         (
             "rule:9tGe2vfVyNnpfzWEBzoFypdLKTgUcuCNmuUzhe3F9ST",

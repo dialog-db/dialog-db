@@ -17,6 +17,19 @@
 //! inert there. A body in a format below 5 that holds a pattern is not
 //! one any release wrote, and is refused when it is decoded.
 //!
+//! A type, of a typed variable or of the `type` constraint, is written
+//! by the names of its members (see
+//! [`wire`](crate::type_system::wire)), in formats 4 and 5 alike. The
+//! release before wrote it there as the bit mask of the query's type
+//! lattice, `{"primitive": {"bits": 2}}`, and that spelling is still
+//! read, in every format, as the type it was. No format number tells the
+//! two apart, and none needs to: the spelling is part of the rule's
+//! identity, so a body holding bits is under an entity that is not its
+//! identity now, and is inert until `Branch::upgrade_rules` reinstalls
+//! it; and the release before refuses the named spelling as a type it
+//! does not know, so a body this release writes is inert there, as a
+//! body in a later format would be.
+//!
 //! Format 4 writes the rule's canonical spelling with each attribute
 //! under its cardinality (`one`, unwritten, or `many`). Format 3 wrote the
 //! same spelling with each attribute under a `pick`, which this release

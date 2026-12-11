@@ -42,7 +42,7 @@ fn relation(the: &str) -> Relation {
 }
 
 /// The toggle reading its command in `layer`, or in any layer with none.
-fn toggle(layer: Option<&str>) -> Result<InductiveRule> {
+pub(super) fn toggle(layer: Option<&str>) -> Result<InductiveRule> {
     let mut command = serde_json::json!({ "the": TOGGLE, "as": "entity:" });
     if let Some(layer) = layer {
         command["in"] = layer.into();
@@ -111,7 +111,7 @@ async fn done_of<S: PeerSpace>(
 }
 
 /// The bodies stored under `rule`, from the branch loaded afresh.
-async fn sources<S: PeerSpace>(
+pub(super) async fn sources<S: PeerSpace>(
     repo: &Repository<dialog_credentials::Credential>,
     session: &Peer<S, Session>,
     rule: &Entity,
@@ -130,7 +130,7 @@ async fn sources<S: PeerSpace>(
 }
 
 /// Every `dialog.rule/*` fact the branch holds of `rule`.
-async fn rule_facts<S: PeerSpace>(
+pub(super) async fn rule_facts<S: PeerSpace>(
     branch: &Branch,
     session: &Peer<S, Session>,
     rule: &Entity,
@@ -150,7 +150,7 @@ async fn rule_facts<S: PeerSpace>(
 }
 
 /// Installs `rules` on `branch`, each in a commit of its own.
-async fn install<S: PeerSpace>(
+pub(super) async fn install<S: PeerSpace>(
     branch: &Branch,
     session: &Peer<S, Session>,
     rules: &[&InductiveRule],
@@ -169,7 +169,7 @@ async fn install<S: PeerSpace>(
 
 /// Commits `item` not done, then dispatches a command naming it, and
 /// answers what `done` the item holds after each of two commands.
-async fn toggled<S: PeerSpace>(
+pub(super) async fn toggled<S: PeerSpace>(
     branch: &Branch,
     session: &Peer<S, Session>,
 ) -> Result<[Vec<Value>; 2]> {
