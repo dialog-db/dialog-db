@@ -1552,7 +1552,6 @@ async fn it_compares_what_a_query_reads_from_another_as_dialog_db_does() -> Resu
                 the: the.parse()?,
                 of: entity(&of)?,
                 is: is.clone(),
-                cause: None,
                 cardinality: Some(dialog_query::Cardinality::One),
             })
         };

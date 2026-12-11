@@ -505,17 +505,9 @@ impl DynamicAttributeQuery {
             is if is.is_blank() => Term::<Any>::var(IS),
             is => is.clone(),
         };
-        let cause = match self.cause().name() {
-            Some(_) => Cause::try_from(input.lookup(&Term::<Any>::from(self.cause()))?.content()?)?,
-            None => is
-                .name()
-                .and_then(|name| input.standing_of(name))
-                .map(|standing| standing.cause)
-                .unwrap_or(Cause([0; 32])),
-        };
         let of = Entity::try_from(input.lookup(&of)?.content()?)?;
         let is = input.lookup(&is)?.content()?;
-        Ok(Claim { the, of, is, cause })
+        Ok(Claim { the, of, is })
     }
 
     /// Execute this query, returning a stream of claims.

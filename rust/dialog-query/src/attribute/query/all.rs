@@ -192,7 +192,8 @@ impl AttributeQueryAll {
             && self.of == other.of
             && self.is == other.is
             && self.cause == other.cause
-            && self.layer == other.layer
+            && self.layer() == other.layer()
+            && self.deduced() == other.deduced()
             && self.ranged == other.ranged
     }
 

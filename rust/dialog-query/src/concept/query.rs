@@ -1951,12 +1951,7 @@ fn merge_candidate(
         }
     }
     if reads.is_some_and(|reads| reads.cause) {
-        let cause = candidate
-            .standing
-            .as_ref()
-            .map(|standing| standing.cause.clone())
-            .unwrap_or(dialog_corpus::Cause([0; 32]));
-        row.insert(CAUSE.to_string(), Value::Bytes(cause.0.to_vec()));
+        row.insert(CAUSE.to_string(), Value::Bytes(vec![0; 32]));
     }
     let Some(mut merged) = fixpoint::join(input, terms, &row)? else {
         return Ok(None);

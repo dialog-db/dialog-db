@@ -110,7 +110,6 @@ fn claim(the: &str, of: &Entity, is: Value, cardinality: Cardinality) -> Attribu
         the: relation(the),
         of: of.clone(),
         is,
-        cause: None,
         cardinality: Some(cardinality),
     }
 }

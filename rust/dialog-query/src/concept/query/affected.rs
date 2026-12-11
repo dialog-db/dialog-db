@@ -1465,7 +1465,6 @@ mod tests {
             the: "test.todo/title".parse()?,
             of: todo.clone(),
             is: Value::String("Bread".to_string()),
-            cause: None,
         };
         let reached = affected_entities(&titled, &[retitled], &[], &env, || Some(&env)).await?;
         assert!(
@@ -1477,7 +1476,6 @@ mod tests {
             the: "test.list.item/a".parse()?,
             of: list.clone(),
             is: Value::Entity(todo.clone()),
-            cause: None,
         };
         assert_eq!(
             affected_entities(&titled, &[entry], &[], &env, || Some(&env)).await?,

@@ -56,7 +56,6 @@ fn claim(the: &str, of: &Entity, is: &str, cardinality: Cardinality) -> Attribut
         the: relation(the),
         of: of.clone(),
         is: text(is),
-        cause: None,
         cardinality: Some(cardinality),
     }
 }
@@ -911,7 +910,6 @@ async fn upgrade_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
             the: Relation::from(fact.the),
             of: earlier.clone(),
             is: fact.is,
-            cause: None,
             cardinality: Some(Cardinality::Many),
         }
         .assert(&mut changes);

@@ -174,7 +174,6 @@ fn claim(the: &str, of: &Entity, is: Value) -> AttributeStatement {
         the: relation(the),
         of: of.clone(),
         is,
-        cause: None,
         cardinality: Some(Cardinality::One),
     }
 }
@@ -324,7 +323,6 @@ fn statement(the: CorpusRelation, of: &Entity, is: Value) -> AttributeStatement 
         the: Relation::from(the),
         of: of.clone(),
         is,
-        cause: None,
         cardinality: Some(Cardinality::Many),
     }
 }
@@ -755,7 +753,6 @@ async fn constant_layers_scenario<S: PeerSpace>(
                 the: Relation::from(fact.the),
                 of: before.clone(),
                 is,
-                cause: None,
                 cardinality: Some(Cardinality::Many),
             }
             .assert(&mut changes);

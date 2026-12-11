@@ -358,7 +358,7 @@ fn compile_folding<T: Compile>(writes: Writes, premises: Vec<Premise>) -> Result
     let (unfolded, reduce) = writes.unfolded();
     let conclusion = unfolded
         .concept()
-        .expect("a head of one subject is a concept's");
+        .expect("a head of one subject is a concept's")?;
     compile_rule_as::<T>(
         conclusion,
         premises,

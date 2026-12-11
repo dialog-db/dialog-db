@@ -40,7 +40,6 @@ async fn a_rule_derives_the_entity_a_record_it_builds_names() -> anyhow::Result<
             the: Relation::from("demo.grocery/name".parse::<CorpusRelation>()?),
             of: item.clone(),
             is: Value::String("milk".into()),
-            cause: None,
             cardinality: Some(Cardinality::One),
         })
         .commit()

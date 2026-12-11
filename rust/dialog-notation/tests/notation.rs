@@ -4340,7 +4340,6 @@ async fn it_refuses_the_writes_into_dialog_that_dialog_db_refuses() -> Result<()
             the: attribute.parse()?,
             of: "x:1".parse()?,
             is: Value::String("v".into()),
-            cause: None,
         };
         let committed = notebook
             .branch

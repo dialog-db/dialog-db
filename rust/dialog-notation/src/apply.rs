@@ -373,7 +373,6 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
                         the: claim.the.clone(),
                         of: claim.of.clone(),
                         is: claim.is.clone(),
-                        cause: None,
                         cardinality: Some(dialog_query::Cardinality::Many),
                     });
                 }

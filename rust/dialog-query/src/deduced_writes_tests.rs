@@ -61,7 +61,6 @@ async fn people(
                 the,
                 of: who.clone(),
                 is: Value::String(is.into()),
-                cause: None,
                 cardinality: None,
             });
         }
@@ -71,7 +70,6 @@ async fn people(
             the: the!("org/manager"),
             of: who.clone(),
             is: Value::Entity(manager.clone()),
-            cause: None,
             cardinality: None,
         });
     }

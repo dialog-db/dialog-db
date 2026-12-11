@@ -61,7 +61,6 @@ use crate::selective::Ranking;
 use crate::term::{Term, buffer};
 use crate::types::{Any, Typed};
 use crate::{AttributeQuery, Cardinality, Entity, Formula};
-use dialog_corpus::Cause;
 
 /// A premise spelled as one where the engine runs it as several. See the
 /// [module](self).
@@ -104,7 +103,7 @@ pub struct Read {
     /// variable, a text or a blank.
     pub key: Option<Term<Any>>,
     /// The claim's cause.
-    pub cause: Term<Cause>,
+    pub cause: Term<Vec<u8>>,
     /// The layer read.
     pub layer: Term<Entity>,
     /// Whether the claims read were deduced.
@@ -246,7 +245,7 @@ impl Read {
             is: self.is.map_terms(change),
             key: self.key.as_ref().map(change),
             cause: change(&Term::<Any>::from(&self.cause))
-                .narrow::<Cause>()
+                .narrow::<Vec<u8>>()
                 .unwrap_or_else(|_| self.cause.clone()),
             layer: entity(&self.layer),
             deduced: change(&Term::<Any>::from(&self.deduced))
@@ -555,7 +554,7 @@ struct ReadTerms {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     key: Option<Term<Any>>,
     #[serde(default = "Term::blank", skip_serializing_if = "plain_blank")]
-    cause: Term<Cause>,
+    cause: Term<Vec<u8>>,
     #[serde(
         rename = "in",
         default = "Term::blank",

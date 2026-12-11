@@ -461,7 +461,6 @@ async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
         the: dialog_query::attribute::Relation::from(dialog_query::rule::statement::source_attr()),
         of: compiled.this(),
         is: Value::Bytes(bytes),
-        cause: None,
         cardinality: Some(dialog_query::Cardinality::Many),
     };
     branch

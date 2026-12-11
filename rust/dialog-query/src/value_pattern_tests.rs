@@ -58,7 +58,6 @@ async fn assert_claims(
             the: relation(the),
             of,
             is,
-            cause: None,
             cardinality: Some(Cardinality::Many),
         });
     }
