@@ -57,6 +57,8 @@ Historical sources: [window and scroll sketch](https://github.com/dialog-db/dial
 4. Keep M1 runnable while investigating M2. First run the L14 unequal-depth and hash-reversal cases and the hidden-layer edit above. Choose observation and conflict semantics before changing stored history. Gate M2 on the same UI interaction script plus disconnected edits, repeated sync, and stable results on reopen. Use the successful notebook as the Tonk integration fixture.
 5. Deliver M3 on the same integration branch. Gate it on the rendered chat interaction trace and measured range scans above.
 
+The [layered todo fixture](../rust/dialog-notation/tests/fixtures/layered-todo.clj) exercises the first gate on volatile and filesystem storage. Its two standing views open before Draft exists. Creating Draft adds its catalog entry, selecting it sets a session fact, and renaming Milk writes Oat milk into Draft while the primary retains Milk. Run `cargo test -p dialog-notation --test layers edits_a_todo`. The title view currently reads the selected destination. The three-layer script above requires it to read the visible set independently of selection.
+
 ## 1. What a relation name promises
 
 For a given subject an unstarred claim or concept returns zero or one distinct value or record. A starred name admits zero or more. The star belongs to the relation name, including at its uses. A record field can itself hold a set and the enclosing relation can still be single-valued. An assertion through a starred claim adds a value. An assertion through an unstarred claim supersedes according to the write semantics of its one destination layer. Reads may cover more layers than the write. Concepts infer their output shape from the head.
@@ -179,6 +181,8 @@ Start the all-free L9 subscription before A or B exists. Introduce A with its fi
 A fixed-layer read must retain its existing performance. A finite variant list can depend on those names even before they exist. Only reads over an open layer domain need discovery of arbitrary newly visible names. One implementation option is to index subscriptions by exact layer name and keep a separate index for subscriptions over an open domain. A change in visibility can then find the relevant subscribers directly.
 
 Compare against the current fixed-layer path on identical data for initial evaluation, idle polls, ordinary commits, and changes to unrelated layers, with and without open-domain subscribers installed. Include an initially absent fixed layer and create it after subscription. Check instructions and allocations using the repository’s existing performance gates and count reevaluations: unrelated layer churn must cause zero reevaluations of the fixed-layer subscription. Repeat with increasing numbers of unrelated visible layers to detect accidental catalog scans.
+
+On the integration branch at `988046f63`, a stack layout change increments one generation. The branch subscription checks its demand cover for irrelevant changes only when that generation matches the previous poll. Creating Draft can therefore re-evaluate a subscription fixed to Base even if its rows remain identical. L11 needs to assert the evaluation count as well as the delivered rows. To pass it, the engine needs enough information about changed layer names to intersect them with each subscription's recorded layer demand. An open-domain read still depends on catalog membership.
 
 ### L12. Subscription results under fact edits and visibility changes
 

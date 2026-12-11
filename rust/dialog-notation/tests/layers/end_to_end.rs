@@ -384,41 +384,50 @@ async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
     branch: &Branch,
     operator: &E,
 ) -> Result<()> {
-    let rule = r#"
-(command (:todo/create-layer! {:layer entity}) :app.todo/create-layer)
-(induce {:when #{(_ :todo/create-layer! {:layer ?layer})}
-         :assert #{(:memory claim/one {:the :dialog.layer/type :of ?layer :is branch:})}})
-(command (:todo/rename! {:item entity :title text}) :app.todo/rename)
-(induce {:when #{(_ :todo/rename! {:item ?todo :title ?title})
-                 (:memory claim/one {:the :xyz.note/layer :of cfg:1 :is ?destination})}
-         :assert #{(?destination claim/one {:the :xyz.note/text :of ?todo :is ?title})}})"#;
-    let mut app = Layered::open(branch, operator, &format!("{rule}\n{PICKED}")).await?;
-    app.write(&text_into(":memory", "todo:milk", "Milk"))
-        .await?;
-    let plan = app.plan(
-        "(query (todo/line ?todo is: ?line)
-           (_ claim/many {:the :xyz.note/picked :of ?todo :is (text ?title)})
-           (view ?line [:p ?title]))
-         (select (todo/line ?todo is: ?line))",
-    )?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let notebook = checked(&mut analyzer, include_str!("../fixtures/layered-todo.clj"))?;
+    dialog_notation::apply(branch, &notebook, operator).await?;
+    let stack = branch.stack().perform(operator).await?;
+    let mut app = Layered {
+        branch,
+        stack,
+        operator,
+        analyzer,
+    };
+    let views: Vec<_> = notebook
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::View(plan) => Some((**plan).clone()),
+            _ => None,
+        })
+        .collect();
+    let [sidebar, plan] = views
+        .try_into()
+        .map_err(|_: Vec<_>| anyhow::anyhow!("expected sidebar and todo views"))?;
+    let mut layers = app.live().watch(sidebar, None)?;
+    layers.poll(operator).await?;
+    assert_eq!(layers.tree().hiccup(), "");
     let mut watched = app.live().watch(plan, None)?;
     watched.poll(operator).await?;
     assert_eq!(watched.tree().hiccup(), "");
-    app.write("(:todo/create-layer! {:layer memory:draft})")
+    app.write(r#"(:todo/create-layer! {:layer memory:draft :label "Draft" :tint "violet"})"#)
         .await?;
-    app.write(&pick("memory:draft")).await?;
-    app.write("(:todo/rename! {:item todo:milk :title \"Oat milk\"})")
+    layers.poll(operator).await?;
+    assert_eq!(layers.tree().hiccup(), r#"[:li {:title "violet"} "Draft"]"#);
+    app.write("(:todo/select-layer! {:layer memory:draft})")
+        .await?;
+    app.write(r#"(:todo/rename! {:item todo:milk :title "Oat milk"})"#)
         .await?;
     watched.poll(operator).await?;
     assert_eq!(watched.tree().hiccup(), r#"[:p "Oat milk"]"#);
-    assert_eq!(
-        app.rows(&texts_in("memory:draft")).await?,
-        [text_row("todo:milk", "Oat milk")]
-    );
-    assert_eq!(
-        app.rows(&texts_in(":memory")).await?,
-        [text_row("todo:milk", "Milk")]
-    );
+    for (layer, title) in [("memory:draft", "Oat milk"), (":memory", "Milk")] {
+        let query = format!(
+            "(select ({layer} claim/one {{:the :app.todo/title :of ?todo :is ?title}}))"
+        );
+        let rows = app.rows(&query).await?;
+        assert_eq!(rows, [format!(r#"(app.todo todo:milk title: "{title}")"#)]);
+    }
     Ok(())
 }
 
