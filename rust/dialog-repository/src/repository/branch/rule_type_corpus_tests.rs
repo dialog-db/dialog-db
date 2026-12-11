@@ -9,8 +9,11 @@
 //! and the rows the rule derived on `main` from a fixed set of values.
 //! Each rule is landed here as `main` stored it, with its indexes, beside
 //! those values, and `Branch::upgrade_rules` runs. A rule this release
-//! reads moves under its identity, or stays where it was, and derives on
-//! this release the rows it derived on `main`; a rule this release refuses
+//! reads moves under its identity and derives on this release the rows it
+//! derived on `main`. The fixture's `kept` rules stayed where they were on
+//! the release before this one, whose identity they were stored under;
+//! this release spells every rule as a set of writes (format 6), which
+//! moves every identity, so they move as the others do. A rule this release refuses
 //! is listed under `undecodable`, left where it was, and derives nothing.
 //! A second upgrade writes nothing. Run on the volatile and the
 //! filesystem providers.
@@ -168,7 +171,9 @@ async fn main_corpus_scenario<S: PeerSpace>(
         let upgraded = branch.upgrade_rules().perform(session).await?;
         let branch = repo.branch("main").load().perform(session).await?;
         match class {
-            "moved" => {
+            // A rule `main` stored under the identity the release before
+            // gave it (`kept`) moves too: format 6 moved every identity.
+            "moved" | "kept" => {
                 let [(from, to)] = upgraded.reinstalled.as_slice() else {
                     panic!("{label}: moved once: {upgraded:?}");
                 };
@@ -184,19 +189,6 @@ async fn main_corpus_scenario<S: PeerSpace>(
                     sources(&repo, session, to).await?.len(),
                     1,
                     "{label}: one body under its identity"
-                );
-                assert_eq!(kept(&repo, session).await?, rows, "{label}: main's rows");
-            }
-            "kept" => {
-                assert_eq!(
-                    upgraded,
-                    crate::RulesUpgraded::default(),
-                    "{label}: under its identity, in this release's body"
-                );
-                assert_eq!(
-                    sources(&repo, session, &entity).await?,
-                    vec![Value::Bytes(body.clone())],
-                    "{label}: main's body where main stored it"
                 );
                 assert_eq!(kept(&repo, session).await?, rows, "{label}: main's rows");
             }

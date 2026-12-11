@@ -490,8 +490,9 @@ fn it_reads_no_stored_concept_application_as_an_attribute_read() {
 
 /// Every fixture body decodes to the rule it decoded to before rule
 /// bodies in the current formats were read strictly: the same entity,
-/// pinned here as read before that change, so the same premises. The two
-/// that are no rule here are refused as they were.
+/// pinned here, so the same premises. The entities were re-pinned when a
+/// rule's head became a set of writes, which moved every rule's
+/// identity. The two that are no rule here are refused as they were.
 #[dialog_common::test]
 fn every_fixture_body_decodes_to_the_rule_it_did() {
     let read: Vec<(String, Option<String>)> = fixture_bodies()
@@ -513,57 +514,57 @@ fn every_fixture_body_decodes_to_the_rule_it_did() {
         vec![
             (
                 "v0.4.0 flag_from_ranked_state".to_string(),
-                rule("rule:94JUaiAcpDzSkJortocXGZLoA2CkM7ApPYbFbjiDJvgh")
+                rule("rule:2M8F65Cfc9AKe7exwUt8UoiWQRGV2G5gxJNEJRu7URwC")
             ),
             ("v0.4.0 reach_from_contact".to_string(), None),
             (
                 "v0.4.0 salary_from_bonus".to_string(),
-                rule("rule:AQgwySYGS7aLmPTjKiBc1Cm4r6aWH6KpKWSuu1aXtoQR")
+                rule("rule:6cS3NRUbv7QJpKXAushotqrWuzXVubcQRWSm439JZ2rL")
             ),
             (
                 "v0.4.0 state_from_raw".to_string(),
-                rule("rule:heupL2xhfmd2HWURnY7iVr857QeCPfQKGv6Uiu4ExMi")
+                rule("rule:E2necMg6qLwQtd2CZbFRZXvM7ZGMN2zhQeeY3aALBC4u")
             ),
             (
                 "v0.4.0 tag_from_label".to_string(),
-                rule("rule:5XfxwhrdmyJ9HPAYbiHNbNUq12GzdWf62FrMonRwHbnP")
+                rule("rule:5gzyoSpG86HjQSkewzdtBEJnXytk17932MjwKxA3sxey")
             ),
             (
                 "v0.4.0 tagger".to_string(),
-                rule("rule:FcEXWigaQW2Wq7nbDPX2SqbbifXN3sC9gCn2kMSoqojk")
+                rule("rule:DGPt6dvG8xrnP6J3fykMBWEsqQvbzjCHNiX3G3FC1hpn")
             ),
             (
                 "v0.4.0 top_from_salary".to_string(),
-                rule("rule:3VuykST6nuqM4XAGtTT1sJrYzkYwwiWVsPGNDt19BcQC")
+                rule("rule:9PnTkX172pF6wLyfj3gbWcUrert2HiQ9fSTrJneX926M")
             ),
             (
                 "main-120fba8 salary_from_bonus".to_string(),
-                rule("rule:AQgwySYGS7aLmPTjKiBc1Cm4r6aWH6KpKWSuu1aXtoQR")
+                rule("rule:6cS3NRUbv7QJpKXAushotqrWuzXVubcQRWSm439JZ2rL")
             ),
             (
                 "main-120fba8 tagger".to_string(),
-                rule("rule:AavaF8XYBBkopyeoALVrNzvsp3dtkH7JKKMwbkkxuhez")
+                rule("rule:HxEN57EnFxuk2bCUhWCbZG23tdwfVjkRq8GepSLDQ8K2")
             ),
             ("main-f8f2655 text-into-integer".to_string(), None),
             (
                 "v0.5.0-optional optional_bound_again".to_string(),
-                rule("rule:73sYkf7LYWTPtUAsdzLjJjM6UTCuipd8K4KfYq1kku2c")
+                rule("rule:4HspZESHZNr4hSQrUyTvjMy667DNTwyFxErUjea4DeJA")
             ),
             (
                 "v0.5.0-optional optional_bound_once".to_string(),
-                rule("rule:9iq69NRVwX7kePq6Rp9HCGKk8VnpT6CK7hrLwGFXayT2")
+                rule("rule:9XSjTVSdiERCTHNUxGY6kn8oi1QtGWeaM9r4H4r16ekR")
             ),
             (
                 "v0.5.0-optional optional_bound_once_induced".to_string(),
-                rule("rule:CKPqivJ51ZrKh2mhAnxnsudbgMuf1Vhh29BgonsiKvF6")
+                rule("rule:2cgrp63RzWRZccgSRvyTwMqjxdGk4g2ZEozNLrzGmUPc")
             ),
             (
                 "v0.5.0-optional-blank optional_left_blank".to_string(),
-                rule("rule:9iq69NRVwX7kePq6Rp9HCGKk8VnpT6CK7hrLwGFXayT2")
+                rule("rule:9XSjTVSdiERCTHNUxGY6kn8oi1QtGWeaM9r4H4r16ekR")
             ),
             (
                 "v0.5.0-optional-blank optional_left_blank_induced".to_string(),
-                rule("rule:CKPqivJ51ZrKh2mhAnxnsudbgMuf1Vhh29BgonsiKvF6")
+                rule("rule:2cgrp63RzWRZccgSRvyTwMqjxdGk4g2ZEozNLrzGmUPc")
             ),
         ],
         "every fixture body decodes to the rule it did"

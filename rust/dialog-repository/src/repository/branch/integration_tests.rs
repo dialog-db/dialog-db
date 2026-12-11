@@ -7938,7 +7938,7 @@ async fn it_does_not_take_a_rival_head_of_one_version_as_seen(s3: S3Address) -> 
 }
 
 /// A rule that holds a pattern replicates as its facts: its body is in
-/// format 5, so a peer that pulls the branch gets the rule and it fires
+/// format 6, so a peer that pulls the branch gets the rule and it fires
 /// there, over what was pulled and over what is pulled after, and a
 /// subscription there through the rule stays current. Cross-target: the
 /// client runs on native and in the browser against the provisioned S3.
@@ -8088,8 +8088,8 @@ async fn it_replicates_a_rule_that_holds_a_pattern(s3: S3Address) -> Result<()> 
     };
     assert!(
         matches!(&source.is, Value::Bytes(bytes)
-            if format_of(bytes) == Some(5)),
-        "the pulled body is in format 5"
+            if format_of(bytes) == Some(6)),
+        "the pulled body is in format 6"
     );
     let mut subscription = bob_branch.subscribe(headings()?);
     let first = subscription

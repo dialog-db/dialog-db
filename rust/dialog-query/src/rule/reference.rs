@@ -55,6 +55,7 @@ use crate::pattern::Pattern;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::reduce::ReduceSpec;
+use crate::rule::write::{Write, Writes};
 use crate::term::Term;
 use crate::types::Any;
 
@@ -116,6 +117,72 @@ pub(crate) fn described<'a>(
         entries.push((text("reduce"), Type::MAP.map(aggregations)));
     }
     Some(RULE.map(entries))
+}
+
+/// The reference of a rule whose head is a set of writes: `kind` is
+/// `deduce` or `induce`, and its head maps `assert` (and `retract`, when
+/// it retracts) to the set of its writes. A write is referenced as a map
+/// of its attribute (with its options and its layer, as a concept field
+/// is keyed) to its terms, so the writes' order is no part of it.
+pub(crate) fn writes_rule(kind: &str, writes: &Writes, premises: &[Premise]) -> Option<Reference> {
+    let mut when = Vec::new();
+    let mut unless = Vec::new();
+    for premise in premises {
+        match premise {
+            Premise::Assert(proposition) => when.push(proposition_reference(proposition)?),
+            Premise::Unless(Negation(proposition)) => {
+                unless.push(proposition_reference(proposition)?)
+            }
+        }
+    }
+    let set = |list: &[Write]| -> Option<Reference> {
+        Some(
+            Type::SET.set(
+                list.iter()
+                    .map(write_reference)
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+        )
+    };
+    let mut head = vec![(text("assert"), set(&writes.assert)?)];
+    if !writes.retract.is_empty() {
+        head.push((text("retract"), set(&writes.retract)?));
+    }
+    let mut entries = vec![
+        (text(kind), Type::MAP.map(head)),
+        (text("when"), Type::SET.set(when)),
+    ];
+    if !unless.is_empty() {
+        entries.push((text("unless"), Type::SET.set(unless)));
+    }
+    Some(RULE.map(entries))
+}
+
+/// A write: its attribute keyed as a field is, with the layer it lands
+/// in, and its terms.
+fn write_reference(write: &Write) -> Option<Reference> {
+    let layer = match write.layer() {
+        Some(layer) => Some(wire_reference(layer)?),
+        None => None,
+    };
+    let mut terms = vec![
+        (text("of"), term_reference(&write.of)?),
+        (text("is"), term_reference(&write.is)?),
+    ];
+    if let Some(key) = &write.key {
+        terms.push((text("key"), term_reference(key)?));
+    }
+    // Keyed as `field_reference` keys a field of the attribute, with no
+    // conformance: a write names none.
+    let mut options = Vec::new();
+    if write.optional {
+        options.push((field::OPTIONAL, field::TRUE));
+    }
+    if let Some(layer) = layer {
+        options.push((field::IN, layer));
+    }
+    let key = Type::LIST.list([write.attribute.reference(), Type::MAP.map(options)]);
+    Some(Type::LIST.list([key, Type::MAP.map(terms)]))
 }
 
 /// A head: the concept, and each field bound to the variable it names,
@@ -448,6 +515,15 @@ fn blank() -> Option<Reference> {
 }
 
 fn term_reference(term: &Term<Any>) -> Option<Reference> {
+    // An untyped variable's wire form is `{"?": {"name": name}}`: its
+    // reference is built as the wire form's would be, without the tree.
+    if let Term::Variable {
+        name: Some(name), ..
+    } = term
+        && term.kind().is_none()
+    {
+        return Some(Type::MAP.map([(text("?"), Type::MAP.map([(text("name"), text(name))]))]));
+    }
     wire_reference(term)
 }
 
@@ -834,7 +910,8 @@ mod tests {
     use crate::error::TypeError;
     use crate::rule::body::format_of;
     use crate::rule::{
-        DeductiveRule, DeductiveRuleDescriptor, InductiveRule, InductiveRuleDescriptor,
+        DeduceDescriptor, DeductiveRule, DeductiveRuleDescriptor, InductiveRule,
+        InductiveRuleDescriptor,
     };
 
     /// A constant inside a premise's wire form references as the value it
@@ -1002,11 +1079,9 @@ mod tests {
             );
         }
     }
-    /// Three rules that hold no pattern, as the release before format 5
-    /// named and stored them: their entities and the blake3 of their
-    /// bodies, captured from the build before format 5 was added (the head of #778). A rule
-    /// of terms keeps its name and its bytes, so a rule already stored is
-    /// found, retracted and left alone by `upgrade_rules` as it was.
+    /// Three rules that hold no pattern: their entities and the blake3 of
+    /// their bodies, pinned, so a change to what a rule hashes or stores
+    /// is a change this test names. Each is written as a set of writes.
     #[dialog_common::test]
     fn it_keeps_the_name_and_the_bytes_of_a_rule_that_holds_no_pattern() {
         let inductive: InductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
@@ -1045,7 +1120,7 @@ mod tests {
             PINNED.map(|(a, b)| (a.to_string(), b.to_string())).to_vec()
         );
         for (_, body) in &rules {
-            assert_eq!(format_of(body), Some(4));
+            assert_eq!(format_of(body), Some(6));
         }
     }
 
@@ -1144,13 +1219,14 @@ mod tests {
     /// toggle shared one entity, it was
     /// `rule:4ZJR3ppeERC74yJuvChp6qahS15qxgpeDrj3ymZdJMBx`; the toggle
     /// types its `boolean/not` variables, and a type is now written by
-    /// its names rather than the lattice's bits, so this pins the entity
-    /// it has with its types named.
+    /// its names rather than the lattice's bits, and its head is now a set
+    /// of writes (`rule:2YKQm1KqbAs9EwGoNHtyr1UQ9c5Ga9S6E1WCHR3uV1PR` with
+    /// its types named, before that), so this pins the entity it has now.
     #[dialog_common::test]
     fn it_keeps_the_identity_of_a_rule_that_names_no_layer() {
         assert_eq!(
             toggle(None).this().to_string(),
-            "rule:2YKQm1KqbAs9EwGoNHtyr1UQ9c5Ga9S6E1WCHR3uV1PR"
+            "rule:BVfbHob6udwR3jSSjAEQr2qXG8NitdXrgfFBmTzqbbo"
         );
     }
 
@@ -1475,6 +1551,37 @@ mod tests {
         }
     }
 
+    /// A variable's reference, built directly, is the reference of its
+    /// wire form; a typed variable, a blank and a constant take the wire.
+    #[dialog_common::test]
+    fn it_references_a_variable_as_its_wire_form() {
+        use crate::Term;
+        use crate::types::Any;
+        for term in [
+            Term::<Any>::var("this"),
+            Term::<Any>::var("~0"),
+            Term::<Any>::var("is/key"),
+        ] {
+            assert_eq!(term_reference(&term), wire_reference(&term), "{term:?}");
+        }
+    }
+
+    /// The slot a premise binds a variable layer under is notation, as a
+    /// field name is: one rule with its slots renamed is one rule, one
+    /// body. Before, the canonical spelling kept the slot's name, so
+    /// `("x", "y")` and `("y", "x")` were two rules.
+    #[dialog_common::test]
+    fn it_does_not_key_a_variable_layer_by_the_name_of_its_slot() {
+        for (first, second) in [("x", "y"), ("a", "b"), ("slot", "at")] {
+            let rule = variable_layers(first, second, ["seen", "heard"]);
+            let renamed = variable_layers(second, first, ["seen", "heard"]);
+            assert_eq!(rule.this(), renamed.this(), "{first} {second}");
+            assert_eq!(rule.encode(), renamed.encode(), "{first} {second}");
+            let other = variable_layers("p", "q", ["seen", "heard"]);
+            assert_eq!(rule.this(), other.this(), "{first} {second}");
+        }
+    }
+
     /// An attribute premise writes its layer under `in` in its wire
     /// form, so its layer is part of the rule's identity, as it was.
     #[dialog_common::test]
@@ -1508,19 +1615,22 @@ mod tests {
         assert_eq!(read(Some("control:")), read(Some("control:")));
     }
 
-    /// Captured at e0c35af, the head the format was added on.
+    /// Captured when a rule's head became a set of writes. At e0c35af,
+    /// in format 4, they were `rule:7PA3y6a4vvM4D3R2Q2ki2cZjxzQ4WakbyAQAxBDy8tdL`,
+    /// `rule:fGodzcuj6H3zSw1WNU8WdKe6Adthu7UsJXYheZPix4b` and
+    /// `rule:4saY3Sudyy5pLcqCBJ1DAgp7pYJeB5QrkMGVeGQW3JsC`.
     const PINNED: [(&str, &str); 3] = [
         (
-            "rule:7PA3y6a4vvM4D3R2Q2ki2cZjxzQ4WakbyAQAxBDy8tdL",
-            "5c586fd0a4a56194a3f6e483038ef8a1d22fe0f19b0b5a10df5039f911f0cf4c",
+            "rule:2dK3MnXUamtyEgco8PMqsPVBkqX9rEGdQqgGpvkPzzna",
+            "e90f9e04bb93c7d66fd48372b35a1aab9bef5260a9e61dcf4cabac3f85aee22a",
         ),
         (
-            "rule:fGodzcuj6H3zSw1WNU8WdKe6Adthu7UsJXYheZPix4b",
-            "b5da1a2fd4d96e01e0e99f3dcbcb668eeee068716a6ab926dc65629557983ea7",
+            "rule:G6vvp1aoA2dRbUz4iaPVFDhq1zd4xqAb5dukPgzNcGXx",
+            "e14c4fabcebe1fd41b06b542d34171c3ba24c567af83f80cd1111396b75f8a11",
         ),
         (
-            "rule:4saY3Sudyy5pLcqCBJ1DAgp7pYJeB5QrkMGVeGQW3JsC",
-            "899e10576e55cf3ef615d961d580e0c8c7682bd2c9c496e4e0bd62149c786be2",
+            "rule:772QzGGYYB4dDXkkxGRGqaD22A6FXUgwLLMvw82g34Ct",
+            "78fa77eefb7bda5eebcfb87cfbff76a5edd9913b749d99cab915519e41fdb6d4",
         ),
     ];
 
@@ -1565,22 +1675,81 @@ mod tests {
         ]
     }
 
-    /// A rule naming no variable layer has the entity and the body it had
-    /// before variable layers were spelled by place: captured at 7c143bf5,
-    /// so no later change to how slots are spelled moves them unnoticed.
+    /// A rule naming no variable layer keeps its entity and its body
+    /// whatever way variable layers are spelled, so no change to how slots
+    /// are spelled moves them unnoticed.
+    ///
+    /// The identities of all rules change between the previous release's
+    /// body format (4, or 5 for a rule holding a pattern) and format 6, by
+    /// design: format 6 stores a rule's head as a set of writes and its
+    /// identity hashes those writes (see the CHANGELOG, `Compatibility and
+    /// migration`). So these rules are pinned twice: [`CONSTANT_LAYERS`]
+    /// as this release compiles and stores them, and
+    /// [`CONSTANT_LAYERS_BEFORE`] as the previous release did.
+    ///
+    /// Only the first is asserted against what the code computes. This
+    /// release cannot spell a rule's earlier identity: it decodes an
+    /// earlier body but encodes in format 6 only, and the canonical
+    /// spelling the earlier identity hashed (a concept's head) is gone.
+    /// It needs no such spelling: `Branch::upgrade_rules` finds an earlier
+    /// rule by reading every stored body under the entity it is stored
+    /// under, decoding it and comparing that entity with the identity the
+    /// rule has now, and reinstalls each that differs. The earlier values
+    /// are what `rule_writes_migration_tests` lands, as the previous
+    /// release stored these seven rules, and upgrades to [`CONSTANT_LAYERS`].
     #[dialog_common::test]
     fn it_keeps_the_entity_and_the_body_of_a_rule_naming_no_variable_layer() {
         let expected: Vec<(String, String)> = CONSTANT_LAYERS
             .iter()
             .map(|(entity, body)| (entity.to_string(), body.to_string()))
             .collect();
-        assert_eq!(constant_layer_rules(), expected);
+        let computed = constant_layer_rules();
+        assert_eq!(computed, expected);
+        for ((now, _), (before, _)) in computed.iter().zip(CONSTANT_LAYERS_BEFORE) {
+            assert_ne!(now, before, "every identity moves in format 6");
+        }
     }
 
-    /// Captured at 7c143bf5, in the order of [`constant_layer_rules`]. The
-    /// three toggles type their variables, and a stored rule names its
-    /// types, so theirs are as named types store them.
+    /// In the order of [`constant_layer_rules`], as this release (body
+    /// format 6) compiles and stores them: captured at e3bd2fd1, and
+    /// unchanged by its merge with 2667910a's spelling of slots.
     const CONSTANT_LAYERS: [(&str, &str); 7] = [
+        (
+            "rule:BVfbHob6udwR3jSSjAEQr2qXG8NitdXrgfFBmTzqbbo",
+            "8d8ab01e56eeb8b29f7149a4dd7d42f011927a2a760efc2590eaa27278c80f90",
+        ),
+        (
+            "rule:5bi791hrEnpLNnKBMAFLi8E87bmAbR2fgrMDEaeXs9Pt",
+            "d79796a22fb4e2b60f49761666c421a70eb9f6c448a3acabdca6da883fc44f5e",
+        ),
+        (
+            "rule:GkFVPrmtmrEEnqfTLTwNLgW6WCNREAeBxSWzQ4xZoFav",
+            "c28dc8545e20c14c6ec8791c0761ef108d8421b34dd87a7cc487f59a45b7a27f",
+        ),
+        (
+            "rule:GcNZJbDZxwDbQiZehaKW9PY2CH2jbwyRFhgpp8T4DKsA",
+            "0695f26d471cad77510bb07499d74413bfbe8eab84b48ed09f86f6a8488f6241",
+        ),
+        (
+            "rule:EurHuKg5UBYvxy5pBfzMxg9WDLDLW2dosjgJnT6FSfX4",
+            "962b7f1632c84846c4172a232c7307440a875663b5cd1fa4631b4628ed8111db",
+        ),
+        (
+            "rule:8Q8dmsAhy1jsqhyviSvKi9nZKF6UpPVT33TKPHu7vUZZ",
+            "a98c0dc01e71ecf650e9ac9aabd37b7c22cfc0c5c6a86a87c10d873552eee923",
+        ),
+        (
+            "rule:9tnnm2GvsBKDwtonk6Mn58qQGNAK9CFX85FBhn6THYm4",
+            "c865c3d0b66d2bfd634e5472d3905eca3eefc20221ea09bd8a9a901a830c5f4b",
+        ),
+    ];
+
+    /// In the order of [`constant_layer_rules`], as the previous release
+    /// (body format 4) compiled and stored them: captured at 7c143bf5 and
+    /// unchanged on 2667910a. The three toggles type their variables, and
+    /// a stored rule names its types, so theirs are as named types store
+    /// them.
+    const CONSTANT_LAYERS_BEFORE: [(&str, &str); 7] = [
         (
             "rule:2YKQm1KqbAs9EwGoNHtyr1UQ9c5Ga9S6E1WCHR3uV1PR",
             "31ca8d177b4faf0740a9811ed141b97d8df62d344181b05fc77171324ea4febc",
@@ -2210,8 +2379,11 @@ mod tests {
                     "where": { "this": var("b"), "c": var("a") }
                 }));
             }
+            // Of cardinality many: two writes of one attribute about one
+            // entity under cardinality one conflict.
+            let many = serde_json::json!({ "the": "h/x", "as": "entity:", "cardinality": "many" });
             compile(serde_json::json!({
-                "deduce": { "with": { "a": field("h/x"), "b": field("h/x") } },
+                "deduce": { "with": { "a": many.clone(), "b": many } },
                 "when": when
             }))
         };
@@ -2258,5 +2430,147 @@ mod tests {
             assert_eq!(once.encode(), repeated.encode(), "{repeats:?}");
         }
         round_trips(&once);
+    }
+
+    /// Two writes about two entities, `?this` and `?x`: a head of no one
+    /// subject, which no concept shows, so the rule is spelled as a set of
+    /// writes rather than as a concept's head.
+    fn two_entity_writes() -> serde_json::Value {
+        serde_json::json!([
+            {
+                "attribute": { "the": "log/out", "as": "entity:" },
+                "of": var("this"),
+                "is": var("x")
+            },
+            {
+                "attribute": { "the": "log/back", "as": "entity:" },
+                "of": var("x"),
+                "is": var("this")
+            }
+        ])
+    }
+
+    /// [`parameters`] with a head of [`two_entity_writes`].
+    fn written_parameters(
+        with: &[(&str, &str, Option<&str>)],
+        bind: serde_json::Value,
+    ) -> DeductiveRule {
+        let mut fields = serde_json::Map::new();
+        for (name, the, slot) in with {
+            let mut field = serde_json::json!({ "the": the, "as": "entity:" });
+            if let Some(slot) = slot {
+                field["in"] = var(slot);
+            }
+            fields.insert((*name).into(), field);
+        }
+        let mut bind = bind;
+        bind["this"] = var("this");
+        let descriptor: DeduceDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": two_entity_writes(),
+            "when": [{ "assert": { "with": fields }, "where": bind }]
+        }))
+        .expect("descriptor parses");
+        descriptor.compile().expect("rule compiles")
+    }
+
+    /// A layer slot named like a field is a slot of its own in a rule
+    /// whose head is a set of writes, as in one whose head is a concept's
+    /// (see [`it_reads_a_slot_named_like_a_field_as_a_slot_of_its_own`]):
+    /// whatever the field is bound to, the rule is the one reading in a
+    /// slot of its own left unbound; only a slot bound to the field's
+    /// variable joins the two.
+    #[dialog_common::test]
+    fn it_reads_a_slot_named_like_a_field_as_a_slot_of_its_own_under_a_set_of_writes() {
+        fn fields(slot: &str) -> [(&str, &str, Option<&str>); 2] {
+            [("at", "probe/at", None), ("v", "probe/v", Some(slot))]
+        }
+        for binding in [
+            None,
+            Some(serde_json::json!({ "?": {} })),
+            Some(var("once")),
+            Some(var("x")),
+            Some(serde_json::json!("session:")),
+        ] {
+            let mut bind = serde_json::json!({ "v": var("x") });
+            if let Some(binding) = &binding {
+                bind["at"] = binding.clone();
+            }
+            let apart = written_parameters(&fields("s"), bind.clone());
+            let named = written_parameters(&fields("at"), bind);
+            assert_eq!(named.this(), apart.this(), "{binding:?}: any layer");
+            assert_eq!(named.encode(), apart.encode(), "{binding:?}");
+            round_trips(&named);
+            round_trips(&apart);
+        }
+        let named = written_parameters(
+            &fields("at"),
+            serde_json::json!({ "at": var("y"), "v": var("x") }),
+        );
+        let joined = written_parameters(
+            &fields("s"),
+            serde_json::json!({ "at": var("y"), "s": var("y"), "v": var("x") }),
+        );
+        round_trips(&joined);
+        assert_ne!(
+            named.this(),
+            joined.this(),
+            "a slot named like a field, or bound to its variable"
+        );
+        let renamed = written_parameters(
+            &[("f", "probe/at", None), ("w", "probe/v", Some("f"))],
+            serde_json::json!({ "w": var("x") }),
+        );
+        let unbound = written_parameters(&fields("s"), serde_json::json!({ "v": var("x") }));
+        assert_eq!(
+            unbound.this(),
+            renamed.this(),
+            "the field and its reader renamed"
+        );
+        assert_eq!(unbound.encode(), renamed.encode());
+    }
+
+    /// A rule whose head is a set of writes, its body the alike cycles of
+    /// [`it_names_alike_cycles_alike_for_every_spelling`], is named as one
+    /// whose head is a concept's is: one identity and one body however its
+    /// cycles are listed and named. (The release before refused both at
+    /// 1024 leaves.)
+    #[dialog_common::test]
+    fn it_names_a_rule_of_writes_with_alike_cycles_alike_for_every_spelling() {
+        let cycles = |prefix: &str, order: &dyn Fn(usize) -> usize| {
+            let edge = serde_json::json!({
+                "from": { "the": "probe/from", "as": "entity:" },
+                "to": { "the": "probe/to", "as": "entity:" }
+            });
+            let mut when = vec![serde_json::json!({
+                "assert": { "with": edge },
+                "where": { "this": var("this"), "from": var("x"), "to": var("x") }
+            })];
+            for at in (0..12).map(order) {
+                let next = at / 3 * 3 + (at + 1) % 3;
+                when.push(serde_json::json!({
+                    "assert": { "with": edge },
+                    "where": {
+                        "this": var(&format!("{prefix}e{at}")),
+                        "from": var(&format!("{prefix}v{at}")),
+                        "to": var(&format!("{prefix}v{next}"))
+                    }
+                }));
+            }
+            let descriptor: DeduceDescriptor = serde_json::from_value(serde_json::json!({
+                "deduce": two_entity_writes(),
+                "when": when
+            }))
+            .expect("descriptor parses");
+            descriptor.compile().expect("rule compiles")
+        };
+        let given = cycles("a", &|at| at);
+        for other in [
+            cycles("z", &|at| 11 - at),
+            cycles("m", &|at| (at * 5 + 7) % 12),
+        ] {
+            assert_eq!(given.this(), other.this());
+            assert_eq!(given.encode(), other.encode());
+        }
+        round_trips(&given);
     }
 }

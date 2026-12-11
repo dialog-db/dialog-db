@@ -18,12 +18,10 @@
 //! identity or not, into the format this release writes for it (see
 //! [`dialog_query::rule::body`]): the stored body is retracted by its
 //! bytes and the rule asserted again. After one run every body is in
-//! the format this release writes for its rule, format 4 for a rule of
-//! terms and format 5 for a rule that holds a pattern, which holds the
-//! rule's canonical spelling, so a later retraction finds the body by
-//! encoding the rule. A body in format 4 or 5 under its identity is left
-//! as it is when it is the bytes this release writes for its rule; no
-//! earlier format wrote a pattern, so no body is rewritten into format 5.
+//! the format this release writes, format 6, which holds the rule's
+//! canonical spelling, so a later retraction finds the body by encoding
+//! the rule. A body under its identity is left as it is when it is the
+//! bytes this release writes for its rule.
 //!
 //! The release before this one wrote a typed variable's type, and the
 //! `type` constraint's, as the bit mask of the query's type lattice
@@ -60,6 +58,14 @@
 //! one entity, that of the rule reading in any layer, and one entity may
 //! hold several bodies. Each is reinstalled under its own identity; a
 //! body that belongs under the entity stays, with its indexes.
+//!
+//! The release before this one stored a rule's head as one concept of one
+//! entity, in body format 4 (or 5, holding a pattern). This release
+//! stores a rule's head as a set of writes, in format 6, and its identity
+//! hashes those writes: such a body still decodes, as the writes of its
+//! concept's fields, but under an entity that is not its identity now, so
+//! the rule is inert until the upgrade reinstalls it, in format 6, under
+//! its identity, and withdraws its rule facts from the earlier entity.
 //!
 //! A rule may keep its entity and be stored in another body than an
 //! earlier release wrote for it. The upgrade never deletes a body that

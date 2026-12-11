@@ -1,27 +1,25 @@
-//! Inductive rules: assert head facts when the body matches.
+//! Inductive rules: write their head when the body matches.
 //!
-//! An inductive rule (a.k.a. *effect*) has the same shape as a
-//! [`DeductiveRule`](crate::rule::DeductiveRule) but different
-//! evaluation semantics: instead of yielding tuples on query, it
-//! commits its head as new facts whenever its body produces
-//! bindings. The reactor's fixpoint loop drives evaluation.
+//! An inductive rule (a.k.a. *effect*) is a body and a set of writes
+//! (see [`write`](crate::rule::write)): when a match of the body comes to
+//! hold during a commit, it asserts some facts and retracts others, all
+//! in that commit, the retractions first. A fact one match both retracts
+//! and asserts is asserted. The reactor's fixpoint loop drives
+//! evaluation.
 //!
 //! Compilation reuses the deductive analysis pipeline (planner
-//! ordering, unsatisfiable-premise detection, conclusion-variable
-//! grounding); the inductive variant adds no extra structural
-//! checks today. The two kinds are siblings in the
-//! [`Rule`](crate::rule::Rule) enum so the compile-time error
-//! types ([`TypeError`](crate::TypeError),
+//! ordering, unsatisfiable-premise detection, head-variable grounding).
+//! The two kinds are siblings in the [`Rule`](crate::rule::Rule) enum so
+//! the compile-time error types ([`TypeError`](crate::TypeError),
 //! [`AnalyzerError`](crate::AnalyzerError)) are uniform.
 
-/// Serializable inductive-rule descriptor.
+/// Serializable inductive-rule descriptor, of one concept's head.
 pub mod descriptor;
 
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Entity;
 use crate::error::TypeError;
 use crate::identity;
-use crate::negation::Negation;
 use crate::pattern;
 use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
@@ -30,7 +28,8 @@ use crate::rule::body;
 use crate::rule::canonical::Identity;
 use crate::rule::deductive::SPELLED;
 use crate::rule::reference;
-use crate::rule::{Compile, RuleKind, fmt_rule_schema};
+use crate::rule::write::{self, Borrowed, InduceDescriptor, Writes};
+use crate::rule::{Compile, RuleKind, compile_writes, concluding, fmt_rule_schema};
 use crate::{Environment, Parameters, Proposition};
 use descriptor::InductiveRuleDescriptor;
 use serde::de::Error as _;
@@ -38,53 +37,35 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::sync::Arc;
 
-/// What a firing does with the head's bound facts: assert them into
-/// the next state, or retract them from it. `Retract` is the
-/// consumption polarity — dequeue, mailbox-ack, cascade cleanup — and
-/// requires every head field bound, exactly like `Assert`, to identify
-/// the cells it dissociates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Polarity {
-    /// The head's facts are asserted when the body matches.
-    #[default]
-    Assert,
-    /// The head's facts are retracted when the body matches.
-    Retract,
-}
+pub use crate::rule::write::Polarity;
 
 /// An inductive rule that has passed analysis. Assertion-shaped
 /// sibling of [`DeductiveRule`](crate::rule::DeductiveRule); holds the
 /// analysis and plans per scope.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InductiveRule {
-    /// The narrowed premises, inferred types, and dependency graph
+    /// The narrowed premises, inferred types, dependency graph and head
     /// produced by analysis.
     analysis: AnalyzedRule,
-    /// Whether a firing asserts or retracts the head's facts.
-    polarity: Polarity,
 }
 
 impl Compile for InductiveRule {
     const KIND: RuleKind = RuleKind::Inductive;
 
     fn from_analysis(analysis: AnalyzedRule) -> Self {
-        InductiveRule {
-            analysis,
-            polarity: Polarity::Assert,
-        }
+        InductiveRule { analysis }
     }
 
     fn in_progress(conclusion: ConceptDescriptor, premises: Vec<Premise>) -> Self {
         InductiveRule {
             analysis: AnalyzedRule::in_progress(conclusion, premises),
-            polarity: Polarity::Assert,
         }
     }
 }
 
 impl InductiveRule {
-    /// Analyze a rule from a head concept and body premises into a
-    /// verified, plannable rule with an asserting head. Runs the shared
+    /// Analyze a rule asserting `conclusion`, a concept of one entity
+    /// `this`, from `premises`: one write per field. Runs the shared
     /// analysis pipeline; the only difference from
     /// [`DeductiveRule::new`](crate::rule::DeductiveRule::new) is what
     /// the evaluator does at runtime.
@@ -92,29 +73,39 @@ impl InductiveRule {
         <Self as Compile>::compile(conclusion, premises)
     }
 
-    /// Analyze a rule whose firing *retracts* the head's bound facts —
-    /// the `retract!` notation. Same analysis pipeline and
-    /// fully-bound-head requirement as [`new`](Self::new).
+    /// Analyze a rule whose firing *retracts* the facts of `conclusion`
+    /// the body binds. Every field is bound, as [`new`](Self::new)
+    /// requires.
     pub fn retracting(
         conclusion: ConceptDescriptor,
         premises: Vec<Premise>,
     ) -> Result<Self, TypeError> {
-        Ok(Self::new(conclusion, premises)?.with_polarity(Polarity::Retract))
+        concluding::<Self>(conclusion, Polarity::Retract, premises)
     }
 
-    /// This rule with the given head polarity.
-    pub fn with_polarity(mut self, polarity: Polarity) -> Self {
-        self.polarity = polarity;
-        self
+    /// Analyze a rule making `writes` from `premises`: each write its
+    /// own attribute, entity, value and polarity. One match asserts and
+    /// retracts all of them in one commit, the retractions first.
+    pub fn induce(writes: Writes, premises: Vec<Premise>) -> Result<Self, TypeError> {
+        compile_writes::<Self>(None, writes, premises)
     }
 
-    /// Whether a firing asserts or retracts the head's facts.
-    pub fn polarity(&self) -> Polarity {
-        self.polarity
+    /// The polarity every write of this rule shares, or `None` when it
+    /// both asserts and retracts.
+    pub fn polarity(&self) -> Option<Polarity> {
+        self.writes().polarity()
     }
 
-    /// The concept this rule asserts (or retracts) when its body
-    /// matches.
+    /// The facts this rule asserts and retracts, over the variables its
+    /// body binds as [`analysis`](Self::analysis) holds it.
+    pub fn writes(&self) -> &Writes {
+        self.analysis
+            .writes()
+            .expect("an inductive rule's head is a set of writes")
+    }
+
+    /// The concept this rule's head is shown as: the concept it was
+    /// written against, or the one its writes form.
     pub fn conclusion(&self) -> &ConceptDescriptor {
         &self.analysis.conclusion
     }
@@ -154,46 +145,51 @@ impl InductiveRule {
             .expect("an inductive rule takes its spelling as it compiles")
     }
 
+    /// The canonical writes: every inductive rule has them.
+    fn canonical_writes(&self) -> &Writes {
+        self.spelling()
+            .writes
+            .as_ref()
+            .expect("an inductive rule's spelling is a set of writes")
+    }
+
     /// The rule's identity, from its canonical spelling.
     fn identity(&self) -> Entity {
-        let head = match self.polarity {
-            Polarity::Assert => "assert!",
-            Polarity::Retract => "retract!",
-        };
         let identity = self.spelling();
-        let reference = reference::rule(
-            head,
-            &identity.conclusion,
-            &identity.premises,
-            &identity.reduce,
-        )
-        .expect(SPELLED);
+        let reference =
+            reference::writes_rule("induce", self.canonical_writes(), &identity.premises)
+                .expect(SPELLED);
         identity::entity("rule:", reference)
     }
 
     /// Whether this rule's body is what was stored under `entity`:
     /// `entity` is its identity. Bytes stored under any other entity
     /// are forged, corrupt, or a rule an earlier release stored under
-    /// the hash of its bytes, which stays inert until
+    /// another identity, which stays inert until
     /// `Branch::upgrade_rules` re-installs it under its identity.
     pub fn stored_as(&self, entity: &Entity) -> bool {
         self.this() == *entity
     }
 
-    /// This rule's stored body: its canonical spelling in the current
-    /// body format. Every rule that compiles has one: each premise it
-    /// can hold, a direct attribute read included, has a spelling.
+    /// This rule's stored body: its canonical spelling in the format of
+    /// a set of writes. Every rule that compiles has one: each premise
+    /// it can hold, a direct attribute read included, has a spelling.
     pub fn encode(&self) -> Vec<u8> {
-        let holds_pattern = pattern::held(self.analysis.premises()).is_some();
-        body::encode(holds_pattern, &self.canonical_descriptor()).expect(SPELLED)
+        let spelling = self.spelling();
+        let body = Borrowed::new(
+            RuleKind::Inductive,
+            self.canonical_writes(),
+            &spelling.premises,
+        );
+        body::encode_writes(&body).expect(SPELLED)
     }
 
     /// This rule's content-addressed identity: `rule:` and the base58 of
     /// the merkle reference of its canonical spelling (see
     /// [`reference`](crate::rule::reference)), the same for every
-    /// spelling of the body. The head is keyed `assert!` or `retract!`,
-    /// so an inductive rule never collides with the deductive rule of
-    /// the same body. Every rule that compiles has one.
+    /// spelling of the body and every order of its writes. The head is
+    /// keyed `induce`, so an inductive rule never collides with the
+    /// deductive rule of the same body. Every rule that compiles has one.
     pub fn this(&self) -> Entity {
         self.identity()
     }
@@ -213,64 +209,65 @@ impl InductiveRule {
     }
 
     /// [`read`](Self::read) of a body whose [`Stamp`](body::Stamp) the
-    /// caller has read, which holds the bytes it was read from.
+    /// caller has read, which holds the bytes it was read from. A body in
+    /// the format of a set of writes holds an `induce`; one in an earlier
+    /// format a concept under `assert!` or `retract!`, which is the set
+    /// of writes of its fields.
     pub fn read_stamped(stamp: body::Stamp<'_>) -> Result<Self, body::BodyError> {
-        let descriptor: InductiveRuleDescriptor =
-            body::decode_stamped(stamp).map_err(body::BodyError::Undecodable)?;
-        let rule = descriptor
-            .compile()
-            .map_err(|error| body::BodyError::IllTyped(error.to_string()))?;
+        let compiled = if stamp.format() == Some(body::WRITES_FORMAT) {
+            let descriptor: InduceDescriptor =
+                body::decode_stamped(stamp).map_err(body::BodyError::Undecodable)?;
+            descriptor.compile()
+        } else {
+            let descriptor: InductiveRuleDescriptor =
+                body::decode_stamped(stamp).map_err(body::BodyError::Undecodable)?;
+            descriptor.compile()
+        };
+        let rule = compiled.map_err(|error| body::BodyError::IllTyped(error.to_string()))?;
         body::check_pattern(stamp, || pattern::held(rule.analysis.premises()))
             .map_err(body::BodyError::Undecodable)?;
         Ok(rule)
     }
 
-    /// Round-trip this rule back to its serializable form. The head
-    /// lands in the `assert!` or `retract!` field per this rule's
-    /// polarity.
-    pub fn descriptor(&self) -> InductiveRuleDescriptor {
+    /// This rule as its author spelled it: the body and the writes.
+    pub fn descriptor(&self) -> InduceDescriptor {
         match &self.analysis.authored {
-            Some(authored) => self.describe(&authored.premises),
-            None => self.describe(&self.analysis.premises),
+            Some(authored) => InduceDescriptor::new(self.writes().clone(), &authored.premises),
+            None => InduceDescriptor::new(self.writes().clone(), &self.analysis.premises),
         }
     }
 
-    /// This rule in its canonical spelling, whose encoding its
-    /// identity hashes.
-    pub fn canonical_descriptor(&self) -> InductiveRuleDescriptor {
-        let identity = self.spelling();
-        let mut descriptor = self.describe(&identity.premises);
-        let (assert, retract) = match self.polarity {
-            Polarity::Assert => (Some(identity.conclusion.clone()), None),
-            Polarity::Retract => (None, Some(identity.conclusion.clone())),
-        };
-        descriptor.assert = assert;
-        descriptor.retract = retract;
-        descriptor
-    }
-
-    fn describe(&self, premises: &[Premise]) -> InductiveRuleDescriptor {
-        let mut when = Vec::new();
-        let mut unless = Vec::new();
-
-        for premise in premises {
-            match premise {
-                Premise::Assert(proposition) => when.push(proposition.clone()),
-                Premise::Unless(Negation(proposition)) => unless.push(proposition.clone()),
-            }
+    /// This rule as a release before writes spelled it, as the author
+    /// spelled it: its concept under `assert!` or `retract!`. `None` for
+    /// a rule no such spelling holds: one that both asserts and retracts,
+    /// or writes about more than one entity.
+    pub fn concept_descriptor(&self) -> Option<InductiveRuleDescriptor> {
+        if !self.analysis.shaped {
+            return None;
         }
-
-        let (assert, retract) = match self.polarity {
-            Polarity::Assert => (Some(self.conclusion().clone()), None),
-            Polarity::Retract => (None, Some(self.conclusion().clone())),
+        let premises = match &self.analysis.authored {
+            Some(authored) => &authored.premises,
+            None => &self.analysis.premises,
         };
-        InductiveRuleDescriptor {
+        let (when, unless) = write::split(premises);
+        let head = Some(self.conclusion().clone());
+        let (assert, retract) = match self.polarity()? {
+            Polarity::Retract => (None, head),
+            Polarity::Assert => (head, None),
+        };
+        Some(InductiveRuleDescriptor {
             description: None,
             assert,
             retract,
             when,
             unless,
-        }
+        })
+    }
+
+    /// This rule in its canonical spelling, whose encoding its identity
+    /// hashes and its body stores.
+    pub fn canonical_descriptor(&self) -> InduceDescriptor {
+        InduceDescriptor::new(self.canonical_writes().clone(), &self.spelling().premises)
     }
 }
 
@@ -280,10 +277,22 @@ impl Serialize for InductiveRule {
     }
 }
 
+/// An inductive rule as it is read: a set of writes under `induce`, or
+/// one concept's head under `assert!` or `retract!`.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Spelled {
+    Writes(InduceDescriptor),
+    Concept(InductiveRuleDescriptor),
+}
+
 impl<'de> Deserialize<'de> for InductiveRule {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let definition = InductiveRuleDescriptor::deserialize(deserializer)?;
-        definition.compile().map_err(D::Error::custom)
+        match Spelled::deserialize(deserializer)? {
+            Spelled::Writes(descriptor) => descriptor.compile(),
+            Spelled::Concept(descriptor) => descriptor.compile(),
+        }
+        .map_err(D::Error::custom)
     }
 }
 
@@ -414,7 +423,7 @@ mod tests {
         let retracting = spelled("retract!", "t");
         assert_ne!(retracting.encode(), a.encode());
         let decoded = InductiveRule::decode(&retracting.encode()).expect("the body decodes");
-        assert_eq!(decoded.polarity(), Polarity::Retract);
+        assert_eq!(decoded.polarity(), Some(Polarity::Retract));
         assert_eq!(decoded.this(), retracting.this());
     }
 

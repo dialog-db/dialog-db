@@ -2868,28 +2868,30 @@ impl<'a> QueryEnv<'a> {
         Ok(resolved)
     }
 
-    /// The head of `rule` re-spelled onto the attribute concept
-    /// `attribute`, cached on the first line by content address.
+    /// The heads of `rule` re-spelled onto the attribute concept
+    /// `attribute`, cached on the first line by content address: one per
+    /// write of the relation, which a rule writing it about two entities
+    /// makes twice.
     fn head_for(
         &self,
         rule: &DeductiveRule,
         on: &Entity,
-    ) -> Result<Option<DeductiveRule>, EvaluationError> {
+    ) -> Result<Arc<[DeductiveRule]>, EvaluationError> {
         let cache = self
             .sources
             .first()
             .map(|source| source.as_view().rule_cache());
         let identity = rule.compiled_identity();
         if let (Some(cache), Some(identity)) = (&cache, &identity)
-            && let Some(head) = cache.head(identity, on)
+            && let Some(heads) = cache.head(identity, on)
         {
-            return Ok(Some(head));
+            return Ok(heads);
         }
-        let head = head_onto(rule, on)?;
-        if let (Some(cache), Some(identity), Some(head)) = (cache, identity, &head) {
-            cache.record_head(identity, on.clone(), head.clone());
+        let heads: Arc<[DeductiveRule]> = head_onto(rule, on)?.into();
+        if let (Some(cache), Some(identity)) = (cache, identity) {
+            cache.record_head(identity, on.clone(), heads.clone());
         }
-        Ok(head)
+        Ok(heads)
     }
 
     /// Whether some rule derives the relation `the` names, as
@@ -2990,9 +2992,9 @@ impl<'a> QueryEnv<'a> {
             ));
             if let Some(on) = derives_keys(&single).into_iter().next() {
                 for (rule, installed) in self.resolve_rules(Index::Deriving, &on, skipped).await? {
-                    if let Some(head) = self.head_for(&rule, &on)? {
+                    for head in self.head_for(&rule, &on)?.iter().cloned() {
                         note(&head);
-                        bundle.install_at(head, installed);
+                        bundle.install_at(head, installed.clone());
                     }
                 }
             }

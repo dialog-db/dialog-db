@@ -40,10 +40,11 @@ pub fn conclusion_attr() -> CorpusRelation {
     the!("dialog.rule/conclusion").into()
 }
 
-/// The `dialog.rule/induces` index attribute — the inductive sibling of
-/// `dialog.rule/conclusion`, kept separate so deductive resolution never
-/// hydrates (and discards) inductive rules concluding a queried
-/// concept.
+/// The `dialog.rule/induces` index attribute: one claim per relation an
+/// inductive rule's writes assert or retract, valued `on:<domain>/<name>`
+/// (see [`induces_entities`]). Kept apart from the deductive indexes so
+/// deductive resolution never hydrates (and discards) an inductive
+/// rule.
 pub fn induces_attr() -> CorpusRelation {
     the!("dialog.rule/induces").into()
 }
@@ -228,8 +229,18 @@ fn premise_trigger_entities<'p>(
 /// premises are indexed because a *retraction* can newly enable a rule
 /// (the guard it failed on clears).
 pub fn on_entities(rule: &InductiveRule) -> BTreeSet<Entity> {
-    let descriptor = rule.descriptor();
+    let descriptor = rule.descriptor().induce;
     premise_trigger_entities(descriptor.when.iter().chain(descriptor.unless.iter()))
+}
+
+/// The head-index entities for an inductive rule: one per relation any
+/// of its writes asserts or retracts, the reach entity a relation's
+/// `on` key is. Stored as `dialog.rule/induces`.
+pub fn induces_entities(rule: &InductiveRule) -> BTreeSet<Entity> {
+    rule.writes()
+        .iter()
+        .filter_map(|(_, write)| Reach::of(write.the()).on_entity())
+        .collect()
 }
 
 /// The reverse-index entities for a deductive rule's body: one per
@@ -358,12 +369,14 @@ impl Statement for &InductiveRule {
             Value::Bytes(self.encode()),
             dialog_corpus::Cardinality::Many,
         );
-        update.associate(
-            induces_attr(),
-            rule_entity.clone(),
-            Value::Entity(self.conclusion().this()),
-            dialog_corpus::Cardinality::Many,
-        );
+        for induces in induces_entities(self) {
+            update.associate(
+                induces_attr(),
+                rule_entity.clone(),
+                Value::Entity(induces),
+                dialog_corpus::Cardinality::Many,
+            );
+        }
         for on in on_entities(self) {
             update.associate(
                 on_attr(),
@@ -381,11 +394,9 @@ impl Statement for &InductiveRule {
             rule_entity.clone(),
             Value::Bytes(self.encode()),
         );
-        update.dissociate(
-            induces_attr(),
-            rule_entity.clone(),
-            Value::Entity(self.conclusion().this()),
-        );
+        for induces in induces_entities(self) {
+            update.dissociate(induces_attr(), rule_entity.clone(), Value::Entity(induces));
+        }
         for on in on_entities(self) {
             update.dissociate(on_attr(), rule_entity.clone(), Value::Entity(on));
         }

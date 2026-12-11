@@ -32,6 +32,57 @@ pub enum TypeError {
     #[error("An inductive rule must have an `assert!` or `retract!` head")]
     MissingHead,
 
+    /// A rule writes nothing: its head is an empty set of writes.
+    #[error("A rule must write at least one fact")]
+    NoWrites,
+
+    /// A deductive rule retracts: a deduction holds while its match
+    /// holds and is never kept, so retracting one does nothing.
+    #[error("A deductive rule concludes facts and retracts none")]
+    RetractInDeduction,
+
+    /// A write's term is not one a write can hold: the entity a write
+    /// is about is a variable or an entity, and a key a variable or a
+    /// text.
+    #[error("The write of {the} holds {term} as its {slot}, which is no {expected}")]
+    WriteTerm {
+        /// The relation written.
+        the: String,
+        /// The slot: `of` or `key`.
+        slot: String,
+        /// What the slot holds.
+        term: String,
+        /// What it must be.
+        expected: String,
+    },
+
+    /// Two assertions of one head write one cell of cardinality one
+    /// (one relation, entity, key and layer) with values that are not
+    /// one term: one match would write two values where the cell holds
+    /// one.
+    #[error("The writes of {the} about {of} hold {is} and {other}, and the cell holds one value")]
+    ConflictingWrites {
+        /// The relation written.
+        the: String,
+        /// The entity term both writes are about.
+        of: String,
+        /// The value of one write.
+        is: String,
+        /// The value of the other.
+        other: String,
+    },
+
+    /// A write's key is missing or misplaced: a write into a keyed
+    /// collection names the key of its entry, and a write of one
+    /// relation names none.
+    #[error("The write of {the} {reason}")]
+    WriteKey {
+        /// The relation written.
+        the: String,
+        /// What is wrong.
+        reason: String,
+    },
+
     /// A binding has the wrong type.
     #[error("Expected binding \"{binding}\" with {expected} type, instead got {actual}")]
     TypeMismatch {

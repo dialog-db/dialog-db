@@ -158,10 +158,14 @@ fn it_renames_nothing_where_there_is_no_variable() {
 }
 
 /// An error the caller's spelling gives ends the labelling with that
-/// error.
+/// error. The spelling is asked only to compare two candidate namings,
+/// so the variables here are interchangeable.
 #[dialog_common::test]
 fn it_ends_with_the_error_its_spelling_gives() {
-    let atoms = [atom("edge", &[("from", "a"), ("to", "b")])];
+    let atoms = [
+        atom("edge", &[("from", "a")]),
+        atom("edge", &[("from", "b")]),
+    ];
     let result = labelling(
         &locals(&atoms),
         &atoms,

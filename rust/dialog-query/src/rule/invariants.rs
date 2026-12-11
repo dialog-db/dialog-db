@@ -16,7 +16,7 @@ use crate::negation::Negation;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::proposition::attribute::tests::every_read;
-use crate::rule::body::{TERMS_FORMAT, format_of};
+use crate::rule::body::{WRITES_FORMAT, format_of};
 use crate::rule::deductive::DeductiveRule;
 use crate::rule::deductive::descriptor::DeductiveRuleDescriptor;
 use crate::rule::inductive::InductiveRule;
@@ -229,8 +229,8 @@ fn every_rule_reading_an_attribute_is_stored_under_its_identity() {
         assert_stored_deductive(&format!("deduce {name}"), &deductive);
         assert_eq!(
             format_of(&deductive.encode()),
-            Some(TERMS_FORMAT),
-            "{name}: a rule reading an attribute is written in the format of terms"
+            Some(WRITES_FORMAT),
+            "{name}: a rule reading an attribute is written as a set of writes"
         );
         let asserting = InductiveRule::new(probe(), grid_body(read.clone()))
             .unwrap_or_else(|error| panic!("{name}: compiles as an inductive rule: {error}"));
