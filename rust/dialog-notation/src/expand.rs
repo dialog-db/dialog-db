@@ -3703,12 +3703,12 @@ impl Expander {
                     operand.clone(),
                 ));
             }
-            // `(notation/read text: ?s at: ?n …)` and `notation/analyze`,
+            // `(syntax/read text: ?s at: ?n …)` and `syntax/analyze`,
             // whose code is the notation's, kept by a label a `/` cannot
-            // be in: `notation.read`.
+            // be in: `syntax.read`.
             if let Some(name) = word
                 .as_deref()
-                .filter(|word| [crate::supplied::READ, crate::supplied::ANALYZE].contains(word))
+                .filter(|word| crate::supplied::NAMES.contains(word))
                 && !self.concepts.contains(name)
                 && let Syntax::Application(_, operand) = &tree
             {
@@ -5972,6 +5972,7 @@ mod tests {
                 THIS,
                 POSITION,
                 crate::supplied::READ,
+                crate::supplied::EXPAND,
                 crate::supplied::ANALYZE,
                 crate::primitive::QUOTE,
                 crate::select::COLLECT,

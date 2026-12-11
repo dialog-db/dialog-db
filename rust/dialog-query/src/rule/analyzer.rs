@@ -43,7 +43,7 @@ use crate::rule::RuleKind;
 use crate::rule::canonical::Identity;
 use crate::rule::types::TypeEnv;
 use crate::rule::write::Writes;
-use crate::supplied::{ANALYZE, READ};
+use crate::supplied::{ANALYZE, EXPAND, READ};
 use crate::term::Term;
 use crate::type_system::unifier::Context;
 use crate::type_system::{Primitive, Type as Kind};
@@ -527,9 +527,10 @@ pub(crate) fn analyze_head(
             Premise::Assert(proposition) | Premise::Unless(Negation(proposition)) => proposition,
         };
         match proposition {
-            Proposition::Formula(FormulaQuery::NotationRead(_)) => Some(READ),
+            Proposition::Formula(FormulaQuery::SyntaxRead(_)) => Some(READ),
+            Proposition::Formula(FormulaQuery::SyntaxExpand(_)) => Some(EXPAND),
             Proposition::Resolver(resolver)
-                if matches!(**resolver, ResolverQuery::NotationAnalyze(_)) =>
+                if matches!(**resolver, ResolverQuery::SyntaxAnalyze(_)) =>
             {
                 Some(ANALYZE)
             }

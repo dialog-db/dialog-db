@@ -41,6 +41,104 @@ Why: through the bare branch, a select or view naming a layer the
 document had declared and written into answered nothing, and said
 nothing about why.
 
+### A query asks what a form expands to, `syntax/expand`
+
+[#997](https://github.com/dialog-db/dialog-db/pull/997). The engine
+declares a third formula whose code the notation supplies:
+`syntax/expand`, a form as data in, what the rules about syntax of the
+prelude expand it to out. It is the expand phase as a relation a query
+asks, after `syntax/read`: a text in, its forms, and each form's
+expansion, in one query.
+
+What this changes for you:
+
+- New: `(syntax/expand tree: ?t expanded: ?e said: ?r)`. `tree` is the
+  form as data, as `syntax/read` gives it. Each tree gives one row:
+  `expanded`, a list of the forms it expands to, each as data, the claim
+  it declares beside its rule (a `concept` written in full) and then its
+  core form, `(deduce {…})` or `(induce {…})`; and `said`, a list of what
+  is refused of it, each a record of `code`, `message` and `path`.
+- A refusal is a row, not a failure of the query: `expanded` is empty
+  and `said` holds it, its `path` the way into the form to the part
+  refused. A value that is no form is said to be one, code `read`. A
+  form no rule of the prelude applies to and that is no core form, a
+  `select` or a `query`, expands to nothing, with nothing said.
+- It expands by the prelude alone. A rule about syntax a document
+  defines is not read, so a form only such a rule expands gives nothing.
+- New in `dialog_query::supplied`: the constant `EXPAND`, the trait
+  `SyntaxExpand`, the premise `SyntaxExpandQuery`
+  (`FormulaQuery::SyntaxExpand`) and `supply_expand` (hidden from the
+  docs, as `supply_read` is). `dialog_notation::supplied::supply` now
+  supplies it beside the reader and the analyzer.
+- As `syntax/read`: a document asks it in a `select`, or a `query` a
+  select asks; a rule holding it is refused (`TypeError::SuppliedInRule`,
+  and `Error::Refused` in a document); asked where nothing is supplied it
+  fails with `EvaluationError::Unsupplied`; a row that breaks its cells
+  fails with `MistypedOutput`, `MissingOutput` or `UndeclaredOutput`.
+  `syntax/expand` is a word of the notation: no concept or query may be
+  declared under it.
+- `FormulaQuery` has a new variant, so an exhaustive `match` outside the
+  crate needs the arm.
+
+Why: the maintainer, 2026-12-08, asked for the phases as formulas a
+query can ask, in the family of `syntax/read`. Expansion by the prelude
+is a function of the form alone, so its rows are what its input says
+and nothing held in memory. Resolving needs the claims in force, which
+are not facts on a branch yet, and is not offered until they are.
+
+#### Compatibility and migration
+
+- Nothing a replica stores or syncs changes. No rule may hold the
+  formula, so none is stored; an older release does not know the name.
+
+### The phases a query asks are `syntax/read` and `syntax/analyze`
+
+[#997](https://github.com/dialog-db/dialog-db/pull/997). The engine's
+formula `notation/read` is renamed `syntax/read`, and its resolver
+`notation/analyze` is renamed `syntax/analyze`: the same cells, the
+same rows, the notation's code behind them. With `syntax/expand`, every
+phase a query can ask is named in one family. `syntax/analyze` is still
+temporary: it analyzes against the definitions held in memory by the
+analyzer given to `supply`, not the branch's.
+
+What this changes for you:
+
+- A premise asking them is `{"assert": "syntax/read", "where": {…}}`
+  and `{"assert": "syntax/analyze", "where": {…}}`; a document writes
+  `(syntax/read text: ?s at: ?n tree: ?t)`. The names `notation/read`
+  and `notation/analyze` are no longer the engine's: a premise of
+  either does not deserialize, and a document writing `notation/read`
+  is refused with `Error::Refused`: it names no concept and no
+  attribute.
+- Renamed in `dialog_query::supplied`: the traits `NotationRead` and
+  `NotationAnalyze` are `SyntaxRead` and `SyntaxAnalyze`, the premises
+  `NotationReadQuery` and `NotationAnalyzeQuery` are `SyntaxReadQuery`
+  and `SyntaxAnalyzeQuery`, `FormulaQuery::NotationRead` is
+  `FormulaQuery::SyntaxRead` and `ResolverQuery::NotationAnalyze` is
+  `ResolverQuery::SyntaxAnalyze`. The constants `READ` and `ANALYZE`
+  keep their names and hold the new ones. `EvaluationError::Unsupplied`,
+  `TypeError::SuppliedInRule` and the output errors name the new ones.
+- `syntax/read` and `syntax/analyze` are words of the notation, as the
+  old names were: no concept or query may be declared under them.
+
+Why: the maintainer, 2026-12-08: "Should be syntax/read not
+notation/read." The phases of the notation are relations over syntax a
+query asks; `notation/analyze` followed, by the supervising session's
+call on his behalf the same day, so that no phase keeps the old prefix.
+
+#### Compatibility and migration
+
+- Nothing a replica stores or syncs holds either old name, so nothing
+  is rewritten and no alias is kept. Neither name was ever in a
+  release. A rule holding either was refused when compiled
+  (`TypeError::SuppliedInRule`) and a transaction writing one refused
+  with `CommitError::InvalidRule`, so no stored rule names them; a
+  query asking them, a premise query or a document's `query`, is asked
+  with no rule and kept in memory, never written. Text a branch holds
+  as data that spells `(notation/read …)`, a notebook cell's source, is
+  data: applied again, it is refused as naming no concept, and is fixed
+  by writing `syntax/read`.
+
 ### A deduced field of no declared type that may be missing is read back where it is absent
 
 [#993](https://github.com/dialog-db/dialog-db/pull/993)
@@ -1612,7 +1710,7 @@ Why: the notation is to reach storage only through traits the repository impleme
 
 [#773](https://github.com/dialog-db/dialog-db/pull/773). Where a value
 stands, `'(todo ?t title: "x")` is the form as data: the value
-`notation/read` gives as the tree of that text, equal to it by content.
+`syntax/read` gives as the tree of that text, equal to it by content.
 It was the list of what the parentheses held.
 
 What this changes for you:
@@ -1629,31 +1727,31 @@ What this changes for you:
 Why: the maintainer, 2026-11-26: both quotes as a Lisp user expects them,
 and `[ ]` the only spelling of a list (`design/macros/design-quote.md`).
 
-### The notation supplies its reader to `notation/read`, and a document asks it in a `select`
+### The notation supplies its reader to `syntax/read`, and a document asks it in a `select`
 
 [#773](https://github.com/dialog-db/dialog-db/pull/773). The engine declares
-`notation/read` and `notation/analyze` (#900); the notation now supplies
+`syntax/read` and `syntax/analyze` (#900); the notation now supplies
 their code. `dialog_notation::supplied::supply(env, analyzer)` holds, in the
 environment queries run in, the crate's reader, and an analyzer over the
 definitions `analyzer` holds now.
 
 What this changes for you:
 
-- `notation/read` of a text answers a row a form the parser reads: `at`,
+- `syntax/read` of a text answers a row a form the parser reads: `at`,
   `tree` (the form as data) and its range, a line and a character from
   zero, the character in UTF-16 units, as an editor speaking LSP counts it.
 - A document asks it in a `select`, or a `query` a select asks:
-  `(notation/read text: ?s at: ?n start-line: ?l)`. A select kept standing
+  `(syntax/read text: ?s at: ?n start-line: ?l)`. A select kept standing
   answers again as the texts change. A rule, a write's premises and a
   view's layer holding it are refused with `Error::Refused`, saying it is
   asked in a `select` alone.
-- `notation/analyze` answers what the notation says of a document's forms,
+- `syntax/analyze` answers what the notation says of a document's forms,
   read together, a row a thing said, `at` naming the form. It is
   temporary: it analyzes against the definitions the analyzer given to
   `supply` held, in memory, not the branch's, and reads nothing through
   the engine's `Facts`. A document asking it is refused with
   `Error::Unsupported`: nothing a document writes can build its `forms`.
-- `notation/read` and `notation/analyze` are words of the notation: no
+- `syntax/read` and `syntax/analyze` are words of the notation: no
   concept or query may be declared under them.
 
 Why: a notebook cell reads its own text and what is said of it with an
@@ -4049,11 +4147,11 @@ What this changes for you:
   `elected_attributes_of_body`, the discovery over one. `body` defaults to
   `None`, so no other query changes.
 - A premise query that names no entity, or holds a resolver premise
-  (`notation/analyze` and the `tree/*` resolvers read through the
+  (`syntax/analyze` and the `tree/*` resolvers read through the
   environment), is still evaluated again whole.
 
-Why: a premise query is how a view asks `notation/read` and
-`notation/analyze`, which no rule may hold, so a view over parsed text
+Why: a premise query is how a view asks `syntax/read` and
+`syntax/analyze`, which no rule may hold, so a view over parsed text
 paid a whole evaluation on every commit that touched what it read, where
 the same body as a rule paid for the entities that changed.
 
@@ -4480,12 +4578,12 @@ What this changes for you:
 Why: a rule that would not compile is refused when it is asserted, and
 writing its facts by hand is asserting it.
 
-### The engine declares `notation/read` and `notation/analyze`, and a dialog crate supplies their code
+### The engine declares `syntax/read` and `syntax/analyze`, and a dialog crate supplies their code
 
 [#900](https://github.com/dialog-db/dialog-db/pull/900), in place of
 [#894](https://github.com/dialog-db/dialog-db/pull/894). The engine now
-declares two more by name and by their cells: a formula `notation/read`
-(a text in, a row a form out) and a resolver `notation/analyze` (a
+declares two more by name and by their cells: a formula `syntax/read`
+(a text in, a row a form out) and a resolver `syntax/analyze` (a
 document's forms in, at once, a row a thing said of one of them out,
 its `at` naming which). Their implementation is not the
 engine's. The notation supplies it to the environment a query runs in,
@@ -4494,27 +4592,27 @@ in a query of premises that no rule holds.
 
 What this changes for you:
 
-- New: `dialog_query::supplied`, with the traits `NotationRead` and
-  `NotationAnalyze`, `supply_read` and `supply_analyze` (hidden from the
+- New: `dialog_query::supplied`, with the traits `SyntaxRead` and
+  `SyntaxAnalyze`, `supply_read` and `supply_analyze` (hidden from the
   docs, for dialog's own crates alone: what they hold is what every
   query through that environment means by the name), the premises
-  `NotationReadQuery` (`FormulaQuery::NotationRead`) and
-  `NotationAnalyzeQuery` (`ResolverQuery::NotationAnalyze`), and `Facts`,
+  `SyntaxReadQuery` (`FormulaQuery::SyntaxRead`) and
+  `SyntaxAnalyzeQuery` (`ResolverQuery::SyntaxAnalyze`), and `Facts`,
   the reads an analyzer makes through the query's environment.
 - New: `dialog_query::query::{PremiseQuery, PremiseRow}`, a query of
   premises planned as a rule's body is and asked with no rule. It needs
   no entity: its rows are the values it selects, and the entity a
   variable binds only when asked with `.this(variable)`
   (`PremiseRow::entity`, `values`, `get`). So
-  `notation/read` of a constant text, alone, answers on a branch holding
+  `syntax/read` of a constant text, alone, answers on a branch holding
   nothing. A selected variable a row binds to no value is absent from
   that row.
   `TypeError::UnselectedVariable` refuses one that selects what no
   premise binds.
-- `notation/analyze`'s `forms` is a list, the document's forms in the
+- `syntax/analyze`'s `forms` is a list, the document's forms in the
   order written, refused as `TypeError::KindMismatch` when a premise
   gives it a constant that is not one. No fold builds an ordered list
-  from rows, so a query cannot gather it from `notation/read`'s rows:
+  from rows, so a query cannot gather it from `syntax/read`'s rows:
   the caller gives it, a constant or a list a fact holds.
 - A premise asking either where the environment holds no implementation
   fails the query with `EvaluationError::Unsupplied`, naming it, before
@@ -4549,7 +4647,7 @@ replica lacking an implementation judges such a rule at rule assembly.
 #### Compatibility and migration
 
 - Nothing a replica stores or syncs changes. A rule written as data can
-  name `notation/read` or `notation/analyze`, which now read back, but
+  name `syntax/read` or `syntax/analyze`, which now read back, but
   every rule holding one is refused when it is compiled, so none is
   stored. An older release does not know either name.
 

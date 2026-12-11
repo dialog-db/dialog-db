@@ -495,7 +495,7 @@ pub fn declarable(name: &str) -> bool {
 /// fails when the notation defines a word this lacks, or this holds one
 /// it does not define. A concept, a command or a query declared under one would
 /// shadow what the notation means by it, so none may be.
-pub const FORMS: [&str; 36] = [
+pub const FORMS: [&str; 37] = [
     "concept",
     "claim",
     "deduce",
@@ -524,8 +524,9 @@ pub const FORMS: [&str; 36] = [
     "call",
     "required",
     "dialog/position",
-    "notation/read",
-    "notation/analyze",
+    "syntax/read",
+    "syntax/expand",
+    "syntax/analyze",
     "count",
     "count-distinct",
     "sum",

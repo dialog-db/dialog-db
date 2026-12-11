@@ -6,9 +6,9 @@
 - A backtick is the form as data, with `~?x` replaced by the value `?x` is bound to, and `~@` splicing if it comes for free.
 - `[ ]` is the only spelling of a list.
 
-The type, the coordinating session's call, which he delegated: a quoted form is the value `notation/read` gives for that text.
+The type, the coordinating session's call, which he delegated: a quoted form is the value `syntax/read` gives for that text.
 
-**Built, 2026-11-30**, the quote alone (`'`), from #911's change to the walker and nothing else of #911: `compile.rs` (`shape`) takes a quoted form where a value stands to the form's own value, `Syntax::value`. Pinned by `it_reads_a_quoted_form_as_the_form_as_data` (`tests/notation.rs`): a quoted form kept joins `notation/read`'s tree of the same text; its `?t` is literal; `'(1 2 3)` and `[1 2 3]` do not match each other; a quote holds one form. The syntax-quote, a backtick with `~`, is not built.
+**Built, 2026-11-30**, the quote alone (`'`), from #911's change to the walker and nothing else of #911: `compile.rs` (`shape`) takes a quoted form where a value stands to the form's own value, `Syntax::value`. Pinned by `it_reads_a_quoted_form_as_the_form_as_data` (`tests/notation.rs`): a quoted form kept joins `syntax/read`'s tree of the same text; its `?t` is literal; `'(1 2 3)` and `[1 2 3]` do not match each other; a quote holds one form. The syntax-quote, a backtick with `~`, is not built.
 
 ## What changes from today
 
@@ -21,11 +21,11 @@ To migrate, every list written `'( )` becomes `[ ]`. Done for the tests that too
 
 ## The value a quoted form is
 
-It is what `notation/read` gives under `tree` for the same text: `Syntax::value` of the tree, a composite. It is a plain value, not an entity, and nothing of it is stored by quoting.
+It is what `syntax/read` gives under `tree` for the same text: `Syntax::value` of the tree, a composite. It is a plain value, not an entity, and nothing of it is stored by quoting.
 
 - **Equal by content.** Two composites are equal when their trees are. A tree holds no source positions: spans, the order labels were written in, whether `of:` was written, and comments are kept beside it, in `Written`. So `'(todo ?t)` equals the read of `"(todo ?t)"` wherever that text stands, and `'(todo of: ?t)` equals `'(todo ?t)`.
 - **Its type in a query** is the composite's, a map. No line can say so today: the eight types a line takes (`primitive::TYPES`) are scalars, so a field that holds a form is read untyped. Whether a line can say "a composite", or "a form", is open.
-- **What takes it.** `notation/analyze` takes a form, so a quoted form can be analyzed without parsing, and later evaluated. Evaluating one from a rule waits on rules holding the supplied formulas (`crate::supplied` in dialog-query).
+- **What takes it.** `syntax/analyze` takes a form, so a quoted form can be analyzed without parsing, and later evaluated. Evaluating one from a rule waits on rules holding the supplied formulas (`crate::supplied` in dialog-query).
 
 ## Syntax-quote
 

@@ -93,6 +93,10 @@ Proposed by the agent, not decided: this table; that order is held a node and no
 
 **Decision:** how a notebook cell parses a text, gets its diagnostics and gets completions with ordinary `select`s, and what dialog-query needs for that. **For:** the maintainer, 2026-11-26: "I also want us to manifest LSP we talked about through query engine … it would not be a separate thing but rather leverage regular queries utilizing formulas and resolvers to do it." It is his decision of 2026-11-12 (claims: "every phase is available to the query engine"), decided and not built. **Not decided:** the matrix below, for the maintainer.
 
+**Renamed, 2026-12-08, by the maintainer:** "Should be syntax/read not notation/read." The formula written `notation/read` below is `syntax/read` in the code, the same cells; the text below keeps the name it had when it was written. **And, 2026-12-08, the supervising session's call on his behalf:** `notation/analyze` is `syntax/analyze`, so every phase a query asks is in one `syntax/…` family; it is still the temporary analysis over in-memory definitions described below.
+
+**Built, 2026-12-08: `syntax/expand`.** The expand phase by the prelude alone, a formula: `tree` in, one row out, `expanded` (the claim a form declares, then its core form, each as data) and `said` (a refusal, a record of `code`, `message`, `path`). A refusal is a row, as `syntax/analyze` says one, so a query over many texts answers for each. It is the one phase after read that is a function of its input alone today: resolving needs the claims in force, compiling and showing back need a primitive form or an engine rule as a value, which the "three typed names" proposal below leaves open (`rust/dialog-notation/src/supplied.rs`, `tests/supplied.rs`).
+
 ### What the code is today
 
 Read at `87e56fdc0`; facts unless marked.

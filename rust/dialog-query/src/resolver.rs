@@ -79,7 +79,7 @@ use crate::error::EvaluationError;
 use crate::formula::cell::Cells;
 use crate::query::Application;
 use crate::selection::{Match, Selection};
-use crate::supplied::{ANALYZE, ANALYZE_CELLS, NotationAnalyzeQuery};
+use crate::supplied::{ANALYZE, ANALYZE_CELLS, SyntaxAnalyzeQuery};
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
@@ -303,11 +303,11 @@ pub enum ResolverQuery {
     /// Resolver `tree/value`.
     #[serde(rename = "tree/value")]
     TreeValue(TreeValueQuery),
-    /// Resolver `notation/analyze`: declared here, its implementation
+    /// Resolver `syntax/analyze`: declared here, its implementation
     /// supplied by the notation through the environment
     /// ([`crate::supplied`]). No rule may hold it.
-    #[serde(rename = "notation/analyze")]
-    NotationAnalyze(NotationAnalyzeQuery),
+    #[serde(rename = "syntax/analyze")]
+    SyntaxAnalyze(SyntaxAnalyzeQuery),
 }
 
 /// One slot of a row a resolver yields: the term it binds, and its
@@ -323,7 +323,7 @@ impl ResolverQuery {
             Self::TreeEntry(_) => "tree/entry",
             Self::TreeBlock(_) => "tree/block",
             Self::TreeValue(_) => "tree/value",
-            Self::NotationAnalyze(_) => ANALYZE,
+            Self::SyntaxAnalyze(_) => ANALYZE,
         }
     }
 
@@ -335,7 +335,7 @@ impl ResolverQuery {
             Self::TreeEntry(_) => &TREE_ENTRY_CELLS,
             Self::TreeBlock(_) => &TREE_BLOCK_CELLS,
             Self::TreeValue(_) => &TREE_VALUE_CELLS,
-            Self::NotationAnalyze(_) => &ANALYZE_CELLS,
+            Self::SyntaxAnalyze(_) => &ANALYZE_CELLS,
         }
     }
 
@@ -352,7 +352,7 @@ impl ResolverQuery {
             Self::TreeEntry(query) => &query.of,
             Self::TreeBlock(query) => &query.of,
             Self::TreeValue(query) => &query.of,
-            Self::NotationAnalyze(query) => query.forms(),
+            Self::SyntaxAnalyze(query) => query.forms(),
         }
     }
 
@@ -377,7 +377,7 @@ impl ResolverQuery {
             Self::TreeEntry(query) => query.parameters(),
             Self::TreeBlock(query) => query.parameters(),
             Self::TreeValue(query) => query.parameters(),
-            Self::NotationAnalyze(query) => query.terms().clone(),
+            Self::SyntaxAnalyze(query) => query.terms().clone(),
         }
     }
 
@@ -391,7 +391,7 @@ impl ResolverQuery {
             Self::TreeEntry(query) => query.replace(terms),
             Self::TreeBlock(query) => query.replace(terms),
             Self::TreeValue(query) => query.replace(terms),
-            Self::NotationAnalyze(query) => query.replace(terms),
+            Self::SyntaxAnalyze(query) => query.replace(terms),
         }
         renamed
     }
@@ -438,7 +438,7 @@ impl ResolverQuery {
         try_stream! {
             // A declared resolver whose implementation another crate
             // supplies reads no node: it is asked of that implementation.
-            if let ResolverQuery::NotationAnalyze(query) = &resolver {
+            if let ResolverQuery::SyntaxAnalyze(query) = &resolver {
                 for await row in query.clone().evaluate(env, selection) {
                     yield row?;
                 }
@@ -636,7 +636,7 @@ impl ResolverQuery {
             // Read through the blob store in `evaluate`, not as a node.
             Self::TreeValue(_) => Vec::new(),
             // Asked of its implementation in `evaluate`, never a node.
-            Self::NotationAnalyze(_) => Vec::new(),
+            Self::SyntaxAnalyze(_) => Vec::new(),
         };
         rows(base, projected)
     }

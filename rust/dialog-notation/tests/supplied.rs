@@ -1,6 +1,6 @@
 //! The notation's code for the formulas the engine declares and a crate
-//! of dialog's own supplies (`dialog_query::supplied`): `notation/read`,
-//! the crate's reader, and `notation/analyze`, for now its analyzer over
+//! of dialog's own supplies (`dialog_query::supplied`): `syntax/read`,
+//! the crate's reader, `syntax/expand`, expansion by the prelude, and `syntax/analyze`, for now its analyzer over
 //! the definitions it holds in memory. Supplied to a query's environment
 //! with [`supply`], read is asked by a document's `select` over texts a
 //! branch holds, a row a form, each place in an editor's terms, a line
@@ -13,15 +13,17 @@
 use anyhow::Result;
 use dialog_corpus::{Composite, Value};
 use dialog_notation::live::Live;
+use dialog_notation::phase::Rules;
 use dialog_notation::supplied::supply;
 use dialog_notation::{
-    Analyzer, Answer, Applied, ApplyError, Error, Selection, Step, apply, check, compile_with,
-    parse,
+    Analyzer, Answer, Applied, ApplyError, Error, Segment, Selection, Step, apply, check,
+    compile_with, parse,
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
+use dialog_query::error::{EvaluationError, TypeError};
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
-use dialog_query::supplied::{NotationAnalyzeQuery, NotationReadQuery};
+use dialog_query::supplied::{SyntaxAnalyzeQuery, SyntaxExpandQuery, SyntaxReadQuery};
 use dialog_query::{FormulaQuery, Parameters, Premise, Proposition, ResolverQuery, Term};
 use dialog_repository::Branch;
 use dialog_storage::provider::storage::VolatileSpace;
@@ -34,11 +36,11 @@ const CELLS: &str = r#"
     (concept (cell ?c source: ?s)
       (xyz.cell/source of: ?c is: ?s as: :text cardinality: :one))"#;
 
-/// The forms `notation/read` reads of each cell's text.
+/// The forms `syntax/read` reads of each cell's text.
 const FORMS: &str = r#"
     (select (cell/form ?c at: ?n line: ?l character: ?h to-line: ?tl to-character: ?th)
       (cell ?c source: ?s)
-      (notation/read text: ?s at: ?n start-line: ?l start-character: ?h
+      (syntax/read text: ?s at: ?n start-line: ?l start-character: ?h
                      end-line: ?tl end-character: ?th))"#;
 
 /// The places of the forms of each cell's text, as a query a select
@@ -46,7 +48,7 @@ const FORMS: &str = r#"
 const PLACES: &str = r#"
     (query (cell/places ?c is: ?n)
       (cell ?c source: ?s)
-      (notation/read text: ?s at: ?n))"#;
+      (syntax/read text: ?s at: ?n))"#;
 
 /// A branch, the analyzer that read what was applied to it, and who
 /// applies, holding the notation's code for what the engine declares.
@@ -118,7 +120,7 @@ fn utf16_before(text: &str, part: &str) -> usize {
     text[line..at].encode_utf16().count()
 }
 
-/// A premise asking `notation/read` of the constant `text`, each cell
+/// A premise asking `syntax/read` of the constant `text`, each cell
 /// named as a variable of its own.
 fn read_of(text: &str) -> Result<Premise> {
     let mut terms = Parameters::new();
@@ -134,7 +136,7 @@ fn read_of(text: &str) -> Result<Premise> {
         terms.insert(cell.into(), Term::var(cell));
     }
     Ok(Premise::Assert(Proposition::Formula(
-        FormulaQuery::NotationRead(NotationReadQuery::new(terms)?),
+        FormulaQuery::SyntaxRead(SyntaxReadQuery::new(terms)?),
     )))
 }
 
@@ -146,7 +148,7 @@ fn natural(row: &PremiseRow, cell: &str) -> u128 {
 }
 
 /// The notation's reader, supplied to the environment, answers
-/// `notation/read` of a constant text asked alone, on a branch that
+/// `syntax/read` of a constant text asked alone, on a branch that
 /// holds nothing: a row a form, its tree the value the crate's parser
 /// gives of the form, and its range where the parser wrote it, the
 /// character in UTF-16 units.
@@ -203,7 +205,7 @@ async fn it_reads_a_constant_text_on_an_empty_branch() -> Result<()> {
     Ok(())
 }
 
-/// `notation/analyze`, for now the notation's analyzer over the
+/// `syntax/analyze`, for now the notation's analyzer over the
 /// definitions it held when supplied, answers what it says of a
 /// document's forms given as a constant list, asked alone on a branch
 /// that holds nothing: a row a thing said, `at` the form it is about. A
@@ -235,7 +237,7 @@ async fn it_analyzes_a_documents_forms_on_an_empty_branch() -> Result<()> {
         terms.insert(cell.into(), Term::var(cell));
     }
     let premise = Premise::Assert(Proposition::Resolver(Box::new(
-        ResolverQuery::NotationAnalyze(NotationAnalyzeQuery::new(terms)?),
+        ResolverQuery::SyntaxAnalyze(SyntaxAnalyzeQuery::new(terms)?),
     )));
     let query = PremiseQuery::new(vec![premise], ["at", "severity", "code", "message"])?;
     let rows: Vec<PremiseRow> = branch
@@ -313,7 +315,7 @@ async fn it_counts_a_character_in_utf16_units() -> Result<()> {
 #[path = "support/premised.rs"]
 mod premised;
 
-/// A query asking `notation/read` is asked with no rule, and the premises
+/// A query asking `syntax/read` is asked with no rule, and the premises
 /// it is asked with ([`dialog_notation::Query::premised`]), the read
 /// among them, answer what it answers: a view over parsed text lowers
 /// onto those premises.
@@ -346,7 +348,7 @@ async fn it_answers_a_query_asking_read_through_its_premises() -> Result<()> {
     Ok(())
 }
 
-/// A select of a query asking `notation/read`, kept standing, answers
+/// A select of a query asking `syntax/read`, kept standing, answers
 /// again as a cell's text is edited: a form written goes, a form added
 /// comes.
 #[dialog_common::test]
@@ -374,7 +376,7 @@ async fn it_keeps_what_read_reads_current_as_a_text_is_edited() -> Result<()> {
     Ok(())
 }
 
-/// What a query gathers of a query asking `notation/read` is gathered
+/// What a query gathers of a query asking `syntax/read` is gathered
 /// from that query's rows: the places of a cell's forms, as a set.
 #[dialog_common::test]
 async fn it_gathers_what_read_reads_of_a_text() -> Result<()> {
@@ -385,7 +387,7 @@ async fn it_gathers_what_read_reads_of_a_text() -> Result<()> {
         .answers(
             r#"(query (cell/place ?c is: ?n)
                  (cell ?c source: ?s)
-                 (notation/read text: ?s at: ?n))
+                 (syntax/read text: ?s at: ?n))
                (query (cell/all ?c is: ?places)
                  (cell ?c source: ?s)
                  (cell/place ?c is: (distinct ?places)))
@@ -402,23 +404,25 @@ async fn it_gathers_what_read_reads_of_a_text() -> Result<()> {
     Ok(())
 }
 
-/// `notation/read` is asked by a `select`, and by a query a select asks,
+/// `syntax/read` is asked by a `select`, and by a query a select asks,
 /// alone: a rule is stored and read back from its body, and Dialog-DB
 /// refuses a rule holding a formula whose code is the notation's, and a
 /// write's premises and a view's layer are rules. A rule, a write and a
 /// view holding it are refused, saying so, and nothing of the document
 /// is applied.
 #[dialog_common::test]
-async fn it_refuses_notation_read_where_a_rule_would_hold_it() -> Result<()> {
+async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     for text in [
-        "(rule (cell/bad ?c at: ?n) (cell ?c source: ?s) (notation/read text: ?s at: ?n))",
+        "(rule (cell/bad ?c at: ?n) (cell ?c source: ?s) (syntax/read text: ?s at: ?n))",
         "(assert (cell x:3 source: \"written\")) \
-         (assert (cell x:3 source: ?k) (cell ?c source: ?s) (notation/read text: ?s at: ?k))",
+         (assert (cell x:3 source: ?k) (cell ?c source: ?s) (syntax/read text: ?s at: ?k))",
         "(assert (cell x:3 source: \"written\")) \
-         (query (cell/shown ?c is: ?v) (cell ?c source: ?s) (notation/read text: ?s at: ?n) \
+         (query (cell/shown ?c is: ?v) (cell ?c source: ?s) (syntax/read text: ?s at: ?n) \
            (view ?v [:p ?n])) \
          (select (cell/shown ?c is: ?v))",
+        "(rule (cell/bad ?c said: ?r) (cell ?c source: ?s) (syntax/read text: ?s tree: ?t) \
+           (syntax/expand tree: ?t said: ?r))",
     ] {
         let refused = match notebook.apply(text).await {
             Err(ApplyError::Refused(refused)) => refused,
@@ -429,7 +433,7 @@ async fn it_refuses_notation_read_where_a_rule_would_hold_it() -> Result<()> {
         };
         assert!(
             matches!(&refused.refusal, Some(Error::Refused(why))
-                if why.contains("(notation/read …) is asked in a `select` alone")),
+                if why.contains("…) is asked in a `select` alone")),
             "{text}: {refused:?}"
         );
     }
@@ -442,18 +446,18 @@ async fn it_refuses_notation_read_where_a_rule_would_hold_it() -> Result<()> {
     Ok(())
 }
 
-/// `notation/analyze` is not asked by a document yet: its `forms` is a
+/// `syntax/analyze` is not asked by a document yet: its `forms` is a
 /// list of a document's trees, and no query a document writes can build
 /// one, since nothing gathers rows into an ordered list and a quoted
 /// form is not built. A select asking it is refused, saying so, and
 /// nothing is applied.
 #[dialog_common::test]
-async fn it_refuses_notation_analyze_in_a_document() -> Result<()> {
+async fn it_refuses_syntax_analyze_in_a_document() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let refused = match notebook
         .apply(
             "(concept (doc ?d forms: ?f) (xyz.doc/forms of: ?d is: ?f cardinality: :one))
-             (select (doc/said ?d code: ?k) (doc ?d forms: ?f) (notation/analyze forms: ?f code: ?k))",
+             (select (doc/said ?d code: ?k) (doc ?d forms: ?f) (syntax/analyze forms: ?f code: ?k))",
         )
         .await
     {
@@ -462,8 +466,235 @@ async fn it_refuses_notation_analyze_in_a_document() -> Result<()> {
     };
     assert!(
         matches!(&refused.refusal, Some(Error::Unsupported(why))
-            if why.contains("(notation/analyze …)") && why.contains("ordered list")),
+            if why.contains("(syntax/analyze …)") && why.contains("ordered list")),
         "{refused:?}"
     );
+    Ok(())
+}
+
+/// A premise asking `syntax/expand` of the constant `tree`, or of the
+/// variable `?tree` where there is none, each output named as a
+/// variable of its own.
+fn expand_of(tree: Option<Value>) -> Result<Premise> {
+    let mut terms = Parameters::new();
+    terms.insert(
+        "tree".into(),
+        tree.map_or_else(|| Term::var("tree"), Term::Constant),
+    );
+    for cell in ["expanded", "said"] {
+        terms.insert(cell.into(), Term::var(cell));
+    }
+    Ok(Premise::Assert(Proposition::Formula(
+        FormulaQuery::SyntaxExpand(SyntaxExpandQuery::new(terms)?),
+    )))
+}
+
+/// The items of the list `row` holds under `cell`.
+fn items(row: &PremiseRow, cell: &str) -> Vec<Value> {
+    match row.get(cell) {
+        Some(Value::Composite(list)) if list.is_list() => list.items().collect(),
+        other => panic!("{cell} is {other:?}"),
+    }
+}
+
+/// What `form` expands to by the prelude, as `syntax/expand` gives it:
+/// the claim it declares, then its core form, each as data.
+fn expanded_by_the_prelude(form: &str) -> Result<Vec<Value>> {
+    let tree = &parse(form)?[0];
+    let (core, claim) = Rules::prelude()
+        .expanded(tree)
+        .map_err(|(_, error)| error)?
+        .expect("a form of the agreed spelling");
+    Ok(claim
+        .into_iter()
+        .chain([core.form()])
+        .map(|form| form.value())
+        .collect::<Result<_, _>>()?)
+}
+
+/// The rows of `premises`, selecting `selected`, asked on a branch that
+/// holds nothing, through an environment the notation supplied.
+async fn asked(premises: Vec<Premise>, selected: &[&str]) -> Result<Vec<PremiseRow>> {
+    let (operator, profile) = test_session_with_peer().await;
+    supply(
+        &operator,
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
+    );
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let query = PremiseQuery::new(premises, selected.iter().copied())?;
+    Ok(branch
+        .query()
+        .select(query)
+        .perform(&operator)
+        .try_vec()
+        .await?)
+}
+
+/// `syntax/read` and `syntax/expand` asked in one query: a text in, the
+/// forms it reads, and each form's expansion by the prelude out, a row a
+/// form. A fact on its own and a `concept` written in full expand to
+/// what the expand phase gives them, the concept to the claim it
+/// declares and its `deduce`; a `select`, which no rule of the prelude
+/// expands, to nothing, with nothing said.
+#[dialog_common::test]
+async fn it_reads_a_text_and_expands_its_forms_in_one_query() -> Result<()> {
+    let fact = "(item:1 :grocery/done false)";
+    let concept = "(concept (?t :demo.todo/card {:title ?x}) (?t :todo/title ?x))";
+    let select = "(select (?t :todo/title ?x))";
+    let text = format!("{fact}\n{concept}\n{select}");
+    let mut rows = asked(
+        vec![read_of(&text)?, expand_of(None)?],
+        &["at", "expanded", "said"],
+    )
+    .await?;
+    rows.sort_by_key(|row| natural(row, "at"));
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(items(&rows[0], "expanded"), expanded_by_the_prelude(fact)?);
+    assert_eq!(
+        items(&rows[1], "expanded"),
+        expanded_by_the_prelude(concept)?
+    );
+    assert_eq!(
+        items(&rows[1], "expanded").len(),
+        2,
+        "the claim and the rule"
+    );
+    assert!(items(&rows[2], "expanded").is_empty(), "{rows:?}");
+    for row in &rows {
+        assert!(items(row, "said").is_empty(), "{row:?}");
+    }
+    Ok(())
+}
+
+/// A form the prelude refuses is a row, not a failure of the query: its
+/// `expanded` is empty, and `said` holds the refusal, its `code` the kind
+/// of refusal the expand phase gives and its `path` the way into the
+/// form to the part refused. A form beside it in the same text expands
+/// as it would alone. A value that is no form is said to be one.
+#[dialog_common::test]
+async fn it_says_a_refusal_of_the_prelude_as_a_row() -> Result<()> {
+    let refused = "(assert* (?i :grocery/done true) (?i :grocery/name \"x\"))";
+    let phase = dialog_notation::phase::expand(&parse(refused)?[0]);
+    assert!(
+        matches!(&phase, Err((path, Error::Refused(why)))
+            if path == &[Segment::Item(0)] && why.contains("in a list")),
+        "{phase:?}"
+    );
+    let fact = "(item:1 :grocery/done false)";
+    let mut rows = asked(
+        vec![read_of(&format!("{refused} {fact}"))?, expand_of(None)?],
+        &["at", "expanded", "said"],
+    )
+    .await?;
+    rows.sort_by_key(|row| natural(row, "at"));
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(items(&rows[0], "expanded").is_empty(), "{rows:?}");
+    let said = items(&rows[0], "said");
+    let [Value::Composite(record)] = said.as_slice() else {
+        panic!("one refusal: {said:?}");
+    };
+    let field = |key: &str| record.first(&Value::String(key.into()));
+    assert_eq!(field("code"), Some(Value::String("refused".into())));
+    assert!(
+        matches!(field("message"), Some(Value::String(why)) if why.contains("in a list")),
+        "{record:?}"
+    );
+    assert_eq!(
+        field("path"),
+        Some(Value::Composite(Composite::list([Value::UnsignedInt(0)])?))
+    );
+    assert_eq!(items(&rows[1], "expanded"), expanded_by_the_prelude(fact)?);
+    assert!(items(&rows[1], "said").is_empty());
+
+    let rows = asked(
+        vec![expand_of(Some(Value::UnsignedInt(7)))?],
+        &["expanded", "said"],
+    )
+    .await?;
+    let said = items(&rows[0], "said");
+    let [Value::Composite(record)] = said.as_slice() else {
+        panic!("one refusal: {said:?}");
+    };
+    assert_eq!(
+        record.first(&Value::String("code".into())),
+        Some(Value::String("read".into()))
+    );
+    Ok(())
+}
+
+/// A premise asking `syntax/expand` is held to its cells: its `tree` is
+/// required, and an output given a constant its cell's type does not
+/// admit is refused, each as the declaration's type error.
+#[dialog_common::test]
+fn it_holds_a_premise_asking_expand_to_its_cells() {
+    let mut missing = Parameters::new();
+    missing.insert("expanded".into(), Term::var("expanded"));
+    let refused = SyntaxExpandQuery::new(missing);
+    assert!(
+        matches!(&refused, Err(TypeError::OmittedRequirement { .. })),
+        "{refused:?}"
+    );
+    let mut mistyped = Parameters::new();
+    mistyped.insert("tree".into(), Term::var("tree"));
+    mistyped.insert("said".into(), Term::Constant(Value::String("no".into())));
+    let refused = SyntaxExpandQuery::new(mistyped);
+    assert!(
+        matches!(&refused, Err(TypeError::KindMismatch { .. })),
+        "{refused:?}"
+    );
+}
+
+/// A query asking `syntax/expand` where the environment holds nothing
+/// for it fails, naming it, before a row is read: never a query that
+/// answers nothing.
+#[dialog_common::test]
+async fn it_fails_a_query_asking_expand_where_nothing_is_supplied() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let tree = parse("(item:1 :grocery/done false)")?[0].value()?;
+    let query = PremiseQuery::new(vec![expand_of(Some(tree))?], ["expanded", "said"])?;
+    let answered = branch
+        .query()
+        .select(query)
+        .perform(&operator)
+        .try_vec()
+        .await;
+    assert!(
+        matches!(&answered, Err(EvaluationError::Unsupplied { formula }) if formula == "syntax/expand"),
+        "{answered:?}"
+    );
+    Ok(())
+}
+
+/// A document asks `syntax/expand` in a `select`, after `syntax/read`,
+/// as it asks `syntax/read`: a row a form of each cell's text, with what
+/// the form expands to.
+#[dialog_common::test]
+async fn it_expands_what_read_reads_in_a_documents_select() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .write(
+            "x:1",
+            "(item:1 :grocery/done false) (select (?t :todo/title ?x))",
+        )
+        .await?;
+    let rows = notebook
+        .answers(
+            r#"(select (cell/expanded ?c at: ?n is: ?e said: ?r)
+                 (cell ?c source: ?s)
+                 (syntax/read text: ?s at: ?n tree: ?t)
+                 (syntax/expand tree: ?t expanded: ?e said: ?r))"#,
+        )
+        .await?;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(
+        rows[0].starts_with("(cell/expanded x:1 at: 0 is: [{")
+            && rows[0].contains(":name /induce")
+            && rows[0].ends_with("said: [])"),
+        "the fact expands to its `induce`, with nothing said: {rows:?}"
+    );
+    assert_eq!(rows[1], "(cell/expanded x:1 at: 1 is: [] said: [])");
     Ok(())
 }
