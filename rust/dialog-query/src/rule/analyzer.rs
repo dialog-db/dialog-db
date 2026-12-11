@@ -240,6 +240,11 @@ pub struct Authored {
     pub premises: Vec<Premise>,
     /// The reduce entries under authored names.
     pub reduce: Vec<ReduceEntry>,
+    /// The writes as written, when they differ from the ones the rule
+    /// makes: a write holding a pattern, or retracting what a cell
+    /// holds, is made by writes of terms over premises of their own
+    /// (see `Writes::lowered`).
+    pub writes: Option<Arc<Writes>>,
 }
 
 impl AnalyzedRule {
@@ -471,7 +476,7 @@ fn head_operands(conclusion: &ConceptDescriptor, writes: Option<&Writes>) -> Vec
             .iter()
             .flat_map(|(_, write)| {
                 let mut operands = Vec::new();
-                if let Some(name) = write.is.name() {
+                if let Some(name) = write.value().name() {
                     operands.push(HeadOperand {
                         variable: name.to_string(),
                         the: write.the().clone(),

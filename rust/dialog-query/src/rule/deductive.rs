@@ -444,9 +444,12 @@ impl DeductiveRule {
     /// for a folding rule.
     pub fn definition(&self) -> Option<DeduceDescriptor> {
         let writes = self.writes()?;
-        let premises = match &self.analysis.authored {
-            Some(authored) => &authored.premises,
-            None => &self.analysis.premises,
+        let (premises, writes) = match &self.analysis.authored {
+            Some(authored) => (
+                &authored.premises,
+                authored.writes.as_deref().unwrap_or(writes),
+            ),
+            None => (&self.analysis.premises, writes),
         };
         Some(DeduceDescriptor::new(writes.assert.clone(), premises))
     }
@@ -787,6 +790,8 @@ impl DeductiveRule {
         } else {
             let descriptor: DeductiveRuleDescriptor =
                 body::decode_stamped(stamp).map_err(body::BodyError::Undecodable)?;
+            body::check_shaped(stamp, descriptor.when.iter().chain(&descriptor.unless))
+                .map_err(body::BodyError::Undecodable)?;
             descriptor.compile()
         };
         let rule = compiled.map_err(|error| body::BodyError::IllTyped(error.to_string()))?;

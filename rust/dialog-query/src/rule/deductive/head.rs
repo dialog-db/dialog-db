@@ -201,8 +201,10 @@ impl DeductiveRule {
         taken: &BTreeSet<String>,
     ) -> Result<Option<Head>, TypeError> {
         let value = ConceptDescriptor::VALUE.to_string();
-        let mut operands: Vec<(String, &Term<Any>)> =
-            vec![("this".to_string(), &write.of), (value.clone(), &write.is)];
+        let mut operands: Vec<(String, &Term<Any>)> = vec![
+            ("this".to_string(), &write.of),
+            (value.clone(), write.value()),
+        ];
         if let Some(key) = &write.key {
             operands.push((The::key_operand(&value), key));
         }
@@ -270,7 +272,7 @@ impl DeductiveRule {
                     rule: self.clone(),
                     at,
                     entity: write.of.clone(),
-                    value: write.is.clone(),
+                    value: write.value().clone(),
                     key: write.key.clone(),
                 }),
             })),

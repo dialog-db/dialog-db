@@ -136,6 +136,8 @@ mod isolation_tests;
 #[cfg(test)]
 mod keyed_probe_tests;
 #[cfg(test)]
+mod keyed_read_tests;
+#[cfg(test)]
 mod keys_tests;
 #[cfg(test)]
 mod log_tests;
@@ -158,6 +160,8 @@ mod read_deduced_tests;
 mod report_tests;
 #[cfg(test)]
 mod rule_cause_layer_tests;
+#[cfg(test)]
+mod retract_cell_tests;
 #[cfg(test)]
 mod rule_field_identity_tests;
 #[cfg(test)]

@@ -54,6 +54,7 @@ use crate::negation::Negation;
 use crate::pattern::Pattern;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
+use crate::proposition::shaped::{Selected, Shaped};
 use crate::reduce::ReduceSpec;
 use crate::rule::write::{Write, Writes};
 use crate::term::Term;
@@ -167,7 +168,7 @@ fn write_reference(write: &Write) -> Option<Reference> {
     };
     let mut terms = vec![
         (text("of"), term_reference(&write.of)?),
-        (text("is"), term_reference(&write.is)?),
+        (text("is"), pattern_reference(&write.is)?),
     ];
     if let Some(key) = &write.key {
         terms.push((text("key"), term_reference(key)?));
@@ -229,8 +230,59 @@ fn proposition_reference(proposition: &Proposition) -> Option<Reference> {
                 ),
             ]))
         }
+        Proposition::Shaped(shaped) => shaped_reference(shaped),
         other => wire_reference(other),
     }
+}
+
+/// A shaped premise (see [`shaped`](crate::proposition::shaped)): its
+/// kind and each of its parameters by its place, a pattern by its
+/// [`pattern_reference`], so a pattern's map has one reference however
+/// its entries were given and a premise holding a term in every cell is
+/// never one.
+fn shaped_reference(shaped: &Shaped) -> Option<Reference> {
+    let (kind, head) = match shaped {
+        Shaped::Read(read) => {
+            let the = match &read.the {
+                Selected::Relation(the) => wire_reference(the)?,
+                Selected::Collection(the) => text(&the.to_string()),
+            };
+            let mut head = vec![
+                (text("the"), the),
+                (
+                    text("cardinality"),
+                    text(match read.cardinality {
+                        crate::Cardinality::One => "one",
+                        crate::Cardinality::Many => "many",
+                    }),
+                ),
+            ];
+            if let Some(pick) = &read.pick {
+                head.push((text("pick"), wire_reference(pick)?));
+            }
+            if read.optional {
+                head.push((text("optional"), field::TRUE));
+            }
+            ("read", Type::MAP.map(head))
+        }
+        Shaped::Formula(cells) => ("formula", text(cells.formula().name())),
+    };
+    let parameters = shaped.parameters();
+    let terms = parameters
+        .iter()
+        .map(|(name, term)| {
+            let reference = match parameters.shape(name) {
+                Some(pattern) => pattern_reference(pattern)?,
+                None => term_reference(term)?,
+            };
+            Some((text(name), reference))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(Type::MAP.map([
+        (text("shaped"), text(kind)),
+        (text("assert"), head),
+        (text("where"), Type::MAP.map(terms)),
+    ]))
 }
 
 /// The reference of a premise's proposition, for whatever orders
@@ -249,7 +301,7 @@ pub(crate) fn pattern(pattern: &Pattern) -> Option<Reference> {
 /// with what takes the entries or items it did not name beside them.
 /// The same pattern has the same reference however its map's entries
 /// were given, and no layout of a value of the shape is part of it.
-fn pattern_reference(pattern: &Pattern) -> Option<Reference> {
+pub(crate) fn pattern_reference(pattern: &Pattern) -> Option<Reference> {
     let parts = |patterns: &[Pattern]| -> Option<Reference> {
         Some(
             Type::LIST.list(

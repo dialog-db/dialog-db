@@ -12,6 +12,11 @@
 //! compiles is written in it, a rule that holds a pattern or not, and it
 //! is read strictly, as formats 4 and 5 are. A release before it refuses
 //! such a body by the number of its format, and the rule is inert there.
+//! A format 6 body may hold a pattern in an attribute premise's `is`, a
+//! formula's cell and a write's `is`, a blank as a retraction's value,
+//! and a `key` in an attribute premise over a keyed collection (see
+//! [`shaped`](crate::proposition::shaped)): format 6 is unreleased, so
+//! it holds them in place, and a build of it from before refuses each.
 //!
 //! Formats 4 and 5 held a rule whose head was one concept of one
 //! entity, `this`, under `deduce`, `assert!` or `retract!`. Both are
@@ -255,6 +260,29 @@ pub(crate) fn check_pattern(
             None => Ok(()),
         },
         _ => Ok(()),
+    }
+}
+
+/// Refuses a body in a format before the one of a set of writes that
+/// holds a shaped premise (see [`shaped`](crate::proposition::shaped)):
+/// only format 6 writes one.
+pub(crate) fn check_shaped<'a>(
+    stamp: Stamp<'_>,
+    premises: impl IntoIterator<Item = &'a crate::Proposition>,
+) -> Result<(), String> {
+    if stamp.format() == Some(WRITES_FORMAT) {
+        return Ok(());
+    }
+    match premises
+        .into_iter()
+        .find(|premise| matches!(premise, crate::Proposition::Shaped(_)))
+    {
+        Some(premise) => Err(format!(
+            "the rule body is in format {}, which holds no pattern in a cell and no read by key, \
+             and holds {premise}",
+            stamp.format().unwrap_or_default()
+        )),
+        None => Ok(()),
     }
 }
 

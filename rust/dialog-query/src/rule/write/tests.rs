@@ -532,3 +532,39 @@ fn it_refuses_a_head_of_one_entity_whose_writes_make_no_concept() {
         );
     }
 }
+
+/// A retraction of a blank reads the cell in the layer it retracts from:
+/// the layer it names, a constant or the variable the body binds, and
+/// every layer only where it names none. Read from every layer, a cell
+/// would be retracted in the bound layer of values another layer holds.
+#[dialog_common::test]
+fn it_reads_the_cell_a_blank_retracts_in_the_layer_it_retracts_from() -> anyhow::Result<()> {
+    let layer_of = |layer: Option<Json>| -> anyhow::Result<Json> {
+        let mut attribute = json!({ "the": "probe/tag", "as": "text:", "cardinality": "many" });
+        if let Some(layer) = layer {
+            attribute["in"] = layer;
+        }
+        let retract: Write = serde_json::from_value(
+            json!({ "attribute": attribute, "of": variable("x"), "is": { "?": {} } }),
+        )?;
+        let writes = Writes {
+            assert: Vec::new(),
+            retract: vec![retract],
+        };
+        let Some((_, premises)) = writes.lowered(&mut 0) else {
+            anyhow::bail!("a blank retraction lowers");
+        };
+        let [Premise::Assert(read @ Proposition::OptionalAttribute(_))] = premises.as_slice()
+        else {
+            anyhow::bail!("one optional read: {premises:?}");
+        };
+        Ok(serde_json::to_value(read)?["where"]["in"].clone())
+    };
+    assert_eq!(layer_of(Some(variable("layer")))?["?"]["name"], "layer");
+    assert_eq!(
+        layer_of(Some(json!({ "entity:": "session:state" })))?,
+        json!("session:state")
+    );
+    assert_eq!(layer_of(None)?, Json::Null, "no layer named: every layer");
+    Ok(())
+}
