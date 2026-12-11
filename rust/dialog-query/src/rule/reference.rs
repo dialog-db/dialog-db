@@ -173,6 +173,15 @@ fn write_reference(write: &Write) -> Option<Reference> {
     if let Some(key) = &write.key {
         terms.push((text("key"), term_reference(key)?));
     }
+    // A fold beside the terms, only where there is one, so a write that
+    // folds nothing has the reference it had.
+    if let Some(fold) = &write.fold {
+        let mut folded = vec![(text("apply"), text(&fold.apply.to_string()))];
+        if let Some(by) = &fold.by {
+            folded.push((text("by"), term_reference(by)?));
+        }
+        terms.push((text("fold"), Type::MAP.map(folded)));
+    }
     // Keyed as `field_reference` keys a field of the attribute, with no
     // conformance: a write names none.
     let mut options = Vec::new();

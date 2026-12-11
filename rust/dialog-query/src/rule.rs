@@ -33,6 +33,7 @@ use crate::type_system::wire::{uninhabited, unspellable};
 use crate::{Environment, Type};
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
+use std::iter;
 use std::sync::Arc;
 
 /// Rule analysis: inference and dependency graph over premises.
@@ -238,6 +239,9 @@ pub(crate) fn compile_writes<T: Compile>(
     premises: Vec<Premise>,
 ) -> Result<T, TypeError> {
     writes.check(T::KIND)?;
+    if writes.folds() {
+        return compile_folding::<T>(writes, premises);
+    }
     if writes.subject().is_none() {
         let view = writes.view();
         return compile_rule_as::<T>(
@@ -292,6 +296,73 @@ pub(crate) fn compile_writes<T: Compile>(
         conclusion,
         premises,
         Vec::new(),
+        Spelling::Now,
+        Some((writes, true)),
+    )
+}
+
+/// Compile a rule one of whose writes folds its value (see
+/// [`write::Fold`]). It runs as a rule concluding a concept that folds
+/// its fields: each folding write's value is a field the fold defines,
+/// grouped by the entity and the other writes' values, which is the
+/// fold a rule the engine writes for itself runs by. It is stored and
+/// shown by its writes, each fold where its author wrote it.
+///
+/// Only a deduction folds, every write about one entity: a group is
+/// the matches that agree on what the head writes, besides the folded
+/// values, and an induction writes per match.
+fn compile_folding<T: Compile>(writes: Writes, premises: Vec<Premise>) -> Result<T, TypeError> {
+    let first = || {
+        writes
+            .iter()
+            .find(|(_, write)| write.fold.is_some())
+            .map(|(_, write)| write.the().to_string())
+            .unwrap_or_default()
+    };
+    if matches!(T::KIND, RuleKind::Inductive) {
+        return Err(TypeError::WriteFold {
+            the: first(),
+            reason: "an induction cannot: it writes for each match, and a fold is of a group"
+                .to_string(),
+        });
+    }
+    let (unfolded, _) = writes.unfolded();
+    if unfolded.subject().is_none() {
+        return Err(TypeError::WriteFold {
+            the: first(),
+            reason: "needs every write of its head about one entity, each other value a                      variable of its own: those are the group"
+                .to_string(),
+        });
+    }
+    // The entity becomes `this`, as a concept's head's does; a variable
+    // already named so moves aside.
+    let mut map = unfolded.operands();
+    let (premises, writes) = if map.is_empty() {
+        (premises, writes)
+    } else {
+        let mut taken = deductive::rename::variables(&premises);
+        taken.extend(writes.variables());
+        let targets: BTreeSet<String> = map.values().cloned().collect();
+        let mut aside = deductive::rename::Rename::new();
+        for variable in &taken {
+            if targets.contains(variable) && !map.contains_key(variable) {
+                let fresh = deductive::rename::fresh_name(variable, &taken, &map);
+                aside.insert(variable.clone(), fresh);
+            }
+        }
+        map.extend(aside);
+        let premises = deductive::rename::rename_premises(&premises, &map)?;
+        let writes = writes.map_terms(|term| deductive::rename::rename_term(term, &map));
+        (premises, writes)
+    };
+    let (unfolded, reduce) = writes.unfolded();
+    let conclusion = unfolded
+        .concept()
+        .expect("a head of one subject is a concept's");
+    compile_rule_as::<T>(
+        conclusion,
+        premises,
+        reduce,
         Spelling::Now,
         Some((writes, true)),
     )
@@ -645,7 +716,11 @@ fn compile_rule_as<T: Compile>(
             analysis
                 .reduce
                 .iter()
-                .filter_map(|entry| entry.input.name())
+                .flat_map(|entry| {
+                    iter::once(&entry.input)
+                        .chain(entry.by.as_ref())
+                        .filter_map(Term::name)
+                })
                 .find(|name| !join.binds.contains(name))
                 .map(String::from)
         });
@@ -703,6 +778,12 @@ fn compile_rule_as<T: Compile>(
     // holding a pattern was.
     let spelled: &[Premise] = written.as_deref().unwrap_or(&analysis.premises);
     let canonical = match &writes {
+        // A folding write's fold reads only variables its write names,
+        // which the working spelling keeps as given.
+        Some(writes) if writes.folds() => canonical::Canonical {
+            reduce: authored_reduce.clone(),
+            ..canonical::canonicalize_writes(writes, spelled)?
+        },
         Some(writes) => canonical::canonicalize_writes(writes, spelled)?,
         None if authored_reduce.is_empty() => canonical::canonicalize_writes(
             &Writes::of_concept(&conclusion, Polarity::Assert),

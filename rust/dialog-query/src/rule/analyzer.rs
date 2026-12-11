@@ -579,9 +579,11 @@ pub(crate) fn analyze_head(
             None => spec.of.kind(),
         }
         .unwrap_or_else(|| Kind::from(Primitive::ALL));
-        let entry =
+        let by = spec.by;
+        let mut entry =
             ReduceEntry::try_listed(field.clone(), spec.apply, spec.of, spec.listed, &input_type)
                 .map_err(|error| AnalysisError::Reduce(Box::new(error)))?;
+        entry.by = by;
         let output = entry
             .output_type(&input_type)
             .expect("a checked entry has an output type by construction");

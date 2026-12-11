@@ -165,6 +165,8 @@ mod retract_cell_tests;
 #[cfg(test)]
 mod rule_field_identity_tests;
 #[cfg(test)]
+mod rule_fold_tests;
+#[cfg(test)]
 mod rule_layer_tests;
 #[cfg(test)]
 mod rule_type_corpus_tests;

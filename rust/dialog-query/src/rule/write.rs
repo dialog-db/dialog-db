@@ -58,6 +58,7 @@ use crate::optional::OptionalAttributeQuery;
 use crate::pattern::{Pattern, Shape};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
+use crate::reduce::{Aggregator, ReduceSpec};
 use crate::rule::{DeductiveRule, InductiveRule, RuleKind};
 use crate::term::Term;
 use crate::types::{Any, Typed};
@@ -98,6 +99,56 @@ pub struct Write {
     /// value the body may leave absent writes nothing there.
     #[serde(default, skip_serializing_if = "is_false")]
     pub optional: bool,
+    /// The fold the value is, when it is one: the write holds, for each
+    /// group of the body's matches, `is` folded over the group's rows.
+    /// The group is the write's entity, and the value of every other
+    /// write of the head. A write that folds nothing holds `is` for each
+    /// match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fold: Option<Fold>,
+}
+
+/// A write's value as a fold over the matches of its group: `count`, how
+/// many matches bind the value, or `list`, the values in the order of the
+/// positions `by` reads beside them (see [`Aggregator::List`]).
+///
+/// Stored beside the value it folds, `{"is": ?todo, "fold": {"apply":
+/// "list", "by": ?position}}`, and absent from a write that folds
+/// nothing, so such a write is spelled as it was.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fold {
+    /// The fold.
+    pub apply: Aggregator,
+    /// The position each value is listed at, for a `list`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<Term<Any>>,
+}
+
+impl Fold {
+    /// How many matches of the group bind the value.
+    pub fn count() -> Self {
+        Fold {
+            apply: Aggregator::Count,
+            by: None,
+        }
+    }
+
+    /// The values of the group's matches, in the order of the position
+    /// `by` reads.
+    pub fn list(by: impl Into<Term<Any>>) -> Self {
+        Fold {
+            apply: Aggregator::List,
+            by: Some(by.into()),
+        }
+    }
+}
+
+/// The variable a folding write's value stands for in the rule it runs
+/// as: the field its fold defines, named by the write's place, which no
+/// variable a body binds is named like.
+pub(crate) fn folded_field(at: usize) -> String {
+    format!("#{at}")
 }
 
 fn is_false(value: &bool) -> bool {
@@ -138,7 +189,14 @@ impl Write {
             is: is.into(),
             key: None,
             optional: false,
+            fold: None,
         }
+    }
+
+    /// This write, holding its value folded by `fold` over its group.
+    pub fn folded(mut self, fold: Fold) -> Self {
+        self.fold = Some(fold);
+        self
     }
 
     /// This write into the entry of a keyed collection named by `key`.
@@ -182,6 +240,12 @@ impl Write {
         if let Some(name) = self.layer().and_then(Term::name) {
             names.push(name);
         }
+        names.extend(
+            self.fold
+                .as_ref()
+                .and_then(|fold| fold.by.as_ref())
+                .and_then(Term::name),
+        );
         names
     }
 
@@ -220,6 +284,41 @@ impl Write {
     /// Refuse a write whose terms no write can hold.
     fn check(&self, polarity: Polarity) -> Result<(), TypeError> {
         let the = || self.the().to_string();
+        if let Some(fold) = &self.fold {
+            let refuse = |reason: &str| {
+                Err(TypeError::WriteFold {
+                    the: the(),
+                    reason: reason.to_string(),
+                })
+            };
+            if polarity == Polarity::Retract {
+                return refuse("a retraction cannot: it takes back what a cell holds");
+            }
+            match (fold.apply, &fold.by) {
+                (Aggregator::Count, None) => {}
+                (Aggregator::Count, Some(_)) => return refuse("a count orders by no position"),
+                (Aggregator::List, Some(Term::Variable { name: Some(_), .. })) => {}
+                (Aggregator::List, _) => {
+                    return refuse("a list orders by a position, a variable the body binds");
+                }
+                _ => return refuse("a write folds by `count` or `list`"),
+            }
+            if !matches!(
+                &self.is,
+                Pattern::Term(Term::Variable { name: Some(_), .. })
+            ) {
+                return refuse("folds a variable the body binds, and this is none");
+            }
+            if self.key.is_some() || matches!(self.the(), The::Collection { .. }) {
+                return refuse("a collection's entry cannot hold, as it has a key of its own");
+            }
+            if self.optional {
+                return refuse("an optional write cannot: a fold of no value is still a value");
+            }
+            if matches!(self.layer(), Some(Term::Variable { .. })) {
+                return refuse("needs a layer it names, and this one is a variable");
+            }
+        }
         match &self.of {
             Term::Variable { name: Some(_), .. } | Term::Constant(Value::Entity(_)) => {}
             other => {
@@ -343,6 +442,7 @@ impl Writes {
             key: matches!(field.the(), The::Collection { .. })
                 .then(|| Term::var(The::key_operand(name))),
             optional: field.is_optional(),
+            fold: None,
         });
         match polarity {
             Polarity::Assert => Writes::asserting(writes),
@@ -393,6 +493,9 @@ impl Writes {
             renamed.of = rename(&write.of);
             renamed.is = write.is.map_terms(&rename);
             renamed.key = write.key.as_ref().map(&rename);
+            if let Some(fold) = &mut renamed.fold {
+                fold.by = fold.by.as_ref().map(&rename);
+            }
             if let Some(layer) = write.layer() {
                 let layer: Term<Any> = layer.clone().into();
                 let renamed_layer = rename(&layer);
@@ -412,8 +515,48 @@ impl Writes {
     /// stands: a pattern, or a blank a retraction takes every value of
     /// its cell by.
     pub(crate) fn lowers(&self) -> bool {
-        self.iter()
-            .any(|(_, write)| write.is.is_composite() || write.retracts_cell())
+        self.iter().any(|(_, write)| {
+            write.is.is_composite() || write.retracts_cell() || write.fold.is_some()
+        })
+    }
+
+    /// Whether a write folds its value.
+    pub fn folds(&self) -> bool {
+        self.iter().any(|(_, write)| write.fold.is_some())
+    }
+
+    /// The writes as the rule runs them when one folds its value, and
+    /// the folds: each folding write holds the field its fold defines
+    /// ([`folded_field`]), and the fold is that field's, over the value
+    /// and the position the write named.
+    pub(crate) fn unfolded(&self) -> (Writes, Vec<(String, ReduceSpec)>) {
+        let mut reduce = Vec::new();
+        let assert = self
+            .assert
+            .iter()
+            .enumerate()
+            .map(|(at, write)| match &write.fold {
+                Some(fold) => {
+                    let field = folded_field(at);
+                    let input = write.is.as_term().cloned().unwrap_or_else(Term::blank);
+                    let mut spec = ReduceSpec::new(fold.apply, input);
+                    spec.by = fold.by.clone();
+                    reduce.push((field.clone(), spec));
+                    let mut unfolded = write.clone();
+                    unfolded.fold = None;
+                    unfolded.is = Pattern::Term(Term::var(field));
+                    unfolded
+                }
+                None => write.clone(),
+            })
+            .collect();
+        (
+            Writes {
+                assert,
+                retract: self.retract.clone(),
+            },
+            reduce,
+        )
     }
 
     /// The writes as the engine makes them, and the premises they need
@@ -434,8 +577,15 @@ impl Writes {
             return None;
         }
         let mut premises = Vec::new();
-        let mut lower = |polarity: Polarity, write: &Write| -> Write {
+        let mut lower = |polarity: Polarity, at: usize, write: &Write| -> Write {
             let mut lowered = write.clone();
+            // A folding write holds the field its fold defines; the fold
+            // is the rule's (see `unfolded`).
+            if write.fold.is_some() {
+                lowered.fold = None;
+                lowered.is = Pattern::Term(Term::var(folded_field(at)));
+                return lowered;
+            }
             match &write.is {
                 Pattern::Term(term) if polarity == Polarity::Retract && term.is_blank() => {
                     *number += 1;
@@ -491,12 +641,14 @@ impl Writes {
         let retract = self
             .retract
             .iter()
-            .map(|write| lower(Polarity::Retract, write))
+            .enumerate()
+            .map(|(at, write)| lower(Polarity::Retract, at, write))
             .collect();
         let assert = self
             .assert
             .iter()
-            .map(|write| lower(Polarity::Assert, write))
+            .enumerate()
+            .map(|(at, write)| lower(Polarity::Assert, at, write))
             .collect();
         Some((Writes { assert, retract }, premises))
     }
@@ -581,6 +733,11 @@ impl Writes {
                 return None;
             }
             subject = Some(of);
+            // A folding write's value is what it folds, no field of its
+            // own.
+            if write.fold.is_some() {
+                continue;
+            }
             let is = write.is.name()?;
             if is == of || !values.insert(is) || is.contains('/') {
                 return None;
@@ -787,6 +944,9 @@ fn untyped(term: &Term<Any>) -> Option<&str> {
 /// as it was.
 fn as_fields(writes: &[Write]) -> bool {
     writes.iter().enumerate().all(|(at, write)| {
+        if write.fold.is_some() {
+            return false;
+        }
         let Some(name) = write.is.as_term().and_then(untyped) else {
             return false;
         };
@@ -883,6 +1043,7 @@ impl<'de> Visitor<'de> for ReadVisitor {
                 is: Pattern::Term(Term::var(name)),
                 key,
                 optional: field.is_optional(),
+                fold: None,
             });
         }
         match listed {
