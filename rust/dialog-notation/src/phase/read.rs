@@ -46,7 +46,7 @@ use super::{Member, Refusal, is_fact, keyword, set, subjectless};
 /// what is no fact. A fact whose last relation has no value is no fact
 /// of several: it is said as written, and refused where it is resolved.
 fn several(fact: &Syntax) -> Option<Vec<Syntax>> {
-    if !is_fact(fact) || subjectless(fact) {
+    if !is_fact(fact) || subjectless(fact) || super::applied_layer(fact).is_some() {
         return None;
     }
     let Syntax::Application(subject, operand) = fact else {

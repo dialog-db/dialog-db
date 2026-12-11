@@ -69,6 +69,7 @@ wasm-bindgen-test = { workspace = true }
 
 # The filesystem provider the layer tests also run on is the native one.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+axum.workspace = true
 # The local S3 server two peers sync through, provisioned natively.
 dialog-remote-s3 = { workspace = true, features = ["helpers"] }
 dialog-capability = { workspace = true }

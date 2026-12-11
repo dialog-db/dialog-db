@@ -1684,6 +1684,7 @@ name = "dialog-notation"
 version = "0.5.0"
 dependencies = [
  "anyhow",
+ "axum",
  "base58",
  "dialog-capability",
  "dialog-common",

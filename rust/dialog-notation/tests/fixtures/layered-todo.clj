@@ -1,30 +1,36 @@
-; Durable layer metadata stays in the primary so hidden layers can still
-; appear in the sidebar. The edit destination is an application fact.
+(claim (:layer/type entity :in :memory) :dialog.layer/type)
+(claim (:layer/label text :in :memory) :app.layer/label)
+(claim (:layer/tint text :in :memory) :app.layer/tint)
+(claim (:sidebar/destination entity :in :session) :app.todo/destination)
+(claim (:todo/title text) :app.todo/title)
+
 (command (:todo/create-layer! {:layer entity :label text :tint text}) :app.todo/create-layer)
-(induce {:when #{(_ :todo/create-layer! {:layer ?layer :label ?label :tint ?tint})}
-         :assert #{(:memory claim/one {:the :dialog.layer/type :of ?layer :is branch:})
-                   (:memory claim/one {:the :app.layer/label :of ?layer :is ?label})
-                   (:memory claim/one {:the :app.layer/tint :of ?layer :is ?tint})}})
-
 (command (:todo/select-layer! {:layer entity}) :app.todo/select-layer)
-(induce {:when #{(_ :todo/select-layer! {:layer ?layer})}
-         :assert #{(:session claim/one {:the :app.todo/destination :of cfg:sidebar :is ?layer})}})
-
 (command (:todo/rename! {:item entity :title text}) :app.todo/rename)
-(induce {:when #{(_ :todo/rename! {:item ?todo :title ?title})
-                 (:session claim/one {:the :app.todo/destination :of cfg:sidebar :is ?destination})}
-         :assert #{(?destination claim/one {:the :app.todo/title :of ?todo :is ?title})}})
 
-(induce {:assert #{(:memory claim/one {:the :app.todo/title :of todo:milk :is "Milk"})}})
+(assert (?layer :layer/type :branch :layer/label ?label :layer/tint ?tint)
+  (_ :todo/create-layer! {:layer ?layer :label ?label :tint ?tint}))
 
-(query (todo/layer ?layer is: ?line)
-  (:memory claim/one {:the :app.layer/label :of ?layer :is (text ?label)})
-  (:memory claim/one {:the :app.layer/tint :of ?layer :is (text ?tint)})
-  (view ?line [:li {:title ?tint} ?label]))
-(select (todo/layer ?layer is: ?line))
+(assert (cfg:sidebar :sidebar/destination ?layer)
+  (_ :todo/select-layer! {:layer ?layer}))
 
-(query (todo/line ?todo is: ?line)
-  (:session claim/one {:the :app.todo/destination :of cfg:sidebar :is ?layer})
-  (?layer claim/one {:the :app.todo/title :of ?todo :is (text ?title)})
-  (view ?line [:p ?title]))
-(select (todo/line ?todo is: ?line))
+(assert (?todo :todo/title ?title :in ?layer)
+  (_ :todo/rename! {:item ?todo :title ?title})
+  (cfg:sidebar :sidebar/destination ?layer))
+
+(assert (todo:milk :todo/title "Milk" :in :memory))
+
+(concept (?todo :todo/selected-title {:title ?title})
+  (cfg:sidebar :sidebar/destination ?layer)
+  (?todo :todo/title ?title :in ?layer))
+
+(view (?layer :layer/row {:html ?html})
+  (?layer :layer/label ?label :layer/tint ?tint)
+  (?html = [:li {:title ?tint} ?label]))
+
+(view (?todo :todo/line {:html ?html})
+  (?todo :todo/selected-title {:title ?title})
+  (?html = [:p ?title]))
+
+(select (?layer :layer/row {:html ?html}))
+(select (?todo :todo/line {:html ?html}))

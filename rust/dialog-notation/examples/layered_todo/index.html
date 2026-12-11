@@ -1,0 +1,18 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Layered todo notebook</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#faf8f2;color:#252c28;font:16px/1.5 system-ui,sans-serif}header,main{max-width:56rem;margin:auto;padding:2rem}header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #c8c6bb}h1{font:2.4rem Georgia,serif;margin:0}h2{font-size:1.1rem}main{display:grid;grid-template-columns:2fr 1fr;gap:3rem}input,button,select{font:inherit;padding:.5rem;border:1px solid #90968e;border-radius:.3rem}button{background:#244c44;color:white;cursor:pointer}form{display:grid;gap:.5rem;margin:1rem 0}select{width:100%}a{color:#244c44}#rows{font:1.7rem Georgia,serif;min-height:2rem}#notice{color:#923c2c}@media(max-width:600px){main{grid-template-columns:1fr;gap:.5rem}header,main{padding:1rem}}
+</style><header><h1>Todo notebook</h1><a href="/notebook.clj">Notebook source</a></header><main><section><h2>Todo in selected layer</h2><div id="rows"></div><form id="edit"><label for="title">Title for Milk</label><input id="title" required maxlength="200"><button>Save title</button></form><p id="notice" role="status"></p></section><aside><h2>Layers</h2><label for="layers">Edit destination</label><select id="layers"></select><form id="add"><label for="name">New layer</label><input id="name" required maxlength="80" placeholder="Draft"><button>Create layer</button></form></aside></main>
+<script>
+const el=id=>document.getElementById(id);
+async function send(action,fields={}){
+ const r=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...fields})});
+ if(!r.ok)throw Error(await r.text());return r.json();
+}
+let selected='memory:';
+function draw(s){el('layers').replaceChildren(new Option('Base','memory:'),...s.layers.map(l=>new Option(l.label,l.id)));el('layers').value=selected;el('rows').textContent=s.todos.map(t=>t.label).join(', ')||'No title in this layer.';}
+async function run(fn){try{el('notice').textContent='';await fn()}catch(e){el('notice').textContent=e.message}}
+el('layers').onchange=()=>run(async()=>{selected=el('layers').value;draw(await send('select',{layer:selected}))});
+el('edit').onsubmit=e=>{e.preventDefault();run(async()=>{draw(await send('rename',{title:el('title').value}));el('title').value=''})};
+el('add').onsubmit=e=>{e.preventDefault();run(async()=>{const label=el('name').value.trim(),layer='memory:'+crypto.randomUUID();await send('create',{label,layer});selected=layer;draw(await send('select',{layer}));el('name').value=''})};
+run(async()=>draw(await send('select',{layer:selected})));
+</script></html>

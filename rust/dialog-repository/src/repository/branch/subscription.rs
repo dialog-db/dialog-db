@@ -1052,6 +1052,25 @@ where
         let generation = self.resolve(env, current.as_ref()).await?;
         let sequence = self.branch.overlay().revision().sequence;
         let sequences = self.memory_sequences_now();
+        // A fixed read can keep its rows across unrelated catalog changes.
+        // Still run the normal data-diff path: a title write and a layer
+        // declaration can be coalesced into this very poll.
+        if self.initialized
+            && generation != self.generation
+            && !self.demand.layers.load(Ordering::Relaxed)
+        {
+            self.repoint(env, current.as_ref()).await?;
+            let named = self.demand.named.lock().expect("demand lock");
+            if !named.is_empty()
+                && self.stack.as_ref().is_some_and(|stack| {
+                    stack.retains_layer_bindings(self.generation, &named, current.as_ref())
+                })
+            {
+                self.generation = generation;
+                // Durable positions can move. The recorded ranges remain valid.
+                self.demand.pointers.store(0, Ordering::Relaxed);
+            }
+        }
         if self.initialized && !self.relaid && generation == self.generation {
             let head_moved = current != self.revision;
             let overlay_moved = sequence != self.overlay_sequence;

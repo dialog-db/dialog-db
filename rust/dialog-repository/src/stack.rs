@@ -621,6 +621,15 @@ impl Stack {
         self.inner.layout.generation()
     }
 
+    pub(crate) fn retains_layer_bindings(
+        &self,
+        since: u64,
+        names: &[Entity],
+        head: Option<&crate::Revision>,
+    ) -> bool {
+        self.inner.layout.retains(since, names, head)
+    }
+
     /// The revision the primary points the durable layer `name` at, as
     /// the stack last read it: `None` for a layer the primary points
     /// nowhere, or one the stack does not hold.

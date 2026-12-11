@@ -639,10 +639,27 @@ fn resolved(
     if role != Role::Read {
         written(form, name, value, claim).map_err(|error| (at_value(), error))?;
     }
-    let layer = match (&claim.layer, role) {
-        (Some(layer), _) => keyword(layer),
-        (None, Role::Write) => keyword(crate::primitive::ACTIVE),
-        (None, _) => Syntax::Blank,
+    let layer = if let Some(at) = super::applied_layer(form) {
+        if !matches!(at, Syntax::Variable(_) | Syntax::Constant(Value::Entity(_)))
+            || claim
+                .layer
+                .as_ref()
+                .is_some_and(|fixed| at != &keyword(fixed))
+        {
+            return Err((
+                member.written(&[Segment::Item(3)]),
+                Error::Refused(format!(
+                    "{form} needs a layer compatible with its declaration"
+                )),
+            ));
+        }
+        at.clone()
+    } else {
+        match (&claim.layer, role) {
+            (Some(layer), _) => keyword(layer),
+            (None, Role::Write) => keyword(crate::primitive::ACTIVE),
+            (None, _) => Syntax::Blank,
+        }
     };
     let (the, is) = match &claim.value {
         Type::Keyed { value: kind, .. } => {

@@ -198,9 +198,21 @@ pub(crate) fn fact_parts(form: &Syntax) -> Option<(Option<&Syntax>, &Syntax, Syn
         return Some((None, operator, value));
     }
     match operand.items.as_slice() {
-        [relation, value] if operand.terms.is_empty() => {
+        [relation, value, ..]
+            if operand.terms.is_empty()
+                && (operand.items.len() == 2 || applied_layer(form).is_some()) =>
+        {
             Some((Some(operator), relation, value.clone()))
         }
+        _ => None,
+    }
+}
+
+/// The placement qualifier on a single relation application.
+pub(crate) fn applied_layer(form: &Syntax) -> Option<&Syntax> {
+    let operand = form.operand()?;
+    match operand.items.as_slice() {
+        [_, _, key, layer] if key.as_label() == Some("in") => Some(layer),
         _ => None,
     }
 }

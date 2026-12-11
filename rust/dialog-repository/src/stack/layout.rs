@@ -134,6 +134,10 @@ struct State {
     /// The channels [`Stack::channel`](crate::Stack::channel) created,
     /// which no declaration names.
     created: Vec<Entity>,
+    /// Most recent removal, replacement, or change to session/channel membership.
+    rebuilt_at: u64,
+    /// Durable layers added since `rebuilt_at`, ordered by generation.
+    attached: Vec<(u64, Entity)>,
 }
 
 impl State {
@@ -423,7 +427,15 @@ impl Layout {
         if durables {
             self.rebuild_durables(state);
         }
-        self.generation.fetch_add(1, Ordering::AcqRel);
+        let next = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        if dropped.is_empty() && added.iter().all(|(_, kind)| *kind == LayerType::Branch) {
+            state
+                .attached
+                .extend(added.into_iter().map(|(name, _)| (next, name)));
+        } else {
+            state.attached.clear();
+            state.rebuilt_at = next;
+        }
         // What a stack builds when it opens, no subscription has read.
         if !strict {
             self.scheduled.store(true, Ordering::Release);
@@ -462,6 +474,32 @@ impl Layout {
     /// How many times what the stack holds changed since it opened.
     pub(crate) fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
+    }
+
+    /// Whether only empty, unrelated durable layers were attached since the
+    /// caller evaluated. A populated layer could introduce rules even for
+    /// a query whose data reads are all elsewhere.
+    pub(crate) fn retains(&self, since: u64, names: &[Entity], head: Option<&Revision>) -> bool {
+        let state = self.state.read();
+        if since < state.rebuilt_at {
+            return false;
+        }
+        let durables = self.durables();
+        let pinned = durables.pinned();
+        if pinned.at.as_ref() != head.map(|r| &r.tree) {
+            return false;
+        }
+        let first = state
+            .attached
+            .partition_point(|(generation, _)| *generation <= since);
+        state.attached[first..].iter().all(|(_, name)| {
+            !names.contains(name)
+                && durables
+                    .layers()
+                    .iter()
+                    .position(|layer| layer == name)
+                    .is_some_and(|at| pinned.revisions.get(at).is_some_and(Option::is_none))
+        })
     }
 
     /// The durable layers, as last built.

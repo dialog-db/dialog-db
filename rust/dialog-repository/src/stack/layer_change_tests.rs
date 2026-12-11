@@ -1623,3 +1623,23 @@ async fn q6_a_one_read_of_two_unsucceeded_titles_elects_by_value_hash() -> Resul
     assert_eq!((elected("B", "B2"), elected("A", "A2")), ("B2", "A"));
     Ok(())
 }
+
+/// A declaration committed while an exact read is standing has its own
+/// catalog delta. The subscription's rows and full-evaluation count stay put.
+#[dialog_common::test]
+async fn an_unrelated_durable_layer_does_not_recompute_a_fixed_read() -> Result<()> {
+    let (operator, _, branch) = primary(&[(a(), LayerType::Session)], &[]).await?;
+    let stack = branch.stack().perform(&operator).await?;
+    let mut fixed = stack.subscribe(titles_in(&a()));
+    stack.settle(&operator).await?;
+    fixed.poll();
+    let initial = fixed.recomputes();
+    stack
+        .assert(LayerDeclaration::new(notes(), LayerType::Branch))
+        .perform(&operator)
+        .await?;
+    stack.settle(&operator).await?;
+    assert!(fixed.poll().is_empty());
+    assert_eq!(fixed.recomputes(), initial);
+    Ok(())
+}
