@@ -470,17 +470,27 @@ pub enum Answer {
 }
 
 /// The answers to the queries, selects and views of `checked`, form by
-/// form, read from `branch` as it stands: after the caller committed
+/// form, read from `store` as it stands: after the caller committed
 /// what [`stage`] staged, what the whole document left. A form that
 /// cannot be answered says why in its own entry, and the forms after it
 /// are answered still.
-pub async fn answer<E: Reader>(branch: &Branch, checked: &Checked, env: &E) -> Answers {
-    let live = Live::new(branch.clone());
+///
+/// `store` is a [`Branch`] or a [`Stack`](dialog_repository::Stack) over
+/// one. A document staged through a stack is answered through the same
+/// stack: a form that reads a layer the stack holds reads it there, and
+/// read from the bare branch it would not.
+pub async fn answer<S, E>(store: &S, checked: &Checked, env: &E) -> Answers
+where
+    S: Read<E> + dialog_common::ConditionalSync,
+    for<'a> &'a S: Into<Live>,
+    E: Reader,
+{
+    let live: Live = store.into();
     let mut answers = Answers::default();
     for (step, at) in checked.steps.iter().zip(&checked.step_forms) {
         let no_names = BTreeMap::new();
         let (answered, left_out, names) = match step {
-            Step::Query(query) => match rows(branch, query, env).await {
+            Step::Query(query) => match rows(store, query, env).await {
                 Ok(read) => (Ok(Answer::Rows(read.rows)), read.left_out, &query.names),
                 Err(error) => (Err(error), Vec::new(), &query.names),
             },

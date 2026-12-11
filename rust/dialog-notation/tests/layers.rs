@@ -155,7 +155,7 @@ async fn it_writes_into_a_named_layer_and_reads_the_layer_back_on_a_volatile_sta
 async fn it_writes_into_a_named_layer_and_reads_the_layer_back_on_a_filesystem_stack() -> Result<()>
 {
     let root = tempfile::tempdir()?;
-    let (operator, branch) = support::filesystem::branch(root.path()).await?;
+    let (operator, branch) = filesystem::branch(root.path()).await?;
     writes_into_a_named_layer_and_reads_the_layer_back(&branch, &operator).await
 }
 
@@ -244,7 +244,7 @@ async fn it_writes_into_session_through_a_bare_branch_on_a_volatile_branch() -> 
 #[dialog_common::test]
 async fn it_writes_into_session_through_a_bare_branch_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (operator, branch) = support::filesystem::branch(root.path()).await?;
+    let (operator, branch) = filesystem::branch(root.path()).await?;
     writes_into_session_through_a_bare_branch(&branch, &operator).await
 }
 
@@ -346,14 +346,20 @@ async fn it_writes_back_into_the_layer_it_read_on_a_volatile_stack() -> Result<(
 #[dialog_common::test]
 async fn it_writes_back_into_the_layer_it_read_on_a_filesystem_stack() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (operator, branch) = support::filesystem::branch(root.path()).await?;
+    let (operator, branch) = filesystem::branch(root.path()).await?;
     writes_back_into_the_layer_it_read(&branch, &operator).await
 }
 
+/// A session on a peer kept on the filesystem.
 #[cfg(not(target_arch = "wasm32"))]
-mod support {
-    pub mod filesystem;
-}
+#[path = "support/filesystem.rs"]
+mod filesystem;
+
+/// Layers end to end: declared by a document, written and read by name,
+/// read and written by rules, kept live and sent to from a view, all
+/// through a stack.
+#[path = "layers/end_to_end.rs"]
+mod end_to_end;
 
 /// Claims in short names, none naming a layer, and a short-form rule
 /// whose head names none either and whose premise reads a title in any
@@ -542,7 +548,7 @@ async fn it_lands_a_short_form_write_in_the_selected_layer_on_a_volatile_stack()
 #[dialog_common::test]
 async fn it_lands_a_short_form_write_in_the_selected_layer_on_a_filesystem_stack() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (operator, branch) = support::filesystem::branch(root.path()).await?;
+    let (operator, branch) = filesystem::branch(root.path()).await?;
     lands_a_short_form_write_in_the_selected_layer(&branch, &operator).await
 }
 
@@ -629,7 +635,7 @@ async fn it_writes_nothing_again_when_only_the_selection_moves_on_a_volatile_sta
 async fn it_writes_nothing_again_when_only_the_selection_moves_on_a_filesystem_stack() -> Result<()>
 {
     let root = tempfile::tempdir()?;
-    let (operator, branch) = support::filesystem::branch(root.path()).await?;
+    let (operator, branch) = filesystem::branch(root.path()).await?;
     writes_nothing_again_when_only_the_selection_moves(&branch, &operator).await
 }
 

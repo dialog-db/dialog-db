@@ -1,0 +1,835 @@
+//! Layers through the notation, end to end: a document declares its
+//! layers, writes into them with the primitive `(layer claim/one {…})`,
+//! reads them back by name with `select`, has rules read and write them,
+//! keeps a selection and a view of them live, and sends a command from a
+//! view's button that writes into one. Every write goes through a stack,
+//! and every read through the same stack, as [`answer`] and
+//! [`Live::over`] take one. Each case runs on the volatile provider and,
+//! natively, on the filesystem one.
+//!
+//! The layers are named: `session:a` and `session:b`, two session
+//! layers, and `memory:kept`, a durable one. No case uses `:active`.
+
+use anyhow::Result;
+use dialog_notation::apply::Writer;
+use dialog_notation::live::Live;
+use dialog_notation::{Analyzer, Answer, Checked, Selection, Step, Syntax, answer, check, stage};
+use dialog_repository::{Branch, CommitError, Revision, Stack};
+
+/// The claims every case reads, and the document's layers: two session
+/// layers and a durable one, declared in the primary, where the stack
+/// opened after builds them.
+const LAYERS: &str = r#"
+(claim (:note/text text) {:the :xyz.note/text :cardinality :one})
+(claim (:note/shown text) {:the :xyz.note/shown :cardinality :many})
+(claim (:note/copy text) {:the :xyz.note/copy :cardinality :one})
+(claim (:note/picked text) {:the :xyz.note/picked :cardinality :many})
+(claim (:note/layer entity) {:the :xyz.note/layer :cardinality :one})
+(induce {:assert #{(:memory claim/one {:the :dialog.layer/type :of session:a :is session:})
+                   (:memory claim/one {:the :dialog.layer/type :of session:b :is session:})
+                   (:memory claim/one {:the :dialog.layer/type :of memory:kept :is branch:})}})"#;
+
+/// The branch, the stack over it, and the analyzer the documents are
+/// checked with.
+struct Layered<'a, E> {
+    branch: &'a Branch,
+    stack: Stack,
+    operator: &'a E,
+    analyzer: Analyzer,
+}
+
+impl<'a, E: Writer> Layered<'a, E> {
+    /// [`LAYERS`] and `more` applied to `branch`, and a stack opened over
+    /// it after.
+    async fn open(branch: &'a Branch, operator: &'a E, more: &str) -> Result<Self> {
+        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let checked = checked(&mut analyzer, &format!("{LAYERS}\n{more}"))?;
+        dialog_notation::apply(branch, &checked, operator).await?;
+        let stack = branch.stack().perform(operator).await?;
+        Ok(Layered {
+            branch,
+            stack,
+            operator,
+            analyzer,
+        })
+    }
+
+    /// `text` staged through the stack and committed, or why the commit
+    /// was refused.
+    async fn try_write(&mut self, text: &str) -> Result<Result<(), CommitError>> {
+        let checked = checked(&mut self.analyzer, text)?;
+        let (transaction, _) = stage(self.stack.transaction(), &checked, self.operator).await?;
+        let committed = transaction.commit().publish().perform(self.operator).await;
+        self.branch.refresh(self.operator).await?;
+        Ok(committed.map(|_| ()))
+    }
+
+    /// `text` staged through the stack and committed.
+    async fn write(&mut self, text: &str) -> Result<()> {
+        Ok(self.try_write(text).await??)
+    }
+
+    /// Every row the selects of `text` answer through `stack`, sorted.
+    async fn rows_through(&mut self, stack: &Stack, text: &str) -> Result<Vec<String>> {
+        let checked = checked(&mut self.analyzer, text)?;
+        rows(answer(stack, &checked, self.operator).await)
+    }
+
+    /// Every row the selects of `text` answer through the stack, sorted.
+    async fn rows(&mut self, text: &str) -> Result<Vec<String>> {
+        let stack = self.stack.clone();
+        self.rows_through(&stack, text).await
+    }
+
+    /// Every row the selects of `text` answer on the bare branch, sorted.
+    async fn rows_of_branch(&mut self, text: &str) -> Result<Vec<String>> {
+        let checked = checked(&mut self.analyzer, text)?;
+        rows(answer(self.branch, &checked, self.operator).await)
+    }
+
+    /// The one selection `text` holds.
+    fn selection(&mut self, text: &str) -> Result<Selection> {
+        let checked = checked(&mut self.analyzer, text)?;
+        checked
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                Step::Select(selection) => Some((**selection).clone()),
+                _ => None,
+            })
+            .ok_or_else(|| anyhow::anyhow!("{text} holds no select"))
+    }
+
+    /// The one view `text` holds.
+    fn plan(&mut self, text: &str) -> Result<dialog_notation::Plan> {
+        let checked = checked(&mut self.analyzer, text)?;
+        checked
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                Step::View(plan) => Some((**plan).clone()),
+                _ => None,
+            })
+            .ok_or_else(|| anyhow::anyhow!("{text} holds no view"))
+    }
+
+    /// Selections and views kept on the stack.
+    fn live(&self) -> Live {
+        Live::over(self.stack.clone())
+    }
+}
+
+/// `text` checked, nothing of it refused.
+fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
+    let checked = check(analyzer, text);
+    if let Some(refused) = checked.refusals().next() {
+        anyhow::bail!("{text} was refused: {}", refused.message);
+    }
+    Ok(checked)
+}
+
+/// Every row `answers` holds, as text, sorted; the first form that
+/// failed, as the error.
+fn rows(answers: dialog_notation::Answers) -> Result<Vec<String>> {
+    let mut rows = Vec::new();
+    for form in answers.forms {
+        if let Answer::Rows(answered) = form.answered? {
+            rows.extend(answered.iter().map(ToString::to_string));
+        }
+    }
+    rows.sort();
+    Ok(rows)
+}
+
+/// The answers a standing selection gives, as text, sorted; `None` when
+/// nothing moved.
+fn said(answers: Option<Vec<Syntax>>) -> Option<Vec<String>> {
+    answers.map(|answers| {
+        let mut said: Vec<String> = answers.iter().map(ToString::to_string).collect();
+        said.sort();
+        said
+    })
+}
+
+/// A select of `xyz.note/text` in `layer`.
+fn texts_in(layer: &str) -> String {
+    format!("(select ({layer} claim/one {{:the :xyz.note/text :of ?n :is ?t}}))")
+}
+
+/// A write of `xyz.note/text` of `of` into `layer`.
+fn text_into(layer: &str, of: &str, text: &str) -> String {
+    format!(
+        r#"(induce {{:assert #{{({layer} claim/one {{:the :xyz.note/text :of {of} :is "{text}"}})}}}})"#
+    )
+}
+
+/// A retraction of `xyz.note/text` of `of` from `layer`.
+fn text_out_of(layer: &str, of: &str, text: &str) -> String {
+    format!(
+        r#"(induce {{:retract #{{({layer} claim/one {{:the :xyz.note/text :of {of} :is "{text}"}})}}}})"#
+    )
+}
+
+/// The row a select of `xyz.note/text` answers.
+fn text_row(of: &str, text: &str) -> String {
+    format!(r#"(xyz.note {of} text: "{text}")"#)
+}
+
+/// Run `case` on a fresh volatile branch.
+macro_rules! volatile {
+    ($case:ident) => {{
+        let (operator, peer) = dialog_peer::helpers::test_session_with_peer().await;
+        let repo = dialog_peer::helpers::test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        $case(&branch, &operator).await
+    }};
+}
+
+/// Run `case` on a fresh branch of a peer kept on the filesystem.
+#[cfg(not(target_arch = "wasm32"))]
+macro_rules! filesystem {
+    ($case:ident) => {{
+        let root = tempfile::tempdir()?;
+        let (operator, branch) = super::filesystem::branch(root.path()).await?;
+        $case(&branch, &operator).await
+    }};
+}
+
+/// A test of `case` on each provider: `$volatile` on the volatile one,
+/// and `$filesystem`, native only, on the filesystem one. In the browser
+/// a peer is kept in IndexedDB and OPFS, and the web run of `$volatile`
+/// covers the same case there.
+macro_rules! on_both {
+    ($case:ident, $volatile:ident, $filesystem:ident) => {
+        #[dialog_common::test]
+        async fn $volatile() -> Result<()> {
+            volatile!($case)
+        }
+
+        /// On the filesystem provider. Native only: the filesystem
+        /// provider is the native one, and the web run of the volatile
+        /// test covers the same case in the browser.
+        #[cfg(not(target_arch = "wasm32"))]
+        #[dialog_common::test]
+        async fn $filesystem() -> Result<()> {
+            filesystem!($case)
+        }
+    };
+}
+
+/// A fact written into a session layer by name is read back by a select
+/// naming that layer, and not by one naming the other session layer or
+/// the primary. A select naming no layer, `_`, reads every layer the
+/// stack holds: it finds the fact too.
+async fn reads_a_named_layer_back_by_name<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
+    let mut layered = Layered::open(branch, operator, "").await?;
+    layered
+        .write(&text_into("session:a", "n:1", "in a"))
+        .await?;
+    assert_eq!(
+        layered.rows(&texts_in("session:a")).await?,
+        [text_row("n:1", "in a")],
+        "the layer it was written into holds it"
+    );
+    assert!(
+        layered.rows(&texts_in("session:b")).await?.is_empty(),
+        "the other session layer does not"
+    );
+    assert!(
+        layered.rows(&texts_in(":memory")).await?.is_empty(),
+        "the primary does not"
+    );
+    assert_eq!(
+        layered.rows(&texts_in("_")).await?,
+        [text_row("n:1", "in a")],
+        "a read naming no layer reads every layer the stack holds"
+    );
+    Ok(())
+}
+
+on_both!(
+    reads_a_named_layer_back_by_name,
+    it_reads_a_named_layer_back_by_name_on_a_volatile_stack,
+    it_reads_a_named_layer_back_by_name_on_a_filesystem_stack
+);
+
+/// The same cell written in the primary and in a session layer, with
+/// different values: a read naming either layer reads its own value.
+async fn reads_each_layer_its_own_value<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
+    let mut layered = Layered::open(branch, operator, "").await?;
+    layered
+        .write(&text_into(":memory", "n:1", "durable"))
+        .await?;
+    layered
+        .write(&text_into("session:a", "n:1", "for now"))
+        .await?;
+    assert_eq!(
+        layered.rows(&texts_in(":memory")).await?,
+        [text_row("n:1", "durable")]
+    );
+    assert_eq!(
+        layered.rows(&texts_in("session:a")).await?,
+        [text_row("n:1", "for now")]
+    );
+    assert!(layered.rows(&texts_in("session:b")).await?.is_empty());
+    Ok(())
+}
+
+on_both!(
+    reads_each_layer_its_own_value,
+    it_reads_each_layer_its_own_value_on_a_volatile_stack,
+    it_reads_each_layer_its_own_value_on_a_filesystem_stack
+);
+
+/// A `deduce` whose premise reads a named layer derives from that layer
+/// alone, and an `induce` whose conclusion names a layer writes there and
+/// nowhere else.
+async fn runs_rules_that_name_layers<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
+    let mut layered = Layered::open(
+        branch,
+        operator,
+        r#"(deduce {:when   #{(session:a claim/one {:the :xyz.note/text :of ?n :is (text ?t)})}
+                   :assert #{(_ claim/many {:the :xyz.note/shown :of ?n :is ?t})}})
+           (induce {:when   #{(session:a claim/one {:the :xyz.note/text :of ?n :is (text ?t)})}
+                    :assert #{(session:b claim/one {:the :xyz.note/copy :of ?n :is ?t})}})"#,
+    )
+    .await?;
+    layered.write(&text_into("session:a", "n:1", "one")).await?;
+    layered.write(&text_into("session:b", "n:2", "two")).await?;
+    layered.write(&text_into(":memory", "n:3", "three")).await?;
+    assert_eq!(
+        layered
+            .rows("(select (_ claim/many {:the :xyz.note/shown :of ?n :is ?t}))")
+            .await?,
+        [r#"(xyz.note n:1 shown: "one")"#],
+        "the deduction reads session:a alone"
+    );
+    let copies =
+        |layer: &str| format!("(select ({layer} claim/one {{:the :xyz.note/copy :of ?n :is ?t}}))");
+    assert_eq!(
+        layered.rows(&copies("session:b")).await?,
+        [r#"(xyz.note n:1 copy: "one")"#],
+        "the induction wrote into session:b"
+    );
+    assert!(layered.rows(&copies("session:a")).await?.is_empty());
+    assert!(layered.rows(&copies(":memory")).await?.is_empty());
+    Ok(())
+}
+
+on_both!(
+    runs_rules_that_name_layers,
+    it_runs_rules_that_name_layers_on_a_volatile_stack,
+    it_runs_rules_that_name_layers_on_a_filesystem_stack
+);
+
+/// The rule whose premise reads the layer a row of the primary names:
+/// `cfg:1`'s `xyz.note/layer` binds `?l`, the layer the text is read in.
+const PICKED: &str = r#"
+(deduce {:when   #{(:memory claim/one {:the :xyz.note/layer :of cfg:1 :is ?l})
+                   (?l claim/one {:the :xyz.note/text :of ?n :is (text ?t)})}
+         :assert #{(_ claim/many {:the :xyz.note/picked :of ?n :is ?t})}})"#;
+
+/// A select of what [`PICKED`] derives.
+const PICKS: &str = "(select (_ claim/many {:the :xyz.note/picked :of ?n :is ?t}))";
+
+/// A query of what [`PICKED`] derives, and a select of it: what is kept
+/// standing.
+const PICKED_QUERY: &str = "
+(query (note/picks ?n is: ?t)
+  (_ claim/many {:the :xyz.note/picked :of ?n :is (text ?t)}))
+(select (note/picks ?n is: ?t))";
+
+/// `cfg:1` pointed at `layer`.
+fn pick(layer: &str) -> String {
+    format!(
+        "(induce {{:assert #{{(:memory claim/one {{:the :xyz.note/layer :of cfg:1 :is {layer}}})}}}})"
+    )
+}
+
+/// A `deduce` whose premise layer is a variable bound from a row of the
+/// primary reads the layer the row names, and, the row pointed at the
+/// other layer, that one.
+async fn reads_the_layer_a_row_names<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
+    let mut layered = Layered::open(branch, operator, PICKED).await?;
+    layered
+        .write(&text_into("session:a", "n:1", "in a"))
+        .await?;
+    layered
+        .write(&text_into("session:b", "n:2", "in b"))
+        .await?;
+    layered.write(&pick("session:a")).await?;
+    assert_eq!(
+        layered.rows(PICKS).await?,
+        [r#"(xyz.note n:1 picked: "in a")"#]
+    );
+    layered.write(&pick("session:b")).await?;
+    assert_eq!(
+        layered.rows(PICKS).await?,
+        [r#"(xyz.note n:2 picked: "in b")"#]
+    );
+    Ok(())
+}
+
+on_both!(
+    reads_the_layer_a_row_names,
+    it_reads_the_layer_a_row_names_on_a_volatile_stack,
+    it_reads_the_layer_a_row_names_on_a_filesystem_stack
+);
+
+/// A query of the notes in `session:a`, and a select of it.
+const IN_A: &str = "
+(query (note/in-a ?n is: ?t)
+  (session:a claim/one {:the :xyz.note/text :of ?n :is (text ?t)}))
+(select (note/in-a ?n is: ?t))";
+
+/// The answer [`IN_A`] gives of a note.
+fn in_a_row(of: &str, text: &str) -> String {
+    format!(r#"(note/in-a {of} is: "{text}")"#)
+}
+
+/// A selection of a session layer kept standing on the stack: a write
+/// into that layer after it stood is delivered, its retraction is
+/// delivered, and a write into the other session layer moves nothing.
+async fn keeps_a_selection_of_a_layer_live<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
+    let mut layered = Layered::open(branch, operator, "").await?;
+    let selection = layered.selection(IN_A)?;
+    let mut standing = layered.live().standing(selection)?;
+    assert_eq!(
+        said(standing.poll(operator).await?),
+        Some(Vec::new()),
+        "nothing yet"
+    );
+    layered.write(&text_into("session:a", "n:1", "hi")).await?;
+    assert_eq!(
+        said(standing.poll(operator).await?),
+        Some(vec![in_a_row("n:1", "hi")]),
+        "the write into session:a is delivered"
+    );
+    layered
+        .write(&text_into("session:b", "n:2", "elsewhere"))
+        .await?;
+    assert_eq!(
+        said(standing.poll(operator).await?),
+        None,
+        "a write into session:b moves nothing"
+    );
+    layered
+        .write(&text_out_of("session:a", "n:1", "hi"))
+        .await?;
+    assert_eq!(
+        said(standing.poll(operator).await?),
+        Some(Vec::new()),
+        "the retraction is delivered"
+    );
+    Ok(())
+}
+
+on_both!(
+    keeps_a_selection_of_a_layer_live,
+    it_keeps_a_selection_of_a_layer_live_on_a_volatile_stack,
+    it_keeps_a_selection_of_a_layer_live_on_a_filesystem_stack
+);
+
+/// A view of the notes in `session:a`, as a concept whose line names the
+/// layer.
+const NOTE_VIEW: &str = r#"
+(concept (memo ?n text: ?t)
+  (xyz.memo/text of: ?n is: ?t as: :text cardinality: :one in: session:a))
+(query (memo/line ?n is: ?line)
+  (memo ?n text: ?t)
+  (view ?line [:p ?t]))
+(select (memo/line ?n is: ?line))"#;
+
+/// A write of `xyz.memo/text` of `of` into `layer`.
+fn memo_into(layer: &str, of: &str, text: &str) -> String {
+    format!(
+        r#"(assert (xyz.memo/text of: {of} is: "{text}" as: :text cardinality: :one in: {layer}))"#
+    )
+}
+
+/// A retraction of `xyz.memo/text` of `of` from `layer`.
+fn memo_out_of(layer: &str, of: &str, text: &str) -> String {
+    format!(
+        r#"(retract (xyz.memo/text of: {of} is: "{text}" as: :text cardinality: :one in: {layer}))"#
+    )
+}
+
+/// A view of a session layer watched on the stack: the write into the
+/// layer is drawn, the retraction is drawn away, and a write into the
+/// other session layer draws nothing.
+async fn watches_a_view_of_a_layer<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
+    let mut layered = Layered::open(branch, operator, "").await?;
+    let plan = layered.plan(NOTE_VIEW)?;
+    let mut watched = layered.live().watch(plan, None)?;
+    watched.poll(operator).await?;
+    assert_eq!(watched.tree().hiccup(), "", "nothing yet");
+    layered.write(&memo_into("session:a", "n:1", "hi")).await?;
+    watched.poll(operator).await?;
+    assert_eq!(
+        watched.tree().hiccup(),
+        r#"[:p "hi"]"#,
+        "the write into session:a is drawn"
+    );
+    layered
+        .write(&memo_into("session:b", "n:2", "elsewhere"))
+        .await?;
+    assert!(
+        watched.poll(operator).await?.is_empty(),
+        "a write into session:b draws nothing"
+    );
+    layered
+        .write(&memo_out_of("session:a", "n:1", "hi"))
+        .await?;
+    watched.poll(operator).await?;
+    assert_eq!(watched.tree().hiccup(), "", "the retraction is drawn away");
+    Ok(())
+}
+
+on_both!(
+    watches_a_view_of_a_layer,
+    it_watches_a_view_of_a_layer_on_a_volatile_stack,
+    it_watches_a_view_of_a_layer_on_a_filesystem_stack
+);
+
+/// A standing selection of what [`PICKED`] derives follows `cfg:1` from
+/// `session:a` to `session:b`.
+async fn follows_the_layer_a_row_names_live<E: Writer>(
+    branch: &Branch,
+    operator: &E,
+) -> Result<()> {
+    let mut layered = Layered::open(branch, operator, PICKED).await?;
+    layered
+        .write(&text_into("session:a", "n:1", "in a"))
+        .await?;
+    layered
+        .write(&text_into("session:b", "n:2", "in b"))
+        .await?;
+    layered.write(&pick("session:a")).await?;
+    let selection = layered.selection(PICKED_QUERY)?;
+    let mut standing = layered.live().standing(selection)?;
+    assert_eq!(
+        said(standing.poll(operator).await?),
+        Some(vec![r#"(note/picks n:1 is: "in a")"#.to_string()])
+    );
+    layered.write(&pick("session:b")).await?;
+    assert_eq!(
+        said(standing.poll(operator).await?),
+        Some(vec![r#"(note/picks n:2 is: "in b")"#.to_string()]),
+        "the row pointed at session:b, the selection reads session:b"
+    );
+    Ok(())
+}
+
+on_both!(
+    follows_the_layer_a_row_names_live,
+    it_follows_the_layer_a_row_names_live_on_a_volatile_stack,
+    it_follows_the_layer_a_row_names_live_on_a_filesystem_stack
+);
+
+/// A view, written as the rule a `view` is, of the notes in `session:a`,
+/// each with a button that sends `:note/stamp`; and the rule that writes
+/// what the command says into `session:a`.
+const STAMPED: &str = r#"
+(command (:note/stamp {:note entity}) {:the :xyz.note/stamp})
+(claim (:note/row {:html any}) {:the :xyz.note/row :cardinality :many})
+(deduce {:when   #{(session:a claim/one {:the :xyz.note/text :of ?n :is (text ?t)})
+                   (?view = [:li [:button {:onclick (:control claim/many
+                                                      {:the :xyz.note/stamp :of ?invocation
+                                                       :is {:note ?n}})}]
+                             ?t])
+                   ({:relation :xyz.note/stamp :payload {:note ?n}} entity/from ?invocation)}
+         :assert #{(_ claim/many {:the :xyz.note/row :of ?n :is {:html ?view}})}})
+(induce {:when   #{(_ :note/stamp {:note ?n})}
+         :assert #{(session:a claim/one {:the :xyz.note/text :of ?n :is "stamped"})}})"#;
+
+/// The markup a row of the stamped view holds: what it answers.
+fn markup(row: &str) -> Result<Syntax> {
+    let parsed = dialog_notation::parse(row)?;
+    let Some(Syntax::Application(_, operand)) = parsed.first() else {
+        anyhow::bail!("{row} is no row");
+    };
+    operand
+        .terms
+        .get("is")
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("{row} answers nothing"))
+}
+
+/// A command sent through a view's button writes into a session layer,
+/// and the view, kept standing on the stack, is redrawn with it.
+async fn redraws_a_view_after_its_button_writes_a_layer<E: Writer>(
+    branch: &Branch,
+    operator: &E,
+) -> Result<()> {
+    let mut layered = Layered::open(branch, operator, STAMPED).await?;
+    layered
+        .write(&text_into("session:a", "n:1", "draft"))
+        .await?;
+    let selection = layered.selection(
+        "(query (note/rows ?n is: ?h)
+           (_ claim/many {:the :xyz.note/row :of ?n :is {:html ?h}}))
+         (select (note/rows ?n is: ?h))",
+    )?;
+    let mut standing = layered.live().standing(selection)?;
+    let rows = said(standing.poll(operator).await?).unwrap_or_default();
+    let [row] = rows.as_slice() else {
+        anyhow::bail!("one row of n:1: {rows:?}");
+    };
+    assert!(row.contains(r#""draft""#), "{row}");
+    let [handler] = dialog_notation::phase::handler::handlers(&markup(row)?)
+        .try_into()
+        .map_err(|handlers| anyhow::anyhow!("one handler: {handlers:?}"))?;
+    let send = dialog_notation::phase::handler::send(&handler)?;
+    layered.write(&send.form().to_string()).await?;
+    assert_eq!(
+        layered.rows(&texts_in("session:a")).await?,
+        [text_row("n:1", "stamped")],
+        "the command wrote into session:a"
+    );
+    let rows = said(standing.poll(operator).await?).unwrap_or_default();
+    let [row] = rows.as_slice() else {
+        anyhow::bail!("one row of n:1 after the send: {rows:?}");
+    };
+    assert!(row.contains(r#""stamped""#), "the view is redrawn: {row}");
+    Ok(())
+}
+
+on_both!(
+    redraws_a_view_after_its_button_writes_a_layer,
+    it_redraws_a_view_after_its_button_writes_a_layer_on_a_volatile_stack,
+    it_redraws_a_view_after_its_button_writes_a_layer_on_a_filesystem_stack
+);
+
+/// A write into a session layer commits nothing to the primary: the
+/// branch's revision does not move, the bare branch reads nothing, and a
+/// second stack over the same primary holds nothing in its own
+/// `session:a`. A write into the durable layer moves the revision, and a
+/// stack opened after reads it. (One opened before does not:
+/// [`reads_a_durable_write_of_another_stack`].)
+async fn keeps_a_session_write_out_of_the_primary<E: Writer>(
+    branch: &Branch,
+    operator: &E,
+) -> Result<()> {
+    let mut layered = Layered::open(branch, operator, "").await?;
+    let before: Option<Revision> = branch.revision();
+    layered
+        .write(&text_into("session:a", "n:1", "for now"))
+        .await?;
+    assert_eq!(branch.revision(), before, "nothing was committed");
+    assert!(
+        layered.rows_of_branch(&texts_in("_")).await?.is_empty(),
+        "the bare branch reads nothing"
+    );
+    let other = branch.stack().perform(operator).await?;
+    assert!(
+        layered
+            .rows_through(&other, &texts_in("session:a"))
+            .await?
+            .is_empty(),
+        "another stack's session:a holds nothing"
+    );
+    assert!(
+        layered
+            .rows_through(&other, &texts_in("_"))
+            .await?
+            .is_empty(),
+        "and another stack reads nothing anywhere"
+    );
+
+    layered
+        .write(&text_into("memory:kept", "n:2", "kept"))
+        .await?;
+    assert_ne!(branch.revision(), before, "the durable write committed");
+    assert_eq!(
+        layered.rows(&texts_in("memory:kept")).await?,
+        [text_row("n:2", "kept")],
+        "the stack that wrote it reads it"
+    );
+    let fresh = branch.stack().perform(operator).await?;
+    assert_eq!(
+        layered
+            .rows_through(&fresh, &texts_in("memory:kept"))
+            .await?,
+        [text_row("n:2", "kept")],
+        "a stack opened over the primary after reads it"
+    );
+    assert!(
+        layered.rows(&texts_in(":memory")).await?.is_empty(),
+        "the durable layer is not the primary"
+    );
+    assert!(
+        layered.rows_of_branch(&texts_in("_")).await?.is_empty(),
+        "and the bare branch, which holds no durable layer, reads nothing"
+    );
+    assert!(
+        layered.rows(&texts_in(":memory")).await?.is_empty(),
+        "the durable layer is not the primary"
+    );
+    Ok(())
+}
+
+on_both!(
+    keeps_a_session_write_out_of_the_primary,
+    it_keeps_a_session_write_out_of_the_primary_on_a_volatile_stack,
+    it_keeps_a_session_write_out_of_the_primary_on_a_filesystem_stack
+);
+
+/// A write into a layer the stack does not hold is refused at commit as
+/// [`CommitError::UnboundLayer`], naming the layer, and nothing of the
+/// document is written: the primary does not move and the layer the same
+/// document also wrote holds nothing.
+async fn refuses_a_write_into_a_layer_it_does_not_hold<E: Writer>(
+    branch: &Branch,
+    operator: &E,
+) -> Result<()> {
+    let mut layered = Layered::open(branch, operator, "").await?;
+    let before = branch.revision();
+    let refused = layered
+        .try_write(&format!(
+            "{}\n{}",
+            text_into("session:a", "n:1", "here"),
+            text_into("session:nowhere", "n:1", "there")
+        ))
+        .await?;
+    assert!(
+        matches!(&refused, Err(CommitError::UnboundLayer { layer, .. }) if layer == "session:nowhere"),
+        "{refused:?}"
+    );
+    assert_eq!(branch.revision(), before, "the primary does not move");
+    assert!(
+        layered.rows(&texts_in("_")).await?.is_empty(),
+        "nothing was written anywhere"
+    );
+    Ok(())
+}
+
+on_both!(
+    refuses_a_write_into_a_layer_it_does_not_hold,
+    it_refuses_a_write_into_a_layer_it_does_not_hold_on_a_volatile_stack,
+    it_refuses_a_write_into_a_layer_it_does_not_hold_on_a_filesystem_stack
+);
+
+/// A read of a layer the stack does not hold answers no row and no
+/// error: what the engine does today, pinned. Whether such a read should
+/// be refused, as the write is, is the maintainer's to say.
+async fn reads_nothing_of_a_layer_it_does_not_hold<E: Writer>(
+    branch: &Branch,
+    operator: &E,
+) -> Result<()> {
+    let mut layered = Layered::open(branch, operator, "").await?;
+    layered
+        .write(&text_into("session:a", "n:1", "here"))
+        .await?;
+    assert!(layered.rows(&texts_in("session:nowhere")).await?.is_empty());
+    Ok(())
+}
+
+on_both!(
+    reads_nothing_of_a_layer_it_does_not_hold,
+    it_reads_nothing_of_a_layer_it_does_not_hold_on_a_volatile_stack,
+    it_reads_nothing_of_a_layer_it_does_not_hold_on_a_filesystem_stack
+);
+
+/// A durable write through one stack, read through another stack over
+/// the same primary, opened before the write.
+async fn durable_write_seen_by_an_earlier_stack<E: Writer>(
+    branch: &Branch,
+    operator: &E,
+) -> Result<Vec<String>> {
+    let mut layered = Layered::open(branch, operator, "").await?;
+    let other = branch.stack().perform(operator).await?;
+    layered
+        .write(&text_into("memory:kept", "n:2", "kept"))
+        .await?;
+    layered.rows_through(&other, &texts_in("memory:kept")).await
+}
+
+/// A known engine fault, pinned: a stack opened before another stack's
+/// durable write does not read it, though its primary has moved past
+/// the commit that points the layer at the write. A one-shot read
+/// through a stack reads its durable layers where it last pinned them
+/// (`Durables::pinned`, `rust/dialog-repository/src/stack/durable.rs`),
+/// and only a dispatch or a sync re-points them (`Stack::repoint`,
+/// `rust/dialog-repository/src/stack.rs`); a read does not. The right
+/// behaviour is asserted by [`reads_a_durable_write_of_another_stack`],
+/// ignored until the engine re-points on read.
+#[dialog_common::test]
+async fn it_pins_that_an_earlier_stack_does_not_read_another_stacks_durable_write() -> Result<()> {
+    let (operator, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    assert!(
+        durable_write_seen_by_an_earlier_stack(&branch, &operator)
+            .await?
+            .is_empty(),
+        "the known fault: the earlier stack reads its stale pointer"
+    );
+    Ok(())
+}
+
+/// A stack opened before another stack's durable write reads it, once
+/// its primary has moved past the commit.
+#[dialog_common::test]
+#[ignore = "engine fault: a read through a stack does not re-point its durable layers at the primary's head"]
+async fn reads_a_durable_write_of_another_stack() -> Result<()> {
+    let (operator, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    assert_eq!(
+        durable_write_seen_by_an_earlier_stack(&branch, &operator).await?,
+        [text_row("n:2", "kept")]
+    );
+    Ok(())
+}
+
+/// What a layer named in a form becomes on the bare branch, with no
+/// stack: a select naming a session layer a stack holds answers nothing,
+/// and says nothing of why, since the branch holds no such layer; and a
+/// document writing into one through [`dialog_notation::apply`], which
+/// runs on the bare branch, is refused at commit as
+/// [`CommitError::UnboundLayer`] and writes nothing. Layers are read and
+/// written through a stack: [`answer`] and [`stage`] take one, and
+/// [`Live::over`] keeps a selection or a view on one.
+async fn names_no_stack_layer_on_the_bare_branch<E: Writer>(
+    branch: &Branch,
+    operator: &E,
+) -> Result<()> {
+    let mut layered = Layered::open(branch, operator, "").await?;
+    layered
+        .write(&text_into("session:a", "n:1", "here"))
+        .await?;
+    assert!(
+        layered
+            .rows_of_branch(&texts_in("session:a"))
+            .await?
+            .is_empty(),
+        "the bare branch reads nothing of the stack's session:a"
+    );
+    let before = branch.revision();
+    let checked = checked(
+        &mut layered.analyzer,
+        &text_into("session:a", "n:2", "there"),
+    )?;
+    let applied = dialog_notation::apply(branch, &checked, operator).await;
+    assert!(
+        matches!(
+            &applied,
+            Err(dialog_notation::ApplyError::Commit(CommitError::UnboundLayer { layer, .. }))
+                if layer == "session:a"
+        ),
+        "{applied:?}"
+    );
+    assert_eq!(branch.revision(), before, "nothing was committed");
+    assert_eq!(
+        layered.rows(&texts_in("session:a")).await?,
+        [text_row("n:1", "here")],
+        "and nothing reached the stack's session:a"
+    );
+    Ok(())
+}
+
+on_both!(
+    names_no_stack_layer_on_the_bare_branch,
+    it_names_no_stack_layer_on_the_bare_branch_on_a_volatile_branch,
+    it_names_no_stack_layer_on_the_bare_branch_on_a_filesystem_branch
+);
