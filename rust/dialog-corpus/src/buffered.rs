@@ -1454,7 +1454,6 @@ mod tests {
                 the: the.parse()?,
                 of: "site:1".parse()?,
                 is: crate::Value::Entity("todo:1".parse()?),
-                cause: None,
             })
         };
         let batch = BufferedBatch::apply(

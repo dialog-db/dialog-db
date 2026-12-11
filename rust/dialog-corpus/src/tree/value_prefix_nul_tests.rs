@@ -44,7 +44,6 @@ async fn names() -> anyhow::Result<(Corpus, Blocks)> {
             the: the.parse()?,
             of: of.parse()?,
             is: Value::String(is),
-            cause: None,
         })
     };
     let facts = vec![
