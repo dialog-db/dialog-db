@@ -1,0 +1,289 @@
+# Dialog notation — cardinality, election, and layers
+
+Design draft for the notation integration branch. Examples describe observable behavior for the compiler, a one-shot read, and a subscription. They are conformance cases, including behavior still to implement. Rules marked **proposed** or **open** need a design decision. Each example is an independent document unless it explicitly combines definitions. Facts in the fixtures use short names for entity IDs.
+
+## Delivery target — a layered todo notebook
+
+The next application demonstration is a running todo list with a live layer sidebar. It exercises notation commands, rules, concepts, subscribed views and the Dialog repository together. The subsequent Tonk library migration and palette installation remain release gates. Use the same todo app and interaction script for milestones 1 and 2 so that changing the election policy accounts for the visible differences. Milestone 3 exercises the view system with a Sapling-style chat.
+
+### Milestone 1 — top visible layer wins
+
+Create durable named memory layers at runtime. Keep the sidebar catalog (layer identity, display name, order and optional tint) accessible even while a content layer is hidden. Treat selection as the application's edit destination, represented as ordinary data. A command resolves that destination and its rule writes to exactly that layer. Toggling visibility changes the inputs to this view and preserves the layer's contents and identity. A visible lower layer can be selected for editing while an upper layer remains visible.
+
+The todo concept joins candidate facts with visible layer IDs and their ranks. For each todo field, elect the candidate from the highest visible layer that supplies it, and carry the source ID with the winning value. A title-only edit can inherit status from below. A source label or tint on the title makes the winner inspectable; a single tint for the entire row can misattribute an inherited field. A separate concept drives the sidebar so that hiding content leaves its control reachable. Both views update through subscriptions. The host can render markup and perform the storage capability for creating a layer. Duplicating visibility filtering, election or write routing in UI code would defeat this test.
+
+| Interaction in one live notebook | Expected observation |
+|---|---|
+| Start with Base holding T = “Milk”, status open. Create Draft above Base and select Draft. | The sidebar shows both. A read of Draft alone has no title for T until an edit is made. |
+| Rename T to “Oat milk” and add U = “Bread”. | The list shows T once, with Draft’s title and Base’s status. U appears. A Base-only read still gives “Milk” and has no U. |
+| Create Review above Draft, select it and rename T to “Tea”. | The title and source change to “Tea” from Review. U remains visible from Draft. |
+| Hide Review, then hide Draft, then show Review while Draft stays hidden. | T reads “Oat milk” → “Milk” → “Tea”. U disappears with Draft. Hidden layers remain in the sidebar. Showing Draft again restores U and leaves “Tea” on top. |
+| With all three visible, select Base and rename T to “Coffee”. | A direct Base read gives “Coffee”. The composed title remains “Tea”. Hiding Review and Draft reveals “Coffee”. Selection alone changes no visible title. |
+| Reopen the notebook and show the layers again. | The three durable contents and their identities survive. No document edit, rule reinstall or reconstruction of the layer list in the host is needed. |
+
+Use stable todo IDs across layers. The first slice can leave ordering of layer controls at creation order and keep edit selection and visibility local to the user. These are prototype defaults. Hiding a layer is a non-destructive view operation; physically detaching a storage layer remains a separate L12 subscription case.
+
+### Milestone 2 — edits across visible layers succeed by observation
+
+Reuse the same app, three layers, views and command path. Upper-layer rank ceases to determine title precedence in this milestone. Start with visible Review title “Tea”. With Review still visible, edit Base to “Coffee”. The composed title must become “Coffee” from Base. Verify that Review alone still gives “Tea”.
+
+Then hide Base, edit Review to “Juice”, and show Base again. The requested demonstration should still show “Coffee”; “Juice” remains available in Review. Record the two edit contexts. The second edit must not acquire a supersession edge to “Coffee” solely because the primary serialized both publications. If both candidates remain maximal, ordinary deterministic tie-breaking alone cannot promise that “Coffee” wins for every pair of values. Before selecting a storage design, specify which conflict policy guarantees this outcome (or whether exposing the conflict meets the product requirement). Test reversed replica delivery and cold reopen. A later edit made with both candidates in scope must be able to resolve them.
+
+This refines L14: a primary publication can carry canonical evidence about a write, but publication order alone cannot capture the user's edit scope. Also test editing a layer that holds the previously hidden candidate after it is shown again. Pin whether an edit observes every eligible candidate or only the rendered winner. Stale rendered views and concurrent remote edits must not be silently treated as observed.
+
+### Milestone 3 — Sapling-style chat with a live virtual window
+
+Open a channel with 10,000 messages in the notebook. Read recent messages, scroll back into history and forward again, switch channels, and post through the form. Channel selection, the ordered log, window state, which entries are shown, their markup, and the commands that change them must be expressed through notation views, concepts and rules. The user should be able to inspect the concept for visible entries independently of rendering the page.
+
+Use a durable keyed message log per channel and page-scoped window bounds in an explicit session layer. A scroll event provides viewport observations; rules move the window and a concept derives the entries whose keys lie in its half-open interval. The line view renders one message and the page repeats lines in log-key order. A generic renderer may report measurements, apply markup deltas and preserve a pixel anchor. Chat-specific JavaScript fetching the next page, choosing its rows or splicing the DOM would bypass the capability this milestone is meant to prove. The spelling for navigating N keys from an anchor in either direction remains open.
+
+| Acceptance case | Required observation |
+|---|---|
+| Open and post | A rendered channel handler opens its transcript. Posting through the rendered form writes a durable message. Insert fixtures out of key order; lines appear in log-key order. An empty channel renders and its first post appears live. |
+| Scroll either direction | A session-only change to the page’s window updates the subscribed view. At rest a 50-message window draws its entries, plus any explicitly bounded overscan. Adjacent windows agree on their shared keys. Scrolling away never deletes messages from the log. |
+| Keep the viewport stable | With variable-height messages, load older rows above a visible message. That keyed message stays at its apparent position as measurements arrive. Spacers before and after the drawn rows represent undrawn content; the scrollable extent adapts as more history becomes known. |
+| Stay live and isolate pages | Edit a message inside the window and observe its line update. While reading history, a new tail message must not pull the reader away. Two pages on one channel can scroll independently; scrolling changes neither durable history nor another page’s window. Switching channels must not leak lines from the previous channel. |
+| Measure the actual read | Compare 50-key windows in logs of 512 and 10,000 messages, on opening, shifting and reversing direction. Count storage rows scanned, query recomputations and rendered nodes. Bounds obtained from session facts must constrain the underlying channel scan through the visible-entries concept. Reject a full-log scan followed by client slicing. Check whether adding projected head fields repeats the body scan. |
+
+Recover the real chat document and handler tests from #996 and integrate its repeated-list companion with #992. First prove a session-bound range change reaches a standing rendered page. Then compare spacer estimates and grow-before-slide behavior with the same variable-height scroll trace, recording anchor displacement, peak mounted rows, storage reads and the number of window updates. The earlier notes asked for this comparison; they left the strategy open. They also called out threads, whose data model and independent window remain open.
+
+Historical sources: [window and scroll sketch](https://github.com/dialog-db/dialog-db/blob/04683e3f4ea40acc6e8d7ab1adae606fc3481e2f/design/window-bounds/sketch.md), [scan design](https://github.com/dialog-db/dialog-db/blob/04683e3f4ea40acc6e8d7ab1adae606fc3481e2f/design/window-bounds/direction.md), [chat fixture and known gaps](https://github.com/dialog-db/dialog-db/pull/996), [folded view lists](https://github.com/dialog-db/dialog-db/pull/992).
+
+### Integration order and completion evidence
+
+1. Seed a notation fixture beside the existing todo and layer tests. Make the three-layer script an acceptance test driven by notebook commands. First gate: runtime-created layer, one qualified rule write, one live rendered title and a direct read proving Base was preserved.
+2. On the integration branch combine runtime named-layer creation and visibility invalidation with command/handler dispatch. Use a route fact for selection. Review #1012 and #1004 for reusable behavior. The host-storage boundary for creating a fresh durable named layer from a command needs an explicit adapter or existing capability.
+3. Implement the composed todo concept and sidebar view. Prove a rank read from sidebar data can elect a whole candidate including its source. #1009’s literal ranked list is a reference result for three fixed layers; it does not establish that runtime catalog edits work. Exercise the subscribed list and handlers using the page/list work in #982 and #992. Gate on the entire M1 table, including hide/show and reopen, plus L11’s fixed-layer performance checks.
+4. Keep M1 runnable while investigating M2. First run the L14 unequal-depth and hash-reversal cases and the hidden-layer edit above. Choose observation and conflict semantics before changing stored history. Gate M2 on the same UI interaction script plus disconnected edits, repeated sync, and stable results on reopen. Use the successful notebook as the Tonk integration fixture.
+5. Deliver M3 on the same integration branch. Gate it on the rendered chat interaction trace and measured range scans above.
+
+## 1. What a relation name promises
+
+For a given subject an unstarred claim or concept returns zero or one distinct value or record. A starred name admits zero or more. The star belongs to the relation name, including at its uses. A record field can itself hold a set and the enclosing relation can still be single-valued. An assertion through a starred claim adds a value. An assertion through an unstarred claim supersedes according to the write semantics of its one destination layer. Reads may cover more layers than the write. Concepts infer their output shape from the head.
+
+Check each concept body for multiplicity that can reach the head. Then combine candidates from alternative definitions as in §3. These are two different opportunities for choice. The check must work on an empty database as well as a populated one.
+
+### C1. Several witnesses, one record
+
+```clojure
+(concept (?doc :doc/review {:needed true})
+  (?doc :doc/tag* ?tag))
+```
+
+**Accept without a diagnostic.** For document D with tags legal and finance there are two witnesses to exactly one record. Replacing the single, otherwise unused occurrence of `?tag` with `_` has the same answer. If D is initially unbound this premise must still discover D and every other tagged document.
+
+| Change to D | Current result for D | Logical delta |
+|---|---|---|
+| Start with no tags | empty | none |
+| Add legal | `{:needed true}` | insert record |
+| Add finance | same record | none |
+| Remove legal | same record | none |
+| Remove finance | empty | remove record |
+
+An implementation may use an existence probe and stop at its first witness **for a bound subject**. If that witness disappears it must check for remaining support before withdrawing the answer. Tracking witness counts and rechecking the affected subject are both valid. A query with a free subject must discover every matching subject. A subscription must also discover the first witness for a previously unseen subject. These rules concern logical deltas; they do not constrain polling or callback batching.
+
+### C2. Several witnesses, several records
+
+```clojure
+(concept (?doc :doc/review {:tag ?tag})
+  (?doc :doc/tag* ?tag))
+```
+
+**Reject at compile time**, even if D currently has one tag. Point to the value in the head and the premise that binds it. Expected diagnostic content, with illustrative wording:
+
+> `:doc/review` can derive multiple records for one `?doc`. The premise `:doc/tag*` can bind several values to `?tag`, and each value appears in the head. Use `:doc/review*` to return each record, `(distinct ?tag)` to collect the tags, or `(last ?tag)` to elect one.
+
+Each repair changes the result intentionally. With legal older than finance the expected forms and answers are:
+
+| Head relation and value | Premise | Answer for D |
+|---|---|---|
+| `:doc/review* {:tag ?tag}` | `(?doc :doc/tag* ?tag)` | two records, one per tag |
+| `:doc/review {:tags ?tag}` | `(?doc :doc/tag* (distinct ?tag))` | one record containing the set of both tags |
+| `:doc/review {:tag ?tag}` | `(?doc :doc/tag* (last ?tag))` | one record containing finance |
+
+Group each fold or election by the relevant bound subject. Adding a tag to another document cannot change D’s answer. A fold or pick can also occur in the head. Empty-input behavior needs a separate case (§5).
+
+### C3. A variable absent from the head can still matter
+
+```clojure
+(concept (?doc :doc/review {:needed true})
+  (?doc :doc/tag* ?tag)
+  (?tag :tag/requires-review true))
+```
+
+**Accept.** For D with legal and finance, only finance requires review. D qualifies even if legal is encountered first. Removing finance withdraws the answer. Treat the joined condition as the existence test. Replacing the two occurrences of `?tag` independently with wildcards would change the result. The same caution applies when a binding feeds a filter, negation, aggregate, elector, or another projected value indirectly.
+
+### C4. Reading a single-valued relation backwards
+
+```clojure
+(concept (?person :person/document {:doc ?doc})
+  (?doc :doc/owner ?person))
+```
+
+**Reject.** Each document has at most one owner, but two documents may have the same owner. The head is keyed by person. Changing the concept to `:person/document*` admits both rows. Conversely, a forward chain of unstarred reads from a known head subject preserves the bound of one.
+
+## 2. Layer domains, narrowing, and placement
+
+A declaration with one exact layer fixes the destination. A declaration with a variant type admits the listed layers. A read can narrow that domain at the application. Every write must resolve to one exact eligible layer per firing. Ambient selection and `:active` have been retired.
+
+```clojure
+(claim (entity :todo/status [:todo :done] :in [:memory :session]) :app.todo/status)
+```
+
+| Case | Application or setup | Expected behavior |
+|---|---|---|
+| L1 | `(?todo :todo/status ?s)` | Elect the newest eligible claim across both layers, using the existing tiebreaker. Reversing the variants leaves the answer unchanged. |
+| L2 | Same fixture with a separately declared starred relation | Return all eligible values. With distinct values in the two layers, both are visible. |
+| L3 | `(?todo :todo/status ?s :in :session)` | Narrow first. An older session value remains visible even if memory contains a newer one. |
+| L4 | Read or write with literal layer outside the declaration | **Proposed:** reject a statically impossible layer and name the allowed variants. |
+| L5 | Assert through the two-layer declaration without a destination | Reject. A narrowed destination of `:session` writes only there. The same placement rule applies to retraction. |
+| L6 | Explicit layer elector over the variants | Rank by the listed order. With `max`, the rightmost eligible layer with a candidate wins; `min` picks the leftmost. The elected record comes from that layer. |
+| L7 | Subscribe while only memory holds a value. Later create session with a newer value, then retract it. | Bare unstarred read emits memory → session → memory. Starred read gains then loses the session value. A layer outside the eligible set contributes nothing. |
+
+### L8. A layer obtained from data
+
+```clojure
+(?todo :todo/status ?status :in ?layer)
+(?todo :todo/workspace-layer ?layer)
+```
+
+When the second premise identifies one layer for a todo, read its status there. Swapping premise order must leave the answer unchanged. If the routing fact changes from A to B, the subscription must follow B even when the winning values in A and B have different ages. Changes confined to A subsequently cannot change that todo’s answer while B is selected. The destination is ordinary query data in this example; different todos can resolve to different layers in one evaluation.
+
+### L9. Discover a layer with every argument free
+
+Claims and concepts accept reads with any subset of arguments bound, including none. This applies to the layer variable. A planner can use a binding from a join to seek directly. Evaluating the same join by enumeration and filtering must give the same rows. A future resolver may declare required inputs as a separate operation.
+
+**Proposed interpretation of the explicit layer coordinate.** With an unrestricted claim, put older `:todo` for T in A and newer `:done` for T in B. The two reads have different election groups:
+
+| Read | Expected rows |
+|---|---|
+| `(?todo :todo/status ?s)` | (T, done), elected across eligible layers |
+| `(?todo :todo/status ?s :in ?layer)` | (T, todo, A) and (T, done, B), elected per subject and layer |
+| Same explicit coordinate with A supplied by a caller or join | (T, todo, A), exactly the enumerated rows filtered to A |
+
+For a finite declaration restrict the explicit coordinate to the declared variants. Two layers holding identical statuses remain distinguishable through their layer coordinates. In a concept that projects the layer, the subject alone can have several output records:
+
+```clojure
+(concept (?todo :todo/status-by-layer* {:in ?layer :status ?s})
+  (?todo :todo/status ?s :in ?layer))
+```
+
+Query this concept with both subject and record free. Expect both records above. A qualified write may use a layer obtained by a relational read, including enumeration, provided each firing has one concrete eligible destination. A layer variable appearing only in a write head has no source for its value and is rejected.
+
+### L10. Layer discovery under subscription
+
+Start the all-free L9 subscription before A or B exists. Introduce A with its first matching fact in the same commit. Expect the A row immediately. Add B with matching content; expect the B row too. Remove B from visibility while its content still exists; expect its row to disappear and the bare L9 read to reveal A. Include a case where a layer already containing matching facts becomes visible without a content edit. Initial evaluation and subsequent changes must agree with a fresh read at every commit boundary, including a layer appearing during subscription setup.
+
+### L11. Cost of static subscriptions
+
+A fixed-layer read must retain its existing performance. A finite variant list can depend on those names even before they exist. Only reads over an open layer domain need discovery of arbitrary newly visible names. One implementation option is to index subscriptions by exact layer name and keep a separate index for subscriptions over an open domain. A change in visibility can then find the relevant subscribers directly.
+
+Compare against the current fixed-layer path on identical data for initial evaluation, idle polls, ordinary commits, and changes to unrelated layers, with and without open-domain subscribers installed. Include an initially absent fixed layer and create it after subscription. Check instructions and allocations using the repository’s existing performance gates and count reevaluations: unrelated layer churn must cause zero reevaluations of the fixed-layer subscription. Repeat with increasing numbers of unrelated visible layers to detect accidental catalog scans.
+
+### L12. Subscription results under fact edits and visibility changes
+
+A subscription depends on the facts **and** on which layer contents the query can see. At each settle, its current result equals a fresh evaluation against the same visible snapshot. A fixed set can discard an unrelated visibility change as soon as the changed name is known. An open read must consider newly visible contents. A join that obtains names from facts depends on both the query producing the names and the data at those names. This distinction governs how much work can be skipped. It never imposes an input requirement on a claim or concept.
+
+**Fixture.** Use an unstarred title claim. Four subscriptions read the same document D. **A** narrows to A. **AB** reads across a fixed declaration permitting A and B. **All** reads across the unrestricted domain. **Route** joins a route for D, stored in a fixed control-data layer R, with a title read qualified by the resulting layer variable (L8). Initially A holds “a”, B holds newer “b”, C is absent, and D routes to B. R has no title facts. Each row starts independently from this snapshot unless indicated. Adding a layer means making it visible; removing one means making it invisible while its underlying data may persist.
+
+Cells show the new title for D. An equals sign means the previous result holds with no logical delta. An empty-set sign means withdraw D’s row. Replacing a title produces a retraction of the old projected row and an assertion of the new one.
+
+| Independently committed event | A | AB | All | Route |
+|---|---|---|---|---|
+| Initial results | a | b | b | b |
+| Assert newer title “a2” in A | a2 | a2 | a2 | = |
+| Assert newer title “b2” in B | = | b2 | b2 | b2 |
+| Retract “a” in A | ∅ | = | = | = |
+| Retract “b” in B | = | a | a | ∅ |
+| Add empty C | = | = | = | = |
+| Make populated C visible with newest title “c” | = | = | c | = |
+| Starting with populated C visible, retract “c” while keeping C visible | = | = | b | = |
+| Starting with populated C visible, remove C without retracting “c” | = | = | b | = |
+| Remove B without retracting “b” | = | a | a | ∅ |
+| Starting with B absent and D still routed to B, attach populated B | = | b | b | b |
+| Retract route D→B | = | = | = | ∅ |
+| In one commit replace route D→B with D→A | = | = | = | a |
+| Replace route D→B with D→C while C is missing | = | = | = | ∅ |
+| Starting with D routed to missing C, assert “c” as C’s first write | = | = | c | c |
+| While D routes to B, assert or retract an unrelated attribute in B | = | = | = | = |
+
+**Cross-checks that a single elected title would hide:**
+
+- Run the fixture with a starred title. AB starts with {a, b}. Retracting “a” withdraws it even while newer “b” remains. With the *same* title x in both layers, withdrawing A or its fact leaves x supported by B. An explicit layer coordinate drops (x, A) and retains (x, B).
+- Keep B visible and switch D from B to A. A later B-only title edit cannot change D. If a second document still routes to B, its B edits must continue to be observed. Retracting the last route must still leave the route premise subscribed so the next assignment is discovered.
+- Extend Route to derive the route from an unrestricted premise. Now even discovery of routing layers may matter. Its cost can approach All. For an unstarred title a losing fact can be invisible today and become the winner after a later retraction.
+- Update a route and its target in the same commit. After settling, deliver the final joined answer. For multiple commits coalesced before a settle, compare with the final visible snapshot. Removing and reattaching the same name with different contents must use the new contents even when both stores have the same local sequence number.
+- Assert or retract through another handle, sync a changed durable pointer, and repeat the first-write case during initial subscription setup. Use the supported scheduling contract of each entry point and record who schedules the poll. A scheduled poll must see the correct visibility and contents together.
+
+### L13. Implementation plan and evidence
+
+**Starting point checked at main c8d43f62.** The stack already shares an evaluation among readers, coalesces poll requests, and polls the registered evaluations on settle. External writes can require the embedder to schedule a poll. The branch evaluator already maintains a demand cover (index ranges read, including empty scans), compares memory sequences and durable heads, and can skip irrelevant edits, maintain affected entities, or recompute. A durable head moving uses a fresh evaluation. These mechanisms make a useful starting point. Source inspection alone does not establish that each L12 event is recognized. [Stack scheduling and delivery](https://github.com/dialog-db/dialog-db/blob/c8d43f62/rust/dialog-repository/src/stack/subscribe.rs) · [Branch subscription evaluator](https://github.com/dialog-db/dialog-db/blob/c8d43f62/rust/dialog-repository/src/repository/branch/subscription.rs)
+
+1. **Establish a baseline.** Run L12 first through the repository subscription API with one-shot reads as the oracle, then through notation as lowering becomes available. Separately assert expected rows from the table so a shared bug in both paths fails. Record poll scheduling, evaluations skipped, incremental maintenance, full recomputes, scanned rows, allocations and instructions. Distinguish “delivered nothing” from “performed no query work.”
+2. **Track visibility and source identity alongside existing data dependencies.** A layer change must identify the affected name, including creation, disappearance, replacement and durable repointing. Exact/finite reads retain dependencies on absent names; open reads retain a dependency on visible membership. Publish membership and content consistently and retain enough change information across coalesced polls. If history is unavailable, rebuild from a current snapshot. Review #1001’s probes and #1004’s demand-cover and pointer work against #1012’s layer lifecycle. Reuse compatible pieces; the older declaration and selection rules need separate review. [Probes](https://github.com/dialog-db/dialog-db/pull/1001) · [Resolution dependencies](https://github.com/dialog-db/dialog-db/pull/1004) · [Layer lifecycle](https://github.com/dialog-db/dialog-db/pull/1012)
+3. **Start with correct invalidation.** For fixed subscriptions reject disjoint names before touching their data. For open subscriptions examine membership changes and maintain or rebuild only as needed. Scope ordinary fact edits by existing data demand. A scheduled poll can be cheap; global reevaluation on every layer event would fail L11. A per-name subscriber index is an optimization candidate if early rejection at poll time is too expensive.
+4. **Maintain query-selected dependencies.** Keep demand for the route-producing premise even when it currently returns nothing. Record the selected (subject, layer) dependencies, including selected-but-absent layers. On a route change, remove obsolete support and evaluate new targets against the same snapshot before delivering. Shared dependencies can be conservatively retained or reference-counted. Start with a correct rebuild of affected joins and use existing incremental maintenance where verified.
+5. **Prove cost and correctness together.** Run L11’s fixed-path benchmarks against the baseline, varying unrelated layer count and event rate. Also vary selected-name count, route churn and number of documents per route. For open reads measure the cost of adding an empty layer versus attaching a large populated one. Gate static-path changes on the existing performance policy. Optimize broader queries from measured work; a full rebuild is a fallback, never a required observable outcome.
+
+### L14. What “newer” means across layers
+
+The earlier examples specify the order the read should observe. Their use of “newer” does not establish that the current write path can produce that order. Proposed minimum guarantee: if a write is made against a snapshot containing titles A and B and is intended to succeed the observed title, its new claim must outrank both under an unqualified `last` read of that snapshot plus the write. Only the exact destination layer is mutated. Concurrent writes from incomparable snapshots still need the regular deterministic election. A write made later by wall clock has no such guarantee about an unseen candidate.
+
+| Case | Required observation for the proposed guarantee |
+|---|---|
+| Equal-edition durable titles | Edit the elected title in its own layer. Its untouched rival cannot reappear in response to that edit. Repeat with two session layers and values chosen to reverse the value-hash order. |
+| Unequal durable histories | A has the title at edition 40, B at 2. Read both and write the replacement to B. The bare read sees the replacement; A alone still shows its original. |
+| Unrelated commit | Advance B’s pointer by editing a different entity. The relative standing of its old title stays unchanged. |
+| Real concurrency | Two disconnected replicas edit after the same read. After sync both elect the same title; an edit observing both then wins. Verify both pull orders and a cold reopen. |
+| Session boundary | A session edit observing a durable title wins locally. A subsequent durable edit observing the session edit also wins locally. A cold replica can order the durable edit using durable evidence alone. Discarding a session removes its support. |
+| Replay and publication | Replaying an unchanged logical write during layer reconciliation preserves its election standing. A failed publish exposes neither an updated pointer nor a new visible standing. Reads staged in the transaction agree with the successful commit. |
+
+**Design to evaluate.** For durable layers under one primary, assign newly asserted claims a common logical standing derived from the primary publication that made the write visible. Keep the layer-local revision for storage history. Bind the standing immutably to the particular assertion or originating revision and persist it with the atomic primary publication. Check multi-layer writes in one dispatch, amendments, retries, and reconciliation before choosing a representation. A current pointer’s standing alone is insufficient. Independent or imported histories require an explicit rule for which observations a subsequent write incorporates. Watermarks can summarize recorded observations. A DAG walk can recover only edges actually recorded. Keep observation used for election separate from supersession that retracts data.
+
+For session participation, prototype an immutable local write stamp that advances past observed durable and session stamps. A durable write that must win after observing a session needs a verifiable durable standing sufficient for independent replay, without depending on retrieving an ephemeral parent. Verify how the primary can allocate or validate such a stamp within the edition rules. Compare this with a local overlay policy if durable retention of the observation is undesirable. No mechanism is selected yet.
+
+## 3. Alternative definitions and ranked variants
+
+Each valid body can contribute one candidate per subject to an unstarred concept. Elect a whole candidate across definitions. With a ranked sentinel use its variant rank first. For equal rank, or in the absence of a sentinel, use Dialog’s regular election and tiebreaker. Losing candidates still matter when the winner is retracted. A starred concept can expose the distinct records.
+
+### A1. No sentinel
+
+```clojure
+(concept (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))
+(concept (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))
+```
+
+**Accept both definitions.** If imported yields an older A and edited a newer B, read one card with B. Reverse installation order and obtain B again. At equal standing the result must agree with the ordinary tiebreaker for the candidates. Retract the winning support and read A. Run the same case with definitions supplied by separate documents.
+
+### A2. Ranked sentinel in the head
+
+```clojure
+(concept (?d :doc/card {:state ([:draft :published] ?state) :title ?t})
+  (?d :doc/local-card {:state ?state :title ?t}))
+(concept (?d :doc/card {:state ([:draft :published] ?state) :title ?t})
+  (?d :doc/shared-card {:state ?state :title ?t}))
+```
+
+Fixture: local yields newer draft “Working”, shared yields older published “Release”. For a highest-ranked sentinel, expect exactly the published record with title “Release”. With two published candidates use the ordinary election. Retracting the shared candidate reveals the draft. Installing the definitions in reverse order or receiving the same evidence from replicas in opposite order gives the same result. If both candidates project the same record, removing just one support keeps that record visible.
+
+## 4. Conformance procedure
+
+For each accepted read case, compare the current subscription result with a fresh one-shot read after each committed change. For rejected documents, run the compiler before supplying facts and check that the diagnostic points to the offending source. For repairs, run the amended document and verify the specific resulting shape. Exercise election with reversed installation and delivery order. For L7 through L10, install the subscription before the newly relevant layer exists. These are proposed integration gates; this draft has not been executed against a compiler.
+
+## 5. Second-pass findings and open decisions
+
+| Boundary | Case that distinguishes implementations | Recommendation or decision needed |
+|---|---|---|
+| Unrestricted vs. finite syntax | A todo routes to a named session created tomorrow, after the document was compiled. | Support both lookup and discovery of names unavailable at compile time. Choose either omission or an explicit unrestricted marker. If literal `[...]` is chosen for an open domain, distinguish it from the empty variant list `[]`. |
+| Dynamic routing can multiply rows | Change L8’s routing premise to a starred relation, with two eligible layers supplying different statuses for D. | Each individual lookup still elects one value in its bound layer. C2 applies if both values reach an unstarred head. Add a pick, fold, or starred head. |
+| Runtime layers outside a finite domain | A routing premise supplies A on one firing and an excluded B on another. | Specify intersection for reads and the failure policy for writes. Prove membership statically where possible. Never redirect B to a fallback. |
+| Provenance and duplicate values | A starred status is identical in two layers. Retract it from one. | Pin the projected value as still present. Specify duplicate/provenance behavior when the layer itself is requested. |
+| Witnesses and standing | C1 has two witnesses of different standing and competes with another definition under A1. Removing the newest witness can change the elected card although existence stays true. | An early-exit optimization must preserve any standing used downstream. Decide whether canonicalizing a dead variable to a wildcard preserves stored rule identity as well as answers. |
+| Folds on empty input | An independently bound D has zero tags; another document is discoverable only through its tags. | Specify whether the first gets an empty set under premise-level `distinct`. An aggregate cannot invent a subject in the second case. Pin empty-input behavior for `last` separately. |
+| Recursion through a fold or pick | A card’s winning status contributes to the facts that determine that same winner. | Define which dependency cycles are accepted. Initially diagnose unsupported cycles and allow stratified uses. |
+| Agreement between definitions | Two documents rank the same sentinel field in opposite orders, or name different sentinel fields. | Validate the election contract across installed definitions. Specify replacement and rollback so a rejected definition cannot change existing answers. |
+| Election ties for derived records | Two constant candidates have no supporting fact standing, or derive from exactly the same input facts. | Verify that regular election orders whole derived candidates deterministically here too. Pin an actual fixture before specifying a new tie rule. |
+| Subscription changes in one commit | The last old witness is removed and a replacement added in the same commit. | Compare results at commit boundaries. A continuously supported record should have no logical remove/insert pair. |
+| Read scope vs. supersession | A session write narrows a multi-layer claim while the visible winner lives in memory. | Test that the memory claim survives. Specify which concurrent claims within the target layer the replacing write supersedes against the existing storage contract. |
+
+Source context: [design journal](https://github.com/dialog-db/dialog-db/blob/design/layer-resolution/design/layer-resolution/journal.md), [layer election implementation](https://github.com/dialog-db/dialog-db/pull/1009), and [star implementation](https://github.com/dialog-db/dialog-db/pull/1020). Later maintainer clarifications in this design discussion govern the examples above.
