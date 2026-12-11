@@ -3223,6 +3223,26 @@ their body is stored under, or one replaces the other and neither fires.
   fires; for a rule naming none, the entity it gave the rule, where this
   release does not look. Sync carries that state to replicas on this
   release, where `Branch::upgrade_rules` has to run again.
+### A value prefix holding a zero byte finds the strings beginning with it
+
+[#999](https://github.com/dialog-db/dialog-db/pull/999). A selector or query
+constraining a string value by a prefix that holds a zero byte, such as
+`A\0`, now returns the strings beginning with it. It used to return none
+of them, and to return a string the prefix extends: over `A`, `A\0` and
+`A\0b`, the prefix `A\0` found only `A`, and `A\0b` found nothing.
+
+What this changes for you:
+
+- `is_starting_with` with a prefix holding `\0` returns the strings that
+  begin with it, and no others. A prefix without a zero byte returns what
+  it did.
+- Nothing stored changes, and no signature moves.
+
+Why: a key holds a string with each zero byte escaped as `00 FF`, and the
+scan bounded its range and matched each entry with the prefix's raw
+bytes. The raw `A 00` sorts below the stored `A 00 FF`, so the strings
+beginning with `A\0` lay above the range's upper edge, and `A 00` is the
+whole encoding of `A`, so `A` matched.
 
 ### A commit's writes on one force-split run of the tree re-shape it once
 
