@@ -500,14 +500,40 @@ struct Member {
 /// answer table. A negation or an optional read of such a concept
 /// tests for absence in a set the cycle is still deriving, which the
 /// program analysis quarantines a rule over; one left is an error.
-fn in_component<'p>(
-    premise: &'p Premise,
+///
+/// An attribute premise reads its relation as the relation's attribute
+/// concept does ([`AttributeQuery::relation_read`]), and is an
+/// occurrence of that concept when the concept is in the cycle. One that
+/// asks for a fact's layer, cause, pick or whether it was deduced has no
+/// row of the table to read them from, and is refused.
+///
+/// [`AttributeQuery::relation_read`]: crate::AttributeQuery::relation_read
+fn in_component(
+    premise: &Premise,
     analysis: &ProgramAnalysis,
     root: &Entity,
-) -> Result<Option<&'p ConceptQuery>, EvaluationError> {
-    let (query, absence) = match premise {
-        Premise::Assert(Proposition::Concept(query)) => (query, query.widens()),
-        Premise::Unless(Negation(Proposition::Concept(query))) => (query, true),
+) -> Result<Option<ConceptQuery>, EvaluationError> {
+    let (query, absence, plain) = match premise {
+        Premise::Assert(Proposition::Concept(query)) => (query.clone(), query.widens(), true),
+        Premise::Unless(Negation(Proposition::Concept(query))) => (query.clone(), true, true),
+        Premise::Assert(Proposition::Attribute(read)) => match read.relation_read() {
+            Some((query, ranking)) => {
+                let plain =
+                    ranking.is_none() && query.terms.iter().count() == 2 && query.layer_free();
+                (query, false, plain)
+            }
+            None => return Ok(None),
+        },
+        Premise::Unless(Negation(Proposition::Attribute(read))) => match read.relation_read() {
+            Some((query, _)) => (query, true, true),
+            None => return Ok(None),
+        },
+        Premise::Assert(Proposition::OptionalAttribute(read)) => {
+            match read.query().relation_read() {
+                Some((query, _)) => (query, true, true),
+                None => return Ok(None),
+            }
+        }
         _ => return Ok(None),
     };
     let target = ProgramAnalysis::node(&query.predicate);
@@ -519,6 +545,12 @@ fn in_component<'p>(
             concept: root.to_string(),
             target: target.to_string(),
         });
+    }
+    if !plain {
+        return Err(EvaluationError::Store(format!(
+            "an attribute read of `{target}` inside its own cycle of rules asks for a fact's \
+             layer, cause, pick or whether it was deduced, which the cycle's rows do not keep"
+        )));
     }
     Ok(Some(query))
 }
@@ -664,7 +696,7 @@ where
                         // An occurrence names the concept under the
                         // premise's spelling; the table holds the
                         // concept's rows under its canonical one.
-                        let query = query.clone().canonical();
+                        let query = query.canonical();
                         let target = ProgramAnalysis::node(&query.predicate);
                         own.push(
                             target == entity

@@ -220,7 +220,9 @@ fn grid_body(read: Proposition) -> Vec<Premise> {
 
 /// Every rule reading an attribute directly, in every position and kind
 /// the grid of attribute reads covers, is stored: as a deductive rule,
-/// and as an inductive rule asserting and retracting its head.
+/// and as an inductive rule asserting and retracting its head. An
+/// inductive rule reading a relation that is a variable is refused as it
+/// compiles: no write could wake it by what that read reads.
 #[dialog_common::test]
 fn every_rule_reading_an_attribute_is_stored_under_its_identity() {
     for (name, read) in every_read() {
@@ -232,6 +234,18 @@ fn every_rule_reading_an_attribute_is_stored_under_its_identity() {
             Some(WRITES_FORMAT),
             "{name}: a rule reading an attribute is written as a set of writes"
         );
+        if name.starts_with("the=var") {
+            for refused in [
+                InductiveRule::new(probe(), grid_body(read.clone())),
+                InductiveRule::retracting(probe(), grid_body(read)),
+            ] {
+                assert!(
+                    matches!(refused, Err(TypeError::UnnamedRelation { .. })),
+                    "{name}: an inductive rule reading a variable relation is refused"
+                );
+            }
+            continue;
+        }
         let asserting = InductiveRule::new(probe(), grid_body(read.clone()))
             .unwrap_or_else(|error| panic!("{name}: compiles as an inductive rule: {error}"));
         assert_stored_inductive(&format!("assert! {name}"), &asserting);

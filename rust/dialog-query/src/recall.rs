@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use futures_util::TryStreamExt;
 
 use crate::Binding;
+use crate::Entity;
 use crate::attribute::The;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptQuery;
@@ -228,6 +229,10 @@ pub struct Recall {
     pub key: Option<Term<Any>>,
     /// The attribute concept this head derives.
     pub attribute: ConceptDescriptor,
+    /// The layer the head's write spells, when it spells one: a
+    /// constant, or the source body's variable for it. Boxed: a plan
+    /// holds a recall inline, and most heads spell no layer.
+    pub layer: Option<Box<Term<Entity>>>,
 }
 
 impl PartialEq for Recall {
@@ -241,6 +246,7 @@ impl PartialEq for Recall {
             && self.value == other.value
             && self.key == other.key
             && self.attribute == other.attribute
+            && self.layer == other.layer
     }
 }
 

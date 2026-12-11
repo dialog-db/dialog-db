@@ -249,6 +249,20 @@ impl ConceptRules {
         self
     }
 
+    /// Whether a [plan](Self::plan) holds the implicit rule's conjunction,
+    /// first: it does unless the implicit rule folds.
+    pub(crate) fn plans_implicit(&self) -> bool {
+        self.implicit.reduce().is_empty()
+    }
+
+    /// The installed rules a [plan](Self::plan) holds a conjunction for,
+    /// after the implicit rule's, in the plan's order.
+    pub(crate) fn planned(&self) -> impl Iterator<Item = &DeductiveRule> {
+        self.installed
+            .iter()
+            .filter(|rule| rule.reduce().is_empty())
+    }
+
     /// The explicitly installed rules (does not include the implicit rule).
     pub fn installed(&self) -> &[DeductiveRule] {
         &self.installed
@@ -442,6 +456,7 @@ impl ConceptRules {
             value: origin.value.clone(),
             key: origin.key.clone(),
             attribute: head.conclusion().clone(),
+            layer: head.write_layer().cloned().map(Box::new),
         };
         Conjunction {
             steps: vec![Plan::Recall(header, recall)],

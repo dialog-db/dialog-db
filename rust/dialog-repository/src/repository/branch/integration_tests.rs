@@ -5845,23 +5845,35 @@ async fn it_downloads_only_the_operational_regions(s3: S3Address) -> Result<()> 
 
     // Several commits, so the history region holds many records rather
     // than one: history grows per edit, the data regions per live fact.
+    let resident = |round: usize, i: usize, edit: usize| Fact {
+        the: "user/name".parse().expect("valid attribute"),
+        of: format!("user:{round}-{i}").parse().expect("valid entity"),
+        // Wide enough that the fixture fills real leaves: a tree of a few
+        // 64KiB segments has no structure to prune, and the whole point is
+        // the pruning.
+        is: Value::String(format!("resident-{round}-{i}-{edit}").repeat(24)),
+    };
     for round in 0..6 {
         let facts: Vec<_> = (0..120)
-            .map(|i| {
-                Instruction::Assert(
-                    Fact {
-                        the: "user/name".parse().expect("valid attribute"),
-                        of: format!("user:{round}-{i}").parse().expect("valid entity"),
-                        // Wide enough that the fixture fills real leaves: a
-                        // tree of a few 64KiB segments has no structure to
-                        // prune, and the whole point is the pruning.
-                        is: Value::String(format!("resident-{round}-{i}").repeat(24)),
-                    },
-                    dialog_corpus::Cardinality::Many,
-                )
-            })
+            .map(|i| Instruction::Assert(resident(round, i, 0), dialog_corpus::Cardinality::Many))
             .collect();
         alice.commit(stream::iter(facts)).perform(&operator).await?;
+    }
+    // Then edits that replace every value, which grow the history region
+    // and leave the data regions their size. Without them the history
+    // region is a few leaves, and where the search tree's boundaries fall
+    // (they move with the random revision and issuer facts) it can lie
+    // wholly in the leaves the scoped download reads anyway at the edges
+    // of its ranges, so the two downloads read the same blocks.
+    for edit in 1..=3 {
+        for round in 0..6 {
+            let facts: Vec<_> = (0..120)
+                .map(|i| {
+                    Instruction::Assert(resident(round, i, edit), dialog_corpus::Cardinality::One)
+                })
+                .collect();
+            alice.commit(stream::iter(facts)).perform(&operator).await?;
+        }
     }
     assert!(alice.push().perform(&operator).await?.is_some());
 

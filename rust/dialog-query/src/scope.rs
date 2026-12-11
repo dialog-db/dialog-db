@@ -3,7 +3,8 @@
 //!
 //! Evaluation reaches the world exclusively through effects the
 //! environment provides: range scans ([`Select`]) with demand
-//! recording, rule discovery ([`SelectRules`]), idempotent
+//! recording, rule discovery ([`SelectRules`], and [`DerivesRelation`]
+//! to ask first whether any rule derives a relation), idempotent
 //! content-addressed loads for resolver premises (tree nodes through
 //! [`archive::Load`], spilled values through [`blob::Load`]), and
 //! advisory replication hints ([`Preload`]) for ranges evaluation
@@ -20,7 +21,7 @@ use dialog_effects::{archive, blob};
 use dialog_search_tree::nodes;
 
 use crate::recall::BodyMemo;
-use crate::source::SelectRules;
+use crate::source::{DerivesRelation, SelectRules};
 
 /// The full provider bundle premise evaluation requires. Blanket
 /// implemented: any environment providing the effects is a `Scope`.
@@ -31,6 +32,7 @@ pub trait Scope<'a>:
     Provider<Select<'a>>
     + Provider<SelectIn<'a>>
     + Provider<SelectRules>
+    + Provider<DerivesRelation>
     + Provider<archive::Load>
     + Provider<nodes::Read<CorpusNode>>
     + Provider<nodes::Preload<CorpusNode>>
@@ -48,6 +50,7 @@ impl<'a, T> Scope<'a> for T where
     T: Provider<Select<'a>>
         + Provider<SelectIn<'a>>
         + Provider<SelectRules>
+        + Provider<DerivesRelation>
         + Provider<archive::Load>
         + Provider<nodes::Read<CorpusNode>>
         + Provider<nodes::Preload<CorpusNode>>

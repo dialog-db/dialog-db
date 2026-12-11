@@ -50,7 +50,7 @@ pub fn induces_attr() -> CorpusRelation {
 }
 
 /// The `dialog.rule/on` trigger-index attribute: one claim per attribute an
-/// inductive rule's concept premises name, valued `on:<domain>/<name>`.
+/// inductive rule's premises read, valued `on:<domain>/<name>`.
 /// This is the index commit-time dispatch probes by touched attribute.
 pub fn on_attr() -> CorpusRelation {
     the!("dialog.rule/on").into()
@@ -204,10 +204,29 @@ impl Reach {
     }
 }
 
-/// The `on:` entities for the attributes a set of propositions' concept
-/// premises name. Formula and constraint premises contribute nothing;
-/// attribute-query premises can't occur in stored rules (they have no
-/// formal-notation encoding).
+/// The reach of a premise that reads an attribute directly, an
+/// attribute read or an optional one: the relation it names, when that
+/// is a constant relation. `None` for every other premise, and for a
+/// direct read whose relation is a variable (or a constant that is no
+/// relation), which has no reach a write could be matched against; an
+/// inductive rule refuses such a read as it compiles
+/// ([`TypeError::UnnamedRelation`](crate::error::TypeError::UnnamedRelation)).
+pub fn direct_reach(proposition: &Proposition) -> Option<Reach> {
+    let the = match proposition {
+        Proposition::Attribute(query) => query.the(),
+        Proposition::OptionalAttribute(query) => query.query().the(),
+        _ => return None,
+    };
+    match the.as_constant() {
+        Some(Value::Symbol(relation)) => Some(Reach::Relation(relation.clone())),
+        _ => None,
+    }
+}
+
+/// The `on:` entities for the attributes a set of propositions read:
+/// every field of a concept premise, and the relation of a premise that
+/// reads an attribute directly (see [`direct_reach`]). Formula,
+/// constraint and resolver premises contribute nothing.
 fn premise_trigger_entities<'p>(
     propositions: impl Iterator<Item = &'p Proposition>,
 ) -> BTreeSet<Entity> {
@@ -219,13 +238,16 @@ fn premise_trigger_entities<'p>(
                     entities.insert(entity);
                 }
             }
+        } else if let Some(entity) = direct_reach(proposition).and_then(|reach| reach.on_entity()) {
+            entities.insert(entity);
         }
     }
     entities
 }
 
 /// The trigger-index entities for an inductive rule: one per attribute
-/// named by any concept premise, `when` and `unless` alike. `unless`
+/// any premise reads, through a concept or directly, `when` and
+/// `unless` alike. `unless`
 /// premises are indexed because a *retraction* can newly enable a rule
 /// (the guard it failed on clears).
 pub fn on_entities(rule: &InductiveRule) -> BTreeSet<Entity> {
@@ -244,9 +266,12 @@ pub fn induces_entities(rule: &InductiveRule) -> BTreeSet<Entity> {
 }
 
 /// The reverse-index entities for a deductive rule's body: one per
-/// attribute any concept premise names. Stored as `dialog.rule/reads` so
-/// dispatch can walk base attribute → deductive rules reading it →
-/// their conclusions, closing the trigger footprint over derivation.
+/// attribute any premise reads, through a concept or directly. Stored
+/// as `dialog.rule/reads` so dispatch can walk base attribute →
+/// deductive rules reading it → their conclusions, closing the trigger
+/// footprint over derivation. A direct read whose relation is a
+/// variable has no entry: a write to whatever relation it binds does
+/// not reach the rules reading this one's conclusion.
 pub fn reads_entities(rule: &DeductiveRule) -> BTreeSet<Entity> {
     let descriptor = rule.descriptor();
     premise_trigger_entities(descriptor.when.iter().chain(descriptor.unless.iter()))
@@ -437,5 +462,102 @@ impl Statement for Rule {
 
     fn retract(self, update: &mut impl Update) {
         (&self).retract(update);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    use super::{on_entities, reads_entities};
+    use crate::attribute::Relation;
+    use crate::negation::Negation;
+    use crate::optional::OptionalAttributeQuery;
+    use crate::premise::Premise;
+    use crate::proposition::Proposition;
+    use crate::rule::{DeductiveRule, InductiveRule};
+    use crate::types::Any;
+    use crate::{
+        AttributeDescriptor, AttributeQuery, Cardinality, ConceptDescriptor, Entity, Term, the,
+    };
+    use std::collections::BTreeSet;
+
+    fn probe() -> ConceptDescriptor {
+        ConceptDescriptor::try_from(vec![(
+            "out",
+            AttributeDescriptor::new(the!("probe/out"), "", Cardinality::Many, None),
+        )])
+        .expect("the probe concept")
+    }
+
+    fn read(the: Term<Relation>, is: Term<Any>) -> AttributeQuery {
+        AttributeQuery::new(
+            the,
+            Term::<Entity>::var("this"),
+            is,
+            Term::blank(),
+            Some(Cardinality::Many),
+        )
+    }
+
+    /// `thing/color` read into `?out`, `thing/size` read optionally and
+    /// `thing/blocked` under `unless`, each directly.
+    fn body() -> Vec<Premise> {
+        vec![
+            read(Term::from(the!("thing/color")), Term::var("out")).into(),
+            Premise::Assert(Proposition::OptionalAttribute(Box::new(
+                OptionalAttributeQuery::new(
+                    Term::from(the!("thing/size")),
+                    Term::<Entity>::var("this"),
+                    Term::var("size"),
+                    Term::blank(),
+                    Some(Cardinality::Many),
+                ),
+            ))),
+            Premise::Unless(Negation(Proposition::Attribute(Box::new(read(
+                Term::from(the!("thing/blocked")),
+                Term::blank(),
+            ))))),
+        ]
+    }
+
+    fn names(entities: BTreeSet<Entity>) -> Vec<String> {
+        entities
+            .into_iter()
+            .map(|entity| entity.to_string())
+            .collect()
+    }
+
+    /// An inductive rule is filed under every relation a premise reads
+    /// directly, optionally and under `unless` alike.
+    #[dialog_common::test]
+    fn it_files_an_inductive_rule_under_the_relations_it_reads_directly() {
+        let rule = InductiveRule::new(probe(), body()).expect("the rule compiles");
+        assert_eq!(
+            names(on_entities(&rule)),
+            ["on:thing/blocked", "on:thing/color", "on:thing/size"]
+        );
+    }
+
+    /// A deductive rule records every relation a premise reads directly
+    /// as one it reads; a read through a variable relation records none.
+    #[dialog_common::test]
+    fn it_records_the_relations_a_deductive_rule_reads_directly() {
+        let rule = DeductiveRule::new(probe(), body()).expect("the rule compiles");
+        assert_eq!(
+            names(reads_entities(&rule)),
+            ["on:thing/blocked", "on:thing/color", "on:thing/size"]
+        );
+
+        let variable = DeductiveRule::new(
+            probe(),
+            vec![
+                read(Term::from(the!("thing/kind")), Term::var("the")).into(),
+                read(Term::var("the"), Term::var("out")).into(),
+            ],
+        )
+        .expect("the rule compiles");
+        assert_eq!(names(reads_entities(&variable)), ["on:thing/kind"]);
     }
 }

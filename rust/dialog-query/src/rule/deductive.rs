@@ -235,6 +235,18 @@ impl DeductiveRule {
                 .map(|head| head.rule));
         }
         let read = |query: &AttributeQuery, optional: bool| -> Option<Proposition> {
+            // A read of written facts alone is the scan it is. A read
+            // asking for a fact's cause, layer or whether it was deduced
+            // stays an attribute read, which reads the deduced facts
+            // beside the written ones as it is evaluated and binds what
+            // it asks of each (see `AttributeQuery::evaluate`).
+            if query.written_only()
+                || !query.cause().is_blank()
+                || !query.layer().is_blank()
+                || !query.deduced().is_blank()
+            {
+                return None;
+            }
             let Term::Constant(the) = query.the() else {
                 return None;
             };
@@ -665,6 +677,28 @@ impl DeductiveRule {
         self.origin.as_deref()
     }
 
+    /// The layer the write this head concludes spells (`in:`), when it
+    /// spells one: a constant, or a variable of the body. `None` for a
+    /// write naming no layer, whose deduced facts lie where what they
+    /// were deduced from lies (see
+    /// [`deduced_layer`](crate::concept::query::deduced_layer)).
+    pub(crate) fn write_layer(&self) -> Option<&Term<Entity>> {
+        match self.origin() {
+            Some(origin) => match origin.rule.writes() {
+                Some(writes) => writes.assert.get(origin.at).and_then(Write::layer),
+                None => origin
+                    .rule
+                    .concluded()
+                    .get(origin.at)
+                    .and_then(|field| field.descriptor().layer()),
+            },
+            None => self
+                .concluded()
+                .first()
+                .and_then(|field| field.descriptor().layer()),
+        }
+    }
+
     /// This rule marked as a head split from `origin`.
     pub(crate) fn with_origin(mut self, origin: Origin) -> Self {
         self.origin = Some(Arc::new(origin));
@@ -922,6 +956,9 @@ fn field_premises(name: &str, field: &ConceptFieldDescriptor, derived: bool) -> 
         // The scan reads under the field's cardinality: the newest
         // claim under one, every claim under many; a field that
         // declares an aggregate, the one claim of each cell it elects.
+        // It reads the claims written under the relation alone
+        // (`deduced: false`): what rules deduce into it is gathered
+        // beside it, by the rules the concept read installs.
         let scanned = Some(field.descriptor().cardinality());
         let layer = field
             .descriptor()
@@ -936,7 +973,8 @@ fn field_premises(name: &str, field: &ConceptFieldDescriptor, derived: bool) -> 
                 Term::blank(),
                 scanned,
             )
-            .with_layer(layer.clone());
+            .with_layer(layer.clone())
+            .with_deduced(Term::from(false));
             match field.ranking() {
                 Some(ranking) => query.ranked(ranking).into(),
                 None => query.into(),
@@ -949,7 +987,8 @@ fn field_premises(name: &str, field: &ConceptFieldDescriptor, derived: bool) -> 
                 Term::blank(),
                 scanned,
             )
-            .with_layer(layer);
+            .with_layer(layer)
+            .with_deduced(Term::from(false));
             match field.ranking() {
                 Some(ranking) => query.ranked(ranking).into(),
                 None => query.into(),
@@ -1160,6 +1199,20 @@ impl DeductiveRule {
         // A head of writes that is no concept's is read through its
         // writes, each its own relation.
         if !self.reduce().is_empty() || !self.is_shaped() {
+            return Ok(None);
+        }
+        // A field read in a variable layer (`in: ?where`) asks each row's
+        // layer, which the cover cannot give: as its head the field would
+        // write into the layer its body binds `?where` to, and the body
+        // binds it nowhere, so such a rule is refused (see
+        // `TypeError::RequiredBindings`). The read takes the rules' own
+        // evaluation, which gives a deduced row the layer it lies in.
+        if concept.with().iter().any(|(_, field)| {
+            field
+                .descriptor()
+                .layer()
+                .is_some_and(|layer| layer.name().is_some())
+        }) {
             return Ok(None);
         }
         let premises: Vec<Premise> = self.analysis().premises().cloned().collect();

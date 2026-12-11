@@ -369,6 +369,28 @@ fn compile_rule_as<T: Compile>(
     // assertion), so `conclusion` is guaranteed non-degenerate
     // here; no explicit emptiness check is needed.
 
+    // An inductive rule wakes by the relations its premises read, and a
+    // direct read of a relation that is not a constant names none: a
+    // write it would match could never wake the rule. It is refused
+    // here, before it is stored, rather than left to fire on its other
+    // premises only.
+    if matches!(T::KIND, RuleKind::Inductive)
+        && let Some(premise) = premises.iter().find_map(|premise| {
+            let proposition = match premise {
+                Premise::Assert(proposition) | Premise::Unless(Negation(proposition)) => {
+                    proposition
+                }
+            };
+            let direct = matches!(
+                proposition,
+                Proposition::Attribute(_) | Proposition::OptionalAttribute(_)
+            );
+            (direct && statement::direct_reach(proposition).is_none()).then(|| premise.to_string())
+        })
+    {
+        return Err(TypeError::UnnamedRelation { premise });
+    }
+
     // Analyze first: inference + narrowing + required-head /
     // Coalesce / reduce checks + dependency graph, all from the
     // premises, before any execution order is chosen. The original

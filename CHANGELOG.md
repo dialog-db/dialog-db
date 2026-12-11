@@ -14,6 +14,116 @@ says how to cut a release.
 
 ## Unreleased
 
+### A read sees written and deduced facts alike, and a deduced fact has a layer
+
+[#981](https://github.com/dialog-db/dialog-db/pull/981), absorbing
+[#968](https://github.com/dialog-db/dialog-db/pull/968).
+
+A read of an attribute sees what is written under it and what rules
+deduce into it, whichever premise spells the read: an attribute premise
+(and a query of the attribute) now gives the rows a concept premise over
+the attribute gives, elected under its cardinality from the written and
+the deduced candidates alike. A deduced fact lies in a layer: the one its
+write names (`in:`), and when the write names none, the topmost layer
+among every fact it was deduced from: a deduction holds only where every
+fact it cites is visible, and the primary lies beneath every other layer
+of a stack, so one citing a fact of the primary and one of `session:`
+lies in `session:`, whichever is newer. A read narrowed to a layer keeps
+to it for deduced facts as for written ones, so a read narrowed to the
+primary returns no deduction citing a fact above it, and `in: ?where`
+binds a deduced row's layer. An attribute premise may ask whether a fact was deduced,
+with `deduced` beside `cause` and `in`. There are no priorities: an
+election is still by standing, then by value.
+
+What this changes for you:
+
+- An attribute premise over a relation some rule deduces into answers
+  the deduced facts too: in a query, in an inductive rule's body and in
+  a deductive rule's body. Before, it answered the written facts alone.
+  Its `cause` binds the cause of the fact a deduced row stands as: the
+  newest fact it cites. A query of an attribute answers a deduced fact
+  as a `Claim` spelled from its bindings.
+- An attribute premise holds `deduced`: `true` reads deduced facts only,
+  `false` written facts only, a variable both, binding which each row
+  is; left out, both. A read binding it elects within each kind, as a
+  read binding its layer elects within each layer. New:
+  `AttributeQuery::{deduced, with_deduced}`, and the same on
+  `AttributeQueryAll`, `AttributeQueryOnly` and `OptionalAttributeQuery`.
+- A read narrowed to a layer (`in: memory:`) no longer returns a deduced
+  row of another layer, and a variable layer is bound for a deduced row
+  where it was left unbound. A deduction from facts written only in a
+  session layer lies in that layer, and a read of the branch, which
+  holds no session layer, does not see it. A deduction from a fact of
+  the primary and one of a session layer lies in the session layer,
+  whichever is newer and whichever its value is drawn from; a premise
+  under `unless` and a formula cite no layer, and a premise that is
+  itself deduced cites the layer inferred for it. Two layers above the
+  primary (two session layers, a session layer and a channel) have no
+  order: a read that binds or narrows the layer of a deduction citing
+  both fails with the new `EvaluationError::UnorderedLayers`; a read
+  that asks no layer reads it.
+- A relation derived on a cycle of rules is read by its fixpoint, whose
+  rows keep no layer or deduction: an attribute read of one that names a
+  layer, a cause, a pick or `deduced` is refused with an evaluation
+  error.
+- The program analysis counts an attribute premise as a dependency on
+  the relation it reads, so a cycle closed through one is found and
+  stratified as one closed through a concept premise is.
+- A retraction placed in a session layer of a fact that no layer holds
+  written and a rule deduces is dropped: it does nothing to the
+  deduction, and kept as a tombstone it hid a fact of the same value
+  written beneath it later.
+- New in `dialog-corpus`: `Standing::layer` (a `LayerId`, the layer's
+  place in the process's table of layers, so a standing keeps its size)
+  with `Standing::within` and `Standing::layer()`, and
+  `FactView::{in_layer, layer}`: a row of a layer other than the primary
+  says which it came from.
+- A read of a relation no rule derives asks for no rules: it costs what
+  a read of its written facts costs, on a partial replica too. A branch
+  keeps the relations its rules derive beside its rule sets, gathered
+  once for the rule facts its layers hold, by one read of the `derives`
+  index, and again when they change. `Scope` requires a new command,
+  `dialog_query::source::DerivesRelation`, which an environment answers
+  from that set; `RuleRegistry::derives_relation` answers it for the
+  in-memory registry.
+- Learning that set has a cost on a cold replica: the first read of
+  any relation after a replica adopts a head (or its rule facts change)
+  also reads the `derives` index, and on a partial replica that can
+  fetch the index's leaf when no range the read walks holds it. Later
+  reads of the same head pay nothing more. A read of written facts
+  only (`deduced: false`) never asks about rules and never pays it.
+- A query of an attribute with a blank entity or value (`Term::blank()`)
+  on a relation a rule derives returns the deduced and written facts,
+  as it does with a named variable; it failed with `Unbound variable
+  "_"`.
+- From #968: an attribute premise naming its relation by a constant
+  files its rule under the relation, so an inductive rule reading it
+  fires on a write of it, and on it coming to hold by deduction;
+  `TypeError::UnnamedRelation` refuses an inductive rule whose direct
+  read names no relation.
+
+Why: one pattern reads a fact however it came to hold, so a rule written
+against an attribute and one written against a concept agree, and a
+what-if through a session layer reaches what is deduced from it. The
+layer a deduction lies in is where what it was deduced from lies, which
+is the same rule its standing already follows.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A body leaves `deduced` out when a read
+  does not ask, so every body stored before keeps its bytes and its
+  identity, and format 6 reads it as it did. Formats 4 and 5 read as
+  before. A body that asks writes `deduced` in format 6; the previous
+  release refuses it as holding a key it does not know, so such a rule
+  is inert there. Format 6 is unreleased.
+- A stored rule whose body reads a deduced relation through an attribute
+  premise now sees the deduced facts: its conclusions, and what an
+  inductive one fires on, can differ from what the previous release
+  gave. Nothing has to be run.
+- A tombstone an earlier release placed in a session layer for a
+  deduced fact is not removed (a session layer is not kept across a
+  process).
+
 ### A rule's head is a set of writes
 
 [#978](https://github.com/dialog-db/dialog-db/pull/978).
@@ -1092,6 +1202,57 @@ see [iroh's release notes](https://github.com/n0-computer/iroh/releases).
   reads the `%5E` form, but passes over a claim of an entity such as
   `file://host/C:/x`, whose host it drops. `did:key:` entities, labels and other URIs with
   no `/` path are not affected.
+
+### A rule wakes on an attribute its premise reads directly
+
+[#968](https://github.com/dialog-db/dialog-db/pull/968), fixing [#965](https://github.com/dialog-db/dialog-db/issues/965).
+
+A premise that reads an attribute directly (an attribute read, not a
+concept premise) with a constant relation now files its rule under that
+relation, as a concept premise's fields do: an inductive rule gets a
+`dialog.rule/on` entry for it and a deductive rule a `dialog.rule/reads`
+entry. A commit that asserts or retracts the relation wakes an inductive
+rule reading it, under `when` or `unless`, and an inductive rule reading
+the conclusion of a deductive rule that reads it. Before, such a rule was
+stored and never woke on that relation. An inductive rule whose direct
+read names its relation by a variable is refused as it compiles.
+
+What this changes for you:
+
+- An inductive rule with a direct read whose relation is a variable, or a
+  constant that is no relation (a string), no longer compiles: it fails
+  with the new `TypeError::UnnamedRelation { premise }`, which names the
+  premise. It could never wake on what that read reads. A body holding
+  one, written as a plain fact, is refused at commit with
+  `CommitError::InvalidRule` and an `ill-typed` reason. Before, a free
+  variable relation failed the install commit with `Commit-time
+  induction failed: rule body: Empty selector`.
+- A deductive rule may still read a relation through a variable; that
+  read has no `dialog.rule/reads` entry, so a write to the relation it
+  binds does not wake an inductive rule reading its conclusion.
+- A commit touching a relation an inductive rule reads directly
+  evaluates that rule in full rather than seeded by the commit's rows.
+- New in `dialog-query`: `rule::statement::direct_reach`.
+
+Why: a rule that is stored and silently never fires on one of its
+premises looks installed and is not; and a refusal should say which
+premise it refuses and why.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and no format or identity moves: an older
+  release reads what this one writes. The entries are written when a
+  rule is asserted and never recomputed, and `Branch::upgrade_rules`
+  leaves a current-format body as it is. A rule an earlier release
+  stored with a constant direct read therefore still has no entry for
+  that relation after the upgrade, and still does not wake on it. To fix
+  one, assert the rule again: its identity is the same, the commit
+  writes the missing entries and evaluates the rule in full once, and
+  from then on it wakes on the relation.
+- An inductive rule an earlier release stored with a direct read through
+  a variable relation (possible when another premise bound it) reads as
+  `ill-typed` here, is not evaluated, and is answered under
+  `dialog.rule/error`. Before, it fired on its other premises only.
 
 ### A leaf holding a key that does not parse is stored with its keys whole
 
@@ -4168,7 +4329,6 @@ and names the rule.
   in its own cycle stays installed and is evaluated again once the cycle
   it closed is gone. Replicas on releases either side of this one can
   answer a query over such a cycle differently.
-
 
 ## 0.5.0 (2026-11-19)
 

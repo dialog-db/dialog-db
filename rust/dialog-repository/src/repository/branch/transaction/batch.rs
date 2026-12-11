@@ -33,7 +33,7 @@ use crate::placement::{
 };
 use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
-use crate::repository::branch::session::{Composite, shared_metadata};
+use crate::repository::branch::session::{Composite, Erased, QueryEnv, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
 use crate::repository::source::{Caches, Live, View};
 use crate::rules::error::refuse_invalid_rules;
@@ -48,7 +48,10 @@ use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::history::{CausalityCache, Context, ContextCache, RevisionRecord, Version};
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::tree::WriteScope;
-use dialog_corpus::{Change, Changes, Entity, Fact, Selector, Statement, Update as _};
+use dialog_corpus::{
+    Change, Changes, Entity, Fact, Relation as CorpusRelation, Select, Selector, Statement,
+    Update as _, Value,
+};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import, Put};
 use dialog_effects::authority::{Attest, Identify, Operator, OperatorExt as _};
@@ -58,8 +61,11 @@ use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::blob::Size as BlobSize;
 use dialog_effects::memory::{Current, Publish, Resolve, Version as MemoryVersion};
 use dialog_query::query::Application;
+use dialog_query::query::Output as _;
+use dialog_query::{AttributeQuery, Cardinality, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
+use futures_util::StreamExt as _;
 use std::iter::once;
 use std::mem::take;
 use std::slice::from_ref;
@@ -1281,6 +1287,20 @@ where
         .collect();
     let (shares, primary) = route_shares(shares, &held)?;
     changes.apply(primary);
+    // Only a link retracting something into a layer has a retraction
+    // to check; every other commit goes on as it did, building no view
+    // and boxing no future for it.
+    let shares = if retracts_into_layers(&shares) {
+        Box::pin(without_deduced_retractions(
+            &composite,
+            shared_metadata(from_ref(&view), &operator),
+            shares,
+            env,
+        ))
+        .await?
+    } else {
+        shares
+    };
     // The link's commands and its writes into channels, before the rows
     // the channels' outside ends sent and the stack's revision rows join
     // its stimulus: what its publish lands on the stack's channels.
@@ -1420,6 +1440,89 @@ where
         }
     }
     Ok((outcome, induced, ticks, durables, dispatched, ran))
+}
+
+/// Whether any of `shares` retracts a fact: what
+/// [`without_deduced_retractions`] has to look at.
+fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
+    shares.iter().any(|(_, share)| {
+        share
+            .iter()
+            .any(|(_, _, change)| matches!(change, Change::Retract(_)))
+    })
+}
+
+/// `shares` without each retraction of a fact no layer holds written and
+/// a rule deduces.
+///
+/// Retracting a deduction does nothing: it holds while what it is deduced
+/// from holds. Placed in a memory layer, the retraction of a fact the
+/// layer does not hold is kept as a tombstone that hides the fact in the
+/// lines beneath, and a fact of the same value written there later would
+/// be hidden by a retraction of something that was never written. So it
+/// is not placed. A retraction of a fact some layer holds written is
+/// kept: that is the what-if a session layer is for.
+///
+/// Called for `shares` that [retract](retracts_into_layers) something.
+async fn without_deduced_retractions(
+    composite: &Composite,
+    metadata: Ephemeral,
+    shares: Vec<(Entity, Changes)>,
+    env: &Erased,
+) -> Result<Vec<(Entity, Changes)>, CommitError> {
+    let view = QueryEnv::over(composite.clone(), metadata, env);
+    let mut kept = Vec::with_capacity(shares.len());
+    for (layer, mut share) in shares {
+        let retracted: Vec<(Entity, CorpusRelation, Value)> = share
+            .iter()
+            .filter_map(|(of, the, change)| match change {
+                Change::Retract(is) => Some((of.clone(), the.clone(), is.clone())),
+                Change::Assert(..) => None,
+            })
+            .collect();
+        for (of, the, is) in retracted {
+            if held_only_by_deduction(&view, &the, &of, &is).await? {
+                let cell = share
+                    .take_cell(&the, &of)
+                    .into_iter()
+                    .filter(|change| !matches!(change, Change::Retract(value) if *value == is))
+                    .collect();
+                share.put_cell(the, of, cell);
+            }
+        }
+        kept.push((layer, share));
+    }
+    Ok(kept)
+}
+
+/// Whether `the` of `of` is `is` by deduction alone: no layer `view`
+/// reads holds it written, and a read of deduced facts finds it.
+async fn held_only_by_deduction(
+    view: &QueryEnv<'_>,
+    the: &CorpusRelation,
+    of: &Entity,
+    is: &Value,
+) -> Result<bool, CommitError> {
+    let selector = Selector::new()
+        .the(the.clone())
+        .of(of.clone())
+        .is(is.clone());
+    let mut written = Provider::<Select<'_>>::execute(view, selector).await?;
+    if written.next().await.is_some() {
+        return Ok(false);
+    }
+    let read = AttributeQuery::new(
+        Term::from(Relation::from(the.clone())),
+        Term::from(of.clone()),
+        Term::Constant(is.clone()),
+        Term::blank(),
+        Some(Cardinality::Many),
+    )
+    .with_deduced(Term::from(true));
+    let deduced = Box::pin(Application::perform(read, view).try_vec())
+        .await
+        .map_err(|error| CommitError::Induction(error.to_string()))?;
+    Ok(!deduced.is_empty())
 }
 
 /// What [`mint_link`] mints: the link's outcome on the primary, the

@@ -385,6 +385,21 @@ pub enum TypeError {
         formula: String,
     },
 
+    /// An inductive rule has a premise that reads an attribute directly
+    /// through a relation that is not a constant relation: a variable,
+    /// or a constant of another type. A commit wakes an inductive rule
+    /// by the relations its premises read, which are written down when
+    /// the rule is installed, and such a read names none, so a write it
+    /// would match could never wake the rule.
+    #[error(
+        "An inductive rule cannot read {premise}: the relation a premise reads directly must \
+         be a constant, so that a write to it can wake the rule"
+    )]
+    UnnamedRelation {
+        /// The premise, as it is displayed.
+        premise: String,
+    },
+
     /// A premise query selects a variable none of its premises binds.
     #[error("The premise query selects \"{variable}\", which none of its premises binds")]
     UnselectedVariable {
@@ -842,6 +857,23 @@ pub enum EvaluationError {
         value: String,
         /// The rejected value's type (debug form).
         value_type: String,
+    },
+
+    /// A read binds or narrows the layer of a deduction that cites facts
+    /// of two layers with no order between them: two layers of a stack
+    /// above its primary, or of lines no stack orders. The deduction
+    /// holds only where both are visible, and no one layer says where.
+    #[error(
+        "A deduction of {relation} cites facts in {first} and in {second}, which have no order, \
+         so it lies in no one layer"
+    )]
+    UnorderedLayers {
+        /// The relation read.
+        relation: String,
+        /// One layer cited.
+        first: String,
+        /// The other.
+        second: String,
     },
 
     /// A constraint was violated during evaluation.
