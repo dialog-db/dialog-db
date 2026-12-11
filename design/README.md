@@ -108,3 +108,9 @@ Backtracking moves a topic to an earlier phase and says so in its journal.
 - [A commit that lost its branch's race replays even when nothing it read changed](replay-avoidance.md):
   **Describing.** Split out of file-writers: capturing what a transaction
   considered, so a replay is skipped when nothing it read overlaps.
+- [A read does not say which layers it reads, so nothing can observe that changing](layer-resolution.md):
+  **Directing.** Which layers a read covers, what a layer name stands
+  for and which layer's value wins are chosen outside the query. The
+  [matrix](layer-resolution/direction.md) compares the status quo,
+  internal and external layers, and a composite whose members and order
+  are facts.
