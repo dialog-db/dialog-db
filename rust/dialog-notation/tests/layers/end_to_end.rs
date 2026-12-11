@@ -387,14 +387,23 @@ async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
 (induce {:when #{(_ :todo/rename! {:item ?todo :title ?title})
                  (:memory claim/one {:the :xyz.note/layer :of cfg:1 :is ?destination})}
          :assert #{(?destination claim/one {:the :xyz.note/text :of ?todo :is ?title})}})"#;
-    let mut app = Layered::open(branch, operator, rule).await?;
+    let mut app = Layered::open(branch, operator, &format!("{rule}\n{PICKED}")).await?;
     app.write(&text_into(":memory", "todo:milk", "Milk"))
         .await?;
-    app.write(&pick("memory:kept")).await?;
+    let selection = app.selection(PICKED_QUERY)?;
+    let mut standing = app.live().standing(selection)?;
+    assert_eq!(said(standing.poll(operator).await?), Some(Vec::new()));
+    app.write("(induce {:assert #{(:memory claim/one {:the :dialog.layer/type :of memory:draft :is branch:})}})")
+        .await?;
+    app.write(&pick("memory:draft")).await?;
     app.write("(:todo/rename! {:item todo:milk :title \"Oat milk\"})")
         .await?;
     assert_eq!(
-        app.rows(&texts_in("memory:kept")).await?,
+        said(standing.poll(operator).await?),
+        Some(vec![r#"(note/picks todo:milk is: "Oat milk")"#.into()])
+    );
+    assert_eq!(
+        app.rows(&texts_in("memory:draft")).await?,
         [text_row("todo:milk", "Oat milk")]
     );
     assert_eq!(

@@ -74,6 +74,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
+use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
     Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, Relation, Selector, Statement,
     Update, Value,

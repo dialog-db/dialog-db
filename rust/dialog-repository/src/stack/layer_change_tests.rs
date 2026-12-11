@@ -852,25 +852,6 @@ async fn premise_moves_to_another_layer() -> Result<PremiseMove> {
 const PREMISE_MOVE_FIELDS: &str =
     "(delivered, fresh read, fresh read on a reopened stack, the two rules share an entity)";
 
-/// Case 4b, pinning a known fault: a rule's identity leaves out the
-/// layer its premise reads (`AttributeDescriptor::reference` and
-/// `field_reference` in `dialog-query`), so the rule placed on b is the
-/// entity of the rule placed on a, and asserting it while retracting
-/// the other in one dispatch retracts the one rule: the concept loses
-/// its row, read fresh or on a reopened stack. The right behaviour is
-/// [`q4_a_rule_whose_premise_moves_to_another_layer`]'s, which pull
-/// request 974 (`fix/rule-layer-identity`) gives.
-#[dialog_common::test]
-async fn q4_known_fault_a_rule_whose_premise_moves_to_another_layer_is_retracted() -> Result<()> {
-    let doc = entity("doc:1");
-    assert_eq!(
-        premise_moves_to_another_layer().await?,
-        (retracting(&[row(&doc, "A")]), Vec::new(), Vec::new(), true),
-        "{PREMISE_MOVE_FIELDS}"
-    );
-    Ok(())
-}
-
 /// Case 4b, the right behaviour: the rule placed on b replaces the one
 /// placed on a, and the concept's row moves from a's title to b's.
 #[dialog_common::test]
