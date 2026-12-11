@@ -10,9 +10,9 @@ The next application demonstration is a running todo list with a live layer side
 
 ### Trying the current notebook
 
-Run `cargo run -p dialog-notation --example layered_todo` from the workspace root and open [the local prototype](http://127.0.0.1:8796). Base starts with “Milk”. Create Draft, save “Oat milk” there, then switch between Base and Draft. Each title follows its edit destination. The browser and the end-to-end tests use the same [notebook source](../rust/dialog-notation/tests/fixtures/layered-todo.clj).
+Run `cargo run -p dialog-notation --example layered_todo` from the workspace root and open [the local prototype](http://127.0.0.1:8796). The demo opens with Base, Draft and Review visible and Base selected for edits. Hide Draft to remove “Pick up bread” and reveal Base’s “Milk” under “Oat milk”. Hide Review to remove “Choose tea” and undo its checkmark on Base’s “Buy coffee”. Showing either layer restores its contributions. Rename “Oat milk” with Base selected, then hide Draft to see the new Base title. New layers are placed on top.
 
-The example uses one shared session and an in-memory repository for the lifetime of the server. It exercises layer creation, qualified writes and two standing views. The table below specifies the remaining composition and persistence behavior as well as the interactions already available.
+The [notebook source](../rust/dialog-notation/tests/fixtures/layered-todo.clj) derives the highest visible title and completion value independently for each todo. The title chip identifies its source. The HTTP example renders the controls around three standing selections and uses one shared session and an in-memory repository for the lifetime of the process. Set `TODO_PORT` to run a second instance on a different local port.
 
 ### Milestone 1 — top visible layer wins
 

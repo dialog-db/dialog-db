@@ -406,10 +406,13 @@ async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
     });
     let (sidebar, mut layers) = views.next().context("missing sidebar")?;
     let (line, mut watched) = views.next().context("missing todo view")?;
+    app.write("(:todo/show-layer! {:layer :memory :visible true})")
+        .await?;
     layers.poll(operator).await?;
     watched.poll(operator).await?;
-    assert!(layers.results().is_empty() && watched.results().is_empty());
-    app.write(r#"(:todo/create-layer! {:layer memory:draft :label "Draft" :tint "violet"})"#)
+    assert_eq!(layers.results().len(), 1);
+    assert_eq!(watched.results().len(), 1);
+    app.write(r#"(:todo/create-layer! {:layer memory:draft :label "Draft" :rank 1})"#)
         .await?;
     layers.poll(operator).await?;
     let sidebar_rows = layers
@@ -417,8 +420,11 @@ async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
         .iter()
         .map(|r| sidebar.row(r).map(|r| r.to_string()))
         .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(sidebar_rows.len(), 1, "{sidebar_rows:?}");
-    assert!(sidebar_rows[0].contains("Draft"), "{sidebar_rows:?}");
+    assert_eq!(sidebar_rows.len(), 2, "{sidebar_rows:?}");
+    assert!(
+        sidebar_rows.iter().any(|row| row.contains("Draft")),
+        "{sidebar_rows:?}"
+    );
     app.write("(:todo/select-layer! {:layer memory:draft})")
         .await?;
     app.write(r#"(:todo/rename! {:item todo:milk :title "Oat milk"})"#)
@@ -436,6 +442,23 @@ async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
             format!("(select ({layer} claim/one {{:the :app.todo/title :of ?todo :is ?title}}))");
         let rows = app.rows(&query).await?;
         assert_eq!(rows, [format!(r#"(app.todo todo:milk title: "{title}")"#)]);
+    }
+    app.write("(:todo/select-layer! {:layer :memory})").await?;
+    app.write(r#"(:todo/rename! {:item todo:milk :title "Coffee"})"#)
+        .await?;
+    for (show, title) in [(true, "Oat milk"), (false, "Coffee"), (true, "Oat milk")] {
+        app.write(&format!(
+            "(:todo/show-layer! {{:layer memory:draft :visible {show}}})"
+        ))
+        .await?;
+        watched.poll(operator).await?;
+        let titles = watched
+            .results()
+            .iter()
+            .map(|r| line.row(r).map(|r| r.to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(titles.len(), 1, "{titles:?}");
+        assert!(titles[0].contains(title), "{titles:?}");
     }
     Ok(())
 }
