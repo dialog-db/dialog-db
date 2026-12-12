@@ -62,8 +62,10 @@ pub enum Piece {
 }
 
 /// An event an element binds: its DOM type, the command it posts, and
-/// what each field of the command is given.
+/// what each field of the command is given. Built by the notation
+/// alone, so a field added later is no break.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Event {
     /// The event's type: `change` for `:on/change`.
     pub kind: String,

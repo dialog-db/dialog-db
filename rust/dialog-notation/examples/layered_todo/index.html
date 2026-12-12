@@ -10,18 +10,16 @@
       changed, so nothing is drawn again and what is being typed stays.
       The page holds where it stands in the stream, applies only the ops
       that follow, and sends back each control used. It knows nothing of
-      what the notebook is about; its styles are for elements and ARIA
-      states alone.
+      what the notebook is about: how it looks is the notebook's own
+      stylesheet, served at /notebook.css.
     -->
+    <!-- The notebook's own stylesheet, served beside it: how the
+         notebook looks is the notebook's, over the classes its views
+         write. -->
+    <link rel="stylesheet" href="/notebook.css" />
     <style>
-      body { font: 15px/1.4 system-ui, sans-serif; margin: 2rem; color: #222; }
-      ul, ol { list-style: none; padding: 0; }
-      li { padding: 0.25rem 0; display: flex; gap: 0.5rem; align-items: center; }
-      button, input { font: inherit; }
-      button[aria-pressed="true"] { font-weight: bold; background: #234; color: white; }
-      code { color: #666; font-size: 0.8em; }
-      output { display: block; white-space: pre-wrap; color: #a00; font: 13px ui-monospace, monospace; }
-      details { margin-top: 3rem; color: #666; }
+      output { display: block; max-width: 66rem; margin: 1rem auto; white-space: pre-wrap; color: #96441d; font: 13px ui-monospace, monospace; }
+      details { max-width: 66rem; margin: 3rem auto; padding: 0 1.5rem; color: #666; }
       details form { display: flex; gap: 0.5rem; }
       details textarea { flex: 1; font: 13px ui-monospace, monospace; min-height: 3rem; }
     </style>
@@ -41,8 +39,10 @@
 
       const refused = document.getElementById("refused");
       // Where the page stands: the stream's nonce, and how many of its
-      // ops it applied. A page that holds nothing is sent every op.
-      let nonce = 0;
+      // ops it applied. A page that holds nothing is sent every op. The
+      // nonce is text, as it is sent: a number past 2^53 would not be
+      // held exactly.
+      let nonce = "0";
       let after = 0;
 
       function take(since) {

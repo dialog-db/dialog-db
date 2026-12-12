@@ -34,11 +34,11 @@ use dialog_notation::apply::Writer;
 use dialog_notation::live::{Live, Watched};
 use dialog_notation::view::mount::Mount;
 use dialog_notation::view::places::Places;
-use dialog_notation::{Analyzer, Checked, Step, check, stage};
+use dialog_notation::{Analyzer, Checked, Step, Syntax, check, check_trees, stage};
 use dialog_repository::{Branch, Stack};
 
 /// Why the host did not do what it was asked. Nothing was written on any
-/// of them.
+/// of them but [`HostError::Unkept`].
 #[derive(Debug)]
 pub enum HostError {
     /// The notation was refused where it was checked: what it said.
@@ -55,12 +55,27 @@ pub enum HostError {
         /// The nonce of the stream now.
         now: u64,
     },
+    /// The event came from a page that has not applied every op of the
+    /// stream: what it showed when the event fired may not be what the
+    /// row holds now, so the command the binding builds from the row
+    /// (a toggle's new state is the row's old one turned) may not be what
+    /// the person meant. It is sent the ops it missed.
+    Behind {
+        /// How many ops the page applied.
+        held: usize,
+        /// How many the stream holds.
+        now: usize,
+    },
     /// The event builds no command: its element is gone, its binding was
     /// never issued, or the page read other than its binding asks.
     Event(Refused),
     /// The page read off the event something no field can hold: an
     /// object, or a number that is not finite.
     Unsendable(SendError),
+    /// The send was written, and the view could not be kept after it,
+    /// nor started again from the data: what was said. The write stands;
+    /// the page is not told it was refused.
+    Unkept(String),
 }
 
 impl std::fmt::Display for HostError {
@@ -77,7 +92,13 @@ impl std::fmt::Display for HostError {
                 "the page holds the stream {held}, and the stream now is {now}: it is sent \
                  again from its start"
             ),
+            HostError::Behind { held, now } => write!(
+                f,
+                "the page applied {held} ops of {now}: it is sent the rest, and the event is \
+                 not taken, since what it showed may not be what the row holds"
+            ),
             HostError::Event(refused) => write!(f, "{refused}"),
+            HostError::Unkept(said) => write!(f, "written, and the view was not kept: {said}"),
             HostError::Unsendable(error) => write!(f, "{error}"),
         }
     }
@@ -96,6 +117,50 @@ pub struct Since {
     pub from: usize,
     /// The ops, in order.
     pub ops: Vec<WireOp>,
+}
+
+impl Since {
+    /// What a page is sent, `{nonce, from, ops}`, with the nonce as
+    /// decimal text ([`dialog_html::wire::nonce`]): a nonce is drawn from
+    /// the clock in nanoseconds, past what a page holds exactly as a
+    /// number.
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "nonce": self.nonce.to_string(),
+            "from": self.from,
+            "ops": self.ops,
+        })
+    }
+}
+
+/// Where a page says it stands in the stream: the stream's nonce, and
+/// how many of its ops it applied.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct At {
+    /// The stream's nonce.
+    pub nonce: u64,
+    /// How many of its ops the page applied.
+    pub after: usize,
+}
+
+impl At {
+    /// Where a request's `nonce` and `after` say the page stands; a page
+    /// that says nothing holds nothing. A nonce is read as
+    /// [`dialog_html::wire::nonce`] reads it: text, or a number a page
+    /// holds exactly.
+    pub fn of(nonce: Option<&serde_json::Value>, after: Option<&serde_json::Value>) -> At {
+        let nonce = nonce
+            .and_then(|nonce| dialog_html::wire::nonce::deserialize(nonce).ok())
+            .unwrap_or_default();
+        let after = after
+            .and_then(|after| match after {
+                serde_json::Value::Number(number) => number.as_u64(),
+                serde_json::Value::String(text) => text.parse().ok(),
+                _ => None,
+            })
+            .unwrap_or_default() as usize;
+        At { nonce, after }
+    }
 }
 
 /// The view a page is, kept: the engine's maintenance of it, its mount,
@@ -139,10 +204,18 @@ pub struct Host {
     nonce: u64,
     /// Every op of the stream, from its `Begin`.
     log: Vec<WireOp>,
+    /// How many ops the stream held when it started: the view drawn
+    /// from nothing.
+    drawn: usize,
+    /// How many ops past what it started with the stream holds before
+    /// it is started again ([`LIMIT`]).
+    limit: usize,
 }
 
-/// How many ops a stream holds before the host starts it again from the
-/// view as it stands ([`Host::restart`]).
+/// How many ops past its first drawing a stream holds before the host
+/// starts it again from the view as it stands ([`Host::restart`]). The
+/// first drawing does not count: a view whose drawing alone is past the
+/// limit is not started again on every step.
 pub const LIMIT: usize = 20_000;
 
 /// `text` checked by `analyzer`, refused whole on its first refusal.
@@ -202,7 +275,9 @@ impl Host {
             plan,
             kept,
             nonce: nonce(),
+            drawn: log.len(),
             log,
+            limit: LIMIT,
         })
     }
 
@@ -245,12 +320,29 @@ impl Host {
         }
     }
 
+    /// Start the stream again once it holds more than [`LIMIT`] ops past
+    /// its first drawing, `limit` in place of [`LIMIT`]: for a test, which
+    /// cannot draw twenty thousand ops.
+    pub fn with_limit(mut self, limit: usize) -> Self {
+        self.limit = limit;
+        self
+    }
+
     /// Ask the engine what changed, and add its ops to the stream; the ops
-    /// added.
+    /// added. Where the ops of the change could not be made, the mount
+    /// would stand behind the engine from then on: the stream is started
+    /// again from the view as it stands instead, and the ops are its new
+    /// stream, from its `Begin`.
     pub async fn step<E: Writer>(&mut self, env: &E) -> Result<Vec<WireOp>> {
-        let ops = self.kept.step(env).await?;
+        let ops = match self.kept.step(env).await {
+            Ok(ops) => ops,
+            Err(_) => {
+                self.restart(env).await?;
+                return Ok(self.log.clone());
+            }
+        };
         self.log.extend(ops.iter().cloned());
-        if self.log.len() > LIMIT {
+        if self.log.len() > self.drawn + self.limit {
             self.restart(env).await?;
         }
         Ok(ops)
@@ -258,13 +350,15 @@ impl Host {
 
     /// Start the stream again, from a `Begin` and the view as it stands,
     /// under a new nonce: what [`step`](Self::step) does once the stream
-    /// holds more than [`LIMIT`] ops, so it does not grow for as long as
-    /// the host runs. A page holding the stream before is sent the new one
-    /// from its start, and an event from it is refused as of another
+    /// holds more than [`LIMIT`] ops past its first drawing, so it does
+    /// not grow for as long as the host runs, or once the mount could not
+    /// follow a change. A page holding the stream before is sent the new
+    /// one from its start, and an event from it is refused as of another
     /// stream.
     pub async fn restart<E: Writer>(&mut self, env: &E) -> Result<()> {
         let mut kept = Kept::new(&self.stack, self.plan.clone())?;
         self.log = kept.step(env).await?;
+        self.drawn = self.log.len();
         self.kept = kept;
         self.nonce = self.nonce.wrapping_add(1).max(nonce());
         Ok(())
@@ -274,15 +368,33 @@ impl Host {
     /// ops of what it changed; those ops.
     pub async fn send<E: Writer>(&mut self, text: &str, env: &E) -> Result<Vec<WireOp>> {
         let checked = checked(&mut self.analyzer, text)?;
-        let (transaction, _) = stage(self.stack.transaction(), &checked, env).await?;
+        self.commit(&checked, env).await
+    }
+
+    /// Stage `checked` through the stack, commit it, and add the ops of
+    /// what it changed; those ops. Once the commit landed, nothing after
+    /// it is a refusal: where the view cannot be kept after it, the stream
+    /// is started again, and where it cannot be started either, the error
+    /// is [`HostError::Unkept`], which says the write stands.
+    async fn commit<E: Writer>(&mut self, checked: &Checked, env: &E) -> Result<Vec<WireOp>> {
+        let (transaction, _) = stage(self.stack.transaction(), checked, env).await?;
         transaction
             .commit()
             .publish()
             .perform(env)
             .await
-            .with_context(|| format!("committing {text}"))?;
-        self.branch.refresh(env).await?;
-        self.step(env).await
+            .context("committing the send")?;
+        let kept = match self.branch.refresh(env).await {
+            Ok(_) => self.step(env).await,
+            Err(error) => Err(error.into()),
+        };
+        match kept {
+            Ok(ops) => Ok(ops),
+            Err(_) => match self.restart(env).await {
+                Ok(()) => Ok(self.log.clone()),
+                Err(error) => Err(HostError::Unkept(format!("{error:#}")).into()),
+            },
+        }
     }
 
     /// Every row the selects of `text` answer through the stack, as
@@ -302,30 +414,63 @@ impl Host {
         Ok(rows)
     }
 
-    /// The send the binding of `fired` posts, as notation, built from the
-    /// row's values as they are now and what the page read: refused where
-    /// the page holds another stream, where the binding has ended or was
-    /// never issued, or where the page read other than it asks.
-    pub fn handler(&self, nonce: u64, fired: &Fired) -> Result<String, HostError> {
-        if nonce != self.nonce {
+    /// The send the binding of `fired` posts, built from the row's values
+    /// as they are now and what the page read, as a tree: what the page
+    /// read is a value in it, never text read again, so nothing typed
+    /// can end a word, open a form or start a comment. Refused where the
+    /// page holds another stream, where it has not applied every op of
+    /// this one ([`HostError::Behind`]), where the binding has ended or
+    /// was never issued, or where the page read other than it asks.
+    pub fn handler(&self, at: At, fired: &Fired) -> Result<Syntax, HostError> {
+        if at.nonce != self.nonce {
             return Err(HostError::Stream {
-                held: nonce,
+                held: at.nonce,
                 now: self.nonce,
             });
         }
+        if at.after != self.log.len() {
+            return Err(HostError::Behind {
+                held: at.after,
+                now: self.log.len(),
+            });
+        }
         let command = self.kept.html.fired(fired).map_err(HostError::Event)?;
-        command.text().map_err(HostError::Unsendable)
+        command.send().map_err(HostError::Unsendable)
     }
 
-    /// Send what the binding of `fired` posts, and add the ops of what it
-    /// changed; those ops.
-    pub async fn fire<E: Writer>(
-        &mut self,
-        nonce: u64,
-        fired: &Fired,
-        env: &E,
-    ) -> Result<Vec<WireOp>> {
-        let send = self.handler(nonce, fired)?;
-        self.send(&send, env).await
+    /// Send what the binding of `fired` posts, from a page standing `at`,
+    /// and add the ops of what it changed; those ops. The send is checked
+    /// as a tree ([`check_trees`]), as any send is. Where it changed
+    /// nothing the fired element shows, the element is set again as the
+    /// data draws it, so a control keeps no text or tick the data does
+    /// not hold: the page applies that `Set` whole, focused or not
+    /// (`dialog_html::wire`).
+    pub async fn fire<E: Writer>(&mut self, at: At, fired: &Fired, env: &E) -> Result<Vec<WireOp>> {
+        let send = self.handler(at, fired)?;
+        let checked = check_trees(&mut self.analyzer, vec![send]);
+        if let Some(refused) = checked.refusals().next() {
+            return Err(HostError::Refused(refused.message.clone()).into());
+        }
+        let nonce = self.nonce;
+        let mut ops = self.commit(&checked, env).await?;
+        if self.nonce != nonce {
+            return Ok(ops);
+        }
+        let element = self.kept.html.element_of(fired.binding).copied();
+        let touched = |id: u32| {
+            ops.iter().any(|op| match op {
+                WireOp::Set { id: set, .. } => *set == id,
+                WireOp::Remove { dropped, .. } => dropped.contains(&id),
+                _ => false,
+            })
+        };
+        if element.is_some_and(|id| !touched(id))
+            && self.kept.html.restore(fired.binding)?.is_some()
+        {
+            let restored = self.kept.html.host_mut().take();
+            self.log.extend(restored.iter().cloned());
+            ops.extend(restored);
+        }
+        Ok(ops)
     }
 }

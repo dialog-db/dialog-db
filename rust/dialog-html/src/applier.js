@@ -70,6 +70,11 @@ function focused(element) {
 export function mount(root, fire) {
   const nodes = new Map();
   const listeners = new Map();
+  // Each element whose event was sent and not yet answered: the next Set
+  // of it is the host's answer, what the data says the control holds,
+  // and is applied whole even where the element is focused, so what was
+  // typed or ticked does not outlive an event that changed nothing.
+  const answering = new Set();
 
   function bind(id, element, events) {
     for (const [kind, listener] of listeners.get(id) || []) {
@@ -79,6 +84,7 @@ export function mount(root, fire) {
       const listener = (event) => {
         if (binding.prevent_default) event.preventDefault();
         if (binding.stop_propagation) event.stopPropagation();
+        answering.add(element);
         fire({
           binding: binding.binding,
           data: binding.reads.map((each) => datum(read(event, each))),
@@ -95,7 +101,7 @@ export function mount(root, fire) {
       if (value === null) element.removeAttribute(name);
       else element.setAttribute(name, value);
     }
-    if (focused(element)) return;
+    if (!answering.delete(element) && focused(element)) return;
     const tag = element.tagName;
     const has = (name) => given.some(([held, value]) => held === name && value !== null);
     const value = given.find(([held]) => held === "value");

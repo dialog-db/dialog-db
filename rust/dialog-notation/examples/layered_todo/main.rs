@@ -60,18 +60,14 @@ mod native {
     use serde_json::{Value as JsonValue, json};
     use tokio::sync::{mpsc, oneshot};
 
-    use super::host::{Host, Since};
+    use super::host::{At, Host, HostError, Since};
 
     /// The notebook this example hosts. The host reads nothing else of it.
     const DOCUMENT: &str = include_str!("../../tests/fixtures/layered-todo.clj");
 
-    /// Where a page stands in the stream: the stream's nonce, and how many
-    /// of its ops it applied.
-    #[derive(Clone, Copy)]
-    struct At {
-        nonce: u64,
-        after: usize,
-    }
+    /// The notebook's stylesheet: how it looks, over the classes its views
+    /// write. The host serves it and reads nothing of it.
+    const STYLESHEET: &str = include_str!("../../tests/fixtures/layered-todo.css");
 
     /// What the page asks of the notebook. Each is answered with the ops
     /// the page applies next.
@@ -86,10 +82,6 @@ mod native {
 
     type Request = (Ask, oneshot::Sender<(Since, Option<String>)>);
 
-    fn since(since: &Since) -> JsonValue {
-        json!({ "nonce": since.nonce, "from": since.from, "ops": since.ops })
-    }
-
     async fn ask(queue: &mpsc::Sender<Request>, asked: Ask) -> Response {
         let (send, receive) = oneshot::channel();
         if queue.send((asked, send)).await.is_err() {
@@ -101,13 +93,13 @@ mod native {
             // unticked again.
             Ok((answered, Some(refused))) => (
                 StatusCode::CONFLICT,
-                Json(json!({ "refused": refused, "since": since(&answered) })),
+                Json(json!({ "refused": refused, "since": answered.json() })),
             )
                 .into_response(),
             Ok((answered, None)) if answered.ops.is_empty() => {
                 StatusCode::NO_CONTENT.into_response()
             }
-            Ok((answered, None)) => Json(since(&answered)).into_response(),
+            Ok((answered, None)) => Json(answered.json()).into_response(),
             Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "the notebook stopped").into_response(),
         }
     }
@@ -115,17 +107,7 @@ mod native {
     /// Where a page stands, as its request says: a page that says nothing
     /// holds nothing.
     fn at(input: &HashMap<String, JsonValue>) -> At {
-        let number = |name: &str| {
-            input.get(name).and_then(|value| match value {
-                JsonValue::Number(number) => number.as_u64(),
-                JsonValue::String(text) => text.parse().ok(),
-                _ => None,
-            })
-        };
-        At {
-            nonce: number("nonce").unwrap_or_default(),
-            after: number("after").unwrap_or_default() as usize,
-        }
+        At::of(input.get("nonce"), input.get("after"))
     }
 
     async fn ops(
@@ -203,6 +185,10 @@ mod native {
                 }),
             )
             .route("/notebook.clj", get(|| async { DOCUMENT }))
+            .route(
+                "/notebook.css",
+                get(|| async { ([(header::CONTENT_TYPE, "text/css")], STYLESHEET) }),
+            )
             .route("/ops", get(ops))
             .route("/fired", post(fired))
             .route("/send", post(send))
@@ -216,15 +202,23 @@ mod native {
         while let Some((asked, reply)) = inbox.recv().await {
             let (at, done) = match asked {
                 Ask::Since(at) => (at, Ok(Vec::new())),
-                Ask::Fired(at, fired) => (at, host.fire(at.nonce, &fired, &env).await),
+                Ask::Fired(at, fired) => (at, host.fire(at, &fired, &env).await),
                 Ask::Notation(at, source) => (at, host.send(&source, &env).await),
             };
-            let refused = done.err().map(|error| format!("{error:#}"));
+            // A write that landed is no refusal, even where the view could
+            // not be kept after it: the page is sent the stream again.
+            let (refused, restart) = match done {
+                Ok(_) => (None, false),
+                Err(error) => match error.downcast_ref::<HostError>() {
+                    Some(HostError::Unkept(_)) => (None, true),
+                    _ => (Some(format!("{error:#}")), true),
+                },
+            };
             // A refused page is sent the stream from its start: what it
             // shows is put back as the notebook holds it.
-            let answered = match refused {
-                Some(_) => host.since(0, 0),
-                None => host.since(at.nonce, at.after),
+            let answered = match restart {
+                true => host.since(0, 0),
+                false => host.since(at.nonce, at.after),
             };
             let _ = reply.send((answered, refused));
         }

@@ -187,7 +187,28 @@ impl Checked {
 /// nothing, and `analyzer` keeps none of its definitions. To check it
 /// form by form, see [`check_forms`].
 pub fn check(analyzer: &mut Analyzer, text: &str) -> Checked {
-    let (mut checked, trees) = Checked::of(parse_document(text));
+    checked(analyzer, parse_document(text))
+}
+
+/// [`check`] of `trees`, forms already built rather than read from text:
+/// a send a page's event posts, built from what the page read
+/// (`dialog_html::Command::send`). What the page read is a value in the
+/// tree, never text the reader reads again, so nothing it holds can end
+/// a word, open a form or start a comment. A diagnostic says where by
+/// the way to its node alone: there is no text.
+pub fn check_trees(analyzer: &mut Analyzer, trees: Vec<Syntax>) -> Checked {
+    checked(
+        analyzer,
+        crate::parse::Parsed {
+            trees,
+            written: Written::default(),
+            diagnostics: Vec::new(),
+        },
+    )
+}
+
+fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
+    let (mut checked, trees) = Checked::of(parsed);
     if checked.refusals().next().is_some() {
         return checked;
     }

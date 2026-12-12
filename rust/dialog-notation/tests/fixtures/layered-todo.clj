@@ -172,10 +172,9 @@
           :layer/editing {:on ?editing})
   (?html = [:aside {:class "layers"}
              [:h2 "Layers"]
-             [:ol {:class "layer-list"
-                   :style "display: flex; flex-direction: column-reverse; padding: 0; list-style: none;"}
+             [:p {:class "caption"} "Tick a layer to show it; edits go to the one marked. Higher layers win."]
+             [:ol {:class "layer-list"}
                (... [:li {:class "layer" :data-layer ?layer :data-rank ?rank
-                          :style "display: flex; gap: .5rem; align-items: center; padding: .4rem 0;"
                           :data-visible ?visible :data-editing ?editing}
                       [:input {:type "checkbox" :class "visible" :aria-label "Shown"
                                :checked ?visible
@@ -194,7 +193,7 @@
                      :onsubmit {:assert (:todo/create-layer!
                                           {:name .currentTarget.elements.name.value})
                                 :prevent-default true}}
-               [:input {:name "name" :aria-label "New layer"}]
+               [:input {:name "name" :aria-label "New layer" :placeholder "Layer name"}]
                [:button {:type "submit"} "Add layer"]]]))
 
 ; The todos: each title, typed over to rename it, with the label of the
@@ -213,26 +212,26 @@
                                           {:title .currentTarget.elements.title.value
                                            :at .timeStamp})
                                 :prevent-default true}}
-               [:input {:name "title" :aria-label "New todo"}]
+               [:input {:name "title" :aria-label "New todo" :placeholder "Add a todo"}]
                [:button {:type "submit"} "Add"]]
-             [:ul {:class "todo-list" :style "padding: 0; list-style: none;"}
-               (... [:li {:class "todo" :data-item ?todo :data-done ?done
-                          :style "display: flex; gap: .5rem; align-items: center; padding: .4rem 0;"}
+             [:ul {:class "todo-list"}
+               (... [:li {:class "todo" :data-item ?todo :data-done ?done}
                       [:input {:type "checkbox" :class "done" :aria-label "Done"
                                :checked ?done
                                :onchange (:todo/check! {:item ?todo :done ?undone})}]
                       [:input {:class "title" :aria-label "Title" :value ?title
                                :onchange (:todo/rename! {:item ?todo :title .target.value})}]
-                      [:code {:class "item" :style "font-size: .75em; color: #6b736b;"} ?todo]
-                      [:span {:class "source" :data-layer ?layer
-                              :style "font-size: .8em; padding: .1rem .4rem; border-radius: .3rem; background: #e3e7dc;"} ?label]])]]))
+                      [:code {:class "item"} ?todo]
+                      [:span {:class "source" :data-layer ?layer :title "The layer the title is from"}
+                        ?label]])]]))
 
-; The page: the sidebar beside the todos.
+; The page: a header, and the todos beside the layers. How it looks is
+; the notebook's stylesheet, `layered-todo.css`, over these classes.
 (view (cfg:sidebar :todo/page {:html ?html})
   (cfg:sidebar :todo/sidebar {:html ?sidebar})
   (cfg:sidebar :todo/list {:html ?list})
-  (?html = [:main {:class "notebook"
-                    :style "display: grid; grid-template-columns: minmax(16rem, 22rem) 1fr; gap: 2rem;"}
-             ?sidebar ?list]))
+  (?html = [:div {:class "notebook"}
+             [:header [:h1 "Layered todos"]]
+             [:main ?list ?sidebar]]))
 
 (select (?page :todo/page {:html ?html}))

@@ -8,7 +8,9 @@
 use anyhow::Result;
 use dialog_corpus::Value;
 use dialog_html::wire::{WireHost, WireOp};
-use dialog_html::{Datum, Field, Fired, HtmlMount, HtmlNode, Property, Read, Refused, SendError};
+use dialog_html::{
+    Command, Datum, Field, Fired, HtmlMount, HtmlNode, Property, Read, Refused, SendError,
+};
 use dialog_notation::live::{Live, Watched};
 use dialog_notation::view::mount::Mount;
 use dialog_notation::view::places::Places;
@@ -306,6 +308,49 @@ async fn an_unreadable_read_is_no_send() -> Result<()> {
         data: vec![Datum::Absent],
     })?;
     assert_eq!(command.text()?, "(:item/rename! {:item item:b})");
+    Ok(())
+}
+
+/// A command's text reads back as its send and nothing else, or is
+/// refused: an entity holding what ends a word or starts a comment,
+/// `urn:x(1)` or `x:a;`, has no such text, and its send, the tree, is
+/// whole. Text with a quote, a backslash, a newline or a semicolon is a
+/// string, and reads back as itself.
+#[test]
+fn a_commands_text_reads_back_as_its_send_or_is_refused() -> Result<()> {
+    let command = |item: &str, title: &str| -> Result<Command> {
+        Ok(Command {
+            name: "item/rename!".into(),
+            fields: vec![
+                ("item".into(), Field::Value(Value::Entity(item.parse()?))),
+                ("title".into(), Field::Read(Datum::Text(title.into()))),
+            ],
+        })
+    };
+    for title in [
+        r#"say "hi""#,
+        r"back\slash",
+        "two\nlines",
+        r#"")"#,
+        "a; (:item/rename! {:item item:z})",
+    ] {
+        let built = command("item:a", title)?;
+        assert_eq!(parse(&built.text()?)?, vec![built.send()?], "{title:?}");
+    }
+    let mut refused = 0;
+    for item in ["urn:x(1)", "x:a;", "x:a\"b"] {
+        let Ok(built) = command(item, "t") else {
+            continue;
+        };
+        refused += 1;
+        assert!(built.send().is_ok(), "{item}: the send is whole");
+        assert!(
+            matches!(built.text(), Err(SendError::Unwritable { .. })),
+            "{item}: {:?}",
+            built.text()
+        );
+    }
+    assert!(refused >= 2, "entities holding ( and ; are entities");
     Ok(())
 }
 

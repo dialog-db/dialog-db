@@ -39,6 +39,11 @@ struct Page {
     nodes: BTreeMap<u32, HtmlNode>,
     children: BTreeMap<Option<u32>, Vec<u32>>,
     parents: BTreeMap<u32, Option<u32>>,
+    /// What a person typed into a control, by its node, as the page's
+    /// live `value` holds it: kept until the page applies a `Set` of
+    /// the control, which the applier applies whole after the control's
+    /// event was sent (`dialog_html::wire`).
+    typed: BTreeMap<u32, String>,
 }
 
 impl Page {
@@ -83,6 +88,7 @@ impl Page {
             WireOp::Set { id, node } => {
                 let held = self.nodes.get_mut(id).with_context(|| format!("no {id}"))?;
                 *held = node.clone();
+                self.typed.remove(id);
             }
             WireOp::Place { id, parent, before } => {
                 self.unplace(*id);
@@ -107,6 +113,23 @@ impl Page {
             }
         }
         Ok(())
+    }
+
+    /// Where the page stands in the stream.
+    fn at(&self) -> host::At {
+        host::At {
+            nonce: self.nonce,
+            after: self.after,
+        }
+    }
+
+    /// What the control `id` shows: what was typed into it, or else its
+    /// `value`.
+    fn value(&self, id: u32) -> Option<&str> {
+        self.typed
+            .get(&id)
+            .map(String::as_str)
+            .or_else(|| self.attribute(id, "value"))
     }
 
     /// Catch up with `host`; the ops applied.
@@ -340,9 +363,12 @@ impl<'a, E: Writer> Session<'a, E> {
             binding: binding.binding,
             data: binding.reads.iter().map(|read| typed.read(read)).collect(),
         };
+        if let Some(value) = &typed.value {
+            self.page.typed.insert(id, value.clone());
+        }
         let sent = self
             .host
-            .fire(self.page.nonce, &fired, self.env)
+            .fire(self.page.at(), &fired, self.env)
             .await
             .with_context(|| step.to_string())?;
         let ops = self.page.sync(&self.host)?;
@@ -428,7 +454,7 @@ impl<'a, E: Writer> Session<'a, E> {
                         .context("data-item")?
                         .into(),
                     title: page
-                        .attribute(page.find(Some(row), "title")?, "value")
+                        .value(page.find(Some(row), "title")?)
                         .unwrap_or_default()
                         .into(),
                     source: page.text(page.find(Some(row), "source")?),
@@ -535,7 +561,9 @@ fn within(ops: &[WireOp], nodes: &BTreeSet<u32>, step: &str) -> Result<()> {
     Ok(())
 }
 
-/// The ids a run of the table minted, to read layers by after.
+/// The ids a run of the table minted, to read layers by after: by the
+/// filesystem test alone, which is native.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 struct Table {
     milk: String,
     bread: String,
@@ -696,10 +724,19 @@ async fn interaction_table<E: Writer>(at: &mut Session<'_, E>) -> Result<Table> 
     let before = at.titles()?;
     at.on_layer("memory", "edit").await?;
     assert_eq!(at.titles()?, before, "selection alone changes no title");
+    let title = at
+        .page
+        .find(Some(at.page.row("todo", "data-item", &t)?), "title")?;
     let ops = at.rename(&t, "Coffee").await?;
     ensure!(
-        ops.is_empty(),
-        "a title under review's changes nothing shown"
+        matches!(ops.as_slice(), [WireOp::Set { id, .. }] if *id == title),
+        "a title under review's changes nothing shown: the title's input alone is set back \
+         to what the data says: {ops:?}"
+    );
+    assert_eq!(
+        at.page.value(title),
+        Some("Tea"),
+        "the input shows the elected title, not what was typed"
     );
     assert_eq!(
         at.titles_in_each(&t).await?,
@@ -870,7 +907,7 @@ async fn it_refuses_an_event_it_builds_nothing_from_and_writes_nothing() -> Resu
         binding: checkbox.binding,
         data: Vec::new(),
     };
-    let refused = at.host.fire(at.page.nonce, &gone, &env).await;
+    let refused = at.host.fire(at.page.at(), &gone, &env).await;
     let error = refused.expect_err("an event of a gone element");
     ensure!(
         matches!(
@@ -890,7 +927,14 @@ async fn it_refuses_an_event_it_builds_nothing_from_and_writes_nothing() -> Resu
     };
     let error = at
         .host
-        .fire(at.page.nonce.wrapping_add(1), &elsewhere, &env)
+        .fire(
+            host::At {
+                nonce: at.page.nonce.wrapping_add(1),
+                ..at.page.at()
+            },
+            &elsewhere,
+            &env,
+        )
         .await
         .expect_err("an event of another stream");
     ensure!(
@@ -907,7 +951,7 @@ async fn it_refuses_an_event_it_builds_nothing_from_and_writes_nothing() -> Resu
     };
     let error = at
         .host
-        .fire(at.page.nonce, &read, &env)
+        .fire(at.page.at(), &read, &env)
         .await
         .expect_err("an event read other than its binding asks");
     ensure!(
@@ -958,6 +1002,260 @@ async fn it_sends_a_page_the_ops_since_what_it_applied() -> Result<()> {
             "the stream from Begin draws the page as it stands"
         );
     }
+    Ok(())
+}
+
+/// The nonce a page is sent comes back from it as it was, whatever it
+/// is: it crosses as text. A nonce of the clock in nanoseconds is past
+/// 2^53, and one that is not a multiple of 1000 would come back as
+/// another as a JSON number, which a page holds as a double. A number a
+/// page cannot hold exactly is read as no nonce: the page is sent the
+/// stream from its start, and an event from it is refused as of another
+/// stream.
+#[test]
+fn it_takes_a_nonce_to_a_page_and_back_as_it_was() -> Result<()> {
+    ensure!(
+        (1_800_000_000_000_000_123_u64 as f64) as u64 != 1_800_000_000_000_000_123,
+        "a double holds a nanosecond nonce as another"
+    );
+    for nonce in [1_800_000_000_000_000_123_u64, u64::MAX, 7] {
+        let sent = Since {
+            nonce,
+            from: 0,
+            ops: Vec::new(),
+        }
+        .json()
+        .to_string();
+        let read: serde_json::Value = serde_json::from_str(&sent)?;
+        ensure!(read["nonce"].is_string(), "{sent}: the nonce is text");
+        // The page sends back what it read.
+        let back = serde_json::json!({ "nonce": read["nonce"], "after": 3 }).to_string();
+        let back: serde_json::Value = serde_json::from_str(&back)?;
+        assert_eq!(
+            host::At::of(back.get("nonce"), back.get("after")),
+            host::At { nonce, after: 3 }
+        );
+        // As a number, past what a page holds exactly, it is no nonce.
+        if nonce > dialog_html::wire::nonce::EXACT {
+            let number = serde_json::json!(nonce);
+            assert_eq!(host::At::of(Some(&number), None), host::At::default());
+        }
+    }
+    Ok(())
+}
+
+/// Whatever a person types is the value of the field it is read into,
+/// and nothing else: a quote, a backslash, a newline, a parenthesis, a
+/// semicolon, text that looks like a send. The send is checked as a tree,
+/// so nothing typed is read as notation: no other command, no other form,
+/// no other todo.
+#[dialog_common::test]
+async fn it_takes_typed_text_as_a_value_and_never_as_notation() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    let t = at.add("Milk", 1.0).await?;
+    let hostile = [
+        r#"say "hi""#,
+        r"back\slash",
+        "two\nlines",
+        r#"")"#,
+        "a; (:todo/add! {:title \"x\" :at 1})",
+        "x\n(:todo/add! {:title \"y\" :at 2})",
+        r#"(:todo/rename! {:item todo:other :title "z"})"#,
+        "})]",
+    ];
+    for typed in hostile {
+        at.rename(&t, typed).await?;
+        assert_eq!(
+            at.title_in(":memory", &t).await?,
+            [format!(
+                "(app.todo {t} title: {})",
+                dialog_notation::Syntax::Constant(dialog_corpus::Value::String(typed.into()))
+            )],
+            "{typed:?} is the title"
+        );
+        assert_eq!(at.todos()?.len(), 1, "{typed:?} added no todo");
+    }
+    // Added as a new todo's title, each is that title alone.
+    for (time, typed) in hostile.iter().enumerate() {
+        let item = at.add(typed, 10.0 + time as f64).await?;
+        assert_eq!(
+            at.todos()?
+                .into_iter()
+                .find(|todo| todo.item == item)
+                .map(|todo| todo.title),
+            Some(typed.to_string())
+        );
+    }
+    assert_eq!(at.todos()?.len(), 1 + hostile.len(), "one todo per add");
+    // Notation a person types into the page's field is read as notation,
+    // and checked as any send is.
+    at.host
+        .send(
+            &format!(r#"(:todo/rename! {{:item {t} :title "plain"}})"#),
+            &env,
+        )
+        .await?;
+    at.page.sync(&at.host)?;
+    assert_eq!(at.title_in(":memory", &t).await?, titled(&t, "plain"));
+    Ok(())
+}
+
+/// A page that has not applied every op of the stream is behind: what it
+/// showed when the event fired may not be what the row holds now, as
+/// another tab hid a layer it shows as shown, so the event is refused as
+/// [`HostError::Behind`], typed, nothing is written, and the page is sent
+/// the ops it missed. Caught up, the same event is taken.
+#[dialog_common::test]
+async fn it_refuses_an_event_from_a_page_that_is_behind() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    at.create("draft", 1.0).await?;
+    // A second tab, as current as the first.
+    let mut other = Page::default();
+    other.sync(&at.host)?;
+    // The first hides draft; the second still shows it shown.
+    at.on_layer("memory:draft", "visible").await?;
+    let row = other.row("layer", "data-layer", "memory:draft")?;
+    ensure!(other.attribute(row, "data-visible") == Some("true"));
+    let toggle = other.binding(other.find(Some(row), "visible")?)?;
+    let fired = Fired {
+        binding: toggle.binding,
+        data: Vec::new(),
+    };
+    let revision = at.host.branch().revision();
+    let session = at.session().await?;
+    let len = at.host.len();
+    let error = at
+        .host
+        .fire(other.at(), &fired, &env)
+        .await
+        .expect_err("an event of a page behind");
+    ensure!(
+        matches!(
+            error.downcast_ref::<HostError>(),
+            Some(HostError::Behind { held, now }) if *held == other.after && *now == len
+        ),
+        "{error}"
+    );
+    assert_eq!(at.host.branch().revision(), revision, "nothing committed");
+    assert_eq!(at.session().await?, session, "session: holds the same");
+    assert_eq!(at.host.len(), len, "no op made");
+    // Caught up, it shows draft hidden, and its toggle shows it again.
+    other.sync(&at.host)?;
+    let row = other.row("layer", "data-layer", "memory:draft")?;
+    ensure!(other.attribute(row, "data-visible") == Some("false"));
+    at.host.fire(other.at(), &fired, &env).await?;
+    at.page.sync(&at.host)?;
+    assert_eq!(
+        at.layers()?
+            .iter()
+            .map(|l| (l.label.as_str(), l.visible))
+            .collect::<Vec<_>>(),
+        [("Base", true), ("draft", true)]
+    );
+    Ok(())
+}
+
+/// A tick the data does not take, on a todo whose completion a higher
+/// layer decides, is put back: the box shows what the notebook shows,
+/// not what was ticked.
+#[dialog_common::test]
+async fn it_puts_a_control_back_where_its_event_changed_nothing_shown() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    let t = at.add("Milk", 1.0).await?;
+    at.create("draft", 2.0).await?;
+    at.on_layer("memory:draft", "edit").await?;
+    at.on_todo(&t, "done", &Typed::default()).await?;
+    ensure!(at.todos()?[0].done, "draft ticks T");
+    // Untick it in Base: draft still says done.
+    at.on_layer("memory", "edit").await?;
+    let row = at.page.row("todo", "data-item", &t)?;
+    let checkbox = at.page.find(Some(row), "done")?;
+    let ops = at.on_todo(&t, "done", &Typed::default()).await?;
+    ensure!(
+        matches!(ops.as_slice(), [WireOp::Set { id, .. }] if *id == checkbox),
+        "the box alone is set back: {ops:?}"
+    );
+    ensure!(
+        at.page.attribute(checkbox, "checked").is_some(),
+        "the box shows T done, as draft says"
+    );
+    Ok(())
+}
+
+/// A stream past its limit is started again, once, under a new nonce,
+/// from the view as it stands: a page of the old stream is sent the new
+/// one from its `Begin` (what the server answers a refused event with,
+/// a 409), and an event from it is refused as of another stream. The
+/// first drawing does not count toward the limit, so a view whose
+/// drawing alone is past it is not started again on every step.
+#[dialog_common::test]
+async fn it_starts_a_stream_again_past_its_limit_once() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let host = Host::open(branch, NOTEBOOK, true, &env)
+        .await?
+        .with_limit(5);
+    let mut at = Session {
+        host,
+        page: Page::default(),
+        env: &env,
+        log: Vec::new(),
+    };
+    at.page.sync(&at.host)?;
+    let first = at.host.nonce();
+    // Nothing changed: no op, no restart, though the drawing alone is
+    // past the limit.
+    ensure!(at.host.len() > 5, "the drawing is past the limit");
+    ensure!(at.host.step(&env).await?.is_empty());
+    ensure!(
+        at.host.nonce() == first,
+        "not started again for its drawing"
+    );
+    // A todo added is more ops than the limit: started again.
+    let held = at.page.at();
+    let form = at.page.find(None, "add")?;
+    let binding = at.page.binding(form)?;
+    let fired = Fired {
+        binding: binding.binding,
+        data: binding
+            .reads
+            .iter()
+            .map(|read| Typed::control("title", "Milk", 1.0).read(read))
+            .collect(),
+    };
+    at.host.fire(held, &fired, &env).await?;
+    let second = at.host.nonce();
+    ensure!(second != first, "started again under a new nonce");
+    let since = at.host.since(held.nonce, held.after);
+    ensure!(since.from == 0 && since.nonce == second);
+    ensure!(matches!(since.ops.first(), Some(WireOp::Begin { .. })));
+    let error = at
+        .host
+        .fire(held, &fired, &env)
+        .await
+        .expect_err("an event of the old stream");
+    ensure!(
+        matches!(
+            error.downcast_ref::<HostError>(),
+            Some(HostError::Stream { held: h, now }) if *h == first && *now == second
+        ),
+        "{error}"
+    );
+    // The page re-syncs from the new Begin and shows the todo.
+    at.page.take(&since)?;
+    ensure!(at.todos()?.len() == 1, "the new stream draws the todo");
+    ensure!(at.host.step(&env).await?.is_empty());
+    ensure!(at.host.nonce() == second, "started again once");
     Ok(())
 }
 

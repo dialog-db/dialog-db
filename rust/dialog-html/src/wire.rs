@@ -32,7 +32,11 @@
 //!   an input's `checked` property to whether `checked` has a value, and
 //!   an option's `selected` property to whether `selected` has one,
 //!   since once someone has typed, ticked or chosen, the attribute no
-//!   longer drives what they see.
+//!   longer drives what they see. The first `Set` of an element after
+//!   one of its events was sent is the host's answer to it, and sets
+//!   these properties focused or not: a host answers an event that
+//!   changed nothing the element shows with a `Set` of it as the data
+//!   draws it, so what was typed or ticked is put back.
 //! - **`Place { id, parent, before }`**: put the node `id` under
 //!   `parent`, or under the mount root where it is `None`, before the
 //!   node `before`, or last where it is `None`. A node already placed is
@@ -92,6 +96,44 @@ pub const VERSION: u32 = 3;
 /// above and nothing else: it knows no view, command or row value, and
 /// evaluates nothing it is given.
 pub const APPLIER: &str = include_str!("applier.js");
+
+/// A stream's nonce as it crosses to a page and back, for a field of
+/// it, `#[serde(with = "dialog_html::wire::nonce")]`: decimal text, so a
+/// page holds it exactly. A JSON number is a double in a page, exact only
+/// up to 2^53, and a nonce drawn from the clock in nanoseconds is past
+/// that: the page would send back a nonce of another stream. Read back
+/// from text, or from a number a page can hold exactly.
+pub mod nonce {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
+
+    /// The largest whole number a page holds exactly, 2^53.
+    pub const EXACT: u64 = 1 << 53;
+
+    /// `nonce` as decimal text.
+    pub fn serialize<S: Serializer>(nonce: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&nonce.to_string())
+    }
+
+    /// A nonce written as decimal text, or as a number no larger than
+    /// [`EXACT`]: one past it may already be another nonce.
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Written {
+            Text(String),
+            Number(u64),
+        }
+        match Written::deserialize(deserializer)? {
+            Written::Text(text) => text
+                .parse()
+                .map_err(|_| D::Error::custom(format!("{text:?} is no nonce"))),
+            Written::Number(number) if number <= EXACT => Ok(number),
+            Written::Number(number) => Err(D::Error::custom(format!(
+                "{number} is past what a page holds exactly: a nonce crosses as text"
+            ))),
+        }
+    }
+}
 
 /// One thing a page does to its tree: see the module docs for each.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

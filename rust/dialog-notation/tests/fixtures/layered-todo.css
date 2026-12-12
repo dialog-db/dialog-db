@@ -1,0 +1,35 @@
+/* The layered todo notebook's look (`layered-todo.clj`): the prototype's
+   stylesheet, over the class names the notebook's views write. A page
+   holds no style a value writes; this sheet is the notebook's own, served
+   beside it. */
+* { box-sizing: border-box }
+body { margin: 0; background: #f6f5ef; color: #262e28; font: 16px/1.5 "Inter", system-ui, sans-serif }
+.notebook > header, .notebook > main { max-width: 66rem; margin: auto; padding: 1.5rem }
+.notebook > header { display: flex; align-items: baseline; justify-content: space-between; border-bottom: 1px solid #cfcec5 }
+h1 { margin: 0; font: 2.8rem Georgia, serif }
+h2 { margin: 0; font-size: 1.15rem }
+.notebook > main { display: grid; grid-template-columns: minmax(0, 1fr) 19rem; gap: 2rem }
+.todos, .layers { background: #fffefa; border: 1px solid #d6d8ce; border-radius: .7rem; padding: 1.35rem; align-self: start }
+.caption { font-size: .87rem; color: #566256; margin: .3rem 0 0 }
+form, .todo, .layer { display: flex; align-items: center; gap: .6rem }
+form { margin-top: 1rem }
+input, button { font: inherit }
+input:not([type]), input[type=text] { min-width: 0; flex: 1; border: 1px solid #abb2a7; border-radius: .35rem; padding: .45rem .65rem }
+button { border: 1px solid #aeb7aa; background: white; border-radius: .35rem; padding: .4rem .7rem; color: #284a39; cursor: pointer }
+form button { background: #315740; color: white }
+ul, ol { list-style: none; padding: 0; margin: 1rem 0 0 }
+.todo, .layer { padding: .7rem 0; border-top: 1px solid #e3e4da }
+input[type=checkbox] { width: 1.1rem; height: 1.1rem; accent-color: #315740; cursor: pointer }
+.todo .title { border-color: transparent; background: transparent }
+.todo .title:hover, .todo .title:focus { border-color: #abb2a7; background: white }
+.todo[data-done=true] .title { text-decoration: line-through; color: #647064 }
+.todo .item { display: none }
+.source { border-radius: .3rem; padding: .1rem .45rem; font-size: .8rem; background: #d7e6dc; white-space: nowrap }
+.layer-list { display: flex; flex-direction: column-reverse }
+.layer .label { flex: 1; min-width: 4rem; overflow-wrap: break-word }
+.layer { gap: .4rem }
+.layer button { padding: .2rem .5rem; font-size: .85rem }
+.layer .edit[aria-pressed=true] { background: #315740; color: white }
+.layer[data-visible=false] .label { color: #8a948a; text-decoration: line-through }
+#refused { color: #96441d }
+@media(max-width: 700px) { .notebook > main { grid-template-columns: 1fr; gap: 1rem } .notebook > main, .notebook > header { padding: 1rem } .todo { flex-wrap: wrap } }

@@ -247,7 +247,7 @@ pub use apply::{
     Answer, Answers, Applied, ApplyError, Did, DocumentReport, FormAnswer, FormReport, Stage,
     answer, apply, stage,
 };
-pub use check::{Checked, check, check_forms};
+pub use check::{Checked, check, check_forms, check_trees};
 pub use compile::{Premised, Query, Step, Write, compile, compile_with};
 pub use declare::{Concept, Declaration, Key, Line};
 pub use diagnostic::{Diagnostic, LeftOut, Severity};

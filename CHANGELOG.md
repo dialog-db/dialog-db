@@ -14,6 +14,28 @@ says how to cut a release.
 
 ## Unreleased
 
+### A commit declaring a durable layer under a name no stack can open is refused
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025).
+
+A write of `dialog.layer/type` `branch:` for a layer whose name is not
+`memory:<name>`, with `<name>` a branch name, is refused at the commit
+with `CommitError::InvalidPlacement`. Before, it committed. Then every
+later open of a stack on that branch failed on it, so one bad
+declaration bricked the branch. The check is the one the open makes
+(`durable_name`).
+
+What this changes for you:
+
+- A transaction that declares `memory:../x`, `memory:a/b` or
+  `session:x` as a durable layer fails at the commit, and nothing is
+  written. Through a stack or a bare branch, the result is the same.
+- A channel's name is still checked when a stack opens, not at the
+  commit.
+
+Why: the commit is where the mistake can be refused without leaving
+anything behind.
+
 ### An agreed view selected alone is kept incrementally, and its handlers read the event inline
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025),
@@ -53,8 +75,22 @@ What this changes for you:
 - Opt in with `Analyzer::with_view_plans()`, and watch the plan with
   `Live::watch(plan.clone(), plan.given.clone())`. Without it nothing
   changes.
-- `view::Event` and `dialog_html::Binding` carry `prevent_default` and
-  `stop_propagation`, which the page applier honours.
+- Breaking: `view::Event` and `dialog_html::Binding` carry
+  `prevent_default` and `stop_propagation`, which the page applier
+  honours. A struct literal of `view::Event` outside the notation no
+  longer builds; `view::Event` is now `#[non_exhaustive]`, so a field
+  added later is not another break.
+- `dialog_html::Command::text` is for reading: it refuses, as
+  `SendError::Unwritable`, a send with no text that reads back as it (an
+  entity value holding `(` or `;`). A host checks `Command::send`, the
+  tree, with `dialog_notation::check_trees`, never the text read again,
+  so typed text can never become another command or another form.
+- `dialog_html::wire::nonce` writes a stream's nonce as text: a page
+  holds a JSON number exactly only up to 2^53.
+- `HtmlMount::restore` sets a fired control again as the data draws it;
+  the page applier applies the first `Set` of an element after its event
+  was sent whole, focused or not, so a control does not keep what was
+  typed or ticked when the event changed nothing it shows.
 - On the value path, a view's markup read as a value, a handler that
   reads its event or gives options binds nothing, and nothing says so.
   Read such a view through its plan.

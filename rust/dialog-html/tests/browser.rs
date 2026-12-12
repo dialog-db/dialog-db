@@ -1471,3 +1471,43 @@ fn it_sends_a_number_json_cannot_spell_as_unreadable() -> Result<(), JsValue> {
     }
     Ok(())
 }
+
+/// A stream's nonce crosses to a page and back as the page's own JSON
+/// reads and writes it, and comes back the nonce it was: it crosses as
+/// text. As a number it would not: a nonce drawn from the clock in
+/// nanoseconds is past 2^53, and the page holds it as the nearest
+/// double, another nonce.
+#[cfg(feature = "wire")]
+#[wasm_bindgen_test]
+fn it_takes_a_nonce_through_a_pages_json_and_back_as_it_was() -> Result<(), JsValue> {
+    let failed = |error: serde_json::Error| JsValue::from_str(&error.to_string());
+    for nonce in [
+        1_800_000_000_000_000_123_u64,
+        1_765_432_109_876_543_211,
+        u64::MAX,
+        7,
+    ] {
+        let sent = serde_json::json!({
+            "nonce": dialog_html::wire::nonce::serialize(&nonce, serde_json::value::Serializer)
+                .map_err(failed)?,
+            "from": 0,
+        });
+        // What the page reads, and what it sends back of it.
+        let read = js_sys::JSON::parse(&sent.to_string())?;
+        let held = js_sys::Reflect::get(&read, &JsValue::from_str("nonce"))?;
+        let back = js_sys::Object::new();
+        js_sys::Reflect::set(&back, &JsValue::from_str("nonce"), &held)?;
+        let back: String = js_sys::JSON::stringify(&back)?.into();
+        let back: serde_json::Value = serde_json::from_str(&back).map_err(failed)?;
+        let returned = dialog_html::wire::nonce::deserialize(&back["nonce"]).map_err(failed)?;
+        assert_eq!(returned, nonce, "the nonce came back as it was sent");
+
+        // The same nonce as a number is held as another.
+        if nonce > dialog_html::wire::nonce::EXACT {
+            let read = js_sys::JSON::parse(&nonce.to_string())?;
+            let back: String = js_sys::JSON::stringify(&read)?.into();
+            assert_ne!(back, nonce.to_string(), "a page holds {nonce} as another");
+        }
+    }
+    Ok(())
+}

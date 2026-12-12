@@ -187,9 +187,15 @@ impl Command {
     }
 
     /// [`send`](Self::send) as the text a person would type:
-    /// `(:todo/rename! {:item item:1 :title "Oat milk"})`.
+    /// `(:todo/rename! {:item item:1 :title "Oat milk"})`, for a log or a
+    /// person to read. A host sends [`send`](Self::send), the tree,
+    /// never this text read again. The text reads back as the send and
+    /// nothing else, or is refused as [`SendError::Unwritable`]: a value
+    /// written bare that holds what ends a word or starts a comment, an
+    /// entity `urn:x(1)` or `x:a;`, has no text that is this send.
     pub fn text(&self) -> Result<String, SendError> {
-        let Syntax::Application(_, operand) = self.send()? else {
+        let send = self.send()?;
+        let Syntax::Application(_, operand) = &send else {
             return Err(SendError::Unnamed(self.name.clone()));
         };
         let fields: Vec<String> = operand
@@ -197,7 +203,13 @@ impl Command {
             .iter()
             .map(|(label, value)| format!(":{label} {value}"))
             .collect();
-        Ok(format!("(:{} {{{}}})", self.name, fields.join(" ")))
+        let text = format!("(:{} {{{}}})", self.name, fields.join(" "));
+        match dialog_notation::parse(&text) {
+            Ok(read) if read == [send] => Ok(text),
+            _ => Err(SendError::Unwritable {
+                command: self.name.clone(),
+            }),
+        }
     }
 }
 
@@ -231,6 +243,14 @@ pub enum SendError {
     /// The command's name is no name a send is written with.
     #[error("`{0}` is no name of a command")]
     Unnamed(String),
+    /// The send has no text that reads back as it: a value in it holds
+    /// what ends a word or starts a comment where it is written bare.
+    /// The send itself, the tree, is whole.
+    #[error("{command}: a value of the send has no text that reads back as it")]
+    Unwritable {
+        /// The command.
+        command: String,
+    },
 }
 
 /// Why a fired event builds no command. Nothing is built or applied on
