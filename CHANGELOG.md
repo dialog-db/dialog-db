@@ -2904,8 +2904,9 @@ reordered or extended, and a rule's identity must not depend on them.
   bounded by the infinity at the end of their side among them) and keeps
   37 where they are (the untyped comparisons and `==`), each deriving
   the rows it derived there, and lists 144 under `undecodable`, 132 of
-  which derived rows there. No body fails the upgrade. A sample of it is
-  pinned as a fixture.
+  which derived rows there. No body fails the upgrade. This was measured
+  against bodies `main` stored at 625cb31, after v0.5.0, in body format
+  4, which v0.5.0 cannot store; no test pins it.
 
 ### A fact is its relation, entity and value, with no per-fact cause
 

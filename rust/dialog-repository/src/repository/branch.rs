@@ -169,8 +169,6 @@ mod rule_fold_tests;
 #[cfg(test)]
 mod rule_layer_tests;
 #[cfg(test)]
-mod rule_type_corpus_tests;
-#[cfg(test)]
 mod rule_type_name_tests;
 #[cfg(test)]
 mod rule_writes_migration_tests;
