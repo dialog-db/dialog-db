@@ -137,10 +137,38 @@ beside them its tags.
 
 `(... V key: ?l by: ?ln)` is a keyed repeat: `V` is the row, as in every
 repeat today; `key:` names its identity and `by:` its order, both
-optional. A repeat's premises are the reads only its row names, as the
-expansion already splits them (`syntax/repeat`). This one has four levels
-under the board: lists, cards, and under each card two sibling repeats,
-items and tags.
+optional. This one has four levels under the board: lists, cards, and
+under each card two sibling repeats, items and tags.
+
+**How premises are given out among repeats (built, `view/shape.rs`
+`give`).** Going down from the root, each repeat takes every premise that
+names one of its own variables (one no part above it names), and then,
+transitively, every premise that names a variable one of those binds.
+What no repeat takes is the part's own. A premise that two repeats beside
+each other both reach is given to **each**: a rule's variables are one
+binding, so each repeat's rows are what its premises give with the
+other's joined in where they name one another's variables.
+
+- Example (i) is kept: `(?i :item/card ?c)` names `?i`, so the items
+  take it and `:item/text`, `:item/done`; `(?g :tag/card ?c)` names `?g`,
+  so the tags take theirs. No premise reaches both, and `?c` is the
+  card's (`tests/conformance.rs`,
+  `it_keeps_a_structure_four_levels_deep_as_its_rule_means_it`).
+- Two siblings joined by a premise are kept too:
+  `{:items (... {:text ?it} key: ?i) :tags (... {:tag ?gt} key: ?g)}`
+  over `(?i :item/board ?b) (?i :item/text ?it) (?i :item/tag ?g) (?g
+  :tag/text ?gt)` gives both repeats `(?i :item/tag ?g)`: the items are
+  the board's items that have a tag, and the tags are the tags those
+  items have, each once (`it_keeps_two_repeats_beside_each_other_that_one_premise_joins`).
+  So is a view that shows the same rows twice, `[:div [:ul (... [:li
+  ?title] key: ?todo)] [:ol (... [:li ?title] key: ?todo)]]` over one
+  set of premises (`tests/lists.rs`).
+
+Until 2026-12-12 such a premise was refused as `ShapeError::Crossed`.
+That refused shapes a rule means plainly, so it is gone; nothing refuses
+sibling repeats for sharing premises. A repeat with no `key:` still
+ranges over every variable of its premises, the other repeat's joined
+ones among them (§3.1): write `key:` for one row per entity.
 
 The select `(select (b:1 :board/view ?v))` returns the rows of each
 repeat as a vector, in order:

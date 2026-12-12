@@ -620,3 +620,76 @@ async fn it_keeps_a_page_that_calls_another_rule_as_its_rule_means_it() -> Resul
     }
     Ok(())
 }
+
+/// Two repeats beside each other that one premise joins: the items of a
+/// board that have a tag, and beside them the tags those items have. A
+/// rule's variables are one binding, so each repeat holds what its
+/// premises give with the other's joined in: an item with no tag is in
+/// neither, and a tag two items have is one row.
+const TAGGED: &str = r#"
+(claim (:board/name text) :app.board/name)
+(claim (:item/board entity) :app.item/board)
+(claim (:item/text text) :app.item/text)
+(claim (:item/tag entity) :app.item/tag)
+(claim (:tag/text text) :app.tag/text)
+(claim (:board/tagged any) :app.board/tagged)
+(rule (?b :board/tagged {:items (... {:text ?it} key: ?i by: ?it)
+                         :tags  (... {:tag ?gt} key: ?g by: ?gt)})
+  (?b :board/name _)
+  (?i :item/board ?b) (?i :item/text ?it)
+  (?i :item/tag ?g) (?g :tag/text ?gt))
+"#;
+
+/// Each change to the tagged board, and the value the rule means after.
+const TAGGED_STEPS: [(&str, &str, &str); 6] = [
+    (
+        "a board, an item with no tag",
+        r#"(assert (b:1 :board/name "Home"))
+           (assert (i:1 :item/board b:1 :item/text "milk"))
+           (assert (g:1 :tag/text "shop"))"#,
+        r#"{:items [] :tags []}"#,
+    ),
+    (
+        "the item tagged",
+        r#"(assert (i:1 :item/tag g:1))"#,
+        r#"{:items [{:text "milk"}] :tags [{:tag "shop"}]}"#,
+    ),
+    (
+        "a second item with the same tag",
+        r#"(assert (i:2 :item/board b:1 :item/text "eggs" :item/tag g:1))"#,
+        r#"{:items [{:text "eggs"} {:text "milk"}] :tags [{:tag "shop"}]}"#,
+    ),
+    (
+        "a third item with another tag",
+        r#"(assert (g:2 :tag/text "home"))
+           (assert (i:3 :item/board b:1 :item/text "bulb" :item/tag g:2))"#,
+        r#"{:items [{:text "bulb"} {:text "eggs"} {:text "milk"}]
+            :tags [{:tag "home"} {:tag "shop"}]}"#,
+    ),
+    (
+        "the first item untagged",
+        r#"(retract (i:1 :item/tag g:1))"#,
+        r#"{:items [{:text "bulb"} {:text "eggs"}] :tags [{:tag "home"} {:tag "shop"}]}"#,
+    ),
+    (
+        "the last item of a tag untagged: the tag goes",
+        r#"(retract (i:2 :item/tag g:1))"#,
+        r#"{:items [{:text "bulb"}] :tags [{:tag "home"}]}"#,
+    ),
+];
+
+#[dialog_common::test]
+async fn it_keeps_two_repeats_beside_each_other_that_one_premise_joins() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let main = repo.branch("main").open().perform(&env).await?;
+    let stack = main.stack().perform(&env).await?;
+    let mut kept = Kept::open(stack, TAGGED, "(select (b:1 :board/tagged ?v))", &env).await?;
+    kept.poll().await?;
+    kept.agree("nothing yet", None).await?;
+    for (step, text, expected) in TAGGED_STEPS {
+        kept.change(text).await?;
+        kept.agree(step, Some(expected)).await?;
+    }
+    Ok(())
+}

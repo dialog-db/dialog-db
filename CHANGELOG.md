@@ -60,9 +60,13 @@ What this changes for you:
   query is made of (`Plan::layered`). `keyed_level_query` takes a
   `Layered` in place of a `Plan`.
 - A shape whose premises cannot be given out among its repeats is
-  refused: a premise two repeats beside each other read, a repeat no
-  premise reads, a variable a repeat and the value outside it join on, a
-  `key:` or `by:` that names no variable, a root hole no premise binds.
+  refused: a repeat no premise reads, a variable a repeat and the value
+  outside it join on, a `key:` or `by:` that names no variable, a root
+  hole no premise binds.
+- A premise two repeats beside each other both reach is read by each,
+  so each holds its rows joined with the other's: `{:items (... ?it
+  key: ?i) :tags (... ?gt key: ?g)}` over `(?i :item/tag ?g)` holds the
+  items that have a tag and the tags those items have.
 - A shape whose subject is a variable read only inside a repeat is
   refused as `ShapeError::Unrooted`: its value would be one of each
   row's subject.
@@ -177,9 +181,7 @@ What this changes for you:
 - `HtmlMount` stands a repeat's rows in the order the mount places them
   (`Place`'s `after`), and a `Move` stands the row and the lists in it
   again where it goes.
-- Limits: a view that reads two repeats side by side over shared
-  premises is refused as crossed, and a call that only filters is
-  refused as unsupported.
+- Limits: a call that only filters is refused as unsupported.
 - Breaking for what a replica stores: a repeating view's rules are no
   longer stored (see Compatibility and migration).
 

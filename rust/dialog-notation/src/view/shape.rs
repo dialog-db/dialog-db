@@ -120,12 +120,6 @@ pub enum ShapeError {
     /// A repeat no premise but its row names.
     #[error("{0} repeats once per row, and no premise but the value's names what it holds")]
     Unread(String),
-    /// A premise that two repeats beside each other read.
-    #[error("{premise} reads the rows of two repeats beside each other")]
-    Crossed {
-        /// The premise.
-        premise: String,
-    },
     /// A variable that a repeat's premises and the premises outside it
     /// both read, and that neither shows.
     #[error(
@@ -164,10 +158,9 @@ pub enum ShapeError {
 impl From<ShapeError> for Error {
     fn from(error: ShapeError) -> Self {
         match error {
-            ShapeError::Shared { .. }
-            | ShapeError::Crossed { .. }
-            | ShapeError::Called { .. }
-            | ShapeError::Unrooted(_) => Error::Unsupported(error.to_string()),
+            ShapeError::Shared { .. } | ShapeError::Called { .. } | ShapeError::Unrooted(_) => {
+                Error::Unsupported(error.to_string())
+            }
             _ => Error::Refused(error.to_string()),
         }
     }
@@ -897,6 +890,13 @@ pub(crate) fn called(
 /// no part above names, and every premise that names a variable one of
 /// those binds; the rest are `at`'s own. `outside` is what the parts
 /// above it name.
+///
+/// A premise two repeats beside each other both reach is read by each:
+/// a rule's variables are one binding, so each repeat's rows are what
+/// its premises give, joined with the other's where they name one
+/// another's variables. `{:items (... ?it key: ?i) :tags (... ?gt key:
+/// ?g)}` over `(?i :item/tag ?g)` holds each item that has a tag and
+/// each tag that has an item.
 fn give(
     parts: &mut [Part],
     written: &[Syntax],
@@ -908,7 +908,7 @@ fn give(
     seen.extend(parts[at].holes.iter().cloned());
     seen.extend(parts[at].key.iter().cloned());
     seen.extend(parts[at].by.iter().cloned());
-    let mut taken: Vec<Option<usize>> = vec![None; pool.len()];
+    let mut taken: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); pool.len()];
     let children = parts[at].children.clone();
     let mut owned: Vec<BTreeSet<String>> = Vec::new();
     for child in &children {
@@ -919,19 +919,14 @@ fn give(
         loop {
             let mut grew = false;
             for (index, premise) in pool.iter().enumerate() {
-                if taken[index] == Some(*child) {
+                if taken[index].contains(child) {
                     continue;
                 }
                 let read = names(premise);
                 if !read.iter().any(|name| own.contains(name)) {
                     continue;
                 }
-                if taken[index].is_some() {
-                    return Err(ShapeError::Crossed {
-                        premise: premise.to_string(),
-                    });
-                }
-                taken[index] = Some(*child);
+                taken[index].insert(*child);
                 grew = true;
                 own.extend(read.into_iter().filter(|name| !seen.contains(name)));
             }
@@ -939,17 +934,21 @@ fn give(
                 break;
             }
         }
-        if !taken.contains(&Some(*child)) {
+        if !taken.iter().any(|takers| takers.contains(child)) {
             return Err(ShapeError::Unread(written[*child].to_string()));
         }
         owned.push(own);
     }
     let mut mine = Vec::new();
     let mut theirs: BTreeMap<usize, Vec<Syntax>> = BTreeMap::new();
-    for (premise, taken) in pool.into_iter().zip(taken) {
-        match taken {
-            Some(child) => theirs.entry(child).or_default().push(premise),
-            None => mine.push(premise),
+    for (premise, takers) in pool.into_iter().zip(taken) {
+        match takers.is_empty() {
+            true => mine.push(premise),
+            false => {
+                for child in takers {
+                    theirs.entry(child).or_default().push(premise.clone());
+                }
+            }
         }
     }
     // A variable a repeat's premises bind that the premises left here
@@ -1428,8 +1427,8 @@ mod tests {
     }
 
     #[test]
-    fn it_refuses_a_premise_two_repeats_beside_each_other_read() {
-        let refused = shaped(
+    fn it_gives_a_premise_two_repeats_beside_each_other_read_to_each() {
+        let shaped = shaped(
             "{:items (... ?it key: ?i) :tags (... ?gt key: ?g)}",
             &[
                 "(?b :board/name _)",
@@ -1438,8 +1437,26 @@ mod tests {
                 "(?i :item/tag ?g)",
             ],
         )
-        .unwrap_err();
-        assert!(matches!(refused, ShapeError::Crossed { .. }), "{refused}");
+        .unwrap();
+        let read = |part: usize| -> Vec<String> {
+            shaped.parts[part]
+                .premises
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        };
+        assert!(
+            read(1).contains(&"(?i :item/tag ?g)".to_string()),
+            "{:?}",
+            read(1)
+        );
+        assert!(
+            read(2).contains(&"(?i :item/tag ?g)".to_string()),
+            "{:?}",
+            read(2)
+        );
+        assert_eq!(shaped.parts[1].identity, ["i"]);
+        assert_eq!(shaped.parts[2].identity, ["g"]);
     }
 
     #[test]
