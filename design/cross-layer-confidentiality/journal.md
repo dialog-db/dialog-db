@@ -38,13 +38,17 @@ information flow control literature add, integrity in particular?
 
 **Learned.**
 
-- Every layer a stack can hold today has the audience of its primary. A
-  durable layer `memory:<name>` has no head of its own: the primary
-  points at its tree and it is replicated with the primary
-  (`placement.rs`, `stack/durable.rs`). Session layers and channels never
-  leave the replica. So no flow between two audiences can be written yet.
-  This design starts to bind when a layer with a different audience can
-  be mounted, such as Private Notes inside Shared Workspace.
+- A branch has no audience of its own. It is local, and what it holds
+  reaches other people only through its upstreams, each of which has its
+  own subject and its own readers. As built, a durable layer
+  `memory:<name>` has no head and no upstreams: the primary points at
+  its tree, and a sync pushes every pointed tree to each of the
+  primary's upstreams (`stack/sync.rs`, `stack/durable.rs`). So a layer
+  mounted this way is disclosed to every upstream of the primary, whoever
+  was meant to read it. That is the Private Notes leak, built in. An
+  earlier version of this entry concluded that such layers are safe
+  because they share the primary's audience; the maintainer corrected
+  it.
 - One level per layer is Denning's rule (a derived value takes the least
   upper bound of its sources), and it is enough when levels are totally
   ordered. Audiences are not ordered: notes shared with Alice and notes
@@ -88,20 +92,9 @@ three properties and builds nothing else for this yet.
 Layers are not classified by a declared confidentiality level. A layer's
 audience is who can read it, which the access system already knows; a
 declared level would be a second statement of the same thing that could
-disagree with it. Runtime-created layers stay allowed: a layer created
-under a primary has that primary's audience.
+disagree with it.
 
-**Proposed by the maintainer, same day.** Represent each audience as a
-principal, a group, and use UCAN delegations both to record who is in it
-and to steer flows. A layer's label is then the principal it belongs to,
-and a derivation's sources are a set of principals. A flow from source
-to destination is allowed when a delegation chain gives the destination's
-principal read access to the source, so the check is one chain lookup
-between two groups and never needs the list of members. This is the
-acts-for relation of Myers and Liskov's label model, with delegation in
-its place. The order among audiences comes from the delegations and is
-not declared. Still to trace: who holds a group's key; that chains are
-transitive, so a re-delegation widens a flow unless it is attenuated;
-that a revocation does not recall what has already synced; and that a
-delegation meant to approve a recurring flow is scoped to a rule or a
-relation.
+**Open.** How a memory layer is modelled so that it can have readers of
+its own: a branch with its own head and upstreams that a stack mounts by
+reference, beside or in place of a tree the primary points at. What is
+lost is that one commit of the primary names the tree of every layer.
