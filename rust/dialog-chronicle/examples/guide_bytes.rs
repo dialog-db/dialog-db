@@ -95,7 +95,6 @@ mod walk {
             the: Relation::from_str(attribute)?,
             of: Entity::from_str(entity)?,
             is: Value::String(value.to_string()),
-            cause: None,
         })
     }
 

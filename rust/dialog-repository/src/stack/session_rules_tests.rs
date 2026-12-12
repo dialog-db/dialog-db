@@ -429,7 +429,6 @@ async fn overwrite<S: PeerSpace>(
             the: QueryRelation::from("doc/label".parse::<CorpusRelation>()?),
             of: notes.clone(),
             is: Value::String("Mine".into()),
-            cause: None,
             cardinality: Some(Cardinality::One),
         })
         .commit()

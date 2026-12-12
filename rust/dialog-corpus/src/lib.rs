@@ -41,7 +41,6 @@
 //!     the: Relation::from_str("profile/name")?,
 //!     of: Entity::new()?,
 //!     is: Value::String("Foo Bar".into()),
-//!     cause: None,
 //! };
 //! corpus
 //!     .apply(&blocks, &mut delta, stream::iter(vec![Instruction::Assert(fact, dialog_corpus::Cardinality::Many)]))

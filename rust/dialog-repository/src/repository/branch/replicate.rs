@@ -538,7 +538,6 @@ mod tests {
                     the: "user/name".parse()?,
                     of: format!("user:{name}").parse()?,
                     is: Value::String(name.into()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))

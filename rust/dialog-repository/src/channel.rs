@@ -215,7 +215,6 @@ impl Channel {
                     the: the.clone(),
                     of: of.clone(),
                     is: is.clone(),
-                    cause: None,
                 }),
                 Change::Retract(_) => None,
             })

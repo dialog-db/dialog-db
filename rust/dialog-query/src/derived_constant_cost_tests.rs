@@ -140,14 +140,12 @@ async fn costs(n: usize, milk: usize) -> anyhow::Result<Costs> {
                 the: the!("stock/title"),
                 of: of.clone(),
                 is: Value::String(title),
-                cause: None,
                 cardinality: None,
             })
             .assert(AttributeStatement {
                 the: the!("stock/price"),
                 of,
                 is: Value::UnsignedInt(i as u128),
-                cause: None,
                 cardinality: None,
             });
     }

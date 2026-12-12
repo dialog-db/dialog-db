@@ -852,7 +852,6 @@ mod tests {
                 the: "test/field".parse().unwrap(),
                 of: entity.parse().unwrap(),
                 is: Value::String(value.to_string()),
-                cause: None,
             },
             crate::Cardinality::Many,
         )
@@ -864,7 +863,6 @@ mod tests {
                 the: "test/field".parse().unwrap(),
                 of: entity.parse().unwrap(),
                 is: Value::String(value.to_string()),
-                cause: None,
             },
             crate::Cardinality::One,
         )
@@ -875,7 +873,6 @@ mod tests {
             the: "test/field".parse().unwrap(),
             of: entity.parse().unwrap(),
             is: Value::String(value.to_string()),
-            cause: None,
         })
     }
 
@@ -1058,7 +1055,6 @@ mod tests {
                 the: "test/record".parse().unwrap(),
                 of: format!("rev:{i}").parse().unwrap(),
                 is: Value::String(format!("{i}")),
-                cause: None,
             };
             let entity_key =
                 crate::EntityKey::from_fact(&fact, &dialog_search_tree::Manifest::default());
@@ -1241,7 +1237,6 @@ mod tests {
                 the: "test/record".parse().unwrap(),
                 of: "rev:1".parse().unwrap(),
                 is: Value::String("record".to_string()),
-                cause: None,
             };
             let entity_key = EntityKey::from_fact(&fact, &dialog_search_tree::Manifest::default());
             let attribute_key = AttributeKey::from_key(&entity_key);
@@ -1415,7 +1410,6 @@ mod tests {
                 the: the.parse()?,
                 of: "cmd:1".parse()?,
                 is: crate::Value::Boolean(true),
-                cause: None,
             })
         };
         for the in ["dialog.command/unhandled", "dialog.provider/command"] {

@@ -92,7 +92,6 @@ pub(super) fn claim(the: &str, is: Value) -> Result<Fact> {
         the: the.parse()?,
         of: ITEM.parse()?,
         is,
-        cause: None,
     })
 }
 

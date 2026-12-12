@@ -660,7 +660,6 @@ mod tests {
             the: Relation::from_str("person/name").unwrap(),
             of: Entity::from_str("did:key:z6MkExample").unwrap(),
             is: value,
-            cause: None,
         }
     }
 

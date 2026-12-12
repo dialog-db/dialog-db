@@ -46,6 +46,20 @@
 //! writes. Such a rule is left as it is, inert, and reported in
 //! [`RulesUpgraded::unmapped`] with why.
 //!
+//! The release before this one left the layer a rule reads or writes
+//! (`in:`) out of its identity, so rules that differ only in it shared
+//! one entity, that of the rule reading in any layer, and one entity may
+//! hold several bodies. Each is reinstalled under its own identity; a
+//! body that belongs under the entity stays, with its indexes.
+//!
+//! A rule may keep its entity and be stored in another body than an
+//! earlier release wrote for it. The upgrade never deletes a body that
+//! reads as the rule belonging under its entity: it rewrites it, with
+//! the rule's indexes, whatever else the entity holds. Retracting such a
+//! rule on this release withdraws every body stored for it under its
+//! entity, the earlier one too, so a retracted rule leaves nothing for
+//! the upgrade to install again.
+//!
 //! The upgrade is idempotent and convergent: a second run finds
 //! nothing, and two replicas that upgrade concurrently write the same
 //! facts, since every identity is a function of what it identifies.
@@ -62,7 +76,7 @@ use crate::{Branch, CommitError, RemoteSite, Revision, Transient};
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::{Entity, Relation as CorpusRelation, Selector, Value};
+use dialog_corpus::{Changes, Entity, Relation as CorpusRelation, Selector, Statement as _, Value};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import, Put};
 use dialog_effects::authority::{Attest, Identify};
@@ -124,13 +138,13 @@ pub struct UpgradeRules<'a> {
 }
 
 /// A rule body decoded from what a branch stores.
-enum Decoded {
+pub(crate) enum Decoded {
     Deductive(DeductiveRule),
     Inductive(InductiveRule),
 }
 
 /// What reading a stored rule body came to.
-enum Read {
+pub(crate) enum Read {
     /// The rule, decoded as stored or rewritten from an earlier format.
     Rule(Decoded),
     /// A body an earlier release stored that no rewriting reads with
@@ -154,7 +168,7 @@ impl Decoded {
     /// read under `top` and this one reads as an enumerated type, so such
     /// a body is never decoded as it stands. A body in format 4 or 5,
     /// the two this release writes, is decoded as it is.
-    fn read(bytes: &[u8]) -> Read {
+    pub(crate) fn read(bytes: &[u8]) -> Read {
         if !format_of(bytes).is_some_and(|format| format >= TERMS_FORMAT) {
             match rewrite_body(bytes) {
                 Ok(Rewritten::Rewritten(rewritten)) => {
@@ -173,10 +187,19 @@ impl Decoded {
         }
     }
 
-    fn identity(&self) -> Entity {
+    pub(crate) fn identity(&self) -> Entity {
         match self {
             Decoded::Deductive(rule) => rule.this(),
             Decoded::Inductive(rule) => rule.this(),
+        }
+    }
+
+    /// Write the facts installing the rule into `changes`: its body
+    /// and its indexes, under its identity.
+    pub(crate) fn assert_into(&self, changes: &mut Changes) {
+        match self {
+            Decoded::Deductive(rule) => rule.assert(changes),
+            Decoded::Inductive(rule) => rule.assert(changes),
         }
     }
 
@@ -239,23 +262,44 @@ impl UpgradeRules<'_> {
         let mut upgraded = RulesUpgraded::default();
         let mut transaction = branch.transaction();
         let mut conclusions: Vec<ConceptDescriptor> = Vec::new();
+        let mut decoded = Vec::with_capacity(sources.len());
         for view in sources {
             let stored = view.to_owned()?;
             let Value::Bytes(bytes) = &stored.is else {
                 continue;
             };
-            let rule = match Decoded::read(bytes) {
-                Read::Rule(rule) => rule,
+            match Decoded::read(bytes) {
+                Read::Rule(rule) => decoded.push((stored, rule)),
                 Read::Unmapped(unmapped) => {
                     if !upgraded.unmapped.iter().any(|(of, _)| *of == stored.of) {
                         upgraded.unmapped.push((stored.of.clone(), unmapped));
                     }
-                    continue;
                 }
-                Read::Undecodable => {
-                    upgraded.undecodable.push(stored.of.clone());
-                    continue;
-                }
+                Read::Undecodable => upgraded.undecodable.push(stored.of.clone()),
+            }
+        }
+        // The entities that hold a body stored under its identity. The
+        // release before this one gave rules that differ only in the
+        // layer they read one entity, that of the rule reading in any
+        // layer, so such an entity may hold that rule beside others
+        // that belong elsewhere: those move, and the rule that belongs
+        // there keeps its facts.
+        let kept: Vec<Entity> = decoded
+            .iter()
+            .filter(|(stored, rule)| rule.identity() == stored.of)
+            .map(|(stored, _)| stored.of.clone())
+            .collect();
+        // Every rule to install, asserted only once every withdrawal is
+        // in: an entity the upgrade empties may be the identity of a
+        // rule it moves there, and rules that conclude alike share index
+        // facts, so a withdrawal after the install would take the
+        // installed rule's indexes with it, depending on which entity
+        // the upgrade reached first. Withdrawn first, they are written
+        // back whatever the order.
+        let mut installs: Vec<Decoded> = Vec::new();
+        for (stored, rule) in decoded {
+            let Value::Bytes(bytes) = &stored.is else {
+                continue;
             };
             let identity = rule.identity();
             if !conclusions
@@ -276,43 +320,64 @@ impl UpgradeRules<'_> {
                     stored.of.clone(),
                     stored.is.clone(),
                 ));
-                transaction = match &rule {
-                    Decoded::Deductive(rule) => transaction.assert(rule),
-                    Decoded::Inductive(rule) => transaction.assert(rule),
-                };
+                installs.push(rule);
                 if !upgraded.rewritten.contains(&stored.of) {
                     upgraded.rewritten.push(stored.of.clone());
                 }
                 continue;
             }
+            // Where a rule stays under the entity, every body that moves
+            // is withdrawn from it, each on its own: one rule may have
+            // left more than one body there (in two formats, say), and a
+            // body left behind beside the rule that stays makes two
+            // bodies under its entity, so neither fires. The entity keeps
+            // the indexes the rule that stays reads by.
+            let kept_here = kept.contains(&stored.of);
+            if kept_here {
+                transaction = transaction.retract(statement(
+                    source_attr(),
+                    stored.of.clone(),
+                    stored.is.clone(),
+                ));
+            }
             if upgraded
                 .reinstalled
-                .iter()
-                .any(|(from, _)| *from == stored.of)
+                .contains(&(stored.of.clone(), identity.clone()))
             {
                 continue;
             }
-            // Every rule fact the earlier release wrote under the
-            // entity, withdrawn.
-            let facts: Vec<_> = branch
-                .claims()
-                .select(Selector::new().of(stored.of.clone()))
-                .perform(env)
-                .await?
-                .try_collect::<Vec<_>>()
-                .await?;
-            for fact in facts {
-                let fact = fact.to_owned()?;
-                if !fact.the.as_str().starts_with("dialog.rule/") {
-                    continue;
+            // Every rule fact the earlier release wrote under an entity
+            // no rule stays under, withdrawn, once; an entity may hold
+            // more than one body, each reinstalled under its own identity.
+            if !kept_here
+                && !upgraded
+                    .reinstalled
+                    .iter()
+                    .any(|(from, _)| *from == stored.of)
+            {
+                let facts: Vec<_> = branch
+                    .claims()
+                    .select(Selector::new().of(stored.of.clone()))
+                    .perform(env)
+                    .await?
+                    .try_collect::<Vec<_>>()
+                    .await?;
+                for fact in facts {
+                    let fact = fact.to_owned()?;
+                    if !fact.the.as_str().starts_with("dialog.rule/") {
+                        continue;
+                    }
+                    transaction = transaction.retract(statement(fact.the, fact.of, fact.is));
                 }
-                transaction = transaction.retract(statement(fact.the, fact.of, fact.is));
             }
-            transaction = match &rule {
+            installs.push(rule);
+            upgraded.reinstalled.push((stored.of.clone(), identity));
+        }
+        for rule in &installs {
+            transaction = match rule {
                 Decoded::Deductive(rule) => transaction.assert(rule),
                 Decoded::Inductive(rule) => transaction.assert(rule),
             };
-            upgraded.reinstalled.push((stored.of.clone(), identity));
         }
         // A transient marker under a concluded concept's earlier
         // identities, moved to its current one.
@@ -358,7 +423,6 @@ fn statement(the: CorpusRelation, of: Entity, is: Value) -> AttributeStatement {
         the: Relation::from(the),
         of,
         is,
-        cause: None,
         cardinality: Some(Cardinality::Many),
     }
 }

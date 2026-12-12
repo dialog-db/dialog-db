@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::sync::{Arc, OnceLock};
 
-use dialog_corpus::{Cause, CheckedRow, ValueView};
+use dialog_corpus::{CheckedRow, ValueView};
 
 use super::Binding;
 use crate::Claim;
@@ -237,7 +237,6 @@ impl Cited {
                         Some(Binding::Present(value)) => value.clone(),
                         _ => row.value(),
                     },
-                    cause: row.cause().cloned().unwrap_or(Cause([0; 32])),
                 })
             }),
         }

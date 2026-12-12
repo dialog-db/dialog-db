@@ -31,7 +31,6 @@ fn fact(entity: &str, name: &str) -> anyhow::Result<Fact> {
         the: Relation::from_str("person/name")?,
         of: Entity::from_str(entity)?,
         is: Value::String(name.to_string()),
-        cause: None,
     })
 }
 
@@ -586,7 +585,6 @@ async fn it_reads_the_greatest_keys_through_nodes_served_in_place() -> anyhow::R
                         the: Relation::from_str(&format!("todo.list/n{number:03}"))?,
                         of: list.clone(),
                         is: Value::String(format!("item {number}")),
-                        cause: None,
                     },
                     Cardinality::Many,
                 ))

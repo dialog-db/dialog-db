@@ -181,6 +181,9 @@ const SHAPES: &[&str] = &[
     // A Windows drive letter after a host: the parse renders a string
     // its own parse renders again otherwise.
     "file://a/\\H:#",
+    "file://a//C|",
+    "https://h/a^b",
+    "a:/x^y",
     "file:/\\aH\\\\E:",
     "file://--\\/E:",
 ];
@@ -205,9 +208,26 @@ fn every_parsed_uri_reads_back_as_stored() {
 /// URI, by every parsing constructor.
 #[dialog_common::test]
 fn a_parse_whose_rendering_does_not_read_back_is_refused() {
-    let unstable = "file://a/\\H:#";
+    let unstable = "file://a//C|";
     assert!(refused(Uri::from_str(unstable)));
     assert!(refused(Uri::try_from(unstable.to_string())));
     assert!(refused(Entity::from_str(unstable)));
     assert!(refused(Entity::try_from(unstable.as_bytes().to_vec())));
+}
+
+/// A `^` in a path is written percent-encoded, and the raw form an earlier
+/// release stored is refused as a corrupt entry, which a read passes over.
+/// An opaque path keeps its `^`.
+#[dialog_common::test]
+fn a_caret_in_a_path_is_percent_encoded() {
+    for (raw, rendered) in [("https://h/a^b", "https://h/a%5Eb"), ("a:/x^y", "a:/x%5Ey")] {
+        let uri = Uri::from_str(raw).expect("a caret in a path parses");
+        assert_eq!(uri.as_str(), rendered);
+        assert!(matches!(
+            Uri::check_stored(raw),
+            Err(IdentityError::CorruptEntry(_))
+        ));
+    }
+    let opaque = Uri::from_str("a:x^y").expect("a caret in an opaque path parses");
+    assert_eq!(opaque.as_str(), "a:x^y");
 }

@@ -676,6 +676,23 @@ pub enum CommitError {
         layer: String,
     },
 
+    /// An inductive rule fired with the layer one of its head fields is
+    /// written in (`in: ?layer`) bound to no entity: text naming a
+    /// layer, a number, or nothing. A layer is an entity, so there is
+    /// no layer to write the field into, and the commit is refused
+    /// before anything is written.
+    #[error(
+        "Rule {rule} writes {attribute} into the layer its body bound to {value}, which is no entity"
+    )]
+    HeadLayerNotEntity {
+        /// The rule that fired.
+        rule: Entity,
+        /// The attribute its head writes.
+        attribute: String,
+        /// What the body bound the layer to.
+        value: String,
+    },
+
     /// A [`Backup`](crate::Backup) restored on a branch other than the
     /// one whose stack took it ([`OpenStack::restore`](crate::OpenStack::restore)).
     /// Refused before any layer is built: nothing is read or written.

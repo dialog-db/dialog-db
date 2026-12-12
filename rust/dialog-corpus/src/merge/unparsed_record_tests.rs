@@ -45,14 +45,7 @@ fn retracting() -> Version {
 /// The three index entries of the claim of `item/size` of `entity` as
 /// `is`, standing at [`covered`]: keyed by `entity`'s bytes as they are.
 fn claim_entries(entity: &[u8], is: &str) -> Vec<(Key, State<Datum>)> {
-    let mut datum = Datum {
-        cause: None,
-        blob: None,
-        version: None,
-        collapsed: vec![],
-        supersedes: vec![],
-        retraction: false,
-    };
+    let mut datum = Datum::default();
     datum.absorb_versions([&covered()]);
     [ENTITY_KEY_TAG, ATTRIBUTE_KEY_TAG, VALUE_KEY_TAG]
         .into_iter()

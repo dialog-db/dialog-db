@@ -31,7 +31,7 @@
 //! the fact's subject rather than bound to the changed value. The
 //! join keeps the premise the change was bound into, so the plan
 //! reads it again on its side with what the change bound and binds
-//! the rest of it: a target concept's fields, a fact's cause.
+//! the rest of it: a target concept's fields.
 //!
 //! The discovery over-approximates but never misses: a fact bound
 //! into a premise it merely *could* match yields candidate heads,
@@ -834,7 +834,6 @@ mod tests {
             the: the.parse()?,
             of: of.clone(),
             is: Value::String(is.to_string()),
-            cause: None,
         })
     }
 
@@ -1136,7 +1135,6 @@ mod tests {
             the: "staff/level".parse()?,
             of: alice.clone(),
             is: Value::from(5u32),
-            cause: None,
         };
         assert_eq!(
             affected_entities(
@@ -1213,7 +1211,6 @@ mod tests {
             the: "staff/level".parse()?,
             of: alice.clone(),
             is: Value::from(5u32),
-            cause: None,
         };
         assert_eq!(
             affected_entities(
@@ -1275,7 +1272,6 @@ mod tests {
             the: "doc/color".parse()?,
             of: tag.clone(),
             is: Value::String("blue".to_string()),
-            cause: None,
         };
         assert_eq!(
             affected_entities(&labelled, &[recoloured], &[], &env, || Some(&env)).await?,
@@ -1287,7 +1283,6 @@ mod tests {
             the: "doc/tag".parse()?,
             of: tag.clone(),
             is: Value::String("y".to_string()),
-            cause: None,
         };
         assert_eq!(
             affected_entities(&labelled, &[retagged], &[], &env, || Some(&env)).await?,

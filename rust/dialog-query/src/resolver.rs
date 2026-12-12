@@ -251,7 +251,7 @@ accessor! {
     retraction => "retraction": Boolean, "Whether the datum marks a retraction. Absent on a blob record.";
     origin => "origin": Bytes, "Origin half of the claim's version. Absent when the write was unversioned.";
     edition => "edition": UnsignedInt, "Edition half of the claim's version. Absent when the write was unversioned.";
-    cause => "cause": UnsignedInt, "Prior claim versions in the entry's cause. Absent on a blob record.";
+    reserved => "cause": UnsignedInt, "Bytes the entry's reserved slot holds, the slot that was the per-fact cause: 32 when a release filled it, 0 otherwise. Absent on a blob record.";
     collapsed => "collapsed": UnsignedInt, "Claim versions collapsed into this entry. Absent on a blob record.";
     supersedes => "supersedes": UnsignedInt, "Versions a covering record supersedes. Absent on a blob record.";
     spill => "spill": Entity, "The spilled value, as its `asset:` entity. Absent when the value is inline.";
@@ -605,7 +605,7 @@ impl ResolverQuery {
                             &query.edition,
                             claim(versioned.then(|| Value::UnsignedInt(entry.edition.into()))),
                         ),
-                        (&query.cause, claim(unsigned(entry.cause))),
+                        (&query.reserved, claim(unsigned(entry.reserved))),
                         (&query.collapsed, claim(unsigned(entry.collapsed))),
                         (&query.supersedes, claim(unsigned(entry.supersedes))),
                         (&query.spill, spill),

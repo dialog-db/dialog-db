@@ -76,7 +76,6 @@ async fn store(
             the: the.clone(),
             of,
             is: value.clone(),
-            cause: None,
             cardinality: None,
         });
     }

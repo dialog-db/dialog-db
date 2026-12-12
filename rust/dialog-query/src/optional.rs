@@ -11,7 +11,6 @@ use crate::{
     Schema, Term, try_stream,
 };
 use core::pin::Pin;
-use dialog_corpus::Cause;
 use std::fmt::Display;
 use std::fmt::{Formatter, Result as FmtResult};
 
@@ -56,7 +55,7 @@ impl OptionalAttributeQuery {
         the: Term<Relation>,
         of: Term<Entity>,
         is: Term<Any>,
-        cause: Term<Cause>,
+        cause: Term<Vec<u8>>,
         cardinality: Option<Cardinality>,
     ) -> Self {
         Self {

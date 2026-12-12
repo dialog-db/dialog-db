@@ -141,7 +141,6 @@ mod tests {
             the: "test/name".parse().expect("attribute parses"),
             of: Entity::new().expect("entity mints"),
             is: Value::String("Alice".into()),
-            cause: None,
         }
     }
 

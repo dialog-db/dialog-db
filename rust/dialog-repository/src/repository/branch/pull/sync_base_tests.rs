@@ -36,7 +36,6 @@ fn title(of: &str) -> Fact {
         the: "post/title".parse().expect("attribute parses"),
         of: of.parse().expect("entity parses"),
         is: Value::String("body".to_string()),
-        cause: None,
     }
 }
 
@@ -50,7 +49,6 @@ fn assert_one(of: &str) -> Instruction {
             the: "post/title".parse().expect("attribute parses"),
             of: of.parse().expect("entity parses"),
             is: Value::String("body".to_string()),
-            cause: None,
         },
         dialog_corpus::Cardinality::Many,
     )
@@ -1341,7 +1339,6 @@ impl Claim {
             the: self.the.parse().expect("attribute parses"),
             of: self.of.parse().expect("entity parses"),
             is: Value::String(self.is.clone()),
-            cause: None,
         }
     }
 

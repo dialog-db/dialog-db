@@ -43,6 +43,7 @@ use crate::rule::RuleKind;
 use crate::rule::canonical::Identity;
 use crate::rule::types::TypeEnv;
 use crate::supplied::{ANALYZE, READ};
+use crate::term::Term;
 use crate::type_system::unifier::Context;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::{Entity, Environment, Premise};
@@ -563,6 +564,41 @@ pub fn analyze_with(
                 reason,
                 bound_by,
             });
+        }
+    }
+    // An inductive head writes each field into the layer it names
+    // (`in:`), which is an entity. A blank names none, and a variable
+    // the body binds only to values none of which is an entity names
+    // none either: refused here, rather than written into the primary
+    // when the rule fires. A deductive head places nothing, so its
+    // layer is not read here.
+    if kind == RuleKind::Inductive {
+        for (field, descriptor) in conclusion.with().iter() {
+            let refused = match descriptor.descriptor().layer() {
+                Some(Term::Variable { name: None, .. }) => Some((
+                    "_".to_string(),
+                    "is a blank, which names no layer".to_string(),
+                )),
+                Some(Term::Variable {
+                    name: Some(name), ..
+                }) => types
+                    .get(name)
+                    .filter(|inferred| !inferred.primitive_part().contains(ValueType::Entity))
+                    .map(|inferred| {
+                        (
+                            format!("?{name}"),
+                            format!("the body binds to {inferred}, never an entity"),
+                        )
+                    }),
+                _ => None,
+            };
+            if let Some((layer, reason)) = refused {
+                return Err(AnalysisError::HeadLayer {
+                    field: field.to_string(),
+                    layer,
+                    reason,
+                });
+            }
         }
     }
     let types = Arc::new(types);
