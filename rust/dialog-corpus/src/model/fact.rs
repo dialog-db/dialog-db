@@ -225,9 +225,14 @@ enum Backing {
     /// the common scanned row doesn't pay the owned form's footprint. A
     /// pending write carries the standing the commit will give it (see
     /// [`FactView::pending`]); any other owned row has none.
+    ///
+    /// An owned row read from a layer other than the primary carries
+    /// that layer (see [`FactView::in_layer`]); a scanned row is the
+    /// primary's, and carries none.
     Owned {
         fact: Box<Fact>,
         standing: Option<(Edition, [u8; 32])>,
+        layer: Option<Entity>,
     },
 }
 
@@ -237,6 +242,7 @@ impl From<Fact> for FactView {
             backing: Backing::Owned {
                 fact: Box::new(fact),
                 standing: None,
+                layer: None,
             },
         }
     }
@@ -298,7 +304,54 @@ impl FactView {
             backing: Backing::Owned {
                 fact: Box::new(fact),
                 standing: Some((edition, [0; 32])),
+                layer: None,
             },
+        }
+    }
+
+    /// This row as read from `layer`: a read naming no layer reads every
+    /// layer as one stream, and a row of a layer other than the primary
+    /// says which it came from, so what is deduced from it can lie in
+    /// that layer too. A row of the primary carries none, and costs
+    /// nothing for it.
+    ///
+    /// A scanned row carries no layer of its own: it is read from a
+    /// line, and a line other than the primary's has its rows owned to
+    /// say so. A row whose bytes do not decode stays as it is, for the
+    /// reader to pass over as it would.
+    pub fn in_layer(self, layer: Entity) -> Self {
+        match self.backing {
+            Backing::Owned { fact, standing, .. } => Self {
+                backing: Backing::Owned {
+                    fact,
+                    standing,
+                    layer: Some(layer),
+                },
+            },
+            Backing::Scanned { .. } => {
+                let standing = self.standing();
+                match self.to_owned() {
+                    Ok(fact) => Self {
+                        backing: Backing::Owned {
+                            fact: Box::new(fact),
+                            standing,
+                            layer: Some(layer),
+                        },
+                    },
+                    Err(_) => self,
+                }
+            }
+        }
+    }
+
+    /// The layer this row was read from, when it is not the primary and
+    /// the read said so ([`in_layer`](Self::in_layer)). Inlined: a scan
+    /// asks it of every row it reads.
+    #[inline]
+    pub fn layer(&self) -> Option<&Entity> {
+        match &self.backing {
+            Backing::Owned { layer, .. } => layer.as_ref(),
+            Backing::Scanned { .. } => None,
         }
     }
 

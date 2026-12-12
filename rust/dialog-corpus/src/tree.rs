@@ -1817,7 +1817,11 @@ where
         // progress), and `dialog.provider/*`, the commands a stack's
         // providers serve: they record what this process did and can
         // do, and a rule copies them where they should stay, so they
-        // claim nothing the writer could not have claimed anyway.
+        // claim nothing the writer could not have claimed anyway. So is
+        // `dialog.site.param/*`, what the parts of a page's path captured,
+        // which the page's own reader writes for the tab it shows and a
+        // page's query reads (`(?site :site/param {:todo ?todo})`): it
+        // says which page is shown, and claims nothing else.
         if scope == WriteScope::Application {
             let (Instruction::Assert(fact, _) | Instruction::Retract(fact)) = &instruction;
             let the = fact.the.as_str();
@@ -1827,6 +1831,7 @@ where
                 && !the.starts_with("dialog.layer/")
                 && !the.starts_with("dialog.command/")
                 && !the.starts_with("dialog.provider/")
+                && !the.starts_with("dialog.site.param/")
                 && the != "dialog.branch/revision"
                 && the != "dialog.branch/tree"
             {

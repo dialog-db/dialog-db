@@ -5,8 +5,8 @@ use crate::attribute::The;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use crate::rule::deductive::DeductiveRule;
-use crate::rule::statement::Reach;
-use crate::source::SelectRules;
+use crate::rule::statement::{Reach, on_entity};
+use crate::source::{DerivesRelation, SelectRules};
 use dialog_capability::Provider;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
@@ -132,6 +132,19 @@ impl RuleRegistry {
     pub fn derives(&self, field: &ConceptFieldDescriptor) -> Result<bool, EvaluationError> {
         let index = self.heads.read().map_err(poisoned)?;
         Ok(index.contains_key(&relation_key(field)))
+    }
+
+    /// Whether some registered rule derives `relation`: the relations
+    /// rules derive are the keys the registry indexes its rules by, so
+    /// asking reads the index and assembles nothing.
+    pub fn derives_relation(
+        &self,
+        relation: &dialog_corpus::Relation,
+    ) -> Result<bool, EvaluationError> {
+        let Some(on) = on_entity(relation) else {
+            return Ok(false);
+        };
+        Ok(self.heads.read().map_err(poisoned)?.contains_key(&on))
     }
 
     /// The relations some registered rule derives into, by `on:` entity.
@@ -369,6 +382,13 @@ impl RuleRegistry {
 impl Provider<SelectRules> for RuleRegistry {
     async fn execute(&self, input: ConceptDescriptor) -> Result<ConceptRules, EvaluationError> {
         self.acquire(&input)
+    }
+}
+
+#[dialog_capability::provider]
+impl Provider<DerivesRelation> for RuleRegistry {
+    async fn execute(&self, input: dialog_corpus::Relation) -> Result<bool, EvaluationError> {
+        self.derives_relation(&input)
     }
 }
 

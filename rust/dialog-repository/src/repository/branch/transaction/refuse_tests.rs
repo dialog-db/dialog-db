@@ -19,7 +19,7 @@ use dialog_corpus::{Cardinality, Changes, Entity, Selector, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, Session};
 use dialog_query::rule::DeductiveRuleDescriptor;
-use dialog_query::rule::body::FORMAT;
+use dialog_query::rule::body::TERMS_FORMAT;
 use dialog_storage::provider::storage::VolatileSpace;
 use futures_util::StreamExt as _;
 use serde_json::json;
@@ -207,8 +207,9 @@ async fn it_refuses_an_ill_typed_rule_body() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_a_rule_body_whose_spelling_does_not_plan() -> Result<()> {
     let (operator, branch) = branch().await?;
+    // A rule concluding a concept, in the format that holds such a head.
     let unplannable = serde_ipld_dagcbor::to_vec(&json!({
-        "format": FORMAT,
+        "format": TERMS_FORMAT,
         "rule": {
             "deduce": { "with": { "tag": { "the": "doc/tag", "as": "text:" } } },
             "when": [{

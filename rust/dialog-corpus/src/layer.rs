@@ -6,9 +6,70 @@
 //! read over several layers stamps the rows of the others and leaves the
 //! primary's bare, so the common case moves nothing per row.
 
-use std::sync::LazyLock;
+use std::num::NonZeroU32;
+use std::sync::{LazyLock, RwLock};
 
 use crate::Entity;
+
+/// A layer by its place in the process's table of the layers read: four
+/// bytes where the layer's name is a pointer, so a standing carrying one
+/// keeps its size. A process reads a handful of layers, and each is
+/// entered once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LayerId(NonZeroU32);
+
+/// The layers entered, by their id less one.
+static LAYERS: RwLock<Vec<Entity>> = RwLock::new(Vec::new());
+
+impl LayerId {
+    /// The id of `layer`, entering it when it is new.
+    pub fn of(layer: &Entity) -> Self {
+        let position = |layers: &[Entity]| layers.iter().position(|known| known == layer);
+        let read = LAYERS
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(at) = position(&read) {
+            return Self::at(at);
+        }
+        drop(read);
+        let mut layers = LAYERS
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let at = match position(&layers) {
+            Some(at) => at,
+            None => {
+                layers.push(layer.clone());
+                layers.len() - 1
+            }
+        };
+        Self::at(at)
+    }
+
+    fn at(index: usize) -> Self {
+        let id = u32::try_from(index + 1).expect("a process reads fewer than u32::MAX layers");
+        Self(NonZeroU32::new(id).expect("one past an index is not zero"))
+    }
+
+    /// The layer this id stands for.
+    pub fn entity(self) -> Entity {
+        let layers = LAYERS
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        layers[self.0.get() as usize - 1].clone()
+    }
+
+    /// Whether this is the id of the primary, [`MEMORY`].
+    pub fn is_primary(self) -> bool {
+        static PRIMARY: LazyLock<LayerId> = LazyLock::new(|| LayerId::of(&MEMORY_LAYER));
+        self == *PRIMARY
+    }
+
+    /// The id as a number, never zero: a key to tell layers apart by
+    /// without reading the table.
+    pub fn get(self) -> u32 {
+        self.0.get()
+    }
+}
 
 /// The name of the primary: the base durable branch of a session.
 pub const MEMORY: &str = "memory:";

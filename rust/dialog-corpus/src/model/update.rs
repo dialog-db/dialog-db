@@ -1,6 +1,7 @@
 use crate::Blake3Hash;
 use crate::history::Edition;
 use crate::key::value_tail_bytes;
+use crate::layer::LayerId;
 use crate::{Asset, Entity, Fact, Instruction, Relation, Value};
 use dialog_search_tree::Manifest;
 use futures_util::Stream;
@@ -189,6 +190,14 @@ pub struct Standing {
     /// successor stands strictly after what it succeeds, as a written
     /// one does, and before every claim of a newer version.
     pub succession: u32,
+    /// The layer the claim was read from, when the read knew it and it
+    /// is not the primary: what a conclusion drawn from the claim lies
+    /// in when it names no layer of its own. `None` for the primary.
+    /// No part of the order: a layer has no priority over another. Held
+    /// as the layer's place in the process's table of layers, which fits
+    /// beside `succession`, so a standing, kept for every row a scan
+    /// reads, is no larger for it.
+    pub layer: Option<LayerId>,
 }
 
 impl Standing {
@@ -197,7 +206,25 @@ impl Standing {
         Standing {
             version,
             succession: 0,
+            layer: None,
         }
+    }
+
+    /// This standing, of a claim read from `layer` (`None` for the
+    /// primary). Inlined: a scan stands every row it reads, nearly
+    /// always in the primary, where this is no more than the standing.
+    #[inline]
+    pub fn within(mut self, layer: Option<&Entity>) -> Self {
+        if let Some(layer) = layer {
+            self.layer = Some(LayerId::of(layer));
+        }
+        self
+    }
+
+    /// The layer the claim was read from, `None` for the primary or a
+    /// read that did not say.
+    pub fn layer(&self) -> Option<Entity> {
+        self.layer.map(LayerId::entity)
     }
 }
 
@@ -685,6 +712,14 @@ impl Changes {
                 .iter()
                 .flat_map(move |(attr, changes)| changes.iter().map(move |c| (entity, attr, c)))
         })
+    }
+
+    /// Whether the batch records a change of the cell `the` of `of`
+    /// bound for the primary: two hash lookups, nothing walked.
+    pub fn writes_cell(&self, the: &Relation, of: &Entity) -> bool {
+        self.facts
+            .get(of)
+            .is_some_and(|attributes| attributes.contains_key(the))
     }
 
     /// Whether any cell of this batch holds an assertion under

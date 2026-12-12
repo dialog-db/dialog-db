@@ -305,6 +305,13 @@ fn admitted(
     constraint: Option<&Value>,
     layer: Option<&Entity>,
 ) -> Result<Option<Match>, EvaluationError> {
+    // The layer the winner lies in, as `AttributeQueryAll::extend` takes
+    // it: the read's, or the one a row of another layer says.
+    let stamp = match layer {
+        Some(layer) => Some(layer.clone()),
+        None => winner.layer().cloned(),
+    };
+    let layer = stamp.as_ref();
     // A winner the scan's kinds admit as stored is bound in place (see
     // `AttributeQueryAll::place`); one checked against a constant value
     // is materialized to compare it.
@@ -513,6 +520,10 @@ where
         let Some(winner) = winner else {
             return;
         };
+        let stamp = match selector.pinned_layer() {
+            Some(layer) => Some(layer.clone()),
+            None => winner.layer().cloned(),
+        };
         let Some((winner, standing)) = materialize_winner(winner)? else {
             return;
         };
@@ -529,7 +540,7 @@ where
             return;
         }
         let mut row = base;
-        selector.merge(&mut row, winner, standing, selector.pinned_layer())?;
+        selector.merge(&mut row, winner, standing, stamp.as_ref())?;
         yield row;
     }
 }
@@ -640,6 +651,31 @@ impl AttributeQueryOnly {
             query: self.query.with_layer(layer),
             ranking: self.ranking,
         }
+    }
+
+    /// This read asking whether its rows were deduced (`deduced:`). See
+    /// [`AttributeQueryAll::with_deduced`].
+    pub fn with_deduced(self, deduced: Term<bool>) -> Self {
+        Self {
+            query: self.query.with_deduced(deduced),
+            ranking: self.ranking,
+        }
+    }
+
+    /// The `deduced:` term. See [`AttributeQueryAll::deduced`].
+    pub fn deduced(&self) -> &Term<bool> {
+        self.query.deduced()
+    }
+
+    /// The read of every claim this read elects one of.
+    pub(crate) fn every(&self) -> &AttributeQueryAll {
+        &self.query
+    }
+
+    /// `query`, electing one claim of each cell: the newest, or by
+    /// `ranking`.
+    pub(crate) fn electing(query: AttributeQueryAll, ranking: Option<Ranking>) -> Self {
+        Self { query, ranking }
     }
 
     /// Get the source term (internal claim handle).
@@ -753,6 +789,11 @@ impl AttributeQueryOnly {
                 // Resolve variables from the incoming match so that bindings
                 // from earlier premises are visible to the strategy decision.
                 let resolved = selector.resolve(&base);
+                // A scan reads written facts: asked for deduced ones
+                // alone, it has none.
+                if resolved.deduced_only() {
+                    continue;
+                }
 
                 let entity_known = resolved.of().is_constant();
                 let attribute_known = resolved.the().is_constant();

@@ -1,0 +1,86 @@
+[package]
+name = "dialog-notation"
+version.workspace = true
+edition = "2024"
+authors.workspace = true
+description = "A notation for Dialog-DB: a small set of primitive forms, and the core forms defined in them as rules"
+license.workspace = true
+
+[features]
+default = ["repository"]
+# The driver that keeps selections and views current on a branch
+# (`live`). Without it the crate is the analyzer and compiler alone, and
+# does not depend on the repository.
+repository = [
+    "dep:dialog-repository",
+    "dep:dialog-capability",
+    "dep:dialog-effects",
+    "dep:dialog-search-tree",
+    "markup",
+]
+# A renderer's input, with no repository: a view's checked template
+# tree, and where each chain of a view stands in it (`view::places`).
+markup = []
+# What the tests look into: the maintainer of a view's tree and the
+# counts of what a driver evaluated. Not part of the crate's surface.
+inspect = ["markup"]
+# Serde for what a renderer hands across a process: the events a row
+# binds (`Posted`, `Given`), for `dialog-html`'s wire host.
+serde = ["dep:serde"]
+# The tests that provision a service: two peers syncing definitions
+# through a local S3 server (`tests/support/s3.rs`). Native only.
+integration-tests = ["dialog-common/integration-tests"]
+
+[dependencies]
+dialog-corpus = { workspace = true }
+dialog-repository = { workspace = true, optional = true }
+dialog-capability = { workspace = true, optional = true }
+dialog-common = { workspace = true }
+dialog-effects = { workspace = true, optional = true }
+dialog-search-tree = { workspace = true, optional = true }
+dialog-query = { workspace = true }
+merkle-reference = { workspace = true }
+base58 = { workspace = true }
+serde_json = { workspace = true }
+serde = { workspace = true, features = ["derive"], optional = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# The integration tests look into the driver and the maintainer.
+dialog-notation = { path = ".", features = ["inspect"] }
+# A `ui` view is read only under its renderer's policy: the tests check
+# and draw views under the HTML renderer's, and draw markup on its wire
+# host to take the event a page would send back.
+dialog-html = { path = "../dialog-html", features = ["wire"] }
+# The tests run documents against a real branch, which only the
+# repository's helpers build.
+dialog-common = { workspace = true, features = ["helpers"] }
+dialog-peer = { workspace = true, features = ["helpers"] }
+dialog-storage = { workspace = true }
+dialog-repository = { workspace = true, features = ["helpers"] }
+anyhow = { workspace = true }
+futures-util = { workspace = true }
+# A rule's body restamped in an earlier format, as a release before
+# this one stored it (`tests/retract_rule.rs`).
+ipld-core = { workspace = true }
+serde_ipld_dagcbor = { workspace = true }
+tokio = { workspace = true, features = ["sync", "macros", "rt"] }
+wasm-bindgen-test = { workspace = true }
+
+# The filesystem provider the layer tests also run on is the native one.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+axum.workspace = true
+# The local S3 server two peers sync through, provisioned natively.
+dialog-remote-s3 = { workspace = true, features = ["helpers"] }
+dialog-capability = { workspace = true }
+dialog-effects = { workspace = true }
+dialog-varsig = { workspace = true }
+tempfile = { workspace = true }
+
+[lints.rust]
+# `dialog_common::test` asks whether its caller runs web integration
+# tests. This crate has none: its provisioned tests are native only.
+unexpected_cfgs = { level = "warn", check-cfg = [
+    "cfg(dialog_test_wasm_integration)",
+    'cfg(feature, values("web-integration-tests"))',
+] }

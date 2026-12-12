@@ -5845,23 +5845,35 @@ async fn it_downloads_only_the_operational_regions(s3: S3Address) -> Result<()> 
 
     // Several commits, so the history region holds many records rather
     // than one: history grows per edit, the data regions per live fact.
+    let resident = |round: usize, i: usize, edit: usize| Fact {
+        the: "user/name".parse().expect("valid attribute"),
+        of: format!("user:{round}-{i}").parse().expect("valid entity"),
+        // Wide enough that the fixture fills real leaves: a tree of a few
+        // 64KiB segments has no structure to prune, and the whole point is
+        // the pruning.
+        is: Value::String(format!("resident-{round}-{i}-{edit}").repeat(24)),
+    };
     for round in 0..6 {
         let facts: Vec<_> = (0..120)
-            .map(|i| {
-                Instruction::Assert(
-                    Fact {
-                        the: "user/name".parse().expect("valid attribute"),
-                        of: format!("user:{round}-{i}").parse().expect("valid entity"),
-                        // Wide enough that the fixture fills real leaves: a
-                        // tree of a few 64KiB segments has no structure to
-                        // prune, and the whole point is the pruning.
-                        is: Value::String(format!("resident-{round}-{i}").repeat(24)),
-                    },
-                    dialog_corpus::Cardinality::Many,
-                )
-            })
+            .map(|i| Instruction::Assert(resident(round, i, 0), dialog_corpus::Cardinality::Many))
             .collect();
         alice.commit(stream::iter(facts)).perform(&operator).await?;
+    }
+    // Then edits that replace every value, which grow the history region
+    // and leave the data regions their size. Without them the history
+    // region is a few leaves, and where the search tree's boundaries fall
+    // (they move with the random revision and issuer facts) it can lie
+    // wholly in the leaves the scoped download reads anyway at the edges
+    // of its ranges, so the two downloads read the same blocks.
+    for edit in 1..=3 {
+        for round in 0..6 {
+            let facts: Vec<_> = (0..120)
+                .map(|i| {
+                    Instruction::Assert(resident(round, i, edit), dialog_corpus::Cardinality::One)
+                })
+                .collect();
+            alice.commit(stream::iter(facts)).perform(&operator).await?;
+        }
     }
     assert!(alice.push().perform(&operator).await?.is_some());
 
@@ -7938,7 +7950,7 @@ async fn it_does_not_take_a_rival_head_of_one_version_as_seen(s3: S3Address) -> 
 }
 
 /// A rule that holds a pattern replicates as its facts: its body is in
-/// format 5, so a peer that pulls the branch gets the rule and it fires
+/// format 6, so a peer that pulls the branch gets the rule and it fires
 /// there, over what was pulled and over what is pulled after, and a
 /// subscription there through the rule stays current. Cross-target: the
 /// client runs on native and in the browser against the provisioned S3.
@@ -8088,8 +8100,8 @@ async fn it_replicates_a_rule_that_holds_a_pattern(s3: S3Address) -> Result<()> 
     };
     assert!(
         matches!(&source.is, Value::Bytes(bytes)
-            if format_of(bytes) == Some(5)),
-        "the pulled body is in format 5"
+            if format_of(bytes) == Some(6)),
+        "the pulled body is in format 6"
     );
     let mut subscription = bob_branch.subscribe(headings()?);
     let first = subscription

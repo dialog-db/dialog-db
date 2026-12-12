@@ -302,6 +302,26 @@ pub(crate) fn builtin_derives(on: &Entity) -> bool {
         .contains(on)
 }
 
+/// The relations a built-in rule derives, by name: what every set of
+/// [`Derivations`] holds whatever the layers hold.
+pub(crate) fn builtin_derived() -> &'static HashSet<String> {
+    static RELATIONS: OnceLock<HashSet<String>> = OnceLock::new();
+    RELATIONS.get_or_init(|| {
+        builtin_rules()
+            .iter()
+            .flat_map(derives_entities)
+            .filter_map(|on| derived_relation(&on).map(str::to_string))
+            .collect()
+    })
+}
+
+/// The name of the relation a `derives` key names: the key is
+/// `on:<relation>`. `None` for a key naming no relation (a domain's
+/// cover key, which an attribute read never asks by).
+pub(crate) fn derived_relation(on: &Entity) -> Option<&str> {
+    on.as_str().strip_prefix("on:")
+}
+
 pub(crate) fn builtin_deriving(attribute: &Entity) -> Vec<DeductiveRule> {
     static HEADS: OnceLock<HashMap<Entity, Vec<DeductiveRule>>> = OnceLock::new();
     HEADS
@@ -441,6 +461,9 @@ fn projection_rule(conclusion: ConceptDescriptor, formula: FormulaQuery) -> Dedu
         Term::blank(),
         Some(Cardinality::One),
     )
+    // The revision a layer's pointer names is written by the engine and
+    // deduced by no rule: read as written, it asks for no rules.
+    .with_deduced(Term::from(false))
     .into();
 
     DeductiveRule::new(conclusion, vec![slot.into(), scan, formula.into()])
@@ -461,6 +484,13 @@ pub struct RuleCache {
     /// reuse from a rebuild.
     #[cfg(test)]
     reused: AtomicUsize,
+    /// How many rule sets were assembled and recorded, so a test can
+    /// tell a read that asked for rules from one that asked for none.
+    #[cfg(test)]
+    assembled: AtomicUsize,
+    /// How many sets of derived relations were gathered and recorded.
+    #[cfg(test)]
+    gathered: AtomicUsize,
 }
 
 /// The committed trigger footprint at a branch head: every `on:`
@@ -532,6 +562,14 @@ struct RuleCacheInner {
     /// Every rule the program analysis sets aside over layers holding
     /// these rule facts, with the rule-discovery reads finding them.
     quarantined: Option<(RuleKey, Vec<Quarantine>, RuleDemand)>,
+    /// The relations some rule derives over layers holding these rule
+    /// facts, kept beside the rule sets assembled over them and keyed
+    /// alike, so it stands exactly as long as they do: a write of a rule
+    /// fact on any layer, a pull or a merge gives a new key, under which
+    /// the set is gathered afresh. The newest few keys are kept, so a
+    /// branch's reads and a transaction's, whose staged rules key a set
+    /// of their own, do not evict each other's.
+    derivations: Vec<(RuleKey, Derivations)>,
     /// A tree root and the rules root it carries: the root of the newest
     /// tree before it whose commit changed a rule fact. Recorded by a
     /// commit that changes none, as the head it minted; any other head
@@ -548,7 +586,7 @@ pub(crate) struct RuleContent {
     /// A rule's head re-spelled onto an attribute concept, keyed by
     /// (rule entity, attribute concept entity). Both halves are
     /// content-addressed, so an entry is never stale.
-    heads: Cache<(Entity, Entity), DeductiveRule>,
+    heads: Cache<(Entity, Entity), Arc<[DeductiveRule]>>,
     /// Hydrated rule bodies, keyed by the rule entity and the hash of the
     /// bytes they were decoded from. A body is looked up only with bytes
     /// the reader read itself, so the cache decodes and never answers
@@ -609,6 +647,12 @@ impl RuleContent {
 
 /// How many spellings of one concept keep an assembled rule set each.
 const SPELLINGS: usize = 4;
+
+/// The relations some rule derives, by name: every relation a stored or
+/// staged `dialog.rule/derives` claim names, on any layer, and every
+/// relation a built-in rule derives. A relation outside it is read as
+/// written, with no rule asked for.
+pub(crate) type Derivations = Arc<HashSet<String>>;
 
 /// A rule set assembled for one descriptor, as of the rule facts of the
 /// layers it was resolved from.
@@ -757,15 +801,15 @@ impl RuleCache {
         self.inner.write().derived.insert(on, (head, entities));
     }
 
-    /// The head of `rule` deriving the relation indexed by `attribute`, if recorded.
-    pub(crate) fn head(&self, rule: &Entity, attribute: &Entity) -> Option<DeductiveRule> {
+    /// The heads of `rule` deriving the relation indexed by `attribute`, if recorded.
+    pub(crate) fn head(&self, rule: &Entity, attribute: &Entity) -> Option<Arc<[DeductiveRule]>> {
         self.content
             .heads
             .get_cached(&(rule.clone(), attribute.clone()))
     }
 
-    /// Record the head of `rule` re-spelled onto `attribute`.
-    pub(crate) fn record_head(&self, rule: Entity, attribute: Entity, head: DeductiveRule) {
+    /// Record the heads of `rule` re-spelled onto `attribute`.
+    pub(crate) fn record_head(&self, rule: Entity, attribute: Entity, head: Arc<[DeductiveRule]>) {
         self.content.heads.insert((rule, attribute), head);
     }
 
@@ -812,6 +856,31 @@ impl RuleCache {
         self.inner.write().quarantined = Some((key, quarantined, RuleDemand::new(reads)));
     }
 
+    /// The relations some rule derives over layers holding the rule
+    /// facts `key` names, if gathered for exactly those.
+    pub(crate) fn derivations(&self, key: &RuleKey) -> Option<Derivations> {
+        self.inner
+            .read()
+            .derivations
+            .iter()
+            .find(|(at, _)| at == key)
+            .map(|(_, derivations)| derivations.clone())
+    }
+
+    /// Record the relations some rule derives over layers holding the
+    /// rule facts `key` names, dropping the oldest key's past
+    /// [`SPELLINGS`].
+    pub(crate) fn record_derivations(&self, key: RuleKey, derivations: Derivations) {
+        #[cfg(test)]
+        self.gathered.fetch_add(1, Ordering::Relaxed);
+        let mut inner = self.inner.write();
+        inner.derivations.retain(|(at, _)| *at != key);
+        if inner.derivations.len() == SPELLINGS {
+            inner.derivations.remove(0);
+        }
+        inner.derivations.push((key, derivations));
+    }
+
     /// The rule set assembled for `descriptor` over layers holding the
     /// rule facts `key` names, if one was recorded for exactly that
     /// descriptor and those rule facts.
@@ -847,6 +916,20 @@ impl RuleCache {
         self.reused.load(Ordering::Relaxed)
     }
 
+    /// How many rule sets [`record_bundle`](Self::record_bundle)
+    /// recorded.
+    #[cfg(test)]
+    pub(crate) fn assembled(&self) -> usize {
+        self.assembled.load(Ordering::Relaxed)
+    }
+
+    /// How many sets of derived relations
+    /// [`record_derivations`](Self::record_derivations) recorded.
+    #[cfg(test)]
+    pub(crate) fn gathered(&self) -> usize {
+        self.gathered.load(Ordering::Relaxed)
+    }
+
     /// Record the rule set assembled for `descriptor` over layers holding
     /// the rule facts `key` names, with the rule-discovery reads
     /// assembling it made and the rules it left out, replacing one
@@ -860,6 +943,8 @@ impl RuleCache {
         reads: Vec<RuleRead>,
         skipped: Vec<Entry>,
     ) {
+        #[cfg(test)]
+        self.assembled.fetch_add(1, Ordering::Relaxed);
         let mut inner = self.inner.write();
         let spellings = inner.bundles.entry(descriptor.this()).or_default();
         spellings.retain(|bundle| bundle.descriptor != descriptor);
@@ -1042,20 +1127,22 @@ pub(crate) fn assemble(
     concept_rules
 }
 
-/// The head of `rule` deriving the relation indexed by `on`, if it has
-/// one: the head concluding that relation's attribute concept, whatever
-/// type or cardinality the reader declares over it.
+/// The heads of `rule` deriving the relation indexed by `on`: each head
+/// concluding that relation's attribute concept, whatever type or
+/// cardinality the reader declares over it. A rule writing one relation
+/// about two entities has two.
 pub(crate) fn head_onto(
     rule: &DeductiveRule,
     on: &Entity,
-) -> Result<Option<DeductiveRule>, EvaluationError> {
+) -> Result<Vec<DeductiveRule>, EvaluationError> {
     let heads = rule
         .heads()
         .map_err(|error| EvaluationError::Store(format!("rule head: {error}")))?;
     Ok(heads
         .into_iter()
-        .find(|head| Reach::of(head.field.the()).on_entity() == Some(on.clone()))
-        .map(|head| head.rule))
+        .filter(|head| Reach::of(head.field.the()).on_entity() == Some(on.clone()))
+        .map(|head| head.rule)
+        .collect())
 }
 
 // Re-export a shared cache handle type alias for the branch to hold.

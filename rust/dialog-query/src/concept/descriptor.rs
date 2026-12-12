@@ -1,5 +1,6 @@
 /// Named attribute collections for concept descriptors.
 mod named_attributes;
+pub(crate) use named_attributes::serialize_field;
 pub use named_attributes::{ConceptFieldDescriptor, NamedAttributes};
 
 use std::iter;

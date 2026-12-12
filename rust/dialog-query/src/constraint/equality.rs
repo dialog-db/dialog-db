@@ -114,6 +114,14 @@ impl Equality {
         }
     }
 
+    /// Whether two values are equal as this constraint decides it of a
+    /// row both of whose sides are bound: one value, or two numbers of
+    /// one value whatever types they were read as (see
+    /// [`Value::same_number`]).
+    pub fn holds(this: &Value, is: &Value) -> bool {
+        this == is || (this.data_type() != is.data_type() && this.same_number(is))
+    }
+
     /// Creates a new equality constraint between two parameters.
     pub fn new(this: Term<Any>, is: Term<Any>) -> Self {
         Self {
@@ -203,10 +211,7 @@ impl Equality {
                             // numbers of one value whatever types they
                             // were read as (see [`Value::same_number`]).
                             (Ok(Binding::Present(this_val)), Ok(Binding::Present(is_val))) => {
-                                if this_val == is_val
-                                    || (this_val.data_type() != is_val.data_type()
-                                        && this_val.same_number(&is_val))
-                                {
+                                if Self::holds(&this_val, &is_val) {
                                     yield base;
                                 }
                             }
@@ -296,10 +301,7 @@ impl Equality {
             // were read as (see [`Value::same_number`]); a pair of one
             // type compares as it did.
             (Some(this_val), Some(is_val)) => {
-                let equal = this_val == is_val
-                    || (this_val.data_type() != is_val.data_type()
-                        && this_val.same_number(&is_val));
-                return Ok(equal.then_some(base));
+                return Ok(Self::holds(&this_val, &is_val).then_some(base));
             }
             (Some(value), None) => (value, is),
             (None, Some(value)) => (value, this),

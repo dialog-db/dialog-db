@@ -20,13 +20,13 @@ use dialog_corpus::{Statement as _, selector::Constrained};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
+use dialog_query::rule::body::{BodyError, PATTERN_FORMAT, format_of};
 use dialog_query::rule::{DeductiveRuleDescriptor, InductiveRuleDescriptor};
 use dialog_query::{
     AttributeStatement, Cardinality, ConceptDescriptor, ConceptQuery, DeductiveRule,
-    EvaluationError, InductiveRule, Parameters, Relation, Term,
+    EvaluationError, InductiveRule, Parameters, Relation, Term, TypeError,
 };
 use futures_util::TryStreamExt as _;
-use ipld_core::ipld::Ipld;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
@@ -42,7 +42,7 @@ fn relation(the: &str) -> Relation {
 }
 
 /// The toggle reading its command in `layer`, or in any layer with none.
-fn toggle(layer: Option<&str>) -> Result<InductiveRule> {
+pub(super) fn toggle(layer: Option<&str>) -> Result<InductiveRule> {
     let mut command = serde_json::json!({ "the": TOGGLE, "as": "entity:" });
     if let Some(layer) = layer {
         command["in"] = layer.into();
@@ -111,7 +111,7 @@ async fn done_of<S: PeerSpace>(
 }
 
 /// The bodies stored under `rule`, from the branch loaded afresh.
-async fn sources<S: PeerSpace>(
+pub(super) async fn sources<S: PeerSpace>(
     repo: &Repository<dialog_credentials::Credential>,
     session: &Peer<S, Session>,
     rule: &Entity,
@@ -130,7 +130,7 @@ async fn sources<S: PeerSpace>(
 }
 
 /// Every `dialog.rule/*` fact the branch holds of `rule`.
-async fn rule_facts<S: PeerSpace>(
+pub(super) async fn rule_facts<S: PeerSpace>(
     branch: &Branch,
     session: &Peer<S, Session>,
     rule: &Entity,
@@ -150,7 +150,7 @@ async fn rule_facts<S: PeerSpace>(
 }
 
 /// Installs `rules` on `branch`, each in a commit of its own.
-async fn install<S: PeerSpace>(
+pub(super) async fn install<S: PeerSpace>(
     branch: &Branch,
     session: &Peer<S, Session>,
     rules: &[&InductiveRule],
@@ -169,7 +169,7 @@ async fn install<S: PeerSpace>(
 
 /// Commits `item` not done, then dispatches a command naming it, and
 /// answers what `done` the item holds after each of two commands.
-async fn toggled<S: PeerSpace>(
+pub(super) async fn toggled<S: PeerSpace>(
     branch: &Branch,
     session: &Peer<S, Session>,
 ) -> Result<[Vec<Value>; 2]> {
@@ -364,24 +364,12 @@ async fn upgraded_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// `body`, a stored body in the current format, in format 3 instead: a
-/// body an earlier release wrote for the same rule, other bytes that
-/// decode to it.
-fn in_format_three(body: &[u8]) -> Result<Vec<u8>> {
-    #[derive(serde::Deserialize, serde::Serialize)]
-    struct Envelope {
-        format: u64,
-        rule: Ipld,
-    }
-    let mut envelope: Envelope = serde_ipld_dagcbor::from_slice(body)?;
-    envelope.format = 3;
-    Ok(serde_ipld_dagcbor::to_vec(&envelope)?)
-}
-
 /// The reader of any layer under its own entity, where it belongs, and
 /// beside it two bodies of the `control:` reader, in the current format
-/// and in an earlier one, as a replica on the release before this one
-/// could hold them. One `upgrade_rules` run withdraws both bodies of the
+/// and in the format 4 the previous release wrote it in (captured at
+/// 2667910a; relabelling a format 6 body as an earlier format, as this
+/// test did before writes, gives bytes no release reads), as a replica
+/// on the release before this one could hold them. One `upgrade_rules` run withdraws both bodies of the
 /// `control:` reader from the entity and stores it under its identity,
 /// so the entity holds the reader of any layer alone and it fires; a
 /// second run finds nothing.
@@ -392,7 +380,8 @@ async fn two_bodies_beside_a_kept_rule_scenario<S: PeerSpace>(
     let control = toggle(Some("control:"))?;
     let any = toggle(None)?;
     let shared = any.this();
-    let earlier = in_format_three(&control.encode())?;
+    let earlier = super::rule_writes_migration_tests::control_toggle_before();
+    assert_eq!(format_of(&earlier), Some(4), "the earlier body is format 4");
     assert_ne!(earlier, control.encode(), "two bodies of one rule");
     assert_eq!(
         InductiveRule::decode(&earlier)
@@ -1070,11 +1059,12 @@ async fn hinted_in<S: PeerSpace>(
 
 /// [`hinted`], each way, compiles, installs and derives: laid over a
 /// read, from the body the branch holds once the commit installing it
-/// lands, and nothing once a commit retracts it. A deduction is stored
-/// nowhere, so its head's layer places nothing: a read in any layer, or
-/// in a layer the body names or not, sees both things, as `main` reads
-/// every deductive head, a constant layer as well. An inductive head
-/// writes into the layer its body binds (`retract_assert_tests`).
+/// lands, and nothing once a commit retracts it. A head that spells a
+/// layer places what it derives in that layer, here the one its body
+/// binds for each thing: a read naming no layer sees both things, a read
+/// in `session:` only the thing whose head named `session:`, and a read
+/// in the control layer only the other. An inductive head writes into
+/// the layer its body binds too (`retract_assert_tests`).
 async fn hinted_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1122,10 +1112,14 @@ async fn hinted_scenario<S: PeerSpace>(
         } else {
             "installed"
         };
-        for layer in [None, Some(&own), Some(&control)] {
+        for (layer, expected) in [
+            (None, both.clone()),
+            (Some(&own), vec![here.clone()]),
+            (Some(&control), vec![there.clone()]),
+        ] {
             assert_eq!(
                 hinted_in(&stack, session, layer, laid).await?,
-                both,
+                expected,
                 "{hint:?} {at}: read in {layer:?}"
             );
         }
@@ -1173,7 +1167,7 @@ async fn it_derives_a_head_in_a_layer_its_body_binds_on_a_filesystem_branch() ->
 /// A rule concluding `x` and `u`, two fields of `log/x`, from `p/c` and
 /// `p/b` of `this`, each field read in the layer `layers` gives it, in
 /// any layer with none, and its head fields named `names`.
-fn twice_headed(layers: [Option<&str>; 2], names: [&str; 2]) -> Result<DeductiveRule> {
+fn twice_headed(layers: [Option<&str>; 2], names: [&str; 2]) -> Result<DeductiveRuleDescriptor> {
     let var = |name: &str| serde_json::json!({ "?": { "name": name } });
     let field = |layer: Option<&str>| {
         let mut field = serde_json::json!({ "the": "log/x", "as": "entity:" });
@@ -1193,7 +1187,7 @@ fn twice_headed(layers: [Option<&str>; 2], names: [&str; 2]) -> Result<Deductive
             "where": { "this": var("this"), "a": var(x), "b": var(u) }
         }]
     }))?;
-    Ok(rule.compile()?)
+    Ok(rule)
 }
 
 /// What a read of `rule`'s conclusion answers on `stack`, laid over it.
@@ -1225,6 +1219,12 @@ async fn concluded<S: PeerSpace>(
 /// as `main` refuses it, in every spelling, a field read in a layer or
 /// none, and from the body it is stored in. Read as one field, the two
 /// would come back equal, which is no row the rule derives.
+///
+/// Two fields in one layer, or both in none, write one cell of a relation
+/// of cardinality one with two values, and a head of writes refuses that
+/// as it compiles (`TypeError::ConflictingWrites`), so there is no body of
+/// it to read; one `main` stored, in the format before writes, reads back
+/// refused (`BodyError::IllTyped`), and nothing derives from it.
 async fn twice_headed_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1249,7 +1249,34 @@ async fn twice_headed_scenario<S: PeerSpace>(
         [Some("control:"), None],
     ] {
         for names in [["x", "u"], ["q", "a"]] {
-            let rule = twice_headed(layers, names)?;
+            let descriptor = twice_headed(layers, names)?;
+            if layers[0] == layers[1] {
+                let refused = descriptor.clone().compile();
+                assert!(
+                    matches!(
+                        &refused,
+                        Err(TypeError::ConflictingWrites { the, .. }) if the == "log/x"
+                    ),
+                    "{layers:?} {names:?}: {refused:?}"
+                );
+                /// A body `main` stored: the descriptor beside its format.
+                #[derive(serde::Serialize)]
+                struct Envelope<T> {
+                    format: u64,
+                    rule: T,
+                }
+                let earlier = serde_ipld_dagcbor::to_vec(&Envelope {
+                    format: PATTERN_FORMAT,
+                    rule: &descriptor,
+                })?;
+                let read = DeductiveRule::read(&earlier);
+                assert!(
+                    matches!(&read, Err(BodyError::IllTyped(_))),
+                    "{layers:?} {names:?} stored: {read:?}"
+                );
+                continue;
+            }
+            let rule = descriptor.compile()?;
             let stored = DeductiveRule::decode(&rule.encode()).map_err(anyhow::Error::msg)?;
             for (read, rule) in [("written", &rule), ("stored", &stored)] {
                 let refused = concluded(&stack, session, rule).await;

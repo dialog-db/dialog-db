@@ -40,7 +40,7 @@ use crate::concept::query::ConceptQuery;
 use crate::constraint::{Constraint, Equality};
 use crate::corpus::{Composite, CompositeError, CompositeKind, Value};
 use crate::error::EvaluationError;
-use crate::proposition::Proposition;
+use crate::proposition::{Proposition, shaped};
 use crate::selection::{Match, Selection};
 use crate::term::{Term, buffer};
 use crate::try_stream;
@@ -580,12 +580,15 @@ impl Pattern {
 /// Match a pattern that is a term against a value: a constant by the
 /// value it reads as, as a scan matches one, and a variable by binding
 /// it, which a variable bound to another value, or typed for another,
-/// refuses. Inside a map or a list a leaf is matched more narrowly
-/// (`Pattern::take_apart`).
+/// refuses. A blank binds nothing, and takes only a value its type, where
+/// it has one, reads, as a variable of that type does. Inside a map or a
+/// list a leaf is matched more narrowly (`Pattern::take_apart`).
 fn unify_leaf(term: &Term<Any>, value: &Value, row: &mut Match) -> bool {
     match term {
         Term::Constant(constant) => value == constant || value.reads_as(constant),
-        Term::Variable { name: None, .. } => true,
+        Term::Variable { name: None, .. } => term
+            .kind()
+            .is_none_or(|kind| kind.admits(value) || kind.view(value.clone()).is_some()),
         variable => row.bind(variable, value.clone()).is_ok(),
     }
 }
@@ -987,6 +990,7 @@ pub(crate) fn holds_shape(proposition: &Proposition) -> bool {
         Proposition::Constraint(Constraint::Equality(equality)) => {
             equality.this.is_composite() || equality.is.is_composite()
         }
+        Proposition::Shaped(_) => true,
         _ => false,
     }
 }
@@ -1026,20 +1030,46 @@ pub(crate) fn held<'a>(premises: impl IntoIterator<Item = &'a Premise>) -> Optio
 /// which two premises cannot say, and its concept takes its own
 /// parameters apart when it runs (see
 /// [`ConceptQuery`](crate::ConceptQuery)).
+///
+/// A shaped premise (see [`shaped`](crate::proposition::shaped)) is
+/// lowered alike: an attribute read or a formula reads the whole in its
+/// cell, the equality with the pattern beside it, and a read by key
+/// reads its collection's domain with the key split off it.
 pub(crate) fn lower(premises: Vec<Premise>) -> Vec<Premise> {
+    lower_with(premises, Lowering::Every, &mut 0)
+}
+
+/// Which premises [`lower_with`] lowers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lowering {
+    /// Concept premises holding a pattern, and shaped premises.
+    Every,
+    /// Concept premises holding a pattern alone: a rule keeps its shaped
+    /// premises as written for its identity and its body.
+    Concepts,
+}
+
+/// [`lower`] of the premises `which` names, each whole of a pattern
+/// that holds a blank numbered on from `number`, so two passes over one
+/// body number them apart.
+pub(crate) fn lower_with(
+    premises: Vec<Premise>,
+    which: Lowering,
+    number: &mut u64,
+) -> Vec<Premise> {
     if !premises.iter().any(|premise| {
         matches!(premise, Premise::Assert(Proposition::Concept(query)) if query.terms.has_shapes())
+            || (which == Lowering::Every && shaped::lowers(premise))
     }) {
         return premises;
     }
-    let mut number = 0u64;
     let mut lowered = Vec::with_capacity(premises.len() + 1);
     for premise in premises {
         match premise {
             Premise::Assert(Proposition::Concept(query)) if query.terms.has_shapes() => {
                 let (terms, shapes) = query.terms.lowered_by(|| {
-                    number += 1;
-                    number
+                    *number += 1;
+                    *number
                 });
                 lowered.push(Premise::Assert(Proposition::Concept(ConceptQuery {
                     predicate: query.predicate,
@@ -1051,6 +1081,15 @@ pub(crate) fn lower(premises: Vec<Premise>) -> Vec<Premise> {
                         shape.pattern.as_ref().clone(),
                     ))));
                 }
+            }
+            Premise::Assert(Proposition::Shaped(shaped)) if which == Lowering::Every => {
+                shaped.lower(
+                    &mut || {
+                        *number += 1;
+                        *number
+                    },
+                    &mut lowered,
+                );
             }
             other => lowered.push(other),
         }

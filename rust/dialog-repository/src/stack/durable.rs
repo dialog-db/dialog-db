@@ -111,18 +111,36 @@ async fn cell(
     of: &Entity,
     store: &dyn TreeEnv,
 ) -> Result<Vec<(Value, Vec<Version>)>, DialogCorpusError> {
+    Ok(claims(archive, root, the, Some(of), store)
+        .await?
+        .into_iter()
+        .map(|(_, value, versions)| (value, versions))
+        .collect())
+}
+
+/// The claims of `the` that `root` holds, of `of` alone or, with none,
+/// of every entity, each with its entity and the versions of the commits
+/// that wrote it: one range of the attribute index, read through `store`.
+pub(crate) async fn claims(
+    archive: &ArchiveScope,
+    root: &TreeReference,
+    the: &Relation,
+    of: Option<&Entity>,
+    store: &dyn TreeEnv,
+) -> Result<Vec<(Entity, Value, Vec<Version>)>, DialogCorpusError> {
     let tree = Index::at(
         Subject::from(archive.subject().clone()),
         NodeHash::from(*root.hash()),
     );
-    let start = <AttributeKey<Key> as dialog_corpus::KeyViewConstruct>::min()
-        .set_attribute(AttributeKeyPart::from(the))
-        .set_entity(EntityKeyPart::from(of))
-        .into_key();
-    let end = <AttributeKey<Key> as dialog_corpus::KeyViewConstruct>::max()
-        .set_attribute(AttributeKeyPart::from(the))
-        .set_entity(EntityKeyPart::from(of))
-        .into_key();
+    let mut start = <AttributeKey<Key> as dialog_corpus::KeyViewConstruct>::min()
+        .set_attribute(AttributeKeyPart::from(the));
+    let mut end = <AttributeKey<Key> as dialog_corpus::KeyViewConstruct>::max()
+        .set_attribute(AttributeKeyPart::from(the));
+    if let Some(of) = of {
+        start = start.set_entity(EntityKeyPart::from(of));
+        end = end.set_entity(EntityKeyPart::from(of));
+    }
+    let (start, end) = (start.into_key(), end.into_key());
     let storage = store;
     let entries = tree.stream_range(start..=end, &storage);
     futures_util::pin_mut!(entries);
@@ -142,7 +160,7 @@ async fn cell(
                 }
                 Err(error) => return Err(error),
             };
-            claims.push((fact.is, datum.versions().copied().collect()));
+            claims.push((fact.of, fact.is, datum.versions().copied().collect()));
         }
     }
     Ok(claims)
@@ -150,7 +168,7 @@ async fn cell(
 
 /// The standing `versions` bring to the cardinality-one election, as
 /// [`FactView::standing`](dialog_corpus::FactView::standing) computes it.
-fn standing(versions: &[Version]) -> Option<(Edition, [u8; 32])> {
+pub(crate) fn standing(versions: &[Version]) -> Option<(Edition, [u8; 32])> {
     versions
         .iter()
         .map(|version| (version.edition, make_reference(version.key_bytes())))
@@ -202,6 +220,22 @@ fn tree_reference(text: &str) -> Option<TreeReference> {
 /// layer's pointer returns.
 pub(crate) fn elected(claims: &[Pointed]) -> Option<&Pointed> {
     claims.iter().max_by_key(|claim| claim.standing)
+}
+
+/// The revision `root`, a primary's tree, points `layer` at: the claim
+/// of its pointer `last` elects, read out of the tree it names. `None`
+/// when the tree points the layer nowhere.
+pub(crate) async fn pointer_at(
+    archive: &ArchiveScope,
+    root: &TreeReference,
+    layer: &Entity,
+    store: &dyn TreeEnv,
+) -> Result<Option<Revision>, CommitError> {
+    let claims = pointed(archive, root, layer, store).await?;
+    match elected(&claims) {
+        Some(claim) => Ok(Some(revision_of(archive, claim, store).await?)),
+        None => Ok(None),
+    }
 }
 
 /// The revision `pointed` names, read out of its tree: the record the
@@ -460,18 +494,20 @@ impl Durables {
         primary: Option<&Revision>,
         env: &Env,
     ) -> Result<Pinned, CommitError> {
-        let store = erased(env);
+        self.resolve_in(primary, erased(env)).await
+    }
+
+    /// [`resolve`](Self::resolve), reading through `store`.
+    async fn resolve_in(
+        &self,
+        primary: Option<&Revision>,
+        store: &dyn TreeEnv,
+    ) -> Result<Pinned, CommitError> {
         let archive = self.archive();
         let mut revisions = Vec::with_capacity(self.layers.len());
         for layer in &self.layers {
             let revision = match primary {
-                Some(primary) => {
-                    let claims = pointed(&archive, &primary.tree, layer, store).await?;
-                    match elected(&claims) {
-                        Some(claim) => Some(revision_of(&archive, claim, store).await?),
-                        None => None,
-                    }
-                }
+                Some(primary) => pointer_at(&archive, &primary.tree, layer, store).await?,
                 None => None,
             };
             revisions.push(revision);
@@ -482,15 +518,48 @@ impl Durables {
         })
     }
 
-    /// Read where `primary` points the layers, and hold it.
+    /// Read where `primary` points the layers, and hold it. Answers
+    /// whether a layer now stands somewhere other than it was held at.
     pub(crate) async fn refresh<Env: TreeEnv>(
         &self,
         primary: Option<&Revision>,
         env: &Env,
-    ) -> Result<(), CommitError> {
+    ) -> Result<bool, CommitError> {
         let pinned = self.resolve(primary, env).await?;
-        self.set(pinned);
-        Ok(())
+        let mut held = self.pinned.write();
+        let moved = held.revisions != pinned.revisions;
+        *held = pinned;
+        Ok(moved)
+    }
+
+    /// Where `primary` points the layers: as held, when they were read
+    /// at `primary`; read again otherwise, and held unless another
+    /// reader or a dispatch held them somewhere else meanwhile. Answers
+    /// it with whether holding it moved a layer. A read of the layers
+    /// at the head they were read at costs a comparison of two trees and
+    /// a copy of the revisions; only a head that moved under the stack,
+    /// through another stack or another handle, reads a pointer.
+    pub(crate) async fn at(
+        &self,
+        primary: Option<&Revision>,
+        store: &dyn TreeEnv,
+    ) -> Result<(Pinned, bool), CommitError> {
+        let at = primary.map(|head| head.tree.clone());
+        let seen = {
+            let held = self.pinned.read();
+            if self.layers.is_empty() || held.at == at {
+                return Ok((held.clone(), false));
+            }
+            held.at.clone()
+        };
+        let pinned = self.resolve_in(primary, store).await?;
+        let mut held = self.pinned.write();
+        if held.at != seen {
+            return Ok((pinned, false));
+        }
+        let moved = held.revisions != pinned.revisions;
+        *held = pinned.clone();
+        Ok((pinned, moved))
     }
 }
 
@@ -554,6 +623,17 @@ impl DurableLayer {
     /// The layer at the pinned revision, as a line a read sees.
     pub(crate) fn source(&self) -> Source {
         Source::detached(self.line.clone(), self.revision.clone())
+    }
+
+    /// Where `primary`, the tree of a commit of the primary, points the
+    /// layer (see [`pointer_at`]).
+    pub(crate) async fn pointed_by<Env: TreeEnv>(
+        &self,
+        primary: &TreeReference,
+        env: &Env,
+    ) -> Result<Option<Revision>, CommitError> {
+        let archive = ArchiveScope::new(self.line.subject());
+        pointer_at(&archive, primary, &self.layer, erased(env)).await
     }
 
     /// The layer at `base`, as a commit on it builds on.

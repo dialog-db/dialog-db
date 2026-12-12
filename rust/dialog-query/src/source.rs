@@ -15,6 +15,22 @@ impl Command for SelectRules {
     type Output = Result<ConceptRules, EvaluationError>;
 }
 
+/// Command asking whether some rule may derive a relation: `false` only
+/// when no rule the environment holds derives it, so a read of the
+/// relation is the facts written under it and asks for no rules.
+///
+/// An environment answers from what it keeps beside its rules: the
+/// relations its rules derive, gathered when its rule set is and kept
+/// as long as that set stands, so asking touches no storage while the
+/// rules are unchanged. `true` sends the read to [`SelectRules`], which
+/// may still find no rule (one that does not compile, say).
+pub struct DerivesRelation;
+
+impl Command for DerivesRelation {
+    type Input = dialog_corpus::Relation;
+    type Output = Result<bool, EvaluationError>;
+}
+
 #[cfg(test)]
 pub(crate) mod test {
     use super::*;
@@ -141,6 +157,13 @@ pub(crate) mod test {
     impl Provider<SelectRules> for TestEnv<'_> {
         async fn execute(&self, input: ConceptDescriptor) -> Result<ConceptRules, EvaluationError> {
             self.rules.acquire(&input)
+        }
+    }
+
+    #[dialog_capability::provider]
+    impl Provider<DerivesRelation> for TestEnv<'_> {
+        async fn execute(&self, input: dialog_corpus::Relation) -> Result<bool, EvaluationError> {
+            self.rules.derives_relation(&input)
         }
     }
 

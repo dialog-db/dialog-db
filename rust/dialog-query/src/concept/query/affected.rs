@@ -59,7 +59,7 @@ use crate::proposition::Proposition;
 use crate::query::{Body, about_head};
 use crate::rule::deductive::DeductiveRule;
 use crate::selection::{Binding, Match};
-use crate::source::SelectRules;
+use crate::source::{DerivesRelation, SelectRules};
 use crate::term::Term;
 use crate::types::Any;
 use crate::{Entity, Environment, Value};
@@ -382,21 +382,23 @@ where
 {
     let states = States { before, after };
     let changes = changes_of(asserted, retracted);
+    let derived = derived_reads(body.premises(), states.after).await?;
     let targets: Vec<ConceptDescriptor> = body
         .premises()
         .iter()
         .filter_map(concept_premise)
         .map(|(query, _)| query.predicate.clone())
+        .chain(derived.iter().map(|read| read.concept.clone()))
         .collect();
     let Some(affected) = reached(targets, &changes, &states).await? else {
         return Ok(None);
     };
-    if body.is_entity_local() {
+    if body.is_entity_local() && derived.is_empty() {
         let mut heads = Heads::default();
         local_heads(body.premises(), &changes, &mut heads);
         return Ok(Some(heads.into_union()));
     }
-    Ok(body_heads(body, &changes, &affected, &states)
+    Ok(body_heads(body, &derived, &changes, &affected, &states)
         .await?
         .map(Heads::into_union))
 }
@@ -433,8 +435,9 @@ where
     Env: crate::Scope<'a>,
     Before: Fn() -> Option<&'a Env> + ConditionalSync,
 {
-    // Collect the reachable concepts and their resolved rules.
-    let mut rules_of: HashMap<Entity, Vec<DeductiveRule>> = HashMap::new();
+    // Collect the reachable concepts and their resolved rules, each
+    // with the reads of derived relations its attribute premises make.
+    let mut rules_of: HashMap<Entity, Vec<(DeductiveRule, Vec<DerivedRead>)>> = HashMap::new();
     let mut targets_of: HashMap<Entity, BTreeSet<Entity>> = HashMap::new();
     let mut queue = roots;
     while let Some(descriptor) = queue.pop() {
@@ -446,15 +449,24 @@ where
         if bundle.recursion().is_some() {
             return Ok(None);
         }
-        let rules: Vec<DeductiveRule> = bundle.rules().cloned().collect();
+        let mut rules = Vec::new();
         let mut targets = BTreeSet::new();
-        for rule in &rules {
+        for rule in bundle.rules() {
             for premise in rule.analysis().premises() {
                 if let Some((query, _)) = concept_premise(premise) {
                     targets.insert(query.predicate.this());
                     queue.push(query.predicate.clone());
                 }
             }
+            let mut derived = derived_reads(&rule.analysis().premises, states.after).await?;
+            // The relation's own read of what is stored under it reaches
+            // its heads by the facts changed, as any attribute read does.
+            derived.retain(|read| read.concept.this() != entity);
+            for read in &derived {
+                targets.insert(read.concept.this());
+                queue.push(read.concept.clone());
+            }
+            rules.push((rule.clone(), derived));
         }
         targets_of.insert(entity.clone(), targets);
         rules_of.insert(entity, rules);
@@ -481,12 +493,12 @@ where
         }
         for entity in &ready {
             let mut heads = Heads::default();
-            for rule in &rules_of[entity] {
-                if rule.analysis().is_entity_local() {
+            for (rule, derived) in &rules_of[entity] {
+                if rule.analysis().is_entity_local() && derived.is_empty() {
                     local_heads(&rule.analysis().premises, changes, &mut heads);
                     continue;
                 }
-                match body_heads(Body::of(rule), changes, &affected, states).await? {
+                match body_heads(Body::of(rule), derived, changes, &affected, states).await? {
                     Some(found) => {
                         heads.before.extend(found.before);
                         heads.after.extend(found.after);
@@ -587,12 +599,21 @@ fn reading_attribute<'r>(
     let attribute = Value::from(Relation::from(fact.the.clone()));
     premises.iter().filter_map(move |premise| {
         let slots = attribute_premise(premise)?;
-        slots
-            .the
-            .as_constant()
-            .is_none_or(|value| *value == attribute)
-            .then_some(slots.bind)
+        reads_relation(slots.the, &attribute).then_some(slots.bind)
     })
+}
+
+/// Whether a premise's attribute slot `the` reads facts of
+/// `attribute`: a constant naming it, or a variable its kind admits.
+/// A variable is refined where the premise reads a keyed collection,
+/// to the symbols under the collection's domain of its key's shape
+/// ([`The::kind`](crate::attribute::The::kind)); a fact of any other
+/// relation is none of its entries.
+fn reads_relation(the: &Term<Relation>, attribute: &Value) -> bool {
+    match the.as_constant() {
+        Some(value) => value == attribute,
+        None => the.kind().is_none_or(|kind| kind.admits(attribute)),
+    }
 }
 
 /// The concept application of a premise, and whether it is negated.
@@ -612,6 +633,7 @@ fn concept_premise(premise: &Premise) -> Option<(&ConceptQuery, bool)> {
 /// already-computed affected heads, side by side.
 async fn body_heads<'a, Env, Before>(
     body: Body<'_>,
+    derived: &[DerivedRead],
     changes: &[Change<'_>],
     affected: &HashMap<Entity, Heads>,
     states: &States<'a, Env, Before>,
@@ -631,6 +653,13 @@ where
         if let Some(Slots { the, of, is, bind }) = attribute_premise(premise) {
             for change in changes {
                 let fact = change.fact;
+                let attribute = Value::from(Relation::from(fact.the.clone()));
+                // A fact of a relation the premise does not read binds
+                // nothing into it: a keyed collection's premise reads
+                // its domain's entries alone.
+                if !reads_relation(the, &attribute) {
+                    continue;
+                }
                 let mut matched = Match::new();
                 let mut scope = Environment::new();
                 if !bind_slot(
@@ -638,7 +667,7 @@ where
                     &mut scope,
                     the.as_constant(),
                     the.name(),
-                    Value::from(Relation::from(fact.the.clone())),
+                    attribute,
                 ) {
                     continue;
                 }
@@ -713,7 +742,94 @@ where
         }
     }
 
+    // An attribute premise reading a relation rules derive: beside the
+    // facts written under it, matched above, a change reaches it through
+    // the rules, as it reaches a concept premise. Each head the relation's
+    // concept is affected at is bound into the premise's entity and
+    // joined sideways, on the side the derivation through the premise is
+    // on, or on both for an optional read.
+    for read in derived {
+        let Some(target_heads) = affected.get(&read.concept.this()) else {
+            return Ok(None);
+        };
+        let Some(Slots { of, bind, .. }) = attribute_premise(&premises[read.premise]) else {
+            return Ok(None);
+        };
+        for (target_side, entities) in target_heads.sides() {
+            let sides = match bind {
+                Bind::Exact { negated } => vec![target_side.derivation(negated)],
+                Bind::Optional => vec![Side::Before, Side::After],
+            };
+            for entity in entities {
+                let mut matched = Match::new();
+                let mut scope = Environment::new();
+                if !bind_slot(
+                    &mut matched,
+                    &mut scope,
+                    of.as_constant(),
+                    of.name(),
+                    Value::Entity(entity.clone()),
+                ) {
+                    continue;
+                }
+                for side in &sides {
+                    let Some(env) = states.on(*side) else {
+                        return Ok(None);
+                    };
+                    match sideways_heads(body, matched.clone(), &scope, env).await? {
+                        Some(found) => heads.on(*side).extend(found),
+                        None => return Ok(None),
+                    }
+                }
+            }
+        }
+    }
+
     Ok(Some(heads))
+}
+
+/// The read of its relation's attribute concept an attribute premise
+/// makes when some rule may derive the relation: the premise, by its
+/// position in the body, and the concept whose affected heads reach it.
+struct DerivedRead {
+    premise: usize,
+    concept: ConceptDescriptor,
+}
+
+/// The attribute premises of `premises` that read a relation some rule
+/// the environment holds may derive ([`DerivesRelation`]), each as the
+/// read of the relation's attribute concept the premise makes
+/// ([`AttributeQuery::relation_read`](crate::AttributeQuery)). A read of
+/// written facts alone, and one whose relation is a variable, are none.
+async fn derived_reads<'a, Env>(
+    premises: &[Premise],
+    env: &'a Env,
+) -> Result<Vec<DerivedRead>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let mut reads = Vec::new();
+    for (at, premise) in premises.iter().enumerate() {
+        let query = match premise {
+            Premise::Assert(Proposition::Attribute(query))
+            | Premise::Unless(Negation(Proposition::Attribute(query))) => &**query,
+            Premise::Assert(Proposition::OptionalAttribute(query)) => query.query(),
+            _ => continue,
+        };
+        let Some((read, _)) = query.relation_read() else {
+            continue;
+        };
+        let Term::Constant(Value::Symbol(relation)) = query.the() else {
+            continue;
+        };
+        if Provider::<DerivesRelation>::execute(env, relation.clone()).await? {
+            reads.push(DerivedRead {
+                premise: at,
+                concept: read.predicate,
+            });
+        }
+    }
+    Ok(reads)
 }
 
 /// Bind one premise slot from a changed value. A constant slot
@@ -1288,6 +1404,83 @@ mod tests {
             affected_entities(&labelled, &[retagged], &[], &env, || Some(&env)).await?,
             Some(BTreeSet::from([doc])),
             "a tag change reaches the document linking to it"
+        );
+        Ok(())
+    }
+
+    /// A premise reading a keyed collection's entries reads its own
+    /// domain's facts alone. Its attribute slot is a variable, refined
+    /// to the symbols under the domain; a fact of another relation, the
+    /// title of a todo the list holds, is no entry of the list, and is
+    /// not bound into it as one (the todo taken for a list, its title for
+    /// the todo), which failed the recomputation with `Cannot assign
+    /// variable`. An entry of the domain is bound into it and reaches the
+    /// list holding it.
+    #[dialog_common::test]
+    async fn it_binds_a_change_into_a_keyed_read_only_from_its_domain() -> anyhow::Result<()> {
+        use crate::rule::DeductiveRuleDescriptor;
+
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let list = Entity::new()?;
+        let todo = Entity::new()?;
+        branch
+            .transaction()
+            .assert(the!("test.list.item/a").of(list.clone()).is(todo.clone()))
+            .assert(
+                the!("test.todo/title")
+                    .of(todo.clone())
+                    .is("Bread".to_string()),
+            )
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+
+        let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "title": { "the": "test.list/titled", "as": "text:" } } },
+            "when": [
+                {
+                    "assert": { "the": { "domain": "test.list.item", "keyed": "dictionary" },
+                                "cardinality": "many" },
+                    "where": { "of": { "?": { "name": "this" } },
+                               "key": { "?": { "name": "key" } },
+                               "is": { "?": { "name": "todo" } } }
+                },
+                {
+                    "assert": { "the": "test.todo/title", "cardinality": "one" },
+                    "where": { "of": { "?": { "name": "todo" } },
+                               "is": { "?": { "name": "title" } } }
+                }
+            ]
+        }))?;
+        let rule = rule.compile()?;
+        let titled = rule.conclusion().clone();
+        let mut registry = RuleRegistry::new();
+        registry.register(rule)?;
+        let env = TestEnv::new(&branch, &operator, registry);
+
+        let retitled = Fact {
+            the: "test.todo/title".parse()?,
+            of: todo.clone(),
+            is: Value::String("Bread".to_string()),
+        };
+        let reached = affected_entities(&titled, &[retitled], &[], &env, || Some(&env)).await?;
+        assert!(
+            reached.as_ref().is_some_and(|heads| !heads.contains(&todo)),
+            "a title is no entry of a list, and its todo no list: {reached:?}"
+        );
+
+        let entry = Fact {
+            the: "test.list.item/a".parse()?,
+            of: list.clone(),
+            is: Value::Entity(todo.clone()),
+        };
+        assert_eq!(
+            affected_entities(&titled, &[entry], &[], &env, || Some(&env)).await?,
+            Some(BTreeSet::from([list])),
+            "an entry of the domain reaches the list holding it"
         );
         Ok(())
     }

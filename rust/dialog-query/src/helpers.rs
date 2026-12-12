@@ -81,7 +81,7 @@ use tracing_subscriber::registry::LookupSpan;
 use ::dialog_query::concept::query::ConceptRules;
 use ::dialog_query::error::EvaluationError;
 use ::dialog_query::recall::{BodyMemo, Memo};
-use ::dialog_query::source::SelectRules;
+use ::dialog_query::source::{DerivesRelation, SelectRules};
 use ::dialog_query::{Concept, ConceptDescriptor, Entity, Output, Query, RuleRegistry, Term};
 
 /// Attribute markers backing the [`Stuff`] concept. Each derives the
@@ -556,6 +556,13 @@ where
 impl<Env: ConditionalSync> Provider<SelectRules> for JoinEnv<'_, Env> {
     async fn execute(&self, input: ConceptDescriptor) -> Result<ConceptRules, EvaluationError> {
         self.rules.acquire(&input)
+    }
+}
+
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<DerivesRelation> for JoinEnv<'_, Env> {
+    async fn execute(&self, input: dialog_corpus::Relation) -> Result<bool, EvaluationError> {
+        self.rules.derives_relation(&input)
     }
 }
 

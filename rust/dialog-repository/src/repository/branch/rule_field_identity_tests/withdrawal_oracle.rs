@@ -26,7 +26,9 @@
 //! which is left under its identity, and nothing else: the rule this
 //! release gives the entity fires exactly when a body of it is left and
 //! no bytes that are no rule are (the upgrade leaves those, and a rule
-//! beside them does not fire), and a second upgrade finds nothing.
+//! beside them does not fire), an entity holding such bytes keeps every
+//! fact but the bodies the upgrade moves away from it, and a second
+//! upgrade finds nothing.
 //!
 //! A commit asserting the body of the rule reading in `control:` or
 //! `archive:` under the entity, which that body does not hash to, is
@@ -656,7 +658,21 @@ async fn run<S: PeerSpace>(
         facts.sort_by_key(|fact| format!("{fact:?}"));
         facts
     } else if control_left || archive_left {
-        Vec::new()
+        if expected.junk {
+            // An entity holding bytes that are no rule keeps every fact
+            // but the bodies the upgrade moves away from it.
+            let mut facts: Vec<(String, Value)> = expected
+                .committed
+                .iter()
+                .filter(|(the, _)| *the != source)
+                .cloned()
+                .collect();
+            facts.push((source.clone(), Value::Bytes(JUNK.to_vec())));
+            facts.sort_by_key(|fact| format!("{fact:?}"));
+            facts
+        } else {
+            Vec::new()
+        }
     } else {
         expected.committed.clone()
     };

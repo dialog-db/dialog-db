@@ -148,21 +148,17 @@ impl SyncStack<'_> {
                     .await
                     .map_err(CommitError::from)?;
                 let ours = before.revisions.get(at).cloned().flatten();
-                merged.merge(Box::pin(merge(durables, layer, &claims, ours.as_ref(), env)).await?);
+                merged.merge(Box::pin(merge(&durables, layer, &claims, ours.as_ref(), env)).await?);
             }
         }
         stack.repoint(env).await?;
         // One dispatch writes the merged pointers and records, in
         // `session:`, the revisions the pull moved; with no pointer to
-        // write, it runs only when a revision moved, to record it.
+        // write, it runs only when a revision moved, to record it. The
+        // stack then holds the layers where the merged pointers name
+        // them: a dispatch reads back the pointers it writes itself.
         if !merged.is_empty() || stack.unrecorded() {
-            let repointed = !merged.is_empty();
             Box::pin(stack.assert(merged).perform(env)).await?;
-            // The merged pointers were written as facts of the primary,
-            // not by a write into the layers: read them back.
-            if repointed {
-                durables.refresh(primary.revision().as_ref(), env).await?;
-            }
         }
         if !primary.pushes().is_empty() {
             Box::pin(primary.push().pointing(layers).perform(env)).await?;

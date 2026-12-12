@@ -459,3 +459,39 @@ same account with `retired-at` left blank by its author
 rule concluding `account.view/name` (`optional_left_blank`) and an
 inductive rule asserting `account.copy/name`
 (`optional_left_blank_induced`), captured the same way.
+
+# Fixtures of rules typed with bit masks
+
+`main-625cb31-types.json` is a sample of what `main` at `625cb31`, the
+release before named types, stores for rules over one attribute,
+`demo.t/value`, concluding `demo.t/kept`. The rules are a `type`
+constraint, a typed premise, and a `type` constraint under `unless`, over
+every single type, sets of types, sized views, numeric intervals (whole,
+fractional, wide and infinite bounds, in and out of order), text and
+symbol intervals, prefixes, name shapes and conformance. Beside them sit
+the comparisons and equalities `main` reads untyped, and a
+`boolean/not`. Each record holds the body `main` stored, the entity it
+stored it under, and the rows (each value's `Debug`, sorted) the rule
+derived on `main` from the values `../../rule_type_corpus_tests.rs`
+lists. Each record also has a `class`: what `Branch::upgrade_rules` on this
+release does with it (`moved` under its identity, `kept` where it is,
+or `undecodable`). The conclusion entity is the same for every rule, as
+are its indexes (`dialog.rule/derives` `on:demo.t/kept`,
+`dialog.rule/reads` `on:demo.t/value`).
+
+The full corpus, 2039 rules, was captured from a checkout of `625cb31`.
+A test there compiled every rule shape with `main`'s own
+`Type` constructors (`with_interval`, `with_prefix`, `with_name_shape`,
+`with_conformance`, serialized in their derived form), installed it with
+the values, and wrote one JSON line per rule. A run of this
+release over all 2039 moved 1858, kept 37 and listed 144 as
+undecodable, and no upgrade failed; every rule moved or kept derived
+the rows it derived on `main`. Of the 108 bounded by an infinity, the
+54 bounded by the infinity at the end of their side (`<= inf`,
+`< inf`) moved, as the type without that bound, and the 54 bounded at
+or past it from below (`>= inf`, `> inf`) are undecodable. The sample keeps one rule per
+class, rule kind and refinement kind, and per named type or comparison
+operator, plus the rules a review found failing the upgrade
+(`uint < SignedInt(0)`, `uint < Float(0.0)`) and the infinite bounds
+of each kind (`int <= inf`, `float < inf`, `uint? <= inf`, which move,
+and `float >= inf`, `float > inf`, which do not), 111 in all.

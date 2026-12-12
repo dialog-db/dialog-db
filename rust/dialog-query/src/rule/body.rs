@@ -2,8 +2,30 @@
 //! envelope that names the format it is written in.
 //!
 //! ```text
-//! { "format": 5, "rule": { "deduce": ..., "when": [...] } }
+//! { "format": 6, "rule": { "deduce": writes, "when": [...] } }
 //! ```
+//!
+//! Format 6 holds a rule whose head is a set of writes (see
+//! [`write`](crate::rule::write)): `{"deduce": writes, when, unless}` or
+//! `{"induce": {assert, retract}, when, unless}`, a concept's writes
+//! spelled as its fields. Every rule an author
+//! compiles is written in it, a rule that holds a pattern or not, and it
+//! is read strictly, as formats 4 and 5 are. A release before it refuses
+//! such a body by the number of its format, and the rule is inert there.
+//! A format 6 body may hold a pattern in an attribute premise's `is`, a
+//! formula's cell and a write's `is`, a blank as a retraction's value,
+//! and a `key` in an attribute premise over a keyed collection (see
+//! [`shaped`](crate::proposition::shaped)): format 6 is unreleased, so
+//! it holds them in place, and a build of it from before refuses each.
+//!
+//! Formats 4 and 5 held a rule whose head was one concept of one
+//! entity, `this`, under `deduce`, `assert!` or `retract!`. Both are
+//! still read and mean what they meant: such a rule is a set of writes
+//! of one entity, one write per field of the concept. Its identity is
+//! that of the set of writes, which is not the entity the earlier
+//! release stored it under, so it is inert until `Branch::upgrade_rules`
+//! reinstalls it, in format 6, under its identity. The rest of this
+//! documentation tells formats 0 to 5 apart.
 //!
 //! Format 5 is format 4 with a pattern where a parameter stands: a map
 //! or a list of terms, written under `match` (see
@@ -16,6 +38,19 @@
 //! is refused by such a release, by the number of its format, and is
 //! inert there. A body in a format below 5 that holds a pattern is not
 //! one any release wrote, and is refused when it is decoded.
+//!
+//! A type, of a typed variable or of the `type` constraint, is written
+//! by the names of its members (see
+//! [`wire`](crate::type_system::wire)), in formats 4 and 5 alike. The
+//! release before wrote it there as the bit mask of the query's type
+//! lattice, `{"primitive": {"bits": 2}}`, and that spelling is still
+//! read, in every format, as the type it was. No format number tells the
+//! two apart, and none needs to: the spelling is part of the rule's
+//! identity, so a body holding bits is under an entity that is not its
+//! identity now, and is inert until `Branch::upgrade_rules` reinstalls
+//! it; and the release before refuses the named spelling as a type it
+//! does not know, so a body this release writes is inert there, as a
+//! body in a later format would be.
 //!
 //! Format 4 writes the rule's canonical spelling with each attribute
 //! under its cardinality (`one`, unwritten, or `many`). Format 3 wrote the
@@ -75,12 +110,19 @@ use std::fmt::{Display, Formatter, Result as FmtResult};
 
 mod watch;
 
-/// The latest rule body format this release reads and writes: the one
-/// a rule that holds a pattern is written in.
-pub const FORMAT: u64 = 5;
+/// The latest rule body format this release reads and writes: a rule
+/// whose head is a set of writes.
+pub const FORMAT: u64 = 6;
 
-/// The format a rule that holds no pattern is written in: format 4, as
-/// the release before wrote it.
+/// The format of a rule whose head is a set of writes.
+pub const WRITES_FORMAT: u64 = 6;
+
+/// The format a rule of one concept's head that holds a pattern was
+/// written in.
+pub const PATTERN_FORMAT: u64 = 5;
+
+/// The format a rule of one concept's head that holds no pattern was
+/// written in, and the earliest this release reads strictly.
 pub const TERMS_FORMAT: u64 = 4;
 
 #[derive(Serialize)]
@@ -155,11 +197,37 @@ pub fn format_of(bytes: &[u8]) -> Option<u64> {
     Stamp::of(bytes).format()
 }
 
-/// The format a body is written in: [`FORMAT`] when the rule holds a
-/// pattern, and [`TERMS_FORMAT`] when it holds none.
+/// The format a body of one concept's head is written in:
+/// [`PATTERN_FORMAT`] when the rule holds a pattern, and [`TERMS_FORMAT`]
+/// when it holds none. Only a folding rule, which the engine writes for
+/// itself, is still written so.
 pub fn format_for(holds_pattern: bool) -> u64 {
-    if holds_pattern { FORMAT } else { TERMS_FORMAT }
+    if holds_pattern {
+        PATTERN_FORMAT
+    } else {
+        TERMS_FORMAT
+    }
 }
+
+/// `rule`, a canonical descriptor of a set of writes, as a stored body
+/// in [`WRITES_FORMAT`].
+pub(crate) fn encode_writes<T: Serialize>(rule: &T) -> Option<Vec<u8>> {
+    // Sized for a body of a few premises and writes up front, so the
+    // encoding rarely grows the buffer as it writes.
+    let mut bytes = Vec::with_capacity(BODY_CAPACITY);
+    serde_ipld_dagcbor::to_writer(
+        &mut bytes,
+        &Envelope {
+            format: WRITES_FORMAT,
+            rule,
+        },
+    )
+    .ok()?;
+    Some(bytes)
+}
+
+/// The bytes a body's buffer starts with.
+const BODY_CAPACITY: usize = 512;
 
 /// `rule`, a canonical descriptor, as a stored body in the format
 /// [`format_for`] gives.
@@ -185,13 +253,36 @@ pub(crate) fn check_pattern(
     held: impl FnOnce() -> Option<String>,
 ) -> Result<(), String> {
     match stamp.format() {
-        Some(format) if format < FORMAT => match held() {
+        Some(format) if format < PATTERN_FORMAT => match held() {
             Some(pattern) => Err(format!(
                 "the rule body is in format {format}, which writes no pattern, and holds the pattern {pattern}"
             )),
             None => Ok(()),
         },
         _ => Ok(()),
+    }
+}
+
+/// Refuses a body in a format before the one of a set of writes that
+/// holds a shaped premise (see [`shaped`](crate::proposition::shaped)):
+/// only format 6 writes one.
+pub(crate) fn check_shaped<'a>(
+    stamp: Stamp<'_>,
+    premises: impl IntoIterator<Item = &'a crate::Proposition>,
+) -> Result<(), String> {
+    if stamp.format() == Some(WRITES_FORMAT) {
+        return Ok(());
+    }
+    match premises
+        .into_iter()
+        .find(|premise| matches!(premise, crate::Proposition::Shaped(_)))
+    {
+        Some(premise) => Err(format!(
+            "the rule body is in format {}, which holds no pattern in a cell and no read by key, \
+             and holds {premise}",
+            stamp.format().unwrap_or_default()
+        )),
+        None => Ok(()),
     }
 }
 
@@ -226,12 +317,20 @@ pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
 
 /// [`decode`] of a body whose stamp is read.
 pub(crate) fn decode_stamped<T: DeserializeOwned>(stamp: Stamp<'_>) -> Result<T, String> {
+    decode_up_to(FORMAT, stamp)
+}
+
+/// [`decode_stamped`] by a release that reads up to format `latest`: a
+/// body in a later format is refused by its number, before any of it is
+/// read, as the release before this one, which read up to format 5,
+/// refuses a body in format 6.
+fn decode_up_to<T: DeserializeOwned>(latest: u64, stamp: Stamp<'_>) -> Result<T, String> {
     let bytes = stamp.bytes();
     match stamp.enveloped() {
         None => earlier(|| serde_ipld_dagcbor::from_slice::<T>(bytes)),
-        Some(format) if format > FORMAT => {
+        Some(format) if format > latest => {
             return Err(format!(
-                "the rule body is in format {format}, and this release reads up to {FORMAT}"
+                "the rule body is in format {format}, and this release reads up to {latest}"
             ));
         }
         Some(format) if format >= TERMS_FORMAT => return read_strictly(format, bytes),
@@ -428,12 +527,15 @@ mod tests {
     /// formats 3 and 2 and the bare descriptor of format 0.
     #[dialog_common::test]
     fn it_reads_every_format_up_to_its_own() {
-        for (holds_pattern, format) in [(true, FORMAT), (false, TERMS_FORMAT)] {
+        for (holds_pattern, format) in [(true, PATTERN_FORMAT), (false, TERMS_FORMAT)] {
             let current = encode(holds_pattern, &body()).expect("encodes");
             assert_eq!(format_of(&current), Some(format));
             assert_eq!(decode::<Body>(&current), Ok(body()));
         }
-        assert_eq!((FORMAT, TERMS_FORMAT), (5, 4));
+        assert_eq!((FORMAT, PATTERN_FORMAT, TERMS_FORMAT), (6, 5, 4));
+        let writes = encode_writes(&body()).expect("encodes");
+        assert_eq!(format_of(&writes), Some(WRITES_FORMAT));
+        assert_eq!(decode::<Body>(&writes), Ok(body()));
 
         for earlier in [3, 2] {
             let earlier = encode_as(earlier, &body()).expect("encodes");
@@ -454,6 +556,48 @@ mod tests {
         .expect("encodes");
         let error = decode::<Body>(&later).expect_err("a later format is refused");
         assert!(error.contains(&format!("format {}", FORMAT + 1)), "{error}");
+    }
+
+    /// A body of a set of writes, in format 6, read by a release that
+    /// reads up to format 5, as the release before this one does, is
+    /// refused by the number of its format, deductive and inductive
+    /// alike, and not read as a rule of the earlier spelling: the rule is
+    /// inert there.
+    #[dialog_common::test]
+    fn a_body_of_writes_is_refused_by_a_release_that_reads_up_to_format_5() {
+        use crate::rule::InductiveRuleDescriptor;
+        use crate::rule::deductive::descriptor::DeductiveRuleDescriptor;
+        use crate::rule::{DeduceDescriptor, InduceDescriptor};
+        let deduction: DeduceDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "friend": { "the": "social/friend", "as": "entity:" } },
+            "when": [{
+                "assert": { "with": { "knows": { "the": "social/knows", "as": "entity:" } } },
+                "where": { "this": { "?": { "name": "this" } }, "knows": { "?": { "name": "friend" } } }
+            }]
+        }))
+        .expect("a deduction");
+        let deduction = deduction.compile().expect("it compiles").encode();
+        let induction: InduceDescriptor = serde_json::from_value(serde_json::json!({
+            "induce": { "assert": { "seen": { "the": "social/seen", "as": "entity:" } } },
+            "when": [{
+                "assert": { "with": { "knows": { "the": "social/knows", "as": "entity:" } } },
+                "where": { "this": { "?": { "name": "this" } }, "knows": { "?": { "name": "seen" } } }
+            }]
+        }))
+        .expect("an induction");
+        let induction = induction.compile().expect("it compiles").encode();
+        let refusal = format!(
+            "the rule body is in format {WRITES_FORMAT}, and this release reads up to {PATTERN_FORMAT}"
+        );
+        for (kind, body) in [("deductive", &deduction), ("inductive", &induction)] {
+            assert_eq!(format_of(body), Some(WRITES_FORMAT), "{kind}");
+        }
+        assert!(decode::<DeduceDescriptor>(&deduction).is_ok());
+        assert!(decode::<InduceDescriptor>(&induction).is_ok());
+        let read = decode_up_to::<DeductiveRuleDescriptor>(PATTERN_FORMAT, Stamp::of(&deduction));
+        assert_eq!(read.map(|_| ()), Err(refusal.clone()), "deductive");
+        let read = decode_up_to::<InductiveRuleDescriptor>(PATTERN_FORMAT, Stamp::of(&induction));
+        assert_eq!(read.map(|_| ()), Err(refusal), "inductive");
     }
 
     /// A body whose decode panics.

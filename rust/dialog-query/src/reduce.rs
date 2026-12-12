@@ -153,6 +153,13 @@ pub enum Aggregator {
     /// spelled in a rule's `reduce`: only a folding query gives it.
     #[serde(skip_deserializing)]
     Distinct,
+    /// The group's present inputs as a list, in the order of the
+    /// position each was bound beside ([`ReduceEntry::by`]): the rows of
+    /// a positional relation read as one ordered value. Two inputs at
+    /// one position come in the order of their identities, and an input
+    /// held at one position twice is listed once. The empty list over a
+    /// group whose inputs are all absent.
+    List,
 }
 
 impl Display for Aggregator {
@@ -167,6 +174,7 @@ impl Display for Aggregator {
             Aggregator::Last => "last",
             Aggregator::Top => "top",
             Aggregator::Distinct => "distinct",
+            Aggregator::List => "list",
         };
         write!(f, "{name}")
     }
@@ -193,7 +201,8 @@ impl Aggregator {
             Aggregator::Count
             | Aggregator::CountDistinct
             | Aggregator::Sum
-            | Aggregator::Distinct => true,
+            | Aggregator::Distinct
+            | Aggregator::List => true,
             Aggregator::Min
             | Aggregator::Max
             | Aggregator::Avg
@@ -216,7 +225,8 @@ impl Aggregator {
             | Aggregator::CountDistinct
             | Aggregator::Last
             | Aggregator::Top
-            | Aggregator::Distinct => Primitive::ALL,
+            | Aggregator::Distinct
+            | Aggregator::List => Primitive::ALL,
             Aggregator::Sum | Aggregator::Avg => Primitive::NUMERIC,
             Aggregator::Min | Aggregator::Max => Primitive::COMPARABLE,
         };
@@ -256,7 +266,7 @@ impl Aggregator {
         Some(match self {
             Aggregator::Count | Aggregator::CountDistinct => Type::from(ValueType::UnsignedInt),
             // A list, never optional: the empty list is its identity.
-            Aggregator::Distinct => Type::from(ValueType::List),
+            Aggregator::Distinct | Aggregator::List => Type::from(ValueType::List),
             Aggregator::Sum => {
                 let integers = Primitive::singleton(ValueType::UnsignedInt)
                     .union(Primitive::singleton(ValueType::SignedInt));
@@ -309,6 +319,10 @@ pub struct ReduceSpec {
     /// only by a concept field picking `top`, `max` or `min`.
     #[serde(skip)]
     pub listed: Vec<Value>,
+    /// The term each input's position is read from, for a `list`: the
+    /// list is in the order of the positions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<Term<Any>>,
 }
 
 impl ReduceSpec {
@@ -318,7 +332,14 @@ impl ReduceSpec {
             apply,
             of,
             listed: Vec::new(),
+            by: None,
         }
+    }
+
+    /// This fold, ordering its inputs by the positions `by` reads.
+    pub fn by(mut self, by: Term<Any>) -> Self {
+        self.by = Some(by);
+        self
     }
 
     /// The fold a concept field declaring the selective aggregator
@@ -331,7 +352,12 @@ impl ReduceSpec {
             Selective::Min => Aggregator::Min,
             Selective::Top => Aggregator::Top,
         };
-        ReduceSpec { apply, of, listed }
+        ReduceSpec {
+            apply,
+            of,
+            listed,
+            by: None,
+        }
     }
 }
 
@@ -341,6 +367,7 @@ impl From<&ReduceEntry> for ReduceSpec {
             apply: entry.aggregator,
             of: entry.input.clone(),
             listed: entry.listed.clone(),
+            by: entry.by.clone(),
         }
     }
 }
@@ -362,6 +389,11 @@ pub struct ReduceEntry {
     /// pick over a listed attribute did not make.
     #[serde(skip)]
     pub listed: Vec<Value>,
+    /// The term each input's position is read from, for a `list`,
+    /// looked up per row beside the input. A row whose position is
+    /// absent adds nothing to the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<Term<Any>>,
 }
 
 impl ReduceEntry {
@@ -378,7 +410,14 @@ impl ReduceEntry {
             aggregator,
             input,
             listed: Vec::new(),
+            by: None,
         }
+    }
+
+    /// This entry, ordering its inputs by the positions `by` reads.
+    pub fn by(mut self, by: Term<Any>) -> Self {
+        self.by = Some(by);
+        self
     }
 
     /// Whether the fold is a selective aggregator, returning one of its
@@ -421,6 +460,7 @@ impl ReduceEntry {
             aggregator,
             input,
             listed: Vec::new(),
+            by: None,
         })
     }
 
@@ -440,6 +480,7 @@ impl ReduceEntry {
             aggregator,
             input,
             listed,
+            by: None,
         };
         entry.output_type(input_type)?;
         Ok(entry)
@@ -503,6 +544,10 @@ type Input = (Value, Option<Standing>);
 struct Group {
     key: Vec<Option<Value>>,
     columns: Vec<Vec<Input>>,
+    /// For each entry ordering by a position ([`ReduceEntry::by`]), the
+    /// position of each input of its column, at the input's index; empty
+    /// for every other entry.
+    positions: Vec<Vec<Value>>,
 }
 
 /// The groups a fold has read so far, by key bytes, each with its
@@ -540,6 +585,7 @@ impl Table {
             Entry::Vacant(vacant) => vacant.insert(Group {
                 key,
                 columns: vec![Vec::new(); entries.len()],
+                positions: vec![Vec::new(); entries.len()],
             }),
             // One number held as two types is one group, whose key reads
             // as the narrowest of them, whatever order its rows arrive in.
@@ -555,7 +601,22 @@ impl Table {
                 group
             }
         };
-        for (column, entry) in group.columns.iter_mut().zip(entries) {
+        for ((column, positions), entry) in group
+            .columns
+            .iter_mut()
+            .zip(group.positions.iter_mut())
+            .zip(entries)
+        {
+            // An input with no position has no place in the list.
+            if let Some(by) = &entry.by {
+                if let (Binding::Present(value), Binding::Present(position)) =
+                    (row.lookup(&entry.input)?, row.lookup(by)?)
+                {
+                    positions.push(position);
+                    column.push((value, None));
+                }
+                continue;
+            }
             match row.lookup(&entry.input)? {
                 Binding::Present(value) => {
                     let standing = entry
@@ -586,9 +647,16 @@ impl Table {
                     None => row.bind_absent(term)?,
                 }
             }
-            for (entry, column) in entries.iter().zip(group.columns) {
+            for ((entry, column), positions) in
+                entries.iter().zip(group.columns).zip(group.positions)
+            {
                 let out: Term<Any> = Term::var(entry.field.as_str());
-                match fold_column(entry, column)? {
+                let folded = if entry.by.is_some() {
+                    fold_positioned(entry, column, positions)?.map(|value| (value, None))
+                } else {
+                    fold_column(entry, column)?
+                };
+                match folded {
                     Some((value, standing)) => {
                         row.bind(&out, value)?;
                         // A chosen value stands as the fact it was
@@ -765,6 +833,52 @@ fn prefers(entry: &ReduceEntry, candidate: Contender<'_>, incumbent: Contender<'
     aggregate.prefers(&entry.listed, candidate, incumbent)
 }
 
+/// Fold one group's column of present inputs, each at the position
+/// beside it, into the list of them in the order of their positions:
+/// the order positions have where they are comparable
+/// ([`order_positions`]), two inputs at one position in the order of
+/// their identities, and an input held at one position twice listed
+/// once. Only a `list` takes positions; any other fold given them is
+/// refused.
+fn fold_positioned(
+    entry: &ReduceEntry,
+    column: Vec<Input>,
+    positions: Vec<Value>,
+) -> Result<Option<Value>, EvaluationError> {
+    if entry.aggregator != Aggregator::List {
+        return Err(fault(entry, "only a list is ordered by a position"));
+    }
+    let mut placed: Vec<(Value, Vec<u8>, Value, Vec<u8>)> = positions
+        .into_iter()
+        .zip(column)
+        .map(|(position, (value, _))| {
+            let at = position.identity_key();
+            let identity = value.identity_key();
+            (position, at, value, identity)
+        })
+        .collect();
+    placed.sort_by(|a, b| order_positions(&a.0, &a.1, &b.0, &b.1).then_with(|| a.3.cmp(&b.3)));
+    placed.dedup_by(|a, b| a.1 == b.1 && a.3 == b.3);
+    Composite::list(placed.into_iter().map(|(_, _, value, _)| value))
+        .map(|list| Some(Value::Composite(list)))
+        .map_err(|error| fault(entry, error.to_string()))
+}
+
+/// The order of two positions: the range-predicate ordering where the
+/// two compare ([`order`]), so texts sort as texts and numbers as
+/// numbers; else, and between positions that compare equal but are not
+/// one value, by their kind and then their identities, so every replica
+/// orders any two positions alike.
+fn order_positions(a: &Value, a_key: &[u8], b: &Value, b_key: &[u8]) -> Ordering {
+    match order(a, b) {
+        Some(Ordering::Equal) | None => {
+            let kind = |value: &Value| u8::from(value.data_type());
+            kind(a).cmp(&kind(b)).then_with(|| a_key.cmp(b_key))
+        }
+        Some(ordering) => ordering,
+    }
+}
+
 /// Fold one group's column of present values into a computed one.
 fn fold_values(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>, EvaluationError> {
     match entry.aggregator {
@@ -793,6 +907,18 @@ fn fold_values(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>,
                 }
             }
             Composite::list(distinct.into_values())
+                .map(|list| Some(Value::Composite(list)))
+                .map_err(|error| fault(entry, error.to_string()))
+        }
+        // A list without positions is in the order of its identities.
+        Aggregator::List => {
+            let mut values: Vec<(Vec<u8>, Value)> = values
+                .into_iter()
+                .map(|value| (value.identity_key(), value))
+                .collect();
+            values.sort_by(|a, b| a.0.cmp(&b.0));
+            values.dedup_by(|a, b| a.0 == b.0);
+            Composite::list(values.into_iter().map(|(_, value)| value))
                 .map(|list| Some(Value::Composite(list)))
                 .map_err(|error| fault(entry, error.to_string()))
         }

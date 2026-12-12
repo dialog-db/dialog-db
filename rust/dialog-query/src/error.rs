@@ -32,6 +32,69 @@ pub enum TypeError {
     #[error("An inductive rule must have an `assert!` or `retract!` head")]
     MissingHead,
 
+    /// A rule writes nothing: its head is an empty set of writes.
+    #[error("A rule must write at least one fact")]
+    NoWrites,
+
+    /// A deductive rule retracts: a deduction holds while its match
+    /// holds and is never kept, so retracting one does nothing.
+    #[error("A deductive rule concludes facts and retracts none")]
+    RetractInDeduction,
+
+    /// A write folds its value where no write can: only a deductive
+    /// rule's assertion folds, by `count` or into a `list` ordered by a
+    /// position, of a relation that is no collection, in a layer it
+    /// names.
+    #[error("The write of {the} folds its value, which {reason}")]
+    WriteFold {
+        /// The relation written.
+        the: String,
+        /// Why the fold cannot be made.
+        reason: String,
+    },
+
+    /// A write's term is not one a write can hold: the entity a write
+    /// is about is a variable or an entity, and a key a variable or a
+    /// text.
+    #[error("The write of {the} holds {term} as its {slot}, which is no {expected}")]
+    WriteTerm {
+        /// The relation written.
+        the: String,
+        /// The slot: `of` or `key`.
+        slot: String,
+        /// What the slot holds.
+        term: String,
+        /// What it must be.
+        expected: String,
+    },
+
+    /// Two assertions of one head write one cell of cardinality one
+    /// (one relation, entity, key and layer) with values that are not
+    /// one term: one match would write two values where the cell holds
+    /// one.
+    #[error("The writes of {the} about {of} hold {is} and {other}, and the cell holds one value")]
+    ConflictingWrites {
+        /// The relation written.
+        the: String,
+        /// The entity term both writes are about.
+        of: String,
+        /// The value of one write.
+        is: String,
+        /// The value of the other.
+        other: String,
+    },
+
+    /// A write's key is missing or misplaced: a write into a keyed
+    /// collection names the key of its entry, and a write of one
+    /// relation names none.
+    #[error("The write of {the} {reason}")]
+    WriteKey {
+        /// The relation written.
+        the: String,
+        /// What is wrong.
+        reason: String,
+    },
+
     /// A binding has the wrong type.
     #[error("Expected binding \"{binding}\" with {expected} type, instead got {actual}")]
     TypeMismatch {
@@ -334,6 +397,21 @@ pub enum TypeError {
         formula: String,
     },
 
+    /// An inductive rule has a premise that reads an attribute directly
+    /// through a relation that is not a constant relation: a variable,
+    /// or a constant of another type. A commit wakes an inductive rule
+    /// by the relations its premises read, which are written down when
+    /// the rule is installed, and such a read names none, so a write it
+    /// would match could never wake the rule.
+    #[error(
+        "An inductive rule cannot read {premise}: the relation a premise reads directly must \
+         be a constant, so that a write to it can wake the rule"
+    )]
+    UnnamedRelation {
+        /// The premise, as it is displayed.
+        premise: String,
+    },
+
     /// A premise query selects a variable none of its premises binds.
     #[error("The premise query selects \"{variable}\", which none of its premises binds")]
     UnselectedVariable {
@@ -443,6 +521,22 @@ pub enum TypeError {
     /// An application has no non-blank parameters.
     #[error("Application requires at least one non-blank parameter")]
     UnparameterizedApplication,
+
+    /// A type of numbers only, admitting no absence, whose integer bounds
+    /// no value of it lies within: a natural at most -1, or a number at
+    /// least 5 and at most 3. So is one bounded past the infinity at the
+    /// far end of a side, which no number lies beyond (`> inf`), and, when
+    /// no member is a float, at it (`>= inf`): no integer is infinite. An
+    /// infinity at the end of its own side (`<= inf`) bounds nothing, and
+    /// is no bound. Its interval is advisory, so it would admit
+    /// every value of its members. Only those bounds are read: a natural
+    /// more than 5 and less than 6, or float or text bounds out of order,
+    /// are not refused.
+    #[error("A type no value inhabits: no value of the type is {bounds}")]
+    EmptyInterval {
+        /// The bounds, as written.
+        bounds: String,
+    },
 
     /// A rule's variables are too symmetric for its canonical spelling
     /// to be found: telling them apart would try more than `bound`
@@ -777,6 +871,23 @@ pub enum EvaluationError {
         value_type: String,
     },
 
+    /// A read binds or narrows the layer of a deduction that cites facts
+    /// of two layers with no order between them: two layers of a stack
+    /// above its primary, or of lines no stack orders. The deduction
+    /// holds only where both are visible, and no one layer says where.
+    #[error(
+        "A deduction of {relation} cites facts in {first} and in {second}, which have no order, \
+         so it lies in no one layer"
+    )]
+    UnorderedLayers {
+        /// The relation read.
+        relation: String,
+        /// One layer cited.
+        first: String,
+        /// The other.
+        second: String,
+    },
+
     /// A constraint was violated during evaluation.
     #[error("Constraint violation: {constraint}")]
     ConstraintViolation {
@@ -854,6 +965,17 @@ pub enum EvaluationError {
     /// An error from the underlying fact store.
     #[error("Fact store: {0}")]
     Store(String),
+
+    /// A read named an alias layer (`in:`), such as a stack's `active:`,
+    /// which holds no rows: refused rather than answered empty. Names
+    /// the alias.
+    #[error(
+        "A read cannot name the alias layer {layer}: read its dialog.layer/alias for the layer it stands for"
+    )]
+    AliasRead {
+        /// The alias the read named.
+        layer: String,
+    },
 
     /// A serialization or deserialization error.
     #[error("Serialization error: {message}")]
@@ -952,7 +1074,10 @@ impl From<serde_json::Error> for EvaluationError {
 
 impl From<DialogCorpusError> for EvaluationError {
     fn from(value: DialogCorpusError) -> Self {
-        EvaluationError::Store(format!("{value}"))
+        match value {
+            DialogCorpusError::AliasRead(layer) => EvaluationError::AliasRead { layer },
+            value => EvaluationError::Store(format!("{value}")),
+        }
     }
 }
 

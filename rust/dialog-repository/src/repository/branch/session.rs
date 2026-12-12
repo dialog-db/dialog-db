@@ -28,7 +28,7 @@ use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
 use dialog_query::rule::statement::on_entity;
 use dialog_query::session::{ProgramAnalysis, Quarantine};
-use dialog_query::source::SelectRules;
+use dialog_query::source::{DerivesRelation, SelectRules};
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
@@ -44,10 +44,11 @@ use tokio::sync::OnceCell;
 use crate::CommitError;
 use crate::REGISTRY;
 use crate::layer::{Hidden, MergeKeys, Order, filter_hidden, merge_grouped, merge_grouped_in};
-use crate::placement::{memory_layer, session_layer};
+use crate::placement::{active_layer, memory_layer, selected, session_layer};
 use crate::report::{Answered, Entry, Report};
-use crate::repository::archive::TreeEnv;
+use crate::repository::archive::{TreeEnv, erased};
 use crate::repository::branch::select::line_manifest;
+use crate::repository::branch::transaction::DurableLayer;
 use crate::repository::ephemeral::Window;
 use crate::repository::fetch::Driven;
 use crate::repository::source::{Live, Source, View};
@@ -56,13 +57,16 @@ use crate::rules::error::{Hydrated, RuleError, judge};
 #[cfg(test)]
 use crate::rules::is_rule_attribute;
 use crate::rules::{
-    RuleKey, RuleRead, Selecting, assemble, builtin, builtin_derives, builtin_deriving,
-    conclusion_attr, derives_attr, derives_keys, derives_selector, error_attr, head_onto,
-    invalid_attr, quarantined_attr, rule_entities, source_attr, source_bytes, source_selector,
+    Derivations, RuleKey, RuleRead, Selecting, assemble, builtin, builtin_derived, builtin_derives,
+    builtin_deriving, conclusion_attr, derived_relation, derives_attr, derives_keys,
+    derives_selector, error_attr, head_onto, invalid_attr, quarantined_attr, rule_entities,
+    source_attr, source_bytes, source_selector,
 };
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
 };
+use crate::stack::durable::{Durables, Pinned};
+use crate::stack::layout::Layout;
 use crate::{Branch, Ephemeral, RemoteSite, Snapshot, Staged};
 
 /// A composable query over one or more lines (branches, snapshots)
@@ -127,10 +131,11 @@ struct StackLayers<'a> {
     /// Memory layers read beside the lines, live, each by the name a
     /// row's `in` binds to.
     memories: Vec<(Entity, &'a Ephemeral)>,
-    /// Lines read after `lines`, each a layer of a stack read by the
-    /// name a row's `in` binds to: its durable layers, each pinned at the
-    /// tree its primary points at.
-    named: Vec<(Entity, Source)>,
+    /// The layers of a stack: its memory layers, read after `memories`,
+    /// and its durable layers, read after `lines`, each by the name a
+    /// row's `in` binds to, as the stack resolves them where the primary,
+    /// as the query pins it, stands (see [`QueryLayer::resolve`]).
+    layout: Option<&'a Layout>,
 }
 
 /// The lines a query env reads, owned: every tree line, pinned, plus
@@ -238,7 +243,7 @@ impl<'a> QueryLayer<'a> {
         if let Some(theirs) = other.layers {
             let ours = self.layers.get_or_insert_with(Box::default);
             ours.memories.extend(theirs.memories);
-            ours.named.extend(theirs.named);
+            ours.layout = ours.layout.or(theirs.layout);
         }
         other.changes.assert(&mut self.changes);
         self
@@ -254,19 +259,59 @@ impl<'a> QueryLayer<'a> {
         self
     }
 
-    /// Read `source` after the lines, pinned, as the durable layer named
-    /// `layer`: a layer of a stack, at the tree its primary points at.
-    pub(crate) fn with_pinned(mut self, layer: Entity, source: Source) -> Self {
-        self.layers
-            .get_or_insert_with(Box::default)
-            .named
-            .push((layer, source));
+    /// Read the layers of a stack beside the lines, each as the layer it
+    /// is named: its memory layers, and its durable layers after the
+    /// lines, as the stack resolves them where the primary, the first
+    /// line, stands at the head a query pins it at (see
+    /// [`resolve`](Self::resolve)).
+    pub(crate) fn with_layout(mut self, layout: &'a Layout) -> Self {
+        self.layers.get_or_insert_with(Box::default).layout = Some(layout);
         self
     }
 
+    /// The layout of the stack read through, if any.
+    fn layout(&self) -> Option<&'a Layout> {
+        self.layers.as_deref().and_then(|layers| layers.layout)
+    }
+
     /// The lines pinned as `views` (see [`pin`](Self::pin)), with the
-    /// memory layers, owned: what one query reads.
-    pub(crate) fn composite(&self, views: Vec<View<'a>>) -> Composite {
+    /// memory layers and the durable layers, owned: what one query
+    /// reads. Through a stack, what each layer name stands for is what
+    /// the primary, as `views` pin it, declares (see
+    /// [`layout`](crate::stack::layout)), and each durable layer is read
+    /// where that primary points it: where the stack last read them when
+    /// it read them at that head, which costs comparisons of two trees;
+    /// read again otherwise, once a head moved outside the stack (another
+    /// stack or another handle wrote), so a read never reads a
+    /// declaration or a pointer older than the primary it reads.
+    pub(crate) async fn resolve(
+        &self,
+        views: Vec<View<'a>>,
+        store: &dyn TreeEnv,
+    ) -> Result<Composite, DialogCorpusError> {
+        let pinned = match self.layout() {
+            Some(layout) => {
+                let primary = views.first().and_then(View::revision);
+                let unread = |error: crate::CommitError| {
+                    DialogCorpusError::Storage(format!("layer resolution: {error}"))
+                };
+                layout.resolve(primary, store).await.map_err(unread)?;
+                let durables = layout.durables();
+                let (pinned, _) = durables.at(primary, store).await.map_err(unread)?;
+                Some((durables, pinned))
+            }
+            None => None,
+        };
+        Ok(self.composite(views, pinned))
+    }
+
+    /// The lines pinned as `views`, with the memory layers and, at
+    /// `pinned`, the durable layers.
+    fn composite(
+        &self,
+        views: Vec<View<'a>>,
+        pinned: Option<(Arc<Durables>, Pinned)>,
+    ) -> Composite {
         // Collected from the views alone, then extended: collecting the
         // pinned views can reuse their buffer, which a chained iterator does
         // not, so a read with no durable layer allocates nothing for it.
@@ -279,23 +324,30 @@ impl<'a> QueryLayer<'a> {
         };
         // A line with no name reads as no entry at all, so a read with no
         // durable layer allocates nothing for the names.
-        let names = if layers.named.is_empty() {
-            Vec::new()
-        } else {
-            self.lines
-                .iter()
-                .map(|_| None)
-                .chain(layers.named.iter().map(|(layer, _)| Some(layer.clone())))
-                .collect()
+        let names = match &pinned {
+            Some((durables, pinned)) if !durables.layers().is_empty() => {
+                let names = self
+                    .lines
+                    .iter()
+                    .map(|_| None)
+                    .chain(durables.layers().iter().cloned().map(Some))
+                    .collect();
+                sources.extend(durables.lines(pinned).iter().map(DurableLayer::source));
+                names
+            }
+            _ => Vec::new(),
         };
-        sources.extend(layers.named.iter().map(|(_, source)| source.clone()));
+        let mut memories: Vec<(Entity, Ephemeral)> = layers
+            .memories
+            .iter()
+            .map(|(layer, memory)| (layer.clone(), (*memory).clone()))
+            .collect();
+        if let Some(layout) = layers.layout {
+            memories.extend(layout.memories());
+        }
         Composite {
             sources,
-            memories: layers
-                .memories
-                .iter()
-                .map(|(layer, memory)| (layer.clone(), (*memory).clone()))
-                .collect(),
+            memories,
             names,
             channels: Vec::new(),
             session: None,
@@ -494,7 +546,7 @@ impl<'a> From<&'a Ephemeral> for QueryLayer<'a> {
         Self {
             layers: Some(Box::new(StackLayers {
                 memories: vec![(session_layer(), memory)],
-                named: Vec::new(),
+                layout: None,
             })),
             ..Self::default()
         }
@@ -589,7 +641,13 @@ impl<'a, Q: Application> SelectQuery<'a, Q> {
                 // revisions the lines stood at now.
                 let views = layer.pin();
                 let overlay = layer.overlay_at(&views, &operator);
-                let composite = layer.composite(views);
+                // Only a read through a stack resolves its layers, boxed
+                // so a read through none carries no state for it.
+                let composite = if layer.layout().is_some() {
+                    Box::pin(layer.resolve(views, erased(env))).await?
+                } else {
+                    layer.composite(views, None)
+                };
                 let sources = composite.sources.clone();
                 let query_env = QueryEnv::reporting(composite, overlay, env, reporting);
                 let results = Box::pin(query.perform(&query_env));
@@ -946,6 +1004,17 @@ impl<'a> QueryEnv<'a> {
             .any(|(layer, _)| *layer == session_layer())
     }
 
+    /// The layer [`active:`](crate::ACTIVE) stands for in the stack read
+    /// through: what its own layer's `dialog.layer/alias` row of it
+    /// names, the primary with none selected or on a line alone.
+    fn active(&self) -> Entity {
+        self.memories()
+            .iter()
+            .find(|(layer, _)| *layer == session_layer())
+            .and_then(|(_, own)| selected(own))
+            .unwrap_or_else(memory_layer)
+    }
+
     /// The primary's session store when it is read as
     /// [`session:`](crate::SESSION), live: the first line's overlay.
     /// `None` for a read over no line, and for one through a stack, whose
@@ -1173,11 +1242,17 @@ impl<'a> QueryEnv<'a> {
     }
 
     /// Record a selector's demanded range under `manifest`, when
-    /// recording is on.
+    /// recording is on. Through a stack, what the layer the read names
+    /// stands for, or with none every layer, decided what it reads: a
+    /// recording read holds that too, a name that stands for no layer
+    /// among them.
     #[inline(always)]
     fn record_demand(&self, selector: &Selector<Constrained>, manifest: &Manifest) {
         if let Some(demand) = &self.demand {
             demand.record(selector, manifest);
+            if self.holds_own_layer() {
+                demand.record_layer(selector.layer(), manifest);
+            }
         }
     }
 
@@ -1658,6 +1733,12 @@ impl<'a> QueryEnv<'a> {
             let manifest = format.manifest.clone();
             self.record_demand(&input, &manifest);
             let wanted = input.layer().cloned();
+            // `active:` names the layer a write lands in, bound when the
+            // write lands; it holds no rows, and a read naming it is
+            // refused rather than answered empty.
+            if let Some(alias) = wanted.as_ref().filter(|layer| **layer == active_layer()) {
+                return Err(DialogCorpusError::AliasRead(alias.to_string()));
+            }
             let named = A::NAMED || wanted.is_some();
             let mut sessions: Vec<FactStream<'a>> = Vec::new();
             let mut staged: Vec<FactStream<'a>> = Vec::new();
@@ -1723,12 +1804,29 @@ impl<'a> QueryEnv<'a> {
                 let Some(layer) = layer(&|| self.line_layer(index)) else {
                     continue;
                 };
+                // A durable layer of a stack is read at the tree the
+                // primary's pointer facts of it name: those facts decided
+                // what this read reads, and a recording read holds them.
+                if let Some(demand) = &self.demand
+                    && let Some(Some(durable)) = self.names().get(index)
+                {
+                    demand.record_pointer(index, durable, &manifest);
+                }
                 let raw = W::line(source, self.env, input.clone()).await?;
                 let mut hidden = line.tombstones.within(&input);
                 if succeeds {
                     hidden = hidden.facts(hidden_in(index, &line.manifest));
                 }
-                lines.push(filter_hidden(raw, hidden, line.manifest.clone()));
+                let rows = filter_hidden(raw, hidden, line.manifest.clone());
+                // A read naming no layer reads every line as one stream,
+                // and a row of a durable layer says which it came from,
+                // so what is deduced from it lies there too. The primary's
+                // rows are read as they are.
+                lines.push(if index > 0 && layer.is_none() {
+                    stamped(rows, self.line_layer(index))
+                } else {
+                    rows
+                });
                 layers.extend(layer.map(|layer| (Group::Lines, layer)));
             }
 
@@ -1779,10 +1877,13 @@ impl<'a> QueryEnv<'a> {
                     continue;
                 }
                 let session = *session.get_or_insert_with(newest);
+                // Each row says which layer it lies in, unless it is the
+                // primary's, as a read binding `in` would name it.
+                let stamp = Some(self.overlay_layer(index)).filter(|at| *at != memory_layer());
                 let rows: FactStream<'a> = Box::pin(stream::iter(
                     ordered(rows)
                         .into_iter()
-                        .map(move |fact| Ok(FactView::pending(fact, session))),
+                        .map(move |fact| Ok(pending_in(fact, session, stamp.as_ref()))),
                 ));
                 sessions.push(filter_hidden(
                     rows,
@@ -1804,10 +1905,11 @@ impl<'a> QueryEnv<'a> {
                     continue;
                 }
                 let session = *session.get_or_insert_with(newest);
+                let stamp = Some(name.clone()).filter(|at| *at != memory_layer());
                 let rows: FactStream<'a> = Box::pin(stream::iter(
                     ordered(rows)
                         .into_iter()
-                        .map(move |fact| Ok(FactView::pending(fact, session))),
+                        .map(move |fact| Ok(pending_in(fact, session, stamp.as_ref()))),
                 ));
                 // Filtered with what is staged for this layer alone: a
                 // retraction staged for the primary, or for another layer,
@@ -1832,8 +1934,11 @@ impl<'a> QueryEnv<'a> {
             if let Some(layer) = layer(&session_layer) {
                 let overlay = self.overlay.select_within(&window, &manifest);
                 if !overlay.is_empty() {
+                    let at = session_layer();
                     changes.push(Box::pin(stream::iter(
-                        ordered(overlay).into_iter().map(|fact| Ok(fact.into())),
+                        ordered(overlay)
+                            .into_iter()
+                            .map(move |fact| Ok(FactView::from(fact).in_layer(at.clone()))),
                     )));
                     layers.extend(layer.map(|layer| (Group::Changes, layer)));
                 }
@@ -1846,8 +1951,13 @@ impl<'a> QueryEnv<'a> {
             // the transaction: a read over the transaction elects as a read
             // after the commit will.
             for (index, store) in self.layers().iter().enumerate() {
-                let Some(layer) = layer(&|| store.layer().cloned().unwrap_or_else(memory_layer))
-                else {
+                // A write staged naming `active:` reads as a row of the
+                // layer it stands for, where its commit will land it.
+                let Some(layer) = layer(&|| match store.layer() {
+                    Some(layer) if *layer == active_layer() => self.active(),
+                    Some(layer) => layer.clone(),
+                    None => memory_layer(),
+                }) else {
                     continue;
                 };
                 let rows = store.select_within(&window, &manifest);
@@ -1862,10 +1972,11 @@ impl<'a> QueryEnv<'a> {
                     .map(|fact| sort_key(fact, &manifest))
                     .collect();
                 let pending = pending();
+                let stamp = store.layer().cloned().filter(|at| *at != memory_layer());
                 let rows: FactStream<'a> = Box::pin(stream::iter(
                     ordered(rows)
                         .into_iter()
-                        .map(move |fact| Ok(FactView::pending(fact, pending))),
+                        .map(move |fact| Ok(pending_in(fact, pending, stamp.as_ref()))),
                 ));
                 if held.is_empty() {
                     staged.push(rows);
@@ -1913,6 +2024,21 @@ impl<'a> QueryEnv<'a> {
             }))
         }
     }
+}
+
+/// A write `fact` pending at `edition`, read from `layer` when that is
+/// not the primary (see [`FactView::in_layer`]).
+fn pending_in(fact: Fact, edition: Edition, layer: Option<&Entity>) -> FactView {
+    let view = FactView::pending(fact, edition);
+    match layer {
+        Some(layer) => view.in_layer(layer.clone()),
+        None => view,
+    }
+}
+
+/// `rows`, each read from `layer` (see [`FactView::in_layer`]).
+fn stamped<'a>(rows: FactStream<'a>, layer: Entity) -> FactStream<'a> {
+    Box::pin(rows.map(move |row| row.map(|view| view.in_layer(layer.clone()))))
 }
 
 /// The groups a read's streams go into the merge by, in that order.
@@ -2442,7 +2568,116 @@ impl Provider<SelectRules> for QueryEnv<'_> {
     }
 }
 
+#[dialog_capability::provider]
+impl Provider<DerivesRelation> for QueryEnv<'_> {
+    /// Whether some rule on any layer derives `input`, answered from the
+    /// relations the layers' rules derive ([`derivations`]), which are
+    /// gathered once per [`RuleKey`] and kept beside the rule sets
+    /// assembled under it: a read of a relation no rule derives reads
+    /// no storage to learn so while the layers' rule facts are
+    /// unchanged, and asks for no rules.
+    ///
+    /// A subscription records the one `derives` key it would have looked
+    /// up, as rule demand, so a rule later installed for the relation
+    /// re-evaluates it.
+    ///
+    /// [`derivations`]: QueryEnv::derivations
+    async fn execute(&self, input: CorpusRelation) -> Result<bool, EvaluationError> {
+        let derived = self.derivations().await?.contains(input.as_str());
+        if let Some(demand) = &self.demand
+            && let Some(on) = on_entity(&input)
+        {
+            let manifest = &self.format().await?.manifest;
+            demand.record_rules(&derives_selector(&on), manifest);
+        }
+        Ok(derived)
+    }
+}
+
 impl QueryEnv<'_> {
+    /// The relations some rule on these layers derives: kept per
+    /// [`RuleKey`] in the first line's rule cache, beside the rule sets
+    /// assembled under the same key, and gathered by
+    /// [`gather_derivations`](Self::gather_derivations) when the key is
+    /// new. The key names every layer's rule facts, so no install,
+    /// retraction, upgrade, pull or merge of rules leaves a set standing
+    /// that the layers no longer hold.
+    async fn derivations(&self) -> Result<Derivations, EvaluationError> {
+        let key = self.rule_key();
+        let cache = self
+            .sources
+            .first()
+            .map(|source| source.as_view().rule_cache());
+        if let Some(derivations) = cache.as_ref().and_then(|cache| cache.derivations(&key)) {
+            #[cfg(test)]
+            assert_eq!(
+                *derivations,
+                self.gather_derivations().await?,
+                "a kept set of derived relations must be the one its layers hold"
+            );
+            return Ok(derivations);
+        }
+        let derivations = Arc::new(self.gather_derivations().await?);
+        if let Some(cache) = cache {
+            cache.record_derivations(key, derivations.clone());
+        }
+        Ok(derivations)
+    }
+
+    /// Every relation a `dialog.rule/derives` claim on any layer names,
+    /// as [`resolve_rules`](Self::resolve_rules) reads the layers (each
+    /// line's committed tree and session overlay, the stack's memory
+    /// layers, the query's own changes and the staged layers), and every
+    /// relation a built-in rule derives. One range read of the index per
+    /// line. It is recorded as no read of the query's: what a read of a
+    /// relation demands is its own `derives` key (see
+    /// [`DerivesRelation`]).
+    async fn gather_derivations(&self) -> Result<HashSet<String>, EvaluationError> {
+        let selector = Selector::new().the(derives_attr());
+        let mut relations: HashSet<String> = builtin_derived().clone();
+        let mut take = |facts: Vec<Fact>| {
+            for fact in facts {
+                if let Value::Entity(on) = &fact.is
+                    && let Some(relation) = derived_relation(on)
+                {
+                    relations.insert(relation.to_string());
+                }
+            }
+        };
+        for source in &self.sources {
+            let rows = select_from_source(source, self.env, selector.clone())
+                .await
+                .map_err(|e| EvaluationError::Store(format!("derives index scan: {e:?}")))?
+                .try_collect::<Vec<_>>()
+                .await
+                .map_err(|e| EvaluationError::Store(format!("derives index scan: {e:?}")))?;
+            let mut facts = Vec::with_capacity(rows.len());
+            for row in rows {
+                match row.to_owned() {
+                    Ok(fact) => facts.push(fact),
+                    Err(DialogCorpusError::CorruptEntry(reason)) => {
+                        dialog_corpus::pass_over(row.key(), reason);
+                    }
+                    Err(error) => {
+                        return Err(EvaluationError::Store(format!(
+                            "derives index scan: {error:?}"
+                        )));
+                    }
+                }
+            }
+            take(facts);
+            take(source.overlay().scan(&selector));
+        }
+        for (_, memory) in self.memories() {
+            take(memory.scan(&selector));
+        }
+        take(self.overlay.scan(&selector));
+        for layer in &self.layers {
+            take(layer.scan(&selector));
+        }
+        Ok(relations)
+    }
+
     /// The rule set of `input` assembled from the layers: resolved, its
     /// closure analyzed, the rules the analysis sets aside left out, and
     /// the analysis attached when the concept is recursive.
@@ -2868,28 +3103,30 @@ impl<'a> QueryEnv<'a> {
         Ok(resolved)
     }
 
-    /// The head of `rule` re-spelled onto the attribute concept
-    /// `attribute`, cached on the first line by content address.
+    /// The heads of `rule` re-spelled onto the attribute concept
+    /// `attribute`, cached on the first line by content address: one per
+    /// write of the relation, which a rule writing it about two entities
+    /// makes twice.
     fn head_for(
         &self,
         rule: &DeductiveRule,
         on: &Entity,
-    ) -> Result<Option<DeductiveRule>, EvaluationError> {
+    ) -> Result<Arc<[DeductiveRule]>, EvaluationError> {
         let cache = self
             .sources
             .first()
             .map(|source| source.as_view().rule_cache());
         let identity = rule.compiled_identity();
         if let (Some(cache), Some(identity)) = (&cache, &identity)
-            && let Some(head) = cache.head(identity, on)
+            && let Some(heads) = cache.head(identity, on)
         {
-            return Ok(Some(head));
+            return Ok(heads);
         }
-        let head = head_onto(rule, on)?;
-        if let (Some(cache), Some(identity), Some(head)) = (cache, identity, &head) {
-            cache.record_head(identity, on.clone(), head.clone());
+        let heads: Arc<[DeductiveRule]> = head_onto(rule, on)?.into();
+        if let (Some(cache), Some(identity)) = (cache, identity) {
+            cache.record_head(identity, on.clone(), heads.clone());
         }
-        Ok(head)
+        Ok(heads)
     }
 
     /// Whether some rule derives the relation `the` names, as
@@ -2990,9 +3227,9 @@ impl<'a> QueryEnv<'a> {
             ));
             if let Some(on) = derives_keys(&single).into_iter().next() {
                 for (rule, installed) in self.resolve_rules(Index::Deriving, &on, skipped).await? {
-                    if let Some(head) = self.head_for(&rule, &on)? {
+                    for head in self.head_for(&rule, &on)?.iter().cloned() {
                         note(&head);
-                        bundle.install_at(head, installed);
+                        bundle.install_at(head, installed.clone());
                     }
                 }
             }

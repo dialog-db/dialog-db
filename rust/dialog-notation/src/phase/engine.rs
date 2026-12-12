@@ -1,0 +1,687 @@
+//! The primitive forms held to the engine: each kind of premise a
+//! stored rule body holds on this branch (`Proposition`,
+//! `rust/dialog-query/src/proposition.rs:36`) and its primitive spelling,
+//! both ways.
+//!
+//! [`premises`] matches every kind with no arm for "the rest", so a
+//! kind the engine gains does not compile here until it has a spelling.
+//!
+//! | engine | primitive |
+//! |---|---|
+//! | `Attribute` | `(layer claim/one {:the … :of … :is …})` |
+//! | `OptionalAttribute` | the same, `:is (option …)` |
+//! | `Concept` | a fact for each field it reads, on the field's attribute |
+//! | `Formula` | `(input name output)` |
+//! | `Shaped` | a fact whose `:is` is a record or a list, or of a collection's entry by its key; a formula whose input is a record |
+//! | `Constraint::Equality` | `(?a = ?b)` |
+//! | `Constraint::LessThan`, `AtMost`, `GreaterThan`, `AtLeast` | `(?a < ?b)`, `<=`, `>`, `>=` |
+//! | `Constraint::StartsWith` | `(?a starts-with "p")` |
+//! | `Constraint::TypeOf` | `(text ?a)` |
+//! | `Constraint::Coalesce` | `({:source ?a :fallback ?b} coalesce ?c)` |
+//! | `Resolver` | `({:of ?n} tree/node {:kind ?k …})` |
+
+use dialog_query::constraint::Constraint;
+use dialog_query::types::Any;
+use dialog_query::{Proposition, Term};
+use serde_json::{Map, Value as Json, json};
+
+use crate::Error;
+use crate::compile::ENGINE_FORMULAS;
+use crate::syntax::Syntax;
+
+use super::primitive::{Fact, Premise, Selector, The};
+use super::{member, option, typed};
+
+/// The engine's formula that derives an entity from a record.
+const ENTITY_FROM: &str = "entity/from";
+
+fn refused(what: &str, error: impl std::fmt::Display) -> Error {
+    Error::Refused(format!("{what}: {error}"))
+}
+
+/// The engine's spelling of `proposition`, its cells.
+fn spelled(proposition: &Proposition) -> Result<Map<String, Json>, Error> {
+    match serde_json::to_value(proposition).map_err(|error| refused("a premise", error))? {
+        Json::Object(spelled) => Ok(spelled),
+        other => Err(Error::Refused(format!("a premise spelled {other}"))),
+    }
+}
+
+/// The cells under `where` of a spelling.
+fn cells(spelled: &Map<String, Json>) -> Map<String, Json> {
+    match spelled.get("where") {
+        Some(Json::Object(cells)) => cells.clone(),
+        _ => Map::new(),
+    }
+}
+
+/// The primitive premises `proposition` is: one, but for a concept read,
+/// a fact for each field it reads.
+pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
+    let spelled = spelled(proposition)?;
+    let cells = cells(&spelled);
+    let cell = |name: &str| -> Result<Syntax, Error> {
+        cells
+            .get(name)
+            .map(term)
+            .transpose()?
+            .ok_or_else(|| Error::Refused(format!("a premise with no `{name}`")))
+    };
+    let constraint = |left: &str, name: &str, right: &str| -> Result<Vec<Premise>, Error> {
+        Ok(vec![Premise::Constraint {
+            left: bare(cell(left)?),
+            name: name.to_string(),
+            right: bare(cell(right)?),
+        }])
+    };
+    match proposition {
+        Proposition::Attribute(_) => read(&spelled, &cells, false),
+        Proposition::OptionalAttribute(_) => read(&spelled, &cells, true),
+        Proposition::Concept(_) => {
+            let with = match spelled.get("assert").and_then(|head| head.get("with")) {
+                Some(Json::Object(with)) => with.clone(),
+                _ => Map::new(),
+            };
+            let of = bare(cell("this")?);
+            with.iter()
+                .map(|(label, field)| {
+                    let the = field.get("the").and_then(Json::as_str).ok_or_else(|| {
+                        Error::Refused(format!("the field {label} of no attribute"))
+                    })?;
+                    let mut is = cell(label)?;
+                    if let (Some(kind), Syntax::Variable(_) | Syntax::Blank) =
+                        (field.get("as").and_then(Json::as_str), &is)
+                    {
+                        is = super::apply(&kind.replace(':', ""), vec![is]);
+                    }
+                    if field.get("optional").and_then(Json::as_bool) == Some(true) {
+                        is = super::apply("option", vec![is]);
+                    }
+                    Ok(Premise::Fact(Box::new(Fact {
+                        layer: match field.get("in") {
+                            Some(layer) => term(layer)?,
+                            None => Syntax::Blank,
+                        },
+                        selector: selector(
+                            field.get("cardinality").and_then(Json::as_str),
+                            field.get("pick").and_then(Json::as_str),
+                        ),
+                        the: The::Attribute(the.to_string()),
+                        of: of.clone(),
+                        is,
+                        deduced: None,
+                    })))
+                })
+                .collect()
+        }
+        // A read or a formula holding a pattern in a cell, or a read by
+        // key: spelled as the read or the formula is, the pattern where
+        // it was written.
+        Proposition::Shaped(_) if spelled.get("assert").is_some_and(Json::is_object) => {
+            read(&spelled, &cells, false)
+        }
+        Proposition::Formula(_) | Proposition::Shaped(_) => {
+            let name = spelled
+                .get("assert")
+                .and_then(Json::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let inputs: Vec<(String, Syntax)> = cells
+                .iter()
+                .filter(|(cell, _)| cell.as_str() != "is")
+                .map(|(cell, value)| Ok((cell.clone(), bare(term(value)?))))
+                .collect::<Result<_, Error>>()?;
+            // `entity/from` takes one input, the record it is given.
+            let single = name == ENTITY_FROM
+                || ENGINE_FORMULAS
+                    .iter()
+                    .find(|(known, _)| *known == name)
+                    .is_some_and(|(_, parts)| parts.len() == 1);
+            let input = match (single, inputs.as_slice()) {
+                (true, [(_, one)]) => one.clone(),
+                _ => Syntax::Map(
+                    inputs
+                        .into_iter()
+                        .map(|(cell, value)| (key(&cell), value))
+                        .collect(),
+                ),
+            };
+            Ok(vec![Premise::Formula {
+                input,
+                name,
+                output: bare(cell("is")?),
+            }])
+        }
+        Proposition::Constraint(constraint_of) => match constraint_of {
+            // A handler markup holds is stored as its data, and shown
+            // back as the write it is.
+            Constraint::Equality(_) => Ok(vec![Premise::Constraint {
+                left: bare(cell("this")?),
+                name: "=".into(),
+                right: super::handler::decoded(&bare(cell("is")?)),
+            }]),
+            Constraint::LessThan(_) => constraint("of", "<", "with"),
+            Constraint::AtMost(_) => constraint("of", "<=", "with"),
+            Constraint::GreaterThan(_) => constraint("of", ">", "with"),
+            Constraint::AtLeast(_) => constraint("of", ">=", "with"),
+            Constraint::StartsWith(_) => constraint("of", "starts-with", "prefix"),
+            Constraint::TypeOf(_) => {
+                let kind = cells.get("is").cloned().unwrap_or_default();
+                let kind = match term(&json!({ "?": { "name": "x", "type": kind } }))? {
+                    Syntax::Application(operator, _) => operator.to_string(),
+                    other => return Err(Error::Refused(format!("a type check of {other}"))),
+                };
+                Ok(vec![Premise::Type {
+                    kind,
+                    of: bare(cell("of")?),
+                }])
+            }
+            Constraint::Coalesce(_) => Ok(vec![Premise::Constraint {
+                left: Syntax::Map(vec![
+                    (Syntax::Reference("source".into()), bare(cell("source")?)),
+                    (
+                        Syntax::Reference("fallback".into()),
+                        bare(cell("fallback")?),
+                    ),
+                ]),
+                name: "coalesce".into(),
+                right: bare(cell("is")?),
+            }]),
+        },
+        Proposition::Resolver(_) => {
+            let name = spelled
+                .get("assert")
+                .and_then(Json::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let output = cells
+                .iter()
+                .filter(|(cell, _)| cell.as_str() != "of")
+                .map(|(cell, value)| Ok((key(cell), bare(term(value)?))))
+                .collect::<Result<Vec<_>, Error>>()?;
+            Ok(vec![Premise::Resolver {
+                input: Syntax::Map(vec![(Syntax::Reference("of".into()), bare(cell("of")?))]),
+                name,
+                output: Syntax::Map(output),
+            }])
+        }
+    }
+}
+
+/// The fact an attribute read is: its relation, or a keyed collection's
+/// entry by its key, its cardinality and pick, its layer, entity and
+/// value, `(option …)` where it may be missing, and what it asks of
+/// `deduced`. A value holding a pattern is the record or list it is.
+fn read(
+    spelled: &Map<String, Json>,
+    cells: &Map<String, Json>,
+    optional: bool,
+) -> Result<Vec<Premise>, Error> {
+    let cell = |name: &str| -> Result<Syntax, Error> {
+        cells
+            .get(name)
+            .map(term)
+            .transpose()?
+            .ok_or_else(|| Error::Refused(format!("a premise with no `{name}`")))
+    };
+    let head = match spelled.get("assert") {
+        Some(Json::Object(head)) => head.clone(),
+        _ => Map::new(),
+    };
+    let optional = optional || head.get("optional").and_then(Json::as_bool) == Some(true);
+    let is = cell("is")?;
+    Ok(vec![Premise::Fact(Box::new(Fact {
+        layer: match cells.get("in") {
+            Some(layer) => term(layer)?,
+            None => Syntax::Blank,
+        },
+        selector: selector(
+            head.get("cardinality").and_then(Json::as_str),
+            head.get("pick")
+                .and_then(|pick| pick.get("aggregate").and_then(Json::as_str)),
+        ),
+        the: match head.get("the") {
+            Some(Json::String(the)) => The::Attribute(the.clone()),
+            // A read of a keyed collection's entries by key.
+            Some(Json::Object(collection)) if collection.contains_key("domain") => {
+                match collection.get("domain") {
+                    Some(Json::String(domain)) => The::Entry {
+                        domain: domain.clone(),
+                        key: bare(cell("key")?),
+                    },
+                    _ => return Err(Error::Refused(format!("a read of {collection:?}"))),
+                }
+            }
+            Some(other) => match term(other)? {
+                Syntax::Variable(name) => The::Variable(name),
+                Syntax::Constant(dialog_query::Value::Symbol(relation)) => {
+                    The::Attribute(relation.to_string())
+                }
+                other => {
+                    return Err(Error::Refused(format!("an attribute read of {other}")));
+                }
+            },
+            None => return Err(Error::Refused("an attribute read of nothing".into())),
+        },
+        of: bare(cell("of")?),
+        is: match optional && option(&is).is_none() {
+            true => super::apply("option", vec![is]),
+            false => is,
+        },
+        deduced: cells.get("deduced").map(term).transpose()?,
+    }))])
+}
+
+/// The fact a rule's write `write` writes, as the primitive forms say
+/// it: `(layer claim/one {:the … :of … :is …})`, its value `(option …)`
+/// where the write is made only where the body binds it. A write into a
+/// keyed collection is a write of the entry its key names:
+/// `{:the (:app.list/item "a") …}`.
+pub fn written(write: &dialog_query::rule::Write) -> Result<Fact, Error> {
+    let spelled = serde_json::to_value(write).map_err(|error| refused("a write", error))?;
+    let attribute = spelled.get("attribute").cloned().unwrap_or_default();
+    let the = match (attribute.get("the"), spelled.get("key")) {
+        (Some(Json::String(the)), None) => The::Attribute(the.clone()),
+        (Some(Json::Object(collection)), Some(key)) => match collection.get("domain") {
+            Some(Json::String(domain)) => The::Entry {
+                domain: domain.clone(),
+                key: term(key)?,
+            },
+            _ => return Err(Error::Refused(format!("a write of {spelled}"))),
+        },
+        (other, _) => {
+            return Err(Error::Refused(format!(
+                "a write of {}",
+                other.cloned().unwrap_or_default()
+            )));
+        }
+    };
+    let mut is = term(spelled.get("is").unwrap_or(&Json::Null))?;
+    // A folded value is shown as the fold it is written as: `(count ?x)`,
+    // `(list ?x by: ?position)`.
+    if let Some(fold) = spelled.get("fold") {
+        let Some(apply) = fold.get("apply").and_then(Json::as_str) else {
+            return Err(Error::Refused(format!("a fold of {fold}")));
+        };
+        let mut folded = super::apply(apply, vec![is]);
+        if let (Some(by), Syntax::Application(_, operand)) = (fold.get("by"), &mut folded) {
+            operand.terms.insert("by".into(), term(by)?);
+        }
+        is = folded;
+    }
+    let optional = spelled.get("optional").and_then(Json::as_bool) == Some(true);
+    Ok(Fact {
+        layer: match attribute.get("in") {
+            Some(layer) => term(layer)?,
+            None => Syntax::Blank,
+        },
+        selector: selector(attribute.get("cardinality").and_then(Json::as_str), None),
+        the,
+        of: bare(term(spelled.get("of").unwrap_or(&Json::Null))?),
+        is: match optional && option(&is).is_none() {
+            true => super::apply("option", vec![is]),
+            false => is,
+        },
+        deduced: None,
+    })
+}
+
+/// The facts a form with no fact premise writes, shown back as the
+/// primitive forms say them: a form that reads nothing is no rule, since
+/// a rule with nothing to read is never woken, and it is written once,
+/// as a statement ([`crate::Step::Assert`], `Retract` or `Issue`). Each
+/// claim of the statement is a fact of its relation, cardinality and
+/// layer (`:control` for a command issued), about the statement's entity
+/// and holding its value. A step that writes no statement shows none.
+pub fn stated(step: &crate::Step) -> Vec<Fact> {
+    let (statement, issued) = match step {
+        crate::Step::Assert(statement) | crate::Step::Retract(statement) => (statement, false),
+        crate::Step::Issue(statement) => (statement, true),
+        _ => return Vec::new(),
+    };
+    statement
+        .with
+        .iter()
+        .map(|claim| Fact {
+            layer: match (&claim.layer, issued) {
+                (_, true) => super::keyword(crate::primitive::CONTROL),
+                (Some(layer), false) => {
+                    Syntax::Constant(dialog_query::Value::Entity(layer.clone()))
+                }
+                (None, false) => Syntax::Blank,
+            },
+            selector: match claim.cardinality {
+                dialog_query::Cardinality::One => Selector::One,
+                dialog_query::Cardinality::Many => Selector::Many,
+            },
+            the: The::Attribute(claim.the.to_string()),
+            of: Syntax::Constant(dialog_query::Value::Entity(statement.this.clone())),
+            is: crate::compile::written(&claim.is),
+            deduced: None,
+        })
+        .collect()
+}
+
+/// A stored rule shown back as the primitive form it is, member for
+/// member: each premise of its body ([`premises`]), each of what must
+/// not hold, and each write a fact it asserts or retracts ([`written`]).
+/// `kind` says whether it deduces or induces.
+pub fn shown(
+    kind: super::Kind,
+    when: &[Proposition],
+    unless: &[Proposition],
+    assert: &[dialog_query::rule::Write],
+    retract: &[dialog_query::rule::Write],
+) -> Result<super::Definition, Error> {
+    let all = |propositions: &[Proposition]| -> Result<Vec<Premise>, Error> {
+        let mut shown = Vec::new();
+        for proposition in propositions {
+            shown.extend(premises(proposition)?);
+        }
+        Ok(shown)
+    };
+    Ok(super::Definition {
+        kind,
+        when: all(when)?,
+        unless: all(unless)?,
+        assert: assert.iter().map(written).collect::<Result<_, _>>()?,
+        retract: retract.iter().map(written).collect::<Result<_, _>>()?,
+        keys: Vec::new(),
+    })
+}
+
+/// The selector a cardinality and a pick say.
+fn selector(cardinality: Option<&str>, pick: Option<&str>) -> Selector {
+    match (cardinality, pick) {
+        (_, Some("max")) => Selector::Max,
+        (_, Some("min")) => Selector::Min,
+        (Some("many"), _) => Selector::Many,
+        _ => Selector::One,
+    }
+}
+
+/// The engine's premise `premise` is spelled as: a fact its attribute
+/// premise, read optionally where its value is `(option …)`.
+pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
+    let spelled = match premise {
+        Premise::Fact(fact) => {
+            let mut head = Map::new();
+            head.insert(
+                "the".into(),
+                match &fact.the {
+                    The::Attribute(attribute) => json!({ "symbol:": attribute }),
+                    The::Variable(name) => variable(name, None, false)?,
+                    The::Entry { .. } => {
+                        return Err(Error::Unsupported(format!(
+                            "{}: the engine's attribute premise reads no entry of a keyed \
+                             collection; a concept read does",
+                            fact.form()
+                        )));
+                    }
+                },
+            );
+            let (cardinality, pick) = match fact.selector {
+                Selector::One => ("one", None),
+                Selector::Many => ("many", None),
+                Selector::Max => ("one", Some("max")),
+                Selector::Min => ("one", Some("min")),
+            };
+            head.insert("cardinality".into(), json!(cardinality));
+            if let Some(pick) = pick {
+                head.insert("pick".into(), json!({ "aggregate": pick, "listed": [] }));
+            }
+            let (is, optional) = match option(&fact.is) {
+                Some(inner) => (inner, true),
+                None => (&fact.is, false),
+            };
+            if optional {
+                head.insert("optional".into(), json!(true));
+            }
+            let mut cells = Map::new();
+            cells.insert("of".into(), value(&fact.of)?);
+            cells.insert("is".into(), value(is)?);
+            if fact.layer != Syntax::Blank {
+                cells.insert("in".into(), value(&fact.layer)?);
+            }
+            if let Some(deduced) = &fact.deduced {
+                cells.insert("deduced".into(), value(deduced)?);
+            }
+            json!({ "assert": head, "where": cells })
+        }
+        Premise::Formula {
+            input,
+            name,
+            output,
+        } => {
+            let mut cells = Map::new();
+            match input {
+                Syntax::Map(entries) => {
+                    for (key, part) in entries {
+                        let cell = member(key)
+                            .ok_or_else(|| Error::Refused(format!("{key} names no cell")))?;
+                        cells.insert(cell.to_string(), value(part)?);
+                    }
+                }
+                single => {
+                    let cell = match name.as_str() {
+                        ENTITY_FROM => &"of",
+                        _ => ENGINE_FORMULAS
+                            .iter()
+                            .find(|(known, _)| known == name)
+                            .and_then(|(_, parts)| parts.first())
+                            .ok_or_else(|| Error::Unsupported(format!("the formula {name}")))?,
+                    };
+                    cells.insert((*cell).to_string(), value(single)?);
+                }
+            }
+            cells.insert("is".into(), value(output)?);
+            json!({ "assert": name, "where": cells })
+        }
+        Premise::Constraint { left, name, right } => {
+            let (engine, first, second) = match name.as_str() {
+                "=" => ("==", "this", "is"),
+                "<" | "<=" | ">" | ">=" => (name.as_str(), "of", "with"),
+                "starts-with" => ("starts-with", "of", "prefix"),
+                "coalesce" => {
+                    let Syntax::Map(entries) = left else {
+                        return Err(Error::Refused(format!(
+                            "{}: coalesce takes a record, `{{:source ?a :fallback ?b}}`",
+                            premise.form()
+                        )));
+                    };
+                    let mut cells = Map::new();
+                    for (key, part) in entries {
+                        let cell = member(key)
+                            .ok_or_else(|| Error::Refused(format!("{key} names no cell")))?;
+                        cells.insert(cell.to_string(), value(part)?);
+                    }
+                    cells.insert("is".into(), value(right)?);
+                    return serde_json::from_value(json!({ "assert": "coalesce", "where": cells }))
+                        .map_err(|error| refused("the constraint", error));
+                }
+                other => return Err(Error::Unsupported(format!("the constraint {other}"))),
+            };
+            json!({ "assert": engine, "where": { first: value(left)?, second: value(right)? } })
+        }
+        Premise::Type { kind, of } => {
+            json!({ "assert": "type", "where": { "of": value(of)?, "is": kind_json(kind)? } })
+        }
+        Premise::Resolver {
+            input,
+            name,
+            output,
+        } => {
+            let mut cells = Map::new();
+            for (key, part) in [input, output]
+                .into_iter()
+                .filter_map(|map| match map {
+                    Syntax::Map(entries) => Some(entries),
+                    _ => None,
+                })
+                .flatten()
+            {
+                let cell =
+                    member(key).ok_or_else(|| Error::Refused(format!("{key} names no cell")))?;
+                cells.insert(cell.to_string(), value(part)?);
+            }
+            json!({ "assert": name, "where": cells })
+        }
+    };
+    serde_json::from_value(spelled).map_err(|error| refused("the premise", error))
+}
+
+/// The engine's term for a primitive term: a variable, typed where it
+/// is written so, `(boolean ?x)`, `_`, or a constant.
+fn value(written: &Syntax) -> Result<Json, Error> {
+    if let Some((word, inner)) = typed(written) {
+        return match inner {
+            Syntax::Variable(name) => variable(name, Some(word), false),
+            _ => variable("", Some(word), false),
+        };
+    }
+    match written {
+        Syntax::Variable(name) => variable(name, None, false),
+        Syntax::Blank => Ok(json!({ "?": {} })),
+        Syntax::Constant(constant) => serde_json::to_value(Term::<Any>::Constant(constant.clone()))
+            .map_err(|error| refused("the constant", error)),
+        other => Err(Error::Unsupported(format!(
+            "{other} where the engine's premise holds a term"
+        ))),
+    }
+}
+
+/// A variable `name` of the type `word`.
+fn variable(name: &str, word: Option<&str>, _optional: bool) -> Result<Json, Error> {
+    let name = name.to_string();
+    let term: Term<Any> = match word.map(|word| crate::primitive::sized(word).0) {
+        None => Term::<Any>::var(name),
+        Some("text") => Term::<String>::var(name).into(),
+        Some("boolean") => Term::<bool>::var(name).into(),
+        Some("entity") => Term::<dialog_query::Entity>::var(name).into(),
+        Some("natural") => Term::<usize>::var(name).into(),
+        Some("integer") => Term::<i64>::var(name).into(),
+        Some("float") => Term::<f64>::var(name).into(),
+        Some("bytes") => Term::<Vec<u8>>::var(name).into(),
+        Some("symbol") => Term::<dialog_corpus::Relation>::var(name).into(),
+        Some(other) => {
+            return Err(Error::Unsupported(format!(
+                "a variable of the type {other} in an engine premise"
+            )));
+        }
+    };
+    serde_json::to_value(&term).map_err(|error| refused("the variable", error))
+}
+
+/// The primitive term the engine's term `json` is.
+fn term(json: &Json) -> Result<Syntax, Error> {
+    if json.get("match").is_some() {
+        let pattern: dialog_query::Pattern =
+            serde_json::from_value(json.clone()).map_err(|error| refused("a pattern", error))?;
+        return shape(&pattern);
+    }
+    let term: Term<Any> =
+        serde_json::from_value(json.clone()).map_err(|error| refused("a term", error))?;
+    leaf(&term)
+}
+
+/// Whether a record a fact reads, open whether `... _` was written or
+/// not, shows back with `... _`. A record in a fact pattern is open by
+/// default (the maintainer's decision of 2026-12-07), so the marker says
+/// nothing the default does not; it is printed for now, and this is the
+/// one place to turn it off when it becomes a display preference. A rest
+/// a variable takes, `... ?rest`, is always shown.
+pub const SHOW_OPEN_MARKER: bool = true;
+
+/// The primitive record or list a pattern of the engine is: a map its
+/// entries, `{:item ?item ... _}` where it takes what it does not name
+/// ([`SHOW_OPEN_MARKER`]), a list its items.
+fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
+    use dialog_query::Pattern;
+    let rest = |term: Option<&Term<Any>>| -> Result<Vec<Syntax>, Error> {
+        Ok(match term {
+            Some(Term::Variable { name: None, .. }) if !SHOW_OPEN_MARKER => Vec::new(),
+            Some(term) => vec![Syntax::Reference(crate::pattern::REST.into()), leaf(term)?],
+            None => Vec::new(),
+        })
+    };
+    match pattern {
+        Pattern::Term(term) => leaf(term),
+        Pattern::Map(map) => {
+            let mut entries = Vec::new();
+            for (key, value) in map.entries() {
+                let key = match key {
+                    dialog_query::Value::String(name) => Syntax::Reference(name.clone()),
+                    other => Syntax::Constant(other.clone()),
+                };
+                entries.push((key, shape(value)?));
+            }
+            let mut rest = rest(map.rest())?;
+            if let (Some(value), Some(word)) = (rest.pop(), rest.pop()) {
+                entries.push((word, value));
+            }
+            Ok(Syntax::Map(entries))
+        }
+        Pattern::List(list) => {
+            let mut items = list
+                .items()
+                .iter()
+                .map(shape)
+                .collect::<Result<Vec<_>, _>>()?;
+            items.extend(rest(list.run())?);
+            Ok(Syntax::Tuple(items))
+        }
+    }
+}
+
+/// The primitive term the engine's term is: a variable or a blank
+/// `(boolean ?x)`, `(entity _)` where it is typed, and `(option (text
+/// ?x))` or `(option ?x)` where it may be missing.
+fn leaf(term: &Term<Any>) -> Result<Syntax, Error> {
+    let bare = match term {
+        Term::Constant(constant) => return Ok(Syntax::Constant(constant.clone())),
+        Term::Variable { name: None, .. } => Syntax::Blank,
+        Term::Variable {
+            name: Some(name), ..
+        } => Syntax::Variable(name.trim_start_matches('?').to_string()),
+    };
+    let Some(kind) = term.kind() else {
+        return Ok(bare);
+    };
+    let optional = kind.is_optional();
+    let typed = match kind.required().as_value_type() {
+        Some(kind) => super::apply(&kind.uri().replace(':', ""), vec![bare]),
+        None => bare,
+    };
+    Ok(match optional {
+        true => super::apply("option", vec![typed]),
+        false => typed,
+    })
+}
+
+/// A term with its type taken off: the entity of a fact is an entity,
+/// and is written bare.
+fn bare(written: Syntax) -> Syntax {
+    match typed(&written) {
+        Some((_, inner)) => inner.clone(),
+        None => written,
+    }
+}
+
+/// The engine's spelling of the type `word` as a type check holds it:
+/// the type a variable of that type carries.
+pub(crate) fn kind_json(word: &str) -> Result<Json, Error> {
+    variable("x", Some(word), false)?
+        .get("?")
+        .and_then(|variable| variable.get("type"))
+        .cloned()
+        .ok_or_else(|| Error::Unsupported(format!("a check of the type {word}")))
+}
+
+/// The key a cell is named by in a record: `:of`, and a cell named as a
+/// type word, `:bytes`, the keyword it is.
+fn key(cell: &str) -> Syntax {
+    match super::is_type_word(cell) {
+        true => super::keyword(cell),
+        false => Syntax::Reference(cell.to_string()),
+    }
+}

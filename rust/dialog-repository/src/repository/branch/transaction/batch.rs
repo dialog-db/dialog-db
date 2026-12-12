@@ -22,22 +22,22 @@
 use super::induce::{induce, succession_in_own};
 use super::succession;
 use super::withdraw;
-use super::{
-    Line, Transaction, TransactionCommit, carry_footprint, touches_rule_facts, touches_rules,
-};
+use super::{Line, Machinery, Transaction, TransactionCommit, carry_footprint, machinery};
 use crate::Channel;
 use crate::Ephemeral;
 use crate::placement::{
-    Observed, Pointer, Recorded, control_layer, follows_selection, memory_layer, selected,
-    session_layer, take_dispatched,
+    Observed, Pointer, Recorded, active_layer, control_layer, follows_selection, memory_layer,
+    refuse_active_alias, selected, session_layer, take_dispatched, writes_pointer,
 };
+use crate::repository::archive::erased;
 use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
-use crate::repository::branch::session::{Composite, shared_metadata};
+use crate::repository::branch::session::{Composite, Erased, QueryEnv, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
 use crate::repository::source::{Caches, Live, View};
 use crate::rules::error::refuse_invalid_rules;
 use crate::stack::durable::{Durables, Pinned};
+use crate::stack::layout::{Declared, Layout, declared_in};
 use crate::{
     Branch, Cell, Checkpoint, CommitError, PublishError, QueryLayer, RemoteSite, Revision,
     SelectQuery, Snapshot, SnapshotClaims, Staged, TransactionQuery, origin_of,
@@ -48,7 +48,10 @@ use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::history::{CausalityCache, Context, ContextCache, RevisionRecord, Version};
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::tree::WriteScope;
-use dialog_corpus::{Change, Changes, Entity, Fact, Selector, Statement, Update as _};
+use dialog_corpus::{
+    Change, Changes, Entity, Fact, Relation as CorpusRelation, Select, Selector, Statement,
+    Update as _, Value,
+};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import, Put};
 use dialog_effects::authority::{Attest, Identify, Operator, OperatorExt as _};
@@ -58,8 +61,11 @@ use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::blob::Size as BlobSize;
 use dialog_effects::memory::{Current, Publish, Resolve, Version as MemoryVersion};
 use dialog_query::query::Application;
+use dialog_query::query::Output as _;
+use dialog_query::{AttributeQuery, Cardinality, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
+use futures_util::StreamExt as _;
 use std::iter::once;
 use std::mem::take;
 use std::slice::from_ref;
@@ -141,11 +147,12 @@ pub struct TransactionBatch {
     /// [`record_revisions`]). `None` for a chain committed on the branch
     /// alone.
     revisions: Option<Recording>,
-    /// The trees this chain minted for the stack's durable layers, by
-    /// layer: the revision each layer's writes left it at, which the
-    /// chain's primary commit points at. Nothing publishes them: the
-    /// primary's publish is the layers' too.
-    durables: Vec<(Entity, Revision)>,
+    /// Where this chain left the stack's durable layers it moved, by
+    /// layer: the revision each layer's writes left it at, or the one a
+    /// pointer the chain wrote itself names (`None`: pointed nowhere),
+    /// which the chain's primary commit points at. Nothing publishes
+    /// them: the primary's publish is the layers' too.
+    durables: Vec<(Entity, Option<Revision>)>,
     /// The stack's durable layers and where the chain read them from:
     /// once the publish has won, the layers stand where the chain left
     /// them. `None` for a chain committed on the branch alone.
@@ -163,6 +170,16 @@ pub struct TransactionBatch {
     /// How many ticks the chain's links ran, every link's induction
     /// rounds summed.
     ticks: u32,
+    /// What the layer names of the stack the chain was committed through
+    /// stand for, and the tree of the head the chain was built on: once
+    /// the publish has won, the stack's resolution is carried from there
+    /// to the tip, with `declared` laid over it (see
+    /// [`layout`](crate::stack::layout)). `None` for a chain committed on
+    /// the branch alone.
+    layout: Option<(Arc<Layout>, Option<crate::TreeReference>)>,
+    /// The layer declarations the chain's commits wrote into the primary,
+    /// in the order they wrote them.
+    declared: Vec<Declared>,
 }
 
 /// The facts `changes` retracts that `overlay` holds. A transaction's
@@ -377,6 +394,8 @@ impl BatchPublish {
             dispatched,
             channels,
             ticks: _,
+            layout,
+            declared,
         } = self.batch;
         let tip = snapshot.revision();
         // Through a stack, what the chain wrote into its channels, the
@@ -411,11 +430,18 @@ impl BatchPublish {
             if let Some((state, mut pinned)) = pinned {
                 for (layer, revision) in durables {
                     if let Some(at) = state.layers().iter().position(|held| *held == layer) {
-                        pinned.revisions[at] = Some(revision);
+                        pinned.revisions[at] = revision;
                     }
                 }
                 pinned.at = Some(tip.tree.clone());
                 state.set(pinned);
+            }
+            // What the stack's layer names stand for moves to the tip with
+            // what the chain declared; a stack that resolved elsewhere
+            // meanwhile resolves at its next read.
+            match &layout {
+                Some((layout, base)) => layout.published(base.as_ref(), &tip.tree, &declared),
+                None => Ok(()),
             }
         };
 
@@ -436,7 +462,7 @@ impl BatchPublish {
                 .into());
             }
             advance_watermark(&induction, &tip, Some(tip.version()), env).await?;
-            settle(&tip);
+            settle(&tip)?;
             retract_from_overlay(&overlay, overlay_retractions)?;
             let wrote = writes(&shares);
             apply_shares(&memories, shares)?;
@@ -453,7 +479,7 @@ impl BatchPublish {
             .first()
             .and_then(|(_, record)| record.parents.first().cloned());
         head.publish(tip.clone(), env).await?;
-        settle(&tip);
+        settle(&tip)?;
         retract_from_overlay(&overlay, overlay_retractions)?;
         // The memory layers take their shares only now that the primary's
         // commit is published: a refused publish shows in no layer. Each
@@ -767,22 +793,24 @@ impl TransactionCommit<&Branch> {
             .into());
         }
 
-        // Through a stack with durable layers, the layers were read where
-        // the primary pointed them when the transaction opened. A primary
-        // the transaction pinned elsewhere than where they were read
-        // would have its commit point the layers at trees built on stale
-        // ones: they are read again, and the transaction refused as if
-        // its head had moved, so the caller runs it again on fresh ones.
+        // Validate the durable revisions used by this transaction at its
+        // pinned primary. Adding an empty layer invalidates the cache's tree
+        // marker even when every pinned revision is still correct.
         if let Some(stack) = &self.stack
             && stack.pinned.at != base.as_ref().map(|head| head.tree.clone())
             && !stack.state.layers().is_empty()
         {
-            stack.state.refresh(base.as_ref(), env).await?;
-            return Err(PublishError::VersionMismatch {
-                expected: base_version,
-                current: Current::Unknown,
+            let (resolved, moved) = stack.state.at(base.as_ref(), erased(env)).await?;
+            if moved {
+                stack.scheduled.store(true, Ordering::Release);
             }
-            .into());
+            if resolved.revisions != stack.pinned.revisions {
+                return Err(PublishError::VersionMismatch {
+                    expected: base_version,
+                    current: Current::Unknown,
+                }
+                .into());
+            }
         }
 
         // The line staged commits mint on: the branch's own identity,
@@ -806,19 +834,26 @@ impl TransactionCommit<&Branch> {
             .stack
             .as_ref()
             .map(|stack| (stack.state.clone(), stack.pinned.clone()));
-        let (outcome, induced, shares, durables, dispatched, ticks) = Box::pin(mint_link(
-            View::at(Live::Branch(branch), base.as_ref()),
-            |profile, issuer| branch.commit_identity(profile, issuer),
-            self.changes,
-            self.transients,
-            self.allow_empty,
-            self.canonicalize,
-            None,
-            self.stack,
-            Vec::new(),
-            env,
-        ))
-        .await?;
+        let layout = self.stack.as_ref().map(|stack| {
+            (
+                stack.layout.clone(),
+                base.as_ref().map(|head| head.tree.clone()),
+            )
+        });
+        let (outcome, induced, shares, durables, dispatched, ticks, declared) =
+            Box::pin(mint_link(
+                View::at(Live::Branch(branch), base.as_ref()),
+                |profile, issuer| branch.commit_identity(profile, issuer),
+                self.changes,
+                self.transients,
+                self.allow_empty,
+                self.canonicalize,
+                None,
+                self.stack,
+                Vec::new(),
+                env,
+            ))
+            .await?;
 
         // Version-keyed memos are batch-local (see the field docs on
         // `TransactionBatch::snapshot`); content-keyed caches stay
@@ -854,6 +889,8 @@ impl TransactionCommit<&Branch> {
                 dispatched,
                 channels,
                 ticks,
+                layout,
+                declared,
             },
             Outcome::Minted(minted) => {
                 let Minted {
@@ -888,6 +925,8 @@ impl TransactionCommit<&Branch> {
                     dispatched,
                     channels,
                     ticks,
+                    layout,
+                    declared,
                 }
             }
         })
@@ -953,25 +992,33 @@ impl TransactionCommit<TransactionBatch> {
                 .as_ref()
                 .map(|stack| (stack.state.clone(), stack.pinned.clone()));
         }
+        if batch.layout.is_none() {
+            batch.layout = self
+                .stack
+                .as_ref()
+                .map(|stack| (stack.layout.clone(), Some(base.tree.clone())));
+        }
         let staged = take(&mut batch.durables);
 
-        let (outcome, induced, shares, durables, dispatched, ticks) = Box::pin(mint_link(
-            View::at(Live::Snapshot(&batch.snapshot), Some(&base)),
-            |_, issuer| (line.clone(), origin_of(&line, issuer)),
-            self.changes,
-            self.transients,
-            self.allow_empty,
-            self.canonicalize,
-            amend,
-            self.stack,
-            staged,
-            env,
-        ))
-        .await?;
+        let (outcome, induced, shares, durables, dispatched, ticks, declared) =
+            Box::pin(mint_link(
+                View::at(Live::Snapshot(&batch.snapshot), Some(&base)),
+                |_, issuer| (line.clone(), origin_of(&line, issuer)),
+                self.changes,
+                self.transients,
+                self.allow_empty,
+                self.canonicalize,
+                amend,
+                self.stack,
+                staged,
+                env,
+            ))
+            .await?;
         batch.durables = durables;
         induced.assert(&mut batch.induced);
         batch.dispatched.merge(dispatched);
         batch.ticks += ticks;
+        batch.declared.extend(declared);
         batch.shares.extend(shares);
         batch.overlay_retractions.extend(retractions);
 
@@ -1184,7 +1231,7 @@ async fn mint_link<Env>(
     canonicalize: bool,
     amend: Option<Amended>,
     stack: Option<StackContext>,
-    staged: Vec<(Entity, Revision)>,
+    staged: Vec<(Entity, Option<Revision>)>,
     env: &Env,
 ) -> Result<Link, CommitError>
 where
@@ -1243,13 +1290,29 @@ where
     // before anything is settled: the primary never settles a cell that
     // will not land in it. The selected layer is routed as any named
     // one, so one the stack does not hold refuses the commit.
-    let selection = stack
-        .as_ref()
-        .and_then(|stack| selected(&stack.own))
-        .filter(|layer| *layer != memory_layer());
+    refuse_active_alias(&shares)?;
+    let selection = stack.as_ref().and_then(|stack| selected(&stack.own));
     if let Some(layer) = &selection {
         let moved = changes.take_cells(follows_selection);
         merge_shares(&mut shares, moved.into_layer(layer.clone()).take_shares());
+    }
+    // A write naming `active:` lands where one naming no layer does: in
+    // the selected layer, or the primary with none selected or on a
+    // line alone, and in the primary for the machinery under `dialog.`.
+    // It is routed under the layer it lands in, never under `active:`,
+    // which holds no rows.
+    if let Some(at) = shares
+        .iter()
+        .position(|(layer, _)| *layer == active_layer())
+    {
+        let (_, mut share) = shares.remove(at);
+        let follows = share.take_cells(follows_selection);
+        let target = selection.clone().unwrap_or_else(memory_layer);
+        let resolved = [(target, follows), (memory_layer(), share)]
+            .into_iter()
+            .filter(|(_, share)| !share.is_empty())
+            .collect();
+        merge_shares(&mut shares, resolved);
     }
     // A write into a channel is a dispatch: the first tick's stimulus,
     // read as a row of the channel, landing in no layer. One into the
@@ -1281,6 +1344,20 @@ where
         .collect();
     let (shares, primary) = route_shares(shares, &held)?;
     changes.apply(primary);
+    // Only a link retracting something into a layer has a retraction
+    // to check; every other commit goes on as it did, building no view
+    // and boxing no future for it.
+    let shares = if retracts_into_layers(&shares) {
+        Box::pin(without_deduced_retractions(
+            &composite,
+            shared_metadata(from_ref(&view), &operator),
+            shares,
+            env,
+        ))
+        .await?
+    } else {
+        shares
+    };
     // The link's commands and its writes into channels, before the rows
     // the channels' outside ends sent and the stack's revision rows join
     // its stimulus: what its publish lands on the stack's channels.
@@ -1376,7 +1453,16 @@ where
         ))
         .await?;
     }
-    let durables = match &stack {
+    // A link may write a durable layer's pointer itself rather than by a
+    // write into the layer, as a sync's merge does: the layer then stands
+    // where the tree the link mints points it, read back below. A link
+    // that writes none pays a probe of two cells per durable layer.
+    let repointed: Vec<&DurableLayer> = stack
+        .iter()
+        .flat_map(|stack| stack.durables.iter())
+        .filter(|durable| writes_pointer(&changes, &durable.layer))
+        .collect();
+    let mut durables = match &stack {
         Some(stack) => {
             Box::pin(mint_durables(
                 &stack.durables,
@@ -1390,8 +1476,18 @@ where
         }
         None => staged,
     };
-    let touches = touches_rules(&changes);
-    let touches_rule_facts = touches_rule_facts(&changes);
+    let Machinery {
+        triggers: touches,
+        rules: touches_rule_facts,
+        declarations,
+    } = machinery(&changes);
+    // The layers the link declares in the primary, looked for only in a
+    // link through a stack that writes a declaration at all.
+    let declared = if declarations && stack.is_some() {
+        declared_in(&changes)
+    } else {
+        Vec::new()
+    };
     let previous = view.revision().cloned();
     let machinery = store_assets(&view, changes.take_assets(), env).await?;
     let rule_cache = view.rule_cache();
@@ -1409,6 +1505,11 @@ where
     .perform(env, line)
     .await?;
     if let Outcome::Minted(minted) = &outcome {
+        for durable in repointed {
+            let revision = Box::pin(durable.pointed_by(&minted.revision.tree, env)).await?;
+            durables.retain(|(layer, _)| *layer != durable.layer);
+            durables.push((durable.layer.clone(), revision));
+        }
         if !touches {
             carry_footprint(&rule_cache, previous.as_ref(), &minted.revision);
         }
@@ -1419,20 +1520,105 @@ where
             );
         }
     }
-    Ok((outcome, induced, ticks, durables, dispatched, ran))
+    Ok((outcome, induced, ticks, durables, dispatched, ran, declared))
+}
+
+/// Whether any of `shares` retracts a fact: what
+/// [`without_deduced_retractions`] has to look at.
+fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
+    shares.iter().any(|(_, share)| {
+        share
+            .iter()
+            .any(|(_, _, change)| matches!(change, Change::Retract(_)))
+    })
+}
+
+/// `shares` without each retraction of a fact no layer holds written and
+/// a rule deduces.
+///
+/// Retracting a deduction does nothing: it holds while what it is deduced
+/// from holds. Placed in a memory layer, the retraction of a fact the
+/// layer does not hold is kept as a tombstone that hides the fact in the
+/// lines beneath, and a fact of the same value written there later would
+/// be hidden by a retraction of something that was never written. So it
+/// is not placed. A retraction of a fact some layer holds written is
+/// kept: that is the what-if a session layer is for.
+///
+/// Called for `shares` that [retract](retracts_into_layers) something.
+async fn without_deduced_retractions(
+    composite: &Composite,
+    metadata: Ephemeral,
+    shares: Vec<(Entity, Changes)>,
+    env: &Erased,
+) -> Result<Vec<(Entity, Changes)>, CommitError> {
+    let view = QueryEnv::over(composite.clone(), metadata, env);
+    let mut kept = Vec::with_capacity(shares.len());
+    for (layer, mut share) in shares {
+        let retracted: Vec<(Entity, CorpusRelation, Value)> = share
+            .iter()
+            .filter_map(|(of, the, change)| match change {
+                Change::Retract(is) => Some((of.clone(), the.clone(), is.clone())),
+                Change::Assert(..) => None,
+            })
+            .collect();
+        for (of, the, is) in retracted {
+            if held_only_by_deduction(&view, &the, &of, &is).await? {
+                let cell = share
+                    .take_cell(&the, &of)
+                    .into_iter()
+                    .filter(|change| !matches!(change, Change::Retract(value) if *value == is))
+                    .collect();
+                share.put_cell(the, of, cell);
+            }
+        }
+        kept.push((layer, share));
+    }
+    Ok(kept)
+}
+
+/// Whether `the` of `of` is `is` by deduction alone: no layer `view`
+/// reads holds it written, and a read of deduced facts finds it.
+async fn held_only_by_deduction(
+    view: &QueryEnv<'_>,
+    the: &CorpusRelation,
+    of: &Entity,
+    is: &Value,
+) -> Result<bool, CommitError> {
+    let selector = Selector::new()
+        .the(the.clone())
+        .of(of.clone())
+        .is(is.clone());
+    let mut written = Provider::<Select<'_>>::execute(view, selector).await?;
+    if written.next().await.is_some() {
+        return Ok(false);
+    }
+    let read = AttributeQuery::new(
+        Term::from(Relation::from(the.clone())),
+        Term::from(of.clone()),
+        Term::Constant(is.clone()),
+        Term::blank(),
+        Some(Cardinality::Many),
+    )
+    .with_deduced(Term::from(true));
+    let deduced = Box::pin(Application::perform(read, view).try_vec())
+        .await
+        .map_err(|error| CommitError::Induction(error.to_string()))?;
+    Ok(!deduced.is_empty())
 }
 
 /// What [`mint_link`] mints: the link's outcome on the primary, the
 /// transients its rules emitted, its writes into memory layers tick by
 /// tick, the trees it minted for durable layers, by layer, the
-/// commands it dispatched itself, and how many ticks its induction ran.
+/// commands it dispatched itself, how many ticks its induction ran, and
+/// the layer declarations it wrote into the primary.
 type Link = (
     Outcome,
     Changes,
     Vec<Vec<(Entity, Changes)>>,
-    Vec<(Entity, Revision)>,
+    Vec<(Entity, Option<Revision>)>,
     Changes,
     u32,
+    Vec<Declared>,
 );
 
 /// Take the writes into `durables` out of `ticks` and mint each
@@ -1448,10 +1634,10 @@ async fn mint_durables<Env>(
     durables: &[DurableLayer],
     ticks: &mut Vec<Vec<(Entity, Changes)>>,
     changes: &mut Changes,
-    mut staged: Vec<(Entity, Revision)>,
+    mut staged: Vec<(Entity, Option<Revision>)>,
     operator: &Capability<Operator>,
     env: &Env,
-) -> Result<Vec<(Entity, Revision)>, CommitError>
+) -> Result<Vec<(Entity, Option<Revision>)>, CommitError>
 where
     Env: Provider<BlobSize>
         + Provider<BlobImport>
@@ -1493,7 +1679,7 @@ where
         };
         let at = staged.iter().position(|(held, _)| *held == layer);
         let base = match at {
-            Some(at) => Some(staged.remove(at).1),
+            Some(at) => staged.remove(at).1,
             None => durable.revision.clone(),
         };
         let view = durable.view_at(base.as_ref());
@@ -1519,7 +1705,7 @@ where
                 None => continue,
             },
         };
-        staged.push((layer, revision));
+        staged.push((layer, Some(revision)));
     }
     Ok(staged)
 }

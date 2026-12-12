@@ -25,7 +25,7 @@ use crate::recall::Recall;
 use crate::rule::deductive::Origin;
 use crate::selection::{Match, Standing};
 use crate::session::{ProgramAnalysis, Quarantine};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, RwLock};
 
 /// When a rule was installed, in the order the program analysis sets
@@ -249,6 +249,20 @@ impl ConceptRules {
         self
     }
 
+    /// Whether a [plan](Self::plan) holds the implicit rule's conjunction,
+    /// first: it does unless the implicit rule folds.
+    pub(crate) fn plans_implicit(&self) -> bool {
+        self.implicit.reduce().is_empty()
+    }
+
+    /// The installed rules a [plan](Self::plan) holds a conjunction for,
+    /// after the implicit rule's, in the plan's order.
+    pub(crate) fn planned(&self) -> impl Iterator<Item = &DeductiveRule> {
+        self.installed
+            .iter()
+            .filter(|rule| rule.reduce().is_empty())
+    }
+
     /// The explicitly installed rules (does not include the implicit rule).
     pub fn installed(&self) -> &[DeductiveRule] {
         &self.installed
@@ -392,19 +406,36 @@ impl ConceptRules {
     /// binds it and cached by the source rule, so every head of the
     /// source shares the plan as well as the rows.
     fn recall(&self, head: &DeductiveRule, origin: &Origin, scope: &Environment) -> Conjunction {
-        let bound = scope.contains("this");
+        // The source body is planned with the head's entity bound when the
+        // scope binds it and the entity is a variable of the body: `this`
+        // for a concept's head, any of its variables for a head of writes.
+        // A constant entity is matched against each row of the free run.
+        let entity = origin.entity.name();
+        let bound = scope.contains("this") && entity.is_some();
         let source = &origin.rule;
         let mut source_scope = Environment::new();
-        if bound {
-            source_scope.add("this");
+        if bound && let Some(entity) = entity {
+            source_scope.add(entity);
         }
-        let adornment = Adornment::binding(&source.conclusion().sorted_operands(), &source_scope);
+        let adornment = match source.writes().filter(|_| !source.is_shaped()) {
+            Some(writes) => {
+                let operands: Vec<String> = writes
+                    .assert
+                    .iter()
+                    .filter_map(|write| write.of.name().map(String::from))
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                Adornment::binding(&operands, &source_scope)
+            }
+            None => Adornment::binding(&source.conclusion().sorted_operands(), &source_scope),
+        };
         let body = self
             .plan_cache
             .get_or_plan(source, adornment, || source.plan(&source_scope));
         let cost = body.cost;
         let mut binds = Environment::new();
-        if !bound {
+        if !scope.contains("this") {
             binds.add("this");
         }
         binds.add(ConceptDescriptor::VALUE);
@@ -421,9 +452,11 @@ impl ConceptRules {
             rule: source.memo_key(),
             body: Arc::new(body),
             bound,
+            entity: origin.entity.clone(),
             value: origin.value.clone(),
             key: origin.key.clone(),
             attribute: head.conclusion().clone(),
+            layer: head.write_layer().cloned().map(Box::new),
         };
         Conjunction {
             steps: vec![Plan::Recall(header, recall)],

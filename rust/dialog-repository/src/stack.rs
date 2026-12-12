@@ -4,6 +4,11 @@
 //! The primary's schema says which layers exist ([`LayerDeclaration`]).
 //! Opening a stack on the primary builds every layer the schema
 //! declares in memory and reads them with the primary as one composite.
+//! A layer declared later, by the stack, by a dispatch, in the
+//! primary's session store, or by a move of the primary the stack did
+//! not make, is built then, and one undeclared is no longer held (see
+//! [`layout`]): a write naming a layer the stack does not hold is
+//! refused with [`CommitError::UnboundLayer`], and a read of it is empty.
 //! Where a row lies is a dimension of the row, `in`: a read with `in`
 //! unbound reads every layer and binds each row's, one with `in` bound
 //! reads that layer alone, and a write lands in the layer its
@@ -128,10 +133,11 @@
 //! diff the head against. A durable layer has no row: the primary's
 //! pointer fact of it is the record. The rows exist from the moment the
 //! stack opens, which writes them as one instant with the facts of the
-//! three layers every stack has (`control: dialog.layer/type channel:`,
+//! four layers every stack has (`control: dialog.layer/type channel:`,
 //! `session: dialog.layer/type session:`, `memory: dialog.layer/type
-//! branch:` and `memory: dialog.layer/branch <the primary's branch
-//! entity>`). After that a row is written only when its layer **moved**,
+//! branch:`, `memory: dialog.layer/branch <the primary's branch
+//! entity>`, `active: dialog.layer/type alias:` and `active:
+//! dialog.layer/alias memory:`). After that a row is written only when its layer **moved**,
 //! when the revision it stands at is not the one the stack holds for it:
 //! after a dispatch publishes and lands its commands, for the layers its
 //! commit, its writes and its commands moved, and after [`Stack::sync`]
@@ -150,10 +156,15 @@
 //! or the sync that moves the layer writes.
 //!
 //! The stack's own layer also holds which layer is **selected**
-//! ([`Stack::select`]): while one is, a write with no layer named
-//! lands in it rather than the primary, as a stroke lands on the layer
+//! ([`Stack::select`]), as the layer its alias
+//! [`ACTIVE`](crate::ACTIVE) stands for, `active: dialog.layer/alias
+//! <layer>`, the primary until another is selected: a write naming
+//! `active:`, or no layer, lands in it, as a stroke lands on the layer
 //! an image editor has selected. The machinery under `dialog.` (rules,
 //! layer declarations, the revision rows) never follows the selection.
+//! A read naming `active:` is refused: where a write lands is bound when
+//! its commit lands, never read as a premise, and a read of the alias
+//! row says where `active:` points.
 //!
 //! What the stack holds of its own are its **declarations**
 //! ([`Stack::declare`]): layers this process declares for itself,
@@ -170,6 +181,7 @@ pub(crate) mod durable;
 pub mod effect;
 pub mod holdings;
 pub mod invoke;
+pub mod layout;
 pub mod subscribe;
 pub mod sync;
 pub mod transaction;
@@ -198,8 +210,8 @@ use dialog_search_tree::nodes;
 use parking_lot::RwLock;
 
 use crate::placement::{
-    LayerDeclaration, LayerType, Layers, Observed, Recorded, Selection, channel_name,
-    control_layer, durable_name, memory_layer, selected, session_layer,
+    Observed, Recorded, Selection, channel_name, control_layer, memory_layer, selected,
+    session_layer,
 };
 use crate::repository::branch::session::Composite;
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
@@ -208,6 +220,7 @@ use crate::schema::Replica;
 use crate::{Branch, Channel, CommitError, Ephemeral, QueryLayer, RemoteSite, Transaction};
 pub use durable::Durable;
 use durable::Durables;
+use layout::Layout;
 use subscribe::Subscriptions;
 
 /// What opening a stack and reading through it need of the
@@ -318,48 +331,29 @@ impl OpenStack {
             backup.check(&branch)?;
         }
         let primary = Source::from(self.primary.clone());
-        let resolved = Layers::resolve(&primary, &self.declared, env).await?;
-        let layers = resolved.layers();
-        // The primary, the stack's own layer and the loopback are
-        // every stack's, whatever the schema says of them: a
-        // declaration naming one builds nothing apart.
-        let (memory, own_name, control) = (memory_layer(), session_layer(), control_layer());
-        let mut memories = Vec::new();
-        let mut channels = Vec::new();
-        let mut order = Vec::new();
-        let mut durables = Vec::new();
-        // Every declared layer's name is checked before anything is read
-        // or written, so a refused declaration writes nothing.
-        for (entity, kind) in layers {
-            if entity == memory || entity == own_name || entity == control {
-                continue;
-            }
-            match kind {
-                LayerType::Session => {
-                    order.push(entity.clone());
-                    memories.push((entity, Ephemeral::new()));
-                }
-                LayerType::Channel => {
-                    channel_name(&entity)?;
-                    order.push(entity.clone());
-                    channels.push(Channel::new(entity));
-                }
-                LayerType::Branch => {
-                    durable_name(&entity)?;
-                    durables.push(entity);
-                }
-            }
-        }
-        // A durable layer is where the primary, as the stack read it,
-        // points it.
-        let durables = Arc::new(Durables::new(&self.primary, durables, operator.profile()));
-        durables.refresh(primary.revision(), env).await?;
-        let control = Channel::new(control);
+        let head = primary.revision().cloned();
         // The stack's own layer is its own store, never the primary's
         // session overlay ([`Branch::overlay`]), which is the
         // embedder's: what the stack records lands here alone.
         let own = Ephemeral::new();
-        let head = self.primary.revision();
+        let subscriptions = Subscriptions::default();
+        // Every declared layer's name is checked before anything is
+        // built or written, so a refused declaration writes nothing.
+        let layout = Layout::new(
+            &self.primary,
+            operator.profile(),
+            own.clone(),
+            self.declared,
+            subscriptions.scheduled(),
+        );
+        layout.open(head.as_ref(), crate::erased(env)).await?;
+        // A durable layer is where the primary, as the stack read it,
+        // points it.
+        layout.durables().refresh(primary.revision(), env).await?;
+        let memories = layout.sessions();
+        let channels = layout.channels();
+        let control = control_layer();
+        let control = Channel::new(control);
         let every: Vec<Channel> = once(control.clone()).chain(channels.clone()).collect();
         // A restored stack starts from the rows the backup holds, and
         // from where the backup saw the primary; a fresh one from
@@ -401,14 +395,10 @@ impl OpenStack {
                 branch,
                 own,
                 observed,
-                layers: memories,
-                order,
-                durables,
-                declared: RwLock::new(self.declared),
+                layout: Arc::new(layout),
                 control,
-                channels: RwLock::new(channels),
                 providers: RwLock::new(Vec::new()),
-                subscriptions: Subscriptions::default(),
+                subscriptions,
             }),
         })
     }
@@ -426,23 +416,13 @@ struct Inner {
     own: Ephemeral,
     /// Where the stack last recorded the primary (see [`Observed`]).
     observed: Observed,
-    /// The session layers the schema declares, each with the entity that
-    /// names it, in the order the schema lists them. The stack's own
-    /// layer, [`SESSION`](crate::SESSION), is not among them.
-    layers: Vec<(Entity, Ephemeral)>,
-    /// The session layers and channels the schema declares, by name, in
-    /// the order the schema lists them.
-    order: Vec<Entity>,
-    /// The durable layers the schema declares, `memory:<name>`, in the
-    /// order the schema lists them, and where the primary points them.
-    durables: Arc<Durables>,
-    declared: RwLock<Changes>,
+    /// What each layer name stands for, and the layers built for it:
+    /// the session layers, the durable layers and the channels but the
+    /// loopback, and the stack's own declarations (see [`layout`]).
+    layout: Arc<Layout>,
     /// The loopback, [`CONTROL`](crate::CONTROL): the channel every
     /// stack has.
     control: Channel,
-    /// The other channels: those the schema declares, in its order, then
-    /// those [`Stack::channel`] created, in the order it did.
-    channels: RwLock<Vec<Channel>>,
     /// The providers [`Stack::provide`] registered, in the order it did.
     providers: RwLock<Vec<effect::Provider>>,
     /// The subscriptions [`Stack::subscribe`] registered, held while a
@@ -541,10 +521,10 @@ impl Stack {
         if let Some(channel) = self.channel_of(name) {
             return Some(Layer::Channel(channel));
         }
-        if let Some((_, memory)) = self.inner.layers.iter().find(|(layer, _)| layer == name) {
+        if let Some(memory) = self.inner.layout.session(name) {
             return Some(Layer::Ephemeral(memory));
         }
-        let durables = &self.inner.durables;
+        let durables = self.inner.layout.durables();
         let at = durables.layers().iter().position(|layer| layer == name)?;
         let revision = durables.pinned().revisions.get(at).cloned().flatten();
         Some(Layer::Durable(Durable::new(name.clone(), revision)))
@@ -568,19 +548,12 @@ impl Stack {
             return Ok(channel);
         }
         channel_name(name)?;
-        let mut channels = self.inner.channels.write();
-        if let Some(channel) = channels.iter().find(|channel| channel.entity() == name) {
-            return Ok(channel.clone());
+        let (channel, created) = self.inner.layout.create(name)?;
+        if created {
+            // The layer fact is a row of `session:`, which a subscription
+            // may read.
+            self.schedule_poll();
         }
-        let mut changes = Changes::new();
-        LayerDeclaration::new(name.clone(), LayerType::Channel).assert(&mut changes);
-        self.inner.own.apply(changes)?;
-        let channel = Channel::new(name.clone());
-        channels.push(channel.clone());
-        drop(channels);
-        // The layer fact is a row of `session:`, which a subscription
-        // may read.
-        self.schedule_poll();
         Ok(channel)
     }
 
@@ -590,18 +563,13 @@ impl Stack {
         if name == self.inner.control.entity() {
             return Some(self.inner.control.clone());
         }
-        self.inner
-            .channels
-            .read()
-            .iter()
-            .find(|channel| channel.entity() == name)
-            .cloned()
+        self.inner.layout.channel(name)
     }
 
     /// Every channel the stack holds, the loopback first.
     pub(crate) fn channels(&self) -> Vec<Channel> {
         once(self.inner.control.clone())
-            .chain(self.inner.channels.read().iter().cloned())
+            .chain(self.inner.layout.channels())
             .collect()
     }
 
@@ -609,23 +577,14 @@ impl Stack {
     /// [`MEMORY`](crate::MEMORY), the primary, first, then its own,
     /// [`SESSION`](crate::SESSION), then the loopback,
     /// [`CONTROL`](crate::CONTROL); then the session layers and channels
-    /// the schema declares, in the schema's order, then its durable
-    /// layers, in the schema's order, then the channels
+    /// declared, those declared when the stack opened in name order and
+    /// those declared since in the order they were, then its durable
+    /// layers, in the same order, then the channels
     /// [`channel`](Self::channel) created, in the order it did.
     pub fn layers(&self) -> Vec<Entity> {
-        let created: Vec<Entity> = self
-            .inner
-            .channels
-            .read()
-            .iter()
-            .map(|channel| channel.entity().clone())
-            .filter(|channel| !self.inner.order.contains(channel))
-            .collect();
         [memory_layer(), session_layer(), control_layer()]
             .into_iter()
-            .chain(self.inner.order.iter().cloned())
-            .chain(self.inner.durables.layers().iter().cloned())
-            .chain(created)
+            .chain(self.inner.layout.names())
             .collect()
     }
 
@@ -651,8 +610,24 @@ impl Stack {
     }
 
     /// The stack's durable layers and where the primary points them.
-    pub(crate) fn durables(&self) -> &Arc<Durables> {
-        &self.inner.durables
+    pub(crate) fn durables(&self) -> Arc<Durables> {
+        self.inner.layout.durables()
+    }
+
+    /// How many times what the stack's layer names stand for changed
+    /// since it opened (see [`layout`]): a subscription evaluated at
+    /// another generation evaluates afresh.
+    pub(crate) fn generation(&self) -> u64 {
+        self.inner.layout.generation()
+    }
+
+    pub(crate) fn retains_layer_bindings(
+        &self,
+        since: u64,
+        names: &[Entity],
+        head: Option<&crate::Revision>,
+    ) -> bool {
+        self.inner.layout.retains(since, names, head)
     }
 
     /// The revision the primary points the durable layer `name` at, as
@@ -660,44 +635,89 @@ impl Stack {
     /// nowhere, or one the stack does not hold.
     #[cfg(test)]
     pub(crate) fn pointed(&self, name: &Entity) -> Option<crate::Revision> {
-        let durables = &self.inner.durables;
+        let durables = self.inner.layout.durables();
         let at = durables.layers().iter().position(|layer| layer == name)?;
         durables.pinned().revisions.get(at).cloned().flatten()
     }
 
-    /// Read again where the primary, at its head, points the durable
-    /// layers, when the stack last read them at another head.
+    /// Read again what the primary, at its head, and its session store
+    /// declare, and where the primary points the durable layers, when the
+    /// stack last read them elsewhere: what a dispatch and a sync do
+    /// before they read the layers. A layer built or dropped, or a
+    /// pointer that moved, is a move of what a subscription may read,
+    /// which the stack had not seen: it schedules a poll. With both read
+    /// where they stand already, it costs two comparisons of two trees
+    /// and one of two sequences.
     pub(crate) async fn repoint<Env: OpenStackEnv>(&self, env: &Env) -> Result<(), CommitError> {
         let head = self.inner.primary.revision();
-        if self.inner.durables.stale(head.as_ref()) {
-            self.inner.durables.refresh(head.as_ref(), env).await?;
+        if self.repoint_at(head.as_ref(), env).await? {
+            self.schedule_poll();
         }
         Ok(())
     }
 
-    /// Select `layer`, or clear the selection with `None`: a dispatch
-    /// writing the stack's own layer's `dialog.session/layer` row of
-    /// [`SESSION`](crate::SESSION), under `last`. While a layer is
-    /// selected, a write with no layer named, and a rule head whose
-    /// descriptor names none, lands in it rather than the primary,
-    /// except a write under `dialog.` (rules, layer declarations,
-    /// revisions), which never follows the selection. Selecting
-    /// [`MEMORY`](crate::MEMORY) is selecting the primary. A selected
-    /// layer the stack does not hold refuses the commit that would
-    /// land a write in it with [`CommitError::UnboundLayer`].
+    /// Read again what `head`, a head of the primary, and the primary's
+    /// session store declare (see [`layout`]), and where `head` points
+    /// the durable layers, when the stack last read either elsewhere.
+    /// Answers whether a pointer moved. Schedules nothing for a pointer:
+    /// a poll that reads the layers again is already polling.
+    pub(crate) async fn repoint_at<Env: OpenStackEnv>(
+        &self,
+        head: Option<&crate::Revision>,
+        env: &Env,
+    ) -> Result<bool, CommitError> {
+        self.resolve_at(head, env).await?;
+        let durables = self.inner.layout.durables();
+        if !durables.stale(head) {
+            return Ok(false);
+        }
+        let (_, moved) = durables.at(head, crate::erased(env)).await?;
+        Ok(moved)
+    }
+
+    /// Read again what `head`, a head of the primary, and the primary's
+    /// session store declare, when the stack last read either elsewhere,
+    /// and build what changed (see [`layout`]). A change schedules a
+    /// poll.
+    pub(crate) async fn resolve_at<Env: OpenStackEnv>(
+        &self,
+        head: Option<&crate::Revision>,
+        env: &Env,
+    ) -> Result<(), CommitError> {
+        self.inner.layout.resolve(head, crate::erased(env)).await?;
+        Ok(())
+    }
+
+    /// Point [`ACTIVE`](crate::ACTIVE) at `layer`, or back at the
+    /// primary with `None`: a dispatch writing the stack's own layer's
+    /// `active: dialog.layer/alias <layer>` row, under `last`. A write
+    /// naming `active:`, and one with no layer named (a rule head whose
+    /// descriptor names none among them), lands in the layer `active:`
+    /// stands for when its commit lands, except a write under `dialog.`
+    /// (rules, layer declarations, revisions), which lands in the
+    /// primary whatever `active:` stands for. Selecting
+    /// [`MEMORY`](crate::MEMORY) is selecting the primary, as `None` is:
+    /// the row is never removed, and names `memory:` from the moment the
+    /// stack opens until another layer is selected. A selected layer the
+    /// stack does not hold refuses the commit that would land a write in
+    /// it with [`CommitError::UnboundLayer`]; selecting `active:` itself,
+    /// or a layer named under it, is refused with
+    /// [`CommitError::InvalidPlacement`], and nothing is written.
     ///
     /// The selection takes effect from the dispatch after the one that
     /// writes it, once it has published.
     pub fn select(&self, layer: Option<Entity>) -> invoke::Invocation {
         match (layer, self.selected()) {
             (Some(layer), _) => self.assert(Selection(layer)),
-            (None, Some(current)) => self.invocation().retract(Selection(current)),
+            (None, Some(_)) => self.assert(Selection(memory_layer())),
             (None, None) => self.invocation(),
         }
     }
 
-    /// The layer selected in the stack's own layer, if any (see
-    /// [`select`](Self::select)).
+    /// The layer [`ACTIVE`](crate::ACTIVE) stands for, if it is another
+    /// than the primary (see [`select`](Self::select)): `None` while it
+    /// stands for the primary, `memory:`, as it does when nothing else
+    /// has been selected.
     pub fn selected(&self) -> Option<Entity> {
         selected(&self.inner.own)
     }
@@ -707,18 +727,18 @@ impl Stack {
     /// them, whose retractions undo what an earlier call declared or what
     /// the primary declares. It is this process's own: it outranks a
     /// declaration the primary's session store or tree holds and reaches
-    /// no layer and no peer. A layer declared here after the stack
-    /// opened is not built: declare it on [`Branch::stack`] instead.
-    /// Chainable.
+    /// no layer and no peer. What it changes is built at once: a layer it
+    /// declares is held, empty, from this call on, and one it undeclares
+    /// is no longer held (see [`layout`]). Chainable.
     pub fn declare<S: Statement>(&self, declaration: S) -> &Self {
-        declaration.assert(&mut *self.inner.declared.write());
+        self.inner.layout.declare(declaration);
         self
     }
 
     /// The declarations this stack holds, as [`declare`](Self::declare)
     /// accumulated them.
     pub fn declared(&self) -> Changes {
-        self.inner.declared.read().clone()
+        self.inner.layout.declared()
     }
 
     /// Whether a layer of the stack stands somewhere other than the
@@ -727,7 +747,9 @@ impl Stack {
     pub(crate) fn unrecorded(&self) -> bool {
         let revision = self.inner.primary.revision();
         let channels = self.channels();
-        self.recorded(revision.as_ref(), &channels).any_moved()
+        let sessions = self.inner.layout.sessions();
+        self.recorded(revision.as_ref(), &sessions, &channels)
+            .any_moved()
     }
 
     /// What the stack records of its layers' revisions, with the
@@ -735,25 +757,24 @@ impl Stack {
     fn recorded<'a>(
         &'a self,
         primary: Option<&'a crate::Revision>,
+        sessions: &'a [(Entity, Ephemeral)],
         channels: &'a [Channel],
     ) -> Recorded<'a> {
         Recorded {
             branch: &self.inner.branch,
             primary,
             observed: &self.inner.observed,
-            memories: &self.inner.layers,
+            memories: sessions,
             channels,
             own: &self.inner.own,
         }
     }
 
     /// The memory layers of the stack, by name: its own,
-    /// [`SESSION`](crate::SESSION), first, then those the schema
-    /// declares, in the schema's order.
+    /// [`SESSION`](crate::SESSION), first, then the session layers held,
+    /// in the order [`layers`](Self::layers) lists them.
     pub(crate) fn memories(&self) -> Vec<(Entity, Ephemeral)> {
-        once((session_layer(), self.inner.own.clone()))
-            .chain(self.inner.layers.iter().cloned())
-            .collect()
+        self.inner.layout.memories()
     }
 
     /// The stack's own layer, [`SESSION`](crate::SESSION).
@@ -792,22 +813,14 @@ impl Stack {
     /// A query over the stack: the primary and every layer. A read
     /// with `in` unbound reads them all and binds each row's layer; one
     /// with `in` bound reads that layer alone. A durable layer is read at
-    /// the tree the primary pointed it at when the stack last read the
-    /// primary: when it opened, after each dispatch through it and each
-    /// sync, and before each dispatch that finds the primary moved.
+    /// the tree the primary points it at in the head the query reads:
+    /// a head another stack or another handle moved, the layer with it,
+    /// is read where it now points the layer.
     pub fn query(&self) -> QueryLayer<'_> {
         // The stack's own layer is read as `session:` beside the branch
         // metadata; the primary's session overlay, read with it, is then
         // a part of the primary, `memory:`.
-        let mut layer =
-            QueryLayer::from(&self.inner.primary).with_memory(session_layer(), &self.inner.own);
-        for (name, memory) in &self.inner.layers {
-            layer = layer.with_memory(name.clone(), memory);
-        }
-        for (name, source) in self.inner.durables.sources() {
-            layer = layer.with_pinned(name, source);
-        }
-        layer
+        QueryLayer::from(&self.inner.primary).with_layout(&self.inner.layout)
     }
 
     /// A transaction through the stack, as [`transaction`](Self::transaction)
@@ -819,8 +832,9 @@ impl Stack {
     pub(crate) fn receiving(&self, received: Changes) -> Transaction<&Branch> {
         let transaction = self.inner.primary.transaction();
         let primary = transaction.view().to_source();
-        let pinned = self.inner.durables.pinned();
-        let durables = self.inner.durables.lines(&pinned);
+        let state = self.inner.layout.durables();
+        let pinned = state.pinned();
+        let durables = state.lines(&pinned);
         let channels = self.channels();
         transaction.with_stack(StackContext {
             branch: self.inner.branch.clone(),
@@ -830,7 +844,8 @@ impl Stack {
             memories: self.memories(),
             durables,
             pinned,
-            state: self.inner.durables.clone(),
+            state,
+            layout: self.inner.layout.clone(),
             channels,
             received,
             scheduled: self.inner.subscriptions.scheduled(),
@@ -848,6 +863,12 @@ mod staged_retraction_tests;
 mod write_pair_tests;
 
 #[cfg(test)]
+mod variable_layer_tests;
+
+#[cfg(test)]
+mod layer_change_tests;
+
+#[cfg(test)]
 mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -855,7 +876,7 @@ mod tests {
     use super::*;
     use crate::helpers::test_repo;
     use crate::placement::{revision_entity, tree_value};
-    use crate::{LayerDeclaration, PublishError};
+    use crate::{LayerDeclaration, LayerType, PublishError};
     use anyhow::Result;
     use dialog_common::ConditionalSend;
     use dialog_corpus::Selector;
@@ -2249,6 +2270,578 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(branch.revision(), before, "nothing reached the tree");
+        Ok(())
+    }
+
+    /// `active:` is a layer the stack declares in its own layer when it
+    /// opens, an alias (`active: dialog.layer/type alias:`), and where it
+    /// points is a row a query reads: `active: dialog.layer/alias
+    /// memory:`, the primary, while nothing else is selected; the
+    /// selected layer after a select; the primary again once the
+    /// selection is cleared, which rewrites the row rather than removing
+    /// it, as selecting `memory:` does. `Stack::selected` reads `None`
+    /// while the row names the primary.
+    #[dialog_common::test]
+    async fn it_reads_where_active_points() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let own = ephemeral(&stack, &session_layer())
+            .expect("its own layer")
+            .clone();
+        let active = crate::active_layer();
+        let alias = || read::<Entity>(stack.query(), &operator, "dialog.layer/alias", &active);
+        let entity =
+            |layer: &Entity| vec![format!("{:?}", dialog_corpus::Value::Entity(layer.clone()))];
+
+        assert_eq!(
+            read::<Entity>(stack.query(), &operator, "dialog.layer/type", &active).await?,
+            entity(&"alias:".parse()?),
+            "an alias, declared when the stack opened"
+        );
+        assert_eq!(
+            alias().await?,
+            entity(&memory_layer()),
+            "the primary, at open"
+        );
+        assert_eq!(
+            held(&own, "dialog.layer/alias", &active)?,
+            entity(&memory_layer()),
+            "one row, in session:"
+        );
+        assert_eq!(stack.selected(), None, "none other than the primary");
+
+        stack.select(Some(state.clone())).perform(&operator).await?;
+        assert_eq!(alias().await?, entity(&state), "the selected layer");
+        assert_eq!(stack.selected(), Some(state.clone()));
+
+        stack.select(None).perform(&operator).await?;
+        assert_eq!(
+            alias().await?,
+            entity(&memory_layer()),
+            "clearing the selection points it at the primary"
+        );
+        assert_eq!(stack.selected(), None);
+
+        stack.select(Some(state.clone())).perform(&operator).await?;
+        stack
+            .select(Some(memory_layer()))
+            .perform(&operator)
+            .await?;
+        assert_eq!(
+            alias().await?,
+            entity(&memory_layer()),
+            "as selecting memory: does"
+        );
+        assert_eq!(stack.selected(), None);
+        Ok(())
+    }
+
+    /// A subscription over where `active:` points reads the primary at
+    /// first, and is delivered the move of the alias row by the dispatch
+    /// a select runs, and its move back by a select of `None`.
+    #[dialog_common::test]
+    async fn it_delivers_a_select_to_a_subscription_over_the_alias() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let query = AttributeQuery::from(
+            Term::<QueryRelation>::from(QueryRelation::from(crate::alias_attr()))
+                .of(Term::<Entity>::var("e"))
+                .is(Term::<Entity>::var("v")),
+        );
+        let row = |layer: &Entity| {
+            format!(
+                "{} {:?}",
+                crate::active_layer(),
+                dialog_corpus::Value::Entity(layer.clone())
+            )
+        };
+        let spelled = |deltas: Vec<crate::Delta<dialog_query::Claim>>| {
+            deltas
+                .iter()
+                .map(|delta| (selected(&delta.asserted), selected(&delta.retracted)))
+                .collect::<Vec<_>>()
+        };
+        let mut reader = stack.subscribe(query);
+        stack.settle(&operator).await?;
+        assert_eq!(
+            spelled(reader.poll()),
+            vec![(vec![row(&memory_layer())], Vec::new())],
+            "the initial set: the primary"
+        );
+
+        stack.select(Some(state.clone())).perform(&operator).await?;
+        stack.settle(&operator).await?;
+        assert_eq!(
+            spelled(reader.poll()),
+            vec![(vec![row(&state)], vec![row(&memory_layer())])],
+            "the select is delivered"
+        );
+
+        stack.select(None).perform(&operator).await?;
+        stack.settle(&operator).await?;
+        assert_eq!(
+            spelled(reader.poll()),
+            vec![(vec![row(&memory_layer())], vec![row(&state)])],
+            "and so is clearing it"
+        );
+        Ok(())
+    }
+
+    /// A write naming `active:` lands in the layer `active:` stands for
+    /// when its commit lands: the primary with nothing selected, the
+    /// selected layer after a select, the primary again after the
+    /// selection is cleared. Its row is read as a row of that layer,
+    /// never of `active:`, which holds none.
+    #[dialog_common::test]
+    async fn it_lands_a_write_naming_active_in_the_layer_it_stands_for() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let memory = ephemeral(&stack, &state).expect("the state layer").clone();
+        let active = crate::active_layer();
+        let (first, second, third): (Entity, Entity, Entity) =
+            ("doc:1".parse()?, "doc:2".parse()?, "doc:3".parse()?);
+        let where_ = || {
+            located(
+                &stack,
+                &operator,
+                selected_query().with_layer(Term::var("where")),
+            )
+        };
+
+        stack
+            .assert(flag(&first, true, &active))
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        assert_eq!(
+            committed::<bool>(&branch, &operator, "ui/selected", &first).await?,
+            vec!["Boolean(true)".to_string()],
+            "with nothing selected, the primary"
+        );
+        assert_eq!(
+            where_().await?,
+            vec!["Boolean(true) in memory:".to_string()]
+        );
+
+        stack.select(Some(state.clone())).perform(&operator).await?;
+        branch.refresh(&operator).await?;
+        let before = branch.revision();
+        stack
+            .assert(flag(&second, true, &active))
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        assert_eq!(
+            held(&memory, "ui/selected", &second)?,
+            vec!["Boolean(true)".to_string()],
+            "with a layer selected, that layer"
+        );
+        assert_eq!(branch.revision(), before, "and not the primary");
+        assert_eq!(
+            where_().await?,
+            vec![
+                "Boolean(true) in memory:".to_string(),
+                format!("Boolean(true) in {state}"),
+            ],
+            "read as a row of the layer it landed in"
+        );
+
+        stack.select(None).perform(&operator).await?;
+        stack
+            .assert(flag(&third, true, &active))
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        assert_eq!(
+            committed::<bool>(&branch, &operator, "ui/selected", &third).await?,
+            vec!["Boolean(true)".to_string()],
+            "with the selection cleared, the primary again"
+        );
+        assert!(held(&memory, "ui/selected", &third)?.is_empty());
+        Ok(())
+    }
+
+    /// A write a transaction stages naming `active:` is read back by the
+    /// transaction, before it commits, as a row of the layer `active:`
+    /// stands for, where the commit will land it, never of `active:`.
+    #[dialog_common::test]
+    async fn it_reads_a_staged_write_naming_active_as_a_row_of_its_layer() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        stack.select(Some(state.clone())).perform(&operator).await?;
+        let tx = stack
+            .transaction()
+            .assert(flag(&"doc:1".parse()?, true, &crate::active_layer()));
+        let claims: Vec<Row> = tx
+            .query()
+            .select(Located(selected_query().with_layer(Term::var("where"))))
+            .perform(&operator)
+            .try_vec()
+            .await?;
+        let rows: Vec<String> = claims
+            .iter()
+            .map(|Row { claim, layer }| format!("{} in {layer}", claim.of))
+            .collect();
+        assert_eq!(rows, vec![format!("doc:1 in {state}")]);
+        Ok(())
+    }
+
+    /// A write under `dialog.` naming `active:` lands in the primary
+    /// whatever `active:` stands for, as one naming no layer does: the
+    /// machinery never follows the selection.
+    #[dialog_common::test]
+    async fn it_lands_machinery_naming_active_in_the_primary() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let memory = ephemeral(&stack, &state).expect("the state layer").clone();
+        stack.select(Some(state.clone())).perform(&operator).await?;
+
+        let other = layer("other");
+        stack
+            .assert(
+                LayerDeclaration::new(other.clone(), LayerType::Session).at(crate::active_layer()),
+            )
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        assert_eq!(
+            committed::<Entity>(&branch, &operator, "dialog.layer/type", &other).await?,
+            vec!["Entity(session:)".to_string()],
+            "the declaration landed in the primary"
+        );
+        assert!(held(&memory, "dialog.layer/type", &other)?.is_empty());
+        Ok(())
+    }
+
+    /// A rule head naming `active:` lands where `active:` stands for as
+    /// the dispatch's commit lands: the primary with nothing selected,
+    /// the selected layer after a select.
+    #[dialog_common::test]
+    async fn it_lands_a_rule_head_naming_active_in_the_layer_it_stands_for() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        let mark: InductiveRule = serde_json::from_value(serde_json::json!({
+            "assert!": {
+                "with": {
+                    "note": { "the": "doc/note", "as": "Text", "pick": "last", "in": "active:" }
+                }
+            },
+            "when": [
+                {
+                    "assert": {
+                        "with": {
+                            "doc": { "the": "cmd.mark/doc", "as": "Entity" },
+                            "note": { "the": "cmd.mark/note", "as": "Text" }
+                        }
+                    },
+                    "where": {
+                        "doc": { "?": { "name": "this" } },
+                        "note": { "?": { "name": "note" } }
+                    }
+                }
+            ]
+        }))?;
+        branch
+            .transaction()
+            .assert(mark)
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let memory = ephemeral(&stack, &state).expect("the state layer").clone();
+        let marked = |command: &str, doc: &Entity, note: &str| -> Result<Changes> {
+            let command: Entity = command.parse()?;
+            let mut marked = Changes::new();
+            dialog_query::the!("cmd.mark/doc")
+                .of(command.clone())
+                .is(doc.clone())
+                .assert(&mut marked);
+            dialog_query::the!("cmd.mark/note")
+                .of(command)
+                .is(note.to_string())
+                .assert(&mut marked);
+            Ok(marked)
+        };
+        let (first, second): (Entity, Entity) = ("doc:1".parse()?, "doc:2".parse()?);
+
+        stack
+            .invoke(marked("cmd:1", &first, "first")?)
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        assert_eq!(
+            committed::<String>(&branch, &operator, "doc/note", &first).await?,
+            vec!["String(\"first\")".to_string()],
+            "with nothing selected, the head lands in the primary"
+        );
+        assert!(held(&memory, "doc/note", &first)?.is_empty());
+
+        stack.select(Some(state.clone())).perform(&operator).await?;
+        branch.refresh(&operator).await?;
+        let before = branch.revision();
+        stack
+            .invoke(marked("cmd:2", &second, "second")?)
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        assert_eq!(
+            held(&memory, "doc/note", &second)?,
+            vec!["String(\"second\")".to_string()],
+            "with a layer selected, the head lands in it"
+        );
+        assert_eq!(branch.revision(), before, "and not in the primary");
+        Ok(())
+    }
+
+    /// The hazard a premise on the selection would carry: a rule whose
+    /// premises read durable facts alone and whose head names `active:`
+    /// fires once, for the write it is premised on, and a change of the
+    /// selection alone fires it again for nothing: the dispatch that
+    /// selects, and the one after it, write nothing anywhere but the
+    /// alias row, since where a head lands is bound as the commit lands
+    /// and is no premise.
+    #[dialog_common::test]
+    async fn it_fires_no_rule_again_when_only_the_selection_moves() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        let echo: InductiveRule = serde_json::from_value(serde_json::json!({
+            "assert!": {
+                "with": {
+                    "echo": { "the": "doc/echo", "as": "Text", "pick": "last", "in": "active:" }
+                }
+            },
+            "when": [
+                {
+                    "assert": {
+                        "with": { "title": { "the": "doc/title", "as": "Text" } }
+                    },
+                    "where": {
+                        "this": { "?": { "name": "this" } },
+                        "title": { "?": { "name": "echo" } }
+                    }
+                }
+            ]
+        }))?;
+        branch
+            .transaction()
+            .assert(echo)
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let memory = ephemeral(&stack, &state).expect("the state layer").clone();
+        let doc: Entity = "doc:1".parse()?;
+        stack
+            .assert(
+                dialog_query::the!("doc/title")
+                    .of(doc.clone())
+                    .is("Notes".to_string()),
+            )
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        assert_eq!(
+            committed::<String>(&branch, &operator, "doc/echo", &doc).await?,
+            vec!["String(\"Notes\")".to_string()],
+            "the rule fired once, into the primary"
+        );
+
+        let (head, sequence) = (branch.revision(), memory.revision().sequence);
+        stack.select(Some(state.clone())).perform(&operator).await?;
+        stack.assert(Changes::new()).perform(&operator).await?;
+        branch.refresh(&operator).await?;
+        assert_eq!(branch.revision(), head, "nothing reached the primary");
+        assert_eq!(
+            memory.revision().sequence,
+            sequence,
+            "nothing reached the selected layer"
+        );
+        assert!(held(&memory, "doc/echo", &doc)?.is_empty());
+
+        stack.select(None).perform(&operator).await?;
+        stack.assert(Changes::new()).perform(&operator).await?;
+        branch.refresh(&operator).await?;
+        assert_eq!(branch.revision(), head, "nor when it moves back");
+        assert_eq!(memory.revision().sequence, sequence);
+        Ok(())
+    }
+
+    /// A rule with no premise binds no subject for its head: it is
+    /// refused when it is read, so none can fire whatever `active:`
+    /// stands for.
+    #[dialog_common::test]
+    fn it_refuses_a_rule_with_no_premise() {
+        let rule: Result<InductiveRule, _> = serde_json::from_value(serde_json::json!({
+            "assert!": {
+                "with": { "echo": { "the": "doc/echo", "as": "Text", "in": "active:" } }
+            },
+            "when": []
+        }));
+        assert!(
+            matches!(&rule, Err(error) if error.to_string().contains("does not bind variable \"this\"")),
+            "{:?}",
+            rule.map(|_| ())
+        );
+    }
+
+    /// A read naming `active:` is refused with `AliasRead`, never
+    /// answered empty: `active:` holds no rows, and where it points is
+    /// read from its `dialog.layer/alias` row.
+    #[dialog_common::test]
+    async fn it_refuses_a_read_naming_active() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let doc: Entity = "doc:1".parse()?;
+        stack
+            .assert(flag(&doc, true, &state))
+            .assert(primary_flag(&doc, true))
+            .perform(&operator)
+            .await?;
+        stack.select(Some(state.clone())).perform(&operator).await?;
+        let read: Result<Vec<dialog_query::Claim>, EvaluationError> = stack
+            .query()
+            .select(
+                selected_query().with_layer(Term::Constant(dialog_corpus::Value::Entity(
+                    crate::active_layer(),
+                ))),
+            )
+            .perform(&operator)
+            .try_vec()
+            .await;
+        assert!(
+            matches!(&read, Err(EvaluationError::AliasRead { layer }) if layer == crate::ACTIVE),
+            "{read:?}"
+        );
+        Ok(())
+    }
+
+    /// Selecting `active:` itself, or a layer named under it, is refused
+    /// with `InvalidPlacement`, and nothing is written: `active:` keeps
+    /// standing for the primary and the stack's own layer does not move.
+    #[dialog_common::test]
+    async fn it_refuses_to_select_active() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let own = ephemeral(&stack, &session_layer())
+            .expect("its own layer")
+            .clone();
+        let sequence = own.revision().sequence;
+        for name in ["active:", "active:x"] {
+            let refused = stack.select(Some(name.parse()?)).perform(&operator).await;
+            assert!(
+                matches!(&refused, Err(CommitError::InvalidPlacement { .. })),
+                "{name}: {:?}",
+                refused.err()
+            );
+            assert_eq!(own.revision().sequence, sequence, "{name}: nothing written");
+            assert_eq!(
+                held(&own, "dialog.layer/alias", &crate::active_layer())?,
+                vec![format!(
+                    "{:?}",
+                    dialog_corpus::Value::Entity(memory_layer())
+                )],
+                "{name}: active: still stands for the primary"
+            );
+        }
+        Ok(())
+    }
+
+    /// A layer declared `active:` or under it, or declared an alias, in
+    /// the schema or by the stack, fails the open with
+    /// `InvalidPlacement`, and nothing is written.
+    #[dialog_common::test]
+    async fn it_refuses_a_layer_declared_as_active_or_an_alias() -> Result<()> {
+        for (name, kind) in [
+            ("active:", LayerType::Session),
+            ("active:x", LayerType::Session),
+            ("session:x", LayerType::Alias),
+        ] {
+            let (operator, peer) = test_session_with_peer().await;
+            let repo = test_repo(&operator, &peer).await;
+            let branch = repo.branch("main").open().perform(&operator).await?;
+            let opened = branch
+                .stack()
+                .declare(LayerDeclaration::new(name.parse()?, kind))
+                .perform(&operator)
+                .await;
+            assert!(
+                matches!(opened, Err(CommitError::InvalidPlacement { .. })),
+                "{name} declared by the stack: {:?}",
+                opened.err()
+            );
+            branch
+                .transaction()
+                .assert(LayerDeclaration::new(name.parse()?, kind))
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+            branch.refresh(&operator).await?;
+            let opened = branch.stack().perform(&operator).await;
+            assert!(
+                matches!(opened, Err(CommitError::InvalidPlacement { .. })),
+                "{name} declared in the schema: {:?}",
+                opened.err()
+            );
+            assert_eq!(
+                branch.overlay().revision().sequence,
+                0,
+                "{name}: nothing written"
+            );
+        }
+        Ok(())
+    }
+
+    /// On a branch used outside a stack, a write naming `active:` lands
+    /// in the primary: there is no selection, and `active:` stands for
+    /// the primary.
+    #[dialog_common::test]
+    async fn it_lands_a_write_naming_active_in_the_primary_outside_a_stack() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let doc: Entity = "doc:1".parse()?;
+        branch
+            .transaction()
+            .assert(flag(&doc, true, &crate::active_layer()))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        assert_eq!(
+            committed::<bool>(&branch, &operator, "ui/selected", &doc).await?,
+            vec!["Boolean(true)".to_string()]
+        );
+        assert!(branch.overlay().is_empty(), "and nowhere else");
         Ok(())
     }
 
@@ -3687,6 +4280,122 @@ mod tests {
         Ok(())
     }
 
+    /// A rule mapping an event on `view:` to a command on `control:`:
+    /// a click on a target is an `open` of it.
+    fn view_binding() -> Result<InductiveRule> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "assert!": {
+                "with": {
+                    "target": { "the": "cmd.open/target", "as": "Entity", "in": "control:" }
+                }
+            },
+            "when": [
+                {
+                    "assert": {
+                        "with": {
+                            "target": { "the": "view.click/target", "as": "Entity", "in": "view:" }
+                        }
+                    },
+                    "where": {
+                        "this": { "?": { "name": "this" } },
+                        "target": { "?": { "name": "target" } }
+                    }
+                }
+            ]
+        }))?)
+    }
+
+    /// An event a renderer sends into `view:`, the one channel it writes,
+    /// is a row of `view:` at the next dispatch's first tick. A rule
+    /// premised on it whose head is a command on `control:` dispatches
+    /// that command, and the command lands on `control:`'s outside end,
+    /// where a provider reads it. With no rule, the event dispatches
+    /// nothing, and it is gone after its tick. Nothing durable is
+    /// written either way.
+    async fn view_event_scenario<S: dialog_peer::PeerSpace>(
+        session: &Peer<S, dialog_peer::Session>,
+        peer: &Peer<S>,
+        bound: bool,
+    ) -> Result<()> {
+        let repo = test_repo(session, peer).await;
+        let branch = repo.branch("main").open().perform(session).await?;
+        // A branch with a revision either way: a dispatch on an unborn
+        // branch publishes its first one, which is not the event's doing.
+        let mut seed = branch
+            .transaction()
+            .assert(title(&"doc:1".parse()?, "seed"));
+        if bound {
+            seed = seed.assert(view_binding()?);
+        }
+        seed.commit().publish().perform(session).await?;
+        branch.refresh(session).await?;
+        let stack = branch.stack().perform(session).await?;
+        let view: Entity = "view:".parse()?;
+        let events = stack.channel(&view)?;
+        let mut commands = stack
+            .arrivals_rows(&control_layer())
+            .ok_or_else(|| anyhow::anyhow!("every stack has control:"))?;
+        let before = branch.revision();
+        let target: Entity = "card:1".parse()?;
+        events.send(
+            dialog_query::the!("view.click/target")
+                .of("event:1".parse::<Entity>()?)
+                .is(target.clone()),
+        );
+        stack.assert(Changes::new()).perform(session).await?;
+        let landed: Vec<String> = commands
+            .rows()
+            .into_iter()
+            .map(|fact| format!("{} {} {:?}", fact.of, fact.the, fact.is))
+            .collect();
+        if bound {
+            assert_eq!(
+                landed,
+                ["event:1 cmd.open/target Entity(card:1)"],
+                "the rule dispatched the event as a command"
+            );
+        } else {
+            assert!(landed.is_empty(), "no rule, no command: {landed:?}");
+        }
+        stack.assert(Changes::new()).perform(session).await?;
+        assert!(commands.rows().is_empty(), "the event is read by one tick");
+        assert_eq!(branch.revision(), before, "nothing durable was written");
+        Ok(())
+    }
+
+    /// On the volatile provider, with the binding rule.
+    #[dialog_common::test]
+    async fn it_dispatches_a_command_from_an_event_on_the_view_channel() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        view_event_scenario(&operator, &peer, true).await
+    }
+
+    /// On the volatile provider, with no rule.
+    #[dialog_common::test]
+    async fn it_dispatches_nothing_from_an_event_no_rule_binds() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        view_event_scenario(&operator, &peer, false).await
+    }
+
+    /// On the filesystem provider, with the rule and with none.
+    ///
+    /// Native only: the filesystem provider is the native one. In the
+    /// browser the web runs of
+    /// `it_dispatches_a_command_from_an_event_on_the_view_channel` and
+    /// `it_dispatches_nothing_from_an_event_no_rule_binds` pin the same
+    /// scenario.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[dialog_common::test]
+    async fn it_dispatches_a_view_event_as_a_command_on_a_filesystem_branch() -> Result<()> {
+        use crate::helpers::filesystem_session_with_peer;
+        for bound in [true, false] {
+            let root = tempfile::tempdir()?;
+            let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+            view_event_scenario(&session, &peer, bound).await?;
+        }
+        Ok(())
+    }
+
     /// What the outside end of `mail:box` sends is read by the next
     /// dispatch's first tick as rows of `mail:box`, so a rule premised on
     /// it fires once, and by no later tick; it is not landed back on the
@@ -3802,7 +4511,7 @@ mod tests {
         Ok(())
     }
 
-    /// A channel named under `memory:` or `session:` is refused with
+    /// A channel named under `memory:`, `session:` or `active:` is refused with
     /// `InvalidPlacement`, declared in the schema or created at run time,
     /// and nothing is written into `session:`.
     #[dialog_common::test]
@@ -3815,7 +4524,7 @@ mod tests {
             .expect("its own layer")
             .clone();
         let sequence = own.revision().sequence;
-        for name in ["memory:x", "session:x"] {
+        for name in ["memory:x", "session:x", "active:x", "active:"] {
             let refused: Entity = name.parse()?;
             let created = stack.channel(&refused);
             assert!(
@@ -3826,7 +4535,7 @@ mod tests {
             assert_eq!(stack.layers(), implied_and([]), "{name}: nothing held");
         }
 
-        for name in ["memory:x", "session:x"] {
+        for name in ["memory:x", "session:x", "active:x", "active:"] {
             let (operator, peer) = test_session_with_peer().await;
             let repo = test_repo(&operator, &peer).await;
             let branch = repo.branch("main").open().perform(&operator).await?;
@@ -7251,7 +7960,7 @@ mod tests {
             "dialog.layer/type",
             "dialog.layer/branch",
             "dialog.layer/revision",
-            "dialog.session/layer",
+            "dialog.layer/alias",
             "dialog.provider/command",
         ] {
             assert!(
