@@ -14,6 +14,38 @@ says how to cut a release.
 
 ## Unreleased
 
+### A derived concept read with a field held to a value reads by that value
+
+[#967](https://github.com/dialog-db/dialog-db/pull/967).
+
+A rule whose body reads several attributes of one entity, such as
+`item{title, price}` from `stock/title` and `stock/price`, was read
+with every premise merged on the entity, even when the caller held one
+field to a value. The premise holding the value was looked up by it,
+but the other was read in entity order until it passed the match, so
+the read cost about half the entities. Now a premise whose value the
+caller holds drives the read and the others are looked up by entity,
+as a read of a stored concept already did.
+
+What this changes for you:
+
+- A read of a derived concept with a field held to a value streams
+  what the same read of a stored concept streams: 3 facts for one match
+  among 1,000 entities, where it streamed about 750.
+- A read with no field held still merges its premises, at the same
+  cost as before.
+- The answers are the same; only the work to find them changed.
+
+Why: the choice between merging the premises and driving from one of
+them weighed only stored attribute scans. A premise that reads a
+concept has no range to estimate before it runs, so with nothing to
+weigh the premises counted as balanced and merged.
+
+#### Compatibility and migration
+
+- Nothing stored changes, and nothing is rewritten. Replicas on either
+  side of this change read and write the same data.
+
 ### A value prefix holding a zero byte finds the strings beginning with it
 
 [#999](https://github.com/dialog-db/dialog-db/pull/999). A selector or query

@@ -155,6 +155,10 @@ mod deduced_constant_tests;
 #[cfg(test)]
 mod deduced_typed_read_tests;
 
+/// What a read of a derived concept held to a constant costs, pinned as
+/// tests.
+#[cfg(test)]
+mod derived_constant_cost_tests;
 /// Scans binding rows in place against binding them eagerly, pinned as
 /// tests.
 #[cfg(test)]
