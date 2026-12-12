@@ -60,7 +60,7 @@ pub enum HostError {
     Event(Refused),
     /// The page read off the event something no field can hold: an
     /// object, or a number that is not finite.
-    Send(SendError),
+    Unsendable(SendError),
 }
 
 impl std::fmt::Display for HostError {
@@ -78,7 +78,7 @@ impl std::fmt::Display for HostError {
                  again from its start"
             ),
             HostError::Event(refused) => write!(f, "{refused}"),
-            HostError::Send(error) => write!(f, "{error}"),
+            HostError::Unsendable(error) => write!(f, "{error}"),
         }
     }
 }
@@ -314,7 +314,7 @@ impl Host {
             });
         }
         let command = self.kept.html.fired(fired).map_err(HostError::Event)?;
-        command.text().map_err(HostError::Send)
+        command.text().map_err(HostError::Unsendable)
     }
 
     /// Send what the binding of `fired` posts, and add the ops of what it

@@ -81,7 +81,7 @@ mod native {
         /// A control was used.
         Fired(At, Fired),
         /// Notation typed into the page's field.
-        Send(At, String),
+        Notation(At, String),
     }
 
     type Request = (Ask, oneshot::Sender<(Since, Option<String>)>);
@@ -154,7 +154,7 @@ mod native {
         Json(input): Json<HashMap<String, JsonValue>>,
     ) -> Response {
         match input.get("source").and_then(JsonValue::as_str) {
-            Some(source) => ask(&queue, Ask::Send(at(&input), source.to_string())).await,
+            Some(source) => ask(&queue, Ask::Notation(at(&input), source.to_string())).await,
             None => (StatusCode::BAD_REQUEST, "expected {nonce, after, source}").into_response(),
         }
     }
@@ -217,7 +217,7 @@ mod native {
             let (at, done) = match asked {
                 Ask::Since(at) => (at, Ok(Vec::new())),
                 Ask::Fired(at, fired) => (at, host.fire(at.nonce, &fired, &env).await),
-                Ask::Send(at, source) => (at, host.send(&source, &env).await),
+                Ask::Notation(at, source) => (at, host.send(&source, &env).await),
             };
             let refused = done.err().map(|error| format!("{error:#}"));
             // A refused page is sent the stream from its start: what it
