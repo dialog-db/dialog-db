@@ -38,6 +38,73 @@ entity sits at two paths.
 3. **Appliers.** A DOM applier that reuses nodes on a move (dominion's
    stash), a text-log applier for tests, and a TUI applier later.
 
+### Known gap: a row's identity is its key
+
+The mount layer knows a row by its `RowKey` alone, and orders siblings
+by the same key. A row whose key changes is another row: a `Remove` of
+the old one and a `Create` and `Place` of the new. A `Move` happens only
+when the same key leaves one parent and arrives under another in one
+frame. So a reorder is a `Place` of the same node only where what moves
+is the key's parent, never where the order itself changes.
+
+The layered todo notebook shows it (`tests/layered_todo.rs`). Its
+sidebar lists layers under the key of `:sidebar/at`, a rank written as
+text. Raising a layer trades two layers' keys, so the mount sees the
+same two keys with other contents: 15 `Set`s on the two rows, no
+`Place`. Nothing is drawn again and nothing outside the two rows is
+touched, but the DOM nodes stay where they were and take the other
+layer's text, so focus or a selection inside a moved row stays with the
+position, not with the layer.
+
+For a reorder to be a `Place` of the same node, the mount would need:
+
+1. **Identity apart from order.** A repeat names what a row is (the
+   layer entity) and what it is ordered by (the rank) separately, so a
+   `RowKey` is the identity and a second value, carried with each row in
+   the frame, is the sort.
+2. **The fold to carry the sort value.** The engine's fold keys rows by
+   identity and reports each row's sort value beside it, so a change of
+   the sort value is a change to the row, not a new row.
+3. **Mount ordering by that value.** The mount keeps, per parent, the
+   rows ordered by sort value then identity, and turns a changed sort
+   value into `Edit::Move` within the same parent, which `HtmlMount`
+   already applies as a `Place` of the same node.
+4. **A spelling for it.** The agreed `(... X)` lists rows by the first
+   keyed read's key or the first read's entity (`phase/ask/view.rs`);
+   the view would say the order separately, for example `(... X by ?rank)`.
+
+None of this is built.
+
+### Debt: two rendering paths
+
+An analyzer `Analyzer::with_view_plans` keeps a selected agreed view as a plan:
+`Live::watch`, the mount layer and `HtmlMount` give the ops of what
+changed. Without it, and for every other read of a view's relation, the
+view's rules compute its markup as a value, which `dialog_html::markup`
+draws whole. Both paths read the same `view` form.
+
+A handler that reads its event (`.target.value`) or says what the page
+does with it (`{:assert … :prevent-default true}`) has a meaning only
+on the plan path. On the value path it is left out of the markup, so
+such an element binds nothing there. This is documented on
+`Analyzer::with_view_plans` and in the changelog, and is not diagnosed.
+
+The tests that read a view's markup as a value are `tests/views.rs`,
+`tests/lists.rs`, `tests/chat.rs`, `tests/commands.rs` and
+`tests/pages.rs` (through `:html/render`). For the plan to be the only
+path:
+
+1. The plan path must cover what those views use: more than one repeat
+   per view, a head saying more than `{:html ?h}`, and a call that only
+   filters.
+2. `with_view_plans` becomes the default, and a select of a view always
+   compiles to a plan.
+3. Those tests read a view through a plan, the mount layer and a string
+   host (`StringHost`), not as a value.
+4. The value-path lowering of handlers (the invocation's `entity/from`
+   derivation in `phase/expand.rs`, and `kept_by_a_plan`) goes, and so
+   does `dialog_html::markup`.
+
 ## What of `feat/tree-edits-by-path` survives
 
 - **Survives:**
