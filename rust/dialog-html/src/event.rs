@@ -9,7 +9,11 @@
 //! as it stands, with the row's values as they are now
 //! ([`HtmlMount::fired`](crate::HtmlMount::fired)).
 
-use dialog_corpus::Value;
+use std::collections::BTreeMap;
+use std::str::FromStr;
+
+use dialog_corpus::{Entity, Value};
+use dialog_notation::{Parameters, Syntax};
 
 /// A property of an element an event reads: its `value` or whether it
 /// is `checked`.
@@ -134,6 +138,99 @@ pub struct Command {
     pub name: String,
     /// Each field given, in the order the binding writes them.
     pub fields: Vec<(String, Field)>,
+}
+
+impl Command {
+    /// The send this command is, as the notation writes one: `(:todo/rename!
+    /// {:item item:1 :title "Oat milk"})`. A host sends it through its
+    /// analyzer, which checks it against the command's claim, as it
+    /// checks a send a person types.
+    ///
+    /// Each value is written as a constant. What the page read is written
+    /// as what it is: text a string, a number a number (a whole one an
+    /// integer), a boolean a boolean. A read of nothing, `undefined` or
+    /// `null`, leaves its field out, so the analyzer refuses a send that
+    /// misses a field its command declares; one of something else, an
+    /// object, is refused here, as [`SendError::Unreadable`].
+    pub fn send(&self) -> Result<Syntax, SendError> {
+        let name = Entity::from_str(&format!("{}:", self.name))
+            .map_err(|_| SendError::Unnamed(self.name.clone()))?;
+        let mut terms = BTreeMap::new();
+        for (label, field) in &self.fields {
+            let value = match field {
+                Field::Value(value) => value.clone(),
+                Field::Read(Datum::Text(text)) => Value::String(text.clone()),
+                Field::Read(Datum::Boolean(flag)) => Value::Boolean(*flag),
+                Field::Read(Datum::Number(number)) => {
+                    number_value(*number).ok_or_else(|| SendError::Unreadable {
+                        command: self.name.clone(),
+                        field: label.clone(),
+                    })?
+                }
+                Field::Read(Datum::Absent) => continue,
+                Field::Read(Datum::Unreadable) => {
+                    return Err(SendError::Unreadable {
+                        command: self.name.clone(),
+                        field: label.clone(),
+                    });
+                }
+            };
+            terms.insert(label.clone(), Syntax::Constant(value));
+        }
+        Ok(Syntax::Application(
+            Box::new(Syntax::Constant(Value::Entity(name))),
+            Parameters {
+                items: Vec::new(),
+                terms,
+            },
+        ))
+    }
+
+    /// [`send`](Self::send) as the text a person would type:
+    /// `(:todo/rename! {:item item:1 :title "Oat milk"})`.
+    pub fn text(&self) -> Result<String, SendError> {
+        let Syntax::Application(_, operand) = self.send()? else {
+            return Err(SendError::Unnamed(self.name.clone()));
+        };
+        let fields: Vec<String> = operand
+            .terms
+            .iter()
+            .map(|(label, value)| format!(":{label} {value}"))
+            .collect();
+        Ok(format!("(:{} {{{}}})", self.name, fields.join(" ")))
+    }
+}
+
+/// A number a page read, as a value: a whole one an integer, any other
+/// a float; none for one that is not finite.
+fn number_value(number: f64) -> Option<Value> {
+    if !number.is_finite() {
+        return None;
+    }
+    if number.fract() == 0.0 && number.abs() < 2f64.powi(53) {
+        return Some(match number < 0.0 {
+            true => Value::SignedInt(number as i128),
+            false => Value::UnsignedInt(number as u128),
+        });
+    }
+    Some(Value::Float(number))
+}
+
+/// Why a command is no send.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SendError {
+    /// The page read a field as something that is no text, number or
+    /// boolean: an object, or a number that is not finite.
+    #[error("the page read `{field}` of {command} as no text, number or boolean")]
+    Unreadable {
+        /// The command.
+        command: String,
+        /// The field.
+        field: String,
+    },
+    /// The command's name is no name a send is written with.
+    #[error("`{0}` is no name of a command")]
+    Unnamed(String),
 }
 
 /// Why a fired event builds no command. Nothing is built or applied on

@@ -67,7 +67,7 @@ use dialog_notation::view::{Attribute, Element, Input, Node, Piece};
 mod event;
 pub mod markup;
 pub mod policy;
-pub use event::{Binding, Command, Datum, Field, Fired, Property, Read, Refused};
+pub use event::{Binding, Command, Datum, Field, Fired, Property, Read, Refused, SendError};
 pub use policy::{Html, policies};
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -359,8 +359,8 @@ fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<HtmlNode, Html
                     kind: event.kind.clone(),
                     binding: *id,
                     reads,
-                    prevent_default: false,
-                    stop_propagation: false,
+                    prevent_default: event.prevent_default,
+                    stop_propagation: event.stop_propagation,
                 })
             })
             .collect::<Result<_, HtmlError>>()?,
