@@ -216,7 +216,7 @@ where
         }
     }
     let plan = plan.ok_or_else(|| anyhow::anyhow!("the draft's view compiles"))?;
-    let mut watched = dialog_notation::live::Live::new(branch.clone()).watch(plan, None)?;
+    let mut watched = dialog_notation::live::Live::new(branch.clone()).watch_plan(plan, None)?;
     watched.poll(operator).await?;
     assert_eq!(
         watched.tree().hiccup(),

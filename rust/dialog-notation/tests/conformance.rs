@@ -837,7 +837,7 @@ impl<'a, E: dialog_notation::apply::Writer> Kept<'a, E> {
         stack: &Stack,
         subscription: &Subscription,
     ) -> Result<(Leveled, Mount, ValueHost)> {
-        let leveled = subscription.leveled(&Live::over(stack.clone()))?;
+        let leveled = Live::over(stack.clone()).watch(subscription)?;
         let mount = Mount::new(leveled.chains().to_vec())?;
         Ok((leveled, mount, subscription.shaped.host()))
     }

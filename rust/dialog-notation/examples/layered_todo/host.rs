@@ -187,7 +187,7 @@ impl Kept {
     /// nothing.
     fn new(stack: &Stack, subscription: &Subscription) -> Result<Self> {
         let places = Places::shaped(&subscription.shaped, &dialog_html::policies())?;
-        let leveled = subscription.leveled(&Live::over(stack.clone()))?;
+        let leveled = Live::over(stack.clone()).watch(subscription)?;
         let mount = Mount::new(leveled.chains().to_vec())?;
         Ok(Self {
             leveled,

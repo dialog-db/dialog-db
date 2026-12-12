@@ -217,7 +217,7 @@ async fn it_reads_and_polls_live_in_a_spawned_task() -> Result<()> {
     let watched = tokio::spawn({
         let (session, live, plan) = (session.clone(), live.clone(), plan.clone());
         async move {
-            let mut watched = live.watch(plan, None)?;
+            let mut watched = live.watch_plan(plan, None)?;
             watched.poll(&session).await?;
             Ok(())
         }

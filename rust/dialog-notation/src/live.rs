@@ -649,13 +649,25 @@ impl Live {
         })
     }
 
+    /// The select `subscription` kept current: the engine's level
+    /// subscription of each of its chains, whose frames a
+    /// [`Mount`](crate::view::mount::Mount) turns into edits and a host,
+    /// a [`ValueHost`](crate::view::shape::ValueHost) or a page, folds.
+    /// The one way a structured value is subscribed to.
+    pub fn watch(
+        &self,
+        subscription: &crate::view::shape::Subscription,
+    ) -> Result<Leveled, LiveError> {
+        subscription.leveled(self)
+    }
+
     /// The view `plan` kept current for `entity`, the entity it is
     /// rendered for where it answers of one: its layers' rules laid and a
     /// subscription of each layer's query, but for a count Dialog-DB
     /// keeps, [`Plan::folds`], whose layer is a standing fold instead.
     /// The tree's maintainer is given the fold's counts and no row of
-    /// that layer.
-    pub fn watch(&self, plan: Plan, entity: Option<Value>) -> Result<Watched, LiveError> {
+    /// that layer. Deleted with the plan (stage 5).
+    pub fn watch_plan(&self, plan: Plan, entity: Option<Value>) -> Result<Watched, LiveError> {
         let layers = plan.layers.len();
         Ok(Watched {
             delivered: vec![0; layers],

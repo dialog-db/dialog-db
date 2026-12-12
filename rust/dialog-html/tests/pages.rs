@@ -96,7 +96,7 @@ impl Drawn {
             .ok_or_else(|| anyhow::anyhow!("no view: {:?}", select.steps()))?;
         let places = Places::shaped(&subscription.shaped, &dialog_html::policies())?;
         let stack = branch.stack().perform(&operator).await?;
-        let leveled = subscription.leveled(&Live::over(stack))?;
+        let leveled = Live::over(stack).watch(&subscription)?;
         let mount = Mount::new(leveled.chains().to_vec())?;
         let html = HtmlMount::new(WireHost::new(), places)?;
         let mut drawn = Self {

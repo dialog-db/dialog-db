@@ -185,7 +185,7 @@ impl Drawing {
     fn new(notebook: &Notebook, plan: Plan) -> Result<Self> {
         let places = Places::of(&plan)?;
         let live = Live::new(notebook.branch.clone());
-        let mut watched = live.watch(plan, None)?;
+        let mut watched = live.watch_plan(plan, None)?;
         Ok(Self {
             mount: Mount::new(watched.chains()?.to_vec())?,
             html: HtmlMount::new(Page::default(), places)?,

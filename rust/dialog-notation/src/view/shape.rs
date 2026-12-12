@@ -886,9 +886,10 @@ impl Subscription {
             .collect()
     }
 
-    /// Its levels, kept over `live`.
+    /// Its levels, kept over `live`: what [`Live::watch`](crate::live::Live::watch)
+    /// gives.
     #[cfg(feature = "repository")]
-    pub fn leveled(
+    pub(crate) fn leveled(
         &self,
         live: &crate::live::Live,
     ) -> Result<super::leveled::Leveled, crate::live::LiveError> {

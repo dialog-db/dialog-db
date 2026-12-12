@@ -735,7 +735,7 @@ async fn it_drives_a_view_with_a_collected_part_as_the_layers_do() -> Result<()>
     let plan = plan_of(&[TAGGED], "(select (task/row ?t is: ?row))")?;
     let mut here = Driven::new(&notebook, plan.clone(), None, How::Subscribed).await?;
     let live = dialog_notation::live::Live::new(notebook.branch.clone());
-    let mut watched = live.watch(plan, None)?;
+    let mut watched = live.watch_plan(plan, None)?;
     assert_eq!(
         watched.poll(&notebook.operator).await?,
         here.step(&notebook).await?
@@ -864,7 +864,7 @@ async fn it_maintains_a_view_nested_two_levels_deep() -> Result<()> {
     let plan = plan_of(&[BOARD], "(select (shelf/card ?l is: ?card))")?;
     let mut here = Driven::new(&notebook, plan.clone(), None, How::Subscribed).await?;
     let live = dialog_notation::live::Live::new(notebook.branch.clone());
-    let mut watched = live.watch(plan, None)?;
+    let mut watched = live.watch_plan(plan, None)?;
     assert_eq!(
         watched.poll(&notebook.operator).await?,
         here.step(&notebook).await?

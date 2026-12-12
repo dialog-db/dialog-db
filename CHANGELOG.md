@@ -37,8 +37,10 @@ What this changes for you:
   :board/view {:name ?n}))`, compiles to `Step::Subscribed`. It answers
   the fold of a new subscription's first frame, one row per subject whose
   value the pattern matches (a record pattern asks for the fields it
-  names). `Subscription::leveled` keeps the same select as a
-  subscription.
+  names). `Live::watch(&subscription)` keeps the same select as a
+  subscription, the one way a structured value is subscribed to.
+  Breaking: `Live::watch` took a `Plan` and gave a `Watched`; it takes
+  the select's `Subscription` and gives its `Leveled`.
 - A rule that reads another shaped rule's value and places it whole in
   its own, `(rule (?b :board/page {:lists ?l}) (?b :board/lists {:lists
   ?l}))`, is a call: the callee's shape and premises are put in. Where

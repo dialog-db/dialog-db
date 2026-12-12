@@ -170,7 +170,7 @@ async fn it_draws_each_row_by_the_view_its_list_names() -> Result<()> {
 async fn it_moves_the_window_the_renderer_keeps_and_stays_live() -> Result<()> {
     let mut notebook = opened().await?;
     let live = Live::new(notebook.branch.clone());
-    let mut watched = live.watch(
+    let mut watched = live.watch_plan(
         plan_of("(select (list/page ?w is: ?p))")?,
         Some(entity("window:1")?),
     )?;
@@ -323,7 +323,7 @@ async fn it_moves_a_window_kept_in_the_session_layer() -> Result<()> {
         "the primary holds no window: {primary:?}"
     );
     let live = Live::new(notebook.branch.clone());
-    let mut watched = live.watch(plan, Some(window))?;
+    let mut watched = live.watch_plan(plan, Some(window))?;
     watched.poll(&notebook.operator).await?;
     assert_eq!(
         watched.tree().hiccup(),

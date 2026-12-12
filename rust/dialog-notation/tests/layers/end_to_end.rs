@@ -554,7 +554,7 @@ fn memo_out_of(layer: &str, of: &str, text: &str) -> String {
 async fn watches_a_view_of_a_layer<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
     let mut layered = Layered::open(branch, operator, "").await?;
     let plan = layered.plan(NOTE_VIEW)?;
-    let mut watched = layered.live().watch(plan, None)?;
+    let mut watched = layered.live().watch_plan(plan, None)?;
     watched.poll(operator).await?;
     assert_eq!(watched.tree().hiccup(), "", "nothing yet");
     layered.write(&memo_into("session:a", "n:1", "hi")).await?;

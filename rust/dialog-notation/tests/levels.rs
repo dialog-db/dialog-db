@@ -117,7 +117,7 @@ async fn authored() -> Result<Notebook> {
 async fn it_says_a_repeat_per_author_as_one_chain() -> Result<()> {
     let mut notebook = authored().await?;
     let live = Live::new(notebook.branch.clone());
-    let mut watched = live.watch(
+    let mut watched = live.watch_plan(
         plan_of(&format!("{AUTHORED}\n(select (todo/byline ?t is: ?line))"))?,
         None,
     )?;
@@ -165,7 +165,7 @@ async fn it_says_a_repeat_per_author_as_one_chain() -> Result<()> {
 async fn it_says_two_sibling_repeats_as_two_chains() -> Result<()> {
     let mut notebook = authored().await?;
     let live = Live::new(notebook.branch.clone());
-    let mut watched = live.watch(
+    let mut watched = live.watch_plan(
         plan_of(&format!("{AUTHORED}\n(select (todo/apart ?t is: ?line))"))?,
         None,
     )?;
@@ -205,7 +205,7 @@ async fn it_says_two_sibling_repeats_as_two_chains() -> Result<()> {
 async fn it_frames_one_state_when_a_commit_lands_between_two_chains() -> Result<()> {
     let mut notebook = authored().await?;
     let live = Live::new(notebook.branch.clone());
-    let mut watched = live.watch(
+    let mut watched = live.watch_plan(
         plan_of(&format!("{AUTHORED}\n(select (todo/apart ?t is: ?line))"))?,
         None,
     )?;
@@ -264,7 +264,7 @@ async fn it_refuses_a_hole_the_rows_key_does_not_settle() -> Result<()> {
     )
     .await?;
     let live = Live::new(notebook.branch.clone());
-    let mut watched = live.watch(
+    let mut watched = live.watch_plan(
         plan_of(&format!("{CROSSED}\n(select (todo/crossed ?t is: ?line))"))?,
         None,
     )?;
@@ -293,7 +293,7 @@ async fn it_refuses_a_hole_the_rows_key_does_not_settle() -> Result<()> {
 async fn it_frames_a_view_never_polled_for_patches() -> Result<()> {
     let mut notebook = authored().await?;
     let live = Live::new(notebook.branch.clone());
-    let mut watched = live.watch(
+    let mut watched = live.watch_plan(
         plan_of(&format!("{AUTHORED}\n(select (todo/byline ?t is: ?line))"))?,
         None,
     )?;
@@ -329,7 +329,7 @@ async fn it_opens_the_patch_path_only_when_patches_are_asked_for() -> Result<()>
     let mut notebook = authored().await?;
     let overlay = notebook.branch.overlay().revision().sequence;
     let live = Live::new(notebook.branch.clone());
-    let mut watched = live.watch(
+    let mut watched = live.watch_plan(
         plan_of(&format!("{AUTHORED}\n(select (todo/byline ?t is: ?line))"))?,
         None,
     )?;
@@ -372,7 +372,7 @@ async fn it_opens_the_patch_path_only_when_patches_are_asked_for() -> Result<()>
 async fn it_shows_an_overlay_write_to_a_caller_of_frames_alone() -> Result<()> {
     let notebook = authored().await?;
     let live = Live::new(notebook.branch.clone());
-    let mut watched = live.watch(
+    let mut watched = live.watch_plan(
         plan_of(&format!("{AUTHORED}\n(select (todo/byline ?t is: ?line))"))?,
         None,
     )?;
@@ -425,7 +425,7 @@ async fn it_draws_a_view_called_for_another_entity_as_another_row() -> Result<()
     )
     .await?;
     let live = Live::new(notebook.branch.clone());
-    let mut watched = live.watch(
+    let mut watched = live.watch_plan(
         plan_of(&format!("{PAGE}\n(select (site/page ?s is: ?p))"))?,
         None,
     )?;
@@ -470,7 +470,7 @@ const ORDER_MANY: &str = r#"
 /// What `notebook` shows of `order`, after it polls.
 async fn shown_of(notebook: &Notebook, order: &str) -> Result<String> {
     let live = Live::new(notebook.branch.clone());
-    let mut watched = live.watch(
+    let mut watched = live.watch_plan(
         plan_of(&format!(
             "{order}\n(select (notebook/order-item ?n is: ?item))"
         ))?,
@@ -733,7 +733,7 @@ async fn it_says_a_window_moved_as_rows_that_go_and_come() -> Result<()> {
     )
     .await?;
     let live = Live::new(notebook.branch.clone());
-    let mut watched = live.watch(
+    let mut watched = live.watch_plan(
         plan_of(&format!("{PAGED}\n{LISTS}\n(select (list/page ?w is: ?p))"))?,
         Some(entity("window:1")?),
     )?;
@@ -773,7 +773,7 @@ fn keys(shown: &str) -> Vec<String> {
 async fn costs(view: &str) -> Result<Vec<Vec<Vec<(usize, usize)>>>> {
     let mut notebook = authored().await?;
     let live = Live::new(notebook.branch.clone());
-    let mut watched = live.watch(
+    let mut watched = live.watch_plan(
         plan_of(&format!("{AUTHORED}\n(select ({view} ?t is: ?line))"))?,
         None,
     )?;
@@ -865,7 +865,7 @@ async fn it_keeps_the_row_of_an_absent_optional_field() -> Result<()> {
     .await?;
     let live = Live::new(notebook.branch.clone());
     let plan = plan_of(&format!("{ACCOUNTS}\n(select (account/row ?a is: ?row))"))?;
-    let mut watched = live.watch(plan.clone(), None)?;
+    let mut watched = live.watch_plan(plan.clone(), None)?;
     let mut receiver = Receiver::new(&mut watched)?;
     assert_eq!(
         receiver.step(&mut watched, &notebook).await?,
@@ -904,7 +904,7 @@ async fn it_draws_no_row_its_read_says_a_value_of_that_is_absent() -> Result<()>
                (view ?row [:li ?n]))\n\
              (select (account/then ?a is: ?row))"
         );
-        let mut watched = live.watch(plan_of(&text)?, None)?;
+        let mut watched = live.watch_plan(plan_of(&text)?, None)?;
         let mut receiver = Receiver::new(&mut watched)?;
         let shown = receiver.step(&mut watched, &notebook).await?;
         assert_eq!(shown.lines().count(), lines, "{year}: {shown}");
@@ -951,14 +951,14 @@ async fn it_draws_the_row_its_outermost_element_mentions_an_optional_field_of_on
     .await?;
     let live = Live::new(notebook.branch.clone());
     let plan = plan_of(&format!("{BLOCKS}\n(select (nb/item ?n is: ?item))"))?;
-    let mut watched = live.watch(plan.clone(), None)?;
+    let mut watched = live.watch_plan(plan.clone(), None)?;
     let mut receiver = Receiver::new(&mut watched)?;
     let check = async |watched: &mut Watched,
                        receiver: &mut Receiver,
                        notebook: &Notebook|
            -> Result<String> {
         let shown = receiver.step(watched, notebook).await?;
-        let mut afresh = live.watch(plan.clone(), None)?;
+        let mut afresh = live.watch_plan(plan.clone(), None)?;
         let mut other = Receiver::new(&mut afresh)?;
         assert_eq!(other.step(&mut afresh, notebook).await?, shown);
         Ok(shown)
@@ -1030,7 +1030,7 @@ async fn watched_tags(text: &str) -> Result<(Vec<String>, Vec<String>)> {
     .await?;
     let live = Live::new(notebook.branch.clone());
     let plan = plan_of(text)?;
-    let mut watched = live.watch(plan.clone(), None)?;
+    let mut watched = live.watch_plan(plan.clone(), None)?;
     let mut receiver = Receiver::new(&mut watched)?;
     let tag = r#"(xyz.blk/tag of: blk:0 is: "y" as: :text cardinality: :one)"#;
     let mut frames = Vec::new();
@@ -1039,7 +1039,7 @@ async fn watched_tags(text: &str) -> Result<(Vec<String>, Vec<String>)> {
             write(&mut notebook, &format!("({how} {tag})")).await?;
         }
         let shown = receiver.step(&mut watched, &notebook).await?;
-        let mut afresh = live.watch(plan.clone(), None)?;
+        let mut afresh = live.watch_plan(plan.clone(), None)?;
         let mut other = Receiver::new(&mut afresh)?;
         assert_eq!(other.step(&mut afresh, &notebook).await?, shown);
         frames.push(shown);
@@ -1129,7 +1129,7 @@ async fn it_keeps_the_row_of_each_entity_a_many_read_reaches_with_an_empty_many_
     .await?;
     let live = Live::new(notebook.branch.clone());
     let plan = plan_of(&format!("{NOTED}\n(select (nb/noted ?n is: ?item))"))?;
-    let mut watched = live.watch(plan.clone(), None)?;
+    let mut watched = live.watch_plan(plan.clone(), None)?;
     let mut receiver = Receiver::new(&mut watched)?;
     assert_eq!(
         receiver.step(&mut watched, &notebook).await?,
@@ -1181,7 +1181,7 @@ async fn it_carries_an_optional_field_absent_and_back_between_frames() -> Result
     )
     .await?;
     let live = Live::new(notebook.branch.clone());
-    let mut watched = live.watch(
+    let mut watched = live.watch_plan(
         plan_of(&format!("{ACCOUNTS}\n(select (account/row ?a is: ?row))"))?,
         None,
     )?;

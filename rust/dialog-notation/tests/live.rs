@@ -230,7 +230,7 @@ async fn it_loses_nothing_of_a_view_when_a_poll_fails() -> Result<()> {
         let mut notebook = tasks().await?;
         let env = Flaky::new(notebook.operator.clone());
         let live = Live::new(notebook.branch.clone());
-        let mut watched = live.watch(plan()?, None)?;
+        let mut watched = live.watch_plan(plan()?, None)?;
         watched.poll(&env).await?;
         notebook.submit(CHANGE).await?;
         env.arm(passing);
@@ -313,7 +313,7 @@ async fn it_takes_off_the_overlay_what_it_laid_when_the_last_holder_goes() -> Re
     let overlay = notebook.branch.overlay().clone();
     let before = overlay.len();
     let live = Live::new(notebook.branch.clone());
-    let mut first = live.watch(flat()?, None)?;
+    let mut first = live.watch_plan(flat()?, None)?;
     assert_eq!(
         overlay.len(),
         before,
@@ -325,7 +325,7 @@ async fn it_takes_off_the_overlay_what_it_laid_when_the_last_holder_goes() -> Re
     let rules = (0..flat()?.layers.len())
         .filter_map(|layer| flat().ok()?.query(layer, None).ok()?.rule)
         .count();
-    let mut second = live.watch(flat()?, None)?;
+    let mut second = live.watch_plan(flat()?, None)?;
     second.poll(&notebook.operator).await?;
     assert_eq!(
         overlay.len(),
@@ -361,7 +361,7 @@ async fn it_takes_off_the_overlay_what_it_laid_when_the_last_holder_goes() -> Re
         .ok_or_else(|| anyhow::anyhow!("a layer with a rule"))?;
     overlay.assert(theirs)?;
     let with_theirs = overlay.len();
-    let mut theirs_watched = live.watch(plan, None)?;
+    let mut theirs_watched = live.watch_plan(plan, None)?;
     theirs_watched.poll(&notebook.operator).await?;
     drop(theirs_watched);
     assert_eq!(
@@ -382,10 +382,10 @@ async fn it_keeps_a_rule_two_lives_hold_until_both_let_go() -> Result<()> {
     let before = overlay.len();
     let first = Live::new(notebook.branch.clone());
     let second = Live::new(notebook.branch.clone());
-    let mut one = first.watch(flat()?, None)?;
+    let mut one = first.watch_plan(flat()?, None)?;
     one.poll(&notebook.operator).await?;
     let evaluated = one.recomputes();
-    let mut other = second.watch(flat()?, None)?;
+    let mut other = second.watch_plan(flat()?, None)?;
     other.poll(&notebook.operator).await?;
     // The second only writes that it holds the rule, beside it: a
     // subscription already standing evaluates nothing again for it.
@@ -716,7 +716,7 @@ async fn it_tells_an_evaluation_error_of_a_view_in_the_authors_terms() -> Result
         })
         .ok_or_else(|| anyhow::anyhow!("no derived attribute in {plan:?}"))?;
     let live = Live::new(notebook.branch.clone());
-    let watched = live.watch(plan, None)?;
+    let watched = live.watch_plan(plan, None)?;
     let error = dialog_notation::live::LiveError::Evaluation(
         dialog_query::EvaluationError::UnboundVariable {
             variable_name: format!("{}/is", derived_hash(&hash.0, &hash.1)?),

@@ -178,7 +178,7 @@ impl Page {
             })
             .ok_or_else(|| anyhow!("no subscription: {:?}", checked.steps()))?;
         let stack = branch.stack().perform(operator).await?;
-        let leveled = subscription.leveled(&Live::over(stack))?;
+        let leveled = Live::over(stack).watch(&subscription)?;
         let mount = Mount::new(leveled.chains().to_vec())?;
         let places = Places::shaped(&subscription.shaped, &dialog_html::policies())?;
         Ok(Self {
