@@ -1000,3 +1000,423 @@ fn it_builds_the_same_command_from_a_click_in_the_page_and_across_a_wire() -> Re
     root.remove();
     Ok(())
 }
+
+/// The page's applier of the wire contract (`wire.rs`, "The contract a
+/// page's applier keeps"), as an embedder serves it.
+#[wasm_bindgen::prelude::wasm_bindgen(module = "/src/applier.js")]
+extern "C" {
+    /// An applier of a stream of ops.
+    type Applier;
+
+    /// `mount(root, fire)`: an applier of ops to `root`.
+    #[wasm_bindgen(js_name = mount)]
+    fn mount_applier(root: &Element, fire: &js_sys::Function) -> Applier;
+
+    /// `apply(ops)`, throwing on a stream it refuses.
+    #[wasm_bindgen(method, catch)]
+    fn apply(this: &Applier, ops: &JsValue) -> Result<(), JsValue>;
+}
+
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = "
+export function plain(kind) { return new Event(kind, { cancelable: true, bubbles: true }); }
+export function custom(kind, detail) { return new CustomEvent(kind, { detail, cancelable: true }); }
+")]
+extern "C" {
+    /// An event of `kind`, cancelable, that bubbles.
+    fn plain(kind: &str) -> web_sys::Event;
+    /// A custom event of `kind` whose `detail` is `detail`.
+    fn custom(kind: &str, detail: &JsValue) -> web_sys::Event;
+}
+
+/// The JSON a page posts of what it was handed.
+type Posted = std::rc::Rc<std::cell::RefCell<Vec<serde_json::Value>>>;
+
+/// A mount root under the page's body, the applier mounted on it, and
+/// each `Fired` it sent, as the JSON a page posts.
+struct Applied {
+    root: Element,
+    applier: Applier,
+    fired: Posted,
+    _fire: wasm_bindgen::closure::Closure<dyn FnMut(JsValue)>,
+}
+
+impl Applied {
+    fn new() -> Result<Self, JsValue> {
+        let (_, root) = mount_root()?;
+        let fired = Posted::default();
+        let sent = fired.clone();
+        let fire = wasm_bindgen::closure::Closure::<dyn FnMut(JsValue)>::new(move |each| {
+            let text = js_sys::JSON::stringify(&each)
+                .ok()
+                .and_then(|text| text.as_string())
+                .unwrap_or_default();
+            sent.borrow_mut()
+                .push(serde_json::from_str(&text).unwrap_or(serde_json::Value::Null));
+        });
+        let applier = mount_applier(&root, fire.as_ref().unchecked_ref());
+        Ok(Applied {
+            root,
+            applier,
+            fired,
+            _fire: fire,
+        })
+    }
+
+    /// `ops`, as serde writes them, applied.
+    fn apply(&self, ops: serde_json::Value) -> Result<(), JsValue> {
+        self.applier.apply(&js_sys::JSON::parse(&ops.to_string())?)
+    }
+
+    /// The mount root's markup.
+    fn html(&self) -> String {
+        self.root.inner_html()
+    }
+
+    /// The element at `selector` under the root.
+    fn at(&self, selector: &str) -> Result<Element, JsValue> {
+        self.root
+            .query_selector(selector)?
+            .ok_or_else(|| failed(format!("no {selector} in {}", self.html())))
+    }
+
+    /// What the applier sent, taken.
+    fn take_fired(&self) -> Vec<serde_json::Value> {
+        std::mem::take(&mut *self.fired.borrow_mut())
+    }
+}
+
+impl Drop for Applied {
+    fn drop(&mut self) {
+        self.root.remove();
+    }
+}
+
+/// An element op's node: `tag`, its attributes and no events.
+fn element(tag: &str, attributes: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({ "Element": { "tag": tag, "attributes": attributes, "events": [] } })
+}
+
+/// `Begin` names the version: a stream in another is refused whole,
+/// nothing of it applied, and one in this version empties the root and
+/// forgets every node it held.
+#[wasm_bindgen_test]
+fn it_refuses_a_stream_of_another_version_and_begins_with_an_empty_root() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 3 } },
+        { "Create": { "id": 0, "node": element("p", serde_json::json!([])) } },
+        { "Create": { "id": 1, "node": { "Text": "kept" } } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+        { "Place": { "id": 1, "parent": 0, "before": null } },
+    ]))?;
+    assert_eq!(page.html(), "<p>kept</p>");
+
+    for version in [2, 4] {
+        let refused = page.apply(serde_json::json!([
+            { "Begin": { "version": version } },
+            { "Create": { "id": 5, "node": { "Text": "new" } } },
+            { "Place": { "id": 5, "parent": null, "before": null } },
+        ]));
+        assert!(refused.is_err(), "version {version} is refused");
+        assert_eq!(
+            page.html(),
+            "<p>kept</p>",
+            "nothing of version {version} applied"
+        );
+    }
+    // A stream whose `Begin` comes later is refused before its first op.
+    let refused = page.apply(serde_json::json!([
+        { "Set": { "id": 1, "node": { "Text": "changed" } } },
+        { "Begin": { "version": 2 } },
+    ]));
+    assert!(refused.is_err());
+    assert_eq!(page.html(), "<p>kept</p>");
+
+    page.apply(serde_json::json!([{ "Begin": { "version": 3 } }]))?;
+    assert_eq!(page.html(), "", "Begin empties the root");
+    let forgotten = page.apply(serde_json::json!([
+        { "Set": { "id": 1, "node": { "Text": "again" } } },
+    ]));
+    assert!(forgotten.is_err(), "Begin forgot the nodes it held");
+    Ok(())
+}
+
+/// `Create` makes a detached node: a text as text, never parsed as
+/// markup, and an element with each attribute that has a value set, one
+/// with none left out.
+#[wasm_bindgen_test]
+fn it_creates_a_detached_node_setting_attributes_as_given() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 3 } },
+        { "Create": { "id": 0, "node": element("a", serde_json::json!([
+            ["href", "/x?y=<z>"], ["title", null], ["class", "link"]
+        ])) } },
+        { "Create": { "id": 1, "node": { "Text": "<b>not bold</b>" } } },
+    ]))?;
+    assert_eq!(page.html(), "", "a created node is detached");
+    page.apply(serde_json::json!([
+        { "Place": { "id": 0, "parent": null, "before": null } },
+        { "Place": { "id": 1, "parent": 0, "before": null } },
+    ]))?;
+    let link = page.at("a")?;
+    assert_eq!(link.get_attribute("href").as_deref(), Some("/x?y=<z>"));
+    assert_eq!(link.get_attribute("class").as_deref(), Some("link"));
+    assert!(
+        !link.has_attribute("title"),
+        "an attribute with no value is left out"
+    );
+    assert_eq!(link.text_content().as_deref(), Some("<b>not bold</b>"));
+    assert!(
+        page.root.query_selector("b")?.is_none(),
+        "text is never markup"
+    );
+    Ok(())
+}
+
+/// `Set` touches only the attributes it lists: one with a value is set,
+/// one with none removed, and one the page set itself stays. A text's
+/// `Set` gives it new text.
+#[wasm_bindgen_test]
+fn it_sets_only_the_attributes_it_lists() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 3 } },
+        { "Create": { "id": 0, "node": element("p", serde_json::json!([
+            ["class", "a"], ["title", "old"]
+        ])) } },
+        { "Create": { "id": 1, "node": { "Text": "one" } } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+        { "Place": { "id": 1, "parent": 0, "before": null } },
+    ]))?;
+    let p = page.at("p")?;
+    p.set_attribute("data-page", "mine")?;
+    page.apply(serde_json::json!([
+        { "Set": { "id": 0, "node": element("p", serde_json::json!([
+            ["class", "b"], ["title", null]
+        ])) } },
+        { "Set": { "id": 1, "node": { "Text": "two" } } },
+    ]))?;
+    assert_eq!(p.get_attribute("class").as_deref(), Some("b"));
+    assert!(
+        !p.has_attribute("title"),
+        "an attribute with no value is removed"
+    );
+    assert_eq!(
+        p.get_attribute("data-page").as_deref(),
+        Some("mine"),
+        "an attribute the page set survives"
+    );
+    assert_eq!(p.text_content().as_deref(), Some("two"));
+    Ok(())
+}
+
+/// The value of an input someone is typing in is theirs: a `Set` while it
+/// is focused sets its attribute but not what it shows; once it is not
+/// focused, a `Set` sets what it shows too.
+#[wasm_bindgen_test]
+fn it_leaves_a_focused_inputs_value_to_whoever_is_typing() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    let input_of = |value: &str| element("input", serde_json::json!([["value", value]]));
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 3 } },
+        { "Create": { "id": 0, "node": input_of("first") } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+    ]))?;
+    let input: HtmlInputElement = page.at("input")?.dyn_into()?;
+    assert_eq!(input.value(), "first");
+    input.focus()?;
+    input.set_value("typed");
+    page.apply(serde_json::json!([{ "Set": { "id": 0, "node": input_of("second") } }]))?;
+    assert_eq!(
+        input.value(),
+        "typed",
+        "a focused input keeps what was typed"
+    );
+    assert_eq!(input.get_attribute("value").as_deref(), Some("second"));
+    input.blur()?;
+    page.apply(serde_json::json!([{ "Set": { "id": 0, "node": input_of("third") } }]))?;
+    assert_eq!(
+        input.value(),
+        "third",
+        "an input no one is in shows the view's value"
+    );
+    Ok(())
+}
+
+/// `Place` puts a node under its parent before a sibling, or last; a node
+/// already placed is moved, the same node.
+#[wasm_bindgen_test]
+fn it_places_before_a_sibling_and_moves_the_same_node() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    let item = |name: &str| element("li", serde_json::json!([["id", name]]));
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 3 } },
+        { "Create": { "id": 0, "node": element("ul", serde_json::json!([])) } },
+        { "Create": { "id": 1, "node": item("a") } },
+        { "Create": { "id": 2, "node": item("b") } },
+        { "Create": { "id": 3, "node": item("c") } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+        { "Place": { "id": 1, "parent": 0, "before": null } },
+        { "Place": { "id": 2, "parent": 0, "before": null } },
+        { "Place": { "id": 3, "parent": 0, "before": 1 } },
+    ]))?;
+    assert_eq!(
+        page.html(),
+        r#"<ul><li id="c"></li><li id="a"></li><li id="b"></li></ul>"#
+    );
+    let b = page.at("#b")?;
+    b.set_attribute("data-page", "mine")?;
+    page.apply(serde_json::json!([{ "Place": { "id": 2, "parent": 0, "before": 3 } }]))?;
+    assert_eq!(
+        page.html(),
+        r#"<ul><li id="b" data-page="mine"></li><li id="c"></li><li id="a"></li></ul>"#
+    );
+    let moved = page.at("#b")?;
+    assert!(moved.is_same_node(Some(&b)), "a move keeps the node");
+    assert_eq!(moved.get_attribute("data-page").as_deref(), Some("mine"));
+    Ok(())
+}
+
+/// `Remove` takes a node out with everything under it, and forgets each
+/// id it drops: a later op naming one is refused.
+#[wasm_bindgen_test]
+fn it_removes_a_node_and_forgets_what_it_drops() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 3 } },
+        { "Create": { "id": 0, "node": element("ul", serde_json::json!([])) } },
+        { "Create": { "id": 1, "node": element("li", serde_json::json!([])) } },
+        { "Create": { "id": 2, "node": element("p", serde_json::json!([])) } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+        { "Place": { "id": 1, "parent": 0, "before": null } },
+        { "Place": { "id": 2, "parent": null, "before": null } },
+    ]))?;
+    assert_eq!(page.html(), "<ul><li></li></ul><p></p>");
+    page.apply(serde_json::json!([{ "Remove": { "id": 0, "dropped": [0, 1] } }]))?;
+    assert_eq!(page.html(), "<p></p>");
+    for id in [0, 1] {
+        let forgotten = page.apply(serde_json::json!([
+            { "Place": { "id": id, "parent": null, "before": null } },
+        ]));
+        assert!(forgotten.is_err(), "{id} is forgotten");
+    }
+    assert_eq!(page.html(), "<p></p>");
+    Ok(())
+}
+
+/// A bound event sends back `{binding, data}`, each read as a `Datum`: a
+/// string, a number or a boolean as it is, nothing there as `Absent`.
+/// `preventDefault` is called where the binding says.
+#[wasm_bindgen_test]
+fn it_sends_back_what_a_bound_event_reads_as_datums() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 3 } },
+        { "Create": { "id": 0, "node": { "Element": {
+            "tag": "input",
+            "attributes": [["value", "hi"]],
+            "events": [{
+                "kind": "input",
+                "binding": 7,
+                "reads": [{ "Target": "Value" }, { "Current": "Checked" }, "Key", "Time",
+                          "Submitter", { "Detail": ["n"] }],
+                "prevent_default": true,
+                "stop_propagation": false
+            }]
+        } } } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+    ]))?;
+    let input = page.at("input")?;
+    let event = plain("input");
+    input.dispatch_event(&event)?;
+    assert!(
+        event.default_prevented(),
+        "the binding prevents the default"
+    );
+    let fired = page.take_fired();
+    let [fired] = fired.as_slice() else {
+        return Err(failed(format!("one fired: {fired:?}")));
+    };
+    assert_eq!(
+        fired.as_object().map(|fields| fields.len()),
+        Some(2),
+        "{fired}"
+    );
+    assert_eq!(fired["binding"], 7);
+    let data = fired["data"].as_array().ok_or("the data")?;
+    assert_eq!(data.len(), 6, "{fired}");
+    assert_eq!(data[0], serde_json::json!({ "Text": "hi" }));
+    assert_eq!(data[1], serde_json::json!({ "Boolean": false }));
+    assert_eq!(
+        data[2],
+        serde_json::json!("Absent"),
+        "a plain event has no key"
+    );
+    assert!(
+        data[3]["Number"].is_number(),
+        "the time is a number: {}",
+        data[3]
+    );
+    assert_eq!(data[4], serde_json::json!("Absent"));
+    assert_eq!(data[5], serde_json::json!("Absent"));
+    #[cfg(feature = "wire")]
+    {
+        let read: dialog_html::Fired = serde_json::from_value(fired.clone()).map_err(failed)?;
+        assert_eq!(read.binding, 7);
+        assert_eq!(read.data[0], dialog_html::Datum::Text("hi".into()));
+    }
+    Ok(())
+}
+
+/// A number read off an event that JSON cannot spell, `NaN` or
+/// `Infinity`, is sent as `Unreadable`, as an object is, never as the
+/// `null` JSON would write of it; a finite one as it is, and a step past
+/// nothing as `Absent`.
+#[wasm_bindgen_test]
+fn it_sends_a_number_json_cannot_spell_as_unreadable() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 3 } },
+        { "Create": { "id": 0, "node": { "Element": {
+            "tag": "div",
+            "attributes": [],
+            "events": [{
+                "kind": "pick",
+                "binding": 3,
+                "reads": [{ "Detail": ["nan"] }, { "Detail": ["infinite"] },
+                          { "Detail": ["below"] }, { "Detail": ["object"] },
+                          { "Detail": ["finite"] }, { "Detail": ["missing", "deeper"] }],
+                "prevent_default": false,
+                "stop_propagation": false
+            }]
+        } } } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+    ]))?;
+    let detail = js_sys::Object::new();
+    for (name, value) in [
+        ("nan", JsValue::from_f64(f64::NAN)),
+        ("infinite", JsValue::from_f64(f64::INFINITY)),
+        ("below", JsValue::from_f64(f64::NEG_INFINITY)),
+        ("object", js_sys::Object::new().into()),
+        ("finite", JsValue::from_f64(1.5)),
+    ] {
+        js_sys::Reflect::set(&detail, &JsValue::from_str(name), &value)?;
+    }
+    page.at("div")?.dispatch_event(&custom("pick", &detail))?;
+    let fired = page.take_fired();
+    assert_eq!(
+        fired,
+        [serde_json::json!({
+            "binding": 3,
+            "data": ["Unreadable", "Unreadable", "Unreadable", "Unreadable",
+                     { "Number": 1.5 }, "Absent"]
+        })]
+    );
+    #[cfg(feature = "wire")]
+    {
+        let read: dialog_html::Fired = serde_json::from_value(fired[0].clone()).map_err(failed)?;
+        assert_eq!(read.data[0], dialog_html::Datum::Unreadable);
+    }
+    Ok(())
+}

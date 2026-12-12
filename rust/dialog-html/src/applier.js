@@ -13,11 +13,17 @@
 
 export const VERSION = 3;
 
-/** What one read takes off an event, as a `Datum`. */
+/**
+ * What one read takes off an event, as a `Datum`. A number that is not
+ * finite (`NaN`, `Infinity`) is `Unreadable`: JSON has no spelling of it,
+ * and would send it as `null`, which is no `Datum`.
+ */
 function datum(value) {
   if (value === undefined || value === null) return "Absent";
   if (typeof value === "boolean") return { Boolean: value };
-  if (typeof value === "number") return { Number: value };
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? { Number: value } : "Unreadable";
+  }
   if (typeof value === "string") return { Text: value };
   return "Unreadable";
 }
