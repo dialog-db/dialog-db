@@ -143,7 +143,7 @@ fn it_expands_to_the_core_forms_one_step_at_a_time() -> Result<()> {
     assert_eq!(
         claim,
         one("(claim (:demo.grocery/entry {:name ?name})
-               {:the :demo.grocery/entry :cardinality :many})")
+               {:the :demo.grocery/entry :cardinality :one})")
     );
     assert_eq!(
         deduce,
@@ -282,7 +282,7 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
                 "concept",
                 vec![],
                 r#"(all (claim (:demo.grocery/open {:name ?name})
-                          {:the :demo.grocery/open :cardinality :many})
+                          {:the :demo.grocery/open :cardinality :one})
                         (deduce {:when   #{(?item :grocery/name ?name)
                                            (unless (?item :grocery/done true))
                                            (?name != "milk")}
@@ -293,7 +293,7 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
                 "unless",
                 vec![Segment::Item(1)],
                 r#"(all (claim (:demo.grocery/open {:name ?name})
-                          {:the :demo.grocery/open :cardinality :many})
+                          {:the :demo.grocery/open :cardinality :one})
                         (deduce {:when   #{(?item :grocery/name ?name) (?name != "milk")}
                                  :unless #{(?item :grocery/done true)}
                                  :assert #{(?item :demo.grocery/open {:name ?name})}
@@ -303,7 +303,7 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
                 "unequal",
                 vec![Segment::Item(1)],
                 r#"(all (claim (:demo.grocery/open {:name ?name})
-                          {:the :demo.grocery/open :cardinality :many})
+                          {:the :demo.grocery/open :cardinality :one})
                         (deduce {:when   #{(?item :grocery/name ?name)}
                                  :unless #{(?item :grocery/done true) (?name = "milk")}
                                  :assert #{(?item :demo.grocery/open {:name ?name})}
@@ -556,7 +556,7 @@ fn it_resolves_the_toggle_to_its_primitive_form_and_its_uses() -> Result<()> {
                  {:when   #{(:control claim/many
                               {:the :demo.grocery/toggle :of _
                                :is {:item (entity ?item) ... _}})
-                            (_ claim/many
+                            (_ claim/one
                               {:the :demo.grocery/item :of ?item
                                :is {:done (boolean ?done) ... _}})
                             (?done boolean/not ?flipped)}
@@ -604,7 +604,7 @@ fn it_resolves_the_toggle_to_its_primitive_form_and_its_uses() -> Result<()> {
             r#"(deduce
                  {:when   #{(_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})
                             (_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})}
-                  :assert #{(_ claim/many {:the :demo.grocery/item :of ?item
+                  :assert #{(_ claim/one {:the :demo.grocery/item :of ?item
                                            :is {:name ?name :done ?done}})}})"#
         )
     );
@@ -650,20 +650,20 @@ fn it_compiles_the_primitive_forms_to_the_rules_the_written_ones_compile_to() ->
         r#"(deduce
              {:when   #{(_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})
                         (_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})}
-              :assert #{(_ claim/many {:the :demo.grocery/item :of ?item
+              :assert #{(_ claim/one {:the :demo.grocery/item :of ?item
                                        :is {:name ?name :done ?done}})}})
            (induce
              {:when   #{(:control claim/many
                           {:the :demo.grocery/toggle :of _
                            :is {:item (entity ?item) ... _}})
-                        (_ claim/many
+                        (_ claim/one
                           {:the :demo.grocery/item :of ?item
                            :is {:done (boolean ?done) ... _}})
                         (?done boolean/not ?flipped)}
               :assert #{(:active claim/one
                           {:the :demo.grocery/done :of ?item :is ?flipped})}})
            (deduce
-             {:when   #{(_ claim/many
+             {:when   #{(_ claim/one
                           {:the :demo.grocery/item :of ?item
                            :is {:name (text ?name) :done (boolean ?done) ... _}})}
               :assert #{(_ claim/many

@@ -105,13 +105,15 @@ fn identities(text: &str) -> Result<Vec<String>> {
 
 /// What each fixture compiled to before the split, as [`identities`]
 /// gives it, but the rules of its views: a view is kept as a shape, and
-/// stores no rule.
+/// stores no rule. The grocery list's are those of its item declared
+/// one of each item, `:cardinality :one`, as a view that shows its fields
+/// needs: the rules read and assert `claim/one` of it.
 const BEFORE: &[(&str, &[&str])] = &[
     (
         "grocery",
         &[
-            "deduce rule:E1y3RmAL3fFzhZ84KHmNZVhVeNRXkjwXDLYC8TjKjT5C",
-            "induce rule:2gzBRbtkaTMAqEvgnU4SPzbiFfEfVsmcbBxnoRdVW1Wu",
+            "deduce rule:Hhkk4PePpUbF3QabKvHqVWuHLxiWcG5WHpWrHRznsAhQ",
+            "induce rule:4oZvJ6CxaRTaAmyFxgVEdCVdr6DBtba12eXv8wCLHYvp",
         ],
     ),
     (

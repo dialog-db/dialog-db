@@ -187,7 +187,22 @@ pub(crate) fn commands(
         return Ok(());
     };
     let mut optional = BTreeSet::new();
-    optionally(tree, false, &mut optional);
+    optionally(tree, false, &mut optional, &mut BTreeSet::new());
+    // A variable a read binds outside any `(option …)` has a value in
+    // every row, whatever else reads it optional.
+    let mut required = BTreeSet::new();
+    for premise in tree
+        .operand()
+        .map(|operand| &operand.items[1..])
+        .unwrap_or_default()
+    {
+        let binds = fact_parts(premise).is_some()
+            || formula_parts(premise).is_some_and(|(_, name, _)| name != "=");
+        if binds {
+            optionally(premise, false, &mut BTreeSet::new(), &mut required);
+        }
+    }
+    optional.retain(|name| !required.contains(name));
     match entries.iter().find(|(key, _)| member(key) == Some("html")) {
         Some((_, markup)) => posted(markup, relations, &optional).map_err(at),
         None => Ok(()),
@@ -195,11 +210,20 @@ pub(crate) fn commands(
 }
 
 /// The variables of `tree` read under `(option …)`, which a row may hold
-/// no value of, into `into`.
-fn optionally(tree: &Syntax, under: bool, into: &mut BTreeSet<String>) {
+/// no value of, into `optional`, and the others into `required`.
+fn optionally(
+    tree: &Syntax,
+    under: bool,
+    optional: &mut BTreeSet<String>,
+    required: &mut BTreeSet<String>,
+) {
     match tree {
-        Syntax::Variable(name) if under => {
-            into.insert(name.clone());
+        Syntax::Variable(name) => {
+            if under {
+                optional.insert(name.clone());
+            } else {
+                required.insert(name.clone());
+            }
         }
         Syntax::Application(operator, operand) => {
             let option = match &**operator {
@@ -209,22 +233,19 @@ fn optionally(tree: &Syntax, under: bool, into: &mut BTreeSet<String>) {
                 }
                 _ => false,
             };
-            for item in &operand.items {
-                optionally(item, under || option, into);
-            }
-            for value in operand.terms.values() {
-                optionally(value, under || option, into);
+            for part in operand.items.iter().chain(operand.terms.values()) {
+                optionally(part, under || option, optional, required);
             }
         }
         Syntax::Map(entries) => {
             for (key, value) in entries {
-                optionally(key, under, into);
-                optionally(value, under, into);
+                optionally(key, under, optional, required);
+                optionally(value, under, optional, required);
             }
         }
         Syntax::Tuple(items) => {
             for item in items {
-                optionally(item, under, into);
+                optionally(item, under, optional, required);
             }
         }
         _ => {}
@@ -285,13 +306,12 @@ fn posted(
                 _ => None,
             });
             if let Some((label, name)) = empty {
-                return Err(Error::Refused(format!(
-                    ":on{} sends :{} with :{label} ?{name}, and ?{name} is read optional, so a \
-                     row may hold no value of it, where the command declares :{label} required: \
-                     declare it `(option …)` to send the command without it, or read ?{name} \
-                     where every row has one",
-                    event.kind, event.command
-                )));
+                return Err(Error::Unfilled(
+                    event.kind.clone(),
+                    event.command.clone(),
+                    label.clone(),
+                    name.clone(),
+                ));
             }
             continue;
         }

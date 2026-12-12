@@ -428,9 +428,16 @@ fn declare_concept(
             .map(Some)
             .map_err(|(_, error)| error),
         // No claim declares its name: it infers its own.
-        None if relations.claims(name).iter().all(|claim| claim.concept) => Ok(Some(
-            Claim::inferred(name, Type::Record(members), Cardinality::Many),
-        )),
+        None if relations.claims(name).iter().all(|claim| claim.concept) => {
+            Ok(Some(Claim::inferred(
+                name,
+                Type::Record(members),
+                match name.ends_with('*') {
+                    true => Cardinality::Many,
+                    false => Cardinality::One,
+                },
+            )))
+        }
         None if !relations.has_concept(name, &Type::Record(members.clone())) => {
             Err(crate::Error::Refused(format!(
                 "{tree} derives `:{name}`, and no claim of `:{name}` with its record is \

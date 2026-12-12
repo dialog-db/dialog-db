@@ -924,15 +924,16 @@ impl Relations {
         self.queries.insert(name.to_string(), Query { record });
     }
 
-    /// The attribute of every claim whose name has no star: a relation
-    /// that holds one value a subject, a concept or a claim of a record
-    /// as much as an attribute (an unstarred relation elects one whole
-    /// candidate a subject).
+    /// The attribute of every claim of cardinality one: a relation a read
+    /// of which the engine elects one value a subject of. An unstarred
+    /// concept's claim is one (it elects one whole candidate across its
+    /// definitions, `design/notation-integration.md`, A1); a claim that
+    /// says `:cardinality :many` is many whatever its name.
     pub fn functional(&self) -> std::collections::BTreeSet<String> {
         self.claims
             .values()
             .flatten()
-            .filter(|claim| !claim.starred())
+            .filter(|claim| claim.cardinality == Cardinality::One)
             .map(|claim| claim.the.clone())
             .collect()
     }

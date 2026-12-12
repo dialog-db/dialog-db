@@ -58,11 +58,12 @@ pub struct Analyzer {
     /// The rules whose value is structured, by their relation: what a
     /// select of one is kept by.
     shapes: std::collections::BTreeMap<String, crate::view::shape::Shaped>,
-    /// The analyzed trees of the rules kept on a branch, which read what
-    /// is stored of each relation they name: a relation one of them
+    /// The analyzed trees of the rules this analyzer kept on a branch,
+    /// beside the entities of the rules each was installed as, which read
+    /// what is stored of each relation they name: a relation one of them
     /// reads or writes is never kept as a shape after, which stores
-    /// nothing.
-    stored: Vec<crate::syntax::Syntax>,
+    /// nothing, until those rules are retracted.
+    stored: Vec<(Vec<dialog_corpus::Entity>, crate::syntax::Syntax)>,
 }
 
 impl Analyzer {
@@ -111,14 +112,27 @@ impl Analyzer {
 
     /// The relations a read of which holds one value a subject though the
     /// analyzed form reads it `(:many …)`: every concept and claim of a
-    /// record whose name has no star, by attribute.
+    /// record whose claim is cardinality one, by attribute. A concept's
+    /// claim is unless its name is starred; a claim declared `:many` is
+    /// not, star or not.
     pub(crate) fn functional(&self) -> std::collections::BTreeSet<String> {
         self.expander.relations.functional()
     }
 
-    /// Keep `tree`, the analyzed tree of a rule kept on a branch.
-    pub(crate) fn keep_stored(&mut self, tree: &crate::syntax::Syntax) {
-        self.stored.push(tree.clone());
+    /// Keep `tree`, the analyzed tree of a rule kept on a branch as the
+    /// rules `rules`.
+    pub(crate) fn keep_stored(
+        &mut self,
+        tree: &crate::syntax::Syntax,
+        rules: Vec<dialog_corpus::Entity>,
+    ) {
+        self.stored.push((rules, tree.clone()));
+    }
+
+    /// Forget the rule kept on a branch that was installed as `rule`, now
+    /// retracted: it reads nothing stored any more.
+    pub(crate) fn unrule(&mut self, rule: &dialog_corpus::Entity) {
+        self.stored.retain(|(rules, _)| !rules.contains(rule));
     }
 
     /// The first rule kept on a branch that reads or writes `relation`.
@@ -126,7 +140,7 @@ impl Analyzer {
         let only = std::collections::BTreeMap::from([(shaped.name.clone(), shaped.clone())]);
         self.stored
             .iter()
-            .any(|tree| crate::view::shape::reads(tree, &only).is_some())
+            .any(|(_, tree)| crate::view::shape::reads(tree, &only).is_some())
     }
 
     /// Keep no shape of `relation`.

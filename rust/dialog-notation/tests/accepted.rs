@@ -1,0 +1,169 @@
+//! What the check accepts runs: every input that could fail a shaped
+//! rule, a view or its select after the check let it through is either
+//! refused at the check, by a variant of its own, or selected and
+//! subscribed to without failing (`design/views/differential-subscriptions.md`,
+//! §2, "Accepted is kept"). One table, one row per error that was raised
+//! after the check before.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::Result;
+use dialog_notation::view::shape::ShapeError;
+use dialog_notation::{Analyzer, Error, check};
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+/// What the claims of every row's document declare.
+const CLAIMS: &str = r#"
+(claim (:app/title text) :demo.app/title)
+(claim (:app/tag* text) :demo.app/tag)
+(claim (:app/source text) :demo.app/source)
+(claim (:app/label {:name text}) {:the :demo.app/label :cardinality :many})
+(claim (:app/score integer) :demo.app/score)
+(claim (:app/local-card {:state [:draft :published] :title text}) :demo.app/local-card)
+(claim (:app/page {:html any}) :demo.app/page)"#;
+
+/// What a row's document does at the check.
+enum Then {
+    /// Refused at the check, with this variant.
+    Refused(fn(&Error) -> bool),
+    /// Accepted, and its select of `app:main`'s page answers this,
+    /// through a subscription as through a one-shot select.
+    Runs(&'static str),
+}
+
+/// The refusal `text` meets at the check, and how many steps it was
+/// checked to.
+fn checked(text: &str) -> Result<(Option<Error>, usize)> {
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&mut analyzer, text);
+    let refusal = checked
+        .refusals()
+        .find_map(|diagnostic| diagnostic.refusal.clone());
+    Ok((refusal, checked.steps().len()))
+}
+
+/// One row each of `design/views/differential-subscriptions.md`'s table
+/// in §2 that an author's input reaches: a refusal by its variant, with
+/// nothing kept, or a document that runs.
+#[dialog_common::test]
+async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
+    let rows: [(&str, &str, Then); 12] = [
+        (
+            "a notation formula in a shape's premises (was `Error::Unsupported` at watch): \
+             a rule's premise asks only the engine's formulas, so the check refuses it \
+             before a shape is laid out",
+            r#"(rule (?p :app/page {:html [:p ?a]})
+                 (?p :app/source ?s)
+                 ({:text ?s} syntax/read ?a))"#,
+            Then::Refused(
+                |error| matches!(error, Error::Unsupported(why) if why.contains("syntax/read")),
+            ),
+        ),
+        (
+            "a shown variable no premise binds (was `Error::Refused` at watch)",
+            r#"(rule (?p :app/page {:html [:p ?x]}) (?p :app/title _))"#,
+            Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Unbound(_)))),
+        ),
+        (
+            "a root that reads nothing (was `LowerError::Empty`)",
+            r#"(view (app:main :app/page {:html [:h1 "Hi"]}))"#,
+            Then::Runs(r#"(demo.app app:main page: {:html [:h1 "Hi"]})"#),
+        ),
+        (
+            "a root that shows a starred value (was `LowerError::Undetermined` at poll)",
+            r#"(rule (?p :app/page {:html [:p ?t]}) (?p :app/tag* ?t))"#,
+            Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Undetermined(_)))),
+        ),
+        (
+            "an element the renderer refuses (was `PlaceError::Template` when drawn)",
+            r#"(view (app:main :app/page {:html [:script ?t]}) (app:main :app/title ?t))"#,
+            Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Template(_)))),
+        ),
+        (
+            "election table: a root showing a `:cardinality :many` value without a star",
+            r#"(rule (?p :app/page {:html [:p ?l]}) (?p :app/label {:name ?l}))"#,
+            Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Undetermined(_)))),
+        ),
+        (
+            "election table: a root showing a read `:in` a free layer",
+            r#"(rule (?p :app/page {:html [:p ?t]}) (?p :app/title ?t :in ?layer))"#,
+            Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Undetermined(_)))),
+        ),
+        (
+            "election table: a root showing a read of a blank subject",
+            r#"(rule (?p :app/page {:html [:p ?n ?t]}) (?p :app/source ?n) (_ :app/title ?t))"#,
+            Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Undetermined(_)))),
+        ),
+        (
+            "election table: a root showing a formula over a starred value",
+            r#"(rule (?p :app/page {:html [:p ?s]})
+                 (?p :app/title _)
+                 (?p :app/tag* ?x)
+                 (?x text/length ?s))"#,
+            Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Undetermined(_)))),
+        ),
+        (
+            "election table: a ranked sentinel in a concept head (A2, not built)",
+            r#"(concept (?d :app/card {:state ([:draft :published] ?state) :title ?t})
+                 (?d :app/local-card {:state ?state :title ?t}))"#,
+            Then::Refused(|error| matches!(error, Error::Refused(_))),
+        ),
+        (
+            "election table: `:in (max ?layer)` (not built)",
+            r#"(rule (?p :app/page {:html [:p ?t]}) (?p :app/title ?t :in (max ?layer)))"#,
+            Then::Refused(|error| matches!(error, Error::Refused(_))),
+        ),
+        (
+            "a root whose holes its subject determines runs",
+            r#"(view (app:main :app/page {:html [:h1 ?t]}) (app:main :app/title ?t))"#,
+            Then::Runs(r#"(demo.app app:main page: {:html [:h1 "Home"]})"#),
+        ),
+    ];
+    for (case, rule, then) in rows {
+        let document = format!("{CLAIMS}\n{rule}");
+        let (refusal, steps) = checked(&document)?;
+        match then {
+            Then::Refused(expected) => {
+                assert!(
+                    refusal.as_ref().is_some_and(expected),
+                    "{case}: {refusal:?}"
+                );
+                assert_eq!(steps, 0, "{case}: nothing is kept");
+                let mut notebook = Notebook::open().await?;
+                let installed = notebook.submit(&document).await;
+                assert!(
+                    matches!(
+                        installed.as_ref().map_err(|e| e.downcast_ref::<Error>()),
+                        Err(Some(error)) if expected(error)
+                    ),
+                    "{case}: {installed:?}"
+                );
+            }
+            Then::Runs(answer) => {
+                assert!(refusal.is_none(), "{case}: {refusal:?}");
+                let mut notebook = Notebook::open().await?;
+                notebook.submit(&document).await?;
+                notebook
+                    .submit(r#"(assert (app:main :app/title "Home"))"#)
+                    .await?;
+                let (rows, diagnostics) =
+                    notebook.submit("(select (app:main :app/page ?v))").await?;
+                assert!(diagnostics.is_empty(), "{case}: {diagnostics:?}");
+                assert_eq!(rows, [answer], "{case}");
+                let mut page = notebook
+                    .page(
+                        "(select (app:main :app/page {:html ?h}))",
+                        dialog_html::StringHost::default(),
+                    )
+                    .await?;
+                notebook.frame(&mut page).await?;
+                assert!(!page.html.host().html().is_empty(), "{case}: drawn");
+            }
+        }
+    }
+    Ok(())
+}

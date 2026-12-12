@@ -236,11 +236,10 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
         let compiled = compiled_under(&tree, &mut trial, &prior);
         let shown = tree.to_string();
         if let Ok(steps) = &compiled
-            && steps
-                .iter()
-                .any(|step| matches!(step, Step::Deduce(_) | Step::Induce(_)))
+            && let rules = installed(steps)
+            && !rules.is_empty()
         {
-            stored.push(tree.clone());
+            stored.push((tree.clone(), rules));
         }
         analyzed.push(tree);
         match compiled {
@@ -273,9 +272,10 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
         spell(diagnostic, &names(&analysis.analyzed));
     }
     if checked.refusals().next().is_none() {
-        for tree in &stored {
-            trial.keep_stored(tree);
+        for (tree, rules) in stored {
+            trial.keep_stored(&tree, rules);
         }
+        unruled(&steps, &mut trial);
         checked.analyzed = analyzed;
         checked.steps = steps;
         checked.step_forms = forms;
@@ -283,6 +283,28 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
         *analyzer = trial;
     }
     checked
+}
+
+/// The entities of the rules `steps` install on a branch.
+fn installed(steps: &[Step]) -> Vec<dialog_corpus::Entity> {
+    steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.this()),
+            Step::Induce(rule) => Some(rule.this()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Forget under `analyzer` each rule kept on a branch that `steps`
+/// retract.
+fn unruled(steps: &[Step], analyzer: &mut Analyzer) {
+    for step in steps {
+        if let Step::Unrule(rule) = step {
+            analyzer.unrule(rule);
+        }
+    }
 }
 
 /// What the steps a form at `origin` of `trees` compiled to say of it
@@ -378,6 +400,7 @@ fn compiled_under(
         let Step::Shaped(shaped) = step else {
             continue;
         };
+        shaped.templated(analyzer.policies())?;
         // A rule of a relation an earlier document keeps as a shape
         // supersedes it, as a document defined again does, and says so;
         // two in one document are refused where they clash. The same
@@ -500,13 +523,14 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
         }
     }
     for (origin, tree, steps) in &compiled {
-        if !refused.contains(origin)
-            && steps
-                .iter()
-                .any(|step| matches!(step, Step::Deduce(_) | Step::Induce(_)))
-        {
-            analyzer.keep_stored(tree);
+        if refused.contains(origin) {
+            continue;
         }
+        let rules = installed(steps);
+        if !rules.is_empty() {
+            analyzer.keep_stored(tree, rules);
+        }
+        unruled(steps, analyzer);
     }
     for (origin, _, steps) in &compiled {
         if !refused.contains(origin) {
@@ -515,6 +539,29 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
                     analyzer.keep_shape(shaped);
                 }
             }
+        }
+    }
+    // A shape foreseen of a form refused at any phase is not kept: the
+    // shape kept before the document is, or none.
+    let kept: BTreeSet<&str> = compiled
+        .iter()
+        .filter(|(origin, _, _)| !refused.contains(origin))
+        .flat_map(|(_, _, steps)| steps)
+        .filter_map(|step| match step {
+            Step::Shaped(shaped) => Some(shaped.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let foreseen: Vec<String> = analyzer
+        .shapes()
+        .keys()
+        .filter(|name| !kept.contains(name.as_str()))
+        .cloned()
+        .collect();
+    for name in foreseen {
+        match prior.get(&name) {
+            Some(before) => analyzer.keep_shape(before),
+            None => analyzer.forget_shape(&name),
         }
     }
     for (origin, tree, steps) in compiled {
@@ -931,6 +978,7 @@ mod tests {
             Error::Misnamed(..) => "misnamed",
             Error::Unlike(..) => "unlike",
             Error::Shape(_) => "shape",
+            Error::Unfilled(..) => "unfilled",
         }
     }
 

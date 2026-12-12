@@ -344,6 +344,8 @@ impl Error {
             Error::Unkeyed(a, label) => Error::Unkeyed(say(&a), label),
             Error::Unsupported(a) => Error::Unsupported(say(&a)),
             Error::Shape(refused) => Error::Shape(refused.said(say)),
+            // The command, its field and the variable are shown as written.
+            Error::Unfilled(a, b, c, d) => Error::Unfilled(a, b, c, d),
             // A reserved name is what the document or the tree wrote,
             // and is shown as it wrote it.
             Error::Reserved(a) => Error::Reserved(a),
@@ -543,6 +545,16 @@ pub enum Error {
          record of its head the same members"
     )]
     Unlike(String, String, String),
+    /// A handler that sends a command's required field from a variable
+    /// the view reads only under `(option …)`, which a row may hold no
+    /// value of: the event's kind, the command, the field and the
+    /// variable.
+    #[error(
+        ":on{0} sends :{1} with :{2} ?{3}, and ?{3} is read optional, so a row may hold no value \
+         of it, where the command declares :{2} required: declare it `(option …)` to send the \
+         command without it, or read ?{3} where every row has one"
+    )]
+    Unfilled(String, String, String, String),
     /// A rule whose value is kept as a shape, and that cannot be: the
     /// refusal says which way (`design/views/differential-subscriptions.md`).
     #[error("{0}")]

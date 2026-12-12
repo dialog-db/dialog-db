@@ -225,13 +225,12 @@ fn shaped(
         return Ok(None);
     };
     crate::view::shape::recursive(relation, &premises)?;
-    Ok(Some(crate::view::shape::Shaped::new(
-        relation,
-        &fact.of,
-        &value,
-        premises,
-        &|relation| functional.contains(relation),
-    )?))
+    let shaped =
+        crate::view::shape::Shaped::new(relation, &fact.of, &value, premises, &|relation| {
+            functional.contains(relation)
+        })?;
+    shaped.lowerable()?;
+    Ok(Some(shaped))
 }
 
 /// The first repeat `(... X)` in `tree`.

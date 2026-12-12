@@ -1,0 +1,163 @@
+//! What a check keeps of a document for the documents after it: the
+//! shapes it kept and the rules it kept on a branch. A refused document
+//! leaves nothing behind, a retracted rule stops counting, and what the
+//! check does not know (a rule another analyzer installed, or one that
+//! arrived by sync) breaks neither side.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::{Context, Result, bail};
+use dialog_notation::view::shape::ShapeError;
+use dialog_notation::{Analyzer, Checked, Error, Step, check, check_forms};
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+/// Boards and the claims a rule reading their view needs.
+const CLAIMS: &str = r#"
+(claim (:board/name text) :app.board/name)
+(claim (:list/board entity) :app.list/board)
+(claim (:list/name text) :app.list/name)
+(claim (:board/view any) :app.board/view)
+(claim (:board/busy boolean) :app.board/busy)"#;
+
+/// The board's view, kept as a shape.
+const VIEW: &str = r#"
+(rule (?b :board/view {:name ?bn :lists (... {:name ?ln})})
+  (?b :board/name ?bn)
+  (?l :list/board ?b) (?l :list/name ?ln))"#;
+
+/// A rule reading the board's view as stored.
+const BUSY: &str = "(rule (?b :board/busy true) (?b :board/view ?v))";
+
+fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
+    let checked = check(analyzer, text);
+    if let Some(refused) = checked.refusals().next() {
+        bail!("refused: {}", refused.message);
+    }
+    Ok(checked)
+}
+
+/// The first refusal of `checked`.
+fn refusal(checked: &Checked) -> Option<Error> {
+    checked
+        .refusals()
+        .next()
+        .and_then(|diagnostic| diagnostic.refusal.clone())
+}
+
+/// A relation a kept rule reads as stored is refused as a shape
+/// (`ShapeError::Stored`), and the refusal says to retract that rule
+/// first: once it is retracted, the same document is kept as a shape.
+#[dialog_common::test]
+fn it_keeps_a_shape_once_the_rule_reading_it_as_stored_is_retracted() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    let busy = checked(&mut analyzer, &format!("{CLAIMS}\n{BUSY}"))?;
+    let rule = busy
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.this()),
+            _ => None,
+        })
+        .context("the rule reading the view")?;
+    let refused = check(&mut analyzer, VIEW);
+    assert!(
+        matches!(
+            &refusal(&refused),
+            Some(Error::Shape(ShapeError::Stored { .. }))
+        ),
+        "{:?}",
+        refusal(&refused)
+    );
+    assert!(refused.steps().is_empty(), "nothing is installed");
+    checked(&mut analyzer, &format!("(retract {rule})"))?;
+    let kept = checked(&mut analyzer, VIEW)?;
+    assert!(
+        kept.steps()
+            .iter()
+            .any(|step| matches!(step, Step::Shaped(_))),
+        "kept as a shape once the rule is retracted"
+    );
+    Ok(())
+}
+
+/// A form checked form by form that the check foresaw as a shape, and
+/// then refused, leaves no shape behind: a later select of its relation
+/// is no subscription of it. The list view reads the card's view to
+/// filter by, which is refused (`ShapeError::Filtered`) once the card's
+/// view, written after it, is known as a shape.
+#[dialog_common::test]
+fn it_keeps_no_shape_of_a_form_refused_after_it_was_foreseen() -> Result<()> {
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let document = r#"
+(claim (:card/name text) :app.card/name)
+(claim (:card/view {:html any}) :app.card/view)
+(claim (:list/name text) :app.list/name)
+(claim (:list/item* entity) :app.list/item)
+(claim (:card/title text) :app.card/title)
+(claim (:list/view any) :app.list/view)
+(rule (?l :list/view {:items (... {:title ?t})})
+  (?l :list/name _)
+  (?l :list/item* ?i)
+  (?i :card/view {:html ?h})
+  (?i :card/title ?t))
+(view (?s :card/view {:html ?h}) (?s :card/name ?n) (?h = [:p ?n]))"#;
+    let checked = check_forms(&mut analyzer, document);
+    let refusals: Vec<Option<Error>> = checked
+        .refusals()
+        .map(|diagnostic| diagnostic.refusal.clone())
+        .collect();
+    assert!(
+        matches!(
+            refusals.as_slice(),
+            [Some(Error::Shape(ShapeError::Filtered { relation, .. }))] if relation == "app.card/view"
+        ),
+        "{refusals:?}"
+    );
+    let select = check(&mut analyzer, "(select (l:1 :list/view ?v))");
+    assert!(
+        !select
+            .steps()
+            .iter()
+            .any(|step| matches!(step, Step::Subscribed(_))),
+        "no shape of the refused rule is kept: {:?}",
+        select.steps()
+    );
+    Ok(())
+}
+
+/// A rule another analyzer installed on the branch, as one that arrived
+/// by sync is, reads the board's view as stored; a document checked by
+/// an analyzer that does not know of it keeps the view as a shape.
+/// Neither breaks: the view answers its value, and the rule reads
+/// nothing stored of the view, so it answers nothing, without an error.
+#[dialog_common::test]
+async fn it_breaks_neither_a_shape_nor_a_rule_it_did_not_know_reads_it() -> Result<()> {
+    let mut opened = Notebook::open_branches(&["main", "main"])
+        .await?
+        .into_iter();
+    let (Some(mut theirs), Some(mut ours)) = (opened.next(), opened.next()) else {
+        bail!("two notebooks");
+    };
+    theirs.submit(&format!("{CLAIMS}\n{BUSY}")).await?;
+    ours.submit(&format!("{CLAIMS}\n{VIEW}")).await?;
+    ours.submit(
+        r#"(assert (b:1 :board/name "Home"))
+           (assert (l:1 :list/board b:1 :list/name "To do"))"#,
+    )
+    .await?;
+    theirs.branch.refresh(&theirs.operator).await?;
+    let (view, diagnostics) = ours.submit("(select (b:1 :board/view ?v))").await?;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert_eq!(
+        view,
+        [r#"(app.board b:1 view: {:name "Home" :lists [{:name "To do"}]})"#]
+    );
+    let (busy, diagnostics) = theirs.submit("(select (?b :board/busy ?x))").await?;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert!(busy.is_empty(), "the rule reads nothing stored: {busy:?}");
+    Ok(())
+}

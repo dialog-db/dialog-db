@@ -35,7 +35,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use dialog_corpus::Value;
 use thiserror::Error;
 
-#[cfg(feature = "repository")]
 use super::lower::{Hole, Level, Line};
 use super::mount::{Chain, Edit, Holes, Path, RowKey};
 use super::plan::{Condition, Layer, Layered, Why};
@@ -208,6 +207,22 @@ pub enum ShapeError {
         /// The relation.
         relation: String,
     },
+    /// A part whose rows ask a formula whose code is the notation's,
+    /// `syntax/read` or `syntax/expand`, which a level of the engine's
+    /// fold does not ask: the formula.
+    #[error(
+        "({0} …) is asked by a rule kept as a shape: its code is the notation's, which a level of \
+         a subscription does not ask, so ask it in a `select` alone"
+    )]
+    Asked(String),
+    /// A shape whose levels the engine's fold does not take: what it
+    /// said. Laid out at the check, so it is never met when the value is
+    /// selected or subscribed to.
+    #[error("the value cannot be kept by the engine's levels: {0}")]
+    Unlowered(String),
+    /// A view's markup that the renderer's policy refuses.
+    #[error("{0}")]
+    Template(String),
     /// A second rule of one document that keeps a relation as a shape.
     #[error(
         "{relation} is kept as a shape by two rules of one document: one rule defines a value \
@@ -242,6 +257,9 @@ impl ShapeError {
             },
             // A variable and a relation are shown as they are.
             other @ (ShapeError::Unbound(_)
+            | ShapeError::Asked(_)
+            | ShapeError::Unlowered(_)
+            | ShapeError::Template(_)
             | ShapeError::Undetermined(_)
             | ShapeError::Unrooted(_)
             | ShapeError::Stored { .. }
@@ -298,16 +316,11 @@ pub fn unrepeated(tree: &Syntax) -> Syntax {
     match tree {
         _ if is_repeat(tree) => {
             let operand = tree.operand().expect("a repeat is an application");
+            // A repeat holds its row alone; one that holds anything else
+            // is refused, `Malformed`, before it is shown.
             match operand.items.first() {
                 Some(row) => unrepeated(row),
-                // `(... {:title ?t})` reads as `(... title: ?t)`.
-                None => Syntax::Map(
-                    operand
-                        .terms
-                        .iter()
-                        .map(|(term, value)| (field(term), unrepeated(value)))
-                        .collect(),
-                ),
+                None => tree.clone(),
             }
         }
         Syntax::Application(operator, operand) => Syntax::Application(
@@ -329,15 +342,6 @@ pub fn unrepeated(tree: &Syntax) -> Syntax {
                 .collect(),
         ),
         other => other.clone(),
-    }
-}
-
-/// The key of a record's field `term`, as `{:term …}` reads it: a name,
-/// or for a name the notation keeps, `:text`, the keyword it is.
-fn field(term: &str) -> Syntax {
-    match crate::parse(&format!("{{:{term} _}}")).as_deref() {
-        Ok([Syntax::Map(entries)]) if entries.len() == 1 => entries[0].0.clone(),
-        _ => Syntax::Reference(term.to_string()),
     }
 }
 
@@ -568,7 +572,6 @@ impl Shaped {
     }
 
     /// Each chain and its levels from the root down.
-    #[cfg(feature = "repository")]
     pub fn lines(&self) -> Vec<Line> {
         self.chains
             .iter()
@@ -601,6 +604,63 @@ impl Shaped {
             .collect()
     }
 
+    /// Read this shape's markup, `{:html …}`, under `policies`' renderer
+    /// for the page, as a page drawing it does: an element or an
+    /// attribute the renderer refuses is refused here, at check, as
+    /// `Template`, never when the page is drawn. Where `policies` know no
+    /// renderer for the page, as an analyzer made with no renderer,
+    /// nothing is read.
+    pub(crate) fn templated(&self, policies: &super::policy::Policies) -> Result<(), ShapeError> {
+        let Syntax::Map(entries) = &self.value else {
+            return Ok(());
+        };
+        if policies.of(super::policy::UI).is_err() {
+            return Ok(());
+        }
+        for (key, markup) in entries {
+            if matches!(key, Syntax::Reference(name) if name == "html") {
+                super::template(&unrepeated(markup), super::policy::UI, policies)
+                    .map_err(|error| ShapeError::Template(error.to_string()))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Lay the shape out as a subscription of it is laid out, at the
+    /// check: each level's query lowered, each chain's fold nested and the
+    /// chains mounted, for a select of one subject and of every subject.
+    /// What would fail when the value is selected or subscribed to fails
+    /// here, so a shape the check keeps is kept when it runs
+    /// (`design/views/differential-subscriptions.md`, §2, "Accepted is
+    /// kept").
+    pub(crate) fn lowerable(&self) -> Result<(), ShapeError> {
+        let unlowered = |error: &dyn std::fmt::Display| ShapeError::Unlowered(error.to_string());
+        let mut subjects = vec![self.constant().cloned()];
+        if self.constant().is_none() {
+            let probe = "dialog:shape-probe"
+                .parse::<dialog_corpus::Entity>()
+                .map_err(|error| unlowered(&error))?;
+            subjects.push(Some(Value::Entity(probe)));
+        }
+        for subject in &subjects {
+            let lowered =
+                super::lower::Lowered::all(self.layered(), self.lines(), subject.as_ref())
+                    .map_err(|error| match error {
+                        Error::Shape(refused) => refused,
+                        other => unlowered(&other),
+                    })?;
+            for line in &lowered {
+                let folded = &line.line.levels[usize::from(line.once)..];
+                if !folded.is_empty() {
+                    super::lower::nest(&self.name, folded, &line.queries)
+                        .map_err(|error| unlowered(&error))?;
+                }
+            }
+        }
+        super::mount::Mount::new(self.chains()).map_err(|error| unlowered(&error))?;
+        Ok(())
+    }
+
     /// The subject of its head, where it is a constant.
     fn constant(&self) -> Option<&Value> {
         match &self.subject {
@@ -618,7 +678,7 @@ impl Shaped {
         entity: Option<&Value>,
     ) -> Result<super::leveled::Leveled, crate::live::LiveError> {
         let entity = entity.or(self.constant());
-        let lowered = super::leveled::Lowered::all(self.layered(), self.lines(), entity)?;
+        let lowered = super::lower::Lowered::all(self.layered(), self.lines(), entity)?;
         super::leveled::Leveled::over(live, &self.name, lowered)
     }
 
@@ -1132,50 +1192,97 @@ fn wrapper(term: &Syntax) -> Option<(&str, &Syntax, &Parameters)> {
 }
 
 /// Whether a read of `relation` whose term is `term` holds one value of
-/// its subject: `(:one …)`, an elected `(:max …)` or `(:min …)`, and
-/// `(:many …)` of a relation `functional` says holds one (an unstarred
-/// concept or claim of a record, which elects one whole candidate). An
-/// entry of a keyed collection or positional relation holds many.
-fn one(term: &Syntax, relation: &str, functional: &dyn Fn(&str) -> bool) -> bool {
+/// its subject, as the engine elects it when it reads: `(:one …)` and an
+/// elected `(:max …)` or `(:min …)`, and `(:many …)` of a relation
+/// `functional` says the engine elects one value a subject of. A read
+/// `:in` a layer a variable names holds one value a layer, so one of its
+/// subject only once that layer is `fixed`. An entry of a keyed
+/// collection or positional relation holds many.
+fn one(
+    term: &Syntax,
+    relation: &str,
+    fixed: &BTreeSet<String>,
+    functional: &dyn Fn(&str) -> bool,
+) -> bool {
     let mut term = term;
-    while let Some((label, held, _)) = wrapper(term) {
+    while let Some((label, held, inner)) = wrapper(term) {
         match label {
             "entry" => return false,
             "one" | "max" | "min" => return true,
             "many" => return functional(relation),
+            "in" if inner
+                .terms
+                .get("at")
+                .is_some_and(|at| names(at).iter().any(|layer| !fixed.contains(layer))) =>
+            {
+                return false;
+            }
             _ => term = held,
         }
     }
     false
 }
 
-/// The variables `premise` fixes once `fixed` are: a read of one value
-/// of its subject fixes its value's once its subject is fixed, and a
-/// formula its outputs once its inputs are. Nothing else fixes anything.
+/// The variables `premise` fixes once `fixed` are, by what the engine
+/// enforces when it reads:
+///
+/// - a read of one value of its subject (see [`one`]) fixes its value's
+///   once its subject is a fixed variable or a constant; a blank subject
+///   ranges over every subject, and fixes nothing;
+/// - a formula fixes its output, `is:`, once every one of its inputs is
+///   fixed, whether written as one value or as a record of them, and
+///   never fixes an input;
+/// - an equality fixes either side once the other is fixed;
+/// - nothing else fixes anything.
 fn fixes(
     premise: &Syntax,
     fixed: &BTreeSet<String>,
     functional: &dyn Fn(&str) -> bool,
 ) -> Vec<String> {
+    let all_fixed = |tree: &Syntax| names(tree).iter().all(|name| fixed.contains(name));
+    if let Syntax::Application(operator, operand) = premise
+        && let Syntax::Reference(word) = &**operator
+        && matches!(word.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=")
+    {
+        if word != "==" {
+            return Vec::new();
+        }
+        let (Some(left), Some(right)) = (operand.items.first(), operand.terms.get("is")) else {
+            return Vec::new();
+        };
+        return match (all_fixed(left), all_fixed(right)) {
+            (true, _) => names(right),
+            (_, true) => names(left),
+            _ => Vec::new(),
+        };
+    }
     if let Some((relation, subject, term)) = read_parts(premise) {
         let subject_fixed = match subject {
             Syntax::Variable(name) => fixed.contains(name),
+            Syntax::Blank => false,
             _ => true,
         };
-        return match subject_fixed && one(term, &relation, functional) {
+        return match subject_fixed && one(term, &relation, fixed, functional) {
             true => names(term),
             false => Vec::new(),
         };
     }
     if let Syntax::Application(operator, operand) = premise
         && matches!(&**operator, Syntax::Constant(Value::Entity(_)))
+        && let Some(output) = operand.terms.get("is")
         && operand
             .items
             .iter()
-            .flat_map(names)
-            .all(|name| fixed.contains(&name))
+            .chain(
+                operand
+                    .terms
+                    .iter()
+                    .filter(|(term, _)| *term != "is")
+                    .map(|(_, input)| input),
+            )
+            .all(all_fixed)
     {
-        return operand.terms.values().flat_map(names).collect();
+        return names(output);
     }
     Vec::new()
 }
@@ -1199,6 +1306,34 @@ fn determined(
             return fixed;
         }
     }
+}
+
+/// The layer variables of the reads among `premises` read `:in ?layer`
+/// whose subject `known` holds and whose layer it does not.
+fn free_layers(premises: &[Syntax], known: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut layers = BTreeSet::new();
+    for premise in premises {
+        let Some((_, subject, mut term)) = read_parts(premise) else {
+            continue;
+        };
+        let subject_known = match subject {
+            Syntax::Variable(name) => known.contains(name),
+            Syntax::Blank => false,
+            _ => true,
+        };
+        if !subject_known {
+            continue;
+        }
+        while let Some((label, held, inner)) = wrapper(term) {
+            if label == "in"
+                && let Some(at) = inner.terms.get("at")
+            {
+                layers.extend(names(at).into_iter().filter(|name| !known.contains(name)));
+            }
+            term = held;
+        }
+    }
+    layers
 }
 
 /// The entry of a keyed collection or positional relation `premise`
@@ -1412,13 +1547,24 @@ fn assign(
             (None, _) => Vec::new(),
         };
         // Each variable in the order the premises name it that what is
-        // told apart so far does not determine tells rows apart too.
+        // told apart so far does not determine tells rows apart too; the
+        // layer of a read `:in ?layer` of a subject told apart comes
+        // first, since with it the read holds one value and determines it
+        // (one row a layer, its value set in place).
         let mut identity: Vec<String> = Vec::new();
         let mut known = fixed;
-        for name in ranged {
-            if known.contains(&name) || order.contains(&name) {
-                continue;
-            }
+        let mut pending = ranged;
+        loop {
+            pending.retain(|name| !known.contains(name) && !order.contains(name));
+            let layers = free_layers(&parts[at].premises, &known);
+            let next = pending
+                .iter()
+                .find(|name| layers.contains(*name))
+                .or_else(|| pending.first())
+                .cloned();
+            let Some(name) = next else {
+                break;
+            };
             known.insert(name.clone());
             known = determined(&known, &parts[at].premises, functional);
             identity.push(name);

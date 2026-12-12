@@ -134,7 +134,7 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
         resolved.primitive.form(),
         core_form(
             r#"(deduce
-                 {:when   #{(_ claim/many
+                 {:when   #{(_ claim/one
                               {:the :demo.grocery/item :of ?item
                                :is {:name (text ?name) :done (boolean ?done) ... _}})}
                   :assert #{(_ claim/many
@@ -202,7 +202,7 @@ fn it_compiles_the_primitive_row_view_to_the_shape_of_the_written_one() -> Resul
     let primitive = rules(
         &claims,
         r#"(deduce
-             {:when   #{(_ claim/many
+             {:when   #{(_ claim/one
                           {:the :demo.grocery/item :of ?item
                            :is {:name (text ?name) :done (boolean ?done) ... _}})}
               :assert #{(_ claim/many
@@ -652,22 +652,32 @@ async fn it_sends_a_handler_field_an_optional_read_leaves_empty_only_where_its_c
 
     let refused = refusals(&format!("{MORE}\n{required}\n{view}"))?;
     assert!(
-        matches!(refused.as_slice(), [(_, Error::Refused(message))]
-            if message.contains(":note") && message.contains("?note")
-                && message.contains("optional")),
+        matches!(refused.as_slice(), [(_, Error::Unfilled(kind, command, field, variable))]
+            if kind == "click" && command == "grocery/annotate!"
+                && field == "note" && variable == "note"),
         "{refused:?}"
     );
     let mut notebook = Notebook::open().await?;
+    notebook.submit(GROCERY).await?;
     let installed = notebook
-        .submit(&format!("{GROCERY}\n{MORE}\n{required}\n{view}"))
+        .submit(&format!("{MORE}\n{required}\n{view}"))
         .await;
-    assert!(installed.is_err(), "{installed:?}");
     assert!(
-        notebook
-            .submit("(select (?i :grocery/card {:html ?h}))")
-            .await
-            .is_err(),
-        "no shape of the refused view is kept"
+        matches!(
+            installed.as_ref().map_err(|e| e.downcast_ref::<Error>()),
+            Err(Some(Error::Unfilled(..)))
+        ),
+        "{installed:?}"
+    );
+    let card = notebook
+        .submit("(select (?i :grocery/card {:html ?h}))")
+        .await;
+    assert!(
+        matches!(
+            card.as_ref().map_err(|e| e.downcast_ref::<Error>()),
+            Err(Some(Error::Undeclared(_)))
+        ),
+        "nothing of the refused document is installed: {card:?}"
     );
 
     let mut notebook = Notebook::open().await?;
@@ -700,6 +710,44 @@ async fn it_sends_a_handler_field_an_optional_read_leaves_empty_only_where_its_c
         })?;
         assert_eq!(command.text()?, sent);
     }
+    Ok(())
+}
+
+/// A variable a required read binds has a value in every row, whatever
+/// else reads it optional: `?note`, read `(option ?note)` and read again
+/// where a row must hold one, fills a command's required field, and the
+/// view is accepted. A row with no note is no row of it.
+#[dialog_common::test]
+async fn it_sends_a_required_field_a_required_read_binds_though_another_reads_it_optional()
+-> Result<()> {
+    let view = r#"(view (?item :grocery/card {:html ?view})
+                   (?item :grocery/name ?name :grocery/note (option ?note))
+                   (?item :grocery/note ?note)
+                   (?view = [:li {:onclick (:grocery/annotate! {:item ?item :note ?note})} ?name]))"#;
+    let required = "(command (:grocery/annotate! {:item entity :note text}) \
+                    :demo.grocery/annotate)";
+    let refused = refusals(&format!("{MORE}\n{required}\n{view}"))?;
+    assert!(refused.is_empty(), "{refused:?}");
+
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(&format!("{GROCERY}\n{MORE}\n{required}\n{view}"))
+        .await?;
+    notebook
+        .submit(
+            r#"(item:1 :grocery/name "milk" :grocery/note "oat")
+               (item:2 :grocery/name "eggs")"#,
+        )
+        .await?;
+    assert_eq!(
+        notebook
+            .submit("(select (?i :grocery/card {:html ?h}))")
+            .await?
+            .0
+            .len(),
+        1,
+        "the item with a note alone has a card"
+    );
     Ok(())
 }
 

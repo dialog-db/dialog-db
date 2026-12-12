@@ -129,8 +129,11 @@
 ; A concept derives its relation, named by it. Written in full, a dotted
 ; domain and a name, the relation is the attribute, and the concept
 ; declares the claim of it beside the rule, its value the head's, which
-; declaring it types by the body's facts; every match is a fact, so its
-; cardinality is many.
+; declaring it types by the body's facts. Every match is a fact, and
+; an unstarred relation holds one value a subject: its claim is of
+; cardinality one, so a read elects one whole candidate across every
+; match of every definition by the ordinary election
+; (`design/notation-integration.md`, A1). A starred relation is many.
 ;
 ; A head record with a field written `(max ?rank)` elects one whole
 ; record a subject (`design/notation-integration.md`, A3). Each match of
@@ -164,7 +167,7 @@
                              ... {?key ?attribute} ... ?premise))
                    (:relation ?relation)}
          :assert #{(syntax (all (claim (?relation ?value)
-                                  {:the ?relation :cardinality :many})
+                                  {:the ?relation :cardinality :one})
                                 (deduce {:when   #{... ?premise}
                                          :assert #{(?subject ?relation ?value)}
                                          :name   ?relation

@@ -44,6 +44,13 @@ What this changes for you:
 - A declaration the stack makes itself (`Stack::declare`) that it
   cannot build still fails the open with `InvalidPlacement`. That
   declaration comes from the program, not from data.
+- A declaration set aside is the program's to take back: the branch
+  retracts it by an ordinary commit, and the next stack sets nothing
+  aside.
+- Breaking: the branch's session store, `Branch::overlay()`, refuses a
+  declaration no stack can build, as a commit does, with the new
+  `DialogCorpusError::UnbuildableLayer`, and nothing of the batch
+  lands.
 
 Why: data that a peer, another release or another session wrote must
 never stop a replica from opening, reading, committing or syncing. A
@@ -95,12 +102,38 @@ What this changes for you:
   `shape`.
 - A repeat writes no key and no order, `(... {:title ?ct})`. A row is
   told apart by its natural identity: the variables of its repeat that
-  nothing above it and no read of one value determines. A read of one
-  value is a read of an attribute of cardinality one, or of a relation
-  whose name has no star, a concept or a claim of a record as much as an
-  attribute; a starred relation is a collection, and its values tell
-  rows apart. So over `(?t :todo/title ?title)` a row is `?t`, and a
-  rename is an `Edit::Set` in place.
+  nothing above it determines by what the engine enforces at read time.
+  A read of a claim of cardinality one determines its value from its
+  subject; a concept's claim is cardinality one unless its name is
+  starred, and a claim declared `:cardinality :many` is many, star or
+  not. A formula determines its output once every input is determined,
+  a record formula's fields and `coalesce` included, and an equality
+  either side from the other. A read of a blank subject, a read `:in
+  ?layer` over a layer nothing determines, an order or an inequality,
+  and an entry determine nothing. So over `(?t :todo/title ?title)` a
+  row is `?t`, and a rename is an `Edit::Set` in place; over `(?t
+  :todo/title ?title :in ?layer)` a row is `?t ?layer`, one a layer, and
+  a rename in a layer is a `set` of that row. What each read form elects
+  and determines is one table, `design/notation-integration.md` §3.
+- What would fail when a shape is selected or subscribed to is refused
+  at the check instead: its levels are laid out there
+  (`ShapeError::Unlowered`, `Asked`, `Unbound`), and a view's markup is
+  read under the page's renderer where the analyzer has one
+  (`ShapeError::Template`). A view that reads nothing,
+  `(view (app:main :app/page {:html [:h1 "Hi"]}))`, is its constant root,
+  where it failed with `LowerError::Empty`.
+- Breaking: an unstarred concept's claim is cardinality one, `Claim::inferred`
+  gives `Cardinality::One` for it and its prelude rule declares
+  `:cardinality :one`. Two definitions of one concept are two sources of
+  one value a subject: a read elects one whole candidate by the engine's
+  ordinary election, the newer, and retracting it reveals the other
+  (A1 of `design/notation-integration.md` §3). A ranked sentinel in a
+  concept head (A2) is not built and stays refused at check. Nothing
+  released stored this.
+- Data never makes a subscription fail. A member of one collection at two
+  keys, as two replicas can write it, stands once, at its least key, on
+  every replica alike; `LowerError::Undetermined` is gone, with the
+  run-time failure it was.
 - A row introduced by the entry of a keyed collection, `(?l :list/item
   {?k ?t})`, stands in the order of the entry's key `?k`, and a change of
   the key alone is an `Edit::Move` of the same row and nothing else.
@@ -114,9 +147,10 @@ What this changes for you:
   collection, as the layered todo sidebar keeps its layers in
   `:sidebar/at {text entity}`.
 - A value one of each subject that shows a value its subject does not
-  determine, a starred relation's outside any repeat, is refused at check
-  as `ShapeError::Undetermined`: it would hold several values for one
-  subject. Show it in a repeat.
+  determine, a starred or `:many` relation's outside any repeat, a
+  formula's over such a value, a read `:in ?layer`'s or a blank
+  subject's, is refused at check as `ShapeError::Undetermined`: it would
+  hold several values for one subject. Show it in a repeat.
 - Breaking: `mount::Chain` has a new public field, `order`, the holes
   each level's rows are ordered by, empty for rows that stand in the
   order of their identity. A struct literal of `Chain` outside the
@@ -124,8 +158,10 @@ What this changes for you:
 - A handler field filled by an optional read, `:note ?note` over
   `(?item :grocery/note (option ?note))`, is sent left out where the row
   holds no note, so the command must declare it optional, `:note (option
-  text)`. One declared required is refused at check, naming the field
-  and the variable.
+  text)`. One declared required is refused at check as `Error::Unfilled`,
+  naming the event, the command, the field and the variable, and nothing
+  of the document is installed. A variable a required read binds too has
+  a value in every row and fills a required field.
 - A repeat's row is a value: `(... {:text ?it :done ?id})` keeps its
   record's fields in the order written. A repeat holds its row alone;
   one written with terms, `(... text: ?it)`, is refused as `Malformed`.
@@ -217,6 +253,11 @@ What this changes for you:
   rule asserting `(?layer :layer/type :branch)` from its payload: the
   check runs again on what the rules derived, before anything is
   minted.
+- A `dialog.layer/type` written into a layer other than the primary,
+  through a stack or by a rule, is refused with `InvalidPlacement`: a
+  stack reads declarations from the primary and its session store
+  alone, so one in a layer would take no effect. Nothing released
+  stored this.
 
 Why: the commit is where the mistake can be refused without leaving
 anything behind. What arrives already written is set aside instead
@@ -1978,8 +2019,9 @@ What this changes for you:
 - Rows of such a view stand in the order of their keys, then of what a
   cardinality-many field tells apart: a position's blocks by position,
   and two blocks put at one position in the order of their blocks.
-- Two entries of one entity at two keys are two rows, where they were
-  one row with two values for its holes.
+- Two entries of one entity at two keys are one row, at the least of the
+  keys, on every replica alike, where they were one row with two values
+  for its holes.
 - A position read under `cardinality: :one` that two replicas each put a
   block at shows one of them, on both replicas alike; the other is in no
   row. Read under `cardinality: :many`, both show, in one order.

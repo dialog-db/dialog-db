@@ -237,7 +237,7 @@ fn it_resolves_a_receive_to_one_fact_in_the_claims_layer() -> Result<()> {
             r#"(induce
                  {:when   #{(:control claim/many
                               {:the :demo.grocery/toggle :of _ :is {:item (entity ?item) ... _}})
-                            (_ claim/many
+                            (_ claim/one
                               {:the :demo.grocery/item :of ?item :is {:done (boolean ?done) ... _}})
                             (?done boolean/not ?flipped)}
                   :assert #{(:active claim/one {:the :demo.grocery/done :of ?item :is ?flipped})}})"#

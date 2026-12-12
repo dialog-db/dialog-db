@@ -372,7 +372,9 @@ where their tests move:
 
 ### Accepted is kept
 
-The maintainer's rule (2026-12-13): accepting something at check and
+**Built, 2026-12-13** (`rust/dialog-notation/tests/accepted.rs`, one
+table-driven test of these rows and of the check-time refusals of the
+election table in `design/notation-integration.md` §3). The maintainer's rule (2026-12-13): accepting something at check and
 then breaking when it is selected or subscribed is not an acceptable
 design. Every error a shaped rule, a view or its select can raise after
 `check` accepted the document is either supported at run time or refused
@@ -382,15 +384,15 @@ at check with a variant of its own. The inventory, from the code
 
 | Raised after check today | Where | Caused by | Becomes |
 |---|---|---|---|
-| `Error::Unsupported` "asks (formula …), a formula of the notation's, which a level of a fold does not ask yet" | `lower::keyed_query`, at `Live::watch` and select | a notation formula in a shape's premises | refused at check: the check lowers every level's query as the watch does |
-| `Error::Refused` "layer N binds no ?x in its premises" | `lower::keyed_query` | a column no premise of the level binds | refused at check, as `Unbound`, by the same lowering |
+| `Error::Unsupported` "asks (formula …), a formula of the notation's, which a level of a fold does not ask yet" | `lower::keyed_query`, at `Live::watch` and select | a notation formula in a shape's premises | refused at check: a rule's premise names only the engine's formulas (`Error::Unsupported` naming the formula), and the check lowers every level's query as the watch does, `ShapeError::Asked` if one still asks |
+| `Error::Refused` "layer N binds no ?x in its premises" | `lower::keyed_query` | a column no premise of the level binds | refused at check, `ShapeError::Unbound`, by the same lowering |
 | `LowerError::Empty` | `lower::nest` | a shape with no repeat whose root reads nothing, `(view (app:main :app/title {:html [:h1 "Hi"]}))`: its root is read once and no level is left | supported: a chain with no level to keep is its constant root |
-| `LowerError::Undetermined` | `Folded::one`, at poll | a row whose identity leaves a shown value several values | gone for repeats under natural identity (§3.1: what is not determined is identity); for the root, refused at check (§3.1); a member at two keys of one collection stands at its least key |
+| `LowerError::Undetermined` | `Folded::one`, at poll | a row whose identity leaves a shown value several values | gone: removed from the crate. Under natural identity what is not determined is identity (§3.1); a root hole is refused at check, `ShapeError::Undetermined`; a member at two keys of one collection stands once, at its least key |
 | `LowerError::Projection`, `LowerError::Fold` | `lower::nest` | the projection of a level | refused at check by building it there |
 | `LowerError::Mismatched`, `LowerError::Held`, `MountError::Hanging` | `lower`, `leveled`, `Mount::new` | the crate's own bugs, never an author's input | stay errors; the check builds `Mount::new` so a bug shows at check |
 | `LowerError::Counted` | `Leveled::new` | a plan that shows a count | goes with `Plan` (stage 5); counts beside rows are built as levels |
-| `PlaceError::Template` | `Places::shaped`, when a page is drawn | an element or attribute the renderer's policy refuses | refused at check where the analyzer has policies |
-| `dialog-html` "the host cannot …" | `HtmlMount` | a hole whose value no element or attribute takes | to check: a hole in an attribute's place is a scalar |
+| `PlaceError::Template` | `Places::shaped`, when a page is drawn | an element or attribute the renderer's policy refuses | refused at check, `ShapeError::Template`, where the analyzer has the page's renderer |
+| `dialog-html` "the host cannot …" | `HtmlMount` | a host asked to make an element text or change a tag | a hole holds a scalar and an event's read is checked against the closed set `dialog-html` reads (`view/markup.rs`), so no author's input reaches these; they stay errors, the crate's own bugs |
 
 One test walks a table of such inputs and asserts each is refused at
 check, by `matches!` on its variant, or runs through select and
@@ -420,30 +422,18 @@ these, a variable is **determined** when one premise of the part fixes
 it from variables already fixed, starting from the parent row's
 variables, and repeating until nothing more is fixed:
 
-- a read `(?e :rel ?v)` whose relation is cardinality one fixes the
-  variables of its value once `?e` is fixed: an unstarred claim declared
-  `:cardinality :one`, and a field a concept elects, `(max ?rank)`, which
-  is one per subject;
-- a formula fixes its outputs once all its inputs are fixed, `(?d
-  boolean/not ?undone)`, `(?a text/concat ?b ?c)`;
-- an equality fixes one side from the other;
-- an entry of a keyed collection, `(?l :list/item {?k ?t})`, fixes
-  nothing: a collection has many entries, so `?k` and `?t` are both
-  identity unless something else fixes them;
-- a read of a relation whose name has no star fixes its value once
-  `?e` is fixed, a concept or a claim of a record as much as an
-  attribute: by §3 (A1/A2) an unstarred relation elects one whole
-  candidate per subject, however many definitions it has. The analyzed
-  form reads a concept `(:many {…})` whatever its name, so the analyzer
-  passes the shape which relations are unstarred. Toggling a grocery
-  item is then a `set` of its row's `done`, since `:grocery/item` has
-  no star (decided 2026-12-13, §6 of `design/notation-integration.md`;
-  the earlier proposal of "functional concepts" by analysis of their
-  definitions is dropped: no case was found that the star rule gets
-  wrong);
-- a read whose relation is starred, `(:card/tag* text)`, a concept
-  `:todo/tag*`, fixes nothing: a starred relation is a collection, and
-  its values are part of the identity.
+**Built, 2026-12-13: determined is what the engine enforces at read
+time**, and nothing else. What each read form elects one value over, how
+its ties break, and so whether it determines its value, is the table in
+`design/notation-integration.md` §3, "What a read elects, and what it
+determines"; this section applies it and does not restate it. In short:
+a read of a relation with one value a subject determines its value from
+its subject, a formula its output from all its inputs, an equality
+either side; a collection, a free layer and a blank subject determine
+nothing.
+
+Toggling a grocery item is then a `set` of its row's `done`, since the
+grocery list declares `:grocery/item` one a subject.
 
 A row's **identity is its own variables that are not determined**, in
 the order its premises first name them. So over `(?t :todo/title
@@ -455,10 +445,13 @@ annotated.
 
 The root is one per subject: its identity is the subject. A root hole
 that is not determined by the subject, a cardinality-many value shown
-outside any repeat, would hold several values for one subject; that is
-the election of §3.3 (an unstarred relation elects one whole candidate)
-and until it is built it is refused at check, not met at run time
-(§2's rule below, "accepted is kept").
+outside any repeat, would hold several values for one subject; it is
+refused at check, `ShapeError::Undetermined`, not met at run time (§2's
+rule, "accepted is kept"). Data never makes a subscription fail: what
+the check let through is one value a subject by the engine's own
+election, and where data still offers two (a member at two keys of one
+collection, written by two replicas), the row stands once, at its least
+key, on every replica.
 
 **Order comes from the collection the repeat ranges over.** The premise
 that introduces the row's identity, the read whose value or subject is
@@ -571,7 +564,16 @@ alternative definitions of an unstarred relation **elect one whole
 candidate per subject**: ranked first, then the regular election. They do
 not form a union.
 
-The bridge draws only the later one, with a "superseded" warning (R4). The
+**A1 built, 2026-12-13; A2 not built.** A concept's claim is
+cardinality one unless starred, so two definitions are two sources of
+one cardinality-one relation and a read elects one whole candidate by the
+engine's ordinary election: the newer wins whichever definition was
+installed first, and retracting it reveals the other
+(`tests/determined.rs`). A2's ranked sentinel in a concept head is
+refused at check until it is built, and A3, `(max ?rank)`, is built in
+the prelude.
+
+The bridge drew only the later one, with a "superseded" warning (R4). The
 general design follows A1/A2. Each definition is its own plan. The
 subscription keeps every candidate's frame and shows the elected one.
 When the election flips, the subject's value is **replaced whole**: the

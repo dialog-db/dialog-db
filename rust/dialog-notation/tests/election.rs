@@ -1,0 +1,663 @@
+//! The election and determination table of
+//! `design/notation-integration.md` §3, "What a read elects", one test a
+//! row. Each asserts what the read answers (after a second layer's or a
+//! second replica's value where that applies) and what follows for a
+//! view's row: a value the read elects one of is not part of the row's
+//! identity, so a change of it is an `Edit::Set` in place, and a second
+//! value written concurrently never makes a subscription fail.
+
+#![allow(deprecated)]
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::{Context, Result, bail};
+use dialog_notation::live::Live;
+use dialog_notation::view::leveled::Leveled;
+use dialog_notation::view::mount::{Edit, Mount};
+use dialog_notation::view::shape::{ShapeError, Subscription, ValueHost};
+use dialog_notation::{Analyzer, Answer, Error, Step, check, stage};
+use dialog_peer::helpers::{test_repo, test_session_with_peer};
+use dialog_peer::{Peer, Session};
+use dialog_repository::{Branch, LayerDeclaration, LayerType, Stack};
+use dialog_storage::provider::storage::VolatileSpace;
+
+type Operator = Peer<VolatileSpace, Session>;
+
+/// A replica: a branch, a stack over it with two durable layers,
+/// `memory:a` and `memory:b`, and the analyzer of what was submitted.
+struct Replica {
+    operator: Operator,
+    branch: Branch,
+    stack: Stack,
+    analyzer: Analyzer,
+}
+
+impl Replica {
+    /// One replica, `text` installed.
+    async fn open(text: &str) -> Result<Self> {
+        let mut replicas = Self::open_many(&["main"], text).await?;
+        replicas.pop().context("a replica")
+    }
+
+    /// A replica on each branch `names` names, of one repository, each
+    /// with `text` installed.
+    async fn open_many(names: &[&str], text: &str) -> Result<Vec<Self>> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let mut opened = Vec::new();
+        for name in names {
+            let branch = repo.branch(*name).open().perform(&operator).await?;
+            branch
+                .transaction()
+                .assert(LayerDeclaration::new(
+                    "memory:a".parse()?,
+                    LayerType::Branch,
+                ))
+                .assert(LayerDeclaration::new(
+                    "memory:b".parse()?,
+                    LayerType::Branch,
+                ))
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+            branch.refresh(&operator).await?;
+            let stack = branch.stack().perform(&operator).await?;
+            let mut replica = Replica {
+                operator: operator.clone(),
+                branch,
+                stack,
+                analyzer: Analyzer::new()?.with_policies(dialog_html::policies()),
+            };
+            replica.write(text).await?;
+            opened.push(replica);
+        }
+        Ok(opened)
+    }
+
+    /// `text` checked and committed through the stack.
+    async fn write(&mut self, text: &str) -> Result<()> {
+        let checked = check(&mut self.analyzer, text);
+        if let Some(refused) = checked.refusals().next() {
+            bail!("{text}: {}", refused.message);
+        }
+        let (transaction, _) = stage(self.stack.transaction(), &checked, &self.operator).await?;
+        transaction
+            .commit()
+            .publish()
+            .perform(&self.operator)
+            .await?;
+        self.branch.refresh(&self.operator).await?;
+        Ok(())
+    }
+
+    /// The rows `select` answers, sorted.
+    async fn rows(&self, select: &str) -> Result<Vec<String>> {
+        let checked = check(&mut self.analyzer.clone(), select);
+        if let Some(refused) = checked.refusals().next() {
+            bail!("{select}: {}", refused.message);
+        }
+        let mut rows = Vec::new();
+        for form in dialog_notation::answer(&self.stack, &checked, &self.operator)
+            .await
+            .forms
+        {
+            if let Answer::Rows(answered) = form.answered? {
+                rows.extend(answered.iter().map(ToString::to_string));
+            }
+        }
+        rows.sort();
+        Ok(rows)
+    }
+
+    /// `select`, a select of a shaped rule's value, subscribed.
+    fn watch(&self, select: &str) -> Result<Watched> {
+        let subscription = check(&mut self.analyzer.clone(), select)
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                Step::Subscribed(subscription) => Some((**subscription).clone()),
+                _ => None,
+            })
+            .with_context(|| format!("{select} is subscribed"))?;
+        let leveled = Live::over(self.stack.clone()).watch(&subscription)?;
+        let mount = Mount::new(leveled.chains().to_vec())?;
+        let host = subscription.shaped.host();
+        Ok(Watched {
+            subscription,
+            leveled,
+            mount,
+            host,
+        })
+    }
+
+    /// This replica pulls `from`.
+    async fn pull(&mut self, from: &Replica) -> Result<()> {
+        self.branch
+            .set_upstream(&from.branch)
+            .perform(&self.operator)
+            .await?;
+        self.branch
+            .pull(dialog_repository::Download::MinimalRanges)
+            .perform(&self.operator)
+            .await?;
+        self.stack = self.branch.stack().perform(&self.operator).await?;
+        Ok(())
+    }
+}
+
+/// A subscription and the value its edits fold to.
+struct Watched {
+    subscription: Subscription,
+    leveled: Leveled,
+    mount: Mount,
+    host: ValueHost,
+}
+
+impl Watched {
+    /// The edits of what changed since the last poll, folded in.
+    async fn poll(&mut self, replica: &Replica) -> Result<Vec<Edit>> {
+        let frame = self.leveled.poll(&replica.operator).await?;
+        let edits = self.mount.apply(frame)?;
+        self.host.apply(&edits)?;
+        Ok(edits)
+    }
+
+    /// The value the edits fold to.
+    fn value(&self) -> String {
+        self.host
+            .value()
+            .map(|value| value.to_string())
+            .unwrap_or_default()
+    }
+
+    /// The identity of the repeat's rows.
+    fn identity(&self) -> Vec<String> {
+        self.subscription.shaped.parts[1].identity.clone()
+    }
+}
+
+/// Whether every edit of `edits` sets a hole in place, and there is one.
+fn set_in_place(edits: &[Edit]) -> bool {
+    !edits.is_empty() && edits.iter().all(|edit| matches!(edit, Edit::Set { .. }))
+}
+
+/// The refusal `text` meets at the check, after `claims`.
+fn refusal(text: &str) -> Result<Option<Error>> {
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    Ok(check(&mut analyzer, text)
+        .refusals()
+        .find_map(|diagnostic| diagnostic.refusal.clone()))
+}
+
+/// A board of todos, each todo's status an unstarred claim, unrestricted
+/// to any layer.
+const STATUS: &str = r#"
+(claim (:board/name text) :app.board/name)
+(claim (:board/todo* entity) :app.board/todo)
+(claim (:todo/status text) :app.todo/status)
+(claim (:todo/route entity) :app.todo/route)
+(claim (:board/view any) :app.board/view)
+(assert (b:1 :board/name "Home"))
+(assert (b:1 :board/todo* t:1))"#;
+
+/// Unstarred claim, read bare: one value a subject, elected across every
+/// layer the read sees by `last`, then the ordinary tie-break. Each
+/// durable layer's claims stand by that layer's own edition (no common
+/// standing across layers yet, `design/notation-integration.md` L14), so
+/// `"todo"` in `memory:a` and `"done"` in `memory:b`, each at its layer's
+/// first edition, are one row by the tie-break, whichever was written
+/// first; a status written again in the winner's layer is newer there,
+/// and wins, and the row's status is `set` in place.
+#[dialog_common::test]
+async fn an_unstarred_claim_read_bare_elects_one_value_across_layers() -> Result<()> {
+    let mut replica = Replica::open(&format!(
+        "{STATUS}
+(rule (?b :board/view {{:name ?n :todos (... {{:status ?s}})}})
+  (?b :board/name ?n)
+  (?b :board/todo* ?t)
+  (?t :todo/status ?s))"
+    ))
+    .await?;
+    replica
+        .write(r#"(assert (t:1 :todo/status "todo" :in memory:a))"#)
+        .await?;
+    replica
+        .write(r#"(assert (t:1 :todo/status "done" :in memory:b))"#)
+        .await?;
+    let rows = replica.rows("(select (?t :todo/status ?s))").await?;
+    let [row] = rows.as_slice() else {
+        bail!("one row a subject: {rows:?}");
+    };
+    let (won, layer) = if row.contains("\"todo\"") {
+        ("todo", "memory:a")
+    } else {
+        ("done", "memory:b")
+    };
+    let mut watched = replica.watch("(select (b:1 :board/view ?v))")?;
+    assert_eq!(watched.identity(), ["t"]);
+    watched.poll(&replica).await?;
+    assert_eq!(
+        watched.value(),
+        format!(r#"{{:name "Home" :todos [{{:status "{won}"}}]}}"#)
+    );
+    replica
+        .write(&format!(
+            r#"(assert (t:1 :todo/status "later" :in {layer}))"#
+        ))
+        .await?;
+    assert_eq!(
+        replica.rows("(select (?t :todo/status ?s))").await?,
+        [r#"(app.todo t:1 status: "later")"#]
+    );
+    let edits = watched.poll(&replica).await?;
+    assert!(set_in_place(&edits), "{edits:?}");
+    assert_eq!(
+        watched.value(),
+        r#"{:name "Home" :todos [{:status "later"}]}"#
+    );
+    Ok(())
+}
+
+/// Unstarred claim, read `:in ?layer` with the layer free: one value a
+/// subject and layer, so one row a layer that holds one, the layer part
+/// of the row's identity; a status changed in a layer is a `set` of that
+/// layer's row.
+#[dialog_common::test]
+async fn an_unstarred_claim_read_in_a_free_layer_elects_one_value_a_layer() -> Result<()> {
+    let mut replica = Replica::open(&format!(
+        "{STATUS}
+(rule (?b :board/view {{:name ?n :todos (... {{:status ?s}})}})
+  (?b :board/name ?n)
+  (?b :board/todo* ?t)
+  (?t :todo/status ?s :in ?layer))"
+    ))
+    .await?;
+    replica
+        .write(r#"(assert (t:1 :todo/status "todo" :in memory:a))"#)
+        .await?;
+    replica
+        .write(r#"(assert (t:1 :todo/status "done" :in memory:b))"#)
+        .await?;
+    let rows = replica
+        .rows("(select (?t :todo/status ?s :in ?layer))")
+        .await?;
+    assert_eq!(rows.len(), 2, "one row a layer: {rows:?}");
+    assert!(rows.iter().any(|row| row.contains("\"todo\"")), "{rows:?}");
+    assert!(rows.iter().any(|row| row.contains("\"done\"")), "{rows:?}");
+    let mut watched = replica.watch("(select (b:1 :board/view ?v))")?;
+    assert_eq!(watched.identity(), ["t", "layer"]);
+    watched.poll(&replica).await?;
+    replica
+        .write(r#"(assert (t:1 :todo/status "later" :in memory:a))"#)
+        .await?;
+    let edits = watched.poll(&replica).await?;
+    assert!(set_in_place(&edits), "{edits:?}");
+    Ok(())
+}
+
+/// Unstarred claim, read `:in ?layer` with the layer bound by another
+/// premise (L8): the one value of that layer, so it is determined by the
+/// subject once the routing read is; the row is the todo's, and a route
+/// moved to the other layer is a `set` of the status in place.
+#[dialog_common::test]
+async fn an_unstarred_claim_read_in_a_bound_layer_elects_that_layers_value() -> Result<()> {
+    let mut replica = Replica::open(&format!(
+        "{STATUS}
+(rule (?b :board/view {{:name ?n :todos (... {{:status ?s}})}})
+  (?b :board/name ?n)
+  (?b :board/todo* ?t)
+  (?t :todo/route ?layer)
+  (?t :todo/status ?s :in ?layer))"
+    ))
+    .await?;
+    replica
+        .write(
+            r#"(assert (t:1 :todo/status "todo" :in memory:a))
+               (assert (t:1 :todo/route memory:a))"#,
+        )
+        .await?;
+    replica
+        .write(r#"(assert (t:1 :todo/status "done" :in memory:b))"#)
+        .await?;
+    assert_eq!(
+        replica
+            .rows("(select (t:1 :todo/status ?s :in memory:a))")
+            .await?,
+        [r#"(app.todo t:1 status: "todo")"#]
+    );
+    let mut watched = replica.watch("(select (b:1 :board/view ?v))")?;
+    assert_eq!(watched.identity(), ["t"]);
+    watched.poll(&replica).await?;
+    assert_eq!(
+        watched.value(),
+        r#"{:name "Home" :todos [{:status "todo"}]}"#
+    );
+    replica.write("(assert (t:1 :todo/route memory:b))").await?;
+    let edits = watched.poll(&replica).await?;
+    assert!(set_in_place(&edits), "{edits:?}");
+    assert_eq!(
+        watched.value(),
+        r#"{:name "Home" :todos [{:status "done"}]}"#
+    );
+    Ok(())
+}
+
+/// Unstarred claim written by two replicas at once: once each has the
+/// other's, one value a subject, the same on both, by `last` and the
+/// ordinary tie-break; the subscription on each keeps working, and the
+/// other's value arriving is a `set` in place.
+#[dialog_common::test]
+async fn an_unstarred_claim_written_by_two_replicas_elects_one_value_on_both() -> Result<()> {
+    let view = format!(
+        "{STATUS}
+(rule (?b :board/view {{:name ?n :todos (... {{:status ?s}})}})
+  (?b :board/name ?n)
+  (?b :board/todo* ?t)
+  (?t :todo/status ?s))"
+    );
+    let mut replicas = Replica::open_many(&["here", "there"], &view).await?;
+    let (Some(mut there), Some(mut here)) = (replicas.pop(), replicas.pop()) else {
+        bail!("two replicas");
+    };
+    here.write(r#"(assert (t:1 :todo/status "todo"))"#).await?;
+    there.pull(&here).await?;
+    let mut on_here = here.watch("(select (b:1 :board/view ?v))")?;
+    on_here.poll(&here).await?;
+    here.write(r#"(assert (t:1 :todo/status "doing"))"#).await?;
+    there.write(r#"(assert (t:1 :todo/status "done"))"#).await?;
+    on_here.poll(&here).await?;
+    here.pull(&there).await?;
+    there.pull(&here).await?;
+    let (rows_here, rows_there) = (
+        here.rows("(select (?t :todo/status ?s))").await?,
+        there.rows("(select (?t :todo/status ?s))").await?,
+    );
+    assert_eq!(rows_here.len(), 1, "{rows_here:?}");
+    assert_eq!(rows_here, rows_there, "one value on both");
+    let mut on_here = here.watch("(select (b:1 :board/view ?v))")?;
+    let mut on_there = there.watch("(select (b:1 :board/view ?v))")?;
+    on_here.poll(&here).await?;
+    on_there.poll(&there).await?;
+    assert_eq!(on_here.value(), on_there.value(), "one value on both");
+    Ok(())
+}
+
+/// A field a concept elects by its greatest value, `(max ?rank)` (A3):
+/// one record a subject, the winner's, whole. Pinned with the view
+/// consequence by `conformance.rs`,
+/// `it_sets_an_elected_title_in_place_when_it_is_renamed_or_its_layer_hidden`;
+/// here, the answer. A layer elected by a variant of its own, `:in (max
+/// ?layer)`, is not built, and is refused at the check.
+#[dialog_common::test]
+async fn a_field_elected_by_its_greatest_value_is_one_record_a_subject() -> Result<()> {
+    let replica = Replica::open(
+        r#"
+(claim (:todo/title text) :app.todo/title)
+(claim (:todo/rank integer) :app.todo/rank)
+(concept (?t :todo/best {:rank (max ?rank) :title ?title})
+  (?t :todo/title ?title :in ?layer)
+  (?layer :todo/rank ?rank))
+(assert (memory:a :todo/rank 1))
+(assert (memory:b :todo/rank 2))
+(assert (t:1 :todo/title "Base" :in memory:a))
+(assert (t:1 :todo/title "Draft" :in memory:b))"#,
+    )
+    .await?;
+    let rows = replica
+        .rows("(select (?t :todo/best {:title ?title}))")
+        .await?;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].contains("\"Draft\""), "{rows:?}");
+    let refused = refusal(
+        r#"(claim (:todo/title text) :app.todo/title)
+(claim (:todo/view {:html any}) :app.todo/view)
+(rule (?t :todo/view {:html [:p ?title]}) (?t :todo/title ?title :in (max ?layer)))"#,
+    )?;
+    assert!(
+        matches!(&refused, Some(Error::Refused(_))),
+        "`:in (max ?layer)` is not built: {refused:?}"
+    );
+    Ok(())
+}
+
+/// Starred claim: a collection, every value kept; one row a value, the
+/// value part of the row's identity. A root that shows it is refused at
+/// the check.
+#[dialog_common::test]
+async fn a_starred_claim_is_a_collection_of_every_value() -> Result<()> {
+    let mut replica = Replica::open(
+        r#"
+(claim (:board/name text) :app.board/name)
+(claim (:board/tag* text) :app.board/tag)
+(claim (:board/view any) :app.board/view)
+(rule (?b :board/view {:name ?n :tags (... {:tag ?g})})
+  (?b :board/name ?n)
+  (?b :board/tag* ?g))
+(assert (b:1 :board/name "Home"))"#,
+    )
+    .await?;
+    replica
+        .write(r#"(assert (b:1 :board/tag* "x" :in memory:a))"#)
+        .await?;
+    replica
+        .write(r#"(assert (b:1 :board/tag* "y" :in memory:b))"#)
+        .await?;
+    assert_eq!(replica.rows("(select (?b :board/tag* ?g))").await?.len(), 2);
+    let mut watched = replica.watch("(select (b:1 :board/view ?v))")?;
+    assert_eq!(watched.identity(), ["g"]);
+    watched.poll(&replica).await?;
+    assert_eq!(
+        watched.value(),
+        r#"{:name "Home" :tags [{:tag "x"} {:tag "y"}]}"#
+    );
+    let refused = refusal(
+        r#"(claim (:board/tag* text) :app.board/tag)
+(claim (:board/page {:html any}) :app.board/page)
+(rule (?b :board/page {:html [:p ?g]}) (?b :board/tag* ?g))"#,
+    )?;
+    assert!(
+        matches!(&refused, Some(Error::Shape(ShapeError::Undetermined(_)))),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+/// A claim of a record declared `:cardinality :many` without a star
+/// holds many values a subject, as declared: every value is answered,
+/// and the value tells rows apart (`determined.rs`,
+/// `it_honours_a_claim_of_cardinality_many_without_a_star`, refuses its
+/// root). A claim of a scalar says many with a star alone: `:cardinality
+/// :many` on an unstarred one is refused, `Error::Cardinality`.
+#[dialog_common::test]
+async fn a_claim_of_cardinality_many_without_a_star_keeps_every_value() -> Result<()> {
+    let mut replica = Replica::open(
+        r#"
+(claim (:board/name text) :app.board/name)
+(claim (:board/label {:name text}) {:the :app.board/label :cardinality :many})
+(claim (:board/view any) :app.board/view)
+(rule (?b :board/view {:name ?n :labels (... {:label ?g})})
+  (?b :board/name ?n)
+  (?b :board/label {:name ?g}))
+(assert (b:1 :board/name "Home"))"#,
+    )
+    .await?;
+    replica
+        .write(
+            r#"(assert (b:1 :board/label {:name "x"}))
+               (assert (b:1 :board/label {:name "y"}))"#,
+        )
+        .await?;
+    assert_eq!(
+        replica
+            .rows("(select (?b :board/label {:name ?g}))")
+            .await?
+            .len(),
+        2
+    );
+    let refused =
+        refusal("(claim (:board/label text) {:the :app.board/label :cardinality :many})")?;
+    assert!(
+        matches!(&refused, Some(Error::Cardinality(..))),
+        "{refused:?}"
+    );
+    let watched = replica.watch("(select (b:1 :board/view ?v))")?;
+    assert_eq!(watched.identity(), ["g"]);
+    Ok(())
+}
+
+/// An unstarred concept with one definition: its claim is cardinality
+/// one, so a read of it elects one whole record a subject; its fields are
+/// determined by the subject, and a change of one is a `set` in place.
+#[dialog_common::test]
+async fn an_unstarred_concept_of_one_definition_is_one_record_a_subject() -> Result<()> {
+    let mut replica = Replica::open(
+        r#"
+(claim (:board/name text) :app.board/name)
+(claim (:board/todo* entity) :app.board/todo)
+(claim (:todo/title text) :app.todo/title)
+(claim (:todo/done boolean) :app.todo/done)
+(claim (:board/view any) :app.board/view)
+(concept (?t :todo/card {:title ?title :done ?done})
+  (?t :todo/title ?title :todo/done ?done))
+(rule (?b :board/view {:name ?n :todos (... {:title ?title :done ?done})})
+  (?b :board/name ?n)
+  (?b :board/todo* ?t)
+  (?t :todo/card {:title ?title :done ?done}))
+(assert (b:1 :board/name "Home"))
+(assert (b:1 :board/todo* t:1))
+(assert (t:1 :todo/title "Milk"))
+(assert (t:1 :todo/done false))"#,
+    )
+    .await?;
+    assert_eq!(
+        replica
+            .rows("(select (?t :todo/card {:title ?title}))")
+            .await?
+            .len(),
+        1
+    );
+    let mut watched = replica.watch("(select (b:1 :board/view ?v))")?;
+    assert_eq!(watched.identity(), ["t"]);
+    watched.poll(&replica).await?;
+    replica.write("(assert (t:1 :todo/done true))").await?;
+    let edits = watched.poll(&replica).await?;
+    assert!(set_in_place(&edits), "{edits:?}");
+    Ok(())
+}
+
+/// An unstarred concept with two definitions (A1, no sentinel): two
+/// sources of one value a subject, elected whole by the ordinary
+/// election, the newer, whichever definition was installed first; with
+/// the winner retracted, the other. The answer is pinned in both
+/// installation orders by `determined.rs`,
+/// `it_elects_one_card_across_two_definitions_of_an_unstarred_concept`;
+/// here, the view: the row is the subject's, and the flip is a `set`.
+/// A ranked sentinel (A2) is not built and is refused at the check
+/// (`determined.rs`, `it_refuses_a_ranked_sentinel_it_does_not_elect_by`).
+#[dialog_common::test]
+async fn an_unstarred_concept_of_two_definitions_elects_one_whole_record() -> Result<()> {
+    let mut replica = Replica::open(
+        r#"
+(claim (:board/name text) :app.board/name)
+(claim (:board/doc* entity) :app.board/doc)
+(claim (:doc/imported-title text) :app.doc/imported-title)
+(claim (:doc/edited-title text) :app.doc/edited-title)
+(claim (:board/view any) :app.board/view)
+(concept (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))
+(concept (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))
+(rule (?b :board/view {:name ?n :docs (... {:title ?t})})
+  (?b :board/name ?n)
+  (?b :board/doc* ?d)
+  (?d :doc/card {:title ?t}))
+(assert (b:1 :board/name "Home"))
+(assert (b:1 :board/doc* doc:1))"#,
+    )
+    .await?;
+    replica
+        .write(r#"(assert (doc:1 :doc/imported-title "A"))"#)
+        .await?;
+    let mut watched = replica.watch("(select (b:1 :board/view ?v))")?;
+    assert_eq!(watched.identity(), ["d"]);
+    watched.poll(&replica).await?;
+    replica
+        .write(r#"(assert (doc:1 :doc/edited-title "B"))"#)
+        .await?;
+    let edits = watched.poll(&replica).await?;
+    assert!(set_in_place(&edits), "{edits:?}");
+    assert_eq!(watched.value(), r#"{:name "Home" :docs [{:title "B"}]}"#);
+    let rows = replica
+        .rows("(select (doc:1 :doc/card {:title ?t}))")
+        .await?;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].contains(r#"card: {:title "B"}"#), "{rows:?}");
+    Ok(())
+}
+
+/// A starred concept: a collection of every record its definitions
+/// derive; the record tells rows apart.
+#[dialog_common::test]
+async fn a_starred_concept_is_a_collection_of_every_record() -> Result<()> {
+    let replica = Replica::open(
+        r#"
+(claim (:board/name text) :app.board/name)
+(claim (:doc/imported-title text) :app.doc/imported-title)
+(claim (:doc/edited-title text) :app.doc/edited-title)
+(claim (:board/view any) :app.board/view)
+(concept (?d :doc/titles* {:title ?t}) (?d :doc/imported-title ?t))
+(concept (?d :doc/titles* {:title ?t}) (?d :doc/edited-title ?t))
+(rule (?b :board/view {:name ?n :titles (... {:title ?t})})
+  (?b :board/name ?n)
+  (?b :doc/titles* {:title ?t}))
+(assert (b:1 :board/name "Home"))
+(assert (b:1 :doc/imported-title "A"))
+(assert (b:1 :doc/edited-title "B"))"#,
+    )
+    .await?;
+    assert_eq!(
+        replica
+            .rows("(select (b:1 :doc/titles* {:title ?t}))")
+            .await?
+            .len(),
+        2
+    );
+    let mut watched = replica.watch("(select (b:1 :board/view ?v))")?;
+    assert_eq!(watched.identity(), ["t"]);
+    watched.poll(&replica).await?;
+    assert_eq!(
+        watched.value(),
+        r#"{:name "Home" :titles [{:title "A"} {:title "B"}]}"#
+    );
+    Ok(())
+}
+
+/// An optional read of a cardinality-one relation of a determined
+/// subject: one value or none, so it is determined; a note added is a
+/// `set` of the row's note in place.
+#[dialog_common::test]
+async fn an_optional_read_of_one_value_a_subject_is_determined() -> Result<()> {
+    let mut replica = Replica::open(
+        r#"
+(claim (:board/name text) :app.board/name)
+(claim (:board/todo* entity) :app.board/todo)
+(claim (:todo/title text) :app.todo/title)
+(claim (:todo/note text) :app.todo/note)
+(claim (:board/view any) :app.board/view)
+(rule (?b :board/view {:name ?n :todos (... {:title ?title :note ?note})})
+  (?b :board/name ?n)
+  (?b :board/todo* ?t)
+  (?t :todo/title ?title :todo/note (option ?note)))
+(assert (b:1 :board/name "Home"))
+(assert (b:1 :board/todo* t:1))
+(assert (t:1 :todo/title "Milk"))"#,
+    )
+    .await?;
+    let mut watched = replica.watch("(select (b:1 :board/view ?v))")?;
+    assert_eq!(watched.identity(), ["t"]);
+    watched.poll(&replica).await?;
+    replica.write(r#"(assert (t:1 :todo/note "oat"))"#).await?;
+    let edits = watched.poll(&replica).await?;
+    assert!(set_in_place(&edits), "{edits:?}");
+    Ok(())
+}

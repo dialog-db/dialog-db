@@ -6,8 +6,8 @@
 //! hangs from, then its own. A level is one fold of the chain's nested
 //! fold. Its rows are grouped by the keys of its own place and every
 //! place above it. Each of its holes is the distinct values it holds in
-//! the group, which is one value where a key tells a row apart: a group
-//! with several is refused, never shown as one of them. It collects the
+//! the group, which is one value where a key tells a row apart; where
+//! data leaves several, the least is shown (`leveled`). It collects the
 //! projection of the level below. Two chains that share
 //! levels fold those levels once each: the engine shares no prefix.
 //!
@@ -28,8 +28,10 @@ use dialog_query::{
 use thiserror::Error;
 
 use super::mount::Chain;
+#[cfg(feature = "markup")]
 use super::places::{PlaceError, Places};
 use super::plan::{Layered, Plan, column_variable};
+use super::shape::ShapeError;
 use crate::{Error, data};
 
 /// A hole of a level's row: its field, the place of the element it
@@ -88,21 +90,6 @@ pub enum LowerError {
         /// The view.
         view: String,
     },
-    /// A row whose key leaves a hole more than one value: the view would
-    /// show one of them, which is a wrong answer, so it is refused.
-    #[error(
-        "the view {view} shows ?{hole} once per row, and a row holds {count} values of it: \
-         its key does not settle it, so show it as a repeat, or settle it in the query \
-         (`(max ?{hole})`)"
-    )]
-    Undetermined {
-        /// The view.
-        view: String,
-        /// The hole.
-        hole: String,
-        /// How many values the row holds.
-        count: usize,
-    },
     /// A view that shows a count, which is kept by a fold of its own and
     /// is no level yet.
     #[error("the view {view} shows a count, which is no level of a fold yet")]
@@ -127,6 +114,7 @@ pub enum LowerError {
 }
 
 /// The lines of a view's chains.
+#[cfg(feature = "markup")]
 pub fn lines(plan: &Plan) -> Result<Vec<Line>, PlaceError> {
     let places = Places::of(plan)?;
     let mut lines: Vec<Line> = Vec::new();
@@ -177,6 +165,53 @@ pub fn lines(plan: &Plan) -> Result<Vec<Line>, PlaceError> {
         });
     }
     Ok(lines)
+}
+
+/// A chain lowered for its level subscription: its line, whether its
+/// root stands once above the fold (a root of no condition), and the
+/// query of the rows of each level the fold keeps, the root's first
+/// unless it stands once.
+#[derive(Clone, Debug)]
+pub struct Lowered {
+    /// The chain and its levels.
+    pub line: Line,
+    /// Whether its root stands once, above the fold.
+    pub once: bool,
+    /// The query of each folded level's rows.
+    pub queries: Vec<PremiseQuery>,
+}
+
+impl Lowered {
+    /// Each of `lines` lowered over the queries `layered` makes, for
+    /// `entity` where it is given: a root of no condition stands once,
+    /// and every other level is folded by its keyed query
+    /// ([`keyed_level_query`]).
+    pub fn all(
+        layered: Layered<'_>,
+        lines: Vec<Line>,
+        entity: Option<&Value>,
+    ) -> Result<Vec<Self>, crate::Error> {
+        lines
+            .into_iter()
+            .map(|line| {
+                let once = line.levels.first().is_some_and(|root| {
+                    layered
+                        .layers
+                        .get(root.layer)
+                        .is_some_and(|layer| layer.conditions.is_empty())
+                });
+                let folded = &line.levels[usize::from(once)..];
+                let queries = (0..folded.len())
+                    .map(|depth| keyed_level_query(layered, folded, depth, entity))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(Self {
+                    line,
+                    once,
+                    queries,
+                })
+            })
+            .collect()
+    }
 }
 
 /// The field a level's projection is bound to, which the level above
@@ -245,11 +280,7 @@ fn keyed_query(
 ) -> Result<PremiseQuery, Error> {
     let query = plan.query_keyed(layer, entity, keyed)?;
     if let Some(formula) = query.asks() {
-        return Err(Error::Unsupported(format!(
-            "layer {layer} of the view {} asks ({formula} …), a formula of the notation's, which \
-             a level of a fold does not ask yet",
-            plan.name
-        )));
+        return Err(ShapeError::Asked(formula.to_string()).into());
     }
     let columns = plan.columns(layer, entity.is_some())?;
     // The premises, the variable each of the form's is bound as, and the
@@ -269,10 +300,7 @@ fn keyed_query(
             continue;
         }
         let Some(bound) = variables.get(name) else {
-            return Err(Error::Refused(format!(
-                "layer {layer} of the view {} binds no ?{name} in its premises",
-                plan.name
-            )));
+            return Err(ShapeError::Unbound(name.clone()).into());
         };
         premises.push(Premise::Assert(Proposition::Constraint(
             Constraint::Equality(Equality {
@@ -329,9 +357,8 @@ pub fn grouped(levels: &[Level], depth: usize) -> Vec<String> {
 /// What the level at `depth` of `levels` folds with: grouped by
 /// [`grouped`], each hole that is no grouping field the distinct values
 /// it holds in the group, and the projections of the level below
-/// collected, where there is one. A row's key should leave a hole one
-/// value; where it leaves several, the driver refuses the view
-/// ([`LowerError::Undetermined`]) rather than show one of them.
+/// collected, where there is one. A row's key leaves a hole one value;
+/// where data leaves several, the driver shows the least of them.
 pub fn reduce(levels: &[Level], depth: usize) -> Reduce {
     let groups = grouped(levels, depth);
     let mut entries: Vec<ReduceEntry> = Vec::new();

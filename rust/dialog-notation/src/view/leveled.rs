@@ -32,11 +32,11 @@ use dialog_repository::{
     LevelSnapshot as Folding, LevelSubscription, RowKey as FoldKey,
 };
 
-use super::lower::{Level, Line, LowerError, Nested, column, keyed_level_query, lines, nest};
+use super::lower::{Level, LowerError, Lowered, Nested, column, lines, nest};
 use super::mount::{
     Broadcast, Chain, Frame, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, RowKey,
 };
-use super::plan::{Layered, Plan};
+use super::plan::Plan;
 use crate::live::{Live, LiveError, Reader};
 
 /// A level subscription of a chain's nested fold: one level, or a level
@@ -69,8 +69,6 @@ macro_rules! each {
 
 /// One chain kept.
 struct Kept {
-    /// The view, by its query's name.
-    view: String,
     /// The chain's levels from the root down, the root that stands once
     /// among them.
     levels: Vec<Level>,
@@ -78,57 +76,14 @@ struct Kept {
     shared: usize,
     /// Whether its root stands once, above the fold.
     once: bool,
-    standing: Standing,
+    /// Its level subscription; `None` for a chain that is its root
+    /// alone, standing once, which reads nothing and never changes.
+    standing: Option<Standing>,
+    /// Whether the root alone has been said, for a chain of no level.
+    said: bool,
     /// What the chain holds, where it shares levels: what a row of a
     /// shared level that goes had under it.
     held: Option<LevelReplica>,
-}
-
-/// A chain lowered for its level subscription: its line, whether its
-/// root stands once above the fold (a root of no condition), and the
-/// query of the rows of each level the fold keeps, the root's first
-/// unless it stands once.
-#[derive(Clone, Debug)]
-pub struct Lowered {
-    /// The chain and its levels.
-    pub line: Line,
-    /// Whether its root stands once, above the fold.
-    pub once: bool,
-    /// The query of each folded level's rows.
-    pub queries: Vec<PremiseQuery>,
-}
-
-impl Lowered {
-    /// Each of `lines` lowered over the queries `layered` makes, for
-    /// `entity` where it is given: a root of no condition stands once,
-    /// and every other level is folded by its keyed query
-    /// ([`keyed_level_query`]).
-    pub(crate) fn all(
-        layered: Layered<'_>,
-        lines: Vec<Line>,
-        entity: Option<&Value>,
-    ) -> Result<Vec<Self>, crate::Error> {
-        lines
-            .into_iter()
-            .map(|line| {
-                let once = line.levels.first().is_some_and(|root| {
-                    layered
-                        .layers
-                        .get(root.layer)
-                        .is_some_and(|layer| layer.conditions.is_empty())
-                });
-                let folded = &line.levels[usize::from(once)..];
-                let queries = (0..folded.len())
-                    .map(|depth| keyed_level_query(layered, folded, depth, entity))
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(Self {
-                    line,
-                    once,
-                    queries,
-                })
-            })
-            .collect()
-    }
 }
 
 /// A view's chains, each kept by a level subscription.
@@ -166,16 +121,21 @@ impl Leveled {
         } in lowered
         {
             let folded = &line.levels[usize::from(once)..];
-            let standing = match nest(view, folded, &queries)? {
-                Nested::One(fold) => Standing::One(Box::new(levels!(live, fold))),
-                Nested::Deep(fold) => Standing::Deep(Box::new(levels!(live, fold))),
+            // A root that stands once with no level under it reads
+            // nothing: it is its constant value, said once.
+            let standing = match folded.is_empty() && once {
+                true => None,
+                false => Some(match nest(view, folded, &queries)? {
+                    Nested::One(fold) => Standing::One(Box::new(levels!(live, fold))),
+                    Nested::Deep(fold) => Standing::Deep(Box::new(levels!(live, fold))),
+                }),
             };
             kept.push(Kept {
-                view: view.to_string(),
                 shared: line.chain.shared,
                 levels: line.levels,
                 once,
                 standing,
+                said: false,
                 held: None,
             });
             chains.push(line.chain);
@@ -213,9 +173,18 @@ impl Leveled {
         loop {
             let before = self.stamps();
             for (index, kept) in self.kept.iter_mut().enumerate() {
-                let polled = each!(&mut kept.standing, s => s.poll(env).await)?;
-                if let Some(broadcast) = polled {
-                    frame.push(kept.said(&self.chains[index].id, broadcast)?);
+                match &mut kept.standing {
+                    Some(standing) => {
+                        let polled = each!(standing, s => s.poll(env).await)?;
+                        if let Some(broadcast) = polled {
+                            frame.push(kept.said(&self.chains[index].id, broadcast)?);
+                        }
+                    }
+                    None if !kept.said => {
+                        kept.said = true;
+                        frame.push(Broadcast::Snapshot(kept.alone(&self.chains[index].id)));
+                    }
+                    None => {}
                 }
                 between(index).await;
             }
@@ -229,7 +198,8 @@ impl Leveled {
     fn stamps(&self) -> Vec<dialog_repository::ReadStamp> {
         self.kept
             .iter()
-            .map(|kept| each!(&kept.standing, s => s.stamp()))
+            .filter_map(|kept| kept.standing.as_ref())
+            .map(|standing| each!(standing, s => s.stamp()))
             .collect()
     }
 
@@ -242,7 +212,10 @@ impl Leveled {
     pub fn counts(&self) -> Vec<Vec<dialog_repository::LevelCounts>> {
         self.kept
             .iter()
-            .map(|kept| each!(&kept.standing, s => s.counts()))
+            .map(|kept| match &kept.standing {
+                Some(standing) => each!(standing, s => s.counts()),
+                None => Vec::new(),
+            })
             .collect()
     }
 
@@ -253,7 +226,10 @@ impl Leveled {
             .iter()
             .zip(&self.chains)
             .map(|(kept, chain)| {
-                let state = each!(&kept.standing, s => s.state())?;
+                let Some(standing) = &kept.standing else {
+                    return Ok(Broadcast::Snapshot(kept.alone(&chain.id)));
+                };
+                let state = each!(standing, s => s.state())?;
                 Ok(Broadcast::Snapshot(kept.snapshot(&chain.id, &state)?))
             })
             .collect()
@@ -326,6 +302,21 @@ impl Kept {
                 rows
             },
         })
+    }
+
+    /// The snapshot of a chain that is its root alone: the root's row,
+    /// with nothing under it.
+    fn alone(&self, chain: &str) -> LevelSnapshot {
+        LevelSnapshot {
+            chain: chain.to_string(),
+            generation: 0,
+            lineage: None,
+            rows: vec![LevelRow {
+                key: self.root(),
+                holes: Holes::new(),
+                children: Vec::new(),
+            }],
+        }
     }
 
     /// The key of the root that stands once.
@@ -412,8 +403,14 @@ impl Kept {
         Ok(holes)
     }
 
-    /// The one value a hole's distinct values are: none for none, and a
-    /// row that holds several refused.
+    /// The one value a hole's distinct values are: none for none, and of
+    /// several the least, as the mount orders values. A row's identity
+    /// leaves each value it shows one value, and the check refuses a
+    /// root that shows a value its subject does not determine; what is
+    /// left to meet several is data no check sees: a member under two
+    /// keys of one collection, which stands at its least key, or what
+    /// two replicas wrote. Data never fails a subscription, so the same
+    /// value is shown on every replica and nothing is refused.
     fn one(&self, hole: &str, values: Option<&Value>) -> Result<Option<Value>, LowerError> {
         let Some(values) = values else {
             return Ok(None);
@@ -422,15 +419,9 @@ impl Kept {
             .ok()
             .flatten()
             .ok_or_else(|| LowerError::Held(format!("?{hole} is folded to {values:?}, no list")))?;
-        match items.as_slice() {
-            [] => Ok(None),
-            [one] => Ok(Some(one.clone())),
-            several => Err(LowerError::Undetermined {
-                view: self.view.clone(),
-                hole: hole.to_string(),
-                count: several.len(),
-            }),
-        }
+        Ok(items
+            .into_iter()
+            .min_by_key(|value| RowKey::new([(hole, Some(value.clone()))])))
     }
 
     /// A row of the level at `depth` under `parents`, with the rows below

@@ -770,8 +770,8 @@ async fn interaction_table<E: Writer>(at: &mut Session<'_, E>) -> Result<Table> 
 
     // Reordering: review moved below draft trades their ranks, and
     // draft's title wins T; moved up again, review's does. A layer's row
-    // is told apart by the layer and stands in the order of its rank
-    // (`key: ?layer by: ?rank`), so a trade of ranks moves a row, which
+    // is told apart by the layer it reads and stands in the order of the
+    // sidebar's entry for it, so a trade of ranks moves a row, which
     // stays the row it was: a row is placed again, each row's rank is
     // set, and T's row is set to the title elected now. Nothing is made
     // or removed, and nothing else is touched.

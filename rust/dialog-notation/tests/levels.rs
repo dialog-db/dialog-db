@@ -4,8 +4,7 @@
 //! and a mount applies every frame the engine says.
 
 use anyhow::Result;
-use dialog_notation::live::{Live, LiveError, Watched};
-use dialog_notation::view::lower::LowerError;
+use dialog_notation::live::{Live, Watched};
 use dialog_notation::view::mount::{Mount, TextLog};
 use dialog_notation::{Analyzer, Plan, Step, compile_with, parse};
 
@@ -241,11 +240,13 @@ async fn it_frames_one_state_when_a_commit_lands_between_two_chains() -> Result<
 
 /// A hole its row's key does not settle: the to-do's row shows a list's
 /// name, and the list is read beside the to-do and joined to nothing, so
-/// one to-do holds one name per list. Showing one of them would be a
-/// wrong answer; the frame is refused, naming the view and the hole. With
-/// one list it is shown.
+/// one to-do holds one name per list. Data never fails a frame: the row
+/// shows the least of the names, on every replica alike, so a second
+/// list named after the first changes nothing shown. (Under a shape the
+/// same root is refused at the check, `ShapeError::Undetermined`:
+/// `tests/determined.rs`.)
 #[dialog_common::test]
-async fn it_refuses_a_hole_the_rows_key_does_not_settle() -> Result<()> {
+async fn it_shows_the_least_value_of_a_hole_the_rows_key_does_not_settle() -> Result<()> {
     const CROSSED: &str = r#"
         (concept (todo ?t title: ?title)
           (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one))
@@ -274,14 +275,10 @@ async fn it_refuses_a_hole_the_rows_key_does_not_settle() -> Result<()> {
         "todo:1 {name: Errands, title: Buy milk}\n"
     );
     write(&mut notebook, r#"(assert (list list:2 name: "Home"))"#).await?;
-    let refused = watched.frame(&notebook.operator).await;
-    assert!(
-        matches!(
-            &refused,
-            Err(LiveError::Lower(LowerError::Undetermined { view, hole, count: 2 }))
-                if view == "todo/crossed" && hole == "name"
-        ),
-        "{refused:?}"
+    assert_eq!(
+        receiver.step(&mut watched, &notebook).await?,
+        "todo:1 {name: Errands, title: Buy milk}\n",
+        "the least name is shown still"
     );
     Ok(())
 }

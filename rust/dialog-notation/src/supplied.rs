@@ -324,6 +324,7 @@ fn word(error: &Error) -> &'static str {
         Error::Misnamed(..) => "misnamed",
         Error::Unlike(..) => "unlike",
         Error::Shape(_) => "shape",
+        Error::Unfilled(..) => "unfilled",
     }
 }
 

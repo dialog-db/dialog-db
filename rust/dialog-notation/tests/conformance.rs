@@ -648,6 +648,10 @@ struct Oracle {
     /// The variables each part's rule binds, its fields.
     fields: Vec<Vec<String>>,
     rules: String,
+    /// A collapse found while the value was put together: two rows the
+    /// identity the test writes takes for one, which show different
+    /// values.
+    collapsed: std::cell::RefCell<Option<String>>,
 }
 
 impl Oracle {
@@ -693,6 +697,7 @@ impl Oracle {
             levels,
             fields,
             rules,
+            collapsed: std::cell::RefCell::new(None),
         })
     }
 
@@ -739,12 +744,20 @@ impl Oracle {
             rows.push(part);
         }
         let roots = self.distinct(0, rows[0].iter().collect());
-        Ok(roots
+        let meant = roots
             .first()
-            .map(|root| self.render(&self.shaped.parts[0].row, &rows, &[*root])))
+            .map(|root| self.render(&self.shaped.parts[0].row, &rows, &[*root]));
+        if let Some(collapsed) = self.collapsed.borrow_mut().take() {
+            bail!("{collapsed}");
+        }
+        Ok(meant)
     }
 
-    /// `rows` of `part` told apart by its identity, in its order.
+    /// `rows` of `part` told apart by its identity, in its order: of the
+    /// rows of one identity, the one of the least order, as a member
+    /// under two keys stands at its least. Rows of one identity that show
+    /// different values are a collapse, which a shape must never make,
+    /// and is kept to be said.
     fn distinct<'r>(&self, part: usize, rows: Vec<&'r Binding>) -> Vec<&'r Binding> {
         let level = &self.levels[part];
         let key = |names: &[&str], row: &Binding| {
@@ -758,11 +771,37 @@ impl Oracle {
                 )
             }))
         };
-        let mut seen = std::collections::BTreeSet::new();
-        let mut kept: Vec<&Binding> = rows
-            .into_iter()
-            .filter(|row| seen.insert(key(level.identity, row)))
+        let shows: Vec<&str> = self.shaped.parts[part]
+            .holes
+            .iter()
+            .map(|name| name.split('[').next().unwrap_or(name))
+            .filter(|name| !level.order.contains(name))
             .collect();
+        let mut by: std::collections::BTreeMap<RowKey, &Binding> =
+            std::collections::BTreeMap::new();
+        for row in rows {
+            let identity = key(level.identity, row);
+            match by.get(&identity) {
+                Some(held) => {
+                    if key(&shows, held) != key(&shows, row) {
+                        self.collapsed.borrow_mut().get_or_insert_with(|| {
+                            format!(
+                                "part {part}: {held:?} and {row:?} are one row by {:?} and show \
+                                 different values",
+                                level.identity
+                            )
+                        });
+                    }
+                    if key(level.order, row) < key(level.order, held) {
+                        by.insert(identity, row);
+                    }
+                }
+                None => {
+                    by.insert(identity, row);
+                }
+            }
+        }
+        let mut kept: Vec<&Binding> = by.into_values().collect();
         kept.sort_by_key(|row| (key(level.order, row), key(level.identity, row)));
         kept
     }
@@ -1481,7 +1520,7 @@ const KEYED_LEVELS: &[Level] = &[
 
 /// Each change to the keyed rows, the value the rule means after it, and
 /// its edits.
-const KEYED_STEPS: [(&str, &str, &str, &[&str]); 5] = [
+const KEYED_STEPS: [(&str, &str, &str, &[&str]); 7] = [
     (
         "two rows, the later entity at the earlier key",
         r#"(assert (app:main :app/name "main"))
@@ -1514,9 +1553,21 @@ const KEYED_STEPS: [(&str, &str, &str, &[&str]); 5] = [
         &[r#"(set [:items (... i:2) :title] "z")"#],
     ),
     (
+        "a member put under a second key, after its first: it is one row, at its least key",
+        r#"(assert (app:main :app/items {"zz" i:2}))"#,
+        r#"{:items [{:title "z"} {:title "a"} {:title "c"}]}"#,
+        &[],
+    ),
+    (
+        "its least key taken back: it moves to the other",
+        r#"(retract (app:main :app/items {"c" i:2}))"#,
+        r#"{:items [{:title "a"} {:title "c"} {:title "z"}]}"#,
+        &["(move [:items (... i:2)] :after i:3)"],
+    ),
+    (
         "a row's entry taken back: the row goes",
         r#"(retract (app:main :app/items {"m" i:1}))"#,
-        r#"{:items [{:title "z"} {:title "c"}]}"#,
+        r#"{:items [{:title "c"} {:title "z"}]}"#,
         &["(remove [:items (... i:1)])"],
     ),
 ];

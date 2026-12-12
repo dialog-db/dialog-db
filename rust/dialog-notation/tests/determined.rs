@@ -1,0 +1,407 @@
+//! What tells a shape's rows apart is what the engine enforces when it
+//! reads, never a declaration it does not
+//! (`design/views/differential-subscriptions.md`, §3.1): a variable is
+//! determined by a read the engine elects one value of, by a formula all
+//! of whose inputs are determined, and by an equality; and whatever the
+//! analysis concludes, data never makes a subscription fail.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::{Context, Result, bail};
+use dialog_notation::live::Live;
+use dialog_notation::view::mount::Mount;
+use dialog_notation::view::shape::{ShapeError, Shaped, Subscription};
+use dialog_notation::{Analyzer, Error, Step, check};
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+/// The rule of `relation` `text` keeps as a shape.
+fn shaped(text: &str, relation: &str) -> Result<Shaped> {
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&mut analyzer, text);
+    let refused: Vec<String> = checked
+        .refusals()
+        .map(|diagnostic| diagnostic.message.clone())
+        .collect();
+    if !refused.is_empty() {
+        bail!("{refused:?}");
+    }
+    checked
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Shaped(shaped) if shaped.name.ends_with(relation) => Some((**shaped).clone()),
+            _ => None,
+        })
+        .with_context(|| format!("no shape of {relation}"))
+}
+
+/// The refusal `text` is checked to, where it is refused, and the steps
+/// it was checked to otherwise.
+fn refusal(text: &str) -> Result<(Option<Error>, usize)> {
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&mut analyzer, text);
+    let refusal = checked
+        .refusals()
+        .find_map(|diagnostic| diagnostic.refusal.clone());
+    Ok((refusal, checked.steps().len()))
+}
+
+/// A board's scores, many a board.
+const SCORES: &str = r#"
+(claim (:board/name text) :app.board/name)
+(claim (:board/score* integer) :app.board/score)
+(claim (:board/view any) :app.board/view)
+(claim (:board/page {:html any}) :app.board/page)"#;
+
+/// A formula given its inputs as a record determines its output only
+/// once every input is determined. A sum of one of a board's many scores
+/// is one of many values a board, so a root that shows it is refused at
+/// the check, and nothing is kept.
+#[dialog_common::test]
+fn it_refuses_a_root_showing_a_formula_over_an_undetermined_input() -> Result<()> {
+    let (refused, steps) = refusal(&format!(
+        "{SCORES}
+(rule (?b :board/page {{:html [:p ?s]}})
+  (?b :board/name _)
+  (?b :board/score* ?x)
+  ({{:of ?x :with 1}} math/sum ?s))"
+    ))?;
+    assert!(
+        matches!(&refused, Some(Error::Shape(ShapeError::Undetermined(hole))) if hole == "s"),
+        "{refused:?}"
+    );
+    assert_eq!(steps, 0, "nothing is kept");
+    Ok(())
+}
+
+/// In a repeat, the same sum is told apart by the score it sums: one row
+/// a score, never one row for all of them.
+#[dialog_common::test]
+fn it_tells_rows_apart_by_the_input_of_a_formula_they_show() -> Result<()> {
+    let shaped = shaped(
+        &format!(
+            "{SCORES}
+(rule (?b :board/view {{:name ?n :sums (... {{:sum ?s}})}})
+  (?b :board/name ?n)
+  (?b :board/score* ?x)
+  ({{:of ?x :with 1}} math/sum ?s))"
+        ),
+        "board/view",
+    )?;
+    assert_eq!(shaped.parts[1].identity, ["x"]);
+    Ok(())
+}
+
+/// Two scores of one board are two rows of the repeat, and a third that
+/// sums to what another does is a row of its own too.
+#[dialog_common::test]
+async fn it_keeps_a_row_for_each_score_a_formula_sums() -> Result<()> {
+    let notebook_text = format!(
+        "{SCORES}
+(rule (?b :board/view {{:name ?n :sums (... {{:sum ?s}})}})
+  (?b :board/name ?n)
+  (?b :board/score* ?x)
+  ({{:of ?x :with 1}} math/sum ?s))"
+    );
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(&notebook_text).await?;
+    notebook
+        .submit(
+            r#"(assert (b:1 :board/name "Home"))
+               (assert (b:1 :board/score* 1))
+               (assert (b:1 :board/score* 2))"#,
+        )
+        .await?;
+    let (rows, diagnostics) = notebook.submit("(select (b:1 :board/view ?v))").await?;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert_eq!(
+        rows,
+        [r#"(app.board b:1 view: {:name "Home" :sums [{:sum 2} {:sum 3}]})"#]
+    );
+    Ok(())
+}
+
+/// Titles kept in layers, one a todo in each layer.
+const LAYERED: &str = r#"
+(claim (:todo/title text) :app.todo/title)
+(claim (:todo/view {:html any}) :app.todo/view)"#;
+
+/// A cardinality-one read `:in` a layer a variable names elects one value
+/// a layer, not one a subject: a root that shows it is refused.
+#[dialog_common::test]
+fn it_refuses_a_root_showing_a_read_in_a_layer_it_does_not_fix() -> Result<()> {
+    let (refused, steps) = refusal(&format!(
+        "{LAYERED}
+(rule (?t :todo/view {{:html [:p ?title]}})
+  (?t :todo/title ?title :in ?layer))"
+    ))?;
+    assert!(
+        matches!(&refused, Some(Error::Shape(ShapeError::Undetermined(hole))) if hole == "title"),
+        "{refused:?}"
+    );
+    assert_eq!(steps, 0, "nothing is kept");
+    Ok(())
+}
+
+/// In a repeat, such a read is told apart by the todo and the layer: one
+/// row a layer that holds a title, its title one value of the two, set in
+/// place when it changes.
+#[dialog_common::test]
+fn it_tells_rows_apart_by_a_read_in_a_layer_it_does_not_fix() -> Result<()> {
+    let shaped = shaped(
+        &format!(
+            "{LAYERED}
+(claim (:list/todo* entity) :app.list/todo)
+(claim (:list/view any) :app.list/view)
+(claim (:list/name text) :app.list/name)
+(rule (?l :list/view {{:titles (... {{:title ?title}})}})
+  (?l :list/name _)
+  (?l :list/todo* ?t)
+  (?t :todo/title ?title :in ?layer))"
+        ),
+        "list/view",
+    )?;
+    assert_eq!(shaped.parts[1].identity, ["t", "layer"]);
+    Ok(())
+}
+
+/// A read whose subject is blank ranges over every subject: it fixes
+/// nothing, and a root that shows what it reads is refused.
+#[dialog_common::test]
+fn it_refuses_a_root_showing_a_read_of_a_blank_subject() -> Result<()> {
+    let (refused, steps) = refusal(&format!(
+        "{LAYERED}
+(claim (:list/name text) :app.list/name)
+(claim (:list/view {{:html any}}) :app.list/view)
+(rule (?l :list/view {{:html [:p ?n ?title]}})
+  (?l :list/name ?n)
+  (_ :todo/title ?title))"
+    ))?;
+    assert!(
+        matches!(&refused, Some(Error::Shape(ShapeError::Undetermined(hole))) if hole == "title"),
+        "{refused:?}"
+    );
+    assert_eq!(steps, 0, "nothing is kept");
+    Ok(())
+}
+
+/// An equality determines one side from the other: a todo shown by a
+/// copy of its title is told apart by the todo, so a rename is a `set`.
+#[dialog_common::test]
+fn it_determines_one_side_of_an_equality_from_the_other() -> Result<()> {
+    let shaped = shaped(
+        "(claim (:todo/title text) :app.todo/title)
+(claim (:list/todo* entity) :app.list/todo)
+(claim (:list/name text) :app.list/name)
+(claim (:list/view any) :app.list/view)
+(rule (?l :list/view {:titles (... {:title ?b})})
+  (?l :list/name _)
+  (?l :list/todo* ?t)
+  (?t :todo/title ?a)
+  (?b = ?a))",
+        "list/view",
+    )?;
+    assert_eq!(shaped.parts[1].identity, ["t"]);
+    Ok(())
+}
+
+/// A claim of a record that says `:cardinality :many`, with no star,
+/// holds many values a subject, as it says: a root that shows its value
+/// is refused.
+#[dialog_common::test]
+fn it_honours_a_claim_of_cardinality_many_without_a_star() -> Result<()> {
+    let (refused, steps) = refusal(
+        "(claim (:chat/channels {:name text}) {:the :app.chat/channels :cardinality :many})
+(claim (:chat/view {:html any}) :app.chat/view)
+(claim (:chat/title text) :app.chat/title)
+(rule (?c :chat/view {:html [:p ?t ?n]})
+  (?c :chat/title ?t)
+  (?c :chat/channels {:name ?n}))",
+    )?;
+    assert!(
+        matches!(&refused, Some(Error::Shape(ShapeError::Undetermined(hole))) if hole == "n"),
+        "{refused:?}"
+    );
+    assert_eq!(steps, 0, "nothing is kept");
+    Ok(())
+}
+
+/// The spec's A1 (`design/notation-integration.md`, §3): two definitions
+/// of an unstarred concept, no sentinel. Each body contributes a
+/// candidate, and a read elects one whole card by the ordinary election:
+/// the newer, whichever definition gives it and in whichever order they
+/// were installed; with the winner's support retracted, the other.
+#[dialog_common::test]
+async fn it_elects_one_card_across_two_definitions_of_an_unstarred_concept() -> Result<()> {
+    const CLAIMS: &str = r#"
+(claim (:doc/imported-title text) :app.doc/imported-title)
+(claim (:doc/edited-title text) :app.doc/edited-title)"#;
+    const IMPORTED: &str = "(concept (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))";
+    const EDITED: &str = "(concept (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))";
+    for (first, second) in [(IMPORTED, EDITED), (EDITED, IMPORTED)] {
+        let mut notebook = Notebook::open().await?;
+        notebook
+            .submit(&format!("{CLAIMS}\n{first}\n{second}"))
+            .await?;
+        notebook
+            .submit(r#"(assert (doc:1 :doc/imported-title "A"))"#)
+            .await?;
+        notebook
+            .submit(r#"(assert (doc:1 :doc/edited-title "B"))"#)
+            .await?;
+        let (rows, _) = notebook
+            .submit("(select (doc:1 :doc/card {:title ?t}))")
+            .await?;
+        assert_eq!(rows.len(), 1, "one card: {rows:?}");
+        assert!(rows[0].contains("\"B\""), "the newer: {rows:?}");
+        notebook
+            .submit(r#"(retract (doc:1 :doc/edited-title "B"))"#)
+            .await?;
+        let (rows, _) = notebook
+            .submit("(select (doc:1 :doc/card {:title ?t}))")
+            .await?;
+        assert_eq!(rows.len(), 1, "one card: {rows:?}");
+        assert!(rows[0].contains("\"A\""), "the other, revealed: {rows:?}");
+    }
+    Ok(())
+}
+
+/// Lists of todos, each at a key of the list's keyed collection.
+const LISTED: &str = r#"
+(claim (:list/name text) :app.list/name)
+(claim (:list/item {text entity}) :app.list/item)
+(claim (:todo/title text) :app.todo/title)
+(claim (:list/view any) :app.list/view)
+(rule (?l :list/view {:name ?n :items (... {:title ?title})})
+  (?l :list/name ?n)
+  (?l :list/item {?k ?t})
+  (?t :todo/title ?title))"#;
+
+/// The value of `list:1` a subscription of `notebook`'s list view folds
+/// its first frame to.
+async fn folded(notebook: &Notebook) -> Result<String> {
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(
+        &mut analyzer,
+        &format!("{LISTED}\n(select (list:1 :list/view ?v))"),
+    );
+    let subscription: Subscription = checked
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Subscribed(subscription) => Some((**subscription).clone()),
+            _ => None,
+        })
+        .context("a subscription")?;
+    let mut leveled = Live::new(notebook.branch.clone()).watch(&subscription)?;
+    let mut mount = Mount::new(leveled.chains().to_vec())?;
+    let mut host = subscription.shaped.host();
+    host.apply(&mount.apply(leveled.poll(&notebook.operator).await?)?)?;
+    Ok(host
+        .value()
+        .map(|value| value.to_string())
+        .unwrap_or_default())
+}
+
+/// `into` pulls `from`.
+async fn pull(into: &mut Notebook, from: &Notebook) -> Result<()> {
+    into.branch
+        .set_upstream(&from.branch)
+        .perform(&into.operator)
+        .await?;
+    into.branch
+        .pull(dialog_repository::Download::MinimalRanges)
+        .perform(&into.operator)
+        .await?;
+    Ok(())
+}
+
+/// Two replicas move one todo from its key to two different keys at
+/// once, as two people raising and lowering one layer do; once each has
+/// the other's, the todo is under two keys of the list. The subscription
+/// keeps working on both: the todo is one row, standing at its least key,
+/// the same on both replicas.
+#[dialog_common::test]
+async fn it_stands_a_member_under_two_keys_at_its_least() -> Result<()> {
+    let mut opened = Notebook::open_branches(&["here", "there"])
+        .await?
+        .into_iter();
+    let (Some(mut here), Some(mut there)) = (opened.next(), opened.next()) else {
+        bail!("two branches");
+    };
+    for replica in [&mut here, &mut there] {
+        replica.submit(LISTED).await?;
+    }
+    here.submit(
+        r#"(assert (list:1 :list/name "Errands"))
+           (assert (list:1 :list/item {"b" todo:1}))
+           (assert (list:1 :list/item {"c" todo:2}))
+           (assert (todo:1 :todo/title "Milk"))
+           (assert (todo:2 :todo/title "Eggs"))"#,
+    )
+    .await?;
+    pull(&mut there, &here).await?;
+    here.submit(
+        r#"(retract (list:1 :list/item {"b" todo:1}))
+           (assert (list:1 :list/item {"a" todo:1}))"#,
+    )
+    .await?;
+    there
+        .submit(
+            r#"(retract (list:1 :list/item {"b" todo:1}))
+               (assert (list:1 :list/item {"d" todo:1}))"#,
+        )
+        .await?;
+    pull(&mut here, &there).await?;
+    pull(&mut there, &here).await?;
+    let (on_here, on_there) = (folded(&here).await?, folded(&there).await?);
+    assert_eq!(on_here, on_there, "one value on both replicas");
+    assert_eq!(
+        on_here, r#"{:name "Errands" :items [{:title "Milk"} {:title "Eggs"}]}"#,
+        "Milk once, at its least key, \"a\", before Eggs at \"c\""
+    );
+    Ok(())
+}
+
+/// One value stored under two keys of one collection by one writer is
+/// one row too, at its least key.
+#[dialog_common::test]
+async fn it_stands_a_member_written_under_two_keys_at_its_least() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(LISTED).await?;
+    notebook
+        .submit(
+            r#"(assert (list:1 :list/name "Errands"))
+               (assert (list:1 :list/item {"z" todo:1}))
+               (assert (list:1 :list/item {"c" todo:2}))
+               (assert (list:1 :list/item {"a" todo:1}))
+               (assert (todo:1 :todo/title "Milk"))
+               (assert (todo:2 :todo/title "Eggs"))"#,
+        )
+        .await?;
+    assert_eq!(
+        folded(&notebook).await?,
+        r#"{:name "Errands" :items [{:title "Milk"} {:title "Eggs"}]}"#
+    );
+    Ok(())
+}
+
+/// The spec's A2, a ranked sentinel in a concept's head, is not built:
+/// its spelling is refused at the check, so nothing accepts a head whose
+/// election would not run (`design/notation-integration.md`, §6,
+/// 2026-12-13).
+#[dialog_common::test]
+fn it_refuses_a_ranked_sentinel_it_does_not_elect_by() -> Result<()> {
+    let (refused, steps) = refusal(
+        "(claim (:doc/local-card {:state [:draft :published] :title text}) :app.doc/local-card)
+(concept (?d :doc/card {:state ([:draft :published] ?state) :title ?t})
+  (?d :doc/local-card {:state ?state :title ?t}))",
+    )?;
+    assert!(matches!(&refused, Some(Error::Refused(_))), "{refused:?}");
+    assert_eq!(steps, 0, "nothing is kept");
+    Ok(())
+}
