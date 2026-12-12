@@ -200,14 +200,22 @@ pub(crate) fn compile_rule<T: Compile>(
         let rule = Box::new(T::in_progress(conclusion, premises).into());
         return Err(TypeError::ReduceInOpenRule { rule });
     }
-    compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Now)
+    compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Stored)
 }
 
-/// When a compiled rule takes its canonical spelling.
+/// When a compiled rule takes its canonical spelling, and whether that
+/// spelling is one a body may store.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Spelling {
-    /// As it compiles: a rule its writer compiles, whose identity
-    /// everything keyed by it asks for.
+    /// As it compiles, for a rule its writer compiles: one a commit
+    /// stores, or one decoded from a stored body. Its canonical spelling
+    /// is what the body holds, so it is planned as the reader will plan
+    /// it.
+    Stored,
+    /// As it compiles, for a rule the engine writes for itself while it
+    /// reads (a covering, selecting or respelled rule, a head split
+    /// from a source): its identity is asked for, but no body stores
+    /// it, so its spelling is not planned as a stored one.
     Now,
     /// On first ask: a rule the engine writes for itself, built for
     /// every concept a query reads and rarely stored.
@@ -249,6 +257,70 @@ pub(crate) fn compile_concept<T: Compile>(
     reduce: Vec<(String, ReduceSpec)>,
 ) -> Result<T, TypeError> {
     compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Deferred)
+}
+
+#[cfg(test)]
+use std::cell::Cell;
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread planned a canonical spelling as one a
+    /// body stores (see [`Spelling::Stored`]).
+    static STORED_PLANS: Cell<usize> = const { Cell::new(0) };
+    /// Whether this thread's compiles add to a rule's working spelling a
+    /// negation reading variables nothing binds (see
+    /// [`with_unplannable_spelling`]).
+    static UNPLANNABLE_SPELLING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// How many times this thread planned a canonical spelling as one a body
+/// stores.
+#[cfg(test)]
+pub(crate) fn stored_plans() -> usize {
+    STORED_PLANS.with(Cell::get)
+}
+
+/// Runs `compile` with every rule's working spelling given a negation
+/// that reads variables nothing binds, after the authored spelling has
+/// planned: the shape a canonicalisation bug once gave a negated premise
+/// (#974), which no canonicalisation in this release produces. It lets a
+/// test reach the refusal of a spelling that does not plan.
+#[cfg(test)]
+pub(crate) fn with_unplannable_spelling<R>(compile: impl FnOnce() -> R) -> R {
+    UNPLANNABLE_SPELLING.with(|flag| flag.set(true));
+    let result = compile();
+    UNPLANNABLE_SPELLING.with(|flag| flag.set(false));
+    result
+}
+
+/// `canonical`, under [`with_unplannable_spelling`], with its first
+/// asserted premise negated over variables of its own.
+#[cfg(test)]
+fn spoiled(mut canonical: canonical::Canonical) -> Result<canonical::Canonical, TypeError> {
+    if !UNPLANNABLE_SPELLING.with(Cell::get) {
+        return Ok(canonical);
+    }
+    let first: Vec<Premise> = canonical
+        .premises
+        .iter()
+        .find(|premise| matches!(premise, Premise::Assert(_)))
+        .cloned()
+        .into_iter()
+        .collect();
+    if !first.is_empty() {
+        let unbound: deductive::rename::Rename = deductive::rename::variables(&first)
+            .into_iter()
+            .map(|variable| (variable.clone(), format!("{variable}_unbound")))
+            .collect();
+        for premise in deductive::rename::rename_premises(&first, &unbound)? {
+            if let Premise::Assert(proposition) = premise {
+                canonical
+                    .premises
+                    .push(Premise::Unless(Negation::not(proposition)));
+            }
+        }
+    }
+    Ok(canonical)
 }
 
 fn compile_rule_as<T: Compile>(
@@ -496,6 +568,8 @@ fn compile_rule_as<T: Compile>(
             })
             .collect::<Vec<_>>(),
     )?;
+    #[cfg(test)]
+    let canonical = spoiled(canonical)?;
     let respelled = canonical.premises != analysis.premises;
     let authored = Authored {
         premises: analysis.premises,
@@ -514,9 +588,15 @@ fn compile_rule_as<T: Compile>(
         // The body stores the canonical spelling, and reading it back
         // plans it: one that does not plan (a variable a negation reads
         // and nothing binds, say) is refused here with the error the
-        // reader would give, rather than stored and found unreadable.
-        Planner::with_types(analysis.premises.clone(), analysis.types.clone())
-            .plan(&Environment::new())?;
+        // reader would give, rather than stored and found unreadable. A
+        // rule the engine builds while it reads is never stored, so it
+        // does not pay for this plan on every read.
+        if spelling == Spelling::Stored {
+            #[cfg(test)]
+            STORED_PLANS.with(|count| count.set(count.get() + 1));
+            Planner::with_types(analysis.premises.clone(), analysis.types.clone())
+                .plan(&Environment::new())?;
+        }
         analysis.authored = Some(Arc::new(authored));
     }
     analysis.canonical = Some(Arc::new(canonical.identity));

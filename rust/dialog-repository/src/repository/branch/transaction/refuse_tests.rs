@@ -19,6 +19,7 @@ use dialog_corpus::{Cardinality, Changes, Entity, Selector, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, Session};
 use dialog_query::rule::DeductiveRuleDescriptor;
+use dialog_query::rule::body::FORMAT;
 use dialog_storage::provider::storage::VolatileSpace;
 use futures_util::StreamExt as _;
 use serde_json::json;
@@ -188,6 +189,52 @@ async fn it_refuses_an_ill_typed_rule_body() -> Result<()> {
                 reason: RuleError::IllTyped { .. },
                 ..
             })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        written(&branch, &operator).await?,
+        (0, false),
+        "nothing is written"
+    );
+    Ok(())
+}
+
+/// A body whose spelling does not plan, a negation reading a variable
+/// nothing binds, is refused as ill-typed with the planner's reason, and
+/// nothing of the commit is written. Every rule body a commit writes,
+/// through the API or as a plain fact, is read back and planned so.
+#[dialog_common::test]
+async fn it_refuses_a_rule_body_whose_spelling_does_not_plan() -> Result<()> {
+    let (operator, branch) = branch().await?;
+    let unplannable = serde_ipld_dagcbor::to_vec(&json!({
+        "format": FORMAT,
+        "rule": {
+            "deduce": { "with": { "tag": { "the": "doc/tag", "as": "text:" } } },
+            "when": [{
+                "assert": { "with": { "label": { "the": "doc/label", "as": "text:" } } },
+                "where": { "this": { "?": { "name": "this" } }, "label": { "?": { "name": "tag" } } }
+            }],
+            "unless": [{
+                "assert": { "with": { "label": { "the": "doc/label", "as": "text:" } } },
+                "where": { "this": { "?": { "name": "stranger" } }, "label": { "?": { "name": "tag" } } }
+            }]
+        }
+    }))?;
+    let refused = write(
+        &branch,
+        &operator,
+        &"rule:unplannable".parse()?,
+        unplannable,
+    )
+    .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(CommitError::InvalidRule {
+                reason: RuleError::IllTyped { reason },
+                ..
+            }) if reason.contains("stranger")
         ),
         "{refused:?}"
     );
