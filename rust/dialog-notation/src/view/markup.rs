@@ -71,6 +71,12 @@ pub struct Event {
     pub command: String,
     /// Each field of the command and what fills it.
     pub fields: Vec<(String, Input)>,
+    /// Whether the page stops the event's default action:
+    /// `:prevent-default true` beside the send.
+    pub prevent_default: bool,
+    /// Whether the page stops the event going further:
+    /// `:stop-propagation true` beside the send.
+    pub stop_propagation: bool,
 }
 
 /// What fills a field of the command an event posts.
@@ -370,7 +376,10 @@ fn readable(kind: &str, label: &str, path: &str, steps: &[String]) -> Result<(),
     }
 }
 
-/// `:on/<kind> (command field: term …)`.
+/// `:on/<kind> (command field: term …)`, or the command beside what the
+/// page does with the event, `:on/<kind> {:assert (command field: term
+/// …) :prevent-default true :stop-propagation true}`, each flag false
+/// where it is not said.
 fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
     // A kind is free-form, as a custom DOM event's is, but says one.
     if kind.is_empty() {
@@ -380,6 +389,43 @@ fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
     }
     if crate::syntax::named(kind) == crate::syntax::Named::Reserved {
         return Err(Error::Reserved(format!("on/{kind}")));
+    }
+    if let Syntax::Map(entries) = value {
+        let mut send = None;
+        let (mut prevent_default, mut stop_propagation) = (false, false);
+        for (key, entry) in entries {
+            let flag = match entry {
+                Syntax::Constant(Value::Boolean(flag)) => Some(*flag),
+                _ => None,
+            };
+            match (key, flag) {
+                (Syntax::Reference(name), _) if name == "assert" => send = Some(entry),
+                (Syntax::Reference(name), Some(flag)) if name == "prevent-default" => {
+                    prevent_default = flag
+                }
+                (Syntax::Reference(name), Some(flag)) if name == "stop-propagation" => {
+                    stop_propagation = flag
+                }
+                _ => {
+                    return Err(refused(format!(
+                        ":on/{kind} {value}: beside the command an event posts, `:assert`, \
+                         it says `:prevent-default` and `:stop-propagation`, each `true` or \
+                         `false`"
+                    )));
+                }
+            }
+        }
+        let send = send.ok_or_else(|| {
+            refused(format!(
+                ":on/{kind} {value}: an event's options hold the command it posts under \
+                 `:assert`, `{{:assert (todo/add title: .target.value) :prevent-default true}}`"
+            ))
+        })?;
+        return Ok(Event {
+            prevent_default,
+            stop_propagation,
+            ..event(kind, send)?
+        });
     }
     let (Some(command), Some(operand)) = (value.applies(), value.operand()) else {
         return Err(refused(format!(
@@ -424,6 +470,8 @@ fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
         kind: kind.to_string(),
         command: command.to_string(),
         fields,
+        prevent_default: false,
+        stop_propagation: false,
     })
 }
 

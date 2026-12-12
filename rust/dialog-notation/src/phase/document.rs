@@ -34,6 +34,10 @@ pub(crate) struct Phased {
     pub rewritten: BTreeSet<usize>,
     /// The trees refused here, each with its refusal.
     pub refused: BTreeMap<usize, Diagnostic>,
+    /// The trees added after the document's own, each a query a view of
+    /// the agreed spelling is laid out by, with the tree of the view
+    /// ([`ask::view_queries`]): a refusal of one is the view's.
+    pub lowered: BTreeMap<usize, usize>,
 }
 
 impl Phased {
@@ -449,8 +453,16 @@ fn declare_concept(
 }
 
 /// Put `trees` through the phases, declaring into `relations`, and
-/// keeping into `rules` the rules about syntax they write.
-pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rules) -> Phased {
+/// keeping into `rules` the rules about syntax they write. Where
+/// `view_plans`, each view of the agreed spelling whose head says its
+/// markup alone is also laid out by queries added after the document's
+/// trees ([`Phased::lowered`]), and a select of one alone asks its query.
+pub(crate) fn read(
+    trees: &[Syntax],
+    relations: &mut Relations,
+    rules: &mut Rules,
+    view_plans: bool,
+) -> Phased {
     let mut phased = Phased {
         trees: trees.to_vec(),
         ..Phased::default()
@@ -474,6 +486,20 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     }
     for (at, refusal) in declare_with(&trees, relations, rules) {
         phased.refuse(at, &written[at], refusal);
+    }
+    // A view kept as a plan is declared before anything is asked, so a
+    // select of it, or a view that reads it, asks its query.
+    let viewed: Vec<usize> = match view_plans {
+        true => (0..trees.len())
+            .filter(|at| !phased.refused.contains_key(at))
+            .filter(|at| ask::view_parts(&trees[*at]).is_some())
+            .collect(),
+        false => Vec::new(),
+    };
+    for at in &viewed {
+        if let Some(parts) = ask::view_parts(&trees[*at]) {
+            relations.declare_view(&parts.name, &parts.name);
+        }
     }
     for (at, tree) in trees.iter().enumerate() {
         if phased.claims.contains(&at) || phased.refused.contains_key(&at) {
@@ -521,6 +547,22 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                 );
             }
             Err(refusal) => phased.refuse(at, tree, refusal),
+        }
+    }
+    for at in viewed {
+        if phased.refused.contains_key(&at) {
+            continue;
+        }
+        match ask::view_queries(&trees[at], relations) {
+            Ok(queries) => {
+                for query in queries {
+                    let added = phased.trees.len();
+                    phased.trees.push(query);
+                    phased.rewritten.insert(added);
+                    phased.lowered.insert(added, at);
+                }
+            }
+            Err(refusal) => phased.refuse(at, &written[at], refusal),
         }
     }
     phased

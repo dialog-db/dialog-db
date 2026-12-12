@@ -15,6 +15,19 @@
 //! ([`counting`]); markup, `(?view :html/render […])`, each handler in
 //! it resolved as a send ([`RENDER`]); and the reads of one subject in
 //! one domain beside one that may be missing, read as one ([`together`]).
+//!
+//! An analyzer [`with_view_plans`](crate::Analyzer::with_view_plans)
+//! also lowers each agreed `view` to queries of the older spelling
+//! (`view_queries`): `(query (NAME S is: ?html) premises… (view ?html
+//! M))`, and for its repeat `(... X)` a query of the rows,
+//! `(query (NAME/rows ?by subject: ?S is: ?item) … (view ?item X))`,
+//! which the first collects. A `select` of one such view, and a view's
+//! read of another, is then a use of its query
+//! (`Asking::fact`), so the select compiles to a
+//! [`Step::View`](crate::Step::View). A handler in its markup,
+//! `:onchange (:item/rename! {:item ?item :title .target.value})`, is
+//! kept as the binding a page is given; its fields are row variables,
+//! values, or reads of the event from a closed set.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -26,6 +39,10 @@ use crate::written::{Path, Segment};
 use super::claim::Relations;
 use super::core::Member;
 use super::{Refusal, apply, formula_parts, is_fact, member, option};
+
+mod view;
+use view::viewed;
+pub(crate) use view::{view_parts, view_queries};
 
 /// Whether any part of `tree` is written as a fact or as a formula of
 /// the agreed spelling.
@@ -60,10 +77,17 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
         counts: RefCell::new(Vec::new()),
         invocations: RefCell::new(super::expand::Invocations::of(tree)),
         keys: RefCell::new(super::compile::Keys::default()),
+        views: false,
     };
     let operand = tree.operand().cloned().unwrap_or_default();
     match tree.applies() {
         Some("select") => {
+            // A view kept as a plan, asked alone, is asked as the query
+            // its template is laid out by, and compiles to its plan.
+            let asking = Asking {
+                views: matches!(operand.items.as_slice(), [one] if viewed(one, relations).is_some()),
+                ..asking
+            };
             let mut read = asking.premises(&operand.items, 0, &Path::new())?;
             asking.uncounted("a select")?;
             // A select reports its first part. A fact of several
@@ -244,6 +268,11 @@ struct Asking<'a> {
     /// The keys of its reads of an entry at any key, each its own
     /// ([`super::compile::Keys`]).
     keys: RefCell<super::compile::Keys>,
+    /// Whether a read of a view kept as a plan, `(?p :todo/page {:html
+    /// ?h})`, is a call of the query its template is laid out by: in a
+    /// select of that read alone, and in a view's own lowering
+    /// ([`view_queries`]).
+    views: bool,
 }
 
 /// The attribute of the standard library's relation of markup: `(?view
@@ -679,6 +708,17 @@ impl Asking<'_> {
 
     /// A fact of one relation read, as the analyzer reads it.
     fn fact(&self, member: &Member) -> Result<Syntax, Refusal> {
+        if self.views
+            && let Some((subject, query, html)) = viewed(&member.form, self.relations)
+        {
+            return Ok(Syntax::Application(
+                Box::new(Syntax::Reference(query.to_string())),
+                Parameters {
+                    items: vec![subject.clone()],
+                    terms: BTreeMap::from([("is".into(), html.clone())]),
+                },
+            ));
+        }
         match super::resolve::body(member, self.relations)? {
             Ok(fact) => {
                 let fact = self.keys.borrow_mut().apart(&fact);

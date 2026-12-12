@@ -93,6 +93,16 @@
 //!    `(max ?var)` field of a concept head's record for `max-field`, and
 //!    refuses a second; pinned by `it_refuses_a_record_elected_by_two_fields`
 //!    (`tests/star.rs`).
+//! 6. **A handler only a plan keeps**, one whose fields read the event,
+//!    `(:item/rename! {:item ?item :title .target.value})`, or one given
+//!    with options, `{:assert (…) :prevent-default true}`, is left out
+//!    of the markup a view's rules compute as a value
+//!    ([`kept_by_a_plan`]): a value has no event to read. The plan an
+//!    analyzer [`with_view_plans`](crate::Analyzer::with_view_plans)
+//!    keeps for the view binds it ([`super::ask`]). Pinned by
+//!    `a_fired_change_builds_the_send_from_the_read_and_the_row`
+//!    (`dialog-html/tests/plans.rs`), whose notebook holds such a
+//!    handler and applies.
 //!
 //! Nothing of what each written form means is here: take the prelude's
 //! rule for a word away and that word expands to nothing
@@ -1114,10 +1124,12 @@ fn handlers(core: &mut Core) {
             continue;
         };
         let mut derivations = Vec::new();
-        let right = sends(right, &mut names, &mut derivations);
-        if derivations.is_empty() {
+        let lowered = sends(right, &mut names, &mut derivations);
+        // A handler only a plan keeps is left out with no derivation.
+        if derivations.is_empty() && lowered == *right {
             continue;
         }
+        let right = lowered;
         member.form = super::apply_parts(left.clone(), "=", right);
         derived.extend(derivations.into_iter().map(|derivation| Member {
             form: derivation,
@@ -1147,6 +1159,7 @@ pub(crate) fn sends(
         Syntax::Map(entries) => Syntax::Map(
             entries
                 .iter()
+                .filter(|(key, entry)| !kept_by_a_plan(key, entry))
                 .map(|(key, entry)| (key.clone(), sent(entry, names, derivations)))
                 .collect(),
         ),
@@ -1164,6 +1177,33 @@ pub(crate) fn sends(
         }
         other => other.clone(),
     }
+}
+
+/// Whether the attribute `key` of markup holds a handler only a view
+/// kept as a plan keeps: one that reads the event, `(:todo/rename!
+/// {:title .target.value})`, or says what the page does with it,
+/// `{:assert (:todo/add! {…}) :prevent-default true}`. What the page
+/// reads is known when the event fires, never when a rule builds the
+/// markup as a value, so the value leaves such a handler out; the plan
+/// binds it as the event of its template (`super::ask::view_queries`).
+fn kept_by_a_plan(key: &Syntax, entry: &Syntax) -> bool {
+    let handler = matches!(key, Syntax::Reference(name)
+        if name.len() > 2 && name.starts_with("on") && !name.starts_with("on/"));
+    let reads = |send: &Syntax| {
+        send.operand().is_some_and(|operand| {
+            operand
+                .terms
+                .values()
+                .any(|term| matches!(term, Syntax::Reference(path) if path.starts_with('.')))
+        })
+    };
+    handler
+        && match entry {
+            Syntax::Map(entries) => entries
+                .iter()
+                .any(|(key, _)| super::member(key) == Some("assert")),
+            send => reads(send),
+        }
 }
 
 /// `entry`, an attribute's value in markup: a send written as the fact

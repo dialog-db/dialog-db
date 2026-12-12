@@ -866,6 +866,11 @@ pub struct Query {
 pub struct Relations {
     claims: BTreeMap<String, Vec<Claim>>,
     queries: BTreeMap<String, Query>,
+    /// The views in the agreed spelling kept as plans, by their
+    /// relation's short name: each the name of the query its template is
+    /// laid out by (`super::ask::view_queries`). Declared only by an
+    /// analyzer that keeps views as plans.
+    views: BTreeMap<String, String>,
 }
 
 impl Relations {
@@ -922,6 +927,18 @@ impl Relations {
     /// Declare the query `name`.
     pub fn declare_query(&mut self, name: &str, record: bool) {
         self.queries.insert(name.to_string(), Query { record });
+    }
+
+    /// Declare the view of the relation `name`, laid out by the query
+    /// `query`.
+    pub(crate) fn declare_view(&mut self, name: &str, query: &str) {
+        self.views.insert(name.to_string(), query.to_string());
+    }
+
+    /// The query the view of the relation `name` is laid out by, where
+    /// it is a view kept as a plan.
+    pub(crate) fn view(&self, name: &str) -> Option<&str> {
+        self.views.get(name).map(String::as_str)
     }
 
     /// The claims of the short name `name`, every signature.

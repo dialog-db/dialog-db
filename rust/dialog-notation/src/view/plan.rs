@@ -16,6 +16,15 @@
 //! declared concept, stands as its source: the concept applied to the
 //! entity with its fields.
 //!
+//! A query it calls without `distinct`, `(todo/list app:main is: ?list)`
+//! with `?list` in its markup, is placed as a collected one is: its
+//! template where `?list` stands, its own layers under it. The call
+//! narrows nothing: the outer element stands while the callee has no
+//! answer, which draws nothing in its place. A call whose answer the
+//! markup does not hold only filters, and is not built yet. A query
+//! whose head names a constant entity, `(todo/page app:main is: ?h)`,
+//! is told apart by that entity, given to the plan as [`Plan::given`].
+//!
 //! A field read under cardinality many repeats what holds it: the
 //! outermost places of its layer that hold the variable, in their text,
 //! an attribute or an event, each one instance per value.
@@ -328,7 +337,9 @@ struct Defined {
     tree: Syntax,
     head: Syntax,
     required: Vec<Syntax>,
-    calls: Vec<Syntax>,
+    /// Each call every answer needs, and whether it has checks of its
+    /// answer beside it, `(call CALL check…)`.
+    calls: Vec<(Syntax, bool)>,
     collects: Vec<(String, Syntax, From)>,
     shapes: Vec<(String, Syntax)>,
     view: Option<(String, Syntax)>,
@@ -352,9 +363,10 @@ impl Defined {
         for part in parts {
             match (part.applies(), items(part)) {
                 (Some("required"), [_, rules @ ..]) => defined.required = premises(rules)?,
-                // A call's checks, `(call CALL check…)`, go with it: a
-                // view of a query that calls another is refused.
-                (Some("call"), [call, ..]) => defined.calls.push(call.clone()),
+                // A call's checks, `(call CALL check…)`, go with it.
+                (Some("call"), [call, checks @ ..]) => {
+                    defined.calls.push((call.clone(), !checks.is_empty()))
+                }
                 (Some(COLLECT), [Syntax::Variable(target), item, source]) => {
                     let from = match (source.applies(), items(source)) {
                         (Some("rows"), [_, rules @ ..]) => From::Rows(premises(rules)?),
@@ -523,12 +535,6 @@ impl<'a> Builder<'a> {
                  says no `(view ?x template)`"
             )));
         };
-        if !defined.calls.is_empty() {
-            return Err(Error::Unsupported(format!(
-                "the query {name} calls another query that every answer needs: a view of one is \
-                 not built yet; collect it, or read what it reads"
-            )));
-        }
         let rename = |tree: &Syntax| renamed(tree, prefix, given);
         let head = rename(&defined.head);
         let conditions: Vec<Syntax> = defined.required.iter().map(rename).collect();
@@ -614,6 +620,29 @@ impl<'a> Builder<'a> {
                 named(&rename(&Syntax::Variable(target.clone()))),
                 (rename(item), from),
             );
+        }
+        // A call every answer needs, whose answer the markup holds, `(todo/
+        // sidebar cfg:sidebar is: ?sidebar)` with `?sidebar` where it
+        // stands: that query's template put in its place, as a query
+        // collected is. Its instances are its answers under this one's,
+        // and this one stands while it has none, its place empty: a
+        // place is filtered by its own layer alone. A call that only
+        // filters, one whose answer the markup does not hold, or one with
+        // checks of its answer, is not laid out.
+        let shown = crate::view::variables(&crate::view::shape(template)?);
+        for (call, checked) in &defined.calls {
+            let answer = match call.operand().and_then(|operand| operand.terms.get("is")) {
+                Some(Syntax::Variable(answer)) if !checked && shown.contains(answer) => answer,
+                _ => {
+                    return Err(Error::Unsupported(format!(
+                        "the query {name} calls {call}, which every answer needs, and its markup \
+                         does not hold the answer: a view of a call that only filters is not \
+                         built yet; collect it, or read what it reads"
+                    )));
+                }
+            };
+            let target = rename(&Syntax::Variable(answer.clone()));
+            collected.insert(named(&target), (target, From::Call(rename(call))));
         }
         let mut counts: BTreeMap<String, String> = BTreeMap::new();
         for (target, shape) in &defined.shapes {
@@ -785,8 +814,14 @@ fn many(premise: &Syntax) -> Vec<String> {
     let Some(operand) = premise.operand() else {
         return Vec::new();
     };
+    // A formula gives one value for each row it is given, `(boolean/not
+    // of: ?done is: ?undone)`: what it gives repeats nothing.
+    let formula = premise.is_formula();
     let mut found = Vec::new();
-    for term in operand.terms.values() {
+    for (label, term) in &operand.terms {
+        if formula && label == "is" {
+            continue;
+        }
         let Ok(wrapped) = crate::primitive::wrapped(term) else {
             continue;
         };
@@ -1002,10 +1037,14 @@ impl Plan {
             });
         }
 
-        let given = match call.operand().and_then(|operand| operand.items.first()) {
+        // A query whose head names its entity by its value, `(todo/page
+        // cfg:sidebar is: ?html)`, answers of that entity alone, however
+        // it is asked.
+        let named = |head: &Syntax| match head.operand().and_then(|operand| operand.items.first()) {
             Some(Syntax::Constant(value)) => Some(value.clone()),
             _ => None,
         };
+        let given = named(call).or_else(|| named(&own.head));
         let folding = folding(call, own, &elements, &counts);
         let mut plan = Plan {
             displays: builder.displays.clone(),

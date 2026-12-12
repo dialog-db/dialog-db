@@ -496,7 +496,8 @@ impl Step {
             .collect();
         if let Step::View(plan) = self {
             derives.extend(
-                (0..plan.layers.len()).filter_map(|layer| plan.query(layer, None).ok()?.derives),
+                (0..plan.layers.len())
+                    .filter_map(|layer| plan.query(layer, plan.given.as_ref()).ok()?.derives),
             );
         }
         derives
@@ -1155,15 +1156,17 @@ pub(crate) fn compiled(
             if plan.layers[layer].conditions.is_empty() {
                 continue;
             }
-            let query = plan.query(layer, None).map_err(|error| match error {
-                Error::Refused(why) => {
-                    Error::Refused(format!("the view {}, layer {layer}: {why}", plan.name))
-                }
-                Error::Unsupported(why) => {
-                    Error::Unsupported(format!("the view {}, layer {layer}: {why}", plan.name))
-                }
-                other => other,
-            })?;
+            let query = plan
+                .query(layer, plan.given.as_ref())
+                .map_err(|error| match error {
+                    Error::Refused(why) => {
+                        Error::Refused(format!("the view {}, layer {layer}: {why}", plan.name))
+                    }
+                    Error::Unsupported(why) => {
+                        Error::Unsupported(format!("the view {}, layer {layer}: {why}", plan.name))
+                    }
+                    other => other,
+                })?;
             if let Some(name) = query.asks() {
                 return Err(Error::Refused(format!(
                     "({name} …) is asked in a `select` alone: the view {}, layer {layer}, is kept \
