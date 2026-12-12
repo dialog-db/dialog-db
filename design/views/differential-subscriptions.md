@@ -370,53 +370,154 @@ where their tests move:
 | `Watched::poll`, its `Maintainer` and `Patch` (`view/tree.rs`) | `tests/paged_query.rs`, `tests/live.rs`, `tests/layers.rs` and `tests/send.rs` → `Watched::frame` and a value host. `Live`'s one-shot render and `Answer::Rendered` become the select's fold |
 | The legacy query-view spelling `(query (n ?x is: ?row) … (view ?row …))` | `tests/levels.rs`, `tests/places.rs`, `tests/mount.rs`, and `dialog-html`'s `plans.rs`, `html.rs` and `browser.rs` → `view`/rule forms |
 
+### Accepted is kept
+
+The maintainer's rule (2026-12-13): accepting something at check and
+then breaking when it is selected or subscribed is not an acceptable
+design. Every error a shaped rule, a view or its select can raise after
+`check` accepted the document is either supported at run time or refused
+at check with a variant of its own. The inventory, from the code
+(`view/lower.rs`, `view/leveled.rs`, `view/mount.rs`, `view/places.rs`,
+`dialog-html`), and what each becomes:
+
+| Raised after check today | Where | Caused by | Becomes |
+|---|---|---|---|
+| `Error::Unsupported` "asks (formula …), a formula of the notation's, which a level of a fold does not ask yet" | `lower::keyed_query`, at `Live::watch` and select | a notation formula in a shape's premises | refused at check: the check lowers every level's query as the watch does |
+| `Error::Refused` "layer N binds no ?x in its premises" | `lower::keyed_query` | a column no premise of the level binds | refused at check, as `Unbound`, by the same lowering |
+| `LowerError::Empty` | `lower::nest` | a shape with no repeat whose root reads nothing, `(view (app:main :app/title {:html [:h1 "Hi"]}))`: its root is read once and no level is left | supported: a chain with no level to keep is its constant root |
+| `LowerError::Undetermined` | `Folded::one`, at poll | a row whose identity leaves a shown value several values | gone for repeats under natural identity (§3.1: what is not determined is identity); for the root, refused at check (§3.1); a member at two keys of one collection stands at its least key |
+| `LowerError::Projection`, `LowerError::Fold` | `lower::nest` | the projection of a level | refused at check by building it there |
+| `LowerError::Mismatched`, `LowerError::Held`, `MountError::Hanging` | `lower`, `leveled`, `Mount::new` | the crate's own bugs, never an author's input | stay errors; the check builds `Mount::new` so a bug shows at check |
+| `LowerError::Counted` | `Leveled::new` | a plan that shows a count | goes with `Plan` (stage 5); counts beside rows are built as levels |
+| `PlaceError::Template` | `Places::shaped`, when a page is drawn | an element or attribute the renderer's policy refuses | refused at check where the analyzer has policies |
+| `dialog-html` "the host cannot …" | `HtmlMount` | a hole whose value no element or attribute takes | to check: a hole in an attribute's place is a scalar |
+
+One test walks a table of such inputs and asserts each is refused at
+check, by `matches!` on its variant, or runs through select and
+subscribe.
+
 ## 3. Hard cases
 
 ### 3.1 Identity, order and moves
 
+**Decided by the maintainer, 2026-12-13, overturning `key:` and `by:`.**
+A repeat takes no `key:` and no `by:`. Every claim and concept is over
+an entity, so a row has a natural identity and needs no key written; its
+order comes from what the language already has, a keyed collection or a
+positional relation, not from an option of the repeat (human.md,
+2026-12-02: "Order of repeated parts: by key, always. An author who wants
+their own order uses a keyed collection"). The `key:`/`by:` text below
+and in §1, the worked examples and §4 is overturned and is ported to
+this rule as stage 5 builds it; the no-key warning goes with `key:`.
+
 The smallest example is `(... [:li ?title])` over `(?t :todo/title
 ?title)`. The row variables are `?t` and `?title`.
 
-- **Identity.** A row is identified by the explicit key,
-  `(... X key: ?t)`, or else by every variable the repeat ranges over,
-  `{?t ?title}`. With the implicit key, a rename is a remove and an add.
-- **Order.** The order is `by:`, or else the identity.
+**Identity is natural, never written.** A part's own variables are those
+`assign` gives it (never a variable of a part above it, which is fixed by
+the parent row, and never one of a repeat inside it, the G3 fix). Of
+these, a variable is **determined** when one premise of the part fixes
+it from variables already fixed, starting from the parent row's
+variables, and repeating until nothing more is fixed:
 
-**The implicit key is a footgun, so the analyzer warns.** The semantics
-stay: without `key:`, a row is every variable it ranges over. But a
-rename is then a remove and an add, and in HTML that drops the focus and
-the selection of the very input being typed into. The analyzer warns
-when a repeat has no `key:` and its row ranges over an entity variable
-(one that stands as the subject of a read) together with value variables
-read from it. The warning reads:
+- a read `(?e :rel ?v)` whose relation is cardinality one fixes the
+  variables of its value once `?e` is fixed: an unstarred claim declared
+  `:cardinality :one`, and a field a concept elects, `(max ?rank)`, which
+  is one per subject;
+- a formula fixes its outputs once all its inputs are fixed, `(?d
+  boolean/not ?undone)`, `(?a text/concat ?b ?c)`;
+- an equality fixes one side from the other;
+- an entry of a keyed collection, `(?l :list/item {?k ?t})`, fixes
+  nothing: a collection has many entries, so `?k` and `?t` are both
+  identity unless something else fixes them;
+- a read of a concept fixes its value once `?e` is fixed when the
+  concept is functional: it has one definition, and that definition's
+  premises fix every field of its head from its subject by these same
+  rules (`(concept (?item :grocery/item {:name ?name :done ?done})
+  (?item :grocery/name ?name :grocery/done ?done))` over two
+  cardinality-one claims). A concept with several definitions is their
+  union, and fixes nothing unless it elects. **Proposed, for the
+  maintainer:** without it every record concept, which the analyzed form
+  reads `(:many {…})`, is identity, so toggling a grocery item would
+  remove its row and add another, and the grocery view's root would be
+  refused (below);
+- a read whose relation is cardinality many, a starred claim
+  `(:card/tag* text)` or one declared `:cardinality :many`, and a concept
+  that is not functional and elects nothing, fixes nothing.
 
-```text
-this repeat has no key:, so each row is told apart by every variable it
-ranges over (?t ?title). A change of ?title removes the row and adds
-another, and a page loses the focus of an input in it. Write
-`key: ?t` to keep the row through the change.
-```
+A row's **identity is its own variables that are not determined**, in
+the order its premises first name them. So over `(?t :todo/title
+?title)` the identity is `?t`, and a rename is a `set` in place; over
+`(?c :card/tag* ?tag)` it is `?c ?tag`, one row per value; over a join
+`(?m :membership/user ?u) (?m :membership/group ?g)` read from `?g`
+fixed, it is `?m` (the user is fixed by the membership). Nothing is
+annotated.
 
-It is a warning and not an error: a repeat over values alone, `(... [:li
-?tag])`, means its implicit key, and a rule that wants a change to replace
-the row can say so by leaving the warning. Stage 3 adds the test.
+The root is one per subject: its identity is the subject. A root hole
+that is not determined by the subject, a cardinality-many value shown
+outside any repeat, would hold several values for one subject; that is
+the election of §3.3 (an unstarred relation elects one whole candidate)
+and until it is built it is refused at check, not met at run time
+(§2's rule below, "accepted is kept").
 
-The review's R3 was that today's key is "the first read's own subject",
-which depends on premise order. It ends here: the key comes from the
-rule's meaning. The conformance test found the rule and the plan
-ordering rows of no keyed read apart (`it_orders_unkeyed_rows_apart`). The
-rule orders by the row's markup value, the plan by the entity. Both
-become order-by-`by:`-else-identity.
+**Order comes from the collection the repeat ranges over.** The premise
+that introduces the row's identity, the read whose value or subject is
+the row's first identity variable, decides:
 
-What this needs:
+- a keyed collection, `(?l :list/item {?k ?t})`: rows stand in the order
+  of the key `?k`, and a change of an entry's key alone is a `move` of
+  the same row (its identity is `?t`, not `?k`);
+- a positional relation (the engine's fractional positions,
+  `dialog_corpus::position`, read in the analyzed form as `(:entry X
+  key: ?p by: :position)`): rows stand in position order, and a write of
+  a new position is a `move`; positions converge across replicas;
+- anything else: rows stand in the order of their identity's values,
+  deterministically.
+
+Where a level's rows are introduced through two keyed or positional
+collections (each a candidate for the row's order), the shape is refused
+at check as ambiguous; the analyzer never picks one. Rows tied in the
+order key (the same key in two collections' entries is impossible in
+one collection; a positional tie is possible) stand in the order of
+their identity.
+
+Ordering by a value that is no collection's key, todos by title, is
+written as a derived keyed collection, `(concept (?l :list/by-title
+{?title ?t}) …)`, read by the view. A derived keyed collection read in
+another rule's body is today an engine gap (`tests/gaps.rs`). Stage 5
+does not need it: the todo list orders by its natural identity, or by
+the `:at` it carries through a keyed collection. It is closed only if a
+fixture needs a derived order.
+
+What exists for the two collections today:
+
+- **Keyed collection.** Built and spellable: a claim `(:channel/log {text
+  entity})` or `{keyword entity}`, read `(?c :channel/log {?k ?m})`, in
+  the analyzed form `(:entry (:one (:entity ?m)) by: :name key: ?k)`. Its
+  key is a name (a symbol predicate), so it orders by text.
+- **Positional relation.** Built in the engine and in the analyzed and
+  legacy spellings: `(:entry X key: ?p by: :position)`, the
+  `dialog/position` formula that derives a position between two
+  (`tests/notation.rs`, `it_places_an_entry_between_two_with_dialog_position`).
+  **Missing in the agreed spelling:** a claim cannot declare one (a
+  collection's key type is `text` or `keyword`, `phase/claim.rs`
+  `Type::read`), and a fractional position is no name, so it cannot be
+  the key of a `{text entity}` collection.
+
+The review's R3 was that the key was "the first read's own subject",
+which depends on premise order. Natural identity comes from the rule's
+meaning, not the order of its premises.
+
+What this needs, built in stage 3 and kept:
 
 - `LevelRow` carries `(identity, order)`.
 - `Mount` keeps siblings sorted by order and finds a row by identity.
 - A change of order alone is `Edit::Move` with the same identity.
 
-The keyed collection the todo sidebar stores (`:sidebar/at
-{"r1000" layer}`) then goes away: the sidebar repeats `(... X key: ?layer
-by: ?rank)`.
+The todo sidebar orders its layers through a collection: through a
+positional relation once the agreed spelling can declare one, else the
+keyed collection it stored before (`:sidebar/at {"r1000" layer}`),
+restored; raise and lower write the entry's key.
 
 A move across parents (a card to another list) is a remove and an add
 while identity is scoped to the parent path. Making it a `move` needs
