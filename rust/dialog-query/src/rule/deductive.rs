@@ -33,7 +33,7 @@ use crate::rule::reference;
 use crate::rule::write::{Borrowed, DeduceDescriptor, Polarity, Write, Writes};
 use crate::rule::{
     Compile, RuleKind, compile_concept, compile_internal, compile_rule, compile_selective,
-    compile_writes, fmt_rule_schema,
+    compile_writes, compile_writes_internal, fmt_rule_schema,
 };
 use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
@@ -322,7 +322,7 @@ impl DeductiveRule {
         if !self.is_shaped()
             && let Some(writes) = self.writes()
         {
-            return compile_writes::<Self>(None, writes.clone(), premises).map(Some);
+            return compile_writes_internal::<Self>(writes.clone(), premises).map(Some);
         }
         compile_selective::<Self>(self.conclusion().clone(), premises, reduce).map(Some)
     }
