@@ -4,7 +4,11 @@
 //! makes as the data changes. After every change, every fixture, the
 //! value the edits fold to is the one the rule means, written out by
 //! hand where the fixture is small, the one a subscription opened then
-//! folds its first frame to, and the one the select answers.
+//! folds its first frame to, the one the select answers, and the one an
+//! oracle puts together from the answers of plain rules, one per part of
+//! the shape, with no level, mount or host of the fold in it (`Oracle`).
+//! A select of a shaped rule is answered by the fold, so it is the
+//! oracle that checks the fold against something else.
 //!
 //! A view is such a rule, its value markup: it is drawn on a page by the
 //! same edits, and after every change the page drawn from them is the
@@ -14,9 +18,9 @@ use anyhow::{Context, Result, bail};
 use dialog_html::{HtmlMount, StringHost};
 use dialog_notation::live::Live;
 use dialog_notation::view::leveled::Leveled;
-use dialog_notation::view::mount::{Edit, Mount};
+use dialog_notation::view::mount::{Edit, Mount, RowKey};
 use dialog_notation::view::places::Places;
-use dialog_notation::view::shape::{Subscription, ValueHost};
+use dialog_notation::view::shape::{Shape, Subscription, ValueHost};
 use dialog_notation::{Analyzer, Checked, Step, Syntax, check, parse, stage};
 use dialog_repository::Stack;
 
@@ -349,10 +353,365 @@ fn shown(value: Option<&Syntax>) -> String {
     value.map_or("nothing".into(), ToString::to_string)
 }
 
+/// The rows of one part of a shape: its relation's field for each
+/// variable its rows bind, or `None` for a part with no premise, which
+/// is one row that binds nothing.
+type Read = Option<Vec<(String, String)>>;
+
+/// What a shaped rule means for one subject, read without its levels,
+/// its mount or its host: each part's rows are the answers of a plain
+/// rule, `(rule (b:1 :oracle/p2* {:v0 ?v0 …}) …)`, over the premises of
+/// the part and of the parts above it, and the value is put together
+/// here: each repeat's rows those that agree with the row it stands in,
+/// told apart by their identity, and ordered by `by:`, then by it.
+struct Oracle {
+    shaped: dialog_notation::view::shape::Shaped,
+    subject: Syntax,
+    reads: Vec<Read>,
+    rules: String,
+}
+
+impl Oracle {
+    fn of(subscription: &Subscription) -> Result<Self> {
+        let shaped = subscription.shaped.clone();
+        let subject = subscription.subject.clone();
+        if matches!(subject, Syntax::Variable(_)) {
+            bail!("the oracle reads the value of one subject, and {subject} is any");
+        }
+        let mut rules = String::new();
+        let mut reads = Vec::new();
+        for (at, part) in shaped.parts.iter().enumerate() {
+            let mut line = vec![at];
+            while let Some(parent) = shaped.parts[*line.last().expect("a line")].parent {
+                line.push(parent);
+            }
+            line.reverse();
+            let mut wanted: Vec<String> = Vec::new();
+            for name in line
+                .iter()
+                .flat_map(|above| &shaped.parts[*above].identity)
+                .chain(&part.holes)
+                .chain(&part.by)
+            {
+                if *name != shaped.entity && !wanted.contains(name) {
+                    wanted.push(name.clone());
+                }
+            }
+            let mut renamed = std::collections::BTreeMap::new();
+            let premises: Vec<(bool, String)> = line
+                .iter()
+                .flat_map(|above| &shaped.parts[*above].premises)
+                .map(|premise| primitive(&rename(premise, &shaped.entity, &subject, &mut renamed)))
+                .collect();
+            let said = |unless: bool| {
+                premises
+                    .iter()
+                    .filter(|(held, _)| *held == unless)
+                    .map(|(_, premise)| premise.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            if premises.is_empty() {
+                reads.push(None);
+                continue;
+            }
+            let fields: Vec<(String, String)> = wanted
+                .iter()
+                .filter_map(|name| Some((name.clone(), renamed.get(name)?.clone())))
+                .collect();
+            let head: Vec<String> = fields
+                .iter()
+                .map(|(_, field)| format!(":{field} ?{field}"))
+                .collect();
+            let unless = match said(true) {
+                none if none.is_empty() => none,
+                some => format!(":unless #{{{some}}}"),
+            };
+            rules.push_str(&format!(
+                "(claim (:oracle/p{at}* any) :app.oracle/p{at})\n\
+                 (deduce {{:when #{{{}}} {unless} :assert #{{(_ claim/many {{:the :app.oracle/p{at} \
+                 :of {subject} :is {{:at true {}}}}})}}}})\n",
+                said(false),
+                head.join(" "),
+            ));
+            reads.push(Some(fields));
+        }
+        Ok(Self {
+            shaped,
+            subject,
+            reads,
+            rules,
+        })
+    }
+
+    /// The claims and rules it reads by.
+    fn rules(&self) -> String {
+        self.rules.clone()
+    }
+
+    /// The value the rule means for its subject as `stack` stands, or
+    /// nothing for none.
+    async fn meant<E: dialog_notation::apply::Writer>(
+        &self,
+        analyzer: &Analyzer,
+        stack: &Stack,
+        env: &E,
+    ) -> Result<Option<Syntax>> {
+        let mut rows: Vec<Vec<Binding>> = Vec::new();
+        for (at, read) in self.reads.iter().enumerate() {
+            let Some(fields) = read else {
+                rows.push(vec![Binding::new()]);
+                continue;
+            };
+            let select = format!("(select ({} :oracle/p{at}* ?r))", self.subject);
+            let checked = checked(&mut analyzer.clone(), &select)?;
+            let mut part = Vec::new();
+            for form in dialog_notation::answer(stack, &checked, env).await.forms {
+                let dialog_notation::Answer::Rows(answers) = form.answered? else {
+                    bail!("{select} answers no rows");
+                };
+                for answer in answers {
+                    let Some(Syntax::Map(entries)) = answer
+                        .operand()
+                        .and_then(|operand| operand.terms.get(&format!("p{at}")))
+                    else {
+                        bail!("{answer} holds no record");
+                    };
+                    let mut binding = Binding::new();
+                    for (name, field) in fields {
+                        let key = format!(":{field}");
+                        let (_, value) = entries
+                            .iter()
+                            .find(|(held, _)| held.to_string().trim_matches(':') == field)
+                            .with_context(|| format!("{answer} holds no {key}"))?;
+                        binding.insert(name.clone(), value.clone());
+                    }
+                    part.push(binding);
+                }
+            }
+            rows.push(part);
+        }
+        let roots = self.distinct(0, rows[0].iter().collect());
+        Ok(roots
+            .first()
+            .map(|root| self.render(&self.shaped.parts[0].row, &rows, &[*root])))
+    }
+
+    /// `rows` of `part` told apart by its identity, in its order.
+    fn distinct<'r>(&self, part: usize, rows: Vec<&'r Binding>) -> Vec<&'r Binding> {
+        let part = &self.shaped.parts[part];
+        let key = |names: &[String], row: &Binding| {
+            RowKey::new(names.iter().map(|name| {
+                (
+                    name.as_str(),
+                    match row.get(name) {
+                        Some(Syntax::Constant(value)) => Some(value.clone()),
+                        _ => None,
+                    },
+                )
+            }))
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        let mut kept: Vec<&Binding> = rows
+            .into_iter()
+            .filter(|row| seen.insert(key(&part.identity, row)))
+            .collect();
+        kept.sort_by_key(|row| (key(&part.by, row), key(&part.identity, row)));
+        kept
+    }
+
+    /// `shape` with its holes put in from `within`, the innermost last.
+    fn render(&self, shape: &Shape, rows: &[Vec<Binding>], within: &[&Binding]) -> Syntax {
+        let spliced = |items: &[Shape]| {
+            let mut out = Vec::new();
+            for item in items {
+                match item {
+                    Shape::Repeat(part) => out.extend(self.repeat(*part, rows, within)),
+                    other => out.push(self.render(other, rows, within)),
+                }
+            }
+            out
+        };
+        match shape {
+            Shape::Literal(literal) => literal.clone(),
+            Shape::Hole(name) => within
+                .iter()
+                .rev()
+                .find_map(|row| row.get(name).cloned())
+                .unwrap_or_else(|| match *name == self.shaped.entity {
+                    true => self.subject.clone(),
+                    false => Syntax::Blank,
+                }),
+            Shape::Record(entries) => Syntax::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| (key.clone(), self.render(value, rows, within)))
+                    .collect(),
+            ),
+            Shape::Tuple(items) => Syntax::Tuple(spliced(items)),
+            Shape::Apply(operator, items, terms) => Syntax::Application(
+                operator.clone(),
+                dialog_notation::Parameters {
+                    items: spliced(items),
+                    terms: terms
+                        .iter()
+                        .map(|(term, value)| (term.clone(), self.render(value, rows, within)))
+                        .collect(),
+                },
+            ),
+            Shape::Repeat(part) => Syntax::Tuple(self.repeat(*part, rows, within)),
+        }
+    }
+
+    /// The rows of repeat `part` that agree with every row of `within`.
+    fn repeat(&self, part: usize, rows: &[Vec<Binding>], within: &[&Binding]) -> Vec<Syntax> {
+        let agree = |row: &Binding| {
+            row.iter().all(|(name, value)| {
+                within
+                    .iter()
+                    .all(|outer| outer.get(name).is_none_or(|held| held == value))
+            })
+        };
+        self.distinct(part, rows[part].iter().filter(|row| agree(row)).collect())
+            .into_iter()
+            .map(|row| {
+                let mut inner = within.to_vec();
+                inner.push(row);
+                self.render(&self.shaped.parts[part].row, rows, &inner)
+            })
+            .collect()
+    }
+}
+
+/// The premise as the primitive rule writes it, and whether it is one
+/// the rule holds `:unless`: the read `(app.board ?b name: (:one (:text
+/// ?n)))`, as the shape keeps one, is `(_ claim/one {:the
+/// :app.board/name :of ?b :is (text ?n)})`; any other premise is as it
+/// is.
+fn primitive(premise: &Syntax) -> (bool, String) {
+    if let Syntax::Application(operator, operand) = premise
+        && matches!(&**operator, Syntax::Reference(word) if word == "unless")
+        && let [read] = operand.items.as_slice()
+    {
+        return (true, primitive(read).1);
+    }
+    let Syntax::Application(operator, operand) = premise else {
+        return (false, premise.to_string());
+    };
+    // A formula, `(:boolean/not ?d is: ?f)`, is `(?d boolean/not ?f)`.
+    if let (Some(formula), [input], Some(output), 1) = (
+        operator.to_string().strip_prefix(':'),
+        operand.items.as_slice(),
+        operand.terms.get("is"),
+        operand.terms.len(),
+    ) {
+        return (false, format!("({input} {formula} {output})"));
+    }
+    let (Syntax::Reference(domain), [subject], Some((name, term)), 1) = (
+        &**operator,
+        operand.items.as_slice(),
+        operand.terms.iter().next(),
+        operand.terms.len(),
+    ) else {
+        return (false, premise.to_string());
+    };
+    // A read in a layer, `(:in X at: :memory)`, is of that layer.
+    let (layer, term) = match term {
+        Syntax::Application(wrapper, inner)
+            if wrapper.to_string() == ":in"
+                && let ([read], Some(at)) = (inner.items.as_slice(), inner.terms.get("at")) =>
+        {
+            (at.to_string(), read)
+        }
+        _ => ("_".to_string(), term),
+    };
+    // `(:one X)` or `(:many X)`, then a type, `(:text X)`, or none.
+    let unwrap = |term: &Syntax| match term {
+        Syntax::Application(wrapper, inner) if inner.terms.is_empty() => {
+            match (
+                wrapper.to_string().strip_prefix(':'),
+                inner.items.as_slice(),
+            ) {
+                (Some(said), [one]) => Some((said.to_string(), one.clone())),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let (selector, term) = match unwrap(term) {
+        Some((cardinality, inner)) => (cardinality, inner),
+        None => ("one".into(), term.clone()),
+    };
+    let is = match unwrap(&term) {
+        Some((kind, inner @ Syntax::Variable(_))) => format!("({kind} {inner})"),
+        Some((_, constant)) => constant.to_string(),
+        None => term.to_string(),
+    };
+    (
+        false,
+        format!("({layer} claim/{selector} {{:the :{domain}/{name} :of {subject} :is {is}}})"),
+    )
+}
+
+/// The value of each variable one row binds.
+type Binding = std::collections::BTreeMap<String, Syntax>;
+
+/// `tree` with `entity` put as `subject`, and every other variable
+/// renamed to one an author can write, `?v0`, `?v1`, …, by `renamed`.
+fn rename(
+    tree: &Syntax,
+    entity: &str,
+    subject: &Syntax,
+    renamed: &mut std::collections::BTreeMap<String, String>,
+) -> Syntax {
+    match tree {
+        Syntax::Variable(name) if name == entity => subject.clone(),
+        Syntax::Variable(name) => {
+            let next = format!("v{}", renamed.len());
+            Syntax::Variable(renamed.entry(name.clone()).or_insert(next).clone())
+        }
+        Syntax::Application(operator, operand) => Syntax::Application(
+            Box::new(rename(operator, entity, subject, renamed)),
+            dialog_notation::Parameters {
+                items: operand
+                    .items
+                    .iter()
+                    .map(|item| rename(item, entity, subject, renamed))
+                    .collect(),
+                terms: operand
+                    .terms
+                    .iter()
+                    .map(|(term, value)| (term.clone(), rename(value, entity, subject, renamed)))
+                    .collect(),
+            },
+        ),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        rename(key, entity, subject, renamed),
+                        rename(value, entity, subject, renamed),
+                    )
+                })
+                .collect(),
+        ),
+        Syntax::Tuple(items) => Syntax::Tuple(
+            items
+                .iter()
+                .map(|item| rename(item, entity, subject, renamed))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 /// A select of a shaped rule's value, subscribed on one stack, its edits
 /// folded into a value.
 struct Kept<'a, E> {
     stack: Stack,
+    /// What the rule means, read without its levels.
+    oracle: Oracle,
     analyzer: Analyzer,
     /// The select, as written.
     select: String,
@@ -382,8 +741,13 @@ impl<'a, E: dialog_notation::apply::Writer> Kept<'a, E> {
             })
             .with_context(|| format!("{select} is kept by a subscription"))?;
         let (leveled, mount, host) = Self::subscribe(&stack, &subscription)?;
+        let oracle = Oracle::of(&subscription)?;
+        let rules = checked(&mut analyzer, &oracle.rules()).with_context(|| oracle.rules())?;
+        let (transaction, _) = stage(stack.transaction(), &rules, env).await?;
+        transaction.commit().publish().perform(env).await?;
         Ok(Self {
             stack,
+            oracle,
             analyzer,
             select: select.to_string(),
             subscription,
@@ -477,7 +841,8 @@ impl<'a, E: dialog_notation::apply::Writer> Kept<'a, E> {
     }
 
     /// The value held agrees with what a fresh subscription folds its
-    /// first frame to, and with what the select answers.
+    /// first frame to, with what the select answers, and with what the
+    /// [`Oracle`] reads the rule to mean without its levels.
     async fn agree_now(&self, step: &str) -> Result<()> {
         let held = self.host.value();
         let fresh = self.fresh().await?;
@@ -494,6 +859,17 @@ impl<'a, E: dialog_notation::apply::Writer> Kept<'a, E> {
                 "{step}: the edits fold to\n  {}\nand the select answers\n  {}",
                 shown(held.as_ref()),
                 shown(selected.as_ref())
+            );
+        }
+        let meant = self
+            .oracle
+            .meant(&self.analyzer, &self.stack, self.env)
+            .await?;
+        if held != meant {
+            bail!(
+                "{step}: the edits fold to\n  {}\nand the rule, read row by row, means\n  {}",
+                shown(held.as_ref()),
+                shown(meant.as_ref())
             );
         }
         Ok(())
@@ -905,4 +1281,52 @@ async fn keeps(notebook: &str, select: &str, steps: &[(&str, &str, &str)]) -> Re
         kept.agree(step, Some(expected)).await?;
     }
     Ok(())
+}
+
+/// Rows ordered by a `by:` that two of them share: the tie is broken by
+/// the key, and a row that joins, leaves or changes the tie moves as
+/// that order says.
+const TIED: &str = r#"
+(claim (:app/name text) :app.app/name)
+(claim (:item/title text) :app.item/title)
+(claim (:item/rank integer) :app.item/rank)
+(claim (:app/ranked any) :app.app/ranked)
+(rule (?a :app/ranked {:items (... {:title ?t} key: ?i by: ?r)})
+  (?a :app/name _)
+  (?i :item/title ?t) (?i :item/rank ?r))
+"#;
+
+const TIED_STEPS: [(&str, &str, &str); 5] = [
+    (
+        "two rows of one rank: the key breaks the tie",
+        r#"(assert (app:main :app/name "main"))
+           (assert (i:2 :item/title "b" :item/rank 1))
+           (assert (i:1 :item/title "a" :item/rank 1))"#,
+        r#"{:items [{:title "a"} {:title "b"}]}"#,
+    ),
+    (
+        "a row ranked before the tie",
+        r#"(assert (i:3 :item/title "c" :item/rank 0))"#,
+        r#"{:items [{:title "c"} {:title "a"} {:title "b"}]}"#,
+    ),
+    (
+        "a row leaves the tie for after it",
+        r#"(assert (i:1 :item/rank 2))"#,
+        r#"{:items [{:title "c"} {:title "b"} {:title "a"}]}"#,
+    ),
+    (
+        "it comes back into the tie, before the row of a later key",
+        r#"(assert (i:1 :item/rank 1))"#,
+        r#"{:items [{:title "c"} {:title "a"} {:title "b"}]}"#,
+    ),
+    (
+        "a third row joins the tie at its key's place",
+        r#"(assert (i:3 :item/rank 1))"#,
+        r#"{:items [{:title "a"} {:title "b"} {:title "c"}]}"#,
+    ),
+];
+
+#[dialog_common::test]
+async fn it_breaks_a_tie_in_by_with_the_key() -> Result<()> {
+    keeps(TIED, "(select (app:main :app/ranked ?v))", &TIED_STEPS).await
 }
