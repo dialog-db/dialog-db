@@ -10,9 +10,9 @@
 //! either: they live as a content-addressed block in the archive block store,
 //! keyed by that same 32-byte reference (written on commit by
 //! [`CorpusExt::apply`](crate::tree::CorpusExt::apply) and fetched
-//! on read). The payload holds only the [`Cause`], which the key cannot
-//! reconstruct. A [`Fact`] is reconstructed from the key plus this payload
-//! (plus the fetched spilled block, if any) by
+//! on read). The payload holds the revision versions a claim carries and, in
+//! the history and blob regions, their records. A [`Fact`] is reconstructed
+//! from the key (plus the fetched spilled block, if any) by
 //! [`Fact::from_key_datum`]/[`Fact::from_key_datum_with_value`].
 
 use rkyv::Archive;
@@ -20,10 +20,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::ValueType;
 
-use crate::{Cause, Fact, history::Version};
+use crate::{Fact, history::Version};
 
 #[cfg(doc)]
-use crate::{Entity, Relation, Value, tree::Corpus, tree::Stamp};
+use crate::{Entity, Relation, tree::Corpus, tree::Stamp};
 
 /// A [`Datum`] is the per-entry payload stored against a key in the
 /// fact indexes ([`Corpus`]): the parts of a fact the key does not
@@ -31,11 +31,32 @@ use crate::{Entity, Relation, Value, tree::Corpus, tree::Stamp};
 #[derive(
     Clone, Debug, PartialEq, Serialize, Deserialize, Archive, rkyv::Serialize, rkyv::Deserialize,
 )]
-#[rkyv(derive(PartialEq), compare(PartialEq))]
+#[rkyv(
+    derive(PartialEq),
+    compare(PartialEq),
+    attr(allow(clippy::partial_pub_fields))
+)]
+// The reserved slot is the one private field, here and in the archived form:
+// nothing outside this module may set or read it, and every other field
+// stays public.
+#[allow(clippy::partial_pub_fields)]
 pub struct Datum {
-    /// The [`Cause`] of this fact, if any: a reference to an ancestor version
-    /// with a different [`Value`].
-    pub cause: Option<Cause>,
+    /// Reserved: the slot that held the per-fact cause, a hash reference to
+    /// a predecessor fact. No constructor sets it and nothing reads its
+    /// content; only whether it is filled is looked at, to size the entry.
+    /// It stays so that every stored entry keeps its archived and serde
+    /// layout (the slot is first, named `cause` on the wire). A filled slot,
+    /// read from an entry a writer of the per-fact cause stored, is kept by
+    /// a clone, by [`Datum::absorb_versions`] and [`Datum::retire_covered`],
+    /// and by a write beside its entry. A merge of two entries at one key
+    /// keeps the winner's slot. A write that builds the entry anew (an
+    /// assertion of its claim, except a cardinality-one assertion of the
+    /// value a read already returns, which writes nothing) empties it. A
+    /// retraction of its claim, or a cardinality-one write that replaces
+    /// it, deletes the entry, slot included. It goes with the next change
+    /// to the tree format.
+    #[serde(rename = "cause")]
+    reserved: Option<Reserved>,
     /// An opaque record carried ONLY by the blob index
     /// ([`BlobRecord`](crate::BlobRecord)), never by an EAV/AEV/VAE fact. Blob
     /// keys occupy a tag range disjoint from the fact indexes, so a blob
@@ -74,19 +95,47 @@ pub struct Datum {
     pub retraction: bool,
 }
 
-impl Datum {
-    /// The payload for `fact`: only the cause. A spilled value's bytes are
-    /// written separately as a content-addressed block in the archive (keyed by
-    /// the key's 32-byte reference), so the payload never carries value bytes.
-    pub fn for_fact(fact: &Fact) -> Self {
+/// The content of [`Datum`]'s reserved slot, laid out as the per-fact
+/// cause it once held: 32 bytes, archived and serialized as the newtype it
+/// was, under its old name, so a filled slot reads and writes back the same
+/// bytes.
+#[repr(transparent)]
+#[derive(
+    Clone, Debug, PartialEq, Serialize, Deserialize, Archive, rkyv::Serialize, rkyv::Deserialize,
+)]
+#[serde(rename = "Cause")]
+#[rkyv(derive(PartialEq), compare(PartialEq))]
+struct Reserved([u8; 32]);
+
+impl Default for Datum {
+    /// An entry that carries nothing beyond its key: no version, no
+    /// record, and an empty reserved slot.
+    fn default() -> Self {
         Self {
-            cause: fact.cause.clone(),
+            reserved: None,
             blob: None,
             version: None,
             collapsed: Vec::new(),
             supersedes: Vec::new(),
             retraction: false,
         }
+    }
+}
+
+impl Datum {
+    /// The payload for `fact`: an entry carrying nothing beyond its key
+    /// until a write stamps its version. A spilled value's bytes are written
+    /// separately as a content-addressed block in the archive (keyed by the
+    /// key's 32-byte reference), so the payload never carries value bytes.
+    pub fn for_fact(_fact: &Fact) -> Self {
+        Self::default()
+    }
+
+    /// Whether the reserved slot holds anything, which only an entry
+    /// written with a per-fact cause can. For sizing an entry; the content
+    /// is never read.
+    pub(crate) fn has_reserved(&self) -> bool {
+        self.reserved.is_some()
     }
 
     /// Every claim version this entry stands for: the primary

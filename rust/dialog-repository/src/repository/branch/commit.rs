@@ -1126,7 +1126,6 @@ mod tests {
                     the: "person/name".parse()?,
                     of: alice.parse()?,
                     is: Value::String("Alice".to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::One,
             )]))
@@ -1139,7 +1138,6 @@ mod tests {
                     the: "person/name".parse()?,
                     of: bob.parse()?,
                     is: Value::String("Bob".to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::One,
             )]))
@@ -1170,7 +1168,6 @@ mod tests {
             the: "user/name".parse()?,
             of: "user:123".parse()?,
             is: Value::String("Alice".to_string()),
-            cause: None,
         };
 
         let instructions = stream::iter(vec![Instruction::Assert(
@@ -1232,7 +1229,6 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:a".parse()?,
                     is: Value::String("Alice".to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -1246,7 +1242,6 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:b".parse()?,
                     is: Value::String("Bob".to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -1362,7 +1357,6 @@ mod tests {
                 the: "user/name".parse()?,
                 of: entity.parse()?,
                 is: Value::String(name.to_string()),
-                cause: None,
             },
             dialog_corpus::Cardinality::Many,
         )]
@@ -1434,7 +1428,6 @@ mod history_tests {
             the: "post/title".parse().unwrap(),
             of: of.parse().unwrap(),
             is: Value::String(value.to_string()),
-            cause: None,
         }
     }
 
@@ -1591,7 +1584,6 @@ mod history_tests {
             the: "dialog.db/revision".parse()?,
             of: "forged:revision".parse()?,
             is: Value::String("lies".to_string()),
-            cause: None,
         };
         for instruction in [
             Instruction::Assert(forged.clone(), dialog_corpus::Cardinality::Many),

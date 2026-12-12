@@ -317,14 +317,15 @@ where
         // memory layer the composite holds reads them as a copy of
         // itself with them applied, as the ticks will land at publish,
         // so a head under `last` succeeds the layer's own row of the
-        // cell; a layer it does not hold reads them as a staged layer.
+        // cell; over no stack, `session:` is the branch's session
+        // overlay, read the same way (see [`Composite::absorb`]); a layer
+        // it does not hold reads them as a staged layer.
         let written = Staged::from(changes.clone());
         let mut layered = composite.clone();
         let mut shares: Vec<Staged> = Vec::new();
         for (layer, share) in written.shares() {
-            match layered.memories.iter_mut().find(|(held, _)| held == layer) {
-                Some((_, memory)) => *memory = memory.extending(share.clone()),
-                None => shares.push(Staged::from(share.clone()).in_layer(layer.clone())),
+            if !layered.absorb(layer, share) {
+                shares.push(Staged::from(share.clone()).in_layer(layer.clone()));
             }
         }
         let mut control = transient_overlay.clone();
@@ -1707,7 +1708,6 @@ async fn emit_matches<'a>(
                 the: attribute,
                 of: this.clone(),
                 is: value,
-                cause: None,
             };
             let layer = match layer {
                 None if transient_head => Some(control.clone()),
@@ -1940,16 +1940,35 @@ fn written_heads(
             // The layer the cell lands in (`in:`): the descriptor's
             // constant, or the layer the body bound its variable to, or,
             // with none named, the selected one; the primary's own name
-            // is no layer apart.
+            // is no layer apart. A variable bound to anything but an
+            // entity names no layer, and the firing is refused rather
+            // than written anywhere.
             let named = match field.descriptor().layer() {
                 Some(Term::Constant(layer)) => Entity::try_from(layer.clone()).ok(),
-                Some(Term::Variable {
-                    name: Some(name), ..
-                }) => match matched.lookup(&Term::<Any>::var(name.as_ref())) {
-                    Ok(Binding::Present(Value::Entity(layer))) => Some(layer),
-                    _ => None,
-                },
-                _ => None,
+                Some(Term::Variable { name, .. }) => {
+                    let bound = match name {
+                        Some(name) => matched.lookup(&Term::<Any>::var(name.as_ref())).ok(),
+                        None => None,
+                    };
+                    match bound {
+                        Some(Binding::Present(Value::Entity(layer))) => Some(layer),
+                        Some(Binding::Present(value)) => {
+                            return Err(CommitError::HeadLayerNotEntity {
+                                rule: rule.this(),
+                                attribute: attribute.to_string(),
+                                value: format!("{value:?}"),
+                            });
+                        }
+                        _ => {
+                            return Err(CommitError::HeadLayerNotEntity {
+                                rule: rule.this(),
+                                attribute: attribute.to_string(),
+                                value: "nothing".to_string(),
+                            });
+                        }
+                    }
+                }
+                None => None,
             };
             let layer = match named {
                 Some(layer) => Some(layer),
@@ -2000,7 +2019,6 @@ fn layered_instructions(changes: &Changes) -> Vec<Instruction> {
                 the: the.clone(),
                 of: of.clone(),
                 is: is.clone(),
-                cause: None,
             };
             match change {
                 Change::Assert(is, cardinality) => Instruction::Assert(fact(is), *cardinality),
@@ -2578,7 +2596,6 @@ mod tests {
                     the: "counter/count".parse()?,
                     of: counter.clone(),
                     is: Value::SignedInt(1),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -3872,7 +3889,6 @@ mod tests {
                     the: "dialog.ucan/audience".parse()?,
                     of: "ucan:1".parse()?,
                     is: Value::String(audience.into()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             ))
@@ -3900,7 +3916,6 @@ mod tests {
                     the: "doc/title".parse()?,
                     of: doc.clone(),
                     is: Value::String("hello".into()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -3980,7 +3995,6 @@ mod tests {
                     the: "doc/title".parse()?,
                     of: doc.clone(),
                     is: Value::String("hello".into()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -4066,7 +4080,6 @@ mod tests {
                     the: "fact.p/v".parse()?,
                     of: subject.clone(),
                     is: Value::String("p".into()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -4125,7 +4138,6 @@ mod tests {
                     the: "doc/title".parse()?,
                     of: old.clone(),
                     is: Value::String("old".into()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -4153,7 +4165,6 @@ mod tests {
                     the: "doc/title".parse()?,
                     of: fresh.clone(),
                     is: Value::String("new".into()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -4545,7 +4556,6 @@ mod tests {
                 the: the.parse()?,
                 of: of.parse()?,
                 is,
-                cause: None,
             })
         };
         let text = |value: &str| Value::String(value.to_string());
@@ -4954,7 +4964,6 @@ mod tests {
                     the: "cmd.assign/issue".parse()?,
                     of: command.clone(),
                     is: Value::Entity(issue.clone()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::One,
             )]))

@@ -290,7 +290,6 @@ macro_rules! run {
                                 the: Relation::from_str(&format!("bench/small-{field}"))?,
                                 of: Entity::from_str(entity)?,
                                 is: Value::String(format!("edit {n}")),
-                                cause: None,
                             },
                             Cardinality::One,
                         ))

@@ -19,7 +19,8 @@ use crate::{
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
 use dialog_corpus::{
-    Cause, CheckedRow, DialogCorpusError, Fact, FactView, Layered, Select, SelectIn, memory_layer,
+    CheckedRow, DialogCorpusError, Fact, FactView, Layered, Select, SelectIn,
+    TypeError as CorpusTypeError, ValueDataType, memory_layer,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
@@ -52,12 +53,38 @@ pub(crate) enum Placed {
     Corrupt,
 }
 
+/// What a read binds a `cause` term to, for every claim: 32 zero bytes.
+///
+/// Facts carry no cause. The term stays because it is part of the stored
+/// spelling of an attribute premise (`"cause"`, see
+/// [`proposition`](crate::proposition)): a rule stored with one must read
+/// back, hash to the identity it was stored under, and answer as it did,
+/// and before facts lost their cause every claim read as these bytes.
+pub(crate) const CAUSE: [u8; 32] = [0; 32];
+
+/// Whether `value`, standing where a `cause` term does, names the cause
+/// every claim reads as ([`CAUSE`]). A byte string is read as a cause
+/// always was: its first 32 bytes, padded with zeros. Any other value is a
+/// type error.
+pub(crate) fn names_the_cause(value: Value) -> Result<bool, CorpusTypeError> {
+    match value {
+        Value::Bytes(bytes) => Ok(bytes.iter().take(CAUSE.len()).all(|byte| *byte == 0)),
+        other => Err(CorpusTypeError::TypeMismatch(
+            ValueDataType::Bytes,
+            other.data_type(),
+        )),
+    }
+}
+
 /// Base EAV scan query that yields all matching facts.
 ///
 /// Represents a query against the fact store in the form
 /// `(the, of, is, cause)` where each position is a [`Term`]: either a
 /// constant that constrains the lookup or a variable that will be bound
 /// by the results. All matches are yielded without cardinality filtering.
+/// The `cause` binds 32 zero bytes for every claim: facts carry no cause,
+/// and the term is kept because the stored spelling of an attribute premise
+/// can name it. Leave it blank.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AttributeQueryAll {
     /// The relation identifier (e.g., "person/name")
@@ -66,8 +93,9 @@ pub struct AttributeQueryAll {
     of: Term<Entity>,
     /// The value
     is: Term<Any>,
-    /// The cause/provenance
-    cause: Term<Cause>,
+    /// The cause: every claim binds it to [`CAUSE`]. Kept for the stored
+    /// spelling of a premise that names it.
+    cause: Term<Vec<u8>>,
     /// The layer the facts are read from (`in:`): a constant reads one
     /// layer, a named variable reads every layer and binds the one each
     /// row came from, blank reads every layer. Boxed, and `None` for the
@@ -87,6 +115,19 @@ pub struct AttributeQueryAll {
 }
 
 impl AttributeQueryAll {
+    /// Whether `other` reads what this query reads, bound as it binds:
+    /// every term and the layer alike. The handle each query stores its
+    /// claim under is minted per query, so two queries written alike
+    /// differ in it alone.
+    pub(crate) fn reads_as(&self, other: &Self) -> bool {
+        self.the == other.the
+            && self.of == other.of
+            && self.is == other.is
+            && self.cause == other.cause
+            && self.layer == other.layer
+            && self.ranged == other.ranged
+    }
+
     /// Create a new attribute query.
     ///
     /// The associative layer is scalar: a fact either exists or the
@@ -94,7 +135,7 @@ impl AttributeQueryAll {
     /// semantic-layer construct realized by
     /// [`OptionalAttributeQuery`](crate::optional::OptionalAttributeQuery), so a `Nothing` bit
     /// on the `is` term's kind is meaningless here and is stripped.
-    pub fn new(the: Term<Relation>, of: Term<Entity>, is: Term<Any>, cause: Term<Cause>) -> Self {
+    pub fn new(the: Term<Relation>, of: Term<Entity>, is: Term<Any>, cause: Term<Vec<u8>>) -> Self {
         Self::with_source(the, of, is, cause, Term::<Record>::unique())
     }
 
@@ -106,7 +147,7 @@ impl AttributeQueryAll {
         the: Term<Relation>,
         of: Term<Entity>,
         is: Term<Any>,
-        cause: Term<Cause>,
+        cause: Term<Vec<u8>>,
     ) -> Self {
         Self::with_source(the, of, is, cause, Term::blank())
     }
@@ -115,7 +156,7 @@ impl AttributeQueryAll {
         the: Term<Relation>,
         of: Term<Entity>,
         is: Term<Any>,
-        cause: Term<Cause>,
+        cause: Term<Vec<u8>>,
         source: Term<Record>,
     ) -> Self {
         let is = match (is.name(), is.kind()) {
@@ -230,8 +271,8 @@ impl AttributeQueryAll {
         Self { the, of, ..self }
     }
 
-    /// Get the 'cause' term.
-    pub fn cause(&self) -> &Term<Cause> {
+    /// Get the 'cause' term. Every claim binds it to 32 zero bytes.
+    pub fn cause(&self) -> &Term<Vec<u8>> {
         &self.cause
     }
 
@@ -269,7 +310,7 @@ impl AttributeQueryAll {
         layer: Option<&Entity>,
     ) -> Result<(), EvaluationError> {
         let claim = Claim::from(fact);
-        let standing = Standing::new(version, claim.cause().clone());
+        let standing = Standing::new(version);
         self.bind_claim(candidate, &claim, layer)?;
         candidate.cite_owned(&self.source, claim);
         // The fact's standing is cited once, under the variable its
@@ -331,11 +372,7 @@ impl AttributeQueryAll {
             candidate.bind_variable(name, self.is.kind(), claim.is().clone())?;
         }
         if let Some(name) = self.cause.shared_name() {
-            candidate.bind_variable(
-                name,
-                self.cause.binding_kind(),
-                Value::Bytes(claim.cause().clone().0.into()),
-            )?;
+            candidate.bind_variable(name, self.cause.binding_kind(), Value::Bytes(CAUSE.into()))?;
         }
         Ok(())
     }
@@ -441,7 +478,7 @@ impl AttributeQueryAll {
             }
         }
         // The standing reads the payload's versions: taken here, once, as
-        // the checked row keeps only the key and the cause.
+        // the checked row keeps only the key.
         let standing = row.standing();
         match row.checked_or_passed_over() {
             Ok(row) => Ok(Placed::InPlace(row, standing, viewed)),
@@ -463,8 +500,7 @@ impl AttributeQueryAll {
         viewed: Option<Value>,
         layer: Option<&Entity>,
     ) -> Result<(), EvaluationError> {
-        let cause = row.cause().cloned().unwrap_or(Cause([0; 32]));
-        let standing = Standing::new(version, cause.clone());
+        let standing = Standing::new(version);
         let row = Scanned::new(row, viewed);
         // `in` is bound as `merge` binds it: only by a scan naming it.
         let binds = self
@@ -499,11 +535,7 @@ impl AttributeQueryAll {
             candidate.bind_scanned(name, placement.is.as_ref(), &row, Part::Is, true)?;
         }
         if let Some(name) = self.cause.shared_name() {
-            candidate.bind_variable(
-                name,
-                self.cause.binding_kind(),
-                Value::Bytes(cause.0.into()),
-            )?;
+            candidate.bind_variable(name, self.cause.binding_kind(), Value::Bytes(CAUSE.into()))?;
         }
         candidate.cite_scanned(&self.source, &row);
         match self.is.shared_name() {
@@ -2407,6 +2439,28 @@ mod tests {
         let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
         let results = query.perform(&source).try_vec().await?;
         assert_eq!(results.len(), 2, "10 is below the bound");
+        Ok(())
+    }
+
+    /// A `cause` term reads every claim's cause as 32 zero bytes, what an
+    /// empty per-fact cause read as before facts lost it: a byte string
+    /// names it when its first 32 bytes are zero, as a cause was read from
+    /// one, and any other value is a type error.
+    #[dialog_common::test]
+    fn it_reads_every_cause_as_zero_bytes() -> anyhow::Result<()> {
+        assert!(names_the_cause(Value::Bytes(CAUSE.to_vec()))?);
+        assert!(names_the_cause(Value::Bytes(Vec::new()))?);
+        assert!(names_the_cause(Value::Bytes(
+            [vec![0; 32], vec![1]].concat()
+        ))?);
+        assert!(!names_the_cause(Value::Bytes(vec![1; 32]))?);
+        assert!(matches!(
+            names_the_cause(Value::String("cause".into())),
+            Err(CorpusTypeError::TypeMismatch(
+                ValueDataType::Bytes,
+                ValueDataType::String
+            ))
+        ));
         Ok(())
     }
 }

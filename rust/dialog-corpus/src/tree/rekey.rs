@@ -6,7 +6,7 @@
 //! walks every entry of a tree in key order, re-keys each entry whose
 //! value slot holds a number under the target encoding, and inserts it
 //! into an empty tree under the target manifest. Leaf values are copied
-//! as they are: a datum names its cause and a history record carries its
+//! as they are: a datum carries its versions and a history record its
 //! claim, and neither depends on how the key lays its value out.
 //!
 //! The result is canonical, so two replicas rewriting the same tree
@@ -141,7 +141,6 @@ mod tests {
                     the: size(),
                     of: of.clone(),
                     is: value.clone(),
-                    cause: None,
                 },
                 Cardinality::Many,
             ));
@@ -150,7 +149,6 @@ mod tests {
                     the: "item/label".parse()?,
                     of,
                     is: Value::String(format!("{value:?}")),
-                    cause: None,
                 },
                 Cardinality::Many,
             ));

@@ -100,7 +100,6 @@ async fn it_transcodes_a_replica_the_fs_provider_wrote() -> anyhow::Result<()> {
                             the: Relation::from_str("person/name")?,
                             of: Entity::from_str(&entity)?,
                             is: Value::String(format!("name {commit}.{row}")),
-                            cause: None,
                         },
                         Cardinality::One,
                     ))
@@ -188,7 +187,6 @@ async fn it_migrates_a_replica_as_an_application_would() -> anyhow::Result<()> {
                                 (commit * 3 + row) % 30
                             ))?,
                             is: Value::String(format!("name {commit}.{row}")),
-                            cause: None,
                         },
                         Cardinality::One,
                     ))

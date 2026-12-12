@@ -12,18 +12,19 @@ Stores and replicates information as an immutable, append-only history of claims
 
 #### Claims
 
-A statement is a set of `{the, of, is}` associations. A concept conclusion is a statement that decomposes into the attribute statements it is comprised of, each corresponding to a single association. When statements are asserted, new associations are stored as claims with an added `cause` logical timestamp. When retracted, matching claims are evicted.
+A statement is a set of `{the, of, is}` associations. A concept conclusion is a statement that decomposes into the attribute statements it is comprised of, each corresponding to a single association. When statements are asserted, new associations are stored as claims, each stamped with the version of the revision that wrote it. When retracted, matching claims are evicted.
 
-A claim takes the form `{the, of, is, cause}`, corresponding to natural language: _the_ **role** _of_ **alice** _is_ **"cryptographer"**.
+A claim takes the form `{the, of, is}`, corresponding to natural language: _the_ **role** _of_ **alice** _is_ **"cryptographer"**.
 
 ```
-{ the: "employee/role", of: alice, is: "cryptographer", cause }
+{ the: "employee/role", of: alice, is: "cryptographer" }
 ```
 
 - **Entity** (`of`) - the subject of the claim
 - **Relation** (`the`) - categorizes the claim by the kind of association being established, in `domain/name` format (e.g. `employee/role`)
 - **Value** (`is`) - the value being linked through the relation (string, number, boolean, bytes, entity, etc.)
-- **Cause** - provenance describing who produced the claim and when, establishing causal order
+
+Who produced a claim, when, and which claims it succeeds is kept beside it, in the version it was written at and in the history of its cell (`dialog_corpus::history`), not in the claim.
 
 Claims are immutable and content-addressed. An entity's state is the set of all claims about it.
 

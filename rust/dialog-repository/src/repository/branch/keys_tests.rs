@@ -76,7 +76,6 @@ fn entry_as(
         the: CorpusRelation::try_from(format!("{DOMAIN}/{key}"))?.into(),
         of: of.clone(),
         is: Value::Entity(member.parse()?),
-        cause: None,
         cardinality: Some(cardinality),
     })
 }
@@ -94,7 +93,6 @@ fn fact(the: &str, of: &Entity, is: &str) -> Result<AttributeStatement> {
         the: the.parse()?,
         of: of.clone(),
         is: Value::String(is.into()),
-        cause: None,
         cardinality: Some(Cardinality::Many),
     })
 }

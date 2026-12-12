@@ -34,7 +34,6 @@ fn expected(n: u32) -> Fact {
         } else {
             Value::String(format!("value {n}"))
         },
-        cause: None,
     }
 }
 

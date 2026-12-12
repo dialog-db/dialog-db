@@ -196,7 +196,6 @@ async fn a_head_of_a_type_concludes_only_the_values_of_that_type_an_untyped_body
             the: the!("source/body"),
             of: Entity::new()?,
             is: value,
-            cause: None,
             cardinality: None,
         });
     }

@@ -265,7 +265,6 @@ mod tests {
                 the: "user/name".parse()?,
                 of: of.parse()?,
                 is: Value::String(is.to_string()),
-                cause: None,
             },
             dialog_corpus::Cardinality::Many,
         ))

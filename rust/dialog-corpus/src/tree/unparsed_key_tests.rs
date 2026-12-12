@@ -39,7 +39,6 @@ fn size(is: &str) -> anyhow::Result<Fact> {
         the: "item/size".parse()?,
         of: "item:1".parse()?,
         is: Value::String(is.into()),
-        cause: None,
     })
 }
 
@@ -224,7 +223,6 @@ fn neighbours(count: usize) -> anyhow::Result<Vec<Instruction>> {
                     the: "item/size".parse()?,
                     of: format!("item:0{at:05}").parse()?,
                     is: Value::String(format!("size {at}")),
-                    cause: None,
                 },
                 Cardinality::Many,
             ))
@@ -235,7 +233,6 @@ fn neighbours(count: usize) -> anyhow::Result<Vec<Instruction>> {
                     the: "item/size".parse()?,
                     of: format!("item:2{at:05}").parse()?,
                     is: Value::String(format!("size {at}")),
-                    cause: None,
                 },
                 Cardinality::Many,
             ))

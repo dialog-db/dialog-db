@@ -1674,7 +1674,6 @@ mod tests {
             the: "user/name".parse()?,
             of: "user:123".parse()?,
             is: Value::String("Alice".to_string()),
-            cause: None,
         };
         let _hash = feature
             .commit(stream::iter(vec![Instruction::Assert(
@@ -1722,7 +1721,6 @@ mod tests {
                         the: "doc/body".parse()?,
                         of: "doc:a".parse()?,
                         is: value.clone(),
-                        cause: None,
                     },
                     dialog_corpus::Cardinality::Many,
                 ),
@@ -1731,7 +1729,6 @@ mod tests {
                         the: "doc/body".parse()?,
                         of: "doc:b".parse()?,
                         is: value.clone(),
-                        cause: None,
                     },
                     dialog_corpus::Cardinality::Many,
                 ),
@@ -1794,7 +1791,6 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:123".parse()?,
                     is: Value::String("Alice".to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -1854,7 +1850,6 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:1".parse()?,
                     is: Value::String("Alice".to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -1921,7 +1916,6 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:123".parse()?,
                     is: Value::String("Alice".to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -1981,7 +1975,6 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:theirs".parse()?,
                     is: Value::String("Existing".to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -1995,7 +1988,6 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:ours".parse()?,
                     is: Value::String("New".to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -2023,7 +2015,6 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:main".parse()?,
                     is: Value::String("Main data".to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -2039,7 +2030,6 @@ mod tests {
                     the: "user/email".parse()?,
                     of: "user:feature".parse()?,
                     is: Value::String("feature@example.com".to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -2116,7 +2106,6 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:1".parse()?,
                     is: Value::String("Alice".into()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -2164,7 +2153,6 @@ mod tests {
                         the: "user/name".parse()?,
                         of: format!("user:{value}").parse()?,
                         is: Value::String(value.into()),
-                        cause: None,
                     },
                     dialog_corpus::Cardinality::Many,
                 )]))
@@ -2189,7 +2177,6 @@ mod tests {
                 the: "post/title".parse().expect("attribute parses"),
                 of: of.parse().expect("entity parses"),
                 is: Value::String(of.to_string()),
-                cause: None,
             },
             dialog_corpus::Cardinality::Many,
         )

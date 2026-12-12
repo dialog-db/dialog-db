@@ -33,7 +33,6 @@ fn statement(the: &str, of: &Entity, is: Value) -> anyhow::Result<AttributeState
         the: Relation::from(the.parse::<CorpusRelation>()?),
         of: of.clone(),
         is,
-        cause: None,
         cardinality: Some(Cardinality::Many),
     })
 }

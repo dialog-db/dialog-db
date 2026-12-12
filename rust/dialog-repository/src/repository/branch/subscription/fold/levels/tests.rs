@@ -1840,7 +1840,6 @@ async fn it_reports_a_change_in_a_stack_session_layer() -> anyhow::Result<()> {
         ),
         of: milk.clone(),
         is: text("errand"),
-        cause: None,
         cardinality: None,
     };
     stack

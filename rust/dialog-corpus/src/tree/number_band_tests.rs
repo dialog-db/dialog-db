@@ -50,7 +50,6 @@ fn sizes(values: &[Value]) -> anyhow::Result<Vec<Fact>> {
                 the: size(),
                 of: Entity::new()?,
                 is: value.clone(),
-                cause: None,
             })
         })
         .collect()
@@ -232,7 +231,6 @@ async fn it_holds_a_number_once_whatever_type_wrote_it() -> anyhow::Result<()> {
             the: size(),
             of: item.clone(),
             is,
-            cause: None,
         })
         .collect::<Vec<_>>();
     let (band, store) = tree(NUMBER_BAND, facts.clone()).await?;
@@ -270,7 +268,6 @@ async fn it_elects_one_of_a_number_held_as_two_types_in_either_order() -> anyhow
             the: size(),
             of: item.clone(),
             is,
-            cause: None,
         })
         .collect::<Vec<_>>();
     let (per_type, store) = tree(0, facts).await?;
