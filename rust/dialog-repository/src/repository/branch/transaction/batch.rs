@@ -29,6 +29,7 @@ use crate::placement::{
     Observed, Pointer, Recorded, active_layer, control_layer, follows_selection, memory_layer,
     refuse_active_alias, selected, session_layer, take_dispatched, writes_pointer,
 };
+use crate::repository::archive::erased;
 use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, shared_metadata};
@@ -799,10 +800,7 @@ impl TransactionCommit<&Branch> {
             && stack.pinned.at != base.as_ref().map(|head| head.tree.clone())
             && !stack.state.layers().is_empty()
         {
-            let (resolved, moved) = stack
-                .state
-                .at(base.as_ref(), crate::repository::archive::erased(env))
-                .await?;
+            let (resolved, moved) = stack.state.at(base.as_ref(), erased(env)).await?;
             if moved {
                 stack.scheduled.store(true, Ordering::Release);
             }
