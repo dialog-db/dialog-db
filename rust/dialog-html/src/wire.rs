@@ -44,8 +44,9 @@
 //! An event is a [`Binding`](crate::Binding): a listener of its `kind`
 //! that, when it fires, reads each of its `reads` off the event, in
 //! order, and sends back one [`Fired`](crate::Fired) with the binding's
-//! id and what it read: a string, a number or a boolean as it is,
-//! `undefined` or `null` as `Absent`, anything else as `Unreadable`. It
+//! id and what it read: a string, a finite number or a boolean as it is,
+//! `undefined` or `null` as `Absent`, anything else, a number that is not
+//! finite included, as `Unreadable`. It
 //! calls `preventDefault` and `stopPropagation` where the binding says.
 //! A `Set` gives an element's bindings again: take the listeners it had
 //! off first. A binding's id stays the same while its element is drawn,

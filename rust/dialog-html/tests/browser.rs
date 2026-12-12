@@ -1305,6 +1305,57 @@ fn it_removes_a_node_and_forgets_what_it_drops() -> Result<(), JsValue> {
     Ok(())
 }
 
+/// `stopPropagation` is called where the binding says, and only there:
+/// a click on a button whose binding stops it fires that binding alone,
+/// not the one of the form around it, and the default is left as it is;
+/// once the button's binding no longer stops it, both fire, the
+/// button's first.
+#[wasm_bindgen_test]
+fn it_stops_an_event_going_further_where_the_binding_says() -> Result<(), JsValue> {
+    let bound = |binding: u32, stop: bool| {
+        serde_json::json!({
+            "kind": "click",
+            "binding": binding,
+            "reads": [],
+            "prevent_default": false,
+            "stop_propagation": stop
+        })
+    };
+    let with = |tag: &str, events: serde_json::Value| serde_json::json!({ "Element": { "tag": tag, "attributes": [], "events": events } });
+    let page = Applied::new()?;
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 3 } },
+        { "Create": { "id": 0, "node": with("div", serde_json::json!([bound(1, false)])) } },
+        { "Create": { "id": 1, "node": with("button", serde_json::json!([bound(2, true)])) } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+        { "Place": { "id": 1, "parent": 0, "before": null } },
+    ]))?;
+    let click = plain("click");
+    page.at("button")?.dispatch_event(&click)?;
+    assert!(!click.default_prevented(), "the default is left as it is");
+    let bindings = |fired: Vec<serde_json::Value>| -> Vec<u64> {
+        fired
+            .iter()
+            .filter_map(|each| each["binding"].as_u64())
+            .collect()
+    };
+    assert_eq!(
+        bindings(page.take_fired()),
+        [2],
+        "the div's binding never fires"
+    );
+    page.apply(serde_json::json!([
+        { "Set": { "id": 1, "node": with("button", serde_json::json!([bound(2, false)])) } },
+    ]))?;
+    page.at("button")?.dispatch_event(&plain("click"))?;
+    assert_eq!(
+        bindings(page.take_fired()),
+        [2, 1],
+        "both fire, the button's first"
+    );
+    Ok(())
+}
+
 /// A bound event sends back `{binding, data}`, each read as a `Datum`: a
 /// string, a number or a boolean as it is, nothing there as `Absent`.
 /// `preventDefault` is called where the binding says.
