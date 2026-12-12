@@ -103,3 +103,10 @@ disagree with it.
 its own: a branch with its own head and upstreams that a stack mounts by
 reference, beside or in place of a tree the primary points at. What is
 lost is that one commit of the primary names the tree of every layer.
+
+**Alternative raised by the maintainer, same day; not explored.** Fork on
+write: a write into a layer that would need a release does not land in
+that layer but in a fork of it, which is then reviewed and merged like a
+pull request. Compared with holding a push at sync, the layer itself
+never holds an unreleased change, so nothing after it is stalled; the
+cost is that the writer's own view must read the fork beside the layer.
