@@ -14,6 +14,30 @@ says how to cut a release.
 
 ## Unreleased
 
+### A read of a derived concept no longer plans the rules it builds as rules to store
+
+[#1027](https://github.com/dialog-db/dialog-db/pull/1027).
+
+Since #974, compiling a rule planned its stored spelling to refuse a
+body a reader could not load. That plan also ran for the rules the
+engine builds while it reads, such as the covering rule a read of a
+derived concept builds on each resolution, which no body stores. It
+now runs only for a rule a writer compiles.
+
+What this changes for you:
+
+- A read of a derived concept allocates and computes less: about 210
+  fewer allocations for a read that resolves five rule bundles.
+- A rule a commit stores is still refused when its stored spelling
+  does not plan. Answers are the same.
+
+Why: the plan guards what a body stores, and a rule built for a read
+is never stored.
+
+#### Compatibility and migration
+
+- Nothing stored changes, and nothing is rewritten.
+
 ### A derived concept read with a field held to a value reads by that value
 
 [#967](https://github.com/dialog-db/dialog-db/pull/967).
