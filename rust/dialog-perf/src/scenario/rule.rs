@@ -1,5 +1,5 @@
-//! Reads answered by rules: a derived concept scanned and probed, a
-//! recursive closure, a ranked field several rules state cases for, the
+//! Reads answered by rules: a derived concept scanned, probed and read
+//! with a member held to a constant, a recursive closure, a ranked field several rules state cases for, the
 //! first read after installing many rules, reads carrying their rule in
 //! their own overlay, and reads after session writes that change no rule.
 
@@ -8,7 +8,7 @@ use std::pin::Pin;
 
 use anyhow::Result;
 use dialog_corpus::{Cardinality, Entity, Fact, Value};
-use dialog_query::{ConceptDescriptor, DeductiveRule};
+use dialog_query::{ConceptDescriptor, ConceptQuery, DeductiveRule, Parameters, Term};
 
 use dialog_query::query::Output as _;
 use dialog_query::{ConceptConclusion, the};
@@ -96,10 +96,114 @@ pub async fn point(size: usize) -> Result<Box<dyn Prepared>> {
     Ok(Box::new(Point { env, size }))
 }
 
-/// The depth of every chain in `rule-recursive`.
-const DEPTH: usize = 25;
+struct Pinned {
+    env: Env,
+    query: Option<ConceptQuery>,
+    size: usize,
+}
 
-fn ancestor() -> ConceptDescriptor {
+impl Prepared for Pinned {
+    fn env(&self) -> &Env {
+        &self.env
+    }
+
+    fn measure<'a>(&'a mut self) -> Pin<Box<dyn Future<Output = Result<Outcome>> + 'a>> {
+        Box::pin(async move {
+            let query = self
+                .query
+                .take()
+                .ok_or_else(|| anyhow::anyhow!("the measured phase runs once"))?;
+            // A counting subscription's first poll is one evaluation of the
+            // query, as a read is, with the rows its scans gave counted.
+            let mut subscription = self.env.branch.subscribe(query).counting();
+            let delta = subscription.poll(&self.env.operator).await?;
+            let rows = delta.map(|delta| delta.asserted).unwrap_or_default();
+            let level = rows
+                .iter()
+                .map(|row| row.get::<String>("level"))
+                .collect::<Result<Vec<_>, _>>()?;
+            anyhow::ensure!(
+                level == [format!("role-{}", pinned(self.size) % 8)],
+                "the one member titled name-{} is found, with its level: {level:?}",
+                pinned(self.size)
+            );
+            let read = subscription
+                .rows_read()
+                .ok_or_else(|| anyhow::anyhow!("a counting subscription counts"))?;
+            self.env.count("rows.read", read as u64);
+            Ok(Outcome::from([("rows".into(), rows.len() as u64)]))
+        })
+    }
+}
+
+/// `listing`, derived from `stuff` as `member` is, but one premise per
+/// attribute (the shape of #966): title from the name, level from the
+/// role.
+fn listing() -> ConceptDescriptor {
+    concept(serde_json::json!({ "with": {
+        "title": { "the": "listing/title", "as": "text:" },
+        "level": { "the": "listing/level", "as": "text:" }
+    }}))
+}
+
+fn listing_rule() -> DeductiveRule {
+    rule(serde_json::json!({
+        "deduce": { "with": {
+            "title": { "the": "listing/title", "as": "text:" },
+            "level": { "the": "listing/level", "as": "text:" }
+        }},
+        "when": [
+            {
+                "assert": { "with": { "name": { "the": "stuff/name", "as": "text:" } } },
+                "where": { "this": var("this"), "name": var("title") }
+            },
+            {
+                "assert": { "with": { "role": { "the": "stuff/role", "as": "text:" } } },
+                "where": { "this": var("this"), "role": var("level") }
+            }
+        ]
+    }))
+}
+
+/// The stuff entity whose listing `rule-pinned` reads.
+fn pinned(size: usize) -> usize {
+    size / 2
+}
+
+/// `rule-pinned`: the listing rule and `size` stuff entities, then one
+/// read of the listing whose title is held to one entity's name: one
+/// match among `size`, its rows read the counter `rows.read`. When this
+/// scenario was added the read merged its two premises on the entity
+/// and read 4,454 rows at 10,000 entities (#966); a read driven by the
+/// pinned premise, as a stored concept's is, reads a handful.
+pub async fn pinned_read(size: usize) -> Result<Box<dyn Prepared>> {
+    let mut env = Env::open().await?;
+    env.install(&[listing_rule()]).await?;
+    seed_stuff(&env, size, Cardinality::One).await?;
+    env.reopen().await?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert(
+        "title".into(),
+        Term::constant(format!("name-{}", pinned(size))),
+    );
+    terms.insert("level".into(), Term::var("level"));
+    let query = ConceptQuery {
+        predicate: listing(),
+        terms,
+    };
+    Ok(Box::new(Pinned {
+        env,
+        query: Some(query),
+        size,
+    }))
+}
+
+/// The depth of every chain in `rule-recursive`.
+pub const DEPTH: usize = 25;
+
+/// Every ancestor of an entity, derived by [`ancestor_rules`].
+pub fn ancestor() -> ConceptDescriptor {
     concept(serde_json::json!({ "with": {
         "ancestor": { "the": "family/ancestor", "as": "entity:", "cardinality": "many" }
     }}))
@@ -152,9 +256,9 @@ impl Prepared for Recursive {
     }
 }
 
-/// `rule-recursive`: the base and recursive ancestor rules over `size`
-/// chains of `DEPTH` parent links, then one read of every ancestor pair.
-pub async fn recursive(size: usize) -> Result<Box<dyn Prepared>> {
+/// The base and recursive ancestor rules installed and `size` chains of
+/// `DEPTH` parent links committed.
+pub async fn chains(size: usize) -> Result<Env> {
     let mut env = Env::open().await?;
     env.install(&ancestor_rules()).await?;
     let facts = (0..size).flat_map(|chain| {
@@ -166,6 +270,13 @@ pub async fn recursive(size: usize) -> Result<Box<dyn Prepared>> {
     });
     env.commit(assert_all(facts, Cardinality::Many)).await?;
     env.reopen().await?;
+    Ok(env)
+}
+
+/// `rule-recursive`: the base and recursive ancestor rules over `size`
+/// chains of `DEPTH` parent links, then one read of every ancestor pair.
+pub async fn recursive(size: usize) -> Result<Box<dyn Prepared>> {
+    let env = chains(size).await?;
     Ok(Box::new(Recursive { env }))
 }
 

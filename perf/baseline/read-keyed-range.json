@@ -1,0 +1,33 @@
+{
+  "scenario": "read-keyed-range",
+  "size": 10000,
+  "profile": "release",
+  "outcome": {
+    "rows": 50
+  },
+  "counters": {
+    "archive.get": 0,
+    "archive.get.bytes": 0,
+    "archive.put": 0,
+    "archive.put.bytes": 0,
+    "rows.read": 200,
+    "span.apply_batch_reusing": 0,
+    "span.buffer_records": 0,
+    "span.commit": 0,
+    "span.hydrate_rule": 0,
+    "span.resolve_bundle": 13,
+    "span.resolve_rules": 14,
+    "span.seal_batch": 0,
+    "span.settle": 0,
+    "span.write_instructions": 0
+  },
+  "instructions": 22243060,
+  "instructions_outside_allocator": 14829959,
+  "allocations": {
+    "alloc.bytes": 5589995,
+    "alloc.calls": 32833,
+    "free.calls": 31635,
+    "realloc.calls": 3146,
+    "realloc.from.bytes": 293448
+  }
+}

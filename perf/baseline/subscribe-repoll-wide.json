@@ -1,0 +1,36 @@
+{
+  "scenario": "subscribe-repoll-wide",
+  "size": 10000,
+  "profile": "release",
+  "outcome": {
+    "asserted": 10,
+    "maintenances": 1,
+    "recomputes": 1,
+    "retracted": 10
+  },
+  "counters": {
+    "archive.get": 0,
+    "archive.get.bytes": 0,
+    "archive.put": 1,
+    "archive.put.bytes": 45104,
+    "rows.read": 40,
+    "span.apply_batch_reusing": 1,
+    "span.buffer_records": 2,
+    "span.commit": 1,
+    "span.hydrate_rule": 0,
+    "span.resolve_bundle": 4,
+    "span.resolve_rules": 4,
+    "span.seal_batch": 1,
+    "span.settle": 1,
+    "span.write_instructions": 1
+  },
+  "instructions": 16689428,
+  "instructions_outside_allocator": 12992777,
+  "allocations": {
+    "alloc.bytes": 8132079,
+    "alloc.calls": 15791,
+    "free.calls": 15036,
+    "realloc.calls": 893,
+    "realloc.from.bytes": 932238
+  }
+}
