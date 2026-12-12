@@ -1624,10 +1624,13 @@ fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
     }
 }
 
+/// The parts of an `(:id …)`, each term under its parameter name.
+type Parts<'a> = Vec<(&'a str, &'a Term)>;
+
 /// The domain `(:id domain label: term …)` names its entity in, and its
 /// parts, each term under its parameter name. A parameter name is named
 /// once.
-fn parts(formula: &Formula) -> Result<(&str, Vec<(&str, &Term)>), Error> {
+fn parts(formula: &Formula) -> Result<(&str, Parts<'_>), Error> {
     let Some(Term::Symbol(domain)) = &formula.subject else {
         return Err(Error::Refused(
             "(:id …) needs the domain its entity is for".into(),
