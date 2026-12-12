@@ -1,0 +1,37 @@
+{
+  "scenario": "subscribe-recursive",
+  "size": 20,
+  "profile": "release",
+  "outcome": {
+    "asserted": 25,
+    "maintenances": 1,
+    "recomputes": 0,
+    "retracted": 0,
+    "rows": 6025
+  },
+  "counters": {
+    "archive.get": 0,
+    "archive.get.bytes": 0,
+    "archive.put": 1,
+    "archive.put.bytes": 4352,
+    "rows.read": 6002,
+    "span.apply_batch_reusing": 1,
+    "span.buffer_records": 2,
+    "span.commit": 1,
+    "span.hydrate_rule": 0,
+    "span.resolve_bundle": 3,
+    "span.resolve_rules": 3,
+    "span.seal_batch": 1,
+    "span.settle": 1,
+    "span.write_instructions": 1
+  },
+  "instructions": 611876753,
+  "instructions_outside_allocator": 396372107,
+  "allocations": {
+    "alloc.bytes": 388609122,
+    "alloc.calls": 866202,
+    "free.calls": 853814,
+    "realloc.calls": 14168,
+    "realloc.from.bytes": 2304853
+  }
+}
