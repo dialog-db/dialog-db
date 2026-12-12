@@ -12,7 +12,9 @@
 //! the formula's `of` stands.
 //!
 //! `entity/derive` takes two values, and derives again from its result
-//! to take in one more: the chain the notation's `(:id …)` makes.
+//! to take in one more. The notation's `(:id domain …)` is one
+//! derivation of the domain, as text, and the record of its parts, so
+//! `(:id entity.from …)` is `entity/from` of that record.
 
 use merkle_reference::{Reference, Type};
 

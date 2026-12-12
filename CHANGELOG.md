@@ -79,6 +79,38 @@ ranks in the head, so it cannot express this.
   later. An older release refuses the `(max ?rank)` source itself, because
   it never expands it. An embedder has nothing to run.
 
+### The notation's `(:id …)` derives its entity as the engine's `entity/from` does
+
+[#1024](https://github.com/dialog-db/dialog-db/pull/1024).
+
+`(:id domain label: term …)` names the entity `entity/derive` makes of
+the domain, as text, and the record of its parts, each value under its
+parameter name, in one derivation. It was a chain: the domain and the
+sorted parameter names as a seed, then each value in turn. Of the
+domain `entity.from` it is now the engine's `entity/from` of the same
+record (`dialog_query::formula::entity::record`), so the notation and
+the engine have one derivation, and a command the host sends and a
+rule that reads it name the same entity.
+
+What this changes for you:
+
+- An entity a document names with `(:id …)`, and the invocation of a
+  command a notation rule sends, differ from the ones the chain gave.
+- A rule that makes an entity with `(:id …)` has another body, and so
+  another identity.
+
+Why: the chain and `entity/from` named one record two ways, and the
+chain let two records whose parts split the same words differently
+name one entity, which `entity/from` was fixed not to (#989).
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A fact written of an entity named by
+  `(:id …)` before stays under that entity; a document applied again
+  writes under the new one, and installs its rules that use `(:id …)`
+  under their new identities beside the ones stored before. Retract
+  those, or apply to a fresh branch.
+
 ### A layer declared on a live stack is built, and what a layer name stands for is in a subscription's demand cover
 
 [#1004](https://github.com/dialog-db/dialog-db/pull/1004).
@@ -681,9 +713,10 @@ so that what a replica stores reads back as what was written.
 
 - Nothing stored is rewritten. A document applied again installs its
   rules under their new entities beside the ones stored before; retract
-  those, or apply to a fresh branch. A command's invocation is the same
-  entity as before: `entity/from` derives what the chain did (pinned by
-  `it_derives_the_entity_the_notation_derived_before`). The previous
+  those, or apply to a fresh branch. A command's invocation is the
+  entity the engine's `entity/from` derives from its record, which the
+  notation works out by the same function (pinned by
+  `it_derives_one_entity_in_the_notation_and_the_engine`). The previous
   release does not know `entity/from` or `deduced`, so these rules are
   inert there.
 

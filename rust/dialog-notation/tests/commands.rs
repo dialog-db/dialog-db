@@ -385,7 +385,7 @@ async fn it_reads_a_send_where_a_rule_reads_as_any_invocation() -> Result<()> {
     notebook
         .submit(r#"(assert (?todo :todo/tag* "done") (:todo/complete {:todo ?todo}))"#)
         .await?;
-    let milk = "id:AY2Z3x843egLbuHAQ5uRByriDAqMKbaQPVw9Nzq2eRMo";
+    let milk = "id:2nJkdMfiFegmNPemVxGsnG7hZNaWt1vW59Ljf4LsC3sV";
     notebook
         .submit(&format!("(:todo/complete {{:todo {milk}}})"))
         .await?;
@@ -682,8 +682,8 @@ async fn it_runs_the_todo_list_each_todo_under_its_own_invocation() -> Result<()
     assert_ne!(milk_task, plumber_task);
     assert_ne!(milk, plumber);
     // The same todos `tests/forms.rs` runs the fixture's own data to.
-    assert_eq!(milk, "id:AY2Z3x843egLbuHAQ5uRByriDAqMKbaQPVw9Nzq2eRMo");
-    assert_eq!(plumber, "id:AQdKFJwDJUsE323DZTZVhBM2cCjyrGyKwkDaUxVhD6u3");
+    assert_eq!(milk, "id:2nJkdMfiFegmNPemVxGsnG7hZNaWt1vW59Ljf4LsC3sV");
+    assert_eq!(plumber, "id:FGR5X2jSnCkobRto7DSwK1Xos8cFndG35iR1sLjnSz6R");
     let mut made = rows(&mut notebook, "(select (?t :todo/made-under* ?task))").await?;
     made.sort();
     let mut expected = vec![
@@ -808,7 +808,7 @@ async fn it_runs_the_todo_list_each_todo_under_its_own_invocation() -> Result<()
 async fn it_runs_a_command_claimed_after_everything_else() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(&accepted(true)?).await?;
-    let milk = "id:AY2Z3x843egLbuHAQ5uRByriDAqMKbaQPVw9Nzq2eRMo";
+    let milk = "id:2nJkdMfiFegmNPemVxGsnG7hZNaWt1vW59Ljf4LsC3sV";
     notebook
         .submit(
             r#"; Flag a todo urgent.
@@ -1075,8 +1075,8 @@ async fn it_sends_a_member_that_may_be_missing() -> Result<()> {
         .await?;
     assert!(said.is_empty(), "{said:?}");
     let (milk, plumber) = (
-        "id:AY2Z3x843egLbuHAQ5uRByriDAqMKbaQPVw9Nzq2eRMo",
-        "id:AQdKFJwDJUsE323DZTZVhBM2cCjyrGyKwkDaUxVhD6u3",
+        "id:2nJkdMfiFegmNPemVxGsnG7hZNaWt1vW59Ljf4LsC3sV",
+        "id:FGR5X2jSnCkobRto7DSwK1Xos8cFndG35iR1sLjnSz6R",
     );
     notebook
         .submit(&format!(r#"({milk} :todo/due "monday")"#))
