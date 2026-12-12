@@ -462,8 +462,8 @@ fn accepted_forms() -> Result<String> {
 async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
     // The todos `:todo/add` derives from the two `:todo/create`
     // invocations.
-    const MILK: &str = "id:AY2Z3x843egLbuHAQ5uRByriDAqMKbaQPVw9Nzq2eRMo";
-    const PLUMBER: &str = "id:AQdKFJwDJUsE323DZTZVhBM2cCjyrGyKwkDaUxVhD6u3";
+    const MILK: &str = "id:2nJkdMfiFegmNPemVxGsnG7hZNaWt1vW59Ljf4LsC3sV";
+    const PLUMBER: &str = "id:FGR5X2jSnCkobRto7DSwK1Xos8cFndG35iR1sLjnSz6R";
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook.submit(&accepted_forms()?).await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -474,8 +474,8 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/title ?x))").await?,
         [
-            format!(r#"(app.todo {PLUMBER} title: "Call the plumber")"#),
             format!(r#"(app.todo {MILK} title: "Buy milk")"#),
+            format!(r#"(app.todo {PLUMBER} title: "Call the plumber")"#),
         ]
     );
     assert_eq!(
@@ -488,8 +488,8 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/open {:title ?x}))").await?,
         [
-            format!(r#"(todo/open {PLUMBER} is: {{:title "Call the plumber"}})"#),
             format!(r#"(todo/open {MILK} is: {{:title "Buy milk"}})"#),
+            format!(r#"(todo/open {PLUMBER} is: {{:title "Call the plumber"}})"#),
         ]
     );
     assert_eq!(
@@ -516,8 +516,8 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
         )
         .await?,
         [
-            format!(r#"(todo/card {PLUMBER} is: {{:title "Call the plumber" :status :todo}})"#),
             format!(r#"(todo/card {MILK} is: {{:title "Buy milk" :status :todo}})"#),
+            format!(r#"(todo/card {PLUMBER} is: {{:title "Call the plumber" :status :todo}})"#),
         ]
     );
     // Marking the milk done takes it off what is open.
@@ -527,8 +527,8 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/status ?s))").await?,
         [
-            format!("(app.todo {PLUMBER} status: :todo)"),
             format!("(app.todo {MILK} status: :done)"),
+            format!("(app.todo {PLUMBER} status: :todo)"),
         ]
     );
     assert_eq!(
@@ -546,8 +546,8 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/title ?x))").await?,
         [
-            format!(r#"(app.todo {PLUMBER} title: "Call Mario")"#),
             format!(r#"(app.todo {MILK} title: "Buy milk")"#),
+            format!(r#"(app.todo {PLUMBER} title: "Call Mario")"#),
         ]
     );
     Ok(())

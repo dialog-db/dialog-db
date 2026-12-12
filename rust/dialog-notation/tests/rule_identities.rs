@@ -5,7 +5,11 @@
 //! `feat/notation-lists` at the merge of `feat/notation-engine`,
 //! `3d3eb404`, before the split was built). The notebook fixture's were
 //! recorded again when its domain was renamed to `xyz.example.notebook`:
-//! a rule's identity is of the names it reads and writes.
+//! a rule's identity is of the names it reads and writes. The todo
+//! fixture's two rules that make an entity with `(:id …)` were recorded
+//! again when `(:id …)` came to derive its entity as the engine's
+//! `entity/from` does, from the record of its parts: their bodies hold
+//! that derivation.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -132,9 +136,9 @@ const BEFORE: &[(&str, &[&str])] = &[
     (
         "todo",
         &[
-            "induce rule:7sdd48aZqzmGVRjV6WcL84oc9HD57BUE1WfbvBtK6CRK",
+            "induce rule:nwv8eF9XNBUnw47asWMyRkQNHMdxqDNJHrRxNJNGeD1",
             "induce rule:ACrMFz4JEFMo34bbERi1MZkQmviw1tGPZ5tqBtMTRb8Q",
-            "induce rule:2mScPQNuLZ9NpwS7MyJEujbAzW4HmnXYdbqKtcPWceqe",
+            "induce rule:wwQC1s65gDn9QGzd4E6PYBDMK2rNHsaqtWK8zzwinnx",
             "deduce rule:DVHu4o1tRJ6a6dYXnFc2nc8cQUjePjWWv5Drga5cDXtD",
         ],
     ),

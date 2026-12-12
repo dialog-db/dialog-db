@@ -1059,11 +1059,12 @@ async fn hinted_in<S: PeerSpace>(
 
 /// [`hinted`], each way, compiles, installs and derives: laid over a
 /// read, from the body the branch holds once the commit installing it
-/// lands, and nothing once a commit retracts it. A deduction is stored
-/// nowhere, so its head's layer places nothing: a read in any layer, or
-/// in a layer the body names or not, sees both things, as `main` reads
-/// every deductive head, a constant layer as well. An inductive head
-/// writes into the layer its body binds (`retract_assert_tests`).
+/// lands, and nothing once a commit retracts it. A head that spells a
+/// layer places what it derives in that layer, here the one its body
+/// binds for each thing: a read naming no layer sees both things, a read
+/// in `session:` only the thing whose head named `session:`, and a read
+/// in the control layer only the other. An inductive head writes into
+/// the layer its body binds too (`retract_assert_tests`).
 async fn hinted_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1111,10 +1112,14 @@ async fn hinted_scenario<S: PeerSpace>(
         } else {
             "installed"
         };
-        for layer in [None, Some(&own), Some(&control)] {
+        for (layer, expected) in [
+            (None, both.clone()),
+            (Some(&own), vec![here.clone()]),
+            (Some(&control), vec![there.clone()]),
+        ] {
             assert_eq!(
                 hinted_in(&stack, session, layer, laid).await?,
-                both,
+                expected,
                 "{hint:?} {at}: read in {layer:?}"
             );
         }
