@@ -477,19 +477,22 @@ impl<H: HtmlHost> HtmlMount<H> {
             {
                 return Ok((Some(element), Some(node.clone())));
             }
+            // The first row that repeat shows, in the order it shows them.
             let first = self
-                .rows
-                .range(parent_path.to_vec()..)
-                .take_while(|(held, _)| held.starts_with(parent_path))
-                .find(|(held, _)| {
-                    held.len() == path.len()
-                        && held.last().is_some_and(|last| {
-                            self.repeat(held)
-                                .is_ok_and(|other| other.at == repeat.at && other.slot == slot)
-                                && last.chain != step.chain
-                        })
-                })
-                .and_then(|(_, row)| row.elements.get(&Vec::new()).cloned());
+                .shown
+                .range((parent_path.to_vec(), 0)..=(parent_path.to_vec(), usize::MAX))
+                .filter(|((_, chain), _)| *chain != step.chain)
+                .find_map(|((_, chain), keys)| {
+                    let mut first = parent_path.to_vec();
+                    first.push(Step {
+                        chain: *chain,
+                        key: keys.first()?.clone(),
+                    });
+                    self.repeat(&first)
+                        .is_ok_and(|other| other.at == repeat.at && other.slot == slot)
+                        .then(|| self.rows.get(&first)?.elements.get(&Vec::new()).cloned())
+                        .flatten()
+                });
             if first.is_some() {
                 return Ok((Some(element), first));
             }
