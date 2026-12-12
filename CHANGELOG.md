@@ -30,6 +30,9 @@ What this changes for you:
 - A transaction that declares `memory:../x`, `memory:a/b` or
   `session:x` as a durable layer fails at the commit, and nothing is
   written. Through a stack or a bare branch, the result is the same.
+- So does a commit whose rules write such a declaration, a command's
+  rule asserting `(?layer :layer/type :branch)` from its payload: the
+  check runs again on what the rules derived, before anything is minted.
 - A channel's name is still checked when a stack opens, not at the
   commit.
 
@@ -89,8 +92,16 @@ What this changes for you:
   holds a JSON number exactly only up to 2^53.
 - `HtmlMount::restore` sets a fired control again as the data draws it;
   the page applier applies the first `Set` of an element after its event
-  was sent whole, focused or not, so a control does not keep what was
-  typed or ticked when the event changed nothing it shows.
+  was sent whole, focused or not, while the control still holds what it
+  sent, so a control does not keep what was typed or ticked when the
+  event changed nothing it shows, and what was typed after the event
+  stays. The event is forgotten once its answer was applied: the page's
+  `fire` gives back a promise that settles then. A select's `value` is
+  set as an input's is.
+- The page applier gives `connect(root, transport, said)`, a page kept
+  from a host's stream that sends one request at a time, each from where
+  the last answer left it: two events of one turn are never refused as
+  behind, and a page is never drawn again for them.
 - On the value path, a view's markup read as a value, a handler that
   reads its event or gives options binds nothing, and nothing says so.
   Read such a view through its plan.

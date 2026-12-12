@@ -75,11 +75,13 @@ fn sorted(html: &str) -> String {
     out
 }
 
-/// `html`, attributes sorted ([`sorted`]), with the children of every
-/// element in one order, so two drawings that hold the same rows in
-/// another order are equal. Void elements (`input`) hold nothing.
-fn unordered(html: &str) -> String {
-    fn node(rest: &mut &str) -> Option<String> {
+/// `html`, attributes sorted ([`sorted`]), with the children of each
+/// element whose start tag is `rows` in one order, so two drawings that
+/// hold that repeat's rows in another order are equal. Every other
+/// element's children keep their order. Void elements (`input`) hold
+/// nothing.
+fn unordered(html: &str, rows: &str) -> String {
+    fn node(rest: &mut &str, rows: &str) -> Option<String> {
         if rest.is_empty() || rest.starts_with("</") {
             return None;
         }
@@ -100,10 +102,12 @@ fn unordered(html: &str) -> String {
             return Some(open);
         }
         let mut children = Vec::new();
-        while let Some(child) = node(rest) {
+        while let Some(child) = node(rest, rows) {
             children.push(child);
         }
-        children.sort();
+        if open == rows {
+            children.sort();
+        }
         let end = format!("</{name}>");
         if rest.starts_with(&end) {
             *rest = &rest[end.len()..];
@@ -113,7 +117,7 @@ fn unordered(html: &str) -> String {
     let sorted = sorted(html);
     let mut rest = sorted.as_str();
     let mut all = Vec::new();
-    while let Some(one) = node(&mut rest) {
+    while let Some(one) = node(&mut rest, rows) {
         all.push(one);
     }
     all.concat()
@@ -238,8 +242,9 @@ impl<'a, E: dialog_notation::apply::Writer> Both<'a, E> {
                 }
             }
         }
+        // Every drawing the rule derives, none merged: a page derived
+        // twice is two, and the plan draws one.
         drawn.sort();
-        drawn.dedup();
         Ok(drawn)
     }
 
@@ -257,12 +262,12 @@ impl<'a, E: dialog_notation::apply::Writer> Both<'a, E> {
 
     /// Both drawings agree, now, each with every element's attributes in
     /// one order (a record's members have none, and the value path writes
-    /// them sorted), and where `order` is [`Order::Free`], every element's
-    /// children in one order too.
+    /// them sorted), and where `order` is [`Order::Free`], the rows of the
+    /// one repeat it names in one order too.
     async fn agree(&mut self, step: &str, order: Order) -> Result<()> {
         let shape = |html: &String| match order {
             Order::Kept => sorted(html),
-            Order::Free => unordered(html),
+            Order::Free(rows) => unordered(html, rows),
         };
         let mounted: Vec<String> = self.mounted().await?.iter().map(shape).collect();
         let derived: Vec<String> = self.derived().await?.iter().map(shape).collect();
@@ -287,13 +292,21 @@ enum Order {
     /// They must: the rows are known by a keyed read, which orders them
     /// both ways.
     Kept,
-    /// They need not. The rule orders rows of no keyed read by the row's
-    /// markup value and the plan by the row's entity: a known
-    /// disagreement (`it_orders_unkeyed_rows_apart`), which the general
-    /// design closes with an order value apart from identity
-    /// (`design/views/differential-subscriptions.md`).
-    Free,
+    /// The rows of the repeat under the element whose start tag is this,
+    /// attributes sorted, need not. The rule orders rows of no keyed read
+    /// by the row's markup value and the plan by the row's entity: a
+    /// known disagreement (`it_orders_unkeyed_rows_apart`), which the
+    /// general design closes with an order value apart from identity
+    /// (`design/views/differential-subscriptions.md`). Everything else
+    /// keeps its order.
+    Free(&'static str),
 }
+
+/// The start tag of the todo list's rows.
+const TODO_ROWS: &str = r#"<ul class="todo-list">"#;
+
+/// The start tag of the item list's rows.
+const ITEM_ROWS: &str = r#"<ul class="items">"#;
 
 /// `notebook`'s view `relation` of `subject`, kept both ways from no
 /// data over the steps, each a `(label, notation)`: the two agree before
@@ -344,7 +357,14 @@ const ITEM_STEPS: [(&str, &str); 6] = [
 
 #[dialog_common::test]
 async fn it_keeps_a_list_as_its_rule_derives_it() -> Result<()> {
-    conforms(ITEMS, ":app/list", "app:main", &ITEM_STEPS, Order::Free).await
+    conforms(
+        ITEMS,
+        ":app/list",
+        "app:main",
+        &ITEM_STEPS,
+        Order::Free(ITEM_ROWS),
+    )
+    .await
 }
 
 /// Rows of no keyed read are ordered apart: by the row's markup value in
@@ -358,9 +378,9 @@ async fn it_orders_unkeyed_rows_apart() -> Result<()> {
     let main = repo.branch("main").open().perform(&env).await?;
     let stack = main.stack().perform(&env).await?;
     let mut both = Both::open(stack, ITEMS, ":app/list", "app:main", &env).await?;
-    both.change("several rows", ITEM_STEPS[0].1, Order::Free)
+    both.change("several rows", ITEM_STEPS[0].1, Order::Free(ITEM_ROWS))
         .await?;
-    both.change("several rows", ITEM_STEPS[1].1, Order::Free)
+    both.change("several rows", ITEM_STEPS[1].1, Order::Free(ITEM_ROWS))
         .await?;
     let mounted = both.mounted().await?;
     let derived = both.derived().await?;
@@ -433,7 +453,7 @@ async fn it_keeps_the_layered_list_as_its_rule_derives_it() -> Result<()> {
         ":todo/list",
         "cfg:sidebar",
         &LAYERED_STEPS,
-        Order::Free,
+        Order::Free(TODO_ROWS),
     )
     .await
 }
@@ -445,7 +465,7 @@ async fn it_keeps_the_layered_page_as_its_rule_derives_it() -> Result<()> {
         ":todo/page",
         "cfg:sidebar",
         &LAYERED_STEPS,
-        Order::Free,
+        Order::Free(TODO_ROWS),
     )
     .await
 }

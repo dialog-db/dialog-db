@@ -70,11 +70,20 @@ function focused(element) {
 export function mount(root, fire) {
   const nodes = new Map();
   const listeners = new Map();
-  // Each element whose event was sent and not yet answered: the next Set
-  // of it is the host's answer, what the data says the control holds,
-  // and is applied whole even where the element is focused, so what was
-  // typed or ticked does not outlive an event that changed nothing.
-  const answering = new Set();
+  // Each element whose event was sent and not yet answered, with what the
+  // control held when it fired: a Set of it is the host's answer, what the
+  // data says the control holds, and is applied whole even where the
+  // element is focused, so what was typed or ticked does not outlive an
+  // event that changed nothing. Only while the control still holds what
+  // was sent: what was typed after the event is the person's. The entry
+  // goes once the event's answer has been applied, whatever it held, so
+  // it never makes a later Set clobber typing.
+  const answering = new Map();
+
+  /** What a control holds now, as an answering Set compares it. */
+  function held(element) {
+    return { value: element.value, checked: element.checked };
+  }
 
   function bind(id, element, events) {
     for (const [kind, listener] of listeners.get(id) || []) {
@@ -84,11 +93,19 @@ export function mount(root, fire) {
       const listener = (event) => {
         if (binding.prevent_default) event.preventDefault();
         if (binding.stop_propagation) event.stopPropagation();
-        answering.add(element);
-        fire({
+        const entry = { sent: held(element) };
+        answering.set(element, entry);
+        const answered = fire({
           binding: binding.binding,
           data: binding.reads.map((each) => datum(read(event, each))),
         });
+        // The page's `fire` gives back what settles once the event's
+        // answer was applied; one that gives back nothing is answered at
+        // once, by the ops that follow in this turn or none.
+        const done = () => {
+          if (answering.get(element) === entry) answering.delete(element);
+        };
+        Promise.resolve(answered).then(done, done);
       };
       element.addEventListener(binding.kind, listener);
       return [binding.kind, listener];
@@ -101,11 +118,15 @@ export function mount(root, fire) {
       if (value === null) element.removeAttribute(name);
       else element.setAttribute(name, value);
     }
-    if (!answering.delete(element) && focused(element)) return;
+    const entry = answering.get(element);
+    if (entry) answering.delete(element);
+    const unchanged =
+      !!entry && entry.sent.value === element.value && entry.sent.checked === element.checked;
+    if (!unchanged && focused(element)) return;
     const tag = element.tagName;
     const has = (name) => given.some(([held, value]) => held === name && value !== null);
     const value = given.find(([held]) => held === "value");
-    if ((tag === "INPUT" || tag === "TEXTAREA") && value) {
+    if ((tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") && value) {
       element.value = value[1] === null ? "" : value[1];
     }
     if (tag === "INPUT" && given.some(([held]) => held === "checked")) {
@@ -167,6 +188,7 @@ export function mount(root, fire) {
       if ("Begin" in op) {
         nodes.clear();
         listeners.clear();
+        answering.clear();
         root.replaceChildren();
       } else if ("Create" in op) {
         create(op.Create.id, op.Create.node);
@@ -183,4 +205,77 @@ export function mount(root, fire) {
   }
 
   return { apply };
+}
+
+/**
+ * A page kept from a host's stream of ops: an applier mounted on `root`,
+ * and where the page stands in the stream, the stream's nonce and how
+ * many of its ops it applied. Every request, a poll, a fired event or a
+ * send, goes one at a time, each once the answer to the one before was
+ * applied, and says where the page stands when it goes: two events fired
+ * in one turn are sent one after the other, the second from where the
+ * first's answer left the page, never both from where the page stood
+ * before either.
+ *
+ * `transport(path, body)` gives back `{status, json}` for the request:
+ * `/ops`, `/fired` or `/send`, with `{nonce, after, …}`. `said(text)`
+ * shows why a request was refused, `""` to clear it.
+ *
+ *   const page = connect(root, transport, said);
+ *   page.poll(); page.post("/send", { source });
+ */
+export function connect(root, transport, said) {
+  // The nonce is text, as it is sent: a number past 2^53 would not be
+  // held exactly.
+  let nonce = "0";
+  let after = 0;
+  let queue = Promise.resolve();
+
+  function take(since) {
+    // Ops that start the stream again put the page back; others only where
+    // they follow what it applied. Older or other ops are never applied.
+    if (since.from === 0) {
+      nonce = since.nonce;
+      after = 0;
+    } else if (since.nonce !== nonce || since.from !== after) {
+      return;
+    }
+    page.apply(since.ops);
+    after += since.ops.length;
+  }
+
+  function answer(response) {
+    if (response.status === 204) return;
+    if (response.status === 409) {
+      said(response.json.refused);
+      take(response.json.since);
+      return;
+    }
+    if (response.status < 200 || response.status >= 300) {
+      said(String(response.json));
+      return;
+    }
+    take(response.json);
+  }
+
+  /** `task` once every request before it is answered. */
+  function serial(task) {
+    const run = queue.then(task);
+    queue = run.catch((error) => said(String(error)));
+    return queue;
+  }
+
+  function post(path, body) {
+    return serial(async () => {
+      said("");
+      answer(await transport(path, { nonce, after, ...body }));
+    });
+  }
+
+  function poll() {
+    return serial(async () => answer(await transport("/ops", { nonce, after })));
+  }
+
+  const page = mount(root, (fired) => post("/fired", { fired }));
+  return { post, poll, settled: () => queue, at: () => ({ nonce, after }) };
 }

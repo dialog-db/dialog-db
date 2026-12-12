@@ -60,7 +60,7 @@ mod native {
     use serde_json::{Value as JsonValue, json};
     use tokio::sync::{mpsc, oneshot};
 
-    use super::host::{At, Host, HostError, Since};
+    use super::host::{At, Host, Since};
 
     /// The notebook this example hosts. The host reads nothing else of it.
     const DOCUMENT: &str = include_str!("../../tests/fixtures/layered-todo.clj");
@@ -205,22 +205,10 @@ mod native {
                 Ask::Fired(at, fired) => (at, host.fire(at, &fired, &env).await),
                 Ask::Notation(at, source) => (at, host.send(&source, &env).await),
             };
-            // A write that landed is no refusal, even where the view could
-            // not be kept after it: the page is sent the stream again.
-            let (refused, restart) = match done {
-                Ok(_) => (None, false),
-                Err(error) => match error.downcast_ref::<HostError>() {
-                    Some(HostError::Unkept(_)) => (None, true),
-                    _ => (Some(format!("{error:#}")), true),
-                },
-            };
-            // A refused page is sent the stream from its start: what it
-            // shows is put back as the notebook holds it.
-            let answered = match restart {
-                true => host.since(0, 0),
-                false => host.since(at.nonce, at.after),
-            };
-            let _ = reply.send((answered, refused));
+            // The ops the page has not applied, and why it was refused:
+            // a refused control is put back by ops of the stream, never
+            // by drawing the page again (`Host::answer`).
+            let _ = reply.send(host.answer(at, &done));
         }
         Ok(())
     }

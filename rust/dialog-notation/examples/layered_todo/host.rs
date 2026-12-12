@@ -76,6 +76,10 @@ pub enum HostError {
     /// nor started again from the data: what was said. The write stands;
     /// the page is not told it was refused.
     Unkept(String),
+    /// The view is not kept: it could not be started again after a
+    /// change, nor since. No event is taken until it is, since one would
+    /// be built from rows the data may no longer hold.
+    Stopped(String),
 }
 
 impl std::fmt::Display for HostError {
@@ -99,6 +103,10 @@ impl std::fmt::Display for HostError {
             ),
             HostError::Event(refused) => write!(f, "{refused}"),
             HostError::Unkept(said) => write!(f, "written, and the view was not kept: {said}"),
+            HostError::Stopped(said) => write!(
+                f,
+                "the view is not kept, and no event is taken until it is: {said}"
+            ),
             HostError::Unsendable(error) => write!(f, "{error}"),
         }
     }
@@ -210,6 +218,30 @@ pub struct Host {
     /// How many ops past what it started with the stream holds before
     /// it is started again ([`LIMIT`]).
     limit: usize,
+    /// Why the view is not kept, where it could not be started again:
+    /// no event is taken until it is ([`HostError::Stopped`]).
+    stopped: Option<String>,
+    /// Failures a test asks for ([`Host::fail`]).
+    faults: Faults,
+}
+
+/// Failures a test injects, each counted down as it is spent: the host
+/// cannot otherwise be made to fail once a commit landed.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Faults {
+    /// How many of the next steps of the view fail.
+    pub step: usize,
+    /// How many of the next starts of the stream fail.
+    pub restart: usize,
+    /// How many of the next puttings back of a fired control fail.
+    pub restore: usize,
+}
+
+/// Spend one of `count`: whether it was there to spend.
+fn spend(count: &mut usize) -> bool {
+    let there = *count > 0;
+    *count = count.saturating_sub(1);
+    there
 }
 
 /// How many ops past its first drawing a stream holds before the host
@@ -278,7 +310,20 @@ impl Host {
             drawn: log.len(),
             log,
             limit: LIMIT,
+            stopped: None,
+            faults: Faults::default(),
         })
+    }
+
+    /// Make the next steps of the view, or starts of the stream, fail as
+    /// `faults` says: a test's seam into what follows a landed commit.
+    pub fn fail(&mut self, faults: Faults) {
+        self.faults = faults;
+    }
+
+    /// Why the view is not kept, where it is not.
+    pub fn stopped(&self) -> Option<&str> {
+        self.stopped.as_deref()
     }
 
     /// The branch the notebook is kept on.
@@ -294,6 +339,11 @@ impl Host {
     /// How many ops the stream holds: the place of the next.
     pub fn len(&self) -> usize {
         self.log.len()
+    }
+
+    /// The ops of the stream from the place `from` on.
+    pub fn log_after(&self, from: usize) -> &[WireOp] {
+        self.log.get(from..).unwrap_or_default()
     }
 
     /// Whether the stream holds no op; never, since it starts with
@@ -334,7 +384,15 @@ impl Host {
     /// again from the view as it stands instead, and the ops are its new
     /// stream, from its `Begin`.
     pub async fn step<E: Writer>(&mut self, env: &E) -> Result<Vec<WireOp>> {
-        let ops = match self.kept.step(env).await {
+        if self.stopped.is_some() {
+            self.restart(env).await?;
+            return Ok(self.log.clone());
+        }
+        let stepped = match spend(&mut self.faults.step) {
+            true => Err(anyhow::anyhow!("a step failed, as a test asked")),
+            false => self.kept.step(env).await,
+        };
+        let ops = match stepped {
             Ok(ops) => ops,
             Err(_) => {
                 self.restart(env).await?;
@@ -355,18 +413,74 @@ impl Host {
     /// follow a change. A page holding the stream before is sent the new
     /// one from its start, and an event from it is refused as of another
     /// stream.
+    ///
+    /// Where it cannot be started, the stream is stopped: its nonce moves
+    /// on, so no page takes it for the one it holds, and no event is taken
+    /// ([`HostError::Stopped`]) until a later start succeeds. Every step
+    /// and every request tries again.
     pub async fn restart<E: Writer>(&mut self, env: &E) -> Result<()> {
+        match self.start(env).await {
+            Ok((kept, log)) => {
+                self.drawn = log.len();
+                self.log = log;
+                self.kept = kept;
+                self.stopped = None;
+                self.nonce = self.nonce.wrapping_add(1).max(nonce());
+                Ok(())
+            }
+            Err(error) => {
+                if self.stopped.is_none() {
+                    self.nonce = self.nonce.wrapping_add(1).max(nonce());
+                }
+                self.stopped = Some(format!("{error:#}"));
+                Err(error)
+            }
+        }
+    }
+
+    /// The view kept anew, and its drawing from nothing.
+    async fn start<E: Writer>(&mut self, env: &E) -> Result<(Kept, Vec<WireOp>)> {
+        if spend(&mut self.faults.restart) {
+            anyhow::bail!("a start failed, as a test asked");
+        }
         let mut kept = Kept::new(&self.stack, self.plan.clone())?;
-        self.log = kept.step(env).await?;
-        self.drawn = self.log.len();
-        self.kept = kept;
-        self.nonce = self.nonce.wrapping_add(1).max(nonce());
+        let log = kept.step(env).await?;
+        Ok((kept, log))
+    }
+
+    /// Start the stream again where it is stopped: a request is answered
+    /// from a kept view or refused as [`HostError::Stopped`].
+    async fn kept<E: Writer>(&mut self, env: &E) -> Result<(), HostError> {
+        if self.stopped.is_some() {
+            self.restart(env)
+                .await
+                .map_err(|error| HostError::Stopped(format!("{error:#}")))?;
+        }
         Ok(())
+    }
+
+    /// What a page standing `at` is answered after a request `done`: the
+    /// ops it has not applied, and why the request was refused, where it
+    /// was. A write that landed is no refusal, even where the view could
+    /// not be kept after it. A page on this stream is sent the ops after
+    /// what it applied, never the stream from its start: a refused event's
+    /// control was put back by ops of the stream ([`Host::fire`]). A page
+    /// of another stream is sent this one from its `Begin`.
+    pub fn answer<T>(&self, at: At, done: &Result<T>) -> (Since, Option<String>) {
+        let refused = match done {
+            Ok(_) => None,
+            Err(error) => match error.downcast_ref::<HostError>() {
+                Some(HostError::Unkept(_)) => None,
+                _ => Some(format!("{error:#}")),
+            },
+        };
+        (self.since(at.nonce, at.after), refused)
     }
 
     /// Stage `text`, notation, through the stack, commit it, and add the
     /// ops of what it changed; those ops.
     pub async fn send<E: Writer>(&mut self, text: &str, env: &E) -> Result<Vec<WireOp>> {
+        self.kept(env).await?;
         let checked = checked(&mut self.analyzer, text)?;
         self.commit(&checked, env).await
     }
@@ -422,6 +536,9 @@ impl Host {
     /// this one ([`HostError::Behind`]), where the binding has ended or
     /// was never issued, or where the page read other than it asks.
     pub fn handler(&self, at: At, fired: &Fired) -> Result<Syntax, HostError> {
+        if let Some(stopped) = &self.stopped {
+            return Err(HostError::Stopped(stopped.clone()));
+        }
         if at.nonce != self.nonce {
             return Err(HostError::Stream {
                 held: at.nonce,
@@ -445,14 +562,40 @@ impl Host {
     /// data draws it, so a control keeps no text or tick the data does
     /// not hold: the page applies that `Set` whole, focused or not
     /// (`dialog_html::wire`).
+    ///
+    /// A refused event's control is put back the same way, by ops of the
+    /// stream a page on it applies next ([`Host::answer`]), never by the
+    /// stream from its start. Once the commit landed nothing is a
+    /// refusal: where the control cannot be put back, the stream is
+    /// started again, and where that fails too the error is
+    /// [`HostError::Unkept`].
     pub async fn fire<E: Writer>(&mut self, at: At, fired: &Fired, env: &E) -> Result<Vec<WireOp>> {
-        let send = self.handler(at, fired)?;
+        self.kept(env).await?;
+        let send = match self.handler(at, fired) {
+            Ok(send) => send,
+            Err(refused) => {
+                if at.nonce == self.nonce {
+                    self.put_back(fired);
+                }
+                return Err(refused.into());
+            }
+        };
         let checked = check_trees(&mut self.analyzer, vec![send]);
         if let Some(refused) = checked.refusals().next() {
+            self.put_back(fired);
             return Err(HostError::Refused(refused.message.clone()).into());
         }
         let nonce = self.nonce;
-        let mut ops = self.commit(&checked, env).await?;
+        let mut ops = match self.commit(&checked, env).await {
+            Ok(ops) => ops,
+            Err(error) => {
+                if error.downcast_ref::<HostError>().is_none() && self.nonce == nonce {
+                    // Refused before it landed: nothing was written.
+                    self.put_back(fired);
+                }
+                return Err(error);
+            }
+        };
         if self.nonce != nonce {
             return Ok(ops);
         }
@@ -464,13 +607,38 @@ impl Host {
                 _ => false,
             })
         };
-        if element.is_some_and(|id| !touched(id))
-            && self.kept.html.restore(fired.binding)?.is_some()
-        {
-            let restored = self.kept.html.host_mut().take();
-            self.log.extend(restored.iter().cloned());
-            ops.extend(restored);
+        if element.is_some_and(|id| !touched(id)) {
+            let restored = match spend(&mut self.faults.restore) {
+                true => Err(dialog_html::HtmlError::Host(
+                    "putting back failed, as a test asked".into(),
+                )),
+                false => self.kept.html.restore(fired.binding),
+            };
+            match restored {
+                Ok(_) => {
+                    let restored = self.kept.html.host_mut().take();
+                    self.log.extend(restored.iter().cloned());
+                    ops.extend(restored);
+                }
+                Err(_) => {
+                    return match self.restart(env).await {
+                        Ok(()) => Ok(self.log.clone()),
+                        Err(error) => Err(HostError::Unkept(format!("{error:#}")).into()),
+                    };
+                }
+            }
         }
         Ok(ops)
+    }
+
+    /// The control of `fired` set again as the data draws it, by ops added
+    /// to the stream: what a refused event leaves of what was typed or
+    /// ticked. Nothing where its binding no longer stands, or it cannot be
+    /// drawn: the page keeps what it shows.
+    fn put_back(&mut self, fired: &Fired) {
+        if let Ok(Some(_)) = self.kept.html.restore(fired.binding) {
+            let restored = self.kept.html.host_mut().take();
+            self.log.extend(restored);
+        }
     }
 }

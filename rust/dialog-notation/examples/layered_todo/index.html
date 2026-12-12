@@ -9,7 +9,8 @@
       from the ops the server streams: each change is the ops of what it
       changed, so nothing is drawn again and what is being typed stays.
       The page holds where it stands in the stream, applies only the ops
-      that follow, and sends back each control used. It knows nothing of
+      that follow, and sends back each control used, one request at a
+      time, each from where the last answer left it. It knows nothing of
       what the notebook is about: how it looks is the notebook's own
       stylesheet, served at /notebook.css.
     -->
@@ -35,71 +36,45 @@
       </form>
     </details>
     <script type="module">
-      import { mount } from "/applier.js";
+      import { connect } from "/applier.js";
 
       const refused = document.getElementById("refused");
-      // Where the page stands: the stream's nonce, and how many of its
-      // ops it applied. A page that holds nothing is sent every op. The
-      // nonce is text, as it is sent: a number past 2^53 would not be
-      // held exactly.
-      let nonce = "0";
-      let after = 0;
 
-      function take(since) {
-        // Ops that start the stream again put the page back; others only
-        // where they follow what it applied. Older or other ops are
-        // never applied.
-        if (since.from === 0) {
-          nonce = since.nonce;
-          after = 0;
-        } else if (since.nonce !== nonce || since.from !== after) {
-          return;
-        }
-        page.apply(since.ops);
-        after += since.ops.length;
+      // One request to the host: a poll is a GET of the ops after where
+      // the page stands, anything else a POST of what it says.
+      async function transport(path, body) {
+        const response =
+          path === "/ops"
+            ? await fetch(`/ops?nonce=${body.nonce}&after=${body.after}`)
+            : await fetch(path, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify(body),
+              });
+        const json =
+          response.status === 204
+            ? null
+            : response.ok || response.status === 409
+              ? await response.json()
+              : await response.text();
+        return { status: response.status, json };
       }
 
-      async function answer(response) {
-        if (response.status === 204) return;
-        if (response.status === 409) {
-          const said = await response.json();
-          refused.textContent = said.refused;
-          take(said.since);
-          return;
-        }
-        if (!response.ok) {
-          refused.textContent = await response.text();
-          return;
-        }
-        take(await response.json());
-      }
-
-      async function post(path, body) {
-        refused.textContent = "";
-        await answer(
-          await fetch(path, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ nonce, after, ...body }),
-          }),
-        );
-      }
-
-      const page = mount(document.getElementById("app"), (fired) => post("/fired", { fired }));
+      // Every request goes one at a time, each from where the answer to
+      // the one before left the page (`connect` in the applier).
+      const page = connect(document.getElementById("app"), transport, (text) => {
+        refused.textContent = text;
+      });
 
       document.getElementById("command").addEventListener("submit", async (event) => {
         event.preventDefault();
         const field = event.target.elements.source;
-        await post("/send", { source: field.value });
+        await page.post("/send", { source: field.value });
         if (!refused.textContent) field.value = "";
       });
 
       async function poll() {
-        try {
-          await answer(await fetch(`/ops?nonce=${nonce}&after=${after}`));
-        } catch (error) {
-          refused.textContent = String(error);
-        }
+        await page.poll();
         setTimeout(poll, 1000);
       }
       poll();

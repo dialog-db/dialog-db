@@ -1015,17 +1015,230 @@ extern "C" {
     /// `apply(ops)`, throwing on a stream it refuses.
     #[wasm_bindgen(method, catch)]
     fn apply(this: &Applier, ops: &JsValue) -> Result<(), JsValue>;
+
+    /// A page kept from a host's stream.
+    type Connected;
+
+    /// `connect(root, transport, said)`.
+    #[wasm_bindgen(js_name = connect)]
+    fn connect_page(
+        root: &Element,
+        transport: &js_sys::Function,
+        said: &js_sys::Function,
+    ) -> Connected;
+
+    /// Ask for the ops after where the page stands.
+    #[wasm_bindgen(method)]
+    fn poll(this: &Connected) -> js_sys::Promise;
+
+    /// Settles once every request made so far is answered.
+    #[wasm_bindgen(method)]
+    fn settled(this: &Connected) -> js_sys::Promise;
 }
 
 #[wasm_bindgen::prelude::wasm_bindgen(inline_js = "
 export function plain(kind) { return new Event(kind, { cancelable: true, bubbles: true }); }
 export function custom(kind, detail) { return new CustomEvent(kind, { detail, cancelable: true }); }
+export function scripted(replies) {
+  const posted = [];
+  let next = 0;
+  return {
+    transport: (path, body) => {
+      posted.push([path, JSON.parse(JSON.stringify(body))]);
+      const reply = replies[next++];
+      return new Promise((resolve) => setTimeout(() => resolve(reply), 0));
+    },
+    posted: () => JSON.stringify(posted),
+  };
+}
 ")]
 extern "C" {
     /// An event of `kind`, cancelable, that bubbles.
     fn plain(kind: &str) -> web_sys::Event;
     /// A custom event of `kind` whose `detail` is `detail`.
     fn custom(kind: &str, detail: &JsValue) -> web_sys::Event;
+
+    /// A host that answers each request with the next of `replies`, a
+    /// turn later, and records what was asked.
+    type Scripted;
+    fn scripted(replies: &JsValue) -> Scripted;
+    #[wasm_bindgen(method, getter)]
+    fn transport(this: &Scripted) -> js_sys::Function;
+    /// Each request asked, `[path, body]`, as JSON.
+    #[wasm_bindgen(method)]
+    fn posted(this: &Scripted) -> String;
+}
+
+/// A text input and a checkbox, each bound to its `change`: the first
+/// five ops of a stream.
+fn bound(tag: &str, attributes: serde_json::Value, binding: u32, read: &str) -> serde_json::Value {
+    serde_json::json!({ "Element": {
+        "tag": tag,
+        "attributes": attributes,
+        "events": [{
+            "kind": "change",
+            "binding": binding,
+            "reads": [{ "Target": read }],
+            "prevent_default": false,
+            "stop_propagation": false
+        }]
+    } })
+}
+
+/// [`bound`]'s text input, of `value`.
+fn title_of(value: &str) -> serde_json::Value {
+    bound("input", serde_json::json!([["value", value]]), 1, "Value")
+}
+
+fn two_controls() -> serde_json::Value {
+    serde_json::json!([
+        { "Begin": { "version": 3 } },
+        { "Create": { "id": 0, "node": title_of("") } },
+        { "Create": { "id": 1, "node": bound("input", serde_json::json!([["type", "checkbox"]]), 2, "Checked") } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+        { "Place": { "id": 1, "parent": null, "before": null } },
+    ])
+}
+
+/// Two events fired in one turn, a title changed and a box ticked, are
+/// sent one after the other: the second once the first's answer was
+/// applied, from where that answer left the page. A host never sees the
+/// second from where the page stood before the first, so it never refuses
+/// it as behind, and the page is never drawn again from a `Begin`: the
+/// elements stay the ones the page holds.
+#[wasm_bindgen_test]
+async fn it_sends_two_events_of_one_turn_one_after_the_other() -> Result<(), JsValue> {
+    let (_, root) = mount_root()?;
+    let replies = serde_json::json!([
+        { "status": 200, "json": { "nonce": "7", "from": 0, "ops": two_controls() } },
+        { "status": 200, "json": { "nonce": "7", "from": 5, "ops": [
+            { "Set": { "id": 0, "node": element("input", serde_json::json!([["value", "typed"]])) } }
+        ] } },
+        { "status": 200, "json": { "nonce": "7", "from": 6, "ops": [
+            { "Set": { "id": 1, "node": element("input", serde_json::json!([["type", "checkbox"], ["checked", ""]])) } }
+        ] } },
+    ]);
+    let host = scripted(&js_sys::JSON::parse(&replies.to_string())?);
+    let said = Posted::default();
+    let heard = said.clone();
+    let say = wasm_bindgen::closure::Closure::<dyn FnMut(JsValue)>::new(move |text: JsValue| {
+        if let Some(text) = text.as_string().filter(|text| !text.is_empty()) {
+            heard.borrow_mut().push(serde_json::Value::String(text));
+        }
+    });
+    let page = connect_page(&root, &host.transport(), say.as_ref().unchecked_ref());
+    wasm_bindgen_futures::JsFuture::from(page.poll()).await?;
+    let title: HtmlInputElement = root
+        .query_selector("input:not([type])")?
+        .ok_or("the title")?
+        .dyn_into()?;
+    let checkbox: HtmlInputElement = root
+        .query_selector("input[type=checkbox]")?
+        .ok_or("the box")?
+        .dyn_into()?;
+    title.set_value("typed");
+    title.dispatch_event(&plain("change"))?;
+    checkbox.set_checked(true);
+    checkbox.dispatch_event(&plain("change"))?;
+    wasm_bindgen_futures::JsFuture::from(page.settled()).await?;
+    let posted: serde_json::Value = serde_json::from_str(&host.posted()).map_err(failed)?;
+    let posted = posted.as_array().ok_or("posted")?;
+    assert_eq!(posted.len(), 3, "a poll and two events: {posted:?}");
+    assert_eq!(posted[1][0], "/fired");
+    assert_eq!(
+        posted[1][1]["after"], 5,
+        "the first from where the poll left it"
+    );
+    assert_eq!(posted[1][1]["fired"]["binding"], 1);
+    assert_eq!(posted[2][0], "/fired");
+    assert_eq!(
+        posted[2][1]["after"], 6,
+        "the second from where the first's answer left it"
+    );
+    assert_eq!(posted[2][1]["fired"]["binding"], 2);
+    assert!(
+        said.borrow().is_empty(),
+        "nothing refused: {:?}",
+        said.borrow()
+    );
+    assert!(
+        title.is_connected() && checkbox.is_connected(),
+        "the same elements: nothing drawn again"
+    );
+    assert_eq!(title.value(), "typed");
+    assert!(checkbox.checked());
+    root.remove();
+    Ok(())
+}
+
+/// An answer to a change of a focused text input is applied only while
+/// the input still holds what was sent: what was typed after the event,
+/// before its answer, is the person's and stays. Holding what was sent,
+/// it is set as the answer says.
+#[wasm_bindgen_test]
+fn it_keeps_what_was_typed_after_an_event_its_answer_would_overwrite() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    page.apply(two_controls())?;
+    let input: HtmlInputElement = page.at("input:not([type])")?.dyn_into()?;
+    input.focus()?;
+    input.set_value("abc");
+    input.dispatch_event(&plain("change"))?;
+    input.set_value("abcd");
+    page.apply(serde_json::json!([{ "Set": { "id": 0, "node": title_of("abc") } }]))?;
+    assert_eq!(input.value(), "abcd", "typed after the event: kept");
+    // Holding what it sent, the answer sets it, focused as it is.
+    input.set_value("xyz");
+    input.dispatch_event(&plain("change"))?;
+    page.apply(serde_json::json!([{ "Set": { "id": 0, "node": title_of("Xyz") } }]))?;
+    assert_eq!(input.value(), "Xyz", "the answer, as the data says");
+    Ok(())
+}
+
+/// An event whose answer set nothing leaves nothing behind: once the
+/// answer was applied, a later Set of the input, someone typing in it,
+/// leaves what they typed, as it would had the event never fired.
+#[wasm_bindgen_test]
+async fn it_forgets_an_event_once_its_answer_was_applied() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    page.apply(two_controls())?;
+    let input: HtmlInputElement = page.at("input:not([type])")?.dyn_into()?;
+    input.focus()?;
+    input.set_value("mine");
+    input.dispatch_event(&plain("change"))?;
+    // The page's `fire` here answers at once: the answer set nothing.
+    wasm_bindgen_futures::JsFuture::from(js_sys::Promise::resolve(&JsValue::NULL)).await?;
+    page.apply(serde_json::json!([
+        { "Set": { "id": 0, "node": element("input", serde_json::json!([["value", "theirs"]])) } }
+    ]))?;
+    assert_eq!(
+        input.value(),
+        "mine",
+        "a focused input keeps what was typed"
+    );
+    Ok(())
+}
+
+/// A select is set to the value a Set gives it, as an input is: what a
+/// host puts back of a choice the data did not take.
+#[wasm_bindgen_test]
+fn it_sets_a_selects_value() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 3 } },
+        { "Create": { "id": 0, "node": element("select", serde_json::json!([])) } },
+        { "Create": { "id": 1, "node": element("option", serde_json::json!([["value", "a"]])) } },
+        { "Create": { "id": 2, "node": element("option", serde_json::json!([["value", "b"]])) } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+        { "Place": { "id": 1, "parent": 0, "before": null } },
+        { "Place": { "id": 2, "parent": 0, "before": null } },
+    ]))?;
+    let select: web_sys::HtmlSelectElement = page.at("select")?.dyn_into()?;
+    assert_eq!(select.value(), "a");
+    page.apply(serde_json::json!([
+        { "Set": { "id": 0, "node": element("select", serde_json::json!([["value", "b"]])) } }
+    ]))?;
+    assert_eq!(select.value(), "b");
+    Ok(())
 }
 
 /// The JSON a page posts of what it was handed.

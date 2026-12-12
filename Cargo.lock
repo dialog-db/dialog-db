@@ -1598,6 +1598,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wasm-bindgen-test",
  "web-sys",
 ]

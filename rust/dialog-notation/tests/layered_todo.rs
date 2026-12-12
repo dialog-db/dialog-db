@@ -395,6 +395,19 @@ impl<'a, E: Writer> Session<'a, E> {
 
     /// Add a todo through the add form, typed `title` at `time`; the new
     /// todo's entity.
+    /// What the add form fires with `title` typed at `time`, unsent.
+    fn add_fired(&self, title: &str, time: f64) -> Result<Fired> {
+        let binding = self.page.binding(self.page.find(None, "add")?)?;
+        Ok(Fired {
+            binding: binding.binding,
+            data: binding
+                .reads
+                .iter()
+                .map(|read| Typed::control("title", title, time).read(read))
+                .collect(),
+        })
+    }
+
     async fn add(&mut self, title: &str, time: f64) -> Result<String> {
         let before: BTreeSet<String> = self.todos()?.into_iter().map(|t| t.item).collect();
         let form = self.page.find(None, "add")?;
@@ -1100,6 +1113,163 @@ async fn it_takes_typed_text_as_a_value_and_never_as_notation() -> Result<()> {
         .await?;
     at.page.sync(&at.host)?;
     assert_eq!(at.title_in(":memory", &t).await?, titled(&t, "plain"));
+    // A todo whose entity the notation cannot write as text, `x:a;`, is
+    // renamed through the page all the same: the entity is a value of the
+    // tree the host sends. A host that wrote the send as text and read it
+    // again would be refused here (`Command::text`, `Unwritable`).
+    let odd = "x:a;";
+    let entity = odd.parse::<dialog_query::Entity>()?;
+    at.host
+        .branch()
+        .transact(|transaction| {
+            let entity = entity.clone();
+            async move {
+                Ok::<_, dialog_repository::CommitError>(
+                    transaction.assert(
+                        dialog_query::the!("app.todo/title")
+                            .of(entity)
+                            .is("Odd".to_string()),
+                    ),
+                )
+            }
+        })
+        .perform(&env)
+        .await?;
+    at.host.branch().refresh(&env).await?;
+    at.host.step(&env).await?;
+    at.page.sync(&at.host)?;
+    at.rename(odd, "Even").await?;
+    assert_eq!(
+        at.todos()?
+            .into_iter()
+            .find(|todo| todo.item == odd)
+            .map(|todo| todo.title),
+        Some("Even".to_string()),
+        "renamed through the tree"
+    );
+    Ok(())
+}
+
+/// A write that landed is never answered as refused, whatever fails after
+/// it. Where the view's step fails, the stream is started again and the
+/// page sent it from its `Begin`. Where the start fails too, the host
+/// answers [`HostError::Unkept`], which is no refusal: the write stands.
+/// The stream is then stopped: its nonce moved on, every event is refused
+/// as [`HostError::Stopped`] while a start fails, and none is built from
+/// rows the data may no longer hold. Once a start succeeds, the page is
+/// sent the new stream and its events are taken again.
+#[dialog_common::test]
+async fn it_never_refuses_a_landed_write_and_stops_a_stream_it_cannot_start() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    // The step after the commit fails: started again, answered as kept.
+    let first = at.host.nonce();
+    at.host.fail(host::Faults {
+        step: 1,
+        ..Default::default()
+    });
+    let held = at.page.at();
+    let fired = at.add_fired("Milk", 1.0)?;
+    let done = at.host.fire(held, &fired, &env).await;
+    ensure!(done.is_ok(), "kept after a start: {done:?}");
+    let (answered, refused) = at.host.answer(held, &done);
+    ensure!(refused.is_none(), "a landed write is no refusal");
+    ensure!(at.host.nonce() != first && answered.from == 0);
+    at.page.take(&answered)?;
+    ensure!(at.todos()?.len() == 1, "the new stream draws Milk");
+
+    // The step and the start both fail (the step's start, then the
+    // commit's), and the start the next request tries: unkept, and
+    // stopped.
+    at.host.fail(host::Faults {
+        step: 1,
+        restart: 3,
+        ..Default::default()
+    });
+    let held = at.page.at();
+    let fired = at.add_fired("Bread", 2.0)?;
+    let done = at.host.fire(held, &fired, &env).await;
+    let error = done.as_ref().expect_err("unkept");
+    ensure!(
+        matches!(
+            error.downcast_ref::<HostError>(),
+            Some(HostError::Unkept(_))
+        ),
+        "{error}"
+    );
+    let (_, refused) = at.host.answer(held, &done);
+    ensure!(refused.is_none(), "an unkept write is no refusal");
+    ensure!(at.host.stopped().is_some(), "the stream is stopped");
+    ensure!(at.host.nonce() != held.nonce, "its nonce moved on");
+    ensure!(
+        at.rows("(select (?t :todo/title \"Bread\"))").await?.len() == 1,
+        "Bread was written"
+    );
+    // A start fails again: the next event is refused as stopped.
+    let error = at.host.fire(held, &fired, &env).await.expect_err("stopped");
+    ensure!(
+        matches!(
+            error.downcast_ref::<HostError>(),
+            Some(HostError::Stopped(_))
+        ),
+        "{error}"
+    );
+    // A start succeeds: the page is sent the new stream, which shows both.
+    ensure!(at.host.step(&env).await.is_ok());
+    ensure!(at.host.stopped().is_none(), "started again");
+    let since = at.host.since(held.nonce, held.after);
+    ensure!(since.from == 0);
+    at.page.take(&since)?;
+    ensure!(at.todos()?.len() == 2, "Milk and Bread");
+    Ok(())
+}
+
+/// A control that cannot be put back after a write landed starts the
+/// stream again: the write is never answered as refused.
+#[dialog_common::test]
+async fn it_starts_the_stream_again_where_a_control_cannot_be_put_back() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    let t = at.add("Milk", 1.0).await?;
+    at.create("draft", 2.0).await?;
+    at.on_layer("memory:draft", "edit").await?;
+    at.on_todo(&t, "done", &Typed::default()).await?;
+    at.on_layer("memory", "edit").await?;
+    // Unticked in Base, draft still says done: the box is put back, and
+    // the putting back fails.
+    let first = at.host.nonce();
+    at.host.fail(host::Faults {
+        restore: 1,
+        ..Default::default()
+    });
+    let row = at.page.row("todo", "data-item", &t)?;
+    let checkbox = at.page.find(Some(row), "done")?;
+    let binding = at.page.binding(checkbox)?;
+    let held = at.page.at();
+    let done = at
+        .host
+        .fire(
+            held,
+            &Fired {
+                binding: binding.binding,
+                data: Vec::new(),
+            },
+            &env,
+        )
+        .await;
+    ensure!(done.is_ok(), "a landed write: {done:?}");
+    let (answered, refused) = at.host.answer(held, &done);
+    ensure!(refused.is_none());
+    ensure!(
+        at.host.nonce() != first && answered.from == 0,
+        "started again"
+    );
+    at.page.take(&answered)?;
+    ensure!(at.todos()?[0].done, "the box shows T done, as draft says");
     Ok(())
 }
 
@@ -1130,11 +1300,8 @@ async fn it_refuses_an_event_from_a_page_that_is_behind() -> Result<()> {
     let revision = at.host.branch().revision();
     let session = at.session().await?;
     let len = at.host.len();
-    let error = at
-        .host
-        .fire(other.at(), &fired, &env)
-        .await
-        .expect_err("an event of a page behind");
+    let done = at.host.fire(other.at(), &fired, &env).await;
+    let error = done.as_ref().expect_err("an event of a page behind");
     ensure!(
         matches!(
             error.downcast_ref::<HostError>(),
@@ -1144,9 +1311,29 @@ async fn it_refuses_an_event_from_a_page_that_is_behind() -> Result<()> {
     );
     assert_eq!(at.host.branch().revision(), revision, "nothing committed");
     assert_eq!(at.session().await?, session, "session: holds the same");
-    assert_eq!(at.host.len(), len, "no op made");
+    ensure!(
+        at.host
+            .log_after(len)
+            .iter()
+            .all(|op| matches!(op, WireOp::Set { .. })),
+        "no op made but the toggle set back: {:?}",
+        at.host.log_after(len)
+    );
+    // It is answered with the ops it missed, from where it stands: never
+    // the stream from its `Begin`, which would draw the page again.
+    let (answered, refused) = at.host.answer(other.at(), &done);
+    ensure!(refused.is_some(), "the event is refused");
+    ensure!(
+        answered.from == other.after
+            && !answered
+                .ops
+                .iter()
+                .any(|op| matches!(op, WireOp::Begin { .. })),
+        "the missed ops, not a Begin: {answered:?}"
+    );
     // Caught up, it shows draft hidden, and its toggle shows it again.
-    other.sync(&at.host)?;
+    other.take(&answered)?;
+    ensure!(other.after == at.host.len(), "the page holds every op");
     let row = other.row("layer", "data-layer", "memory:draft")?;
     ensure!(other.attribute(row, "data-visible") == Some("false"));
     at.host.fire(other.at(), &fired, &env).await?;

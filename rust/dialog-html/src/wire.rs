@@ -28,15 +28,19 @@
 //!   page and is theirs. Its tag never changes, and its children are not
 //!   touched.
 //! - Of a form control that is not focused, nor in a focused one: the
-//!   `value` property of an input or a text area is set to its `value`,
-//!   an input's `checked` property to whether `checked` has a value, and
-//!   an option's `selected` property to whether `selected` has one,
-//!   since once someone has typed, ticked or chosen, the attribute no
+//!   `value` property of an input, a text area or a select is set to its
+//!   `value`, an input's `checked` property to whether `checked` has a
+//!   value, and an option's `selected` property to whether `selected` has
+//!   one, since once someone has typed, ticked or chosen, the attribute no
 //!   longer drives what they see. The first `Set` of an element after
 //!   one of its events was sent is the host's answer to it, and sets
-//!   these properties focused or not: a host answers an event that
-//!   changed nothing the element shows with a `Set` of it as the data
-//!   draws it, so what was typed or ticked is put back.
+//!   these properties focused or not, while the control still holds what
+//!   it held when the event fired: a host answers an event that changed
+//!   nothing the element shows with a `Set` of it as the data draws it,
+//!   so what was typed or ticked is put back, and what was typed after
+//!   the event stays. The event is forgotten once its answer was applied,
+//!   whether or not it set the element (the promise the page's `fire`
+//!   gives back settles), so no later `Set` is taken for its answer.
 //! - **`Place { id, parent, before }`**: put the node `id` under
 //!   `parent`, or under the mount root where it is `None`, before the
 //!   node `before`, or last where it is `None`. A node already placed is
@@ -95,6 +99,12 @@ pub const VERSION: u32 = 3;
 /// `{binding, data}`, a bound event sends back. It keeps the contract
 /// above and nothing else: it knows no view, command or row value, and
 /// evaluates nothing it is given.
+///
+/// It also gives `connect(root, transport, said)`: a page kept from a
+/// host's stream, which applies the ops after where it stands and sends
+/// every request one at a time, each from where the answer to the one
+/// before left it, so two events fired in one turn never reach the host
+/// from one place in the stream.
 pub const APPLIER: &str = include_str!("applier.js");
 
 /// A stream's nonce as it crosses to a page and back, for a field of
