@@ -85,8 +85,13 @@ three properties and builds nothing else for this yet.
 1. A deduced fact is in no layer. A narrowed read evaluates the rule over
    the narrowed layers, and a derivation's sources are the set of layers
    its evaluation read.
-2. Every write resolves to one named layer at one place in the commit
-   path, which is where a check will go.
+2. A write is never refused for policy. Any layer can be written at
+   run time; enforcement is at sync, where the replica compares what a
+   branch is about to push with what that upstream is authorized to
+   see and, if it is not, holds the push and tells the person (the
+   maintainer's intent, restated 2026-12-11). For that the sources of a
+   write must outlive the evaluation: each commit records the layers
+   its dispatch read, kept on the replica.
 3. Nothing leaves the replica except through sync and provider effects.
 
 Layers are not classified by a declared confidentiality level. A layer's
