@@ -1,0 +1,514 @@
+# Differential subscriptions: a select's value and its changes are one thing
+
+**Phase: Designing.** Decided in direction by the maintainer on 2026-12-12
+(`design/notation-integration.md`, §6): milestone 1 is done on this
+design, not on the view-specific bridge. This note proposes the model, the
+change notation, the hard cases and a staged build. It is grounded in the
+code at `feat/layered-todo-m1`.
+
+## 1. The model
+
+A **view is not special.** `(view (?s :rel {:html ?h}) premises… (?h =
+TREE))` is sugar for a deductive rule whose head derives a tree value.
+Markup is one kind of tree value. A record, a list and a keyed collection
+are others.
+
+A rule's text gives its result a **static shape**, the literal pattern
+with holes and repeats:
+
+- a **scalar** hole (`?title`) is replaced whole;
+- a **record** literal (`{:title ?t :done ?d}`) changes field by field;
+- a **repeat** (`(... X)`) is a keyed collection of rows. Its rows are
+  added, removed or updated by key, and moved when their order value
+  changes. It nests to any depth, and a level can hold several repeats
+  side by side;
+- an **opaque** value (a formula's whole string, a list built by `list`, a
+  value passed through a variable whose structure the text does not spell
+  out) is a scalar: replaced whole.
+
+Differentials are as fine as the structure the rule text spells out, and
+no finer. This is the change structure of Cai et al. ("A Theory of Changes
+for Higher-Order Languages"), restricted to first-order shapes. It matches
+purescript-incremental-functions' `Atomic`/`IRecord`/`IMap`/`IArray` and
+purescript-sdom's static shape over uniform arrays.
+
+**One meaning, two ways to ask.** A `select` returns the value. A
+subscription to the same select returns that value first, as edits from
+nothing, then the changes to it. Folding the edits of a subscription from
+nothing gives exactly the value the select returns, after every change.
+That equation is the conformance test (`tests/conformance.rs`, stage 1).
+
+**The change is derived from the change, never by diffing two values.** A
+repeat is a level of the engine's leveled subscriptions. A level's rows
+are kept by their key, and a changed fact reaches only the levels whose
+premises read it. A level batch becomes `Edit`s addressed by key path
+(`view::mount::Mount`). This machinery exists today. What changes is where
+a plan comes from. Today it comes from a `view` form, through a second
+lowering (`phase/ask/view.rs`). Under this design it comes from any
+structured result pattern: a select's, or a rule head's
+record/list/keyed literal with variables and repeats.
+
+**Edits are host-neutral.** `Mount`/`Edit` address rows by key path and
+know nothing of HTML. A host adapts them: `dialog-html` maps a tree whose
+nodes are `[:tag {attrs} children…]` to DOM operations, and a test host
+applies them to a value. A handler is data in the tree: a command with row
+values and event reads. The binding id a page sees is the DOM host's
+concern.
+
+**Identity and order are separate.** A row's identity is what makes it
+distinct in the rule: the explicit key of a keyed repeat, or else every
+variable the repeat ranges over. A row's position is an order value, the
+`by:` of `(list ?row by: ?by)`, which the engine already folds. Today a
+`RowKey` is both. Under this design a change of the order value alone is
+a `Move` of the same row. That closes the reorder gap in the structure
+itself, not in the todo notebook.
+
+### The change notation
+
+A change is a form over a key path. A path is a vector of steps:
+
+- a field step is a keyword, `:title`;
+- a static child of a tuple is its index, `2`;
+- a row of a repeat is `(... KEY)`, its identity.
+
+```clojure
+(set    [:items (... item:a) :title] "Rye")               ; replace a scalar
+(add    [:items (... item:c)] {:title "Tea" :done false}  ; a new row, its value
+        :after item:b)                                    ; where it goes
+(remove [:items (... item:a)])                            ; a row and all under it
+(move   [:items (... item:c)] :after nil)                 ; first now; same row
+```
+
+These four are `Edit::{Set, Insert, Remove, Move}` written down.
+`Edit::Set` carries several holes of one row. It prints as one `set` per
+hole, or as one `set` of a record path with a partial record,
+`(set [:items (... item:a)] {:title "Rye"})`. The notation is for tests,
+for logs and for a person; hosts take `Edit`s.
+
+### Three worked examples
+
+**(i) A structure that is not markup, three levels deep with siblings.**
+Boards hold lists. Lists hold cards. A card holds its checklist items, and
+beside them its tags.
+
+```clojure
+(rule (?b :board/view {:name ?bn
+                       :lists (... ?l {:name ?ln
+                                       :cards (... ?c {:title ?ct
+                                                       :items (... ?i {:text ?it :done ?id})
+                                                       :tags  (... ?g {:tag ?gt})})})})
+  (?b :board/name ?bn)
+  (?l :list/board ?b) (?l :list/name ?ln)
+  (?c :card/list ?l)  (?c :card/title ?ct)
+  (?i :item/card ?c)  (?i :item/text ?it) (?i :item/done ?id)
+  (?g :tag/card ?c)   (?g :tag/text ?gt))
+```
+
+`(... ?l V)` is a keyed repeat: `?l` is the key, `V` the row. A repeat's
+premises are the reads only its row names, as the expansion already splits
+them (`syntax/repeat`). This one has four levels under the board: lists,
+cards, and under each card two sibling repeats, items and tags.
+
+The select `(select (b:1 :board/view ?v))` returns:
+
+```clojure
+{:name "Home"
+ :lists {l:todo {:name "To do"
+                 :cards {c:1 {:title "Milk"
+                              :items {i:1 {:text "2 L" :done false}}
+                              :tags  {g:1 {:tag "shop"}}}}}}}
+```
+
+The first frame of a subscription is the same value as edits from nothing:
+
+```clojure
+(set [:name] "Home")
+(add [:lists (... l:todo)] {:name "To do"} :after nil)
+(add [:lists (... l:todo) :cards (... c:1)] {:title "Milk"} :after nil)
+(add [:lists (... l:todo) :cards (... c:1) :items (... i:1)] {:text "2 L" :done false} :after nil)
+(add [:lists (... l:todo) :cards (... c:1) :tags (... g:1)] {:tag "shop"} :after nil)
+```
+
+After each change:
+
+| Change | Edits | Touches |
+|---|---|---|
+| `(assert (i:2 :item/card c:1 :item/text "eggs" :item/done false))` | `(add [:lists (... l:todo) :cards (... c:1) :items (... i:2)] {:text "eggs" :done false} :after i:1)` | one row at depth 3 |
+| `(assert (i:1 :item/done true))` | `(set [:lists (... l:todo) :cards (... c:1) :items (... i:1) :done] true)` | one field at depth 3 |
+| `(retract (g:1 :tag/card c:1))` | `(remove [:lists (... l:todo) :cards (... c:1) :tags (... g:1)])` | the sibling repeat only |
+| `(assert (c:1 :card/list l:done))` | `(remove [… (... l:todo) :cards (... c:1)])` then `(add [… (... l:done) :cards (... c:1)] {…whole card…})`; a `move` across parents once identity is kept apart from the parent path (§3.1) | one card subtree |
+
+A change at depth 3 touches only that row: the level of items is the only
+level whose premises read `:item/done`.
+
+**(ii) The todo list view.** This is `tests/fixtures/layered-todo.clj`,
+`:todo/list`, with the markup tree being the value:
+
+```clojure
+(view (cfg:sidebar :todo/list {:html ?html})
+  (cfg:sidebar :sidebar/top _)
+  (?todo :todo/visible-title {:layer ?layer :title ?title})
+  (?todo :todo/status {:done ?done})
+  (?done boolean/not ?undone)
+  (?layer :layer/label ?label)
+  (?html = [:section {:class "todos"} [:h2 "Todos"] FORM
+             [:ul {:class "todo-list"}
+               (... ?todo [:li {:class "todo" :data-item ?todo :data-done ?done}
+                            [:input {:type "checkbox" :checked ?done
+                                     :onchange (:todo/check! {:item ?todo :done ?undone})}]
+                            [:input {:class "title" :value ?title
+                                     :onchange (:todo/rename! {:item ?todo :title .target.value})}]
+                            [:span {:class "source"} ?label]]
+                    by: ?title)]]))
+```
+
+The select returns the markup value with one `li` per todo. The first
+frame adds the `section` and then one row per todo. Its paths are
+`[4 (... T)]` (the `ul` is child 4 of the `section`).
+
+| Change | Edits |
+|---|---|
+| add Bread | `(add [4 (... U)] [:li …] :after T)` |
+| rename T to Oat milk in draft | `(set [4 (... T) 1 :value] "Oat milk")`, `(set [4 (... T) 2 0] "draft")` |
+| hide draft, U leaves | `(remove [4 (... U)])`, plus `set`s of T's title and label |
+| rename so T sorts after U (with `by: ?title`) | the `set`s, then `(move [4 (... T)] :after U)` |
+
+A handler is a value in the tree. `(:todo/check! {:item T :done true})` is
+set as the `:onchange` of the checkbox when `?undone` changes.
+
+**(iii) A page composed of two views.**
+
+```clojure
+(view (cfg:sidebar :todo/page {:html ?html})
+  (cfg:sidebar :todo/sidebar {:html ?sidebar})
+  (cfg:sidebar :todo/list {:html ?list})
+  (?html = [:div [:header [:h1 "Layered todos"]] [:main ?list ?sidebar]]))
+```
+
+A variable bound by a read of another rule's structured result, and
+placed whole in this one's, is a **call**. The callee's shape is put where
+the variable stands. Its paths are prefixed by the caller's
+(`[1 0 …]` for the list, `[1 1 …]` for the sidebar). This is what
+`Plan` does today for a view reading a view. Under this design it holds
+for any rule head with a structured pattern. The first frame is the
+header, then the two callees' first frames under their prefixes. A change
+to a todo is the list's edits under `[1 0]`. Lowering a layer is the
+sidebar's `move` under `[1 1]`, plus the list's `set`s of the titles the
+lowering decides.
+
+## 2. What exists, what changes, what goes
+
+**Reused as they are:**
+
+- The engine's leveled subscriptions: levels, `LevelBatch`/`LevelSnapshot`,
+  `Broadcast`, generations.
+- `Plan` and its layers.
+- `Places` and the chains.
+- `Mount`, `Edit` and `RowKey` (split, §3.1).
+- `HtmlMount` and the wire contract.
+- `StringHost` and `WireHost`.
+- `Live::watch` and `Watched::frame`.
+- The host in `examples/layered_todo/host.rs`.
+
+**What changes:**
+
+- **Where a plan comes from.** It is built from a structured result
+  pattern: a select's head or a rule head whose value is a record, tuple,
+  list or keyed-collection literal with holes and repeats. It is not built
+  from a `view` form. `view` becomes sugar that the expansion turns into
+  that rule.
+- **A select of a structured result.** Its value is the fold of the same
+  compiled subscription's first frame. That is one compiled thing with two
+  readings, instead of the rule's markup value and a separate plan.
+- **`RowKey` is split into identity and order** (§3.1).
+- **`Places`'s HTML specifics move into `dialog-html`.** Today a hole that
+  lands as text or as an attribute, and an element's events, are
+  described by `Places`. Under this design `Places` names holes by path.
+  `HtmlMount` decides what a path means in a `[:tag {…} …]` tree.
+
+**Deleted once the general path carries every fixture they carry**, with
+where their tests move:
+
+| Deleted | Tests that move |
+|---|---|
+| The bridge lowering, `phase/ask/view.rs`, with `view_parts`, `view_queries` and the declared view table in `Relations` | `tests/view_plans.rs` → `tests/conformance.rs` |
+| `Analyzer::with_view_plans` | The host, `tests/layered_todo.rs`, `tests/conformance.rs` and `tests/view_plans.rs` use the plain analyzer |
+| `dialog_html::markup::Markup` drawing a whole value, and the handler-as-`entity/from` invocation facts it serves | `dialog-html/tests/markup.rs`, the value reads in `tests/views.rs`, `tests/chat.rs` and `tests/commands.rs` → their subscription forms |
+| `:html/render` (`phase/ask.rs`, `RENDER`) | The `:html/render` queries of `tests/views.rs` and `tests/lists.rs` |
+| `Watched::poll`, its `Maintainer` and `Patch` (`view/tree.rs`) | `tests/paged_query.rs`, `tests/live.rs`, `tests/layers.rs` and `tests/send.rs` → `Watched::frame` and a value host. `Live`'s one-shot render and `Answer::Rendered` become the select's fold |
+| The legacy query-view spelling `(query (n ?x is: ?row) … (view ?row …))` | `tests/levels.rs`, `tests/places.rs`, `tests/mount.rs`, and `dialog-html`'s `plans.rs`, `html.rs` and `browser.rs` → `view`/rule forms |
+
+## 3. Hard cases
+
+### 3.1 Identity, order and moves
+
+The smallest example is `(... [:li ?title])` over `(?t :todo/title
+?title)`. The row variables are `?t` and `?title`.
+
+- **Identity.** A row is identified by the explicit key `(... ?t X)`, or
+  else by every variable the repeat ranges over, `{?t ?title}`. With the
+  implicit key, a rename is a remove and an add.
+- **Order.** The order is `by:`, or else the identity.
+
+The review's R3 was that today's key is "the first read's own subject",
+which depends on premise order. It ends here: the key comes from the
+rule's meaning. The conformance test found the rule and the plan
+ordering rows of no keyed read apart (`it_orders_unkeyed_rows_apart`). The
+rule orders by the row's markup value, the plan by the entity. Both
+become order-by-`by:`-else-identity.
+
+What this needs:
+
+- `LevelRow` carries `(identity, order)`.
+- `Mount` keeps siblings sorted by order and finds a row by identity.
+- A change of order alone is `Edit::Move` with the same identity.
+
+The keyed collection the todo sidebar stores (`:sidebar/at
+{"r1000" layer}`) then goes away: the sidebar repeats `(... ?layer X by:
+?rank)`.
+
+A move across parents (a card to another list) is a remove and an add
+while identity is scoped to the parent path. Making it a `move` needs
+identity global within a repeat. That is possible, since `?c` is global,
+but not needed for milestone 1. **Open.**
+
+### 3.2 A field of cardinality many inside a row
+
+The smallest example is `(... [:li ?title [:span ?tag]])` with two tags
+on one todo.
+
+- **The rule.** `?tag` is a row variable, so the implicit key
+  `{?t ?title ?tag}` gives two `li`s.
+- **The plan today.** It repeats the `span` inside one `li`
+  (`view/plan.rs`, "A field read under cardinality many repeats what
+  holds it").
+
+**Answer: the rule's meaning wins.** A nested repetition must be written
+as a repeat, `[:li ?title (... ?tag [:span ?tag])]`, which is a level.
+The plan's implicit repetition by cardinality is removed.
+
+### 3.3 Two definitions of one relation
+
+The smallest example is `(view (?s :app/row {:html ?h}) …A)` and
+`(view (?s :app/row {:html ?h}) …B)`. The spec's §3 (A1/A2) says that
+alternative definitions of an unstarred relation **elect one whole
+candidate per subject**: ranked first, then the regular election. They do
+not form a union.
+
+The bridge draws only the later one, with a "superseded" warning (R4). The
+general design follows A1/A2. Each definition is its own plan. The
+subscription keeps every candidate's frame and shows the elected one.
+When the election flips, the subject's value is **replaced whole**: the
+two candidates have different static shapes, so no finer change exists.
+A starred relation (`*`) is a keyed collection of candidates, and each
+candidate is its own row.
+
+### 3.4 A composed value whose part has no answer
+
+The smallest example is a page `[:main ?list ?side]` where `?list` has no
+answer.
+
+- **The rule.** The premise `(… :todo/list {:html ?list})` matches nothing,
+  so there is no page.
+- **The plan today.** It draws the page with nothing in `?list`'s place
+  (`view/plan.rs`: "the outer element stands while the callee has no
+  answer").
+
+**Answer: the rule's meaning wins.** The page is absent: the root row is
+removed. A part that may be missing is written as a repeat of zero or one
+row, `(... ?list)`, which is a level that stands empty.
+
+The conformance test pins that a *repeat* with no rows agrees both ways:
+the rule derives the shell around no rows. The call case is pinned in
+stage 2.
+
+### 3.5 Opaque values
+
+The smallest example is `(?h = [:p ?summary])` with `({:of ?s} text/upper
+?summary)`, or a `(list ?row by: ?p)` folded into a variable and placed.
+
+These are replaced whole. A change to any input of the formula re-sets the
+hole. Cost: one `set` per change, however large the value.
+
+### 3.6 A count or fold beside rows
+
+The smallest example is `{:open (count ?t) :items (... ?t {…})}`. The
+count is a level of its own whose single row is the aggregate, which
+`Plan::counts` and `FoldedCount` already do. Adding an item edits two
+places: one `add` under `:items` and one `set` of `:open`. A fold whose
+value is a structure (`list`) is opaque (§3.5).
+
+### 3.7 Recursion and depth that only the data knows
+
+The smallest example:
+
+```clojure
+(view (?n :tree/node {:html ?h})
+  (?n :node/label ?l)
+  (?h = [:li ?l [:ul (... ?c [:tree/node-of ?c])]]))
+```
+
+Here a child row is the same relation of the child, `(?c :node/parent ?n)
+(?c :tree/node {:html ?ch})`.
+
+**Not carried by today's machinery**, and I say so plainly:
+
+- `Plan` and `Places` describe a finite tree of levels built from the
+  text.
+- A level that is its own child needs a cyclic chain.
+- The engine evaluates a recursive rule by re-evaluating the whole query
+  (sapling PDD018 says the same of Dialog DB's live query).
+
+**Proposed answer: adjacency.** The subscription of a self-recursive
+structure is a flat keyed collection of nodes, `{?n {:label ?l :parent
+?p}}`. It is one level, so a change at depth 7 is one row's edit. A host
+that wants nesting assembles it from the parent field; `dialog-html` can
+place a row under its parent's element. The value a select returns is the
+nested tree, folded from the same rows.
+
+The cost: the static shape no longer fixes the depth, so the "one shape"
+equation holds over the adjacency form, and the nested value is a
+reading of it. This is the one place where the general design changes a
+result's shape. It is not a place where views must stay special: the same
+holds for any recursive structure.
+
+### 3.8 A result read through a variable from another rule
+
+This is composition without re-deriving: a call (§1, example iii). The
+callee is kept once, and its edits are prefixed into the caller's.
+
+When the callee's value is read for a *filter* rather than placed, as
+`(?list != [])` or `(… {:html ?x}) (?x = …)`, it is opaque to the caller:
+the caller's level re-runs when the callee's value changes. This is
+today's G3 ("a rule reads no query yet"); the fixtures `haiku-todo.clj`
+(`:list/page` and `:todo/page` through `:todo/card`) and `chat.clj`
+(`:chat/transcript` through `:chat/visible`) use it. With this design a
+call is a general rule read, so G3 becomes the ordinary case.
+
+### 3.9 Layers and `:in`
+
+Layers sit under the result. A read `:in ?layer` is a premise like any
+other, and an elected field (`max`, A3) is a single-row level. A change of
+election (hiding a layer) is the `set`s of the rows whose elected value
+changed, plus the `remove` of a row no layer supports any more. The
+conformance test runs these steps on the layered todo sidebar (keyed:
+the two readings agree in order too), its list and its page.
+
+### 3.10 A receiver that is behind
+
+A receiver gets the **batches since its generation**, while they are
+retained. Otherwise it gets a **snapshot**: edits from nothing under a new
+stream, which is `Broadcast::Snapshot` today. The example host already
+does this:
+
+- it keeps a log of ops and a nonce;
+- a page of another nonce gets the stream from `Begin`;
+- a log past `LIMIT` past its first drawing starts again;
+- an event from a page that has not applied every op is refused as
+  `Behind`.
+
+## 4. Cost
+
+| Example | Engine work per change | Edits |
+|---|---|---|
+| (i) item ticked | the items level, one row's premises | 1 `set` |
+| (i) item added | the items level, one row | 1 `add` |
+| (i) card moved to another list | the cards level, one row; its items and tags levels for that card | 1 `remove` + 1 `add` of the subtree (a `move` once identity is global) |
+| (ii) rename | the list level, one row | 1–2 `set`s |
+| (ii) hide a layer | every row whose elected title or status the layer decided | `set`s per such row, a `remove` per row with no other support |
+| (ii) reorder by `by:` | the row whose order value changed | `set`s + 1 `move` |
+| (iii) any | as the callee's, prefixed | as the callee's |
+| a value elected between two definitions | both candidates' levels | the subject's value replaced whole |
+| opaque value | the formula's inputs | 1 `set` of the whole value |
+| recursion | one adjacency row | 1 edit (nested only in the host) |
+
+The cases that degrade to **replace whole** are:
+
+- opaque values;
+- a flip between alternative definitions;
+- a part read for a filter rather than placed.
+
+## 5. Relation to sapling
+
+Chris's sapling design (`dialog-db/sapling`, `project/design/`) is a
+downstream consumer. PDD018 "What Dialog DB Must Provide" lists what it
+needs from a live query. For each item:
+
+- **A changed entry of a collection is bound into the premise that reads
+  it, and only that entry's rows are evaluated.** Delivered. A keyed
+  repeat is a level, and a level's row is kept by its key, so a change to
+  an entry re-evaluates that entry's row. This is how the leveled
+  subscriptions maintain today.
+- **A rule whose head holds the entry key evaluates its body once per
+  entry.** Delivered for a keyed repeat `(... ?k X)`: the level's rows are
+  per key. It is not a promise about a flat rule whose head merely
+  contains a key; that is the engine's evaluation order, outside this
+  note.
+- **A collection under an electing pick keeps the whole-result path,
+  because one claim can displace another.** Agreed, at a finer grain. An
+  elected field is a single-row level. A displacement re-sets that row, or
+  replaces the subject's value whole when alternative definitions flip
+  (§3.3). The rest of the result is not re-evaluated.
+- **Key-range narrowing.** Not this design's concern. Narrowing the scan
+  of a level by a key range is a planner property, and this design neither
+  needs nor forecloses it. A level's premises are ordinary premises.
+- **No limit in a rule, query or subscription, because a limit is not
+  monotone.** Agreed. Nothing here adds a limit. A window over a long
+  repeat is the host's: it reads a key range of the level, as sapling's
+  segments do.
+
+From PDD017:
+
+- **An event is a transient.** It is a command, a write a rule reads, as
+  the notebook's handlers already are.
+- **Session state.** Session state lives in `session:`, as the todo
+  notebook's hidden layers and destination do.
+- **Style.** A stylesheet is the notebook's own, served beside it
+  (`layered-todo.css`). Stylesheets as notation data come later, by the
+  maintainer's direction.
+- **The view language is a surface.** Holds here: the change notation
+  and `Edit` are a surface too.
+
+From PDD019 and PDD021 (components): an element whose subtree another
+party owns, a component's shadow root, is a leaf of the tree. The mount
+sets its attributes and never descends into it. `Edit` addresses rows and
+holes by path and never a node inside a leaf, so nothing in the
+vocabulary forecloses it.
+
+## 6. Build stages
+
+Each stage ends green, with `tests/conformance.rs` (value == fold of the
+subscription's edits, after every change, every fixture) growing with it.
+
+1. **Conformance from the start.** This stage has begun. The helper
+   compares the rule's value with the mounted plan over add, change,
+   remove and reorder: the plain list, and the layered sidebar (in order),
+   list and page. Next it gains a value host that applies `Edit`s to a
+   `Syntax` value, so a plain structure (example i, three levels with
+   sibling repeats) is compared without HTML. Then levels are derived
+   from a structured select pattern with keyed repeats. Nothing is
+   deleted.
+2. **A select's value is the fold of its subscription.** A structured
+   select compiles to one plan. `answer` folds its first frame, and
+   `Live::watch` keeps it. The call case of §3.4 is pinned.
+3. **Identity apart from order.** `LevelRow` carries `(identity, order)`.
+   A change of order alone is a `Move`. The todo sidebar repeats
+   `(... ?layer … by: ?rank)` and its stored `:sidebar/at` goes. The
+   page's identity per layer comes from the rule.
+4. **`view` is sugar.** Views expand to rules with tree heads, composed by
+   calls. The todo page, the grocery and chat views, and the haiku list
+   move to the general path. `with_view_plans` and `phase/ask/view.rs` are
+   deleted.
+5. **The rest of §3.** Cardinality-many as written repeats, alternative
+   definitions by election, counts beside rows. `Markup`, `:html/render`,
+   `Watched::poll`'s `Maintainer`/`Patch` and the legacy query-view
+   spelling are deleted, with their tests moved (§2).
+6. **Recursion by adjacency** (§3.7), if the maintainer accepts that shape.
+
+## 7. Where views must stay special
+
+Nowhere in the engine. What is HTML-specific is one *reading* of a tree
+value, in `dialog-html`: which tuple position is a tag, which map is
+attributes, which keys are events. The one place where the general design
+changes the shape of a result is recursion (§3.7). That applies to every
+recursive structure, not to views.
