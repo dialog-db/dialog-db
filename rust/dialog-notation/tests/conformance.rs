@@ -557,6 +557,45 @@ const ITEM_REORDERED: &str = "an item renamed past another, which by: orders";
 /// The step of [`BOARD_STEPS`] that moves a card to another list.
 const CARD_MOVED: &str = "a card moved to another list";
 
+/// A card with items and tags moved to another list in the transaction
+/// that renames one of its items past another: the card moves with what
+/// is under it, and the item it carries stands where `by:` puts it now,
+/// on a host that applied the edits as in a fresh subscription.
+const CARRIED_STEPS: [(&str, &str, &str); 2] = [
+    (
+        "a card with two items and a tag, and another list",
+        r#"(assert (b:1 :board/name "Home"))
+           (assert (l:todo :list/board b:1 :list/name "To do"))
+           (assert (l:done :list/board b:1 :list/name "Done"))
+           (assert (c:1 :card/list l:todo :card/title "Milk"))
+           (assert (i:1 :item/card c:1 :item/text "a 2 L" :item/done false))
+           (assert (i:2 :item/card c:1 :item/text "m eggs" :item/done false))
+           (assert (g:1 :tag/card c:1 :tag/text "shop"))"#,
+        r#"{:name "Home"
+            :lists [{:name "Done" :cards []}
+                    {:name "To do"
+                     :cards [{:title "Milk"
+                              :items [{:text "a 2 L" :done false} {:text "m eggs" :done false}]
+                              :tags [{:tag "shop"}]}]}]}"#,
+    ),
+    (
+        "the card moved and an item it holds renamed past the other",
+        r#"(assert (c:1 :card/list l:done))
+           (assert (i:1 :item/text "z 2 L"))"#,
+        r#"{:name "Home"
+            :lists [{:name "Done"
+                     :cards [{:title "Milk"
+                              :items [{:text "m eggs" :done false} {:text "z 2 L" :done false}]
+                              :tags [{:tag "shop"}]}]}
+                    {:name "To do" :cards []}]}"#,
+    ),
+];
+
+#[dialog_common::test]
+async fn it_orders_what_a_moved_row_carries_as_its_rule_means_it() -> Result<()> {
+    keeps(BOARDS, "(select (b:1 :board/view ?v))", &CARRIED_STEPS).await
+}
+
 /// A page that places the value of another shaped rule, a call: the
 /// callee's lists stand in the page, kept by the page's levels.
 const CALLED: &str = r#"
