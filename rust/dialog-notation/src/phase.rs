@@ -59,7 +59,7 @@ pub(crate) mod document;
 pub(crate) mod view;
 
 pub use self::claim::{Claim, Relations, Type, invocation};
-pub use self::compile::{Compiled, compile};
+pub use self::compile::{Compiled, compile, compile_declared};
 pub use self::core::{Core, Kind, Member};
 pub use self::document::declare;
 pub use self::expand::{Expanded, Expansion, Rule, Rules, expand, expand_all, expand_once, steps};

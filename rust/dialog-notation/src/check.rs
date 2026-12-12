@@ -322,9 +322,12 @@ fn foresee<'t>(
     loop {
         let before = defined.len();
         for tree in trees.clone() {
-            let Ok(steps) =
-                crate::compile::compiled_with(tree, analyzer.policies(), analyzer.shapes())
-            else {
+            let Ok(steps) = crate::compile::compiled_with(
+                tree,
+                analyzer.policies(),
+                analyzer.shapes(),
+                &analyzer.functional(),
+            ) else {
                 continue;
             };
             for step in steps {
@@ -358,7 +361,12 @@ fn compiled_under(
     if let Some(subscription) = crate::view::shape::Subscription::of(tree, analyzer.shapes()) {
         return Ok(vec![Step::Subscribed(Box::new(subscription))]);
     }
-    let mut steps = crate::compile::compiled_with(tree, analyzer.policies(), analyzer.shapes())?;
+    let mut steps = crate::compile::compiled_with(
+        tree,
+        analyzer.policies(),
+        analyzer.shapes(),
+        &analyzer.functional(),
+    )?;
     let shaped = steps.iter().any(|step| matches!(step, Step::Shaped(_)));
     if !shaped && let Some(relation) = crate::view::shape::reads(tree, analyzer.shapes()) {
         return Err(Error::Unsupported(format!(

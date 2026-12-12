@@ -103,7 +103,7 @@ impl Lowered {
     /// `entity` where it is given: a root of no condition stands once,
     /// and every other level is folded by its keyed query
     /// ([`keyed_level_query`]).
-    pub fn all(
+    pub(crate) fn all(
         layered: Layered<'_>,
         lines: Vec<Line>,
         entity: Option<&Value>,
@@ -142,7 +142,7 @@ impl Leveled {
     /// `live`: its branch, or the stack over it, whose layers each level
     /// reads. A plan that shows a count is refused: a count is kept by a
     /// fold of its own, which is no level yet.
-    pub fn new(live: &Live, plan: &Plan, entity: Option<&Value>) -> Result<Self, LiveError> {
+    pub(crate) fn new(live: &Live, plan: &Plan, entity: Option<&Value>) -> Result<Self, LiveError> {
         if !plan.counts.is_empty() {
             return Err(LiveError::Lower(LowerError::Counted {
                 view: plan.name.clone(),
@@ -156,7 +156,7 @@ impl Leveled {
     /// [`new`](Self::new) keeps a plan's: what any structure whose
     /// levels are laid out as lines is kept by, a plan's or a shape's
     /// ([`Shaped`](super::shape::Shaped)).
-    pub fn over(live: &Live, view: &str, lowered: Vec<Lowered>) -> Result<Self, LiveError> {
+    pub(crate) fn over(live: &Live, view: &str, lowered: Vec<Lowered>) -> Result<Self, LiveError> {
         let mut chains = Vec::new();
         let mut kept = Vec::new();
         for Lowered {

@@ -109,6 +109,13 @@ impl Analyzer {
         self.shapes.insert(shaped.name.clone(), shaped.clone());
     }
 
+    /// The relations a read of which holds one value a subject though the
+    /// analyzed form reads it `(:many …)`: every concept and claim of a
+    /// record whose name has no star, by attribute.
+    pub(crate) fn functional(&self) -> std::collections::BTreeSet<String> {
+        self.expander.relations.functional()
+    }
+
     /// Keep `tree`, the analyzed tree of a rule kept on a branch.
     pub(crate) fn keep_stored(&mut self, tree: &crate::syntax::Syntax) {
         self.stored.push(tree.clone());

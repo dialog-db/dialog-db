@@ -5,25 +5,26 @@
 //!
 //! ```clj
 //! (rule (?b :app.board/view {:name  ?bn
-//!                            :lists (... {:name ?ln} key: ?l by: ?ln)})
+//!                            :lists (... {:name ?ln})})
 //!   (?b :board/name ?bn)
 //!   (?l :list/board ?b) (?l :list/name ?ln))
 //! ```
 //!
 //! has a value that changes as its shape says: a hole is replaced whole,
 //! a record field by field, a tuple position by position, and a repeat,
-//! `(... ROW key: ?k by: ?o)`, row by row. The value is a tree of
-//! **parts**: the root, one per subject, and a repeat under it, each a
-//! level of the engine's leveled subscriptions ([`super::leveled`]),
-//! whose rows are told apart by its key. The premises a part reads are
-//! the ones only its row names, found transitively: a premise belongs to
-//! the innermost part whose row is the first to name one of its
-//! variables.
+//! `(... ROW)`, row by row. The value is a tree of **parts**: the root,
+//! one per subject, and a repeat under it, each a level of the engine's
+//! leveled subscriptions ([`super::leveled`]). The premises a part reads
+//! are the ones only its row names, found transitively.
 //!
-//! A part's rows stand in the order of `by:` and then of their key. A
-//! row is told apart by `key:`, or else by every variable the part
-//! ranges over. Its order is no part of its key: a change of `by:` alone
-//! moves the row, which stays the row it was (`Edit::Move`).
+//! A row's identity is natural, never written
+//! (`design/views/differential-subscriptions.md`, §3.1): the variables
+//! of its part that nothing above it determines, `?l` here, since a
+//! list has one name. Its rows stand in the order of the keyed
+//! collection or positional relation whose entry introduces them, and a
+//! change of the entry's key alone moves the row, which stays the row it
+//! was (`Edit::Move`); with no such entry, in the order of their
+//! identity.
 //!
 //! [`ValueHost`] folds the edits a [`Mount`](super::mount::Mount) makes
 //! of a shape's frames into the value, which the conformance test
@@ -71,13 +72,14 @@ pub struct Part {
     pub parent: Option<usize>,
     /// The repeats in its row, in the order the row writes them.
     pub children: Vec<usize>,
-    /// The variables `key:` names, empty where it names none.
-    pub key: Vec<String>,
-    /// The variables `by:` names, empty where it names none.
-    pub by: Vec<String>,
-    /// What tells its rows apart, a row's key: `key:`, or else every
-    /// variable it ranges over. Its rows stand in the order of `by:`,
-    /// then of this.
+    /// The key of the entry of the keyed collection or positional
+    /// relation that introduces its rows, `?k` of `(?l :list/item {?k
+    /// ?t})`: what its rows stand in the order of. Empty where no entry
+    /// introduces them, and they stand in the order of their identity.
+    pub order: Vec<String>,
+    /// What tells its rows apart, a row's key: its own variables that
+    /// nothing above it determines, its order's left out. The root's is
+    /// its subject.
     pub identity: Vec<String>,
     /// The variables its row shows, outside the repeats in it.
     pub holes: Vec<String>,
@@ -107,9 +109,7 @@ pub struct Shaped {
     /// The chains, each the parts down one line, as the mount takes
     /// them.
     chains: Vec<(Chain, Vec<usize>)>,
-    /// What is worth saying of the shape without refusing it: each
-    /// repeat with no `key:` whose rows a change of a value would
-    /// replace (`design/views/differential-subscriptions.md`, §3.1).
+    /// What is worth saying of the shape without refusing it.
     pub warnings: Vec<String>,
 }
 
@@ -117,8 +117,27 @@ pub struct Shaped {
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum ShapeError {
     /// A repeat says what it repeats wrongly.
-    #[error("{0}: a repeat holds the row it repeats, `(... {{:title ?t}} key: ?t by: ?t)`")]
+    #[error(
+        "{0}: a repeat holds the row it repeats alone, `(... [:li ?title])` or `(... {{:title \
+         ?t}})`. A row is told apart by what it reads, and stands in the order of the keyed \
+         collection or positional relation it comes from, so a repeat takes no `key:` or `by:`"
+    )]
     Malformed(String),
+    /// A value the root shows that its subject does not determine: one
+    /// subject would have several.
+    #[error(
+        "the value is one of each subject, and shows ?{0}, which its subject does not determine: \
+         read it of a relation that holds one value a subject, or show it in a repeat, one row \
+         of each"
+    )]
+    Undetermined(String),
+    /// A repeat whose rows two collections introduce, each a candidate
+    /// for their order.
+    #[error(
+        "{0}: its rows come from two keyed collections or positional relations, and either could \
+         order them: read the entries of one"
+    )]
+    Ordered(String),
     /// A repeat no premise but its row names.
     #[error("{0} repeats once per row, and no premise but the value's names what it holds")]
     Unread(String),
@@ -205,6 +224,7 @@ impl ShapeError {
     pub(crate) fn said(self, say: &dyn Fn(&str) -> String) -> Self {
         match self {
             ShapeError::Malformed(repeat) => ShapeError::Malformed(say(&repeat)),
+            ShapeError::Ordered(repeat) => ShapeError::Ordered(say(&repeat)),
             ShapeError::Unread(repeat) => ShapeError::Unread(say(&repeat)),
             ShapeError::Crossed { premise } => ShapeError::Crossed {
                 premise: say(&premise),
@@ -222,6 +242,7 @@ impl ShapeError {
             },
             // A variable and a relation are shown as they are.
             other @ (ShapeError::Unbound(_)
+            | ShapeError::Undetermined(_)
             | ShapeError::Unrooted(_)
             | ShapeError::Stored { .. }
             | ShapeError::Redefined { .. }) => other,
@@ -284,7 +305,6 @@ pub fn unrepeated(tree: &Syntax) -> Syntax {
                     operand
                         .terms
                         .iter()
-                        .filter(|(term, _)| *term != "key" && *term != "by")
                         .map(|(term, value)| (field(term), unrepeated(value)))
                         .collect(),
                 ),
@@ -330,22 +350,6 @@ fn names(tree: &Syntax) -> Vec<String> {
     found
 }
 
-/// The variables a `key:` or `by:` names: one, or a tuple of them.
-fn named(tree: Option<&Syntax>, repeat: &Syntax) -> Result<Vec<String>, ShapeError> {
-    match tree {
-        None => Ok(Vec::new()),
-        Some(Syntax::Variable(name)) => Ok(vec![name.clone()]),
-        Some(Syntax::Tuple(items)) => items
-            .iter()
-            .map(|item| match item {
-                Syntax::Variable(name) => Ok(name.clone()),
-                _ => Err(ShapeError::Malformed(repeat.to_string())),
-            })
-            .collect(),
-        Some(_) => Err(ShapeError::Malformed(repeat.to_string())),
-    }
-}
-
 /// The parts of a shape as they are read, before premises are given out.
 struct Reading {
     parts: Vec<Part>,
@@ -362,7 +366,6 @@ impl Reading {
                 let fields: Vec<(Syntax, Syntax)> = operand
                     .terms
                     .iter()
-                    .filter(|(term, _)| *term != "key" && *term != "by")
                     .map(|(term, value)| (field(term), value.clone()))
                     .collect();
                 // A record written alone is read as the repeat's terms,
@@ -381,8 +384,7 @@ impl Reading {
                     row: Shape::Literal(Syntax::Blank),
                     parent: Some(at),
                     children: Vec::new(),
-                    key: named(operand.terms.get("key"), tree)?,
-                    by: named(operand.terms.get("by"), tree)?,
+                    order: Vec::new(),
                     identity: Vec::new(),
                     holes: Vec::new(),
                     premises: Vec::new(),
@@ -450,12 +452,16 @@ impl Shaped {
     }
 
     /// The rule `name` of `subject` whose value is `value`, over
-    /// `premises`, each as the engine reads one.
+    /// `premises`, each as the engine reads one. `functional` says of a
+    /// relation read `(:many …)`, a concept or a claim of a record,
+    /// whether it holds one value a subject: whether its name has no
+    /// star (§3.1).
     pub fn new(
         name: &str,
         subject: &Syntax,
         value: &Syntax,
         premises: Vec<Syntax>,
+        functional: &dyn Fn(&str) -> bool,
     ) -> Result<Self, ShapeError> {
         let entity = match subject {
             Syntax::Variable(name) => name.clone(),
@@ -466,8 +472,7 @@ impl Shaped {
                 row: Shape::Literal(Syntax::Blank),
                 parent: None,
                 children: Vec::new(),
-                key: Vec::new(),
-                by: Vec::new(),
+                order: Vec::new(),
                 identity: Vec::new(),
                 holes: Vec::new(),
                 premises: Vec::new(),
@@ -480,12 +485,7 @@ impl Shaped {
         for part in &mut parts {
             shown(&part.row.clone(), &mut part.holes);
         }
-        assign(&mut parts, &reading.written, subject, &premises)?;
-        // The root is one per subject.
-        parts[0].identity = match entity.is_empty() {
-            true => Vec::new(),
-            false => vec![entity.clone()],
-        };
+        assign(&mut parts, &reading.written, subject, &premises, functional)?;
         let mut layers = Vec::new();
         for index in 0..parts.len() {
             let mut line = vec![index];
@@ -510,7 +510,7 @@ impl Shaped {
                     }
                 }
             }
-            for name in parts[index].holes.iter().chain(&parts[index].by) {
+            for name in parts[index].holes.iter().chain(&parts[index].order) {
                 if !row.contains(name) {
                     row.push(name.clone());
                 }
@@ -533,7 +533,6 @@ impl Shaped {
         }
         let mut chains = Vec::new();
         lay(name, &parts, vec![0], None, &mut chains);
-        let warnings = unkeyed(&parts, &reading.written);
         Ok(Self {
             name: name.to_string(),
             entity,
@@ -543,7 +542,7 @@ impl Shaped {
             parts,
             layers,
             chains,
-            warnings,
+            warnings: Vec::new(),
         })
     }
 
@@ -596,9 +595,9 @@ impl Shaped {
                             .iter()
                             .chain(
                                 self.parts[*at]
-                                    .by
+                                    .order
                                     .iter()
-                                    .filter(|by| !self.parts[*at].holes.contains(by)),
+                                    .filter(|order| !self.parts[*at].holes.contains(order)),
                             )
                             .map(|field| Hole {
                                 field: field.clone(),
@@ -1092,36 +1091,178 @@ fn reach(
     far
 }
 
-/// Give out `premises` among `parts`, and tell each repeat's rows apart.
+/// `among` with every part that stands below another of them left out:
+/// the outermost on each line.
+fn outermost(parts: &[Part], among: &BTreeSet<usize>) -> BTreeSet<usize> {
+    among
+        .iter()
+        .copied()
+        .filter(|part| {
+            !among
+                .iter()
+                .any(|other| other != part && above(parts, *other, *part))
+        })
+        .collect()
+}
+
+/// A read as the analyzer writes one, `(domain subject name: term)`:
+/// its relation, `domain/name`, its subject and its term as written,
+/// the selector and the layer around it.
+fn read_parts(tree: &Syntax) -> Option<(String, &Syntax, &Syntax)> {
+    let Syntax::Application(operator, operand) = tree else {
+        return None;
+    };
+    let Syntax::Reference(domain) = &**operator else {
+        return None;
+    };
+    let [subject] = operand.items.as_slice() else {
+        return None;
+    };
+    let mut terms = operand.terms.iter();
+    let (Some((name, term)), None) = (terms.next(), terms.next()) else {
+        return None;
+    };
+    Some((format!("{domain}/{name}"), subject, term))
+}
+
+/// The label of a wrapper the analyzer puts around a read's term,
+/// `(:one X)`, `(:in X at: :session)`, and what it wraps.
+fn wrapper(term: &Syntax) -> Option<(&str, &Syntax, &Parameters)> {
+    let Syntax::Application(operator, inner) = term else {
+        return None;
+    };
+    let Syntax::Constant(Value::Entity(label)) = &**operator else {
+        return None;
+    };
+    let label = label.as_str().strip_suffix(':')?;
+    let [held] = inner.items.as_slice() else {
+        return None;
+    };
+    Some((label, held, inner))
+}
+
+/// Whether a read of `relation` whose term is `term` holds one value of
+/// its subject: `(:one …)`, an elected `(:max …)` or `(:min …)`, and
+/// `(:many …)` of a relation `functional` says holds one (an unstarred
+/// concept or claim of a record, which elects one whole candidate). An
+/// entry of a keyed collection or positional relation holds many.
+fn one(term: &Syntax, relation: &str, functional: &dyn Fn(&str) -> bool) -> bool {
+    let mut term = term;
+    while let Some((label, held, _)) = wrapper(term) {
+        match label {
+            "entry" => return false,
+            "one" | "max" | "min" => return true,
+            "many" => return functional(relation),
+            _ => term = held,
+        }
+    }
+    false
+}
+
+/// The variables `premise` fixes once `fixed` are: a read of one value
+/// of its subject fixes its value's once its subject is fixed, and a
+/// formula its outputs once its inputs are. Nothing else fixes anything.
+fn fixes(
+    premise: &Syntax,
+    fixed: &BTreeSet<String>,
+    functional: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
+    if let Some((relation, subject, term)) = read_parts(premise) {
+        let subject_fixed = match subject {
+            Syntax::Variable(name) => fixed.contains(name),
+            _ => true,
+        };
+        return match subject_fixed && one(term, &relation, functional) {
+            true => names(term),
+            false => Vec::new(),
+        };
+    }
+    if let Syntax::Application(operator, operand) = premise
+        && matches!(&**operator, Syntax::Constant(Value::Entity(_)))
+        && operand
+            .items
+            .iter()
+            .flat_map(names)
+            .all(|name| fixed.contains(&name))
+    {
+        return operand.terms.values().flat_map(names).collect();
+    }
+    Vec::new()
+}
+
+/// What `premises` determine from `fixed`: `fixed`, and every variable
+/// a premise fixes from them, again until nothing more is fixed.
+fn determined(
+    fixed: &BTreeSet<String>,
+    premises: &[Syntax],
+    functional: &dyn Fn(&str) -> bool,
+) -> BTreeSet<String> {
+    let mut fixed = fixed.clone();
+    loop {
+        let before = fixed.len();
+        for premise in premises {
+            for name in fixes(premise, &fixed, functional) {
+                fixed.insert(name);
+            }
+        }
+        if fixed.len() == before {
+            return fixed;
+        }
+    }
+}
+
+/// The entry of a keyed collection or positional relation `premise`
+/// reads, `(?l :list/item {?k ?t})`: the variables of what it holds, `?t`,
+/// and of its key, `?k`.
+fn entry(premise: &Syntax) -> Option<(Vec<String>, Vec<String>)> {
+    let (_, _, mut term) = read_parts(premise)?;
+    while let Some((label, held, inner)) = wrapper(term) {
+        if label == "entry" {
+            let key = inner.terms.get("key").map(names).unwrap_or_default();
+            return Some((names(held), key));
+        }
+        term = held;
+    }
+    None
+}
+
+/// Give out `premises` among `parts`, and tell each part's rows apart and
+/// order them (`design/views/differential-subscriptions.md`, §3.1).
 ///
 /// Each variable is of one part, or of several beside each other:
 ///
-/// - the subject's are the root's, and what a part's row shows, its
-///   `key:` and its `by:` are that part's, the outermost where a row
-///   shows what a row above it shows;
+/// - the subject's are the root's, and what a part's row shows is that
+///   part's, the outermost where a row shows what a row above it shows;
 /// - any other is of the part whose shown variables it is fewest premises
-///   from, the innermost on a line where two are as near, and of each of
-///   several beside each other as near. One no shown variable reaches is
-///   placed so by the part's key, and one nothing reaches is the root's.
+///   from, the outermost on a line where two are as near: an outer row
+///   joins its inner rows on it, so the outer reads it once and the inner
+///   rows take it fixed. It is of each of several beside each other as
+///   near; one nothing reaches is the root's.
 ///
 /// So `(?l :list/board ?b) (?l :list/name ?ln)` puts `?l` with the lists
 /// that show `?ln`, and `(?b :board/owner ?o) (?o :user/name ?n)` puts
 /// `?o` with the root that shows `?n`, though a repeat reads it too.
 ///
-/// A premise is read by the innermost part of its variables. Where those
-/// are several beside each other, it is read by each, a premise of the
-/// same rows shown twice, unless two of its variables are each of one of
-/// them alone: that premise would join two repeats' rows, and is refused
-/// as [`ShapeError::Crossed`].
+/// A premise is read by the innermost part of its variables, so at the
+/// outermost level where all of them are there. Where those are several
+/// beside each other, it is read by each, a premise of the same rows
+/// shown twice, unless two of its variables are each of one of them
+/// alone: that premise would join two repeats' rows, and is refused as
+/// [`ShapeError::Crossed`].
 ///
-/// A repeat with no `key:` tells its rows apart by every variable of its
-/// own: what it shows and the variables of its part, never a repeat's
-/// inside it.
+/// A part's identity is its own variables that nothing above it and no
+/// read of one value determines ([`determined`]), never a repeat's
+/// inside it; the root's is its subject, and a value it shows that the
+/// subject does not determine is refused ([`ShapeError::Undetermined`]).
+/// Its order is the key of the entry that introduces its rows, left out
+/// of its identity; two such entries are refused
+/// ([`ShapeError::Ordered`]).
 fn assign(
     parts: &mut [Part],
     written: &[Syntax],
     subject: &Syntax,
     premises: &[Syntax],
+    functional: &dyn Fn(&str) -> bool,
 ) -> Result<(), ShapeError> {
     let read: Vec<Vec<String>> = premises.iter().map(names).collect();
     // The variables each part shows, outermost first.
@@ -1130,30 +1271,19 @@ fn assign(
         of.insert(name, BTreeSet::from([0]));
     }
     let mut shown: Vec<BTreeSet<String>> = vec![BTreeSet::new(); parts.len()];
-    let mut keyed: Vec<BTreeSet<String>> = vec![BTreeSet::new(); parts.len()];
-    // A variable a row above shows is that row's; one a row beside shows
-    // is of both.
-    let mut claim = |name: &String, at: usize| -> bool {
-        let beside = match of.get(name) {
-            None => true,
-            Some(owners) => owners
-                .iter()
-                .all(|owner| !above(parts, *owner, at) && !above(parts, at, *owner)),
-        };
-        if beside {
-            of.entry(name.clone()).or_default().insert(at);
-        }
-        beside
-    };
     for (at, part) in parts.iter().enumerate() {
-        for name in part.holes.iter().chain(&part.by) {
-            if claim(name, at) {
+        for name in &part.holes {
+            // A variable a row above shows is that row's; one a row
+            // beside shows is of both.
+            let beside = match of.get(name) {
+                None => true,
+                Some(owners) => owners
+                    .iter()
+                    .all(|owner| !above(parts, *owner, at) && !above(parts, at, *owner)),
+            };
+            if beside {
+                of.entry(name.clone()).or_default().insert(at);
                 shown[at].insert(name.clone());
-            }
-        }
-        for name in &part.key {
-            if claim(name, at) {
-                keyed[at].insert(name.clone());
             }
         }
     }
@@ -1162,16 +1292,6 @@ fn assign(
         .iter()
         .enumerate()
         .map(|(at, from)| reach(at, from, &read, &fixed))
-        .collect();
-    let keyed_near: Vec<BTreeMap<String, usize>> = (0..parts.len())
-        .map(|at| {
-            let mut from = keyed[at].clone();
-            from.extend(shown[at].iter().cloned());
-            if at == 0 {
-                from.extend(names(subject));
-            }
-            reach(at, &from, &read, &fixed)
-        })
         .collect();
     let mut every: Vec<String> = Vec::new();
     for names in &read {
@@ -1185,24 +1305,17 @@ fn assign(
         if of.contains_key(name) {
             continue;
         }
-        let nearest = |by: &[BTreeMap<String, usize>]| -> BTreeSet<usize> {
-            let Some(least) = by.iter().filter_map(|far| far.get(name)).min() else {
-                return BTreeSet::new();
-            };
-            by.iter()
-                .enumerate()
-                .filter(|(_, far)| far.get(name) == Some(least))
-                .map(|(at, _)| at)
-                .collect()
+        let Some(least) = near.iter().filter_map(|far| far.get(name)).min() else {
+            of.insert(name.clone(), BTreeSet::from([0]));
+            continue;
         };
-        let mut parts_of = nearest(&near);
-        if parts_of.is_empty() {
-            parts_of = nearest(&keyed_near);
-        }
-        if parts_of.is_empty() {
-            parts_of.insert(0);
-        }
-        of.insert(name.clone(), innermost(parts, &parts_of));
+        let parts_of: BTreeSet<usize> = near
+            .iter()
+            .enumerate()
+            .filter(|(_, far)| far.get(name) == Some(least))
+            .map(|(at, _)| at)
+            .collect();
+        of.insert(name.clone(), outermost(parts, &parts_of));
     }
     let mut given: Vec<Vec<Syntax>> = vec![Vec::new(); parts.len()];
     for (premise, names) in premises.iter().zip(&read) {
@@ -1260,76 +1373,70 @@ fn assign(
             bound.extend(parts[part].premises.iter().flat_map(names));
             line = parts[part].parent;
         }
-        let part = &parts[at];
-        if let Some(hole) = part
-            .holes
-            .iter()
-            .chain(&part.key)
-            .chain(&part.by)
-            .find(|name| !bound.contains(*name))
-        {
+        if let Some(hole) = parts[at].holes.iter().find(|name| !bound.contains(*name)) {
             return Err(ShapeError::Unbound(hole.clone()));
         }
     }
-    // A repeat with no `key:` tells its rows apart by its own variables.
-    for (at, part) in parts.iter_mut().enumerate().skip(1) {
-        if !part.key.is_empty() {
-            part.identity = part.key.clone();
-            continue;
+    // What tells each part's rows apart, and what orders them.
+    for at in 0..parts.len() {
+        let mut fixed: BTreeSet<String> = subject_names.iter().cloned().collect();
+        let mut line = parts[at].parent;
+        while let Some(part) = line {
+            fixed.extend(
+                of.iter()
+                    .filter(|(_, owners)| owners.contains(&part))
+                    .map(|(name, _)| name.clone()),
+            );
+            line = parts[part].parent;
         }
-        let mut identity: Vec<String> = part.holes.clone();
-        for premise in &part.premises {
+        let fixed = determined(&fixed, &parts[at].premises, functional);
+        let own = |name: &String| of.get(name).is_some_and(|owners| owners.contains(&at));
+        let mut ranged: Vec<String> = Vec::new();
+        for premise in &parts[at].premises {
             for name in names(premise) {
-                if !identity.contains(&name) && of.get(&name).is_some_and(|of| of.contains(&at)) {
-                    identity.push(name);
+                if own(&name) && !ranged.contains(&name) {
+                    ranged.push(name);
                 }
             }
         }
-        part.identity = identity;
-    }
-    Ok(())
-}
-
-/// What to say of each repeat of `parts` that has no `key:` and ranges
-/// over an entity and a value read of it: each row is told apart by the
-/// value too, so a change of the value removes the row and adds another,
-/// and a page loses the focus of an input in it. A repeat over values
-/// alone means its implicit key, and is said nothing of.
-fn unkeyed(parts: &[Part], written: &[Syntax]) -> Vec<String> {
-    let mut said = Vec::new();
-    for (part, repeat) in parts.iter().zip(written).skip(1) {
-        if !part.key.is_empty() {
+        for name in &parts[at].holes {
+            if own(name) && !ranged.contains(name) {
+                ranged.push(name.clone());
+            }
+        }
+        if at == 0 {
+            if let Some(hole) = parts[0].holes.iter().find(|hole| !fixed.contains(*hole)) {
+                return Err(ShapeError::Undetermined(hole.clone()));
+            }
+            parts[0].identity = subject_names.clone();
             continue;
         }
-        let found = part.premises.iter().find_map(|premise| {
-            let (_, Syntax::Variable(entity), term) = read_of(premise)? else {
-                return None;
-            };
-            if !part.identity.contains(entity) {
-                return None;
-            }
-            let value = names(term)
-                .into_iter()
-                .find(|name| name != entity && part.identity.contains(name))?;
-            Some((entity.clone(), value))
-        });
-        let Some((entity, value)) = found else {
-            continue;
-        };
-        let ranged = part
-            .identity
+        let mut entries = parts[at]
+            .premises
             .iter()
-            .map(|name| format!("?{name}"))
-            .collect::<Vec<_>>()
-            .join(" ");
-        said.push(format!(
-            "{repeat}: this repeat has no key:, so each row is told apart by every variable it \
-             ranges over ({ranged}). A change of ?{value} removes the row and adds another, and \
-             a page loses the focus of an input in it. Write `key: ?{entity}` to keep the row \
-             through the change."
-        ));
+            .filter_map(entry)
+            .filter(|(held, _)| held.iter().any(|name| own(name) && !fixed.contains(name)));
+        let order = match (entries.next(), entries.next()) {
+            (Some(_), Some(_)) => return Err(ShapeError::Ordered(written[at].to_string())),
+            (Some((_, key)), None) => key,
+            (None, _) => Vec::new(),
+        };
+        // Each variable in the order the premises name it that what is
+        // told apart so far does not determine tells rows apart too.
+        let mut identity: Vec<String> = Vec::new();
+        let mut known = fixed;
+        for name in ranged {
+            if known.contains(&name) || order.contains(&name) {
+                continue;
+            }
+            known.insert(name.clone());
+            known = determined(&known, &parts[at].premises, functional);
+            identity.push(name);
+        }
+        parts[at].identity = identity;
+        parts[at].order = order;
     }
-    said
+    Ok(())
 }
 
 /// Lay the chains from `line`, a chain hanging from `parent` where it
@@ -1367,7 +1474,7 @@ fn lay(
             None => break,
         }
     }
-    into[index].0.order = line.iter().map(|at| parts[*at].by.clone()).collect();
+    into[index].0.order = line.iter().map(|at| parts[*at].order.clone()).collect();
     into[index].1 = line;
     for (branch, shared) in pending {
         lay(name, parts, branch, Some((id.clone(), shared)), into);
@@ -1624,26 +1731,54 @@ mod tests {
         parse(text).unwrap().remove(0)
     }
 
-    /// `value` of `?b` over `premises`, laid out.
+    /// `value` of `?b` over `premises`, laid out, no relation holding one
+    /// value unless its read says so.
     fn shaped(value: &str, premises: &[&str]) -> Result<Shaped, ShapeError> {
+        shaped_with(value, premises, &|_| false)
+    }
+
+    /// `value` of `?b` over `premises`, laid out, with `functional` the
+    /// relations that hold one value of their subject.
+    fn shaped_with(
+        value: &str,
+        premises: &[&str],
+        functional: &dyn Fn(&str) -> bool,
+    ) -> Result<Shaped, ShapeError> {
         Shaped::new(
             "app.board/view",
             &Syntax::Variable("b".into()),
             &one(value),
             premises.iter().map(|premise| one(premise)).collect(),
+            functional,
         )
+    }
+
+    fn identities(shaped: &Shaped) -> Vec<Vec<String>> {
+        shaped
+            .parts
+            .iter()
+            .map(|part| part.identity.clone())
+            .collect()
+    }
+
+    fn read(shaped: &Shaped, part: usize) -> Vec<String> {
+        shaped.parts[part]
+            .premises
+            .iter()
+            .map(ToString::to_string)
+            .collect()
     }
 
     #[test]
     fn it_gives_each_repeat_the_premises_only_its_row_names() {
         let shaped = shaped(
-            "{:name ?bn :lists (... {:name ?ln :cards (... {:title ?ct} key: ?c)} key: ?l by: ?ln)}",
+            "{:name ?bn :lists (... {:name ?ln :cards (... {:title ?ct})})}",
             &[
-                "(?b :board/name ?bn)",
-                "(?l :list/board ?b)",
-                "(?l :list/name ?ln)",
-                "(?c :card/list ?l)",
-                "(?c :card/title ?ct)",
+                "(board ?b name: (:one ?bn))",
+                "(list ?l board: (:one ?b))",
+                "(list ?l name: (:one ?ln))",
+                "(card ?c list: (:one ?l))",
+                "(card ?c title: (:one ?ct))",
             ],
         )
         .unwrap();
@@ -1653,42 +1788,134 @@ mod tests {
             .map(|part| part.premises.len())
             .collect();
         assert_eq!(premises, [1, 2, 2]);
-        assert_eq!(shaped.parts[0].identity, ["b"]);
-        // A row is told apart by its key, and ordered by `by:` apart
-        // from it.
-        assert_eq!(shaped.parts[1].identity, ["l"]);
-        assert_eq!(shaped.parts[2].identity, ["c"]);
+        // A row is told apart by its entity, which determines the rest of
+        // what it shows, and no entry orders it.
+        assert_eq!(identities(&shaped), [vec!["b"], vec!["l"], vec!["c"]]);
         let [(chain, _)] = shaped.chains.as_slice() else {
             panic!("one chain: {:?}", shaped.chains);
         };
-        assert_eq!(chain.order, [vec![], vec!["ln".to_string()], vec![]]);
+        assert_eq!(chain.order, [Vec::<String>::new(), vec![], vec![]]);
     }
 
+    /// A row is told apart by each variable, in the order the premises
+    /// name them, that those before it do not determine: a read of one
+    /// value of a subject told apart adds nothing, a read of many does.
     #[test]
-    fn it_tells_rows_of_no_key_apart_by_every_variable_they_range_over() {
+    fn it_tells_rows_apart_by_what_their_variables_do_not_determine() {
         let shaped = shaped(
             "{:titles (... ?title)}",
             &[
-                "(?b :board/name _)",
-                "(?t :board/todo ?b)",
-                "(?t :todo/title ?title)",
+                "(board ?b name: (:one _))",
+                "(todo ?t board: (:one ?b))",
+                "(todo ?t title: (:one ?title))",
             ],
         )
         .unwrap();
-        assert_eq!(shaped.parts[1].identity, ["title", "t"]);
+        assert_eq!(shaped.parts[1].identity, ["t"]);
+        let shaped = shaped_with(
+            "{:titles (... ?title)}",
+            &[
+                "(board ?b name: (:one _))",
+                "(todo ?t board: (:one ?b))",
+                "(todo ?t title: (:many ?title))",
+            ],
+            &|_| false,
+        )
+        .unwrap();
+        assert_eq!(shaped.parts[1].identity, ["t", "title"]);
+        // A read of many of a relation that holds one, an unstarred
+        // concept or claim, determines its value.
+        let shaped = shaped_with(
+            "{:titles (... ?title)}",
+            &[
+                "(board ?b name: (:one _))",
+                "(todo ?t board: (:one ?b))",
+                "(todo ?t title: (:many ?title))",
+            ],
+            &|relation| relation == "todo/title",
+        )
+        .unwrap();
+        assert_eq!(shaped.parts[1].identity, ["t"]);
+    }
+
+    /// A formula determines its outputs once its inputs are.
+    #[test]
+    fn it_takes_a_formula_of_what_is_told_apart_as_determined() {
+        let shaped = shaped(
+            "{:todos (... {:done ?d :open ?u})}",
+            &[
+                "(board ?b name: (:one _))",
+                "(todo ?t board: (:one ?b))",
+                "(todo ?t done: (:one ?d))",
+                "(:boolean/not ?d is: ?u)",
+            ],
+        )
+        .unwrap();
+        assert_eq!(shaped.parts[1].identity, ["t"]);
+    }
+
+    /// The rows an entry of a keyed collection introduces stand in the
+    /// order of its key, which is left out of what tells them apart: a
+    /// change of key alone moves a row.
+    #[test]
+    fn it_orders_the_rows_an_entry_introduces_by_its_key() {
+        let shaped = shaped(
+            "{:items (... ?title)}",
+            &[
+                "(board ?b name: (:one _))",
+                "(board ?b item: (:entry (:one (:entity ?t)) key: ?k))",
+                "(todo ?t title: (:one ?title))",
+            ],
+        )
+        .unwrap();
+        assert_eq!(shaped.parts[1].identity, ["t"]);
+        assert_eq!(shaped.parts[1].order, ["k"]);
+    }
+
+    #[test]
+    fn it_refuses_rows_two_entries_would_order() {
+        let refused = shaped(
+            "{:items (... ?title)}",
+            &[
+                "(board ?b name: (:one _))",
+                "(board ?b item: (:entry (:one (:entity ?t)) key: ?k))",
+                "(board ?b pin: (:entry (:one (:entity ?t)) key: ?p))",
+                "(todo ?t title: (:one ?title))",
+            ],
+        )
+        .unwrap_err();
+        assert!(matches!(refused, ShapeError::Ordered(_)), "{refused}");
+    }
+
+    /// The root is one row, told apart by its subject: what it shows its
+    /// subject must determine.
+    #[test]
+    fn it_refuses_a_root_hole_its_subject_does_not_determine() {
+        let refused = shaped("{:name ?n}", &["(board ?b name: (:many ?n))"]).unwrap_err();
+        assert!(
+            matches!(&refused, ShapeError::Undetermined(hole) if hole == "n"),
+            "{refused}"
+        );
+        shaped_with(
+            "{:name ?n}",
+            &["(board ?b name: (:many ?n))"],
+            &|relation| relation == "board/name",
+        )
+        .unwrap();
     }
 
     #[test]
     fn it_lays_a_chain_down_each_first_repeat_and_one_for_each_beside_it() {
         let shaped = shaped(
-            "{:cards (... {:items (... ?it key: ?i) :tags (... ?gt key: ?g)} key: ?c)}",
+            "{:cards (... {:title ?ct :items (... ?it) :tags (... ?gt)})}",
             &[
-                "(?b :board/name _)",
-                "(?c :card/board ?b)",
-                "(?i :item/card ?c)",
-                "(?i :item/text ?it)",
-                "(?g :tag/card ?c)",
-                "(?g :tag/text ?gt)",
+                "(board ?b name: (:one _))",
+                "(card ?c board: (:one ?b))",
+                "(card ?c title: (:one ?ct))",
+                "(item ?i card: (:one ?c))",
+                "(item ?i text: (:one ?it))",
+                "(tag ?g card: (:one ?c))",
+                "(tag ?g text: (:one ?gt))",
             ],
         )
         .unwrap();
@@ -1709,17 +1936,17 @@ mod tests {
     #[test]
     fn it_refuses_a_premise_that_joins_two_repeats_beside_each_other() {
         let refused = shaped(
-            "{:items (... ?it key: ?i) :tags (... ?gt key: ?g)}",
+            "{:items (... ?it) :tags (... ?gt)}",
             &[
-                "(?b :board/name _)",
-                "(?i :item/text ?it)",
-                "(?g :tag/text ?gt)",
-                "(?i :item/tag ?g)",
+                "(board ?b name: (:one _))",
+                "(item ?i text: (:one ?it))",
+                "(tag ?g text: (:one ?gt))",
+                "(item ?i tag: (:one ?g))",
             ],
         )
         .unwrap_err();
         assert!(
-            matches!(&refused, ShapeError::Crossed { premise } if premise == "(?i :item/tag ?g)"),
+            matches!(&refused, ShapeError::Crossed { premise } if premise == "(item ?i tag: (:one ?g))"),
             "{refused}"
         );
     }
@@ -1727,45 +1954,41 @@ mod tests {
     #[test]
     fn it_gives_each_of_two_repeats_of_the_same_rows_the_premises_of_both() {
         let shaped = shaped(
-            "{:a (... ?t key: ?x) :b (... ?t key: ?x)}",
+            "{:a (... ?t) :b (... ?t)}",
             &[
-                "(?b :board/name _)",
-                "(?b :board/item ?x)",
-                "(?x :item/title ?t)",
+                "(board ?b name: (:one _))",
+                "(board ?b item: (:many ?x))",
+                "(item ?x title: (:one ?t))",
             ],
         )
         .unwrap();
-        let read = |part: usize| -> Vec<String> {
-            shaped.parts[part]
-                .premises
-                .iter()
-                .map(ToString::to_string)
-                .collect()
-        };
-        assert_eq!(read(0), ["(?b :board/name _)"]);
-        assert_eq!(read(1), ["(?b :board/item ?x)", "(?x :item/title ?t)"]);
-        assert_eq!(read(2), read(1));
+        assert_eq!(read(&shaped, 0), ["(board ?b name: (:one _))"]);
+        assert_eq!(
+            read(&shaped, 1),
+            ["(board ?b item: (:many ?x))", "(item ?x title: (:one ?t))"]
+        );
+        assert_eq!(read(&shaped, 2), read(&shaped, 1));
+        assert_eq!(shaped.parts[1].identity, ["x"]);
     }
 
-    /// Example (i) of the design note with no `key:` anywhere: each
-    /// repeat's entity is its own, found by what it shows, and its rows
-    /// are told apart by its own variables, never by those of a repeat
-    /// inside it.
+    /// Example (i) of the design note: each repeat's entity is its own,
+    /// found by what it shows, and its rows are told apart by it, never
+    /// by the variables of a repeat inside it.
     #[test]
-    fn it_gives_out_example_i_with_no_key() {
+    fn it_gives_out_example_i() {
         let shaped = shaped(
             "{:name ?bn :lists (... {:name ?ln :cards (... {:title ?ct :items (... {:text ?it :done ?id}) :tags (... {:tag ?gt})})})}",
             &[
-                "(?b :board/name ?bn)",
-                "(?l :list/board ?b)",
-                "(?l :list/name ?ln)",
-                "(?c :card/list ?l)",
-                "(?c :card/title ?ct)",
-                "(?i :item/card ?c)",
-                "(?i :item/text ?it)",
-                "(?i :item/done ?id)",
-                "(?g :tag/card ?c)",
-                "(?g :tag/text ?gt)",
+                "(board ?b name: (:one ?bn))",
+                "(list ?l board: (:one ?b))",
+                "(list ?l name: (:one ?ln))",
+                "(card ?c list: (:one ?l))",
+                "(card ?c title: (:one ?ct))",
+                "(item ?i card: (:one ?c))",
+                "(item ?i text: (:one ?it))",
+                "(item ?i done: (:one ?id))",
+                "(tag ?g card: (:one ?c))",
+                "(tag ?g text: (:one ?gt))",
             ],
         )
         .unwrap();
@@ -1775,26 +1998,15 @@ mod tests {
             .map(|part| part.premises.len())
             .collect();
         assert_eq!(premises, [1, 2, 2, 3, 2]);
-        let identities: Vec<Vec<String>> = shaped
-            .parts
-            .iter()
-            .map(|part| part.identity.clone())
-            .collect();
         assert_eq!(
-            identities,
-            [
-                vec!["b"],
-                vec!["ln", "l"],
-                vec!["ct", "c"],
-                vec!["id", "it", "i"],
-                vec!["gt", "g"],
-            ]
+            identities(&shaped),
+            [vec!["b"], vec!["l"], vec!["c"], vec!["i"], vec!["g"]]
         );
     }
 
     #[test]
     fn it_refuses_a_repeat_no_premise_reads() {
-        let refused = shaped("{:items (... ?it)}", &["(?b :board/name _)"]).unwrap_err();
+        let refused = shaped("{:items (... ?it)}", &["(board ?b name: (:one _))"]).unwrap_err();
         assert!(matches!(refused, ShapeError::Unread(_)), "{refused}");
     }
 
@@ -1804,35 +2016,57 @@ mod tests {
     #[test]
     fn it_joins_a_repeat_on_a_variable_a_row_above_it_reads() {
         let shaped = shaped(
-            "{:name ?n :items (... ?it key: ?i)}",
+            "{:name ?n :items (... ?it)}",
             &[
-                "(?b :board/owner ?o)",
-                "(?o :user/name ?n)",
-                "(?i :item/owner ?o)",
-                "(?i :item/text ?it)",
+                "(board ?b owner: (:one ?o))",
+                "(user ?o name: (:one ?n))",
+                "(item ?i owner: (:one ?o))",
+                "(item ?i text: (:one ?it))",
             ],
         )
         .unwrap();
-        let read = |part: usize| -> Vec<String> {
-            shaped.parts[part]
-                .premises
-                .iter()
-                .map(ToString::to_string)
-                .collect()
-        };
-        assert_eq!(read(0), ["(?b :board/owner ?o)", "(?o :user/name ?n)"]);
-        assert_eq!(read(1), ["(?i :item/owner ?o)", "(?i :item/text ?it)"]);
+        assert_eq!(
+            read(&shaped, 0),
+            ["(board ?b owner: (:one ?o))", "(user ?o name: (:one ?n))"]
+        );
+        assert_eq!(
+            read(&shaped, 1),
+            ["(item ?i owner: (:one ?o))", "(item ?i text: (:one ?it))"]
+        );
+        assert_eq!(shaped.parts[1].identity, ["i"]);
+    }
+
+    /// A variable as near what the root shows as what a repeat shows is
+    /// the root's: the root reads it once, and the repeat's rows take it
+    /// fixed, so it does not tell them apart.
+    #[test]
+    fn it_gives_a_variable_shared_by_the_root_and_a_repeat_to_the_root() {
+        let shaped = shaped(
+            "{:owner ?n :items (... ?x)}",
+            &[
+                "(board ?b owner: (:one ?o))",
+                "(user ?o name: (:one ?n))",
+                "(user ?o item: (:many ?x))",
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            read(&shaped, 0),
+            ["(board ?b owner: (:one ?o))", "(user ?o name: (:one ?n))"]
+        );
+        assert_eq!(read(&shaped, 1), ["(user ?o item: (:many ?x))"]);
+        assert_eq!(identities(&shaped), [vec!["b"], vec!["x"]]);
     }
 
     /// A premise of the variables of a row above alone stays there.
     #[test]
     fn it_keeps_a_premise_of_a_row_above_with_it() {
         let shaped = shaped(
-            "{:items (... ?it key: ?i)}",
+            "{:items (... ?it)}",
             &[
-                "(?b :board/open true)",
-                "(?i :item/board ?b)",
-                "(?i :item/text ?it)",
+                "(board ?b open: (:one true))",
+                "(item ?i board: (:one ?b))",
+                "(item ?i text: (:one ?it))",
             ],
         )
         .unwrap();
@@ -1840,19 +2074,34 @@ mod tests {
         assert_eq!(shaped.parts[1].premises.len(), 2);
     }
 
+    /// A repeat takes nothing after its row: what tells its rows apart and
+    /// orders them is read from its premises.
     #[test]
-    fn it_refuses_a_key_that_names_no_variable() {
-        let refused = shaped(
+    fn it_refuses_a_repeat_that_names_a_key_or_an_order() {
+        for value in [
+            "{:items (... ?it key: ?i)}",
+            "{:items (... ?it by: ?it)}",
             "{:items (... ?it key: \"a\")}",
-            &["(?b :board/name _)", "(?i :item/text ?it)"],
-        )
-        .unwrap_err();
-        assert!(matches!(refused, ShapeError::Malformed(_)), "{refused}");
+        ] {
+            let refused = shaped(
+                value,
+                &["(board ?b name: (:one _))", "(item ?i text: (:one ?it))"],
+            )
+            .unwrap_err();
+            assert!(
+                matches!(refused, ShapeError::Malformed(_)),
+                "{value}: {refused}"
+            );
+        }
     }
 
     #[test]
     fn it_refuses_a_root_hole_no_premise_binds() {
-        let refused = shaped("{:name ?n :items (... ?it)}", &["(?i :item/text ?it)"]).unwrap_err();
+        let refused = shaped(
+            "{:name ?n :items (... ?it)}",
+            &["(item ?i text: (:one ?it))"],
+        )
+        .unwrap_err();
         assert!(
             matches!(&refused, ShapeError::Unbound(hole) if hole == "n"),
             "{refused}"

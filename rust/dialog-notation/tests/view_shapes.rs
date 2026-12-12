@@ -24,15 +24,14 @@ const NOTEBOOK: &str = r#"
              (... [:li {:data-item ?item}
                     [:span {:class "title"} ?title]
                     [:input {:value ?title
-                             :onchange (:item/rename! {:item ?item :title .target.value})}]]
-                  key: ?item)]))
+                             :onchange (:item/rename! {:item ?item :title .target.value})}]])]))
 
 (view (app:main :app/done {:html ?html})
   (app:main :app/name _)
   (?item :item/done true)
   (?item :item/title ?title)
   (?html = [:ol {:class "done"}
-             (... [:li {:data-item ?item} ?title] key: ?item)]))
+             (... [:li {:data-item ?item} ?title])]))
 
 (view (app:main :app/page {:html ?html})
   (app:main :app/list {:html ?list})
@@ -76,7 +75,7 @@ fn subscribed(checked: &Checked) -> Option<&Subscription> {
 }
 
 /// A view with a repeat checks to a shape of two parts, the list and a
-/// row per item under it, which holds the handler reading what was
+/// row per item under it, told apart by the item, which holds the handler reading what was
 /// typed as the event it posts; a select of it is its subscription.
 #[dialog_common::test]
 fn an_agreed_view_with_a_repeat_checks_to_a_shape() -> Result<()> {
@@ -84,7 +83,12 @@ fn an_agreed_view_with_a_repeat_checks_to_a_shape() -> Result<()> {
     let subscription =
         subscribed(&checked).ok_or_else(|| anyhow::anyhow!("{:?}", checked.steps()))?;
     assert_eq!(subscription.shaped.parts.len(), 2, "{subscription:?}");
-    assert_eq!(subscription.shaped.parts[1].key, vec!["item".to_string()]);
+    // An item's title is a claim of one value, so the item alone tells
+    // its rows apart.
+    assert_eq!(
+        subscription.shaped.parts[1].identity,
+        vec!["item".to_string()]
+    );
     assert!(
         subscription
             .shaped

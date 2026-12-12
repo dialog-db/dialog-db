@@ -6,7 +6,9 @@
 //! hand where the fixture is small, the one a subscription opened then
 //! folds its first frame to, the one the select answers, and the one an
 //! oracle puts together from the answers of plain rules, one per part of
-//! the shape, with no level, mount or host of the fold in it (`Oracle`).
+//! the shape, each over premises, an identity and an order the test
+//! writes by hand (`Level`), with no level, mount or host of the fold in
+//! it and nothing of how the shape reads its premises (`Oracle`).
 //! A select of a shaped rule is answered by the fold, so it is the
 //! oracle that checks the fold against something else.
 //!
@@ -44,6 +46,7 @@ async fn conforms(
     notebook: &str,
     relation: &str,
     subject: &str,
+    levels: &'static [Level],
     steps: &[(&str, &str)],
 ) -> Result<()> {
     let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
@@ -51,7 +54,9 @@ async fn conforms(
     let main = repo.branch("main").open().perform(&env).await?;
     let stack = main.stack().perform(&env).await?;
     let select = format!("(select ({subject} {relation} {{:html ?html}}))");
-    let mut kept = Kept::open(stack, notebook, &select, &env).await?.drawn()?;
+    let mut kept = Kept::open(stack, notebook, &select, levels, &env)
+        .await?
+        .drawn()?;
     kept.poll().await?;
     kept.conforms("drawn first").await?;
     for (step, text) in steps {
@@ -73,6 +78,13 @@ const ITEMS: &str = r#"
              (... [:li {:data-item ?item} [:span {:class "title"} ?title]])]))
 "#;
 
+/// [`ITEMS`] as the test means it: an item's row is told apart by the
+/// item, whose title is one value of it.
+const ITEM_LEVELS: &[Level] = &[
+    root("(app:main :app/name _)"),
+    rows("(?item :item/title ?title)", &["item"]),
+];
+
 /// No rows, one, several; a row changed, one removed, down to none.
 const ITEM_STEPS: [(&str, &str); 6] = [
     ("one row", r#"(assert (item:a :item/title "Milk"))"#),
@@ -88,21 +100,23 @@ const ITEM_STEPS: [(&str, &str); 6] = [
 
 #[dialog_common::test]
 async fn it_keeps_a_list_as_its_rule_derives_it() -> Result<()> {
-    conforms(ITEMS, ":app/list", "app:main", &ITEM_STEPS).await
+    conforms(ITEMS, ":app/list", "app:main", ITEM_LEVELS, &ITEM_STEPS).await
 }
 
-/// The rows of a repeat with no `key:` are told apart, and ordered, by
-/// every variable they range over, the item before its title: `item:a`'s
-/// row, Milk, stands before `item:b`'s, Bread, though Bread sorts first,
-/// on the page drawn from the edits as on the one drawn from nothing.
+/// The rows of a repeat no entry introduces are told apart, and ordered,
+/// by their entity: `item:a`'s row, Milk, stands before `item:b`'s, Bread,
+/// though Bread sorts first, on the page drawn from the edits as on the
+/// one drawn from nothing.
 #[dialog_common::test]
-async fn it_orders_rows_of_no_key_by_what_they_range_over() -> Result<()> {
+async fn it_orders_rows_no_entry_introduces_by_their_entity() -> Result<()> {
     let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
     let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
     let main = repo.branch("main").open().perform(&env).await?;
     let stack = main.stack().perform(&env).await?;
     let select = "(select (app:main :app/list {:html ?html}))";
-    let mut kept = Kept::open(stack, ITEMS, select, &env).await?.drawn()?;
+    let mut kept = Kept::open(stack, ITEMS, select, ITEM_LEVELS, &env)
+        .await?
+        .drawn()?;
     kept.poll().await?;
     kept.change(ITEM_STEPS[0].1).await?;
     kept.change(ITEM_STEPS[1].1).await?;
@@ -119,39 +133,71 @@ async fn it_orders_rows_of_no_key_by_what_they_range_over() -> Result<()> {
     Ok(())
 }
 
-/// Two ordered repeats side by side in one element: a row the first
-/// adds at its end stands before the first row the second shows, which
-/// is not the first of its keys.
+/// Two ordered repeats side by side in one element, each the rows of a
+/// keyed collection: a row the first adds at its end stands before the
+/// first row the second shows, which is not the first of its entities.
 const SIDE_BY_SIDE: &str = r#"
 (claim (:app/name text) :app.app/name)
+(claim (:app/as {text entity}) :app.app/as)
+(claim (:app/bs {text entity}) :app.app/bs)
 (claim (:a/text text) :app.a/text)
 (claim (:b/text text) :app.b/text)
 (assert (app:main :app/name "main"))
 (view (app:main :app/two {:html ?html})
   (app:main :app/name _)
-  (?x :a/text ?a)
-  (?y :b/text ?b)
-  (?html = [:div (... [:p ?a] key: ?x by: ?a) (... [:i ?b] key: ?y by: ?b)]))
+  (app:main :app/as {?ka ?x}) (?x :a/text ?a)
+  (app:main :app/bs {?kb ?y}) (?y :b/text ?b)
+  (?html = [:div (... [:p ?a]) (... [:i ?b])]))
 "#;
 
-/// The second repeat shown against the order of its keys, then rows of
-/// the first added after it, and moved to its end.
+/// [`SIDE_BY_SIDE`] as the test means it: each repeat's rows told apart
+/// by their entity and in the order of their key.
+const SIDE_BY_SIDE_LEVELS: &[Level] = &[
+    root("(app:main :app/name _)"),
+    ordered(
+        "(app:main :app/as {?ka ?x}) (?x :a/text ?a)",
+        &["x"],
+        &["ka"],
+    ),
+    ordered(
+        "(app:main :app/bs {?kb ?y}) (?y :b/text ?b)",
+        &["y"],
+        &["kb"],
+    ),
+];
+
+/// The second repeat shown against the order of its entities, then rows
+/// of the first added after it, and one moved to its end by its key.
 const SIDE_BY_SIDE_STEPS: [(&str, &str); 4] = [
     (
         "the second repeat's rows, y:2 shown first",
-        r#"(assert (y:1 :b/text "z")) (assert (y:2 :b/text "m"))"#,
+        r#"(assert (y:1 :b/text "z")) (assert (app:main :app/bs {"z" y:1}))
+           (assert (y:2 :b/text "m")) (assert (app:main :app/bs {"m" y:2}))"#,
     ),
-    ("a row of the first", r#"(assert (x:1 :a/text "a"))"#),
-    ("a row at the first's end", r#"(assert (x:2 :a/text "b"))"#),
+    (
+        "a row of the first",
+        r#"(assert (x:1 :a/text "a")) (assert (app:main :app/as {"a" x:1}))"#,
+    ),
+    (
+        "a row at the first's end",
+        r#"(assert (x:2 :a/text "b")) (assert (app:main :app/as {"b" x:2}))"#,
+    ),
     (
         "a row moved to the first's end",
-        r#"(assert (x:1 :a/text "c"))"#,
+        r#"(retract (app:main :app/as {"a" x:1})) (assert (app:main :app/as {"c" x:1}))"#,
     ),
 ];
 
 #[dialog_common::test]
 async fn it_stands_a_row_at_a_repeats_end_before_the_next_repeats_first_shown() -> Result<()> {
-    conforms(SIDE_BY_SIDE, ":app/two", "app:main", &SIDE_BY_SIDE_STEPS).await
+    conforms(
+        SIDE_BY_SIDE,
+        ":app/two",
+        "app:main",
+        SIDE_BY_SIDE_LEVELS,
+        &SIDE_BY_SIDE_STEPS,
+    )
+    .await
 }
 
 const LAYERED: &str = include_str!("fixtures/layered-todo.clj");
@@ -194,34 +240,103 @@ const LAYERED_STEPS: [(&str, &str); 11] = [
     ),
 ];
 
+/// The sidebar as the test means it: a layer's row is told apart by the
+/// layer, and stands in the order of its key in the sidebar's keyed
+/// collection.
+const SIDEBAR_LEVELS: &[Level] = &[
+    root("(cfg:sidebar :sidebar/top _)"),
+    ordered(
+        "(cfg:sidebar :sidebar/at {?key ?layer})
+         (?layer :layer/label ?label :layer/rank ?rank
+                 :layer/visibility {:visible ?visible} :layer/editing {:on ?editing})",
+        &["layer"],
+        &["key"],
+    ),
+];
+
+/// The todos as the test means it: a todo's row is told apart by the
+/// todo, whose title, status and label are each one value of it.
+const LIST_LEVELS: &[Level] = &[
+    root("(cfg:sidebar :sidebar/top _)"),
+    rows(
+        "(?todo :todo/visible-title {:layer ?layer :title ?title})
+         (?todo :todo/status {:done ?done})
+         (?done boolean/not ?undone)
+         (?layer :layer/label ?label)",
+        &["todo"],
+    ),
+];
+
+/// The page as the test means it: the todos and the sidebar it calls.
+const PAGE_LEVELS: &[Level] = &[
+    root("(cfg:sidebar :sidebar/top _)"),
+    rows(
+        "(?todo :todo/visible-title {:layer ?layer :title ?title})
+         (?todo :todo/status {:done ?done})
+         (?done boolean/not ?undone)
+         (?layer :layer/label ?label)",
+        &["todo"],
+    ),
+    ordered(
+        "(cfg:sidebar :sidebar/at {?key ?layer})
+         (?layer :layer/label ?label :layer/rank ?rank
+                 :layer/visibility {:visible ?visible} :layer/editing {:on ?editing})",
+        &["layer"],
+        &["key"],
+    ),
+];
+
 /// The sidebar's rows are told apart by their layer and stand in the
-/// order of its rank: a reorder moves a row, on the page as in the value.
+/// order of its key: a reorder moves a row, on the page as in the value.
 #[dialog_common::test]
 async fn it_keeps_the_layered_sidebar_as_its_rule_derives_it() -> Result<()> {
-    conforms(LAYERED, ":todo/sidebar", "cfg:sidebar", &LAYERED_STEPS).await
+    conforms(
+        LAYERED,
+        ":todo/sidebar",
+        "cfg:sidebar",
+        SIDEBAR_LEVELS,
+        &LAYERED_STEPS,
+    )
+    .await
 }
 
 #[dialog_common::test]
 async fn it_keeps_the_layered_list_as_its_rule_derives_it() -> Result<()> {
-    conforms(LAYERED, ":todo/list", "cfg:sidebar", &LAYERED_STEPS).await
+    conforms(
+        LAYERED,
+        ":todo/list",
+        "cfg:sidebar",
+        LIST_LEVELS,
+        &LAYERED_STEPS,
+    )
+    .await
 }
 
 #[dialog_common::test]
 async fn it_keeps_the_layered_page_as_its_rule_derives_it() -> Result<()> {
-    conforms(LAYERED, ":todo/page", "cfg:sidebar", &LAYERED_STEPS).await
+    conforms(
+        LAYERED,
+        ":todo/page",
+        "cfg:sidebar",
+        PAGE_LEVELS,
+        &LAYERED_STEPS,
+    )
+    .await
 }
 
 /// Boards hold lists, lists hold cards, and a card holds its checklist
 /// items and, beside them, its tags: example (i) of the design note, a
 /// value that is no markup, four levels deep, with two repeats side by
-/// side under a card.
+/// side under a card. A card keeps its items in a keyed collection, which
+/// they stand in the order of; lists, cards and tags stand in the order
+/// of their entities.
 const BOARDS: &str = r#"
 (claim (:board/name text) :app.board/name)
 (claim (:list/board entity) :app.list/board)
 (claim (:list/name text) :app.list/name)
 (claim (:card/list entity) :app.card/list)
 (claim (:card/title text) :app.card/title)
-(claim (:item/card entity) :app.item/card)
+(claim (:card/items {text entity}) :app.card/items)
 (claim (:item/text text) :app.item/text)
 (claim (:item/done boolean) :app.item/done)
 (claim (:tag/card entity) :app.tag/card)
@@ -230,16 +345,28 @@ const BOARDS: &str = r#"
 (rule (?b :board/view {:name  ?bn
                            :lists (... {:name  ?ln
                                         :cards (... {:title ?ct
-                                                     :items (... {:text ?it :done ?id} key: ?i by: ?it)
-                                                     :tags  (... {:tag ?gt} key: ?g)}
-                                                    key: ?c by: ?ct)}
-                                       key: ?l by: ?ln)})
+                                                     :items (... {:text ?it :done ?id})
+                                                     :tags  (... {:tag ?gt})})})})
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln)
   (?c :card/list ?l)  (?c :card/title ?ct)
-  (?i :item/card ?c)  (?i :item/text ?it) (?i :item/done ?id)
+  (?c :card/items {?k ?i}) (?i :item/text ?it) (?i :item/done ?id)
   (?g :tag/card ?c)   (?g :tag/text ?gt))
 "#;
+
+/// [`BOARDS`] of `b:1` as the test means it: each row told apart by its
+/// entity, an item's in the order of its key.
+const BOARD_LEVELS: &[Level] = &[
+    root("(b:1 :board/name ?bn)"),
+    rows("(?l :list/board b:1) (?l :list/name ?ln)", &["l"]),
+    rows("(?c :card/list ?l) (?c :card/title ?ct)", &["c"]),
+    ordered(
+        "(?c :card/items {?k ?i}) (?i :item/text ?it) (?i :item/done ?id)",
+        &["i"],
+        &["k"],
+    ),
+    rows("(?g :tag/card ?c) (?g :tag/text ?gt)", &["g"]),
+];
 
 /// Each change to the boards, as `(label, notation, the value after)`:
 /// the value is what the rule means, written by hand.
@@ -249,92 +376,65 @@ const BOARD_STEPS: [(&str, &str, &str); 10] = [
         r#"(assert (b:1 :board/name "Home"))
            (assert (l:todo :list/board b:1 :list/name "To do"))
            (assert (c:1 :card/list l:todo :card/title "Milk"))
-           (assert (i:1 :item/card c:1 :item/text "2 L" :item/done false))
+           (assert (c:1 :card/items {"b" i:1}))
+           (assert (i:1 :item/text "2 L" :item/done false))
            (assert (g:1 :tag/card c:1 :tag/text "shop"))"#,
-        r#"{:name "Home"
-            :lists [{:name "To do"
-                     :cards [{:title "Milk"
-                              :items [{:text "2 L" :done false}]
-                              :tags [{:tag "shop"}]}]}]}"#,
+        r#"{:name "Home" :lists [{:cards [{:items [{:done false :text "2 L"}] :tags [{:tag "shop"}] :title "Milk"}] :name "To do"}]}"#,
     ),
     (
         "an item added",
-        r#"(assert (i:2 :item/card c:1 :item/text "eggs" :item/done false))"#,
-        r#"{:name "Home"
-            :lists [{:name "To do"
-                     :cards [{:title "Milk"
-                              :items [{:text "2 L" :done false} {:text "eggs" :done false}]
-                              :tags [{:tag "shop"}]}]}]}"#,
+        r#"(assert (c:1 :card/items {"c" i:2}))
+           (assert (i:2 :item/text "eggs" :item/done false))"#,
+        r#"{:name "Home" :lists [{:cards [{:items [{:done false :text "2 L"} {:done false :text "eggs"}] :tags [{:tag "shop"}] :title "Milk"}] :name "To do"}]}"#,
     ),
     (
         ITEM_REORDERED,
-        r#"(assert (i:1 :item/text "milk 2 L"))"#,
-        r#"{:name "Home"
-            :lists [{:name "To do"
-                     :cards [{:title "Milk"
-                              :items [{:text "eggs" :done false} {:text "milk 2 L" :done false}]
-                              :tags [{:tag "shop"}]}]}]}"#,
+        r#"(retract (c:1 :card/items {"b" i:1}))
+           (assert (c:1 :card/items {"d" i:1}))
+           (assert (i:1 :item/text "milk 2 L"))"#,
+        r#"{:name "Home" :lists [{:cards [{:items [{:done false :text "eggs"} {:done false :text "milk 2 L"}] :tags [{:tag "shop"}] :title "Milk"}] :name "To do"}]}"#,
     ),
     (
         "an item ticked",
         r#"(assert (i:1 :item/done true))"#,
-        r#"{:name "Home"
-            :lists [{:name "To do"
-                     :cards [{:title "Milk"
-                              :items [{:text "eggs" :done false} {:text "milk 2 L" :done true}]
-                              :tags [{:tag "shop"}]}]}]}"#,
+        r#"{:name "Home" :lists [{:cards [{:items [{:done false :text "eggs"} {:done true :text "milk 2 L"}] :tags [{:tag "shop"}] :title "Milk"}] :name "To do"}]}"#,
     ),
     (
         "two items swap, and a third goes between them",
-        r#"(assert (i:1 :item/text "a milk"))
+        r#"(retract (c:1 :card/items {"d" i:1}))
+           (assert (c:1 :card/items {"a" i:1}))
+           (retract (c:1 :card/items {"c" i:2}))
+           (assert (c:1 :card/items {"z" i:2}))
+           (assert (c:1 :card/items {"m" i:3}))
+           (assert (i:1 :item/text "a milk"))
            (assert (i:2 :item/text "z eggs"))
-           (assert (i:3 :item/card c:1 :item/text "m tea" :item/done false))"#,
-        r#"{:name "Home"
-            :lists [{:name "To do"
-                     :cards [{:title "Milk"
-                              :items [{:text "a milk" :done true} {:text "m tea" :done false} {:text "z eggs" :done false}]
-                              :tags [{:tag "shop"}]}]}]}"#,
+           (assert (i:3 :item/text "m tea" :item/done false))"#,
+        r#"{:name "Home" :lists [{:cards [{:items [{:done true :text "a milk"} {:done false :text "m tea"} {:done false :text "z eggs"}] :tags [{:tag "shop"}] :title "Milk"}] :name "To do"}]}"#,
     ),
     (
         "a tag removed beside the items",
         r#"(retract (g:1 :tag/card c:1))"#,
-        r#"{:name "Home"
-            :lists [{:name "To do"
-                     :cards [{:title "Milk"
-                              :items [{:text "a milk" :done true} {:text "m tea" :done false} {:text "z eggs" :done false}]
-                              :tags []}]}]}"#,
+        r#"{:name "Home" :lists [{:cards [{:items [{:done true :text "a milk"} {:done false :text "m tea"} {:done false :text "z eggs"}] :tags [] :title "Milk"}] :name "To do"}]}"#,
     ),
     (
         "a list added before the other",
         r#"(assert (l:done :list/board b:1 :list/name "Done"))"#,
-        r#"{:name "Home"
-            :lists [{:name "Done" :cards []}
-                    {:name "To do"
-                     :cards [{:title "Milk"
-                              :items [{:text "a milk" :done true} {:text "m tea" :done false} {:text "z eggs" :done false}]
-                              :tags []}]}]}"#,
+        r#"{:name "Home" :lists [{:cards [] :name "Done"} {:cards [{:items [{:done true :text "a milk"} {:done false :text "m tea"} {:done false :text "z eggs"}] :tags [] :title "Milk"}] :name "To do"}]}"#,
     ),
     (
         CARD_MOVED,
         r#"(assert (c:1 :card/list l:done))"#,
-        r#"{:name "Home"
-            :lists [{:name "Done"
-                     :cards [{:title "Milk"
-                              :items [{:text "a milk" :done true} {:text "m tea" :done false} {:text "z eggs" :done false}]
-                              :tags []}]}
-                    {:name "To do" :cards []}]}"#,
+        r#"{:name "Home" :lists [{:cards [{:items [{:done true :text "a milk"} {:done false :text "m tea"} {:done false :text "z eggs"}] :tags [] :title "Milk"}] :name "Done"} {:cards [] :name "To do"}]}"#,
     ),
     (
         CARD_REMOVED,
         r#"(retract (c:1 :card/list l:done))"#,
-        r#"{:name "Home"
-            :lists [{:name "Done" :cards []} {:name "To do" :cards []}]}"#,
+        r#"{:name "Home" :lists [{:cards [] :name "Done"} {:cards [] :name "To do"}]}"#,
     ),
     (
         "the board renamed",
         r#"(assert (b:1 :board/name "Work"))"#,
-        r#"{:name "Work"
-            :lists [{:name "Done" :cards []} {:name "To do" :cards []}]}"#,
+        r#"{:name "Work" :lists [{:cards [] :name "Done"} {:cards [] :name "To do"}]}"#,
     ),
 ];
 
@@ -343,18 +443,18 @@ const CARD_REMOVED: &str = "a card removed with what is under it";
 
 /// The edits of each step of [`BOARD_STEPS`], in the change notation
 /// (`Shaped::said`): a change touches the rows it changes and no other;
-/// a reorder moves a row and sets what changed in it; a card that goes,
-/// or moves, takes what is under it with it in one edit.
+/// a new key moves a row, and sets what changed in it beside; a card
+/// that goes, or moves, takes what is under it with it in one edit.
 const BOARD_EDITS: [&[&str]; 10] = [
     &[
         r#"(set [:name] "Home")"#,
         r#"(add [:lists (... l:todo)] {:name "To do"} :after nil)"#,
         r#"(add [:lists (... l:todo) :cards (... c:1)] {:title "Milk"} :after nil)"#,
-        r#"(add [:lists (... l:todo) :cards (... c:1) :items (... i:1)] {:text "2 L" :done false} :after nil)"#,
+        r#"(add [:lists (... l:todo) :cards (... c:1) :items (... i:1)] {:done false :text "2 L"} :after nil)"#,
         r#"(add [:lists (... l:todo) :cards (... c:1) :tags (... g:1)] {:tag "shop"} :after nil)"#,
     ],
     &[
-        r#"(add [:lists (... l:todo) :cards (... c:1) :items (... i:2)] {:text "eggs" :done false} :after i:1)"#,
+        r#"(add [:lists (... l:todo) :cards (... c:1) :items (... i:2)] {:done false :text "eggs"} :after i:1)"#,
     ],
     &[
         r#"(move [:lists (... l:todo) :cards (... c:1) :items (... i:1)] :after i:2)"#,
@@ -364,7 +464,7 @@ const BOARD_EDITS: [&[&str]; 10] = [
     &[
         r#"(move [:lists (... l:todo) :cards (... c:1) :items (... i:1)] :after nil)"#,
         r#"(move [:lists (... l:todo) :cards (... c:1) :items (... i:2)] :after i:1)"#,
-        r#"(add [:lists (... l:todo) :cards (... c:1) :items (... i:3)] {:text "m tea" :done false} :after i:1)"#,
+        r#"(add [:lists (... l:todo) :cards (... c:1) :items (... i:3)] {:done false :text "m tea"} :after i:1)"#,
         r#"(set [:lists (... l:todo) :cards (... c:1) :items (... i:1) :text] "a milk")"#,
         r#"(set [:lists (... l:todo) :cards (... c:1) :items (... i:2) :text] "z eggs")"#,
     ],
@@ -389,93 +489,137 @@ fn shown(value: Option<&Syntax>) -> String {
     value.map_or("nothing".into(), ToString::to_string)
 }
 
-/// The rows of one part of a shape: its relation's field for each
-/// variable its rows bind, or `None` for a part with no premise, which
-/// is one row that binds nothing.
-type Read = Option<Vec<(String, String)>>;
+/// One part of a shaped rule's value as the test means it, written by
+/// hand and never taken from the shape: the premises its rows read,
+/// beside those of the parts above it, its subject written as the
+/// constant the select names; the variables that tell its rows apart;
+/// and the key of the entry its rows stand in the order of, if any.
+struct Level {
+    reads: &'static str,
+    identity: &'static [&'static str],
+    order: &'static [&'static str],
+}
+
+/// The root of one subject, which reads `reads` and is one row.
+const fn root(reads: &'static str) -> Level {
+    Level {
+        reads,
+        identity: &[],
+        order: &[],
+    }
+}
+
+/// A repeat's rows, which read `reads`, told apart by `identity`, in the
+/// order of their identity.
+const fn rows(reads: &'static str, identity: &'static [&'static str]) -> Level {
+    Level {
+        reads,
+        identity,
+        order: &[],
+    }
+}
+
+/// A repeat's rows, which read `reads`, told apart by `identity`, in the
+/// order of `order`, the key of the entry that introduces them.
+const fn ordered(
+    reads: &'static str,
+    identity: &'static [&'static str],
+    order: &'static [&'static str],
+) -> Level {
+    Level {
+        reads,
+        identity,
+        order,
+    }
+}
+
+/// The variables `trees` name, each once, in the order they are named.
+fn variables(trees: &[Syntax], into: &mut Vec<String>) {
+    for tree in trees {
+        match tree {
+            Syntax::Variable(name) => {
+                if !into.contains(name) {
+                    into.push(name.clone());
+                }
+            }
+            Syntax::Application(operator, operand) => {
+                variables(std::slice::from_ref(&**operator), into);
+                variables(&operand.items, into);
+                for value in operand.terms.values() {
+                    variables(std::slice::from_ref(value), into);
+                }
+            }
+            Syntax::Map(entries) => {
+                for (key, value) in entries {
+                    variables(&[key.clone(), value.clone()], into);
+                }
+            }
+            Syntax::Tuple(items) => variables(items, into),
+            _ => {}
+        }
+    }
+}
 
 /// What a shaped rule means for one subject, read without its levels,
-/// its mount or its host: each part's rows are the answers of a plain
-/// rule, `(rule (b:1 :oracle/p2* {:v0 ?v0 …}) …)`, over the premises of
-/// the part and of the parts above it, and the value is put together
-/// here: each repeat's rows those that agree with the row it stands in,
-/// told apart by their identity, and ordered by `by:`, then by it.
+/// its mount, its host or the shape's own reading of its premises: each
+/// part's rows are the answers of a plain rule, `(rule (b:1 :oracle/p2*
+/// {:bn ?bn …}) …)`, over the premises the test writes for that part and
+/// the parts above it ([`Level`]), and the value is put together here:
+/// each repeat's rows those that agree with the row it stands in, told
+/// apart by the identity the test writes, and ordered by the key it
+/// writes, then by that identity. Only the value as written, its holes
+/// and its repeats, is taken from the shape.
 struct Oracle {
     shaped: dialog_notation::view::shape::Shaped,
     subject: Syntax,
-    reads: Vec<Read>,
+    levels: &'static [Level],
+    /// The variables each part's rule binds, its fields.
+    fields: Vec<Vec<String>>,
     rules: String,
 }
 
 impl Oracle {
-    fn of(subscription: &Subscription) -> Result<Self> {
+    fn of(subscription: &Subscription, levels: &'static [Level]) -> Result<Self> {
         let shaped = subscription.shaped.clone();
         let subject = subscription.subject.clone();
         if matches!(subject, Syntax::Variable(_)) {
             bail!("the oracle reads the value of one subject, and {subject} is any");
         }
+        if levels.len() != shaped.parts.len() {
+            bail!(
+                "{} levels written for a shape of {} parts",
+                levels.len(),
+                shaped.parts.len()
+            );
+        }
         let mut rules = String::new();
-        let mut reads = Vec::new();
-        for (at, part) in shaped.parts.iter().enumerate() {
+        let mut fields = Vec::new();
+        for at in 0..shaped.parts.len() {
             let mut line = vec![at];
             while let Some(parent) = shaped.parts[*line.last().expect("a line")].parent {
                 line.push(parent);
             }
             line.reverse();
-            let mut wanted: Vec<String> = Vec::new();
-            for name in line
+            let reads: Vec<&str> = line.iter().map(|above| levels[*above].reads).collect();
+            let reads = reads.join("\n  ");
+            let mut names = Vec::new();
+            variables(&parse(&reads)?, &mut names);
+            let head: Vec<String> = names
                 .iter()
-                .flat_map(|above| &shaped.parts[*above].identity)
-                .chain(&part.holes)
-                .chain(&part.by)
-            {
-                if *name != shaped.entity && !wanted.contains(name) {
-                    wanted.push(name.clone());
-                }
-            }
-            let mut renamed = std::collections::BTreeMap::new();
-            let premises: Vec<(bool, String)> = line
-                .iter()
-                .flat_map(|above| &shaped.parts[*above].premises)
-                .map(|premise| primitive(&rename(premise, &shaped.entity, &subject, &mut renamed)))
+                .map(|name| format!(":{name} ?{name}"))
                 .collect();
-            let said = |unless: bool| {
-                premises
-                    .iter()
-                    .filter(|(held, _)| *held == unless)
-                    .map(|(_, premise)| premise.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            };
-            if premises.is_empty() {
-                reads.push(None);
-                continue;
-            }
-            let fields: Vec<(String, String)> = wanted
-                .iter()
-                .filter_map(|name| Some((name.clone(), renamed.get(name)?.clone())))
-                .collect();
-            let head: Vec<String> = fields
-                .iter()
-                .map(|(_, field)| format!(":{field} ?{field}"))
-                .collect();
-            let unless = match said(true) {
-                none if none.is_empty() => none,
-                some => format!(":unless #{{{some}}}"),
-            };
             rules.push_str(&format!(
                 "(claim (:oracle/p{at}* any) :app.oracle/p{at})\n\
-                 (deduce {{:when #{{{}}} {unless} :assert #{{(_ claim/many {{:the :app.oracle/p{at} \
-                 :of {subject} :is {{:at true {}}}}})}}}})\n",
-                said(false),
+                 (rule ({subject} :oracle/p{at}* {{:at true {}}})\n  {reads})\n",
                 head.join(" "),
             ));
-            reads.push(Some(fields));
+            fields.push(names);
         }
         Ok(Self {
             shaped,
             subject,
-            reads,
+            levels,
+            fields,
             rules,
         })
     }
@@ -494,11 +638,7 @@ impl Oracle {
         env: &E,
     ) -> Result<Option<Syntax>> {
         let mut rows: Vec<Vec<Binding>> = Vec::new();
-        for (at, read) in self.reads.iter().enumerate() {
-            let Some(fields) = read else {
-                rows.push(vec![Binding::new()]);
-                continue;
-            };
+        for (at, fields) in self.fields.iter().enumerate() {
             let select = format!("(select ({} :oracle/p{at}* ?r))", self.subject);
             let checked = checked(&mut analyzer.clone(), &select)?;
             let mut part = Vec::new();
@@ -514,12 +654,11 @@ impl Oracle {
                         bail!("{answer} holds no record");
                     };
                     let mut binding = Binding::new();
-                    for (name, field) in fields {
-                        let key = format!(":{field}");
+                    for name in fields {
                         let (_, value) = entries
                             .iter()
-                            .find(|(held, _)| held.to_string().trim_matches(':') == field)
-                            .with_context(|| format!("{answer} holds no {key}"))?;
+                            .find(|(held, _)| held.to_string().trim_matches(':') == name)
+                            .with_context(|| format!("{answer} holds no :{name}"))?;
                         binding.insert(name.clone(), value.clone());
                     }
                     part.push(binding);
@@ -535,12 +674,12 @@ impl Oracle {
 
     /// `rows` of `part` told apart by its identity, in its order.
     fn distinct<'r>(&self, part: usize, rows: Vec<&'r Binding>) -> Vec<&'r Binding> {
-        let part = &self.shaped.parts[part];
-        let key = |names: &[String], row: &Binding| {
+        let level = &self.levels[part];
+        let key = |names: &[&str], row: &Binding| {
             RowKey::new(names.iter().map(|name| {
                 (
-                    name.as_str(),
-                    match row.get(name) {
+                    *name,
+                    match row.get(*name) {
                         Some(Syntax::Constant(value)) => Some(value.clone()),
                         _ => None,
                     },
@@ -550,13 +689,15 @@ impl Oracle {
         let mut seen = std::collections::BTreeSet::new();
         let mut kept: Vec<&Binding> = rows
             .into_iter()
-            .filter(|row| seen.insert(key(&part.identity, row)))
+            .filter(|row| seen.insert(key(level.identity, row)))
             .collect();
-        kept.sort_by_key(|row| (key(&part.by, row), key(&part.identity, row)));
+        kept.sort_by_key(|row| (key(level.order, row), key(level.identity, row)));
         kept
     }
 
-    /// `shape` with its holes put in from `within`, the innermost last.
+    /// `shape` with its holes put in from `within`, the innermost last. A
+    /// hole of a call is named as the callee wrote it, `?todo`, where the
+    /// shape names it apart, `?todo[call2]`.
     fn render(&self, shape: &Shape, rows: &[Vec<Binding>], within: &[&Binding]) -> Syntax {
         let spliced = |items: &[Shape]| {
             let mut out = Vec::new();
@@ -570,14 +711,17 @@ impl Oracle {
         };
         match shape {
             Shape::Literal(literal) => literal.clone(),
-            Shape::Hole(name) => within
-                .iter()
-                .rev()
-                .find_map(|row| row.get(name).cloned())
-                .unwrap_or_else(|| match *name == self.shaped.entity {
-                    true => self.subject.clone(),
-                    false => Syntax::Blank,
-                }),
+            Shape::Hole(name) => {
+                let written = name.split('[').next().unwrap_or(name);
+                within
+                    .iter()
+                    .rev()
+                    .find_map(|row| row.get(written).cloned())
+                    .unwrap_or_else(|| match *name == self.shaped.entity {
+                        true => self.subject.clone(),
+                        false => Syntax::Blank,
+                    })
+            }
             Shape::Record(entries) => Syntax::Map(
                 entries
                     .iter()
@@ -619,128 +763,8 @@ impl Oracle {
     }
 }
 
-/// The premise as the primitive rule writes it, and whether it is one
-/// the rule holds `:unless`: the read `(app.board ?b name: (:one (:text
-/// ?n)))`, as the shape keeps one, is `(_ claim/one {:the
-/// :app.board/name :of ?b :is (text ?n)})`; any other premise is as it
-/// is.
-fn primitive(premise: &Syntax) -> (bool, String) {
-    if let Syntax::Application(operator, operand) = premise
-        && matches!(&**operator, Syntax::Reference(word) if word == "unless")
-        && let [read] = operand.items.as_slice()
-    {
-        return (true, primitive(read).1);
-    }
-    let Syntax::Application(operator, operand) = premise else {
-        return (false, premise.to_string());
-    };
-    // A formula, `(:boolean/not ?d is: ?f)`, is `(?d boolean/not ?f)`.
-    if let (Some(formula), [input], Some(output), 1) = (
-        operator.to_string().strip_prefix(':'),
-        operand.items.as_slice(),
-        operand.terms.get("is"),
-        operand.terms.len(),
-    ) {
-        return (false, format!("({input} {formula} {output})"));
-    }
-    let (Syntax::Reference(domain), [subject], Some((name, term)), 1) = (
-        &**operator,
-        operand.items.as_slice(),
-        operand.terms.iter().next(),
-        operand.terms.len(),
-    ) else {
-        return (false, premise.to_string());
-    };
-    // A read in a layer, `(:in X at: :memory)`, is of that layer.
-    let (layer, term) = match term {
-        Syntax::Application(wrapper, inner)
-            if wrapper.to_string() == ":in"
-                && let ([read], Some(at)) = (inner.items.as_slice(), inner.terms.get("at")) =>
-        {
-            (at.to_string(), read)
-        }
-        _ => ("_".to_string(), term),
-    };
-    // `(:one X)` or `(:many X)`, then a type, `(:text X)`, or none.
-    let unwrap = |term: &Syntax| match term {
-        Syntax::Application(wrapper, inner) if inner.terms.is_empty() => {
-            match (
-                wrapper.to_string().strip_prefix(':'),
-                inner.items.as_slice(),
-            ) {
-                (Some(said), [one]) => Some((said.to_string(), one.clone())),
-                _ => None,
-            }
-        }
-        _ => None,
-    };
-    let (selector, term) = match unwrap(term) {
-        Some((cardinality, inner)) => (cardinality, inner),
-        None => ("one".into(), term.clone()),
-    };
-    let is = match unwrap(&term) {
-        Some((kind, inner @ Syntax::Variable(_))) => format!("({kind} {inner})"),
-        Some((_, constant)) => constant.to_string(),
-        None => term.to_string(),
-    };
-    (
-        false,
-        format!("({layer} claim/{selector} {{:the :{domain}/{name} :of {subject} :is {is}}})"),
-    )
-}
-
 /// The value of each variable one row binds.
 type Binding = std::collections::BTreeMap<String, Syntax>;
-
-/// `tree` with `entity` put as `subject`, and every other variable
-/// renamed to one an author can write, `?v0`, `?v1`, …, by `renamed`.
-fn rename(
-    tree: &Syntax,
-    entity: &str,
-    subject: &Syntax,
-    renamed: &mut std::collections::BTreeMap<String, String>,
-) -> Syntax {
-    match tree {
-        Syntax::Variable(name) if name == entity => subject.clone(),
-        Syntax::Variable(name) => {
-            let next = format!("v{}", renamed.len());
-            Syntax::Variable(renamed.entry(name.clone()).or_insert(next).clone())
-        }
-        Syntax::Application(operator, operand) => Syntax::Application(
-            Box::new(rename(operator, entity, subject, renamed)),
-            dialog_notation::Parameters {
-                items: operand
-                    .items
-                    .iter()
-                    .map(|item| rename(item, entity, subject, renamed))
-                    .collect(),
-                terms: operand
-                    .terms
-                    .iter()
-                    .map(|(term, value)| (term.clone(), rename(value, entity, subject, renamed)))
-                    .collect(),
-            },
-        ),
-        Syntax::Map(entries) => Syntax::Map(
-            entries
-                .iter()
-                .map(|(key, value)| {
-                    (
-                        rename(key, entity, subject, renamed),
-                        rename(value, entity, subject, renamed),
-                    )
-                })
-                .collect(),
-        ),
-        Syntax::Tuple(items) => Syntax::Tuple(
-            items
-                .iter()
-                .map(|item| rename(item, entity, subject, renamed))
-                .collect(),
-        ),
-        other => other.clone(),
-    }
-}
 
 /// A select of a shaped rule's value, subscribed on one stack, its edits
 /// folded into a value.
@@ -762,8 +786,15 @@ struct Kept<'a, E> {
 
 impl<'a, E: dialog_notation::apply::Writer> Kept<'a, E> {
     /// `notebook` installed on `stack`, and `select`, a select of the
-    /// value of one subject of its shaped rule, subscribed.
-    async fn open(stack: Stack, notebook: &str, select: &str, env: &'a E) -> Result<Self> {
+    /// value of one subject of its shaped rule, subscribed, its value
+    /// meant as `levels` say.
+    async fn open(
+        stack: Stack,
+        notebook: &str,
+        select: &str,
+        levels: &'static [Level],
+        env: &'a E,
+    ) -> Result<Self> {
         let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
         let installed = checked(&mut analyzer, notebook)?;
         let (transaction, _) = stage(stack.transaction(), &installed, env).await?;
@@ -777,7 +808,7 @@ impl<'a, E: dialog_notation::apply::Writer> Kept<'a, E> {
             })
             .with_context(|| format!("{select} is kept by a subscription"))?;
         let (leveled, mount, host) = Self::subscribe(&stack, &subscription)?;
-        let oracle = Oracle::of(&subscription)?;
+        let oracle = Oracle::of(&subscription, levels)?;
         let rules = checked(&mut analyzer, &oracle.rules()).with_context(|| oracle.rules())?;
         let (transaction, _) = stage(stack.transaction(), &rules, env).await?;
         transaction.commit().publish().perform(env).await?;
@@ -960,7 +991,14 @@ async fn it_keeps_a_structure_four_levels_deep_as_its_rule_means_it() -> Result<
     let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
     let main = repo.branch("main").open().perform(&env).await?;
     let stack = main.stack().perform(&env).await?;
-    let mut kept = Kept::open(stack, BOARDS, "(select (b:1 :board/view ?v))", &env).await?;
+    let mut kept = Kept::open(
+        stack,
+        BOARDS,
+        "(select (b:1 :board/view ?v))",
+        BOARD_LEVELS,
+        &env,
+    )
+    .await?;
     kept.poll().await?;
     kept.agree("nothing yet", None).await?;
     for ((step, text, expected), said) in BOARD_STEPS.into_iter().zip(BOARD_EDITS) {
@@ -975,8 +1013,9 @@ async fn it_keeps_a_structure_four_levels_deep_as_its_rule_means_it() -> Result<
     Ok(())
 }
 
-/// The step of [`BOARD_STEPS`] whose rename reorders an item.
-const ITEM_REORDERED: &str = "an item renamed past another, which by: orders";
+/// The step of [`BOARD_STEPS`] that moves an item past another by its
+/// key, and renames it.
+const ITEM_REORDERED: &str = "an item given a key past another's, and renamed";
 
 /// The step of [`BOARD_STEPS`] that moves a card to another list.
 const CARD_MOVED: &str = "a card moved to another list";
@@ -992,11 +1031,7 @@ const DEEP: &str = r#"
                                   :kids (... {:name ?bn
                                               :kids (... {:name ?cn
                                                           :kids (... {:name ?dn
-                                                                      :kids (... {:name ?en} key: ?e by: ?en)}
-                                                                     key: ?d)}
-                                                         key: ?c)}
-                                             key: ?b)}
-                                key: ?a)})
+                                                                      :kids (... {:name ?en})})})})})})
   (?r :n/name ?rn)
   (?a :n/parent ?r) (?a :n/name ?an)
   (?b :n/parent ?a) (?b :n/name ?bn)
@@ -1004,6 +1039,17 @@ const DEEP: &str = r#"
   (?d :n/parent ?c) (?d :n/name ?dn)
   (?e :n/parent ?d) (?e :n/name ?en))
 "#;
+
+/// [`DEEP`] of `n:r` as the test means it: each row told apart by its
+/// entity.
+const DEEP_LEVELS: &[Level] = &[
+    root("(n:r :n/name ?rn)"),
+    rows("(?a :n/parent n:r) (?a :n/name ?an)", &["a"]),
+    rows("(?b :n/parent ?a) (?b :n/name ?bn)", &["b"]),
+    rows("(?c :n/parent ?b) (?c :n/name ?cn)", &["c"]),
+    rows("(?d :n/parent ?c) (?d :n/name ?dn)", &["d"]),
+    rows("(?e :n/parent ?d) (?e :n/name ?en)", &["e"]),
+];
 
 /// The six levels built, changed at the deepest, and cut in the middle.
 const DEEP_STEPS: [(&str, &str, &str); 4] = [
@@ -1015,34 +1061,40 @@ const DEEP_STEPS: [(&str, &str, &str); 4] = [
            (assert (n:c :n/parent n:b :n/name "c"))
            (assert (n:d :n/parent n:c :n/name "d"))
            (assert (n:e :n/parent n:d :n/name "e"))"#,
-        r#"{:name "r" :kids [{:name "a" :kids [{:name "b" :kids [{:name "c" :kids [{:name "d" :kids [{:name "e"}]}]}]}]}]}"#,
+        r#"{:name "r" :kids [{:kids [{:kids [{:kids [{:kids [{:name "e"}] :name "d"}] :name "c"}] :name "b"}] :name "a"}]}"#,
     ),
     (
-        "a sibling at the sixth level, before the other",
+        "a sibling at the sixth level, after the other, whose entity is first",
         r#"(assert (n:e2 :n/parent n:d :n/name "a e"))"#,
-        r#"{:name "r" :kids [{:name "a" :kids [{:name "b" :kids [{:name "c" :kids [{:name "d" :kids [{:name "a e"} {:name "e"}]}]}]}]}]}"#,
+        r#"{:name "r" :kids [{:kids [{:kids [{:kids [{:kids [{:name "e"} {:name "a e"}] :name "d"}] :name "c"}] :name "b"}] :name "a"}]}"#,
     ),
     (
-        "the deepest renamed past its sibling",
+        "the deepest renamed where it stands",
         r#"(assert (n:e :n/name "0 e"))"#,
-        r#"{:name "r" :kids [{:name "a" :kids [{:name "b" :kids [{:name "c" :kids [{:name "d" :kids [{:name "0 e"} {:name "a e"}]}]}]}]}]}"#,
+        r#"{:name "r" :kids [{:kids [{:kids [{:kids [{:kids [{:name "0 e"} {:name "a e"}] :name "d"}] :name "c"}] :name "b"}] :name "a"}]}"#,
     ),
     (
         "the third level cut: what is under it goes",
         r#"(retract (n:c :n/parent n:b))"#,
-        r#"{:name "r" :kids [{:name "a" :kids [{:name "b" :kids []}]}]}"#,
+        r#"{:name "r" :kids [{:kids [{:kids [] :name "b"}] :name "a"}]}"#,
     ),
 ];
 
 #[dialog_common::test]
 async fn it_keeps_a_structure_six_levels_deep_as_its_rule_means_it() -> Result<()> {
-    keeps(DEEP, "(select (n:r :root/deep ?v))", &DEEP_STEPS).await
+    keeps(
+        DEEP,
+        "(select (n:r :root/deep ?v))",
+        DEEP_LEVELS,
+        &DEEP_STEPS,
+    )
+    .await
 }
 
 /// A card with items and tags moved to another list in the transaction
-/// that renames one of its items past another: the card moves with what
-/// is under it, and the item it carries stands where `by:` puts it now,
-/// on a host that applied the edits as in a fresh subscription.
+/// that gives one of its items a key past another's: the card moves with
+/// what is under it, and the item it carries stands where its key puts it
+/// now, on a host that applied the edits as in a fresh subscription.
 const CARRIED_STEPS: [(&str, &str, &str); 2] = [
     (
         "a card with two items and a tag, and another list",
@@ -1050,32 +1102,32 @@ const CARRIED_STEPS: [(&str, &str, &str); 2] = [
            (assert (l:todo :list/board b:1 :list/name "To do"))
            (assert (l:done :list/board b:1 :list/name "Done"))
            (assert (c:1 :card/list l:todo :card/title "Milk"))
-           (assert (i:1 :item/card c:1 :item/text "a 2 L" :item/done false))
-           (assert (i:2 :item/card c:1 :item/text "m eggs" :item/done false))
+           (assert (c:1 :card/items {"a" i:1}))
+           (assert (c:1 :card/items {"m" i:2}))
+           (assert (i:1 :item/text "a 2 L" :item/done false))
+           (assert (i:2 :item/text "m eggs" :item/done false))
            (assert (g:1 :tag/card c:1 :tag/text "shop"))"#,
-        r#"{:name "Home"
-            :lists [{:name "Done" :cards []}
-                    {:name "To do"
-                     :cards [{:title "Milk"
-                              :items [{:text "a 2 L" :done false} {:text "m eggs" :done false}]
-                              :tags [{:tag "shop"}]}]}]}"#,
+        r#"{:name "Home" :lists [{:cards [] :name "Done"} {:cards [{:items [{:done false :text "a 2 L"} {:done false :text "m eggs"}] :tags [{:tag "shop"}] :title "Milk"}] :name "To do"}]}"#,
     ),
     (
-        "the card moved and an item it holds renamed past the other",
+        "the card moved and an item it holds given a key past the other's",
         r#"(assert (c:1 :card/list l:done))
+           (retract (c:1 :card/items {"a" i:1}))
+           (assert (c:1 :card/items {"z" i:1}))
            (assert (i:1 :item/text "z 2 L"))"#,
-        r#"{:name "Home"
-            :lists [{:name "Done"
-                     :cards [{:title "Milk"
-                              :items [{:text "m eggs" :done false} {:text "z 2 L" :done false}]
-                              :tags [{:tag "shop"}]}]}
-                    {:name "To do" :cards []}]}"#,
+        r#"{:name "Home" :lists [{:cards [{:items [{:done false :text "m eggs"} {:done false :text "z 2 L"}] :tags [{:tag "shop"}] :title "Milk"}] :name "Done"} {:cards [] :name "To do"}]}"#,
     ),
 ];
 
 #[dialog_common::test]
 async fn it_orders_what_a_moved_row_carries_as_its_rule_means_it() -> Result<()> {
-    keeps(BOARDS, "(select (b:1 :board/view ?v))", &CARRIED_STEPS).await
+    keeps(
+        BOARDS,
+        "(select (b:1 :board/view ?v))",
+        BOARD_LEVELS,
+        &CARRIED_STEPS,
+    )
+    .await
 }
 
 /// A page that places the value of another shaped rule, a call: the
@@ -1087,13 +1139,20 @@ const CALLED: &str = r#"
 (claim (:list/name text) :app.list/name)
 (claim (:board/lists any) :app.board/lists)
 (claim (:board/page any) :app.board/page)
-(rule (?b :board/lists {:lists (... {:name ?ln} key: ?l by: ?ln)})
+(rule (?b :board/lists {:lists (... {:name ?ln})})
   (?b :board/open true)
   (?l :list/board ?b) (?l :list/name ?ln))
 (rule (?b :board/page {:title ?bn :lists ?lists})
   (?b :board/name ?bn)
   (?b :board/lists {:lists ?lists}))
 "#;
+
+/// [`CALLED`]'s page of `b:1` as the test means it: the lists it calls
+/// in, each told apart by its entity.
+const CALLED_LEVELS: &[Level] = &[
+    root("(b:1 :board/name ?bn) (b:1 :board/open true)"),
+    rows("(?l :list/board b:1) (?l :list/name ?ln)", &["l"]),
+];
 
 /// The page through its callee's answer and its absence: a part with no
 /// answer leaves the page with none (§3.4), and a part with no rows
@@ -1132,7 +1191,14 @@ async fn it_keeps_a_page_that_calls_another_rule_as_its_rule_means_it() -> Resul
     let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
     let main = repo.branch("main").open().perform(&env).await?;
     let stack = main.stack().perform(&env).await?;
-    let mut kept = Kept::open(stack, CALLED, "(select (b:1 :board/page ?v))", &env).await?;
+    let mut kept = Kept::open(
+        stack,
+        CALLED,
+        "(select (b:1 :board/page ?v))",
+        CALLED_LEVELS,
+        &env,
+    )
+    .await?;
     kept.poll().await?;
     kept.agree("nothing yet", None).await?;
     for (step, text, expected) in CALLED_STEPS {
@@ -1142,10 +1208,10 @@ async fn it_keeps_a_page_that_calls_another_rule_as_its_rule_means_it() -> Resul
     Ok(())
 }
 
-/// Example (i) with no `key:` and no `by:` anywhere: each repeat is
-/// one row per entity it reads, found by what it shows, its rows told
-/// apart, and ordered, by its own variables, what it shows first.
-const UNKEYED: &str = r#"
+/// Example (i) with each row a record alone: each repeat is one row per
+/// entity it reads, found by what it shows, its rows told apart, and
+/// ordered, by that entity.
+const RECORDS: &str = r#"
 (claim (:board/name text) :app.board/name)
 (claim (:list/board entity) :app.list/board)
 (claim (:list/name text) :app.list/name)
@@ -1168,12 +1234,21 @@ const UNKEYED: &str = r#"
   (?g :tag/card ?c)   (?g :tag/text ?gt))
 "#;
 
-/// Each change to the unkeyed boards, and the value the rule means after:
+/// [`RECORDS`] of `b:1` as the test means it.
+const RECORD_LEVELS: &[Level] = &[
+    root("(b:1 :board/name ?bn)"),
+    rows("(?l :list/board b:1) (?l :list/name ?ln)", &["l"]),
+    rows("(?c :card/list ?l) (?c :card/title ?ct)", &["c"]),
+    rows("(?i :item/card ?c) (?i :item/text ?it)", &["i"]),
+    rows("(?g :tag/card ?c) (?g :tag/text ?gt)", &["g"]),
+];
+
+/// Each change to the boards of records, and the value the rule means after:
 /// two items of one card and two tags are each two rows, never their
 /// product. A row written as a record alone, `(... {:name ?ln …})`, is
 /// read as the repeat's terms, so its fields stand in the order of their
 /// names.
-const UNKEYED_STEPS: [(&str, &str, &str); 5] = [
+const RECORDS_STEPS: [(&str, &str, &str); 5] = [
     (
         "a board with a list and no card",
         r#"(assert (b:1 :board/name "Home"))
@@ -1188,38 +1263,44 @@ const UNKEYED_STEPS: [(&str, &str, &str); 5] = [
            (assert (g:1 :tag/card c:1 :tag/text "shop"))
            (assert (g:2 :tag/card c:1 :tag/text "cold"))"#,
         r#"{:name "Home"
-            :lists [{:cards [{:items [{:text "2 L"} {:text "oat"}] :tags [{:tag "cold"} {:tag "shop"}] :title "Milk"}]
+            :lists [{:cards [{:items [{:text "2 L"} {:text "oat"}] :tags [{:tag "shop"} {:tag "cold"}] :title "Milk"}]
                      :name "To do"}]}"#,
     ),
     (
-        "a second list before the first",
+        "a second list, after the first",
         r#"(assert (l:2 :list/board b:1 :list/name "Done"))"#,
         r#"{:name "Home"
-            :lists [{:cards [] :name "Done"}
-                    {:cards [{:items [{:text "2 L"} {:text "oat"}] :tags [{:tag "cold"} {:tag "shop"}] :title "Milk"}]
-                     :name "To do"}]}"#,
+            :lists [{:cards [{:items [{:text "2 L"} {:text "oat"}] :tags [{:tag "shop"} {:tag "cold"}] :title "Milk"}]
+                     :name "To do"}
+                    {:cards [] :name "Done"}]}"#,
     ),
     (
         "an item's text changed",
         r#"(assert (i:1 :item/text "3 L"))"#,
         r#"{:name "Home"
-            :lists [{:cards [] :name "Done"}
-                    {:cards [{:items [{:text "3 L"} {:text "oat"}] :tags [{:tag "cold"} {:tag "shop"}] :title "Milk"}]
-                     :name "To do"}]}"#,
+            :lists [{:cards [{:items [{:text "3 L"} {:text "oat"}] :tags [{:tag "shop"} {:tag "cold"}] :title "Milk"}]
+                     :name "To do"}
+                    {:cards [] :name "Done"}]}"#,
     ),
     (
         "a tag removed",
         r#"(retract (g:2 :tag/card c:1))"#,
         r#"{:name "Home"
-            :lists [{:cards [] :name "Done"}
-                    {:cards [{:items [{:text "3 L"} {:text "oat"}] :tags [{:tag "shop"}] :title "Milk"}]
-                     :name "To do"}]}"#,
+            :lists [{:cards [{:items [{:text "3 L"} {:text "oat"}] :tags [{:tag "shop"}] :title "Milk"}]
+                     :name "To do"}
+                    {:cards [] :name "Done"}]}"#,
     ),
 ];
 
 #[dialog_common::test]
-async fn it_keeps_a_structure_with_no_key_as_its_rule_means_it() -> Result<()> {
-    keeps(UNKEYED, "(select (b:1 :board/view ?v))", &UNKEYED_STEPS).await
+async fn it_keeps_a_structure_of_records_as_its_rule_means_it() -> Result<()> {
+    keeps(
+        RECORDS,
+        "(select (b:1 :board/view ?v))",
+        RECORD_LEVELS,
+        &RECORDS_STEPS,
+    )
+    .await
 }
 
 /// A repeat joined on a variable the root reads and does not show: the
@@ -1231,10 +1312,17 @@ const OWNED: &str = r#"
 (claim (:item/owner entity) :app.item/owner)
 (claim (:item/text text) :app.item/text)
 (claim (:board/mine any) :app.board/mine)
-(rule (?b :board/mine {:owner ?n :items (... {:text ?it} key: ?i by: ?it)})
+(rule (?b :board/mine {:owner ?n :items (... {:text ?it})})
   (?b :board/owner ?o) (?o :user/name ?n)
   (?i :item/owner ?o) (?i :item/text ?it))
 "#;
+
+/// [`OWNED`] of `b:1` as the test means it: the owner is the root's,
+/// and the items are joined on it.
+const OWNED_LEVELS: &[Level] = &[
+    root("(b:1 :board/owner ?o) (?o :user/name ?n)"),
+    rows("(?i :item/owner ?o) (?i :item/text ?it)", &["i"]),
+];
 
 /// Each change to the owned board, and the value the rule means after.
 const OWNED_STEPS: [(&str, &str, Option<&str>); 4] = [
@@ -1269,7 +1357,14 @@ async fn it_keeps_a_repeat_joined_on_a_variable_the_root_reads() -> Result<()> {
     let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
     let main = repo.branch("main").open().perform(&env).await?;
     let stack = main.stack().perform(&env).await?;
-    let mut kept = Kept::open(stack, OWNED, "(select (b:1 :board/mine ?v))", &env).await?;
+    let mut kept = Kept::open(
+        stack,
+        OWNED,
+        "(select (b:1 :board/mine ?v))",
+        OWNED_LEVELS,
+        &env,
+    )
+    .await?;
     kept.poll().await?;
     kept.agree("nothing yet", None).await?;
     for (step, text, expected) in OWNED_STEPS {
@@ -1280,13 +1375,19 @@ async fn it_keeps_a_repeat_joined_on_a_variable_the_root_reads() -> Result<()> {
 }
 
 /// `notebook`'s `select` kept from no data over `steps`, each with the
-/// value the rule means after it, written by hand.
-async fn keeps(notebook: &str, select: &str, steps: &[(&str, &str, &str)]) -> Result<()> {
+/// value the rule means after it, written by hand, and meant as `levels`
+/// say.
+async fn keeps(
+    notebook: &str,
+    select: &str,
+    levels: &'static [Level],
+    steps: &[(&str, &str, &str)],
+) -> Result<()> {
     let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
     let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
     let main = repo.branch("main").open().perform(&env).await?;
     let stack = main.stack().perform(&env).await?;
-    let mut kept = Kept::open(stack, notebook, select, &env).await?;
+    let mut kept = Kept::open(stack, notebook, select, levels, &env).await?;
     kept.poll().await?;
     kept.agree("nothing yet", None).await?;
     for (step, text, expected) in steps {
@@ -1296,50 +1397,94 @@ async fn keeps(notebook: &str, select: &str, steps: &[(&str, &str, &str)]) -> Re
     Ok(())
 }
 
-/// Rows ordered by a `by:` that two of them share: the tie is broken by
-/// the key, and a row that joins, leaves or changes the tie moves as
-/// that order says.
-const TIED: &str = r#"
+/// Rows of a keyed collection: they stand in the order of their keys,
+/// and a key changed alone moves a row and changes nothing in it.
+const KEYED: &str = r#"
 (claim (:app/name text) :app.app/name)
+(claim (:app/items {text entity}) :app.app/items)
 (claim (:item/title text) :app.item/title)
-(claim (:item/rank integer) :app.item/rank)
 (claim (:app/ranked any) :app.app/ranked)
-(rule (?a :app/ranked {:items (... {:title ?t} key: ?i by: ?r)})
+(rule (?a :app/ranked {:items (... {:title ?t})})
   (?a :app/name _)
-  (?i :item/title ?t) (?i :item/rank ?r))
+  (?a :app/items {?k ?i}) (?i :item/title ?t))
 "#;
 
-const TIED_STEPS: [(&str, &str, &str); 5] = [
+/// [`KEYED`] of `app:main` as the test means it.
+const KEYED_LEVELS: &[Level] = &[
+    root("(app:main :app/name _)"),
+    ordered(
+        "(app:main :app/items {?k ?i}) (?i :item/title ?t)",
+        &["i"],
+        &["k"],
+    ),
+];
+
+/// Each change to the keyed rows, the value the rule means after it, and
+/// its edits.
+const KEYED_STEPS: [(&str, &str, &str, &[&str]); 5] = [
     (
-        "two rows of one rank: the key breaks the tie",
+        "two rows, the later entity at the earlier key",
         r#"(assert (app:main :app/name "main"))
-           (assert (i:2 :item/title "b" :item/rank 1))
-           (assert (i:1 :item/title "a" :item/rank 1))"#,
-        r#"{:items [{:title "a"} {:title "b"}]}"#,
+           (assert (app:main :app/items {"m" i:1}))
+           (assert (app:main :app/items {"c" i:2}))
+           (assert (i:1 :item/title "a"))
+           (assert (i:2 :item/title "b"))"#,
+        r#"{:items [{:title "b"} {:title "a"}]}"#,
+        &[
+            r#"(add [:items (... i:2)] {:title "b"} :after nil)"#,
+            r#"(add [:items (... i:1)] {:title "a"} :after i:2)"#,
+        ],
     ),
     (
-        "a row ranked before the tie",
-        r#"(assert (i:3 :item/title "c" :item/rank 0))"#,
-        r#"{:items [{:title "c"} {:title "a"} {:title "b"}]}"#,
-    ),
-    (
-        "a row leaves the tie for after it",
-        r#"(assert (i:1 :item/rank 2))"#,
+        "a row at a key before both",
+        r#"(assert (app:main :app/items {"a" i:3})) (assert (i:3 :item/title "c"))"#,
         r#"{:items [{:title "c"} {:title "b"} {:title "a"}]}"#,
+        &[r#"(add [:items (... i:3)] {:title "c"} :after nil)"#],
     ),
     (
-        "it comes back into the tie, before the row of a later key",
-        r#"(assert (i:1 :item/rank 1))"#,
-        r#"{:items [{:title "c"} {:title "a"} {:title "b"}]}"#,
+        "a key changed alone: the row moves, and nothing in it is set",
+        r#"(retract (app:main :app/items {"a" i:3})) (assert (app:main :app/items {"z" i:3}))"#,
+        r#"{:items [{:title "b"} {:title "a"} {:title "c"}]}"#,
+        &["(move [:items (... i:3)] :after i:1)"],
     ),
     (
-        "a third row joins the tie at its key's place",
-        r#"(assert (i:3 :item/rank 1))"#,
-        r#"{:items [{:title "a"} {:title "b"} {:title "c"}]}"#,
+        "a title changed alone: the row is set where it stands",
+        r#"(assert (i:2 :item/title "z"))"#,
+        r#"{:items [{:title "z"} {:title "a"} {:title "c"}]}"#,
+        &[r#"(set [:items (... i:2) :title] "z")"#],
+    ),
+    (
+        "a row's entry taken back: the row goes",
+        r#"(retract (app:main :app/items {"m" i:1}))"#,
+        r#"{:items [{:title "z"} {:title "c"}]}"#,
+        &["(remove [:items (... i:1)])"],
     ),
 ];
 
 #[dialog_common::test]
-async fn it_breaks_a_tie_in_by_with_the_key() -> Result<()> {
-    keeps(TIED, "(select (app:main :app/ranked ?v))", &TIED_STEPS).await
+async fn it_moves_a_row_whose_key_changes_alone() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let main = repo.branch("main").open().perform(&env).await?;
+    let stack = main.stack().perform(&env).await?;
+    let mut kept = Kept::open(
+        stack,
+        KEYED,
+        "(select (app:main :app/ranked ?v))",
+        KEYED_LEVELS,
+        &env,
+    )
+    .await?;
+    kept.poll().await?;
+    kept.agree("nothing yet", None).await?;
+    for (step, text, expected, said) in KEYED_STEPS {
+        let edits = kept.change(text).await?;
+        kept.agree(step, Some(expected)).await?;
+        let written: Vec<String> = edits
+            .iter()
+            .flat_map(|edit| kept.subscription.shaped.said(edit))
+            .collect();
+        assert_eq!(written, said, "{step}: the edits are {edits:?}");
+    }
+    Ok(())
 }

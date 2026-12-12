@@ -17,12 +17,13 @@ const BOARDS: &str = r#"
 (claim (:list/name text) :app.list/name)
 (claim (:board/view any) :app.board/view)
 (claim (:board/busy boolean) :app.board/busy)
-(rule (?b :board/view {:name ?bn :lists (... {:name ?ln} key: ?l by: ?ln)})
+(rule (?b :board/view {:name ?bn :lists (... {:name ?ln})})
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln))
 "#;
 
-/// Two boards, one with two lists.
+/// Two boards, one with two lists, which stand in the order of their
+/// entities: `l:1`, "To do", before `l:2`, "Done".
 const DATA: &str = r#"
 (assert (b:1 :board/name "Home"))
 (assert (b:2 :board/name "Work"))
@@ -82,7 +83,7 @@ async fn it_answers_a_select_of_every_subject_by_folding_its_subscription() -> R
     assert_eq!(
         said,
         [
-            r#"(app.board b:1 view: {:name "Home" :lists [{:name "Done"} {:name "To do"}]})"#,
+            r#"(app.board b:1 view: {:name "Home" :lists [{:name "To do"} {:name "Done"}]})"#,
             r#"(app.board b:2 view: {:name "Work" :lists []})"#,
         ]
     );
@@ -227,7 +228,7 @@ fn it_refuses_a_shape_of_a_relation_a_kept_rule_reads_as_stored() -> Result<()> 
     Ok(())
 }
 
-/// Todos, for the implicit key.
+/// Todos, for what tells a repeat's rows apart.
 const TODOS: &str = r#"
 (claim (:board/name text) :app.board/name)
 (claim (:board/tag text) :app.board/tag)
@@ -237,39 +238,61 @@ const TODOS: &str = r#"
 (claim (:board/tags any) :app.board/tags)
 "#;
 
-/// A repeat with no `key:` over an entity and a value read of it is
-/// warned of: a change of the value would replace the row (§3.1). It is
-/// not refused, and one keyed is said nothing of.
+/// A repeat over an entity and a value read of it is told apart by the
+/// entity alone, which determines the value: a change of the value sets
+/// it in the row, and nothing is said.
 #[dialog_common::test]
-fn it_warns_of_a_repeat_told_apart_by_a_value_of_its_entity() -> Result<()> {
+fn it_tells_a_repeat_apart_by_its_entity() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
     checked(&mut analyzer, TODOS)?;
-    let unkeyed = checked(
-        &mut analyzer.clone(),
+    let titles = checked(
+        &mut analyzer,
         "(rule (?b :board/titles {:titles (... {:title ?title})})
            (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))",
     )?;
-    let [warning] = unkeyed.diagnostics() else {
-        bail!("one warning: {:?}", unkeyed.diagnostics());
-    };
-    assert_eq!(warning.severity(), dialog_notation::Severity::Warning);
     assert!(
-        warning.message.contains("Write `key: ?t`")
-            && warning.message.contains("A change of ?title"),
-        "{}",
-        warning.message
+        titles.diagnostics().is_empty(),
+        "{:?}",
+        titles.diagnostics()
     );
-    assert!(matches!(unkeyed.steps(), [Step::Shaped(_)]));
-    let keyed = checked(
-        &mut analyzer.clone(),
-        "(rule (?b :board/titles {:titles (... {:title ?title} key: ?t)})
-           (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))",
-    )?;
-    assert!(keyed.diagnostics().is_empty(), "{:?}", keyed.diagnostics());
+    let [Step::Shaped(shaped)] = titles.steps() else {
+        bail!("one shape: {:?}", titles.steps().len());
+    };
+    assert_eq!(shaped.parts[1].identity, ["t"]);
     Ok(())
 }
 
-/// A repeat over values alone means its implicit key: nothing is said.
+/// A repeat names neither what tells its rows apart nor their order:
+/// `key:` and `by:` after its row are refused, and nothing is installed.
+#[dialog_common::test]
+fn it_refuses_a_repeat_that_names_its_key_or_order() -> Result<()> {
+    for repeat in [
+        "(... {:title ?title} key: ?t)",
+        "(... {:title ?title} by: ?title)",
+    ] {
+        let mut analyzer = Analyzer::new()?;
+        checked(&mut analyzer, TODOS)?;
+        let refused = check(
+            &mut analyzer,
+            &format!(
+                "(rule (?b :board/titles {{:titles {repeat}}})
+                   (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))"
+            ),
+        );
+        let refusal = refused
+            .refusals()
+            .next()
+            .and_then(|diagnostic| diagnostic.refusal.clone());
+        assert!(
+            matches!(&refusal, Some(Error::Shape(ShapeError::Malformed(_)))),
+            "{repeat}: {refusal:?}"
+        );
+        assert!(refused.steps().is_empty(), "{repeat}: nothing is installed");
+    }
+    Ok(())
+}
+
+/// A repeat over values alone is told apart by them: nothing is said.
 #[dialog_common::test]
 fn it_says_nothing_of_a_repeat_over_values_alone() -> Result<()> {
     let mut analyzer = Analyzer::new()?;

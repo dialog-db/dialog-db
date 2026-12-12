@@ -20,9 +20,9 @@ with holes and repeats:
 
 - a **scalar** hole (`?title`) is replaced whole;
 - a **record** literal (`{:title ?t :done ?d}`) changes field by field;
-- a **repeat** (`(... X key: ?k by: ?o)`, `key:` and `by:` both
-  optional) is a collection of rows. Its rows are added, removed or
-  updated by identity, and moved when their order value changes. It nests
+- a **repeat** (`(... X)`) is a collection of rows. Its rows are added,
+  removed or updated by identity, natural and never written, and moved
+  when the key of the entry that orders them changes (§3.1). It nests
   to any depth, and a level can hold several repeats side by side;
 - an **opaque** value (a formula's whole string, a list built by `list`, a
   value passed through a variable whose structure the text does not spell
@@ -41,12 +41,12 @@ nothing gives exactly the value the select returns, after every change.
 That equation is the conformance test (`tests/conformance.rs`, stage 1).
 
 **A repeat's value is the ordered sequence of its rows**, in the order of
-`by:`, else of identity. Where the repeat is a child of a tuple (markup),
+the key of the entry that introduces them, else of identity (§3.1). Where the repeat is a child of a tuple (markup),
 its rows are spliced into the tuple in its place. Where it is the value of
 a record field, they are a vector. Keys appear in change paths and never
 in the value: a rule that wants a row's key in its value writes it into
 the row (`{:id ?c :title ?ct}`). A map keyed by identity would lose the
-order `by:` gives, and the equation above could not hold. A host that
+order an entry's key gives, and the equation above could not hold. A host that
 folds edits into a value therefore keeps each row's identity beside the
 value, as `Mount` keeps paths beside holes.
 
@@ -68,11 +68,11 @@ values and event reads. The binding id a page sees is the DOM host's
 concern.
 
 **Identity and order are separate.** A row's identity is what makes it
-distinct in the rule: the explicit key of a keyed repeat, or else every
-variable the repeat ranges over. A row's position is an order value, the
-`by:` of `(list ?row by: ?by)`, which the engine already folds. Today a
-`RowKey` is both. Under this design a change of the order value alone is
-a `Move` of the same row. That closes the reorder gap in the structure
+distinct in the rule: the variables of its part that nothing above it
+determines, natural and never written (§3.1). A row's position is an
+order value, the key of the entry of a keyed collection or positional
+relation that introduces it. A change of the order value alone is a
+`Move` of the same row. That closes the reorder gap in the structure
 itself, not in the todo notebook.
 
 ### The change notation
@@ -124,53 +124,55 @@ notation.
 ### Three worked examples
 
 **(i) A structure that is not markup, three levels deep with siblings.**
-Boards hold lists. Lists hold cards. A card holds its checklist items, and
-beside them its tags.
+Boards hold lists. Lists hold cards. A card holds its checklist items, in
+a keyed collection of its own, and beside them its tags.
 
 ```clojure
 (rule (?b :board/view {:name ?bn
                        :lists (... {:name ?ln
                                     :cards (... {:title ?ct
-                                                 :items (... {:text ?it :done ?id} key: ?i by: ?it)
-                                                 :tags  (... {:tag ?gt} key: ?g)}
-                                                key: ?c by: ?ct)}
-                                   key: ?l by: ?ln)})
+                                                 :items (... {:text ?it :done ?id})
+                                                 :tags  (... {:tag ?gt})})})})
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln)
   (?c :card/list ?l)  (?c :card/title ?ct)
-  (?i :item/card ?c)  (?i :item/text ?it) (?i :item/done ?id)
+  (?c :card/items {?k ?i}) (?i :item/text ?it) (?i :item/done ?id)
   (?g :tag/card ?c)   (?g :tag/text ?gt))
 ```
 
-`(... V key: ?l by: ?ln)` is a keyed repeat: `V` is the row, as in every
-repeat today; `key:` names its identity and `by:` its order, both
-optional. This one has four levels under the board: lists, cards, and
-under each card two sibling repeats, items and tags.
+`(... V)` is a repeat: `V` is the row. Its rows are told apart by their
+entity, `?l`, `?c`, `?i`, `?g`, which determines what each shows, and
+the items stand in the order of their key `?k` in the card's collection;
+the others in the order of their entities (§3.1). This one has four
+levels under the board: lists, cards, and under each card two sibling
+repeats, items and tags. A repeat's row written as a record alone,
+`(... {:text ?it :done ?id})`, is read as the repeat's terms, so its
+fields stand in the order of their names, `{:done … :text …}`.
 
 **How premises are given out among repeats (built, `view/shape.rs`
 `assign`).** First each variable is given a part, then each premise.
 
-1. The subject's variables are the root's. What a part's row shows, its
-   `key:` and its `by:` are that part's; where a row shows what a row
-   above it shows, the variable is the one above's, and where two rows
-   beside each other show it, it is of both.
+1. The subject's variables are the root's. What a part's row shows is
+   that part's; where a row shows what a row above it shows, the
+   variable is the one above's, and where two rows beside each other
+   show it, it is of both.
 2. Any other variable is of the part whose shown variables it is fewest
    premises from, never going through a variable of another part. Where
-   two parts on one line are as near, it is the inner one's; where parts
-   beside each other are, it is of each. A variable no shown variable
-   reaches is placed the same way from each part's key and the subject,
-   and one nothing reaches is the root's.
+   two parts on one line are as near, it is the outer one's: the outer
+   row reads it once, and the inner rows take it fixed (so the chat page
+   keeps its channel `?c` at the root, though the lines read it too).
+   Where parts beside each other are as near, it is of each. One nothing
+   reaches is the root's.
 3. A premise is read by the innermost part of its variables, and so
    stands in that part's level query and every level below it. Where its
    variables are of several parts beside each other it is read by each,
    unless two of its variables are each of one of those parts alone: then
    it joins two repeats' rows, and is refused as `ShapeError::Crossed`.
 4. Each repeat reads a premise (`Unread` otherwise), and every variable a
-   part shows, keys or orders by is bound on its line (`Unbound`
-   otherwise). A repeat with no `key:` tells its rows apart by its own
-   variables: what it shows first, then the other variables of its part
-   in the order its premises name them, never a variable of a repeat
-   inside it.
+   part shows is bound on its line (`Unbound` otherwise). A repeat tells
+   its rows apart by its own variables that nothing above it determines
+   (§3.1), never a variable of a repeat inside it, and orders them by the
+   key of the entry that introduces them (`Ordered` where two would).
 5. The root reads its subject outside the repeats (`Unrooted`
    otherwise). The value of a subject is there for each subject the
    root's premises find, with its rows or with none (§3.4): a repeat with
@@ -202,27 +204,26 @@ which, so a caller and a test tell them apart by variant.
 
 Examples, each a test:
 
-- Example (i) is kept, with its keys and with every `key:` and `by:`
-  taken out: `?l` is two premises from what the root shows and one from
-  `?ln`, so it is the lists'; `?c` is the cards'; `(?i :item/card ?c)`
-  is read by the items, the innermost of `?i` and `?c`. Without keys the
-  lists' rows are told apart by `?ln ?l` and the items' by `?id ?it ?i`,
-  and two items and two tags of one card are two rows each, never their
-  product (`tests/conformance.rs`,
+- Example (i) is kept: `?l` is two premises from what the root shows
+  and one from `?ln`, so it is the lists'; `?c` is the cards';
+  `(?c :card/items {?k ?i})` is read by the items, the innermost of `?i`
+  and `?c`. The lists' rows are told apart by `?l` and the items' by
+  `?i`, and two items and two tags of one card are two rows each, never
+  their product (`tests/conformance.rs`,
   `it_keeps_a_structure_four_levels_deep_as_its_rule_means_it` and
-  `it_keeps_a_structure_with_no_key_as_its_rule_means_it`).
+  `it_keeps_a_structure_of_records_as_its_rule_means_it`).
 - A repeat joined on a variable the root reads and does not show is
-  kept: in `{:owner ?n :items (... {:text ?it} key: ?i)}` over `(?b
+  kept: in `{:owner ?n :items (... {:text ?it})}` over `(?b
   :board/owner ?o) (?o :user/name ?n) (?i :item/owner ?o)`, `?o` is one
   premise from `?n` and two from `?it`, so it is the root's;
   `(?b :board/owner ?o)` stays at the root, and a board whose owner has
   no item has the value `{:owner "Ann" :items []}`
   (`it_keeps_a_repeat_joined_on_a_variable_the_root_reads`).
 - Two repeats beside each other over the same rows are kept, each
-  reading the premises: `[:div [:ul (... [:li ?title] key: ?todo)] [:ol
-  (... [:li ?title] key: ?todo)]]` (`tests/lists.rs`).
+  reading the premises: `[:div [:ul (... [:li ?title])] [:ol
+  (... [:li ?title])]]` (`tests/lists.rs`).
 - A premise that joins two repeats beside each other is refused:
-  `{:items (... ?it key: ?i) :tags (... ?gt key: ?g)}` over `(?i
+  `{:items (... ?it) :tags (... ?gt)}` over `(?i
   :item/tag ?g)`, whose `?i` is the items' alone and `?g` the tags'
   alone, is `Crossed`. Each repeat holds its own rows, so what joins them
   is read inside one of them (`it_refuses_a_premise_that_joins_two_repeats_beside_each_other`).
@@ -237,7 +238,7 @@ repeat as a vector, in order:
 {:name "Home"
  :lists [{:name "To do"
           :cards [{:title "Milk"
-                   :items [{:text "2 L" :done false}]
+                   :items [{:done false :text "2 L"}]
                    :tags  [{:tag "shop"}]}]}]}
 ```
 
@@ -250,7 +251,7 @@ The first frame of a subscription is the same value as edits from nothing:
 (set [:name] "Home")
 (add [:lists (... l:todo)] {:name "To do"} :after nil)
 (add [:lists (... l:todo) :cards (... c:1)] {:title "Milk"} :after nil)
-(add [:lists (... l:todo) :cards (... c:1) :items (... i:1)] {:text "2 L" :done false} :after nil)
+(add [:lists (... l:todo) :cards (... c:1) :items (... i:1)] {:done false :text "2 L"} :after nil)
 (add [:lists (... l:todo) :cards (... c:1) :tags (... g:1)] {:tag "shop"} :after nil)
 ```
 
@@ -258,8 +259,8 @@ After each change:
 
 | Change | Edits | Touches |
 |---|---|---|
-| `(assert (i:2 :item/card c:1 :item/text "eggs" :item/done false))` | `(add [:lists (... l:todo) :cards (... c:1) :items (... i:2)] {:text "eggs" :done false} :after i:1)` (`"2 L"` sorts before `"eggs"`) | one row at depth 3 |
-| `(assert (i:1 :item/text "milk 2 L"))` | `(move [… :items (... i:1)] :after i:2)`, `(set [… :items (... i:1) :text] "milk 2 L")` | one row, same identity |
+| `(assert (c:1 :card/items {"c" i:2}))` and its text and done | `(add [:lists (... l:todo) :cards (... c:1) :items (... i:2)] {:done false :text "eggs"} :after i:1)` (`i:1` is at `"b"`, before `"c"`) | one row at depth 3 |
+| `i:1`'s entry moved from `"b"` to `"d"`, and its text set | `(move [… :items (... i:1)] :after i:2)`, `(set [… :items (... i:1) :text] "milk 2 L")` | one row, same identity |
 | `(assert (i:1 :item/done true))` | `(set [:lists (... l:todo) :cards (... c:1) :items (... i:1) :done] true)` | one field at depth 3 |
 | `(retract (g:1 :tag/card c:1))` | `(remove [:lists (... l:todo) :cards (... c:1) :tags (... g:1)])` | the sibling repeat only |
 | `(assert (c:1 :card/list l:done))` | `(move [:lists (... l:todo) :cards (... c:1)] [:lists (... l:done) :cards (... c:1)] :after nil)`: the card goes with its items and tags | one card subtree |
@@ -285,8 +286,7 @@ level whose premises read `:item/done`.
                                :onchange (:todo/check! {:item ?todo :done ?undone})}]
                       [:input {:class "title" :value ?title
                                :onchange (:todo/rename! {:item ?todo :title .target.value})}]
-                      [:span {:class "source"} ?label]]
-                    key: ?todo by: ?title)]]))
+                      [:span {:class "source"} ?label]])]]))
 ```
 
 The select returns the markup value with one `li` per todo, spliced into
@@ -302,7 +302,7 @@ input is position 3 of the `li`, its attributes 1; the label is position
 | add Bread | `(add [4 2 (... U)] [:li …] :after T)` |
 | rename T to Oat milk in draft | `(set [4 2 (... T) 3 1 :value] "Oat milk")`, `(set [4 2 (... T) 4 2] "draft")` |
 | hide draft, U leaves | `(remove [4 2 (... U)])`, plus `set`s of T's title and label |
-| rename so T sorts after U (`by: ?title`) | the `set`s, then `(move [4 2 (... T)] :after U)` |
+| rename T so its title sorts after U's | the `set`s alone: the todos stand in the order of their entities |
 
 A handler is a value in the tree. `(:todo/check! {:item T :done true})` is
 set as the `:onchange` of the checkbox when `?undone` changes.
@@ -406,9 +406,9 @@ an entity, so a row has a natural identity and needs no key written; its
 order comes from what the language already has, a keyed collection or a
 positional relation, not from an option of the repeat (human.md,
 2026-12-02: "Order of repeated parts: by key, always. An author who wants
-their own order uses a keyed collection"). The `key:`/`by:` text below
-and in §1, the worked examples and §4 is overturned and is ported to
-this rule as stage 5 builds it; the no-key warning goes with `key:`.
+their own order uses a keyed collection"). Built: a repeat that writes
+`key:` or `by:` is refused as `ShapeError::Malformed`, and the no-key
+warning is gone with `key:`.
 
 The smallest example is `(... [:li ?title])` over `(?t :todo/title
 ?title)`. The row variables are `?t` and `?title`.
@@ -608,7 +608,7 @@ hole. Cost: one `set` per change, however large the value.
 
 ### 3.6 A count or fold beside rows
 
-The smallest example is `{:open (count ?t) :items (... {…} key: ?t)}`. The
+The smallest example is `{:open (count ?t) :items (... {…})}`. The
 count is a level of its own whose single row is the aggregate, which
 `Plan::counts` and `FoldedCount` already do. Adding an item edits two
 places: one `add` under `:items` and one `set` of `:open`. A fold whose
@@ -621,7 +621,7 @@ The smallest example:
 ```clojure
 (view (?n :tree/node {:html ?h})
   (?n :node/label ?l)
-  (?h = [:li ?l [:ul (... ?ch key: ?c)]]))
+  (?h = [:li ?l [:ul (... ?ch)]]))
 ```
 
 Here a child row is the same relation of the child, `(?c :node/parent ?n)
@@ -637,8 +637,8 @@ Here a child row is the same relation of the child, `(?c :node/parent ?n)
 
 **Proposed answer: adjacency.** The value of a self-recursive structure,
 for a select and for a subscription alike, is a flat repeat of its nodes,
-each naming its parent: `[{:id ?n :label ?l :parent ?p} …]`, with `key:
-?n`. It is one level, so a change at depth 7 is one row's edit, and the
+each naming its parent: `[{:id ?n :label ?l :parent ?p} …]`, told apart
+by `?n`. It is one level, so a change at depth 7 is one row's edit, and the
 "one shape" equation holds over it as over any other repeat. A host that
 wants nesting assembles it from the parent field; `dialog-html` can place
 a row under its parent's element.
@@ -708,7 +708,7 @@ does this:
 | (i) card moved to another list | the cards level, one row; its items and tags levels for that card | 1 `remove` + 1 `add` of the subtree (a `move` once identity is global) |
 | (ii) rename | the list level, one row | 1–2 `set`s |
 | (ii) hide a layer | every row whose elected title or status the layer decided | `set`s per such row, a `remove` per row with no other support |
-| (ii) reorder by `by:` | the row whose order value changed | `set`s + 1 `move` |
+| an entry's key changed alone | the row whose key changed | 1 `move` |
 | (iii) any | as the callee's, prefixed | as the callee's |
 | a value elected between two definitions | both candidates' levels | the subject's value replaced whole |
 | opaque value | the formula's inputs | 1 `set` of the whole value |
@@ -732,8 +732,8 @@ needs from a live query. For each item:
   an entry re-evaluates that entry's row. This is how the leveled
   subscriptions maintain today.
 - **A rule whose head holds the entry key evaluates its body once per
-  entry.** Delivered for a keyed repeat `(... X key: ?k)`: the level's rows are
-  per key. It is not a promise about a flat rule whose head merely
+  entry.** Delivered for a repeat over a keyed collection, `(... X)` over
+  `(?l :list/item {?k ?t})`: the level's rows are per entry. It is not a promise about a flat rule whose head merely
   contains a key; that is the engine's evaluation order, outside this
   note.
 - **A collection under an electing pick keeps the whole-result path,
@@ -784,10 +784,9 @@ subscription's edits, after every change, every fixture) growing with it.
    select compiles to one plan. `answer` folds its first frame, and
    `Live::watch` keeps it. The call case of §3.4 is pinned.
 3. **Identity apart from order.** `LevelRow` carries `(identity, order)`.
-   A change of order alone is a `Move`. The todo sidebar repeats
-   `(... … key: ?layer by: ?rank)` and its stored `:sidebar/at` goes. The
-   page's identity per layer comes from the rule. The analyzer warns on
-   an implicit key over an entity and its values (§3.1), with a test.
+   A change of order alone is a `Move`. The page's identity per layer
+   comes from the rule. (Built with `key:`/`by:`, which stage 5 replaced
+   by natural identity and the order of an entry, §3.1.)
 4. **`view` is sugar.** Views expand to rules with tree heads, composed by
    calls. The todo page, the grocery and chat views, and the haiku list
    move to the general path. `with_view_plans` and `phase/ask/view.rs` are
@@ -804,11 +803,11 @@ subscription's edits, after every change, every fixture) growing with it.
    alone, so a view stores no rule and its handlers are events the page
    posts. The grocery row, the chat line and the chat's channel list
    (now a repeat of the page, its hand folds gone) are drawn through
-   their subscriptions. Found on the way: a variable the root does not
-   show, reached from the subject and from a repeat's shown variables
-   at the same distance, is the repeat's (the innermost-on-a-tie rule),
-   so a root hole read through it is `Unbound`; the chat page shows its
-   channel, `:data-channel ?c`, to keep it the root's.
+   their subscriptions. Built next: natural identity and the order of
+   an entry (§3.1), `key:` and `by:` refused, the sidebar ordered by its
+   keyed collection, and a variable as near the root as a repeat given
+   to the root, so the chat page no longer shows its channel to keep it
+   there.
 6. **Recursion** (§3.7): adjacency, or a recursive call per node, as the
    maintainer chooses.
 

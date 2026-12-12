@@ -14,8 +14,7 @@
   (?todo :todo/title ?title :todo/status ?status)
   (?view = [:section [:h1 ?name]
              [:ul (... [:li [:span ?status] ?title
-                        [:button {:onclick (:todo/complete {:todo ?todo})} "Done"]]
-                       key: ?todo by: ?position)]]))
+                        [:button {:onclick (:todo/complete {:todo ?todo})} "Done"]])]]))
 
 ; Take the todo at a position off a list.
 (command (:todo/remove {:list entity :position text}) {:the :app.todo/remove})

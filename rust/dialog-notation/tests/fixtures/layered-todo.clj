@@ -20,7 +20,15 @@
 (claim (:todo/title text) :app.todo/title)
 (claim (:todo/done boolean) :app.todo/done)
 
+; Where the sidebar lists each layer, by rank: a keyed collection kept
+; beside the ranks, which the sidebar's rows stand in the order of. A key
+; is a name, so a rank is written `r` and past 1000, where text sorts as
+; the number does, for 9000 layers. (A keyed collection a rule derives
+; reads back empty in another rule's body, so this one is stored.)
+(claim (:sidebar/at {text entity} :in :memory) :app.sidebar/at)
+
 (assert (memory: :layer/label "Base" :layer/rank 0))
+(assert (cfg:sidebar :sidebar/at {"r1000" :memory}))
 
 ; What the page's controls send. Each names the layer or the todo it is
 ; about, and nothing of where it is written: the rules below route it.
@@ -48,25 +56,35 @@
 ; A name that is a layer already creates nothing, and neither does one no
 ; layer can have (`layer/memory`): empty, which is Base's, with a space,
 ; or shaped like a path.
-(assert (?layer :layer/type :branch :layer/label ?name :layer/rank ?rank)
+(assert* [(?layer :layer/type :branch :layer/label ?name :layer/rank ?rank)
+          (cfg:sidebar :sidebar/at {?key ?layer})]
   (_ :todo/create-layer! {:name ?name})
   ({:name ?name} layer/memory ?layer)
   (unless (?layer :layer/rank _))
   (cfg:sidebar :sidebar/top {:rank ?top})
-  ({:of ?top :with 1} math/sum ?rank))
+  ({:of ?top :with 1} math/sum ?rank)
+  ({:of ?rank :with 1000} math/sum ?place)
+  ({:value ?place} text/from ?number)
+  ({:first "r" :second ?number} text/concatenate ?key))
 
 ; Lowering a layer trades ranks with the one just below it; raising it,
 ; with the one it is just below. The bottom layer is lowered, and the
 ; top one raised, by nothing.
-(assert* [(?layer :layer/rank ?theirs) (?other :layer/rank ?mine)]
+(assert* [(?layer :layer/rank ?theirs) (?other :layer/rank ?mine)
+          (cfg:sidebar :sidebar/at {?here ?other}) (cfg:sidebar :sidebar/at {?there ?layer})]
   (_ :todo/lower-layer! {:layer ?layer})
   (?layer :layer/rank ?mine)
-  (?layer :layer/below {:layer ?other :rank ?theirs}))
-(assert* [(?layer :layer/rank ?theirs) (?other :layer/rank ?mine)]
+  (?layer :layer/below {:layer ?other :rank ?theirs})
+  (cfg:sidebar :sidebar/at {?here ?layer})
+  (cfg:sidebar :sidebar/at {?there ?other}))
+(assert* [(?layer :layer/rank ?theirs) (?other :layer/rank ?mine)
+          (cfg:sidebar :sidebar/at {?here ?other}) (cfg:sidebar :sidebar/at {?there ?layer})]
   (_ :todo/raise-layer! {:layer ?layer})
   (?layer :layer/rank ?mine)
   (?other :layer/below {:layer ?layer})
-  (?other :layer/rank ?theirs))
+  (?other :layer/rank ?theirs)
+  (cfg:sidebar :sidebar/at {?here ?layer})
+  (cfg:sidebar :sidebar/at {?there ?other}))
 
 (assert (?layer :layer/hidden ?hidden)
   (_ :todo/hide-layer! {:layer ?layer :hidden ?hidden}))
@@ -144,11 +162,12 @@
 
 ; The sidebar: every layer, hidden ones too, by rank. Each says whether
 ; it is shown, which one edits go to, and moves up or down: a layer is
-; told apart by itself, and stands in the order of its rank, so a change
-; of rank moves its row, which stays the row it was. Below them, a form
-; names a new layer.
+; told apart by itself, and stands in the order of its key in the
+; sidebar's keyed collection, so raising or lowering it moves its row,
+; which stays the row it was. Below them, a form names a new layer.
 (view (cfg:sidebar :todo/sidebar {:html ?html})
   (cfg:sidebar :sidebar/top _)
+  (cfg:sidebar :sidebar/at {?key ?layer})
   (?layer :layer/label ?label
           :layer/rank ?rank
           :layer/visibility {:visible ?visible}
@@ -171,8 +190,7 @@
                         "Up"]
                       [:button {:class "lower" :aria-label "Move down"
                                 :onclick (:todo/lower-layer! {:layer ?layer})}
-                        "Down"]]
-                  key: ?layer by: ?rank)]
+                        "Down"]])]
              [:form {:class "create-layer"
                      :onsubmit {:assert (:todo/create-layer!
                                           {:name .currentTarget.elements.name.value})
@@ -183,8 +201,8 @@
 ; The todos: each title, typed over to rename it, with the label of the
 ; layer it came from, and whether it is done, which may come from another
 ; layer. A todo is told apart by itself, so a title typed over, or taken
-; from another layer, changes its row in place. Above them, a form adds
-; one.
+; from another layer, changes its row in place; the todos stand in the
+; order of their entities. Above them, a form adds one.
 (view (cfg:sidebar :todo/list {:html ?html})
   (cfg:sidebar :sidebar/top _)
   (?todo :todo/visible-title {:layer ?layer :title ?title})
@@ -209,8 +227,7 @@
                                :onchange (:todo/rename! {:item ?todo :title .target.value})}]
                       [:code {:class "item"} ?todo]
                       [:span {:class "source" :data-layer ?layer :title "The layer the title is from"}
-                        ?label]]
-                  key: ?todo)]]))
+                        ?label]])]]))
 
 ; The page: a header, and the todos beside the layers. How it looks is
 ; the notebook's stylesheet, `layered-todo.css`, over these classes.

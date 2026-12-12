@@ -135,9 +135,9 @@ fn max_field(input: &Syntax) -> Result<Option<Syntax>, Error> {
 /// ({:head (?list :list/view {:html ?view})
 ///   :body [(?list :list/item {?position ?todo})
 ///          (?todo :todo/title ?title)
-///          (?view = [:ul (... [:li ?title] key: ?todo by: ?position)])]}
+///          (?view = [:ul (... [:li ?title])])]}
 ///  syntax/view
-///  {:head (?list :list/view {:html [:ul (... [:li ?title] key: ?todo by: ?position)]})
+///  {:head (?list :list/view {:html [:ul (... [:li ?title])]})
 ///   :body [(?list :list/item {?position ?todo}) (?todo :todo/title ?title)]})
 /// ```
 ///

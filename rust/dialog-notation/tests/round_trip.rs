@@ -101,12 +101,12 @@ const RECORDS: &str = r#"(induce {:when   #{(_ claim/many {:the :demo.grocery/it
 /// handler.
 const PING: &str = r#"(command (:demo/ping {:n text}) {:the :demo.test/ping})
 (claim (:demo/heard* text) {:the :demo.test/heard :cardinality :many})
-(claim (:demo/go* text) {:the :demo.test/go :cardinality :many})
+(claim (:demo/go text) {:the :demo.test/go})
 (claim (:demo/button {:html any}) {:the :demo.test/button :cardinality :many})
 (assert (?task :demo/heard* ?n) (?task :demo/ping {:n ?n}))
-(assert (:demo/ping {:n ?n}) (?x :demo/go* ?n))
+(assert (:demo/ping {:n ?n}) (?x :demo/go ?n))
 (view (?x :demo/button {:html ?view})
-  (?x :demo/go* ?n)
+  (?x :demo/go ?n)
   (?view = [:button {:onclick (:demo/ping {:n ?n})}]))"#;
 
 /// A command whose payload holds a member that may be missing, sent from
@@ -142,8 +142,8 @@ fn round_trip(text: &str) -> Result<Vec<Result<String>>> {
                 continue;
             };
             let definition = resolved.primitive;
-            let compiled =
-                phase::compile(&definition).map_err(|error| anyhow!("{tree}: {error}"))?;
+            let compiled = phase::compile_declared(&definition, &relations)
+                .map_err(|error| anyhow!("{tree}: {error}"))?;
             let rules: Vec<&Step> = compiled
                 .steps
                 .iter()

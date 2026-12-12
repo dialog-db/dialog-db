@@ -439,14 +439,14 @@ async fn it_refuses_a_send_to_a_relation_not_declared() -> Result<()> {
 const PING: &str = r#"
 (command (:demo/ping {:n text}) {:the :demo.test/ping})
 (claim (:demo/heard* text) {:the :demo.test/heard :cardinality :many})
-(claim (:demo/go* text) {:the :demo.test/go :cardinality :many})
+(claim (:demo/go text) {:the :demo.test/go})
 (claim (:demo/button {:html any}) {:the :demo.test/button :cardinality :many})
 (assert (?task :demo/heard* ?n) (?task :demo/ping {:n ?n}))
 (view (?x :demo/button {:html ?view})
-  (?x :demo/go* ?n)
+  (?x :demo/go ?n)
   (?view = [:button {:onclick (:demo/ping {:n ?n})}]))
 (query (?x :demo/expected ?e)
-  (?x :demo/go* ?n)
+  (?x :demo/go ?n)
   ({:relation :demo.test/ping :payload {:n ?n}} entity/from ?e))"#;
 
 /// A command declared with `command`, sent as data, from a rule's head
@@ -478,9 +478,9 @@ async fn it_receives_one_invocation_from_data_a_rule_and_a_handler() -> Result<(
     // From a rule's head: the rule sends it once `x:1` goes, and it is
     // the invocation the data was.
     notebook
-        .submit(r#"(assert (:demo/ping {:n ?n}) (?x :demo/go* ?n))"#)
+        .submit(r#"(assert (:demo/ping {:n ?n}) (?x :demo/go ?n))"#)
         .await?;
-    notebook.submit(r#"(x:1 :demo/go* "a")"#).await?;
+    notebook.submit(r#"(x:1 :demo/go "a")"#).await?;
     assert_eq!(
         rows(&mut notebook, "(select (?task :demo/heard* ?n))").await?,
         heard
@@ -526,12 +526,12 @@ async fn it_writes_a_second_fact_of_the_invocation_it_derives() -> Result<()> {
             r#"{PING}
                (claim (:demo/note* text) {{:the :demo.test/note :cardinality :many}})
                (assert* [(?task :demo/ping {{:n ?n}}) (?task :demo/note* "sent by a rule")]
-                 (?x :demo/go* ?n)
+                 (?x :demo/go ?n)
                  ({{:relation :demo/ping :payload {{:n ?n}}}} entity/from ?task))"#
         ))
         .await?;
     assert!(said.is_empty(), "{said:?}");
-    notebook.submit(r#"(x:1 :demo/go* "b")"#).await?;
+    notebook.submit(r#"(x:1 :demo/go "b")"#).await?;
     let expected = rows(&mut notebook, "(select (?x :demo/expected ?e))").await?;
     let [expected] = expected.as_slice() else {
         panic!("{expected:?}");

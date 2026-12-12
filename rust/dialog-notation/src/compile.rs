@@ -1149,7 +1149,12 @@ pub(crate) fn compiled(
     form: &Syntax,
     policies: &crate::view::policy::Policies,
 ) -> Result<Vec<Step>, Error> {
-    compiled_with(form, policies, &crate::phase::compile::Shapes::new())
+    compiled_with(
+        form,
+        policies,
+        &crate::phase::compile::Shapes::new(),
+        &std::collections::BTreeSet::new(),
+    )
 }
 
 /// [`compiled`], a primitive rule that places the value of a rule of
@@ -1158,12 +1163,13 @@ pub(crate) fn compiled_with(
     form: &Syntax,
     policies: &crate::view::policy::Policies,
     shapes: &crate::phase::compile::Shapes,
+    functional: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<Step>, Error> {
     // A primitive `deduce` or `induce`, the form the way down gives and
     // one a document may write, is compiled by the phase that compiles
     // the primitive forms.
     if matches!(form.applies(), Some("deduce" | "induce")) {
-        return crate::phase::compile::compiled_with(form, shapes);
+        return crate::phase::compile::compiled_with(form, shapes, functional);
     }
     // A query whose answer is markup is laid out in layers, each a query
     // of its own, and maintained where it is rendered: nothing of it is

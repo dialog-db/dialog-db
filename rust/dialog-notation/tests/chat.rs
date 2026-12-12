@@ -243,7 +243,7 @@ async fn it_answers_the_chat_page_as_the_fold_of_its_subscription() -> Result<()
             r##"[:ul {:class "chat-channels"} "##,
             r##"[:li {:class "chat-channel"} [:a {:on/click (chat/open channel: channel:general page: page:1)} "#" "general"] [:span {:class "chat-count"} 2]] "##,
             r##"[:li {:class "chat-channel"} [:a {:on/click (chat/open channel: channel:random page: page:1)} "#" "random"] [:span {:class "chat-count"} 0]]] "##,
-            r##"[:section {:class "chat-channel-view" :data-channel channel:general} [:h2 "#" "general"] "##,
+            r##"[:section {:class "chat-channel-view"} [:h2 "#" "general"] "##,
             r##"[:ol {:class "chat-log" :style "height: 1000px; overflow-y: auto;"} "##,
             r##"[:li {:class "chat-line" :style "height: 20px;"} [:span {:class "chat-author"} "ada"] [:span {:class "chat-text"} "hello"]] "##,
             r##"[:li {:class "chat-line" :style "height: 20px;"} [:span {:class "chat-author"} "bob"] [:span {:class "chat-text"} "world"]]] "##,

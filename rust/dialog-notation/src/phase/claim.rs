@@ -924,6 +924,19 @@ impl Relations {
         self.queries.insert(name.to_string(), Query { record });
     }
 
+    /// The attribute of every claim whose name has no star: a relation
+    /// that holds one value a subject, a concept or a claim of a record
+    /// as much as an attribute (an unstarred relation elects one whole
+    /// candidate a subject).
+    pub fn functional(&self) -> std::collections::BTreeSet<String> {
+        self.claims
+            .values()
+            .flatten()
+            .filter(|claim| !claim.starred())
+            .map(|claim| claim.the.clone())
+            .collect()
+    }
+
     /// The claims of the short name `name`, every signature.
     pub fn claims(&self, name: &str) -> &[Claim] {
         self.claims.get(name).map(Vec::as_slice).unwrap_or_default()

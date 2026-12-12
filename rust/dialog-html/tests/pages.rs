@@ -37,15 +37,14 @@ const NOTEBOOK: &str = r#"
   (?html = [:ul {:class "items"}
              (... [:li {:data-item ?item}
                     [:span {:class "title"} ?title]
-                    [:input {:onchange (:item/rename! {:item ?item :title .target.value})}]]
-                  key: ?item)]))
+                    [:input {:onchange (:item/rename! {:item ?item :title .target.value})}]])]))
 
 (view (app:main :app/done {:html ?html})
   (app:main :app/name _)
   (?item :item/done true)
   (?item :item/title ?title)
   (?html = [:ol {:class "done"}
-             (... [:li {:data-item ?item} ?title] key: ?item)]))
+             (... [:li {:data-item ?item} ?title])]))
 
 (view (app:main :app/page {:html ?html})
   (app:main :app/list {:html ?list})
