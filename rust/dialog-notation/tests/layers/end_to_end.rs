@@ -455,6 +455,11 @@ async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
         let read = app.rows(titles).await?;
         assert_eq!(read.len(), 1, "{read:?}");
         assert!(read[0].contains(title), "{read:?}");
+        // The standing selection follows the layers shown: what it holds
+        // after the poll is what a fresh select reads.
+        watched.poll(operator).await?;
+        let standing = shown(&watched)?;
+        assert_eq!(standing, read, "hidden {hidden}");
     }
     Ok(())
 }
