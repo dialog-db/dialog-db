@@ -13,8 +13,8 @@
 //! [`rekey_tree`]) into a tree created under the same manifest with the
 //! band set, published as a revision that descends from the head. The
 //! rewrite is deterministic, so two replicas that migrate the same head
-//! produce the same tree, and nothing is lost: a datum names its cause
-//! and a history record carries its claim, and neither depends on the
+//! produce the same tree, and nothing is lost: a datum carries its
+//! versions and a history record its claim, and neither depends on the
 //! band.
 //!
 //! [`Branch::migrate`] is the whole move for a branch an earlier release
@@ -351,7 +351,6 @@ mod tests {
             the: Relation::from(size()),
             of: of.clone(),
             is,
-            cause: None,
             cardinality: Some(cardinality),
         }
     }

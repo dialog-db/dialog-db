@@ -954,7 +954,6 @@ mod screen_tests {
                     the: the.clone(),
                     of: Entity::new()?,
                     is: Value::String(format!("label {index}")),
-                    cause: None,
                 })
             })
             .collect::<Result<_>>()?;

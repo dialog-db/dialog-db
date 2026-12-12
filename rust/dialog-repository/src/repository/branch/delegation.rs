@@ -161,7 +161,6 @@ fn field(entity: &Entity, attribute: &str, value: Value) -> Result<Fact, DialogC
         the: Relation::try_from(attribute.to_string())?,
         of: entity.clone(),
         is: value,
-        cause: None,
     })
 }
 
@@ -527,7 +526,6 @@ mod tests {
                             .parse()
                             .expect("a valid entity"),
                         is: Value::UnsignedInt(fact),
-                        cause: None,
                     },
                     dialog_corpus::Cardinality::Many,
                 )
@@ -842,7 +840,6 @@ mod tests {
                     the: DELEGATION_AUDIENCE.parse()?,
                     of: "user:mallory".parse()?,
                     is: Value::String("did:key:zForged".to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))

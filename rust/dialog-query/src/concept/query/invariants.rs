@@ -1178,7 +1178,6 @@ async fn write(
         the: the.parse()?,
         of: of.clone(),
         is: Value::String(value.into()),
-        cause: None,
     };
     let changes: Changes = [Instruction::Assert(fact, cardinality)]
         .into_iter()

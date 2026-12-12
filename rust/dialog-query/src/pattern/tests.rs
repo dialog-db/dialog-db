@@ -806,7 +806,6 @@ async fn store(
             the: the.clone(),
             of: (*of).clone(),
             is: is.clone(),
-            cause: None,
             cardinality: None,
         });
     }

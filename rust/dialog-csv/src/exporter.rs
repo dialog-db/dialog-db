@@ -7,7 +7,7 @@ use crate::row::CsvRow;
 
 /// Exports facts as CSV rows.
 ///
-/// Columns: `the`, `of`, `as` (value type), `is`, `cause`.
+/// Columns: `the`, `of`, `as` (value type), `is`.
 pub struct CsvExporter<W: AsyncWrite + Unpin> {
     writer: csv_async::AsyncSerializer<W>,
 }

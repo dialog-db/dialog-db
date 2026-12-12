@@ -1,7 +1,7 @@
 use crate::Blake3Hash;
 use crate::history::Edition;
 use crate::key::value_tail_bytes;
-use crate::{Asset, Cause, Entity, Fact, Instruction, Relation, Value};
+use crate::{Asset, Entity, Fact, Instruction, Relation, Value};
 use dialog_search_tree::Manifest;
 use futures_util::Stream;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -140,7 +140,7 @@ impl Cardinality {
 
     /// Whether `candidate` is the newer of two claims: the greater
     /// standing, then, between claims that stand equal (two values one
-    /// revision wrote under one cause), the greater hash of the value
+    /// revision wrote), the greater hash of the value
     /// ([`Value::tiebreak`]). This is the order a cardinality-one read
     /// elects by, and what an aggregator falls back to among equals.
     pub fn newer(candidate: Contender<'_>, incumbent: Contender<'_>) -> bool {
@@ -170,19 +170,16 @@ impl Cardinality {
 }
 
 /// The standing of a candidate: the deepest revision version the claim
-/// behind it carries, as the edition and the hash of that version, its
-/// cause, and how far past that claim the candidate stands. Ordered as
-/// an election orders candidates: a versioned claim beats an
-/// unversioned one, a deeper version a shallower, then the cause
-/// decides, then a successor beats what it succeeds.
+/// behind it carries, as the edition and the hash of that version, and
+/// how far past that claim the candidate stands. Ordered as an election
+/// orders candidates: a versioned claim beats an unversioned one, a
+/// deeper version a shallower, then a successor beats what it succeeds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Standing {
     /// The deepest revision version the claim carries, as its edition
     /// and the hash of the version. `None` for a claim no revision
     /// carries yet.
     pub version: Option<(Edition, [u8; 32])>,
-    /// The claim's cause.
-    pub cause: Cause,
     /// How many rewrites stand between the claim and this candidate:
     /// zero for the claim itself, one for the conclusion of a rule
     /// whose body read the claim and derived another value for its
@@ -195,12 +192,10 @@ pub struct Standing {
 }
 
 impl Standing {
-    /// The standing of a claim: at `version`, with `cause`, succeeded
-    /// by nothing.
-    pub fn new(version: Option<(Edition, [u8; 32])>, cause: Cause) -> Self {
+    /// The standing of a claim: at `version`, succeeded by nothing.
+    pub fn new(version: Option<(Edition, [u8; 32])>) -> Self {
         Standing {
             version,
-            cause,
             succession: 0,
         }
     }
@@ -210,11 +205,6 @@ impl Ord for Standing {
     fn cmp(&self, other: &Self) -> Ordering {
         self.version
             .cmp(&other.version)
-            .then_with(|| {
-                self.cause
-                    .partial_cmp(&other.cause)
-                    .unwrap_or(Ordering::Equal)
-            })
             .then_with(|| self.succession.cmp(&other.succession))
     }
 }
@@ -854,7 +844,6 @@ impl Changes {
                                 the: attribute.clone(),
                                 of: entity.clone(),
                                 is: value,
-                                cause: None,
                             },
                             cardinality,
                         ),
@@ -862,7 +851,6 @@ impl Changes {
                             the: attribute.clone(),
                             of: entity.clone(),
                             is: value,
-                            cause: None,
                         }),
                     };
                     instructions.push(instruction);
@@ -1184,22 +1172,22 @@ impl Statement for Changes {
 #[cfg(test)]
 mod tests {
     /// A successor stands strictly after the claim it succeeds and
-    /// before any claim of a newer version or cause, however the
-    /// values compare: the order a `last` election runs on.
+    /// before any claim of a newer version, however the values compare:
+    /// the order a `last` election runs on.
     #[dialog_common::test]
     fn a_successor_stands_after_its_claim_and_before_a_newer_one() {
-        use super::{Cardinality, Cause, Edition, Standing, Value};
-        let claim = Standing::new(Some((Edition::new(3), [1; 32])), Cause([1; 32]));
+        use super::{Cardinality, Edition, Standing, Value};
+        let claim = Standing::new(Some((Edition::new(3), [1; 32])));
         let at = |succession: u32| Standing {
             succession,
             ..claim.clone()
         };
         let (successor, twice) = (at(1), at(2));
-        let newer_cause = Standing::new(Some((Edition::new(3), [1; 32])), Cause([2; 32]));
-        let newer_version = Standing::new(Some((Edition::new(4), [0; 32])), Cause([0; 32]));
+        let newer_hash = Standing::new(Some((Edition::new(3), [2; 32])));
+        let newer_version = Standing::new(Some((Edition::new(4), [0; 32])));
         assert!(successor > claim);
         assert!(twice > successor);
-        assert!(newer_cause > twice);
+        assert!(newer_hash > twice);
         assert!(newer_version > twice);
         assert_eq!(successor.succession, 1);
         assert_eq!(twice.succession, 2);
@@ -1223,8 +1211,8 @@ mod tests {
     /// type wins, whichever is folded first; of the two zeros, `0.0`.
     #[dialog_common::test]
     fn an_equal_standing_ties_by_the_hash_of_the_value() {
-        use super::{Cardinality, Cause, Edition, Standing, Value};
-        let standing = Standing::new(Some((Edition::new(3), [1; 32])), Cause([1; 32]));
+        use super::{Cardinality, Edition, Standing, Value};
+        let standing = Standing::new(Some((Edition::new(3), [1; 32])));
         let texts: Vec<Value> = (b'a'..=b'z')
             .map(|letter| Value::String(char::from(letter).to_string()))
             .collect();
@@ -1282,7 +1270,6 @@ mod tests {
                     the: the.parse().expect("attribute"),
                     of: of.parse().expect("entity"),
                     is: Value::String(is.into()),
-                    cause: None,
                 },
                 Cardinality::Many,
             )
@@ -1742,7 +1729,6 @@ mod tests {
             the: name_attr(),
             of: alice(),
             is,
-            cause: None,
         })
         .collect();
 

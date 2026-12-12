@@ -41,7 +41,6 @@ fn fact(of: &str, the: &str, is: Value) -> Fact {
         the: attribute(the),
         of: entity(of),
         is,
-        cause: None,
     }
 }
 

@@ -60,7 +60,6 @@ fn assert(the: &str, of: &str, is: &str) -> Result<Instruction> {
             the: the.parse()?,
             of: of.parse()?,
             is: Value::String(is.into()),
-            cause: None,
         },
         Cardinality::Many,
     ))

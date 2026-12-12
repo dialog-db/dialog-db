@@ -12,7 +12,6 @@ use crate::selective::Ranking;
 use crate::type_system::Type as Kind;
 use crate::types::{Any, Record};
 use crate::{Entity, EvaluationError, Parameters, Premise, Schema, Term, Value};
-use dialog_corpus::Cause;
 use serde::Serialize;
 use std::fmt::Display;
 use std::fmt::{Formatter, Result as FmtResult};
@@ -50,7 +49,7 @@ impl DynamicAttributeQuery {
         the: Term<Relation>,
         of: Term<Entity>,
         is: Term<Any>,
-        cause: Term<Cause>,
+        cause: Term<Vec<u8>>,
         cardinality: Option<Cardinality>,
     ) -> Self {
         match cardinality {
@@ -58,6 +57,21 @@ impl DynamicAttributeQuery {
                 DynamicAttributeQuery::Only(AttributeQueryOnly::new(the, of, is, cause))
             }
             _ => DynamicAttributeQuery::All(AttributeQueryAll::new(the, of, is, cause)),
+        }
+    }
+
+    /// Whether `other` is this query written again: it reads the same
+    /// cells, bound alike, under the same cardinality. Two such queries
+    /// differ only in the handle each stores its claim under.
+    pub(crate) fn reads_as(&self, other: &Self) -> bool {
+        match (self, other) {
+            (DynamicAttributeQuery::All(one), DynamicAttributeQuery::All(other)) => {
+                one.reads_as(other)
+            }
+            (DynamicAttributeQuery::Only(one), DynamicAttributeQuery::Only(other)) => {
+                one.reads_as(other)
+            }
+            _ => false,
         }
     }
 
@@ -141,7 +155,7 @@ impl DynamicAttributeQuery {
     }
 
     /// Get the 'cause' term.
-    pub fn cause(&self) -> &Term<Cause> {
+    pub fn cause(&self) -> &Term<Vec<u8>> {
         match self {
             DynamicAttributeQuery::All(q) => q.cause(),
             DynamicAttributeQuery::Only(q) => q.cause(),

@@ -1082,6 +1082,8 @@ where
             memories: self.memories(),
             names,
             channels: Vec::new(),
+            session: None,
+            unshared: Vec::new(),
         }
     }
 
@@ -1108,6 +1110,8 @@ where
             memories,
             names,
             channels: Vec::new(),
+            session: None,
+            unshared: Vec::new(),
         })
     }
 
@@ -1848,9 +1852,7 @@ mod tests {
         )
     }
 
-    /// Project claims to comparable `(entity, name)` pairs; the
-    /// `cause` provenance hash is commit-dependent and irrelevant
-    /// to what the subscription observed.
+    /// Project claims to comparable `(entity, name)` pairs.
     fn names(claims: &[Claim]) -> Vec<(Entity, String)> {
         claims
             .iter()
@@ -5957,7 +5959,6 @@ mod tests {
             the: "person/bio".parse()?,
             of: alice.clone(),
             is: Value::String("x".repeat(default.inline_n as usize + 1)),
-            cause: None,
         };
         let demand = super::Demand::new();
         demand.record(

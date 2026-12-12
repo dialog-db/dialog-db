@@ -31,7 +31,6 @@ async fn scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> R
             the: the.clone(),
             of: of.clone(),
             is,
-            cause: None,
             cardinality: Some(Cardinality::One),
         });
         #[allow(deprecated)]

@@ -75,7 +75,6 @@ fn statement(the: dialog_query::Relation, of: &Entity, is: Value) -> AttributeSt
         the,
         of: of.clone(),
         is,
-        cause: None,
         cardinality: None,
     }
 }

@@ -1044,6 +1044,22 @@ impl DeductiveRule {
         // The rule's own operands that stand for a concept field, under
         // either name: these are never captured variables.
         let mut kept: BTreeSet<String> = BTreeSet::from(["this".to_string()]);
+        // The concept's layer variables its fields are read in.
+        let mut layers: BTreeSet<String> = BTreeSet::new();
+        // A head with two fields of one attribute derives both from the
+        // first, which binds one of the concept's variables and leaves
+        // the other unbound: compiling the covering rule refuses it, as
+        // the release before refused it, whatever layer a field names.
+        // Declining it here would leave the concept to the rule's
+        // heads, which read the two fields as one.
+        let repeated = concept.with().iter().any(|(_, field)| {
+            self.conclusion()
+                .with()
+                .iter()
+                .filter(|(_, head)| same_attribute(head, field))
+                .nth(1)
+                .is_some()
+        });
         for (name, field) in concept.with().iter() {
             let Some((mine, head)) = self
                 .conclusion()
@@ -1070,6 +1086,27 @@ impl DeductiveRule {
                     map.insert(The::key_operand(mine), The::key_operand(name));
                 }
             }
+            // A concept field read in a variable layer is derived into
+            // the layer the rule's head writes it into: the head's layer
+            // variable is the concept's. Any other layer the concept
+            // names (a constant one, or a variable the head writes no
+            // layer into, or one the head's value is) is not a renaming,
+            // so the rule is not the concept's exact evaluation.
+            if let Some(layer) = field.descriptor().layer().filter(|_| !repeated) {
+                let (Some(theirs), Some(mine)) =
+                    (layer.name(), head.descriptor().layer().and_then(Term::name))
+                else {
+                    return Ok(None);
+                };
+                if map.get(mine).is_some_and(|known| known != theirs) || kept.contains(mine) {
+                    return Ok(None);
+                }
+                kept.insert(mine.to_string());
+                layers.insert(theirs.to_string());
+                if mine != theirs {
+                    map.insert(mine.to_string(), theirs.to_string());
+                }
+            }
         }
         if shared.is_empty() {
             return Ok(None);
@@ -1077,7 +1114,8 @@ impl DeductiveRule {
         // A body variable named like a concept operand it does not stand
         // for would be captured: move it aside.
         for variable in &taken {
-            if targets.contains(variable) && !kept.contains(variable) {
+            if (targets.contains(variable) || layers.contains(variable)) && !kept.contains(variable)
+            {
                 let fresh = fresh_name(variable, &taken, &map);
                 map.insert(variable.clone(), fresh);
             }
@@ -1129,7 +1167,7 @@ mod tests {
     use crate::attribute::Relation;
     use crate::attribute::query::AttributeQuery;
     use crate::constraint::{Coalesce, Constraint};
-    use crate::corpus::{Cause, Entity, Type};
+    use crate::corpus::{Entity, Type};
     use crate::proposition::Proposition;
     use crate::rule::analyzer::DependencyGraph;
     use crate::the;
@@ -1140,7 +1178,7 @@ mod tests {
     /// attribute. Optionality is structural (a `OptionalAttributeQuery`
     /// left-join wrapping a scalar lookup), so this is how a test
     /// makes a variable's inferred kind admit `Nothing`.
-    fn optional_premise(the: Term<Relation>, is: Term<Any>, cause: Term<Cause>) -> Premise {
+    fn optional_premise(the: Term<Relation>, is: Term<Any>, cause: Term<Vec<u8>>) -> Premise {
         OptionalAttributeQuery::new(
             the,
             Term::<Entity>::var("this"),
@@ -2206,7 +2244,7 @@ mod tests {
         let premises = vec![optional_premise(
             Term::from(the!("user/name")),
             Term::var("name"),
-            Term::<Cause>::var("mark"),
+            Term::<Vec<u8>>::var("mark"),
         )];
         let result = DeductiveRule::new(conclusion, premises);
         match result {

@@ -38,6 +38,473 @@ an unterminated fragment of the value, so the edge sorted above values it
 should have included and the scan began past them. A subscription
 watches the same range for changes, so it missed writes there too.
 
+### A fact is its relation, entity and value, with no per-fact cause
+
+[#1018](https://github.com/dialog-db/dialog-db/pull/1018).
+
+A fact carried an optional `cause`, a hash reference to a predecessor
+fact, from the first facts crate. It predates the history model. No
+repository writer set it (a `Branch` transaction, a pull, a rule's
+conclusion), and every read took an absent one as 32 zero bytes. A caller
+of `dialog_corpus` could set it through the public `Fact::cause`, as a
+CSV import of a filled `cause` column did, for example in
+`dialog-diagnose`'s explore. It is now gone from the Rust API, and
+nothing reads the content of the slot an entry stored it in. A
+cardinality-one election between rows that stand equal (both
+unversioned, or written by one revision) now falls straight to the hash
+of the value. Before, it compared the causes first; for claims no
+repository writer stored they always tied. The cause of a history claim
+or revision (`dialog_corpus::history::Cause`) is a different thing and
+is unchanged; it is now the only type named `Cause`.
+
+What this changes for you:
+
+- `dialog_corpus::Cause` (`model::Cause`) is removed, with its
+  `From<&Fact>`, `TryFrom<Value>` and `From<Cause> for Value`
+  conversions. There is no replacement; a claim's history lives in
+  `dialog_corpus::history`.
+- `Fact::cause` is removed: build a fact from `the`, `of` and `is`. A
+  `Fact` serializes with no `"cause"` key. It still deserializes from a
+  form that has one, which it ignores.
+- `Datum::cause` is no longer public. A stored entry keeps the slot
+  (see below); `Datum::default()` builds an empty entry.
+- `FactView::cause` and `CheckedRow::cause` are removed, and
+  `FactView::scanned` (a test helper) takes no cause.
+- `Standing::cause` is removed and `Standing::new` takes only the
+  version: `Standing::new(version)`.
+- `dialog_query::Claim::cause` (the field and the method) is removed,
+  and with it the zero hash a fact without a cause read as. A `Claim`
+  serializes with no `"cause"` key. An older build, for which the key
+  was required, cannot deserialize a `Claim` this release serializes;
+  this release reads an older one and ignores its cause.
+- The `Cause` re-exports `dialog_query::Cause`,
+  `dialog_query::corpus::Cause`, `dialog_query::attribute::Cause`,
+  `dialog_query::claim::Cause` and `dialog_query::types::Cause` are
+  removed, with `Cause`'s `Typed` and `Scalar` implementations.
+- The `.cause(...)` setters on `StaticAttributeExpression` and
+  `DynamicAttributeExpression`, the `ExpressionCause` trait,
+  `DynamicAttributeExpression::cause` and the fourth (`Because`) type
+  parameter of `StaticAttributeExpression` are removed;
+  `StaticAttributeExpression::into_parts` returns `(of, is)`.
+- The `cause` term of an attribute query stays, because the stored
+  spelling of an attribute premise names it (`"where": {"cause": ...}`)
+  and a rule stored with one must read back and hash as it was stored.
+  It is now a `Term<Vec<u8>>` rather than a `Term<Cause>`, and binds
+  32 zero bytes for every claim, as it did for every claim a repository
+  writer stored. A claim stored with a cause no longer binds it.
+- `dialog_corpus::inspect::EntrySummary::cause` is renamed `reserved`;
+  the `tree/entry` resolver still answers it as `cause`.
+- CSV export (`CsvExporter`) writes the columns `the,of,as,is`, with no
+  `cause` column. `CsvImporter` still reads a file an earlier export
+  wrote: the `cause` column, filled or empty, is ignored, and a cell
+  that is not base58, which the import refused before, is ignored too.
+- The diagnose fact table has no `Cause` column.
+- Data a `dialog_corpus` caller stored with a cause reads differently.
+  A cardinality-one election between such a claim and another of equal
+  standing (both unversioned, or written by one revision) can now elect
+  the other claim: the value hash decides, where the higher cause did.
+
+Why: the field cost a slot in every fact, row and claim and a tier in
+every election. No repository writer filled it, and it invited a reader to
+take it for the causal history that `dialog_corpus::history` keeps.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and every stored byte stays as it was: the
+  `Datum` slot the cause took stays, first, private, with its archived and
+  serde layout, so a tree this release writes has the same nodes and root
+  as the previous release writes for the same facts.
+- An older release reads what this release writes, and this release reads
+  what an older one wrote.
+- A stored entry whose slot holds a cause keeps its bytes when a clone,
+  a version fold or a retirement carries it, and when a write lands beside
+  it. A merge of two entries at one key keeps the winner's slot, and a
+  write that builds the entry anew (an assertion of its claim, except a
+  cardinality-one assertion of the value a read already returns) empties
+  it, as before for a fact written without a cause. A retraction of its
+  claim, or a cardinality-one write that replaces it, deletes the entry,
+  slot included. Nothing reads the slot's content: it orders no election
+  and binds no query `cause` term. Only whether it is filled is looked
+  at, to size the entry (`payload_weight`) and in `inspect`.
+- There is nothing for an embedder to run.
+
+### A retraction a commit stages reads, mid-transaction, as the commit applies it to its layer
+
+[#1016](https://github.com/dialog-db/dialog-db/pull/1016), fixing
+[#1014](https://github.com/dialog-db/dialog-db/issues/1014).
+
+A read through a stack in the middle of a transaction, and every rule the
+commit evaluates, took each retraction the commit staged as hiding the
+fact in every layer: a retraction of `x` from the primary hid
+`session:a`'s and `memory:notes`'s `x` too, and one from `session:a` hid
+the primary's and `session:b`'s. The commit removes the fact from the
+layer it names. A staged retraction now reads exactly as the commit
+applies it to that layer: one from the primary hides the row in the
+primary's tree and the branch's session overlay, one from a durable
+layer in that layer's tree, and one from a memory layer (a session
+layer included) removes the row the layer holds or, for a fact the layer
+does not hold, leaves a tombstone that hides the row beneath the layer,
+the primary tree's among them. A claim a write of cardinality one
+succeeds is hidden from the layer the write is bound for alone, and a
+write into a durable layer succeeds that layer's own claim. A
+transaction's own read through a stack reads a share of a memory layer
+the stack holds as the layer with the share applied, as a round of
+induction already did and as the publish lands it. Over no stack, a
+share of `session:` is read the same way, as the branch's session
+overlay with the share applied, both in a transaction's own read and in
+a round of induction.
+
+What this changes for you:
+
+- A rule premised on a layer (`in: session:a`) that a commit evaluates
+  reads that layer's row of a fact the same commit retracts from the
+  primary, and derives from it. Before, it matched nothing: a commit
+  installing a rule that copies `session:a`'s `doc/title` into `doc/copy`
+  and retracting the primary's `doc/title` copied nothing.
+- A rule premise that names no layer matches a fact the commit retracts
+  from the primary while another layer holds it, as a read after the
+  commit does. Before, it matched nothing.
+- `StackTransaction::query` reads each layer as the commit leaves it: a
+  fact retracted from one layer is still read in every other layer that
+  holds it, and a read naming no layer finds it while any layer does.
+- A write of cardinality one into a session layer through a stack reads,
+  in the middle of the transaction, as that layer's only value: `w`,
+  where it read `w` and the layer's earlier `x` before. The same holds
+  for a durable layer such as `memory:notes`, where the write succeeds
+  that layer's claim, not another layer's.
+- A retraction from a memory layer of a fact the layer does not hold
+  hides the fact beneath the layer in the middle of the transaction, as
+  it already did once the publish landed.
+- On a branch with no stack, `Transaction::query` and the rules a commit
+  evaluates read a retraction from `session:` as the commit leaves the
+  session overlay: a row the overlay holds is gone, and a fact it does
+  not hold is hidden beneath it, the tree's row among them. Before, with
+  the tree and the overlay both holding the fact, the tree's row was
+  hidden too, though the commit leaves it, and a rule premised on the
+  primary missed it.
+- A retraction from a session layer is not idempotent, as on `main`:
+  with the tree and the overlay both holding `x`, one commit retracting
+  `x` from `session:` leaves `memory:` reading `[x]`, and an identical
+  second commit, finding the overlay no longer holds `x`, leaves a
+  tombstone and `memory:` reading `[]`.
+- A retraction dispatched into `control:` hides only `control:`'s rows.
+
+Why: a read over a transaction reads what its commit will leave, and a
+rule the commit evaluates reads the same, so that what it derives is
+what a read after the commit derives.
+
+#### Compatibility and migration
+
+- Which facts a commit stores, and so which a replica syncs, changes, so
+  this is a breaking change: the same commit now stores a different
+  fact. A commit whose rules read a layer's row of a fact the commit
+  retracts from another layer writes what those rules derive from it,
+  where it wrote nothing before: the commit above, installing the rule
+  that copies `session:a`'s `doc/title` into `doc/copy` and retracting
+  the primary's `doc/title`, now stores the copy. No format changes and
+  nothing already stored is rewritten; an older release reads what this
+  one writes.
+
+### The layer a rule reads or writes is part of its identity
+
+[#974](https://github.com/dialog-db/dialog-db/pull/974).
+
+A rule whose premise reads a field in a layer (`in: "control:"`), or
+whose head writes a field into one, is now a different rule from the
+same rule reading or writing another layer, or any layer. Before, the
+layer was left out of a rule's identity, as it is left out of an
+attribute's and a concept's: a toggle reading its command in
+`control:`, the same toggle reading it in `memory:` and one reading it
+in any layer had one entity. Installing two of them on one branch
+stored two bodies under that entity, and the rule stopped firing.
+
+What this changes for you:
+
+- A rule that names a layer, in a concept premise's field or a head
+  field, has another entity than it had.
+- So may a rule that names no layer but has a premise reading two or
+  more fields of one attribute (`a` and `b`, both `p/c`). The release
+  before read such fields by their names, so its entity could depend on
+  what they were called, and two spellings of one rule could be two
+  entities; this one reads them by what they bind, which is a fix. So
+  may a rule whose labelling the release before cut off at 1024 leaves
+  (seven or more branches alike, as "`this` knows seven people, each at
+  a school in one city"), whose entity was the best of the leaves it
+  reached, which the rule's names decided. Every other rule naming no
+  layer keeps its entity: tests pin some to what they were, and one
+  rule of two `p/c` fields to its entity before and after.
+- A variable layer (`in: ?at`) is part of the identity as the variable
+  the premise binds it to, labelled like any other, so which field reads
+  in which layer tells two rules apart. A slot the premise leaves
+  unbound still joins the fields that read in it, and is part of the
+  identity as its place among the premise's unbound slots, ordered by
+  the fields that read in each: a premise reading two fields in one
+  unbound layer is not the one reading them in two. A slot bound to a
+  blank, or to a variable nothing else reads, is an unbound slot, in
+  the identity, in the stored body and in what the rule runs: two slots
+  bound to one such variable read their fields in one layer, as the
+  rule read back from its body does.
+- What a premise's fields and layer slots are called is part of neither
+  the identity nor the stored body: the canonical spelling names the
+  fields `#0`, `#1`, … and the slots `#n`, … after them, each in an
+  order set by what it reads and binds, so two spellings of one rule
+  store one body, however fields alike in all but their names are
+  named.
+- A layer slot named like one of the premise's fields, or like a
+  collection field's key, is a slot the premise leaves unbound: what the
+  premise binds under the field's name is the field's value, so the
+  field read in that slot reads in any layer, whatever the field is
+  bound to (nothing, a blank, a variable, a constant). Only a slot
+  bound to the field's variable reads in the layer that is its value
+  (`in: ?s` with `s: ?w` and the field bound to `?w`). The premise is
+  read as reading in a slot of its own left unbound, and two slots bound
+  to one variable or constant as one slot, so every way of writing one
+  rule has one identity and one body, however its fields and slots are
+  named. This changes results: the release before found such a field's
+  claims in the primary but not one held only in another layer (in
+  `session:`, say), so a rule reading a field in a slot named like a
+  field now derives more, the things whose field is held only in a
+  layer too. A slot named `this` reads in any layer too: the premise
+  binds `this` to its thing, not to a layer, so a field read
+  `in: ?this` reads in any layer, as the release before reads it.
+- A concept premise's field read in a constant layer (`in: "session:"`,
+  `in: "control:"`) reads that layer alone. This changes results: the
+  release before read such a field in any layer, so a rule laid over a
+  stack with `.with(rule)`, or installed, reading a field
+  `in: "session:"` derived things whose field was held only in the
+  primary, and now derives only those holding it in `session:`. A field
+  read in a slot the premise binds to a constant layer (`in: ?c` with
+  `c: "session:"`) is that field read in that layer: the same identity
+  and the same stored body.
+- A field read in a layer, bound to a blank, is the field left unbound:
+  one identity and one body. Two spellings of one rule store one body,
+  but for a constant written as a whole number and as a float (`5`,
+  `5.0`), which have one identity and two bodies
+  ([#1006](https://github.com/dialog-db/dialog-db/issues/1006)).
+- A premise's optional field that is dropped because it reads nothing
+  (bound to nothing, a blank or a variable read nowhere else) takes with
+  it the binding of a layer slot no other field reads in. A variable is
+  read nowhere else once a premise written twice is read once, so a
+  premise repeated beside an optional field drops the field too, and the
+  rule is stored and installs. So does an absence test (`unless`)
+  written twice beside an optional field bound to a variable each copy
+  uses once, which the release before refused as it compiled
+  (`TypeError::RequiredBindings`, the variable counted as a join) while
+  it compiled the test written once. Before, such a
+  rule compiled, but the body it stored kept the binding, and reading
+  the body back failed with "unknown field", so the commit installing it
+  was refused with `InvalidRule`. Every rule that compiles now has a
+  body that reads back as it: the same identity, the same body, and the
+  premises the rule runs, which a property test checks over the identity
+  test's random rules, optional fields and repeated premises among them,
+  and a grid over layer slots, `unless` and optional fields; a commit
+  refuses a body that reads back as another identity
+  (`RuleError::Forged`), so a rule that passes installs. Compiling also plans the spelling the body stores, so a rule
+  whose stored spelling a reader would refuse (a variable only a
+  negation reads, say) is refused as it compiles, with the error the
+  reader gives (`TypeError::RequiredBindings`), rather than installed.
+- The labelling keeps every symmetry it finds, two leaves of its search
+  spelled alike, and tries a member of a class only when no symmetry
+  found so far takes a member already tried to it. Branches of
+  variables that swap together are tried once each: a rule of sixteen
+  alike branches of three variables labels in milliseconds, where the
+  release before cut its search off.
+- A rule whose search leaves spell more than 1024 ways is refused as it
+  compiles with `TypeError::Unlabellable`. The search finds every one of
+  those spellings whichever leaves its symmetries let it skip, so a
+  rule is refused for every way of writing it or for none. What counts
+  is not a rule's size but how many ways its parts that refinement
+  cannot tell apart can be spelled, multiplied over its alike parts: a
+  part whose variables only fixing one of them tells apart, and that no
+  permutation but the identity keeps, spells once per choice of that
+  variable, and alike parts multiply. Four rings of six variables, each
+  joined by a successor attribute and a permuting one (24 variables, 49
+  premises), spell `6^4 = 1296` ways and are refused; three rings
+  compile. So is a Steiner triple system on 15 points (35 premises of
+  three fields alike). A search is also cut off past 65536 leaves, a
+  guard no measured rule comes near. Before, such a rule was given the
+  smallest of the spellings tried, which the names it was written with
+  could decide. `rule::canonical::labelling` returns `Ok(None)` for such
+  atoms, and `Ok(Some(names))` otherwise.
+- A premise written more than once is the premise once: a rule with a
+  premise repeated, or with two premises that differ only in variables
+  each uses once, in the names they give their concept's fields or
+  layer slots, or in their descriptions, has the identity and the stored
+  body of the rule with it once. So `p(x, ?y1), p(x, ?y2)`, with `y1` and
+  `y2` read nowhere else, is the rule `p(x, _)`, where before it was
+  stored with that premise twice. An attribute premise (`the`, `of`,
+  `is`) written twice is the premise once too, under `when` or `unless`.
+  Before, a repeated premise that linked two head fields of one
+  attribute could change the rule's identity, and a repeat written with
+  its fields named otherwise was a different rule.
+- An inductive head field writing into a variable layer (`in: ?at`)
+  writes into the layer its body binds `at` to, whichever premise binds
+  it, and a head field naming its own value as its layer (`at in: ?at`)
+  writes into the layer its value names. Before, the body's `at` was
+  renamed or dropped when the rule compiled, so the head wrote into the
+  primary layer (or the selected one), and two rules writing into layers
+  their bodies bound from different fields had one identity. The head's
+  layer variable is now labelled with the body's.
+- A deductive head field naming a variable layer the body binds
+  compiles, installs and derives, laid over a read or installed. A
+  deduction is stored nowhere, so its head's layer places nothing: a
+  read of the field in any layer sees what the rule derives, as the
+  release before reads every deductive head, a constant layer too.
+- A layer is an entity. An inductive head field written in a blank
+  layer (`in: {"?": {}}`), or in a variable its body binds only to
+  values none of which is an entity (a `text:` field, say), is refused
+  as the rule compiles with the new `TypeError::HeadLayer`. One written
+  in a variable its body may bind to anything compiles, and a firing
+  that binds it to something other than an entity (text naming a
+  layer, a number) is refused with the new
+  `CommitError::HeadLayerNotEntity`, before anything is written. The
+  release before wrote such a head into the primary layer. A firing
+  that binds it to an entity the stack holds no layer for fails with
+  `CommitError::UnboundLayer`, where the release before wrote the
+  primary too; one binding it to `memory:`, the primary's own name,
+  writes the primary. A deductive head's layer places nothing, and is
+  not checked.
+- A deductive head with two fields of one attribute (`x` and `u`, both
+  `log/x`) is refused when a read reaches the concept it concludes,
+  with the error the release before gives (`covering rule: … does not
+  bind variable`), whatever layer its fields name. A head field naming
+  a layer had let the read fall back to the rule's heads, which read
+  the two fields as one and answered rows with `x` and `u` equal. In a
+  review's random corpus one such rule, whose body matches nothing,
+  answered no rows on the release before and is refused here.
+- A head field writing into a variable layer the body binds nowhere, or
+  binds only under `unless`, is refused as the rule compiles with
+  `TypeError::RequiredBindings` naming the variable. Before, such a rule
+  compiled: an inductive one wrote into the primary layer, and a
+  deductive one derived as if its head named no layer. Of 3554 rules of
+  a review's random corpus the release before compiles, 317 are such rules and
+  are refused here; at run time on the release before, 103 of them
+  derived rows, 85 derived none and 129 failed in the query with errors
+  of that release's own. The only rules the release before refused that
+  compile here are those with an absence test written twice beside an
+  optional field (above).
+- An attribute premise's `in` was already part of its rule's identity;
+  nothing changes for it.
+- An attribute's and a concept's identities do not change.
+- `Branch::upgrade_rules` reinstalls each body stored under an entity
+  that is not its identity under its own, and no longer drops a second
+  body stored under the same entity. It withdraws every rule fact it
+  moves before it installs anything, so a rule moved onto an entity the
+  upgrade empties keeps its indexes whichever entity it reaches first.
+  A body stored under its identity, in other bytes, is rewritten with
+  the rule's indexes, whatever else the entity holds: the upgrade never
+  deletes a body that reads as the rule belonging under its entity.
+- Retracting a rule withdraws every body stored for it that reads as
+  that rule, in an earlier format or spelling as well as in the bytes
+  this release writes, unless the same commit installs the rule again:
+  under its entity, and under each entity indexed as concluding what it
+  concludes, where an earlier release stored a rule whose identity has
+  since moved (a body stored there without its indexes is not found;
+  see below). Wherever a commit, by a statement or by a `retract!`
+  rule's firing, retracts or withdraws a body, so goes every index fact
+  under that entity that no body left there writes, once every write
+  of the commit is in: retracting any one body of a rule leaves nothing
+  of it, and retracting the last body under an entity leaves no index
+  there. A body there that reads as another rule (one the release
+  before stored under that entity, which `Branch::upgrade_rules` moves)
+  is left, with the index facts it writes, which rules that conclude
+  alike share, whatever the commit retracts. Under an entity that also
+  holds a body this release cannot read, only the index facts the
+  commit retracts are withdrawn. A rule a stack's layer holds is retracted there with its
+  indexes; another body of it in that layer is left, inert without an
+  index, as nothing upgrades a layer.
+
+Why: two rules that fire on different facts must not share the entity
+their body is stored under, or one replaces the other and neither fires.
+
+#### Compatibility and migration
+
+- A rule naming a layer that an earlier release stored is under its
+  previous entity, which is not its identity now, so it is inert (no
+  read finds it, no commit fires it) until `Branch::upgrade_rules` runs.
+  The upgrade retracts its rule facts from the previous entity and
+  asserts it under its identity. Two or more bodies under one entity are
+  each moved; where one of them is the rule reading in any layer, which
+  belongs there, it keeps its body and indexes, and every body of a rule
+  that moves is withdrawn from it in the one run, however many there
+  are. A rule moved onto an entity whose bodies all move away is
+  installed there with every index, whichever the upgrade reaches
+  first. No format changes. A rule reading or writing constant layers
+  alone is stored in the bytes the earlier release wrote, unless one of
+  its premises reads two or more fields of one attribute or is written
+  more than once (with its fields named otherwise, say): such a rule is
+  stored in its new canonical spelling, as a rule naming no layer is
+  (below). Of the 148 random rules reading constant layers alone that the
+  identity property test compiles, 77 are. A rule naming a variable layer
+  is stored in its new canonical spelling, its slots renamed. Every rule
+  the earlier release compiled compiles here but one whose head writes
+  into a variable layer its body binds nowhere, or an inductive one
+  whose head writes into a blank or a variable bound to no entity
+  (above), and none it refused does (the same 1789 of the property
+  test's 2000 random rules, whose heads name no layer).
+- A rule can keep its entity and still be stored in another body: of
+  those 1789 rules, 70 keep the entity the earlier release gave them
+  with a body it did not write (59 naming no layer, 2 naming constant
+  layers alone and 9 naming a variable one). An older replica holds the
+  earlier body under that entity, and this release reads it as the
+  rule, which fires. `Branch::upgrade_rules` lists such an entity under
+  `rewritten`, withdraws the earlier body and leaves the one this
+  release writes, with its indexes; a second run finds nothing.
+  Installing the rule again before the upgrade adds this release's body
+  beside the earlier one, and the rule fires. Retracting the rule on
+  this release, with or without installing it again first, withdraws
+  both bodies and every index, so the upgrade finds nothing there and
+  the rule stays retracted. So does retracting a rule whose identity
+  moved before the upgrade runs: the body the earlier release stored
+  under its previous entity is found through its indexes and withdrawn
+  with them, and the upgrade does not install it again. A body that
+  arrived without its indexes (a sync cut short) is indexed nowhere, so
+  a retraction made before the upgrade does not find it, and the
+  upgrade installs the retracted rule again. Run `Branch::upgrade_rules`
+  before retracting a rule whose identity moved, or retract it again
+  after the upgrade. A rule retracted on the earlier release
+  left that release's body of any rule stored beside it under its
+  entity, without the indexes the two shared (two rules differing only
+  in a layer, say): the upgrade reinstalls that rule with its indexes,
+  as it did before.
+- A rule naming no layer whose premise reads two fields of one
+  attribute, or whose labelling the earlier release cut off, may be
+  under an entity that is not its identity now: it is inert in the same
+  way until `Branch::upgrade_rules` moves it, in its new canonical body.
+  So may a rule with a premise written more than once, including two
+  premises that differ only in variables each uses once, in the names
+  they give their concept's fields or layer slots, or in their
+  descriptions. Run
+  `Branch::upgrade_rules` after upgrading whether or not your rules name
+  a layer. Other rules naming no layer are left as they are; tests pin
+  the entities and body bytes of rules naming no layer, or only
+  constant ones.
+- A stored rule whose head writes into a variable layer its body binds
+  nowhere no longer compiles, nor does a stored inductive rule whose
+  head writes into a blank layer or a variable its body binds to no
+  entity (39 of a review's corpus of 3000 rules): `Branch::upgrade_rules` lists it under
+  `undecodable` and leaves it in place, where it stays inert. So does a
+  stored rule too symmetric to name within the labelling's bound
+  (`TypeError::Unlabellable`), such as one of four or more alike parts
+  each spelled six ways, which the earlier release compiled by cutting
+  its search off and whose stored entity it could have computed
+  differently from another spelling of it.
+- An earlier release reads what this one writes, but finds a rule that
+  moved under an entity it does not compute, so the rule is inert there:
+  a rule naming a layer, and a rule naming none that moved (a premise
+  reading two fields of one attribute, a labelling the earlier release
+  cut off, a premise written more than once).
+- A replica on the earlier release must not run `Branch::upgrade_rules`
+  once a replica on this release has written a rule that moved, whether
+  it names a layer or not. The earlier release decodes those bodies,
+  finds them under an entity that is not the identity it computes, and
+  moves each back under that identity: for a rule naming a layer, the
+  entity of the rule reading in any layer, so two rules that differ
+  only in their layer are again two bodies under one entity and neither
+  fires; for a rule naming none, the entity it gave the rule, where this
+  release does not look. Sync carries that state to replicas on this
+  release, where `Branch::upgrade_rules` has to run again.
+
 ### A commit's writes on one force-split run of the tree re-shape it once
 
 [#986](https://github.com/dialog-db/dialog-db/pull/986).
@@ -3134,6 +3601,16 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A fact with no per-fact cause: nothing stored is rewritten and every
+  stored byte stays as it was, so a tree holds the same nodes and root as
+  before for the same facts. An older release reads what this one writes,
+  and the other way round. No repository writer stored a cause; an entry
+  a `dialog_corpus` caller stored with one keeps it through a clone, a
+  version fold, a retirement and a write beside it, keeps the winner's
+  through a merge, and loses it when a write builds the entry anew or a
+  retraction deletes the entry, as before. Nothing reads its content: it
+  orders no election and binds no query `cause` term. Nothing for an
+  embedder to run.
 - A rule body in format 4 or 5 read strictly: one holding a key this
   release does not know is `Undecodable`. 0.5.0 wrote format 3, which
   reads as it did, and `Branch::upgrade_rules` migrates it. Unreleased

@@ -45,14 +45,14 @@ use std::iter::repeat_n;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex};
 
-use crate::history::{Cause as HistoryCause, Claim, Record, RecordEntries, Version};
+use crate::history::{Cause, Claim, Record, RecordEntries, Version};
 use crate::key::value_payload as build_value_payload;
 use crate::{
-    ATTRIBUTE_KEY_TAG, ArchiveDelta, AttributeKey, AttributeKeyPart, Cardinality, Cause,
-    CorpusWriter, Datum, DeltaOverlay, DialogCorpusError, ENTITY_KEY_TAG, EntityKey, EntityKeyPart,
-    Fact, FactView, Instruction, Key, KeyView, KeyViewConstruct, KeyViewMut, Selector,
-    SelectorMatch, Standing, State, VALUE_KEY_TAG, Value, ValueDataType, ValueKey,
-    decode_value_parts, encode_bytes, encode_value_owned,
+    ATTRIBUTE_KEY_TAG, ArchiveDelta, AttributeKey, AttributeKeyPart, Cardinality, CorpusWriter,
+    Datum, DeltaOverlay, DialogCorpusError, ENTITY_KEY_TAG, EntityKey, EntityKeyPart, Fact,
+    FactView, Instruction, Key, KeyView, KeyViewConstruct, KeyViewMut, Selector, SelectorMatch,
+    Standing, State, VALUE_KEY_TAG, Value, ValueDataType, ValueKey, decode_value_parts,
+    encode_bytes, encode_value_owned,
     key::varkey::{self, KeyLayout, KeyRef, ValuePayload, ValueRef, parse_key_layout},
     key::{EncodedValue, fact_index_keys, fact_index_keys_with, reproject_index_keys},
     make_reference, match_selector_and_key_ref,
@@ -96,8 +96,8 @@ pub type CorpusNode = PersistentNode<Key, State<Datum>>;
 // still holds it (spec D3 on identical values).
 impl TreeValue for State<Datum> {
     /// Calibrated to measured rkyv footprints (the weight-proxy audit put
-    /// the mean serialized payload at ~129 bytes for a typical
-    /// cause-plus-version datum): base costs cover the enum and option
+    /// the mean serialized payload at ~129 bytes for a typical datum
+    /// with a filled reserved slot and a version): base costs cover the enum and option
     /// tags, alignment, and rkyv's relative-pointer overhead, and each
     /// version-sized component adds its 40 bytes plus bookkeeping. An
     /// estimate, not an exact encoding size — pacing needs a pure,
@@ -106,7 +106,7 @@ impl TreeValue for State<Datum> {
         match self {
             State::Removed => 16,
             State::Added(datum) => {
-                40 + datum.cause.as_ref().map_or(0, |_| 40)
+                40 + if datum.has_reserved() { 40 } else { 0 }
                     + datum.version.as_ref().map_or(0, |_| 48)
                     + 48 * (datum.collapsed.len() + datum.supersedes.len())
                     + datum.blob.as_ref().map_or(0, |blob| 16 + blob.len())
@@ -1701,7 +1701,7 @@ fn fold_record(earlier: &[Version], later: Record) -> Record {
     let mut versions = earlier.to_vec();
     versions.extend_from_slice(later.claim().cause.versions());
     let claim = Claim {
-        cause: HistoryCause::new(versions),
+        cause: Cause::new(versions),
         ..later.claim().clone()
     };
     if later.is_assertion() {
@@ -1846,7 +1846,7 @@ where
                         the: fact.the.clone(),
                         of: fact.of.clone(),
                         is: fact.is.clone(),
-                        cause: HistoryCause::genesis(),
+                        cause: Cause::genesis(),
                     });
                     buffer_record(&mut history_records, record, version);
                 }
@@ -1895,7 +1895,7 @@ where
                 // so writes from earlier instructions in this batch are
                 // candidates too. Each prior is kept with its
                 // key, its versions and its standing: the deepest version it
-                // carries and its cause, which is how a read orders it.
+                // carries, which is how a read orders it.
                 let mut priors: Vec<(Key, Vec<Version>, Value, Standing)> = Vec::new();
                 // The prior holding the written value, when the cell holds
                 // it: one more candidate the election may return.
@@ -1984,7 +1984,6 @@ where
                                         (version.edition, make_reference(version.key_bytes()))
                                     })
                                     .max(),
-                                current.cause.clone().unwrap_or(Cause([0; 32])),
                             );
                             priors.push((candidate.key, versions, current.is, standing));
                         }
@@ -2038,7 +2037,7 @@ where
                             the: fact.the.clone(),
                             of: fact.of.clone(),
                             is: elected_value,
-                            cause: HistoryCause::new(withdrawn),
+                            cause: Cause::new(withdrawn),
                         });
                         buffer_record(&mut history_records, record, version);
                     }
@@ -2071,7 +2070,7 @@ where
                         the: fact.the.clone(),
                         of: fact.of.clone(),
                         is: fact.is.clone(),
-                        cause: HistoryCause::new(superseded),
+                        cause: Cause::new(superseded),
                     });
                     buffer_record(&mut history_records, record, version);
                 }
@@ -2136,7 +2135,7 @@ where
                         the: fact.the.clone(),
                         of: fact.of.clone(),
                         is: fact.is.clone(),
-                        cause: HistoryCause::new(withdrawn),
+                        cause: Cause::new(withdrawn),
                     });
                     buffer_record(&mut history_records, record, version);
                 }
@@ -2227,7 +2226,6 @@ mod spill_cache_tests {
                 the: "doc/body".parse().unwrap(),
                 of: format!("doc:{index}").parse().unwrap(),
                 is: Value::String(format!("{index}:").repeat(inline_n + 1)),
-                cause: None,
             })
             .collect();
         let mut delta = ArchiveDelta::zero();
@@ -2337,7 +2335,6 @@ mod spill_cache_tests {
             the: "x/where".parse().unwrap(),
             of: format!("x:{index}").parse().unwrap(),
             is,
-            cause: None,
         })
         .collect();
         let store = CountingBlocks::new();
@@ -2435,7 +2432,6 @@ mod spill_cache_tests {
             the: "doc/body".parse().unwrap(),
             of: "doc:1".parse().unwrap(),
             is: value.clone(),
-            cause: None,
         };
         tree.apply(
             &store,
@@ -2502,7 +2498,6 @@ mod spill_cache_tests {
             the: "user/name".parse().unwrap(),
             of: "user:1".parse().unwrap(),
             is: Value::String("Alice".to_string()),
-            cause: None,
         };
         tree.apply(
             &store,
@@ -2592,6 +2587,9 @@ mod number_semantics_tests;
 
 #[cfg(test)]
 pub(crate) mod unparsed_key_tests;
+
+#[cfg(test)]
+mod reserved_slot_tests;
 
 #[cfg(test)]
 mod selector_range_tests {
@@ -2883,7 +2881,6 @@ mod selector_range_tests {
                 the,
                 of: entity(),
                 is: value,
-                cause: None,
             };
             let range = selector_range(&selector, &manifest);
             let (eav, aev, vae) = fact_index_keys(&fact, &manifest);
@@ -2955,7 +2952,6 @@ mod attribute_range_tests {
             the: the.parse().expect("an attribute"),
             of: of.parse().expect("an entity"),
             is,
-            cause: None,
         }
     }
 
@@ -3283,7 +3279,6 @@ mod corrupt_row_tests {
                         the: "user/name".parse().expect("attribute"),
                         of: of.parse().expect("entity"),
                         is: Value::String(of.to_string()),
-                        cause: None,
                     },
                     crate::Cardinality::Many,
                 )
@@ -3308,17 +3303,7 @@ mod corrupt_row_tests {
                     value: ValuePayload::Inline(encode_value_owned(&Value::String("evil".into()))),
                     version: None,
                 };
-                entries.push((
-                    Key::from(build_key(&parts)),
-                    State::Added(Datum {
-                        cause: None,
-                        blob: None,
-                        version: None,
-                        collapsed: vec![],
-                        supersedes: vec![],
-                        retraction: false,
-                    }),
-                ));
+                entries.push((Key::from(build_key(&parts)), State::Added(Datum::default())));
             }
         }
         tree.record(&store, &mut delta, entries.into()).await?;

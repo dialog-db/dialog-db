@@ -153,7 +153,6 @@ impl RevisionRecord {
             the: Relation::try_from(REVISION_ATTRIBUTE.to_string())?,
             of: version.entity(),
             is: Value::Record(self.to_bytes()?),
-            cause: None,
         })
     }
 
