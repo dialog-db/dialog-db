@@ -46,6 +46,51 @@ weigh the premises counted as balanced and merged.
 - Nothing stored changes, and nothing is rewritten. Replicas on either
   side of this change read and write the same data.
 
+### A value prefix holding a zero byte finds the strings beginning with it
+
+[#999](https://github.com/dialog-db/dialog-db/pull/999). A selector or query
+constraining a string value by a prefix that holds a zero byte, such as
+`A\0`, now returns the strings beginning with it. It used to return none
+of them, and to return a string the prefix extends: over `A`, `A\0` and
+`A\0b`, the prefix `A\0` found only `A`, and `A\0b` found nothing.
+
+What this changes for you:
+
+- `is_starting_with` with a prefix holding `\0` returns the strings that
+  begin with it, and no others. A prefix without a zero byte returns what
+  it did.
+- Nothing stored changes, and no signature moves.
+
+Why: a key holds a string with each zero byte escaped as `00 FF`, and the
+scan bounded its range and matched each entry with the prefix's raw
+bytes. The raw `A 00` sorts below the stored `A 00 FF`, so the strings
+beginning with `A\0` lay above the range's upper edge, and `A 00` is the
+whole encoding of `A`, so `A` matched.
+
+### A value prefix on a named attribute finds every match
+
+[#995](https://github.com/dialog-db/dialog-db/pull/995). A selector that
+names an attribute and constrains the value by a string prefix, such as
+`person/name` beginning with `Al`, now returns every value of that
+attribute with the prefix. It used to miss the value equal to the prefix
+and every value whose next byte sorts below the attribute's first: over
+`Al`, `Alice` and `Alzbeta` it returned only `Alzbeta`.
+
+What this changes for you:
+
+- A query or a `Selector` with `the` set and `is_starting_with` returns
+  rows it used to drop. A prefix with no attribute named was not affected.
+- A subscription whose query reads an attribute of cardinality many with
+  a `starts-with` on its value now emits a later write of a matching
+  value. It used to skip a write of `Alice` or `Al` to `person/name`
+  under the prefix `Al`, since the range it watched began past them.
+- Nothing stored changes, and no signature moves.
+
+Why: the scan's lower edge wrote the attribute after the prefix, which is
+an unterminated fragment of the value, so the edge sorted above values it
+should have included and the scan began past them. A subscription
+watches the same range for changes, so it missed writes there too.
+
 ### A fact is its relation, entity and value, with no per-fact cause
 
 [#1018](https://github.com/dialog-db/dialog-db/pull/1018).
