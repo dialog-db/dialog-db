@@ -151,16 +151,72 @@ pub enum ShapeError {
         /// The read.
         premise: String,
     },
+    /// A premise that reads the value of a rule kept as a shape without
+    /// placing it in the value, to filter by.
+    #[error(
+        "{premise} reads the value of {relation}, a rule kept as a shape, to filter by: nothing \
+         of a shaped rule is stored to read, so place every variable the read binds in this \
+         rule's value, which calls that rule, or read what that rule reads"
+    )]
+    Filtered {
+        /// The read.
+        premise: String,
+        /// The shaped rule's relation.
+        relation: String,
+    },
+    /// A shaped rule that reads its own value.
+    #[error(
+        "{premise} reads the value of {relation}, the rule's own: a value kept as a shape is \
+         made of what its premises read, never of itself"
+    )]
+    Recursive {
+        /// The read.
+        premise: String,
+        /// The rule's relation.
+        relation: String,
+    },
+    /// A second rule of one document that keeps a relation as a shape.
+    #[error(
+        "{relation} is kept as a shape by two rules of one document: one rule defines a value \
+         kept as a shape, so write what this one adds into the other"
+    )]
+    Redefined {
+        /// The relation.
+        relation: String,
+    },
+}
+
+impl ShapeError {
+    /// The same refusal with every form it quotes passed through `say`.
+    pub(crate) fn said(self, say: &dyn Fn(&str) -> String) -> Self {
+        match self {
+            ShapeError::Malformed(repeat) => ShapeError::Malformed(say(&repeat)),
+            ShapeError::Unread(repeat) => ShapeError::Unread(say(&repeat)),
+            ShapeError::Crossed { premise } => ShapeError::Crossed {
+                premise: say(&premise),
+            },
+            ShapeError::Called { premise } => ShapeError::Called {
+                premise: say(&premise),
+            },
+            ShapeError::Filtered { premise, relation } => ShapeError::Filtered {
+                premise: say(&premise),
+                relation,
+            },
+            ShapeError::Recursive { premise, relation } => ShapeError::Recursive {
+                premise: say(&premise),
+                relation,
+            },
+            // A variable and a relation are shown as they are.
+            other @ (ShapeError::Unbound(_)
+            | ShapeError::Unrooted(_)
+            | ShapeError::Redefined { .. }) => other,
+        }
+    }
 }
 
 impl From<ShapeError> for Error {
     fn from(error: ShapeError) -> Self {
-        match error {
-            ShapeError::Crossed { .. } | ShapeError::Called { .. } | ShapeError::Unrooted(_) => {
-                Error::Unsupported(error.to_string())
-            }
-            _ => Error::Refused(error.to_string()),
-        }
+        Error::Shape(error)
     }
 }
 
@@ -355,6 +411,16 @@ fn shown(shape: &Shape, into: &mut Vec<String>) {
 }
 
 impl Shaped {
+    /// Whether `other` is the same rule: of the same relation and
+    /// subject, with the same value over the same premises, whatever is
+    /// said of it.
+    pub(crate) fn same_rule(&self, other: &Shaped) -> bool {
+        self.name == other.name
+            && self.subject == other.subject
+            && self.value == other.value
+            && self.premises == other.premises
+    }
+
     /// The rule `name` of `subject` whose value is `value`, over
     /// `premises`, each as the engine reads one.
     pub fn new(
@@ -595,30 +661,63 @@ fn read_of(tree: &Syntax) -> Option<(String, &Syntax, &Syntax)> {
 /// in a read as the engine writes one, `(app.board ?b view: ?v)`, or as
 /// a primitive fact names it, `{:the :app.board/view …}`.
 pub(crate) fn reads<'a>(tree: &Syntax, shapes: &'a BTreeMap<String, Shaped>) -> Option<&'a str> {
-    if let Some((relation, _)) = tree
-        .as_label()
-        .and_then(|label| shapes.get_key_value(label))
-    {
+    relation_in(tree, &|name| {
+        shapes
+            .get_key_value(name)
+            .map(|(relation, _)| relation.as_str())
+    })
+}
+
+/// The first relation `tree` reads or writes anywhere that `known`
+/// knows, as [`reads`] finds one.
+fn relation_in<'a>(tree: &Syntax, known: &dyn Fn(&str) -> Option<&'a str>) -> Option<&'a str> {
+    if let Some(relation) = tree.as_label().and_then(known) {
         return Some(relation);
     }
     match tree {
         Syntax::Application(operator, operand) => {
             if let Syntax::Reference(domain) = &**operator {
                 for name in operand.terms.keys() {
-                    if let Some((relation, _)) = shapes.get_key_value(&format!("{domain}/{name}")) {
+                    if let Some(relation) = known(&format!("{domain}/{name}")) {
                         return Some(relation);
                     }
                 }
             }
-            reads(operator, shapes)
-                .or_else(|| operand.items.iter().find_map(|item| reads(item, shapes)))
-                .or_else(|| operand.terms.values().find_map(|term| reads(term, shapes)))
+            relation_in(operator, known)
+                .or_else(|| {
+                    operand
+                        .items
+                        .iter()
+                        .find_map(|item| relation_in(item, known))
+                })
+                .or_else(|| {
+                    operand
+                        .terms
+                        .values()
+                        .find_map(|term| relation_in(term, known))
+                })
         }
-        Syntax::Tuple(items) => items.iter().find_map(|item| reads(item, shapes)),
+        Syntax::Tuple(items) => items.iter().find_map(|item| relation_in(item, known)),
         Syntax::Map(entries) => entries
             .iter()
-            .find_map(|(key, value)| reads(key, shapes).or_else(|| reads(value, shapes))),
+            .find_map(|(key, value)| relation_in(key, known).or_else(|| relation_in(value, known))),
         _ => None,
+    }
+}
+
+/// The first of `premises` that reads `relation`, the shaped rule's
+/// own, as [`ShapeError::Recursive`].
+pub(crate) fn recursive(relation: &str, premises: &[Syntax]) -> Result<(), ShapeError> {
+    let own = |name: &str| (name == relation).then_some(relation);
+    match premises
+        .iter()
+        .find(|premise| relation_in(premise, &own).is_some())
+    {
+        Some(premise) => Err(ShapeError::Recursive {
+            premise: premise.to_string(),
+            relation: relation.to_string(),
+        }),
+        None => Ok(()),
     }
 }
 
@@ -818,8 +917,9 @@ impl Subscription {
 /// where they stand, and its premises among `premises`, each of its
 /// variables renamed apart and its subject the read's subject. A callee
 /// with no answer leaves the caller with none, as the read would. A read
-/// for a filter, whose variables another premise reads, is left as it
-/// is, and refused where it is compiled.
+/// for a filter, whose variables another premise reads or the value does
+/// not place, is refused as [`ShapeError::Filtered`]: nothing of a
+/// shaped rule is stored for it to read.
 pub(crate) fn called(
     value: &Syntax,
     premises: Vec<Syntax>,
@@ -887,6 +987,16 @@ pub(crate) fn called(
     }
     if calls == 0 && !repeats(&value) {
         return Ok(None);
+    }
+    // What is left of a read of a shaped rule filters by it, and nothing
+    // of a shaped rule is stored to read.
+    for premise in &kept {
+        if let Some(relation) = reads(premise, shapes) {
+            return Err(ShapeError::Filtered {
+                premise: premise.to_string(),
+                relation: relation.to_string(),
+            });
+        }
     }
     Ok(Some((value, kept)))
 }

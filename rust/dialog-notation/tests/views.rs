@@ -12,6 +12,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_notation::phase::{self, Core, Relations};
+use dialog_notation::view::shape::ShapeError;
 use dialog_notation::{Analyzer, Error, Segment, Step, Syntax, check};
 
 #[path = "support/session.rs"]
@@ -597,8 +598,8 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
     let inside = listing("");
     let refused = refusals(&format!("{MORE}\n{inside}"))?;
     assert!(
-        matches!(refused.as_slice(), [(_, Error::Unsupported(message))]
-            if message.contains("?item, which it reads only inside the repeat")),
+        matches!(refused.as_slice(), [(_, Error::Shape(ShapeError::Unrooted(subject)))]
+            if subject == "item"),
         "{inside}: {refused:?}"
     );
     let primitive = r#"(deduce

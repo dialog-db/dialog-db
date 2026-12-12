@@ -295,23 +295,30 @@ fn compiled_under(tree: &Syntax, analyzer: &mut Analyzer) -> Result<Vec<Step>, E
     if let Some(subscription) = crate::view::shape::Subscription::of(tree, analyzer.shapes()) {
         return Ok(vec![Step::Subscribed(Box::new(subscription))]);
     }
-    let steps = crate::compile::compiled_with(tree, analyzer.policies(), analyzer.shapes())?;
-    let mut shaped = steps
-        .iter()
-        .filter_map(|step| match step {
-            Step::Shaped(shaped) => Some(shaped),
-            _ => None,
-        })
-        .peekable();
-    if shaped.peek().is_none()
-        && let Some(relation) = crate::view::shape::reads(tree, analyzer.shapes())
-    {
+    let mut steps = crate::compile::compiled_with(tree, analyzer.policies(), analyzer.shapes())?;
+    let shaped = steps.iter().any(|step| matches!(step, Step::Shaped(_)));
+    if !shaped && let Some(relation) = crate::view::shape::reads(tree, analyzer.shapes()) {
         return Err(Error::Unsupported(format!(
             "{relation} is kept as a shape, its value structured: a select reads it alone, \
              `(select (?s :rel ?value))`, and no rule reads or writes it yet"
         )));
     }
-    for shaped in shaped {
+    for step in &mut steps {
+        let Step::Shaped(shaped) = step else {
+            continue;
+        };
+        // A rule of a relation an earlier document keeps as a shape
+        // supersedes it, as a document defined again does, and says so;
+        // two in one document are refused where they clash. The same
+        // rule again is the one kept.
+        if let Some(kept) = analyzer.shapes().get(&shaped.name)
+            && !kept.same_rule(shaped)
+        {
+            shaped.warnings.push(format!(
+                "this rule of {} supersedes the one kept as its shape before it",
+                shaped.name
+            ));
+        }
         analyzer.keep_shape(shaped);
     }
     Ok(steps)
@@ -392,12 +399,22 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
             error,
         ));
     }
-    // A shaped rule of a form refused is not kept for the selects after.
+    // A shaped rule of a form refused is not kept for the selects after;
+    // one of a form kept is, though a refused form named its relation too.
     for (origin, _, steps) in &compiled {
         if refused.contains(origin) {
             for step in steps {
                 if let Step::Shaped(shaped) = step {
                     analyzer.forget_shape(&shaped.name);
+                }
+            }
+        }
+    }
+    for (origin, _, steps) in &compiled {
+        if !refused.contains(origin) {
+            for step in steps {
+                if let Step::Shaped(shaped) = step {
+                    analyzer.keep_shape(shaped);
                 }
             }
         }
@@ -458,8 +475,26 @@ fn clashes<'s>(
 ) -> Vec<(usize, Error)> {
     let form = |at: usize| trees.get(at).map(ToString::to_string).unwrap_or_default();
     let mut named: BTreeMap<String, (String, usize)> = BTreeMap::new();
+    let mut shapes: BTreeMap<String, usize> = BTreeMap::new();
     let mut clashes = Vec::new();
     for (step, origin) in steps {
+        // Two forms of one document that keep one relation as a shape
+        // are two shapes of one value, which no subscription keeps.
+        if let Step::Shaped(shaped) = step {
+            match shapes.get(&shaped.name) {
+                Some(at) if *at != origin => clashes.push((
+                    origin,
+                    crate::view::shape::ShapeError::Redefined {
+                        relation: shaped.name.clone(),
+                    }
+                    .into(),
+                )),
+                Some(_) => {}
+                None => {
+                    shapes.insert(shaped.name.clone(), origin);
+                }
+            }
+        }
         for (relation, site) in step.derives() {
             match named.get(&relation) {
                 Some((other, at)) if *other != site => {
@@ -797,6 +832,7 @@ mod tests {
             Error::Layered(..) => "layered",
             Error::Misnamed(..) => "misnamed",
             Error::Unlike(..) => "unlike",
+            Error::Shape(_) => "shape",
         }
     }
 

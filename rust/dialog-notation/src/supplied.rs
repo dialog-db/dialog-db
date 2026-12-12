@@ -323,6 +323,7 @@ fn word(error: &Error) -> &'static str {
         Error::Layered(..) => "layered",
         Error::Misnamed(..) => "misnamed",
         Error::Unlike(..) => "unlike",
+        Error::Shape(_) => "shape",
     }
 }
 

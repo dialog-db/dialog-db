@@ -43,14 +43,27 @@ What this changes for you:
   its own, `(rule (?b :board/page {:lists ?l}) (?b :board/lists {:lists
   ?l}))`, is a call: the callee's shape and premises are put in. Where
   the callee has no answer, the caller has none. Any other read or write
-  of a shaped relation, a read for a filter among them, is refused as
-  unsupported: nothing of a shaped rule is stored for it to read.
+  of a shaped relation is refused: nothing of a shaped rule is stored for
+  it to read. Inside a shaped rule, a read for a filter is
+  `ShapeError::Filtered` and a read of the rule's own value
+  `ShapeError::Recursive`. Two rules of one document that keep one
+  relation as a shape are `ShapeError::Redefined`. A rule of a later
+  document supersedes the one kept, with a warning that says so; the
+  same rule again is the one kept.
+- A shape that cannot be kept is refused as `Error::Shape`, holding the
+  `ShapeError` that says why, so a caller tells the refusals apart by
+  variant. Before, they were `Error::Unsupported` or `Error::Refused`
+  with the reason as text. A supplied diagnostic's code for them is
+  `shape`.
 - A row is told apart by `key:` and ordered by `by:` apart from it. A
-  change of the order alone is an `Edit::Move` of the same row, after
-  its `Edit::Set`, and a row moved to another parent is one
-  `Edit::Move`. `mount::Chain` has a new field, `order`, the holes each
-  level's rows are ordered by: empty for a plan's chains, whose rows
-  stand in key order as before.
+  change of a row's order is an `Edit::Move` of the same row, from and
+  to its own path, followed by the `Edit::Set` of what changed in it; a
+  row moved to another parent is one `Edit::Move`. A row a moved row
+  carries with it whose order changed too is moved where its order now
+  puts it. Rows tied in `by:` stand in the order of their keys.
+- Breaking: `mount::Chain` has a new public field, `order`, the holes
+  each level's rows are ordered by, empty for rows that stand in key
+  order. A struct literal of `Chain` outside the notation names it.
 - A repeat with no `key:` whose rows range over an entity and a value
   read of it is warned of: a change of the value replaces the row. Write
   `key: ?entity` to keep it.
@@ -79,8 +92,9 @@ What this changes for you:
   engine's new `dialog_query::query::Deep`, folds nested to a depth set
   at run time, which `dialog_repository::DeepSubscription` keeps.
 - A shape whose subject is a variable read only inside a repeat is
-  refused as `ShapeError::Unrooted`: its value would be one of each
-  row's subject.
+  refused as `ShapeError::Unrooted`: a subject with no rows would have
+  no value, where its value is there with an empty repeat. Read the
+  subject outside the repeat too, `(?list :list/name _)`.
 - A shape whose head's subject is a constant, `(rule (app:1 :app/page
   {:html …}) …)`, is kept and selected for that subject alone.
 - A callee's variables put in a caller are renamed to names no author
@@ -192,7 +206,8 @@ What this changes for you:
 - `HtmlMount` stands a repeat's rows in the order the mount places them
   (`Place`'s `after`), and a `Move` stands the row and the lists in it
   again where it goes.
-- Limits: a call that only filters is refused as unsupported.
+- Limits: a read of another view's value that only filters is refused
+  as `ShapeError::Filtered`.
 - Breaking for what a replica stores: a repeating view's rules are no
   longer stored (see Compatibility and migration).
 
@@ -204,13 +219,13 @@ value that repeats, and a view gains nothing a rule lacks.
 
 #### Compatibility and migration
 
-- A document an older release installed holds, for a view whose markup
-  repeats, its rules and the `:dialog.view/rows` facts of its fold.
-  This release neither reads nor rewrites them: the view is kept from
-  its source as a shape. Install the document again with this release;
-  the old rules stay in the branch unread. An older release cannot read
-  a view this release keeps, because nothing of it is stored. An
-  embedder has nothing to run.
+- No release stored these: v0.5.0 had no `dialog-notation`, so no
+  branch a release wrote holds a repeating view's rules or
+  `:dialog.view/rows` facts, and nothing migrates. A branch written by
+  an unreleased build of the notation may hold them; this release
+  neither reads nor rewrites them, and keeps the view from its source
+  as a shape. An older build cannot read a view this release keeps,
+  because nothing of it is stored. An embedder has nothing to run.
 
 ### A rule names the durable memory layer of a typed name, `layer/memory`
 

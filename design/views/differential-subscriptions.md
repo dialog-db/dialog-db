@@ -164,6 +164,34 @@ under each card two sibling repeats, items and tags.
    variables: what it shows first, then the other variables of its part
    in the order its premises name them, never a variable of a repeat
    inside it.
+5. The root reads its subject outside the repeats (`Unrooted`
+   otherwise). The value of a subject is there for each subject the
+   root's premises find, with its rows or with none (§3.4): a repeat with
+   no rows stands empty. Where only a repeat reads the subject, nothing
+   finds a subject with no rows, so its value with an empty repeat could
+   never be derived, and removing its last row would remove the whole
+   value rather than empty the repeat. Write what finds the subject
+   outside the repeat: in `{:items (... [:li ?title])}` over `(?list
+   :list/item {?p ?todo}) (?todo :todo/title ?title)`, add `(?list
+   :list/name _)`. Giving it the other meaning, a value only for a
+   subject with at least one row, was considered and not taken: the last
+   row's removal would be the root's, which the change notation and §3.4
+   both say it is not (`tests/lists.rs`,
+   `it_refuses_a_view_it_cannot_shape_and_writes_nothing`, by variant).
+6. A shaped rule reads another's value only by placing it, as a call
+   (§3.8). A read of a shaped rule's value that leaves a variable of it
+   unplaced, or that another premise reads, filters by it, and nothing of
+   a shaped rule is stored to read: it is refused as `Filtered`. A shaped
+   rule that reads its own value is refused as `Recursive`. Two rules of
+   one document that keep one relation as a shape are refused as
+   `Redefined`. A rule of a later document supersedes the one kept, as a
+   notebook defined again does, and is warned of; the same rule again is
+   the one kept. Both hold until the election of §3.3 is built
+   (`tests/lists.rs`,
+   `it_refuses_a_shaped_read_it_cannot_keep_and_writes_nothing`).
+
+Each refusal is `Error::Shape` with the `ShapeError` variant that says
+which, so a caller and a test tell them apart by variant.
 
 Examples, each a test:
 

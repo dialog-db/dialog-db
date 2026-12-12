@@ -25,7 +25,7 @@ use dialog_notation::phase::{self, Core};
 use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::{Edit, Mount};
 use dialog_notation::view::places::Places;
-use dialog_notation::view::shape::Subscription;
+use dialog_notation::view::shape::{ShapeError, Subscription};
 use dialog_notation::{Analyzer, Answer, ApplyError, Did, Error, Step, Syntax, apply, check};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
@@ -734,13 +734,18 @@ async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
          {:when   #{(_ claim/one {:the :app.list/name :of ?list :is (text ?name)})
                     (?view = [:ul (... [:li ?name])])}
           :assert #{(_ claim/many {:the :app.list/view :of ?list :is {:html ?view}})}})"#;
-    for (text, says) in [
-        (inside, "only inside the repeat"),
-        (primitive, "in the rule's head"),
-    ] {
+    for text in [inside, primitive] {
         let refused = refusals(&format!("{claim}\n{text}"))?;
+        // The rows of a subject only they read are refused as unrooted,
+        // naming the subject; a repeat in a primitive rule's premise is
+        // not supported.
         assert!(
-            matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains(says)),
+            match text == inside {
+                true => matches!(refused.as_slice(),
+                    [Error::Shape(ShapeError::Unrooted(subject))] if subject == "list"),
+                false => matches!(refused.as_slice(),
+                    [Error::Unsupported(message)] if message.contains("in the rule's head")),
+            },
             "{text}: {refused:?}"
         );
 
@@ -757,7 +762,7 @@ async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
         .await;
         assert!(
             matches!(&applied, Err(ApplyError::Refused(diagnostic))
-                if matches!(diagnostic.refusal, Some(Error::Unsupported(_)))),
+                if matches!(diagnostic.refusal, Some(Error::Unsupported(_) | Error::Shape(_)))),
             "{text}: {applied:?}"
         );
         assert_eq!(
@@ -796,6 +801,121 @@ async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
             checked.steps()
         );
     }
+    Ok(())
+}
+
+/// A board's lists, kept as a shape, for the rules below to read.
+const BOARD_LISTS: &str = r#"
+(claim (:board/name text) :app.board/name)
+(claim (:board/open boolean) :app.board/open)
+(claim (:list/board entity) :app.list/board)
+(claim (:list/name text) :app.list/name)
+(claim (:board/lists any) :app.board/lists)
+(claim (:board/page any) :app.board/page)
+(rule (?b :board/lists {:lists (... {:name ?ln} key: ?l by: ?ln)})
+  (?b :board/open true) (?l :list/board ?b) (?l :list/name ?ln))
+"#;
+
+/// What a shaped rule cannot read, and two rules of one document that
+/// keep one relation as a shape, are refused where they are checked,
+/// each by its own variant, and nothing of the document that holds one
+/// is written:
+///
+/// - a premise that reads a shaped rule's value without placing it, to
+///   filter by: nothing of a shaped rule is stored to read;
+/// - a shaped rule that reads its own value;
+/// - a second shaped rule of a relation in the same document.
+///
+/// In a later document, another rule of the relation supersedes the
+/// first and is warned of, and the same rule again is no other rule.
+#[dialog_common::test]
+async fn it_refuses_a_shaped_read_it_cannot_keep_and_writes_nothing() -> Result<()> {
+    let filtered = "(rule (?b :board/page {:title ?bn :lists (... {:name ?ln} key: ?l)})
+                      (?b :board/name ?bn) (?l :list/board ?b) (?l :list/name ?ln)
+                      (?b :board/lists ?any))";
+    let own = "(rule (?b :board/page {:title ?bn :seen (... {:title ?t} key: ?t)})
+                 (?b :board/name ?bn) (?b :board/page {:title ?t}))";
+    let page = "(rule (?b :board/page {:lists (... {:name ?ln} key: ?l)})
+                  (?b :board/name _) (?l :list/board ?b) (?l :list/name ?ln))";
+    let other = "(rule (?b :board/page {:names (... ?ln)})
+                   (?b :board/name _) (?l :list/board ?b) (?l :list/name ?ln))";
+    let refused_as = |text: &str, refused: &[Error]| match text {
+        _ if text == filtered => matches!(refused,
+            [Error::Shape(ShapeError::Filtered { relation, .. })] if relation == "app.board/lists"),
+        _ if text == own => matches!(refused,
+            [Error::Shape(ShapeError::Recursive { relation, .. })] if relation == "app.board/page"),
+        _ => matches!(refused,
+            [Error::Shape(ShapeError::Redefined { relation })] if relation == "app.board/page"),
+    };
+    let twice = format!("{page}\n{other}");
+    for text in [filtered, own, twice.as_str()] {
+        let mut analyzer = Analyzer::new()?;
+        let checked = check(&mut analyzer, &format!("{BOARD_LISTS}\n{text}"));
+        let refused: Vec<Error> = checked
+            .refusals()
+            .filter_map(|diagnostic| diagnostic.refusal.clone())
+            .collect();
+        assert!(refused_as(text, &refused), "{text}: {refused:?}");
+
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut analyzer = Analyzer::new()?;
+        let applied = submit(
+            &mut analyzer,
+            &branch,
+            &operator,
+            &format!("{BOARD_LISTS}\n{text}"),
+        )
+        .await;
+        assert!(
+            matches!(&applied, Err(ApplyError::Refused(diagnostic))
+                if matches!(diagnostic.refusal, Some(Error::Shape(_)))),
+            "{text}: {applied:?}"
+        );
+        assert_eq!(
+            submit(
+                &mut analyzer,
+                &branch,
+                &operator,
+                "(select (dialog.rule/source of: ?r is: ?v))"
+            )
+            .await?
+            .0,
+            Vec::<String>::new(),
+            "{text}: nothing written"
+        );
+    }
+
+    // In a later document, the same rule again says nothing, and another
+    // rule supersedes the first, as a document defined again does, with
+    // a warning that says so.
+    let mut analyzer = Analyzer::new()?;
+    let first = check(&mut analyzer, &format!("{BOARD_LISTS}\n{page}"));
+    ensure!(
+        first.refusals().next().is_none(),
+        "{:?}",
+        first.diagnostics()
+    );
+    let warned = |checked: &dialog_notation::Checked| {
+        checked
+            .diagnostics()
+            .iter()
+            .filter(|said| said.message.contains("supersedes"))
+            .count()
+    };
+    let again = check(&mut analyzer, page);
+    ensure!(
+        again.refusals().next().is_none() && warned(&again) == 0,
+        "{:?}",
+        again.diagnostics()
+    );
+    let superseding = check(&mut analyzer, other);
+    ensure!(
+        superseding.refusals().next().is_none() && warned(&superseding) == 1,
+        "{:?}",
+        superseding.diagnostics()
+    );
     Ok(())
 }
 

@@ -343,6 +343,7 @@ impl Error {
             // The parameter name is the head's, as written.
             Error::Unkeyed(a, label) => Error::Unkeyed(say(&a), label),
             Error::Unsupported(a) => Error::Unsupported(say(&a)),
+            Error::Shape(refused) => Error::Shape(refused.said(say)),
             // A reserved name is what the document or the tree wrote,
             // and is shown as it wrote it.
             Error::Reserved(a) => Error::Reserved(a),
@@ -542,4 +543,8 @@ pub enum Error {
          record of its head the same members"
     )]
     Unlike(String, String, String),
+    /// A rule whose value is kept as a shape, and that cannot be: the
+    /// refusal says which way (`design/views/differential-subscriptions.md`).
+    #[error("{0}")]
+    Shape(crate::view::shape::ShapeError),
 }

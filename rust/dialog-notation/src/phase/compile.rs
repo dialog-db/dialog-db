@@ -193,6 +193,7 @@ fn shaped(
     let Some((value, premises)) = crate::view::shape::called(&fact.is, premises, shapes)? else {
         return Ok(None);
     };
+    crate::view::shape::recursive(relation, &premises)?;
     Ok(Some(crate::view::shape::Shaped::new(
         relation, &fact.of, &value, premises,
     )?))
