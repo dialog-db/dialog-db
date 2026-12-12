@@ -14,6 +14,35 @@ says how to cut a release.
 
 ## Unreleased
 
+### A stack sets aside a layer declaration it cannot build, and opens
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025).
+
+A `dialog.layer/type` declaration in the primary's tree or its session
+store that no stack can build no longer fails the stack. Examples are
+a type this release does not know, an alias, a channel under `memory:`,
+and a durable layer outside `memory:<name>`. The stack builds every
+other layer, and `Stack::set_aside` reports the ones it skipped as
+`SetAsideLayer` (the layer, the declared type and the reason). Before,
+the open failed with `CommitError::InvalidPlacement`, and so did every
+later read through a stack once a pull brought such a declaration.
+
+What this changes for you:
+
+- `branch.stack()` opens on a branch whose schema declares a layer it
+  cannot build. Before, it failed with `InvalidPlacement`.
+- A write naming a set-aside layer is refused with
+  `CommitError::UnboundLayer`, and nothing is written, as for any
+  layer the stack does not hold.
+- A declaration the stack makes itself (`Stack::declare`) that it
+  cannot build still fails the open with `InvalidPlacement`: that
+  declaration comes from the program, not from data.
+
+Why: data that a peer, another release or another session wrote must
+never stop a replica from opening, reading, committing or syncing. A
+later release may add a type of layer, and a peer may not run the
+commit's check.
+
 ### A rule whose value holds repeats is kept as a shape, and its value as a subscription's edits
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025),

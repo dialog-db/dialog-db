@@ -45,8 +45,8 @@ use parking_lot::{Mutex, RwLock};
 
 use super::durable::{Durables, Pinned, claims, standing};
 use crate::placement::{
-    LayerDeclaration, LayerType, Layers, alias_name, channel_name, control_layer, declarations,
-    durable_name, layer_type_attr, memory_layer, scheme, session_layer,
+    LayerDeclaration, LayerType, Layers, SetAsideLayer, buildable, control_layer, declarations,
+    declared, layer_type_attr, memory_layer, session_layer,
 };
 use crate::{Branch, Channel, CommitError, Ephemeral, Revision, TreeEnv, TreeReference};
 
@@ -126,6 +126,11 @@ struct State {
     overlay: u64,
     committed: HashMap<Entity, LayerType>,
     overlaid: HashMap<Entity, LayerType>,
+    /// The declarations of the primary's tree no stack can build, set
+    /// aside ([`SetAsideLayer`]).
+    committed_aside: Vec<SetAsideLayer>,
+    /// Those of the primary's session store.
+    overlaid_aside: Vec<SetAsideLayer>,
     /// What the stack declares itself.
     held: Changes,
     /// The layers built for the resolution, every stack's three left
@@ -212,9 +217,13 @@ impl Layout {
     }
 
     /// Resolve at `head` and the primary's session store as it stands,
-    /// and build what is declared, as a stack does when it opens: a
-    /// channel or a durable layer declared under a name its type does not
-    /// take fails it, with nothing built.
+    /// and build what is declared, as a stack does when it opens. A
+    /// declaration the stack holds itself that it cannot build (a
+    /// channel or a durable layer under a name its type does not take,
+    /// an alias) fails it, with nothing built; one the primary's tree or
+    /// session store holds is set aside ([`SetAsideLayer`]), since a
+    /// peer or another release may have written it, and every other
+    /// layer is built.
     pub(crate) async fn open(
         &self,
         head: Option<&Revision>,
@@ -223,8 +232,8 @@ impl Layout {
         let (committed, overlaid, sequence) = self.read(head, store, true, true).await?;
         let mut state = self.state.write();
         state.at = head.map(|head| head.tree.clone());
-        state.committed = committed.unwrap_or_default();
-        state.overlaid = overlaid.unwrap_or_default();
+        (state.committed, state.committed_aside) = committed.unwrap_or_default();
+        (state.overlaid, state.overlaid_aside) = overlaid.unwrap_or_default();
         state.overlay = sequence;
         let resolved = state.resolved()?;
         self.build(&mut state, resolved, true)?;
@@ -232,36 +241,24 @@ impl Layout {
     }
 
     /// The declarations the primary's tree at `head` holds, when `tree`,
-    /// and its session store, when `overlay`, with the sequence the store
-    /// stood at.
+    /// and its session store, when `overlay`, each with those set aside,
+    /// and the sequence the store stood at.
     async fn read(
         &self,
         head: Option<&Revision>,
         store: &dyn TreeEnv,
         tree: bool,
         overlay: bool,
-    ) -> Result<
-        (
-            Option<HashMap<Entity, LayerType>>,
-            Option<HashMap<Entity, LayerType>>,
-            u64,
-        ),
-        CommitError,
-    > {
+    ) -> Result<(Option<Declarations>, Option<Declarations>, u64), CommitError> {
         let session = self.primary.overlay();
         let sequence = session.revision().sequence;
         let committed = match (tree, head) {
             (false, _) => None,
-            (true, None) => Some(HashMap::new()),
+            (true, None) => Some(Declarations::default()),
             (true, Some(head)) => Some(committed(&self.durables(), &head.tree, store).await?),
         };
-        let overlaid = if overlay {
-            Some(declarations(
-                session.scan(&Selector::new().the(layer_type_attr())),
-            )?)
-        } else {
-            None
-        };
+        let overlaid =
+            overlay.then(|| declarations(session.scan(&Selector::new().the(layer_type_attr()))));
         Ok((committed, overlaid, sequence))
     }
 
@@ -287,11 +284,11 @@ impl Layout {
         let (committed, overlaid, sequence) = self.read(head, store, tree, overlay).await?;
         let mut state = self.state.write();
         if let Some(committed) = committed {
-            state.committed = committed;
+            (state.committed, state.committed_aside) = committed;
             state.at = at;
         }
         if let Some(overlaid) = overlaid {
-            state.overlaid = overlaid;
+            (state.overlaid, state.overlaid_aside) = overlaid;
             state.overlay = sequence;
         }
         let resolved = state.resolved()?;
@@ -299,7 +296,7 @@ impl Layout {
     }
 
     /// A commit through the stack built on `base` was published at
-    /// `tip`, writing `declared` into the primary: the resolution, read
+    /// `tip`, writing `writes` into the primary: the resolution, read
     /// at `base`, is carried to `tip` with those declarations laid over
     /// it, and what they change is built. One read elsewhere is left to
     /// be read again.
@@ -307,22 +304,32 @@ impl Layout {
         &self,
         base: Option<&TreeReference>,
         tip: &TreeReference,
-        declared: &[Declared],
+        writes: &[Declared],
     ) -> Result<(), CommitError> {
         let mut state = self.state.write();
         if state.at.as_ref() != base {
             return Ok(());
         }
         state.at = Some(tip.clone());
-        if declared.is_empty() {
+        if writes.is_empty() {
             return Ok(());
         }
-        for (layer, asserted, value) in declared {
-            let kind = scheme(layer, value)?;
-            if *asserted {
-                state.committed.insert(layer.clone(), kind);
-            } else if state.committed.get(layer) == Some(&kind) {
-                state.committed.remove(layer);
+        for (layer, asserted, value) in writes {
+            state.committed_aside.retain(|aside| aside.layer != *layer);
+            match declared(layer, value) {
+                Ok(kind) if *asserted => {
+                    state.committed.insert(layer.clone(), kind);
+                }
+                Ok(kind) => {
+                    if state.committed.get(layer) == Some(&kind) {
+                        state.committed.remove(layer);
+                    }
+                }
+                Err(aside) if *asserted => {
+                    state.committed.remove(layer);
+                    state.committed_aside.push(aside);
+                }
+                Err(_) => {}
             }
         }
         let resolved = state.resolved()?;
@@ -346,11 +353,24 @@ impl Layout {
         self.state.read().held.clone()
     }
 
+    /// The declarations of the primary's tree and of its session store
+    /// that no stack can build, set aside where the stack last resolved:
+    /// the tree's first, each by layer name.
+    pub(crate) fn set_aside(&self) -> Vec<SetAsideLayer> {
+        let state = self.state.read();
+        let mut committed = state.committed_aside.clone();
+        let mut overlaid = state.overlaid_aside.clone();
+        committed.sort_by_key(|aside| aside.layer.to_string());
+        overlaid.sort_by_key(|aside| aside.layer.to_string());
+        committed.extend(overlaid);
+        committed
+    }
+
     /// Build the layers `resolved` names that are not built, and drop the
-    /// built ones it no longer names. A channel or a durable layer named
-    /// for what its type does not take fails, when `strict`, with nothing
-    /// built, and is otherwise left unbuilt. Answers whether what the
-    /// stack holds changed.
+    /// built ones it no longer names. A layer no stack can build (see
+    /// [`buildable`]), which only the stack's own declarations still
+    /// hold, fails, when `strict`, with nothing built, and is otherwise
+    /// left unbuilt. Answers whether what the stack holds changed.
     fn build(
         &self,
         state: &mut State,
@@ -360,26 +380,15 @@ impl Layout {
         let (memory, own, control) = (memory_layer(), session_layer(), control_layer());
         let mut wanted = Vec::with_capacity(resolved.len());
         for (layer, kind) in resolved {
-            if let Err(error) = alias_name(&layer, kind) {
-                if strict {
-                    return Err(error);
-                }
-                continue;
-            }
-            if layer == memory || layer == own || layer == control {
-                continue;
-            }
-            let named = match kind {
-                LayerType::Alias => continue,
-                LayerType::Session => Ok(()),
-                LayerType::Channel => channel_name(&layer),
-                LayerType::Branch => durable_name(&layer),
-            };
-            match named {
-                Ok(()) => wanted.push((layer, kind)),
+            match buildable(&layer, kind) {
                 Err(error) if strict => return Err(error),
-                Err(_) => {}
+                Err(_) => continue,
+                Ok(()) => {}
             }
+            if layer == memory || layer == own || layer == control || kind == LayerType::Alias {
+                continue;
+            }
+            wanted.push((layer, kind));
         }
         let dropped: Vec<(Entity, LayerType)> = state
             .built
@@ -589,13 +598,17 @@ impl Layout {
     }
 }
 
+/// The declarations one place holds, by layer, and those set aside.
+type Declarations = (HashMap<Entity, LayerType>, Vec<SetAsideLayer>);
+
 /// The declarations the primary's tree `root` holds, by layer: of each
-/// layer's `dialog.layer/type` cell, the claim `last` elects.
+/// layer's `dialog.layer/type` cell, the claim `last` elects; and those
+/// set aside.
 async fn committed(
     durables: &Durables,
     root: &TreeReference,
     store: &dyn TreeEnv,
-) -> Result<HashMap<Entity, LayerType>, CommitError> {
+) -> Result<Declarations, CommitError> {
     let archive = durables.archive();
     let mut cells: HashMap<Entity, (Value, Option<_>)> = HashMap::new();
     for (of, value, versions) in claims(&archive, root, &layer_type_attr(), None, store).await? {
@@ -607,10 +620,15 @@ async fn committed(
             }
         }
     }
-    let mut declared = HashMap::with_capacity(cells.len());
+    let mut built = HashMap::with_capacity(cells.len());
+    let mut aside = Vec::new();
     for (layer, (value, _)) in cells {
-        let kind = scheme(&layer, &value)?;
-        declared.insert(layer, kind);
+        match declared(&layer, &value) {
+            Ok(kind) => {
+                built.insert(layer, kind);
+            }
+            Err(set) => aside.push(set),
+        }
     }
-    Ok(declared)
+    Ok((built, aside))
 }

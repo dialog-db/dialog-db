@@ -43,8 +43,9 @@ pub use repository::*;
 /// Attribute placement: which layer an attribute's facts live in.
 pub mod placement;
 pub use placement::{
-    ACTIVE, CONTROL, LayerDeclaration, LayerType, MEMORY, SESSION, active_layer, alias_attr,
-    control_layer, layer_branch_attr, layer_type_attr, memory_layer, revision_attr, session_layer,
+    ACTIVE, CONTROL, LayerDeclaration, LayerType, MEMORY, SESSION, SetAsideLayer, active_layer,
+    alias_attr, control_layer, layer_branch_attr, layer_type_attr, memory_layer, revision_attr,
+    session_layer,
 };
 
 /// A channel: a layer whose rows live one tick, with two ends.
