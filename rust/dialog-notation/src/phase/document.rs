@@ -34,10 +34,6 @@ pub(crate) struct Phased {
     pub rewritten: BTreeSet<usize>,
     /// The trees refused here, each with its refusal.
     pub refused: BTreeMap<usize, Diagnostic>,
-    /// The trees added after the document's own, each a query a view of
-    /// the agreed spelling is laid out by, with the tree of the view
-    /// ([`ask::view_queries`]): a refusal of one is the view's.
-    pub lowered: BTreeMap<usize, usize>,
 }
 
 impl Phased {
@@ -59,9 +55,7 @@ fn named(head: &Syntax) -> Option<&str> {
         .and_then(Syntax::as_label)
 }
 
-/// The names of the `dialog` domain the prelude writes itself: the rows
-/// a repeating view folds, `:dialog.view/rows` (`prelude.clj`,
-/// `repeat`).
+/// The names of the `dialog` domain the prelude writes itself.
 static PRELUDE_NAMES: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
     let mut names = BTreeSet::new();
     let mut open = crate::parse(super::expand::PRELUDE).expect("the prelude reads");
@@ -103,7 +97,7 @@ fn label(part: &Syntax) -> Option<&str> {
 /// Whether `name` is one the notation writes itself, which no document
 /// may claim, write or read: a name under its namespace, `dialog.n…`, a
 /// relation it derives, `dialog.n.c.<hash>/is`, or one its prelude
-/// writes, `dialog.view/rows`.
+/// writes.
 fn notation_names(name: &str) -> bool {
     let name = name.strip_suffix(':').unwrap_or(name);
     matches!(crate::syntax::named(name), Named::Reserved | Named::Derived)
@@ -453,16 +447,11 @@ fn declare_concept(
 }
 
 /// Put `trees` through the phases, declaring into `relations`, and
-/// keeping into `rules` the rules about syntax they write. Where
-/// `view_plans`, each view of the agreed spelling whose head says its
-/// markup alone is also laid out by queries added after the document's
-/// trees ([`Phased::lowered`]), and a select of one alone asks its query.
-pub(crate) fn read(
-    trees: &[Syntax],
-    relations: &mut Relations,
-    rules: &mut Rules,
-    view_plans: bool,
-) -> Phased {
+/// keeping into `rules` the rules about syntax they write. A view whose
+/// markup repeats, or places the markup of another such view, is read as
+/// the view whose head holds its markup ([`super::view`]), and kept as a
+/// shape.
+pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rules) -> Phased {
     let mut phased = Phased {
         trees: trees.to_vec(),
         ..Phased::default()
@@ -473,8 +462,27 @@ pub(crate) fn read(
     let (trees, mut refused) = hold(written, Rule::is);
     let (defined, undefined) = define(&trees, rules);
     refused.extend(undefined);
-    let (trees, held) = hold(&trees, |tree| agreed(tree, rules));
+    let (mut trees, held) = hold(&trees, |tree| agreed(tree, rules));
     refused.extend(held);
+    // A view kept as a shape is declared as it is read, so a view after
+    // it that places its markup calls it.
+    let mut kept = Vec::new();
+    for (at, tree) in trees.iter_mut().enumerate() {
+        if refused.iter().any(|(held, _)| *held == at) {
+            continue;
+        }
+        match super::view::shaped(tree, relations) {
+            Ok(Some(shaped)) => {
+                if let Some(name) = super::view::relation(&shaped) {
+                    relations.declare_view(name);
+                }
+                *tree = shaped;
+                kept.push(at);
+            }
+            Ok(None) => {}
+            Err(refusal) => refused.push((at, refusal)),
+        }
+    }
     for (at, tree) in trees.iter().enumerate() {
         if claim(tree, rules).is_some() {
             phased.claims.insert(at);
@@ -487,18 +495,13 @@ pub(crate) fn read(
     for (at, refusal) in declare_with(&trees, relations, rules) {
         phased.refuse(at, &written[at], refusal);
     }
-    // A view kept as a plan is declared before anything is asked, so a
-    // select of it, or a view that reads it, asks its query.
-    let viewed: Vec<usize> = match view_plans {
-        true => (0..trees.len())
-            .filter(|at| !phased.refused.contains_key(at))
-            .filter(|at| ask::view_parts(&trees[*at]).is_some())
-            .collect(),
-        false => Vec::new(),
-    };
-    for at in &viewed {
-        if let Some(parts) = ask::view_parts(&trees[*at]) {
-            relations.declare_view(&parts.name, &parts.name);
+    // Its handlers post commands the document declares.
+    for at in kept {
+        if phased.refused.contains_key(&at) {
+            continue;
+        }
+        if let Err(refusal) = super::view::commands(&trees[at], relations) {
+            phased.refuse(at, &written[at], refusal);
         }
     }
     for (at, tree) in trees.iter().enumerate() {
@@ -547,22 +550,6 @@ pub(crate) fn read(
                 );
             }
             Err(refusal) => phased.refuse(at, tree, refusal),
-        }
-    }
-    for at in viewed {
-        if phased.refused.contains_key(&at) {
-            continue;
-        }
-        match ask::view_queries(&trees[at], relations) {
-            Ok(queries) => {
-                for query in queries {
-                    let added = phased.trees.len();
-                    phased.trees.push(query);
-                    phased.rewritten.insert(added);
-                    phased.lowered.insert(added, at);
-                }
-            }
-            Err(refusal) => phased.refuse(at, &written[at], refusal),
         }
     }
     phased

@@ -16,9 +16,9 @@
 //! **parts**: the root, one per subject, and a repeat under it, each a
 //! level of the engine's leveled subscriptions ([`super::leveled`]),
 //! whose rows are told apart by its key. The premises a part reads are
-//! the ones only its row names, found transitively as `syntax/repeat`
-//! finds those of a view's one repeat: a premise belongs to the
-//! innermost part whose row is the first to name one of its variables.
+//! the ones only its row names, found transitively: a premise belongs to
+//! the innermost part whose row is the first to name one of its
+//! variables.
 //!
 //! A part's rows stand in the order of `by:` and then of their key. A
 //! row is told apart by `key:`, or else by every variable the part
@@ -142,6 +142,13 @@ pub enum ShapeError {
     /// A hole of the root that no premise of it binds.
     #[error("the value shows ?{0}, which no premise outside its repeats binds")]
     Unbound(String),
+    /// A subject that only the repeats read.
+    #[error(
+        "the value is one of each ?{0}, which it reads only inside the repeat: a value is there \
+         for each ?{0} its premises outside the repeats read, with its rows or with none, so read \
+         it outside the repeat too, `(?{0} :domain/name _)`"
+    )]
+    Unrooted(String),
     /// A call whose pattern is not the shape of the callee's value, or
     /// whose subject is not the callee's.
     #[error(
@@ -157,9 +164,10 @@ pub enum ShapeError {
 impl From<ShapeError> for Error {
     fn from(error: ShapeError) -> Self {
         match error {
-            ShapeError::Shared { .. } | ShapeError::Crossed { .. } | ShapeError::Called { .. } => {
-                Error::Unsupported(error.to_string())
-            }
+            ShapeError::Shared { .. }
+            | ShapeError::Crossed { .. }
+            | ShapeError::Called { .. }
+            | ShapeError::Unrooted(_) => Error::Unsupported(error.to_string()),
             _ => Error::Refused(error.to_string()),
         }
     }
@@ -185,6 +193,47 @@ pub fn repeats(tree: &Syntax) -> bool {
             .iter()
             .any(|(key, value)| repeats(key) || repeats(value)),
         _ => false,
+    }
+}
+
+/// `tree` with each repeat in it, `(... ROW …)`, its row alone: the
+/// markup of one row of each, where it stands.
+pub fn unrepeated(tree: &Syntax) -> Syntax {
+    match tree {
+        _ if is_repeat(tree) => {
+            let operand = tree.operand().expect("a repeat is an application");
+            match operand.items.first() {
+                Some(row) => unrepeated(row),
+                // `(... {:title ?t})` reads as `(... title: ?t)`.
+                None => Syntax::Map(
+                    operand
+                        .terms
+                        .iter()
+                        .filter(|(term, _)| *term != "key" && *term != "by")
+                        .map(|(term, value)| (Syntax::Reference(term.clone()), unrepeated(value)))
+                        .collect(),
+                ),
+            }
+        }
+        Syntax::Application(operator, operand) => Syntax::Application(
+            Box::new(unrepeated(operator)),
+            Parameters {
+                items: operand.items.iter().map(unrepeated).collect(),
+                terms: operand
+                    .terms
+                    .iter()
+                    .map(|(name, term)| (name.clone(), unrepeated(term)))
+                    .collect(),
+            },
+        ),
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(unrepeated).collect()),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (unrepeated(key), unrepeated(value)))
+                .collect(),
+        ),
+        other => other.clone(),
     }
 }
 
@@ -384,6 +433,11 @@ impl Shaped {
         {
             return Err(ShapeError::Unbound(hole.clone()));
         }
+        // A value of each subject is there with no rows too, so what the
+        // subject is is read outside the repeats.
+        if !entity.is_empty() && layers[0].conditions.is_empty() && parts.len() > 1 {
+            return Err(ShapeError::Unrooted(entity));
+        }
         let mut chains = Vec::new();
         lay(name, &parts, vec![0], None, &mut chains);
         let warnings = unkeyed(&parts, &reading.written);
@@ -412,6 +466,23 @@ impl Shaped {
     /// Its chains, as [`Mount::new`](super::mount::Mount::new) takes them.
     pub fn chains(&self) -> Vec<Chain> {
         self.chains.iter().map(|(chain, _)| chain.clone()).collect()
+    }
+
+    /// For each part, the chain that owns it and its level there: the
+    /// first chain down whose line it stands, as
+    /// [`Places`](super::places::Places) names a repeat.
+    pub fn owners(&self) -> Vec<(super::mount::ChainId, usize)> {
+        (0..self.parts.len())
+            .map(|part| {
+                self.chains
+                    .iter()
+                    .find_map(|(chain, line)| {
+                        let level = line.iter().position(|at| *at == part)?;
+                        Some((chain.id.clone(), level))
+                    })
+                    .expect("every part stands in a chain")
+            })
+            .collect()
     }
 
     /// Each chain and its levels from the root down.
@@ -448,13 +519,23 @@ impl Shaped {
             .collect()
     }
 
-    /// Its chains kept over `live`, for `entity` where it is given.
+    /// The subject of its head, where it is a constant.
+    fn constant(&self) -> Option<&Value> {
+        match &self.subject {
+            Syntax::Constant(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// Its chains kept over `live`, for `entity` where it is given, and
+    /// for the subject of its head where that is a constant.
     #[cfg(feature = "repository")]
     pub fn leveled(
         &self,
         live: &crate::live::Live,
         entity: Option<&Value>,
     ) -> Result<super::leveled::Leveled, crate::live::LiveError> {
+        let entity = entity.or(self.constant());
         let lowered = super::leveled::Lowered::all(self.layered(), self.lines(), entity)?;
         super::leveled::Leveled::over(live, &self.name, lowered)
     }
@@ -556,9 +637,12 @@ fn bind(pattern: &Syntax, value: &Syntax, bound: &mut BTreeMap<String, Syntax>) 
             }
         },
         (Syntax::Map(asked), Syntax::Map(held)) => asked.iter().all(|(key, asked)| {
-            held.iter()
-                .find(|(field, _)| field == key)
-                .is_some_and(|(_, held)| bind(asked, held, bound))
+            // `... _`, the rest of an open record, asks nothing.
+            matches!(key, Syntax::Reference(word) if word == crate::pattern::REST)
+                || held
+                    .iter()
+                    .find(|(field, _)| field == key)
+                    .is_some_and(|(_, held)| bind(asked, held, bound))
         }),
         (Syntax::Tuple(asked), Syntax::Tuple(held)) => {
             asked.len() == held.len()
@@ -568,6 +652,24 @@ fn bind(pattern: &Syntax, value: &Syntax, bound: &mut BTreeMap<String, Syntax>) 
                     .all(|(asked, held)| bind(asked, held, bound))
         }
         _ => pattern == value,
+    }
+}
+
+/// `pattern` with the rest of each open record in it, `... _`, left out:
+/// what an answer holds of what the pattern asks.
+fn closed(pattern: &Syntax) -> Syntax {
+    match pattern {
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .filter(|(key, _)| {
+                    !matches!(key, Syntax::Reference(word) if word == crate::pattern::REST)
+                })
+                .map(|(key, value)| (key.clone(), closed(value)))
+                .collect(),
+        ),
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(closed).collect()),
+        other => other.clone(),
     }
 }
 
@@ -648,17 +750,23 @@ impl Subscription {
             .into_iter()
             .filter_map(|(key, value)| {
                 let mut bound = BTreeMap::new();
+                // The subject a row is of: its key's entity, or the
+                // constant the rule's head says.
+                let held = match self.shaped.constant() {
+                    Some(constant) => Syntax::Constant(constant.clone()),
+                    None => key
+                        .values()
+                        .iter()
+                        .find(|(field, _)| *field == self.shaped.entity)
+                        .and_then(|(_, value)| value.clone())
+                        .map_or(Syntax::Blank, Syntax::Constant),
+                };
                 let subject = match &self.subject {
                     Syntax::Variable(variable) => {
-                        let held = key
-                            .values()
-                            .iter()
-                            .find(|(field, _)| *field == self.shaped.entity)
-                            .and_then(|(_, value)| value.clone())
-                            .map_or(Syntax::Blank, Syntax::Constant);
                         bound.insert(variable.clone(), held.clone());
                         held
                     }
+                    other if self.shaped.constant().is_some() && *other != held => return None,
                     other => other.clone(),
                 };
                 if !bind(&self.value, &value, &mut bound) {
@@ -668,7 +776,10 @@ impl Subscription {
                     Box::new(Syntax::Reference(domain.to_string())),
                     Parameters {
                         items: vec![subject],
-                        terms: BTreeMap::from([(name.to_string(), filled(&self.value, &bound))]),
+                        terms: BTreeMap::from([(
+                            name.to_string(),
+                            filled(&closed(&self.value), &bound),
+                        )]),
                     },
                 ))
             })
@@ -743,14 +854,16 @@ pub(crate) fn called(
         let refused = || ShapeError::Called {
             premise: premise.to_string(),
         };
-        // The callee's variables renamed apart, its subject the read's.
+        // The callee's variables renamed apart, each tagged with the call,
+        // `?title[call1]`, which no author can write, its subject the
+        // read's.
         let mut renamed: BTreeMap<String, Syntax> = BTreeMap::new();
         let mut every = names(&callee.value);
         every.extend(callee.premises.iter().flat_map(names));
         for name in every {
             renamed.insert(
                 name.clone(),
-                Syntax::Variable(format!("{name}-call{calls}")),
+                Syntax::Variable(crate::syntax::tagged(&name, &format!("call{calls}"))),
             );
         }
         match &callee.subject {
@@ -842,7 +955,7 @@ fn give(
     // A variable a repeat's premises bind that the premises left here
     // read too would join the two, and a hole of this row that only a
     // repeat's premises bind would be bound once per row of it: each
-    // refused, as `syntax/repeat` refuses the first.
+    // refused.
     let here: BTreeSet<String> = mine.iter().flat_map(names).collect();
     for (child, own) in children.iter().zip(&owned) {
         let read: BTreeSet<String> = theirs

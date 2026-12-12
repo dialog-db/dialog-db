@@ -1,5 +1,5 @@
-//! An agreed page, kept as a plan, drawn from a real branch on a wire
-//! host: after the first frame a change to the data gives the ops for
+//! An agreed page, kept as the subscription of its shape, drawn from a
+//! real branch on a wire host: after the first frame a change to the data gives the ops for
 //! what changed and nothing else, never a page rebuilt. A handler reading
 //! what was typed builds its command from the read and the row, and the
 //! command is the send a person would type.
@@ -11,10 +11,12 @@ use dialog_html::wire::{WireHost, WireOp};
 use dialog_html::{
     Command, Datum, Field, Fired, HtmlMount, HtmlNode, Property, Read, Refused, SendError,
 };
-use dialog_notation::live::{Live, Watched};
+use dialog_notation::live::Live;
+use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::Mount;
 use dialog_notation::view::places::Places;
-use dialog_notation::{Analyzer, Checked, Plan, Step, check, parse, stage};
+use dialog_notation::view::shape::Subscription;
+use dialog_notation::{Analyzer, Checked, Step, check, parse, stage};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -35,14 +37,15 @@ const NOTEBOOK: &str = r#"
   (?html = [:ul {:class "items"}
              (... [:li {:data-item ?item}
                     [:span {:class "title"} ?title]
-                    [:input {:onchange (:item/rename! {:item ?item :title .target.value})}]])]))
+                    [:input {:onchange (:item/rename! {:item ?item :title .target.value})}]]
+                  key: ?item)]))
 
 (view (app:main :app/done {:html ?html})
   (app:main :app/name _)
   (?item :item/done true)
   (?item :item/title ?title)
   (?html = [:ol {:class "done"}
-             (... [:li {:data-item ?item} ?title])]))
+             (... [:li {:data-item ?item} ?title] key: ?item)]))
 
 (view (app:main :app/page {:html ?html})
   (app:main :app/list {:html ?list})
@@ -67,7 +70,7 @@ struct Drawn {
     operator: Operator,
     _peer: dialog_peer::Peer<dialog_storage::provider::storage::VolatileSpace>,
     branch: dialog_repository::Branch,
-    watched: Watched,
+    leveled: Leveled,
     mount: Mount,
     html: HtmlMount<WireHost>,
 }
@@ -79,32 +82,29 @@ impl Drawn {
         let (operator, peer) = dialog_peer::helpers::test_session_with_peer().await;
         let repository = dialog_peer::helpers::test_repo(&operator, &peer).await;
         let branch = repository.branch("main").open().perform(&operator).await?;
-        let mut analyzer = Analyzer::new()?
-            .with_policies(dialog_html::policies())
-            .with_view_plans();
+        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
         let notebook = checked(&mut analyzer, NOTEBOOK)?;
         dialog_notation::apply(&branch, &notebook, &operator).await?;
         let select = checked(&mut analyzer, "(select (?page :app/page {:html ?html}))")?;
-        let plan: Plan = select
+        let subscription: Subscription = select
             .steps()
             .iter()
             .find_map(|step| match step {
-                Step::View(plan) => Some((**plan).clone()),
+                Step::Subscribed(subscription) => Some((**subscription).clone()),
                 _ => None,
             })
             .ok_or_else(|| anyhow::anyhow!("no view: {:?}", select.steps()))?;
-        let places = Places::of(&plan)?;
+        let places = Places::shaped(&subscription.shaped, &dialog_html::policies())?;
         let stack = branch.stack().perform(&operator).await?;
-        let given = plan.given.clone();
-        let mut watched = Live::over(stack).watch(plan, given)?;
-        let mount = Mount::new(watched.chains()?.to_vec())?;
+        let leveled = subscription.leveled(&Live::over(stack))?;
+        let mount = Mount::new(leveled.chains().to_vec())?;
         let html = HtmlMount::new(WireHost::new(), places)?;
         let mut drawn = Self {
             analyzer,
             operator,
             _peer: peer,
             branch,
-            watched,
+            leveled,
             mount,
             html,
         };
@@ -131,9 +131,7 @@ impl Drawn {
 
     /// The next frame, applied: the ops it gave.
     async fn frame(&mut self) -> Result<Vec<WireOp>> {
-        let edits = self
-            .mount
-            .apply(self.watched.frame(&self.operator).await?)?;
+        let edits = self.mount.apply(self.leveled.poll(&self.operator).await?)?;
         self.html.apply(&edits)?;
         Ok(self.html.host_mut().take())
     }

@@ -56,6 +56,7 @@ pub mod resolve;
 
 pub(crate) mod ask;
 pub(crate) mod document;
+pub(crate) mod view;
 
 pub use self::claim::{Claim, Relations, Type, invocation};
 pub use self::compile::{Compiled, compile};

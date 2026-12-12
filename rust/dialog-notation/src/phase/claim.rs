@@ -50,7 +50,7 @@
 //!
 //! What a `concept` declares is said in one place, [`Relations::concept`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::Value;
 
@@ -866,11 +866,10 @@ pub struct Query {
 pub struct Relations {
     claims: BTreeMap<String, Vec<Claim>>,
     queries: BTreeMap<String, Query>,
-    /// The views in the agreed spelling kept as plans, by their
-    /// relation's short name: each the name of the query its template is
-    /// laid out by (`super::ask::view_queries`). Declared only by an
-    /// analyzer that keeps views as plans.
-    views: BTreeMap<String, String>,
+    /// The views in the agreed spelling kept as shapes, by their
+    /// relation's short name: a view that reads one's markup and places
+    /// it calls it (`super::view`).
+    views: BTreeSet<String>,
 }
 
 impl Relations {
@@ -929,16 +928,14 @@ impl Relations {
         self.queries.insert(name.to_string(), Query { record });
     }
 
-    /// Declare the view of the relation `name`, laid out by the query
-    /// `query`.
-    pub(crate) fn declare_view(&mut self, name: &str, query: &str) {
-        self.views.insert(name.to_string(), query.to_string());
+    /// Declare the view of the relation `name` kept as a shape.
+    pub(crate) fn declare_view(&mut self, name: &str) {
+        self.views.insert(name.to_string());
     }
 
-    /// The query the view of the relation `name` is laid out by, where
-    /// it is a view kept as a plan.
-    pub(crate) fn view(&self, name: &str) -> Option<&str> {
-        self.views.get(name).map(String::as_str)
+    /// Whether the view of the relation `name` is kept as a shape.
+    pub(crate) fn view(&self, name: &str) -> bool {
+        self.views.contains(name)
     }
 
     /// The claims of the short name `name`, every signature.
@@ -1070,10 +1067,7 @@ impl Relations {
     }
 
     /// A claim an expansion declares beside its rules for a relation of
-    /// its own, read as it is written: the claim of the rows a view whose
-    /// markup repeats a part folds, `(claim (:dialog.view/rows any)
-    /// {:the :dialog.view/rows :cardinality :one})` (`prelude.clj`,
-    /// `repeat`). It names its relation in full, which a claim a document
+    /// its own, read as it is written. It names its relation in full, which a claim a document
     /// declares may not ([`Claim::read`]); as the claim of a concept
     /// written in full ([`Relations::concept`]), it is what a rule about
     /// syntax gives, so it is read here and not refused.

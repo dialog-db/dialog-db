@@ -77,12 +77,10 @@ pub(crate) fn compile_with(definition: &Definition, shapes: &Shapes) -> Result<C
         .find_map(|form| repeated(&form))
     {
         return Err(Error::Unsupported(format!(
-            "{repeat} repeats markup once per row its premises match, in a rule: a list made of \
-             every match is a second relation, deduced by a rule folding the rows by the \
-             position they are read at, `(?list :list/rows (list ?row by: ?position))`, which \
-             the rule drawing the markup reads and puts where the repeat stood. A `view` is \
-             split into the two as it is expanded; a rule written as a core or a primitive form \
-             writes the two. A page, a query, repeats markup"
+            "{repeat} repeats once per row its premises match, in a premise: a value that \
+             repeats is written in the rule's head, `(rule (?l :app/list {{:html [:ul (... [:li \
+             ?title] key: ?item)]}}) …)`, and kept as the shape of that value. A `view` puts its \
+             markup there as it is expanded"
         )));
     }
     let steps = rules(&sent(definition)?, description.as_deref())?;

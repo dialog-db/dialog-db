@@ -2,8 +2,7 @@
 //! smallest case that shows it: a passing test where the claim no longer
 //! holds, an ignored one, naming the gap, where it does.
 //!
-//! - A keyed collection a rule derives, read by another rule's body (the
-//!   reason `tests/fixtures/layered-todo.clj` stores `:sidebar/at`).
+//! - A keyed collection a rule derives, read by another rule's body.
 //! - `unless` over a read of a concept's record.
 //! - Two plain definitions of one unstarred concept
 //!   (`design/notation-integration.md`, A1).

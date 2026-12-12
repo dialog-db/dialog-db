@@ -275,8 +275,8 @@ where their tests move:
 
 | Deleted | Tests that move |
 |---|---|
-| The bridge lowering, `phase/ask/view.rs`, with `view_parts`, `view_queries` and the declared view table in `Relations` | `tests/view_plans.rs` → `tests/conformance.rs` |
-| `Analyzer::with_view_plans` | The host, `tests/layered_todo.rs`, `tests/conformance.rs` and `tests/view_plans.rs` use the plain analyzer |
+| The bridge lowering, `phase/ask/view.rs`, with `view_parts`, `view_queries` and the declared view table in `Relations` (deleted in stage 4) | `tests/view_plans.rs` → `tests/conformance.rs` and `tests/view_shapes.rs` |
+| `Analyzer::with_view_plans` (deleted in stage 4) | The host, `tests/layered_todo.rs`, `tests/conformance.rs` and `tests/view_shapes.rs` use the plain analyzer |
 | `dialog_html::markup::Markup` drawing a whole value, and the handler-as-`entity/from` invocation facts it serves | `dialog-html/tests/markup.rs`, the value reads in `tests/views.rs`, `tests/chat.rs` and `tests/commands.rs` → their subscription forms |
 | `:html/render` (`phase/ask.rs`, `RENDER`) | The `:html/render` queries of `tests/views.rs` and `tests/lists.rs` |
 | `Watched::poll`, its `Maintainer` and `Patch` (`view/tree.rs`) | `tests/paged_query.rs`, `tests/live.rs`, `tests/layers.rs` and `tests/send.rs` → `Watched::frame` and a value host. `Live`'s one-shot render and `Answer::Rendered` become the select's fold |
@@ -578,7 +578,10 @@ subscription's edits, after every change, every fixture) growing with it.
 4. **`view` is sugar.** Views expand to rules with tree heads, composed by
    calls. The todo page, the grocery and chat views, and the haiku list
    move to the general path. `with_view_plans` and `phase/ask/view.rs` are
-   deleted.
+   deleted. Built: a view whose markup repeats, or places a shaped view's,
+   is rewritten to a rule whose head holds the markup (`phase/view.rs`,
+   the prelude's `syntax/view`), kept as a shape; `Places::shaped` draws
+   it. The grocery and chat views repeat nothing and stay values.
 5. **The rest of §3.** Cardinality-many as written repeats, alternative
    definitions by election, counts beside rows. `Markup`, `:html/render`,
    `Watched::poll`'s `Maintainer`/`Patch` and the legacy query-view

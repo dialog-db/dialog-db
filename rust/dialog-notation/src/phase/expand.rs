@@ -18,7 +18,7 @@
 //! | `(deduce head attribute… premise…)`, `(deduce* [head…] …)` | `(deduce {:when #{premise…} :assert #{head…} …})` | `deduce`, `deduce*` |
 //! | `(concept (?s :rel {:rank (max ?rank) …}) premise…)`, one field of the head's record `(max ?var)` | `(deduce* …)` keeping every candidate record of each subject and its rank, many-valued, and the concept reading the candidate of the greatest rank (`claim/max`) as the whole record: design A3 | `max-field` |
 //! | `(concept head attribute… premise…)` | `(deduce {… :name relation})`, and the claim of a relation written in full | `concept` |
-//! | `(view head attribute… premise…)`, its markup repeating `(... X)` | `(all claim deduce view)`: the claim of `:dialog.view/rows`, a deduction folding a row `X` for each match of what X reads into a list of the view's rows, and the view reading that list, or an empty one, where the repeat stood | `repeat` |
+//! | `(view head attribute… premise…)`, its markup repeating `(... X)` | the view whose head holds its markup, each handler in it the event a page posts: one rule, kept as the shape of its value (`view/shape.rs`) | `repeat` |
 //! | `(view head attribute… premise…)` | the same as `concept`, the markup an `=` constraint | `view` |
 //! | `(rule fact premise…)`, `(rule (assert fact) …)`, `(rule (retract fact) …)` | `(deduce …)`, `(induce …)` | `rule` |
 //! | a send, `(:todo/create {…})`, among the heads | the fact of its invocation, `(?invocation :todo/create {…})`, and `({:relation :todo/create :payload {…}} entity/from ?invocation)` among the premises | `send` |
@@ -81,27 +81,26 @@
 //!    `it_receives_one_invocation_from_data_a_rule_and_a_handler`
 //!    (`tests/commands.rs`): the handler, the send a rule concludes and
 //!    the send as data derive one entity.
-//! 5. **A formula over syntax**, `(input syntax/repeat output)` among a
+//! 5. **A formula over syntax**, `(input syntax/view output)` among a
 //!    rule's premises, computes what a pattern cannot say ([`formula`]):
-//!    finding the one repeat at any depth of a markup, telling the
-//!    premises the rows read from those the rest reads by the variables
-//!    each names, and choosing what orders the rows. The rule that asks
-//!    it, `repeat` in the prelude, says what the form becomes; the
-//!    formula only takes the form apart. Pinned by
-//!    `it_expands_a_view_that_repeats_to_a_fold_of_its_rows_and_a_drawing`
+//!    finding the premise that binds a view's markup, whether the markup
+//!    repeats, and what each handler in it posts. The rule that asks it,
+//!    `repeat` in the prelude, says what the form becomes; the formula
+//!    only takes the form apart. Pinned by
+//!    `it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup`
 //!    (`tests/lists.rs`). `syntax/max-field` likewise finds the one
 //!    `(max ?var)` field of a concept head's record for `max-field`, and
 //!    refuses a second; pinned by `it_refuses_a_record_elected_by_two_fields`
 //!    (`tests/star.rs`).
-//! 6. **A handler only a plan keeps**, one whose fields read the event,
+//! 6. **A handler only a page keeps**, one whose fields read the event,
 //!    `(:item/rename! {:item ?item :title .target.value})`, or one given
 //!    with options, `{:assert (…) :prevent-default true}`, is left out
-//!    of the markup a view's rules compute as a value
-//!    ([`kept_by_a_plan`]): a value has no event to read. The plan an
-//!    analyzer [`with_view_plans`](crate::Analyzer::with_view_plans)
-//!    keeps for the view binds it ([`super::ask`]). Pinned by
+//!    of the markup a view's rule computes as a value
+//!    ([`kept_by_a_page`]): a value has no event to read. A view whose
+//!    markup repeats holds it in its head as the event a page posts
+//!    ([`super::view`]), and the page binds it. Pinned by
 //!    `a_fired_change_builds_the_send_from_the_read_and_the_row`
-//!    (`dialog-html/tests/plans.rs`), whose notebook holds such a
+//!    (`dialog-html/tests/pages.rs`), whose notebook holds such a
 //!    handler and applies.
 //!
 //! Nothing of what each written form means is here: take the prelude's
@@ -1159,7 +1158,7 @@ pub(crate) fn sends(
         Syntax::Map(entries) => Syntax::Map(
             entries
                 .iter()
-                .filter(|(key, entry)| !kept_by_a_plan(key, entry))
+                .filter(|(key, entry)| !kept_by_a_page(key, entry))
                 .map(|(key, entry)| (key.clone(), sent(entry, names, derivations)))
                 .collect(),
         ),
@@ -1180,13 +1179,13 @@ pub(crate) fn sends(
 }
 
 /// Whether the attribute `key` of markup holds a handler only a view
-/// kept as a plan keeps: one that reads the event, `(:todo/rename!
+/// kept as a shape keeps: one that reads the event, `(:todo/rename!
 /// {:title .target.value})`, or says what the page does with it,
 /// `{:assert (:todo/add! {…}) :prevent-default true}`. What the page
 /// reads is known when the event fires, never when a rule builds the
 /// markup as a value, so the value leaves such a handler out; the plan
-/// binds it as the event of its template (`super::ask::view_queries`).
-fn kept_by_a_plan(key: &Syntax, entry: &Syntax) -> bool {
+/// binds it as the event of its template (`super::view`).
+fn kept_by_a_page(key: &Syntax, entry: &Syntax) -> bool {
     let handler = matches!(key, Syntax::Reference(name)
         if name.len() > 2 && name.starts_with("on") && !name.starts_with("on/"));
     let reads = |send: &Syntax| {

@@ -2,11 +2,12 @@
 //! document selects standing on a stack, as the engine maintains it, and
 //! says each change as the ops that make it on a page.
 //!
-//! The view is kept as `design/views/direction.md` decided: the engine
-//! folds its rows ([`Live::watch`]), the mount layer turns each frame into
-//! edits addressed by key path ([`Mount`]), and `dialog-html` applies the
-//! edits to a [`WireHost`] ([`HtmlMount`]), which records them as
-//! [`WireOp`]s. A change to the data is the ops of what it changed: a
+//! The view is kept as `design/views/differential-subscriptions.md`
+//! says: the select of the page is a subscription of the shape of its
+//! value, whose levels the engine keeps ([`Leveled`]), the mount layer
+//! turns each frame into edits addressed by key path ([`Mount`]), and
+//! `dialog-html` applies the edits to a [`WireHost`] ([`HtmlMount`]),
+//! which records them as [`WireOp`]s. A change to the data is the ops of what it changed: a
 //! text set, a row created, placed or removed. Nothing is drawn again,
 //! so what a person is typing into, and where, stays as it is.
 //!
@@ -31,9 +32,11 @@ use anyhow::{Context, Result};
 use dialog_html::wire::{WireHost, WireOp};
 use dialog_html::{Fired, HtmlMount, Refused, SendError};
 use dialog_notation::apply::Writer;
-use dialog_notation::live::{Live, Watched};
+use dialog_notation::live::Live;
+use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::Mount;
 use dialog_notation::view::places::Places;
+use dialog_notation::view::shape::Subscription;
 use dialog_notation::{Analyzer, Checked, Step, Syntax, check, check_trees, stage};
 use dialog_repository::{Branch, Stack};
 
@@ -174,20 +177,20 @@ impl At {
 /// The view a page is, kept: the engine's maintenance of it, its mount,
 /// and the nodes it is drawn as.
 struct Kept {
-    watched: Watched,
+    leveled: Leveled,
     mount: Mount,
     html: HtmlMount<WireHost>,
 }
 
 impl Kept {
-    /// The view of `plan`, kept on `stack`, drawn from nothing.
-    fn new(stack: &Stack, plan: dialog_notation::Plan) -> Result<Self> {
-        let places = Places::of(&plan)?;
-        let given = plan.given.clone();
-        let mut watched = Live::over(stack.clone()).watch(plan, given)?;
-        let mount = Mount::new(watched.chains()?.to_vec())?;
+    /// The view `subscription` selects, kept on `stack`, drawn from
+    /// nothing.
+    fn new(stack: &Stack, subscription: &Subscription) -> Result<Self> {
+        let places = Places::shaped(&subscription.shaped, &dialog_html::policies())?;
+        let leveled = subscription.leveled(&Live::over(stack.clone()))?;
+        let mount = Mount::new(leveled.chains().to_vec())?;
         Ok(Self {
-            watched,
+            leveled,
             mount,
             html: HtmlMount::new(WireHost::new(), places)?,
         })
@@ -195,7 +198,7 @@ impl Kept {
 
     /// The ops of what changed since the last step.
     async fn step<E: Writer>(&mut self, env: &E) -> Result<Vec<WireOp>> {
-        let frame = self.watched.frame(env).await?;
+        let frame = self.leveled.poll(env).await?;
         let edits = self.mount.apply(frame)?;
         self.html.apply(&edits)?;
         Ok(self.html.host_mut().take())
@@ -207,7 +210,7 @@ pub struct Host {
     branch: Branch,
     stack: Stack,
     analyzer: Analyzer,
-    plan: dialog_notation::Plan,
+    subscription: Subscription,
     kept: Kept,
     nonce: u64,
     /// Every op of the stream, from its `Begin`.
@@ -280,31 +283,29 @@ impl Host {
         install: bool,
         env: &E,
     ) -> Result<Self> {
-        let mut analyzer = Analyzer::new()?
-            .with_policies(dialog_html::policies())
-            .with_view_plans();
+        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
         let checked = checked(&mut analyzer, document)?;
         if install {
             dialog_notation::apply(&branch, &checked, env).await?;
         }
         let stack = branch.stack().perform(env).await?;
-        let plans: Vec<dialog_notation::Plan> = checked
+        let selected: Vec<Subscription> = checked
             .steps()
             .iter()
             .filter_map(|step| match step {
-                Step::View(plan) => Some((**plan).clone()),
+                Step::Subscribed(subscription) => Some((**subscription).clone()),
                 _ => None,
             })
             .collect();
-        let [plan] = <[dialog_notation::Plan; 1]>::try_from(plans)
-            .map_err(|plans| HostError::Views(plans.len()))?;
-        let mut kept = Kept::new(&stack, plan.clone())?;
+        let [subscription] = <[Subscription; 1]>::try_from(selected)
+            .map_err(|selected| HostError::Views(selected.len()))?;
+        let mut kept = Kept::new(&stack, &subscription)?;
         let log = kept.step(env).await?;
         Ok(Host {
             branch,
             stack,
             analyzer,
-            plan,
+            subscription,
             kept,
             nonce: nonce(),
             drawn: log.len(),
@@ -443,7 +444,7 @@ impl Host {
         if spend(&mut self.faults.restart) {
             anyhow::bail!("a start failed, as a test asked");
         }
-        let mut kept = Kept::new(&self.stack, self.plan.clone())?;
+        let mut kept = Kept::new(&self.stack, &self.subscription)?;
         let log = kept.step(env).await?;
         Ok((kept, log))
     }

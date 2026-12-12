@@ -4,8 +4,9 @@
 ; haiku-todo.clj.
 
 ; The list shown. Its markup repeats a row for each task, `(... …)`, so
-; the view is two rules: one lists the rows by the position each task
-; sits at, and one draws the list around them, with no rows too.
+; the view is one rule kept as the shape of its value: a task's row is
+; told apart by the task, and stands at the position the task sits at,
+; so a task moved moves its row. The list is drawn with no rows too.
 (claim (:list/view {:html any}) {:the :app.list/view :cardinality :many})
 (view (?list :list/view {:html ?view})
   (?list :list/name ?name)
@@ -13,7 +14,8 @@
   (?todo :todo/title ?title :todo/status ?status)
   (?view = [:section [:h1 ?name]
              [:ul (... [:li [:span ?status] ?title
-                        [:button {:onclick (:todo/complete {:todo ?todo})} "Done"]])]]))
+                        [:button {:onclick (:todo/complete {:todo ?todo})} "Done"]]
+                       key: ?todo by: ?position)]]))
 
 ; Take the todo at a position off a list.
 (command (:todo/remove {:list entity :position text}) {:the :app.todo/remove})

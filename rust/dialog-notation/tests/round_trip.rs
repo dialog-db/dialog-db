@@ -476,7 +476,8 @@ fn it_reads_back_each_fixtures_rules_as_the_primitive_forms_they_were() -> Resul
         ("clear", CLEAR, 1),
         ("keyed", KEYED, 1),
         ("folded", FOLDED, 1),
-        ("haiku-list", &format!("{TODO}\n{LISTED}"), 7),
+        // Its view repeats, and is kept as a shape: no rule of it is stored.
+        ("haiku-list", &format!("{TODO}\n{LISTED}"), 5),
         ("records", RECORDS, 2),
     ] {
         let found = round_trip(text).map_err(|error| anyhow!("{name}: {error}"))?;

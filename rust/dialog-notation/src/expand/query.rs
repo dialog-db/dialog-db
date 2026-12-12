@@ -1375,8 +1375,7 @@ impl Expander {
     ) -> Result<Vec<Syntax>, Error> {
         // Conditions that bind no variable, about one entity they name by
         // its value, `(concept.sidebar cfg:sidebar top: _)`: a check of
-        // that entity, its row the entity alone. A view of a constant
-        // subject reads so (`phase/ask.rs`, `view_queries`).
+        // that entity, its row the entity alone.
         if columns.is_empty()
             && let Some(entity) = conditions.iter().find_map(|condition| {
                 match (condition.is_formula(), items(condition).first()) {

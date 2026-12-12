@@ -28,7 +28,10 @@ use thiserror::Error;
 
 use super::mount::{Chain, ChainId};
 use super::plan::{Place, Placed, Plan};
-use super::{Attribute, Element, Input, Node, Piece};
+use super::policy::{Policies, UI};
+use super::shape::{Shaped, unrepeated};
+use super::{Attribute, Element, Input, Node, Piece, template};
+use crate::syntax::Syntax;
 
 /// Where a hole of a row lands in an element of the row's markup.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,6 +111,12 @@ pub enum PlaceError {
         /// The place, by its index among the plan's places.
         place: usize,
     },
+    /// A shape whose value is no markup, `{:html [:ul …]}`.
+    #[error("{0} is kept as a shape whose value is no markup, `{{:html [:ul …]}}`")]
+    Unshaped(String),
+    /// A shape's markup that the renderer's policy refuses.
+    #[error("{0}")]
+    Template(String),
 }
 
 /// A view's repeats, each by its chain and level, and its chains as a
@@ -232,6 +241,94 @@ impl Places {
         })
     }
 
+    /// The places of a shape whose value is markup, `{:html [:ul (...
+    /// [:li ?title] key: ?item)]}`: the root's markup is the element
+    /// under `:html`, and each repeat in it is the place its row's
+    /// element stands at, read under the policy of [`UI`] in `policies`.
+    pub fn shaped(shaped: &Shaped, policies: &Policies) -> Result<Self, PlaceError> {
+        let Syntax::Map(entries) = &shaped.value else {
+            return Err(PlaceError::Unshaped(shaped.name.clone()));
+        };
+        // Where each part's row element stands in the template, counted
+        // as the shape counts its repeats.
+        let mut paths: Vec<Option<Vec<usize>>> = vec![None; shaped.parts.len()];
+        paths[0] = Some(Vec::new());
+        let mut count = 1;
+        let mut markup = None;
+        for (key, value) in entries {
+            let html = matches!(key, Syntax::Reference(name) if name == "html");
+            if html {
+                markup = Some(value);
+            }
+            locate(value, html.then(Vec::new), &mut count, &mut paths);
+        }
+        let markup = markup.ok_or_else(|| PlaceError::Unshaped(shaped.name.clone()))?;
+        let template = template(&unrepeated(markup), UI, policies)
+            .map_err(|error| PlaceError::Template(error.to_string()))?;
+        let owners = shaped.owners();
+        let path = |part: usize| {
+            paths[part].clone().ok_or_else(|| PlaceError::Unplaced {
+                place: part,
+                path: Vec::new(),
+            })
+        };
+        let mut repeats = BTreeMap::new();
+        for (part, shape) in shaped.parts.iter().enumerate() {
+            let at_path = path(part)?;
+            let markup = element_at(&template, &at_path)
+                .ok_or_else(|| PlaceError::Unplaced {
+                    place: part,
+                    path: at_path.clone(),
+                })?
+                .clone();
+            let (within, at, slot) = match shape.parent {
+                None => (None, Vec::new(), 0),
+                Some(parent) => {
+                    let above = path(parent)?;
+                    let below = at_path
+                        .strip_prefix(above.as_slice())
+                        .and_then(<[usize]>::split_last)
+                        .ok_or(PlaceError::Hanging { place: part })?;
+                    (Some(owners[parent].clone()), below.1.to_vec(), *below.0)
+                }
+            };
+            let cut = shape
+                .children
+                .iter()
+                .map(|child| {
+                    let inner = path(*child)?;
+                    inner
+                        .strip_prefix(at_path.as_slice())
+                        .map(<[usize]>::to_vec)
+                        .ok_or(PlaceError::Hanging { place: *child })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut holes = Vec::new();
+            collect(&markup, &mut Vec::new(), &cut, &mut holes);
+            repeats.insert(
+                owners[part].clone(),
+                Repeat {
+                    place: part,
+                    within,
+                    at,
+                    slot,
+                    markup,
+                    holes,
+                    nested: shape
+                        .children
+                        .iter()
+                        .map(|child| owners[*child].clone())
+                        .collect(),
+                },
+            );
+        }
+        Ok(Self {
+            chains: shaped.chains(),
+            repeats,
+            displays: std::collections::BTreeSet::from([UI.to_string()]),
+        })
+    }
+
     /// The displays the plan's templates were read under, each by its
     /// renderer's policy ([`Plan::displays`](crate::Plan)): a renderer
     /// draws only places whose every template its own policy read.
@@ -253,6 +350,63 @@ impl Places {
     /// Every repeat, by its chain and level.
     pub fn iter(&self) -> impl Iterator<Item = (&(ChainId, usize), &Repeat)> {
         self.repeats.iter()
+    }
+}
+
+/// Put in `paths` where the row element of each repeat in `tree` stands
+/// in the template, `element` the path of `tree` there where it is an
+/// element of the markup; the repeats counted from `count` in the order
+/// a [`Shaped`] counts its parts.
+fn locate(
+    tree: &Syntax,
+    element: Option<Vec<usize>>,
+    count: &mut usize,
+    paths: &mut Vec<Option<Vec<usize>>>,
+) {
+    match tree {
+        Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST) =>
+        {
+            if let Some(path) = paths.get_mut(*count) {
+                *path = element.clone();
+            }
+            *count += 1;
+            match operand.items.first() {
+                Some(row) => locate(row, element, count, paths),
+                None => operand
+                    .terms
+                    .iter()
+                    .filter(|(term, _)| *term != "key" && *term != "by")
+                    .for_each(|(_, value)| locate(value, None, count, paths)),
+            }
+        }
+        Syntax::Application(_, operand) => {
+            let mut names = Vec::new();
+            tree.variables(&mut names);
+            if !names.is_empty() {
+                operand
+                    .items
+                    .iter()
+                    .chain(operand.terms.values())
+                    .for_each(|item| locate(item, None, count, paths));
+            }
+        }
+        Syntax::Map(entries) => entries
+            .iter()
+            .for_each(|(_, value)| locate(value, None, count, paths)),
+        Syntax::Tuple(items) => {
+            let start = match items.get(1) {
+                Some(Syntax::Map(_)) => 2,
+                _ => 1,
+            };
+            for (index, item) in items.iter().enumerate() {
+                let child = element
+                    .as_ref()
+                    .filter(|_| index >= start)
+                    .map(|path| [path.as_slice(), &[index - start]].concat());
+                locate(item, child, count, paths);
+            }
+        }
+        _ => {}
     }
 }
 

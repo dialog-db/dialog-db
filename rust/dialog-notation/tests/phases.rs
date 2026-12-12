@@ -1288,9 +1288,8 @@ fn it_replaces_a_concepts_claim_when_an_edit_changes_a_members_type() -> Result<
 }
 
 /// A document in the agreed spelling may not claim, or write, a name
-/// the notation writes itself: a relation it derives, `dialog.n.c.…`,
-/// or the rows a repeating view folds, `:dialog.view/rows`. Each is
-/// refused as `Reserved`, and nothing of the document is declared: a
+/// the notation writes itself, a relation it derives, `dialog.n.c.…`,
+/// by a claim or by a command. Each is refused as `Reserved`, and nothing of the document is declared: a
 /// later document that reads the claim finds none.
 #[dialog_common::test]
 fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> Result<()> {
@@ -1305,16 +1304,9 @@ fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> R
             "x/y",
         ),
         (
-            r#"(claim (:view/rows any) {:the :dialog.view/rows :cardinality :one})
-               (assert (item:1 :view/rows "forged"))"#
-                .to_string(),
-            "dialog.view/rows",
-            "view/rows",
-        ),
-        (
-            r#"(command (:view/forge {:rows any}) {:the :dialog.view/rows})"#.to_string(),
-            "dialog.view/rows",
-            "view/forge",
+            format!("(command (:x/forge {{:rows any}}) {{:the :{DERIVED}}})"),
+            DERIVED,
+            "x/forge",
         ),
     ] {
         // The form that names it is refused as `Reserved`; a form that

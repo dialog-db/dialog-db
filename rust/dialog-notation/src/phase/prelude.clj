@@ -190,35 +190,16 @@
          :assert #{(refusal ?head "is no head of a concept: it is one relation of one subject, `(?t :todo/card {:title ?x})`")}
          :name   :concept})
 
-; A view whose markup repeats a part, `(... X)`, is two rules: one folds
-; a row of `X` for each match of the premises it repeats over into a
-; list, in the order of the key they read it at (or of the rows, where
-; none is keyed), and one draws the markup with that list where the
-; repeat stood, reading it as a list that may be missing, so that with
-; no rows the view is drawn with an empty one. The list is a fact of an
-; entity derived from the view's relation and its subject, so two views
-; of one subject keep theirs apart. `syntax/repeat` says which premises
-; are read once per row; the view it leaves is expanded by the rules
-; below.
+; A view whose markup repeats a part, `(... X)`, is the view whose head
+; holds its markup (`syntax/view`), each handler in it the event a page
+; posts: one rule, whose value is kept as its shape (`view/shape.rs`),
+; and expanded by the rules below.
 (deduce {:when   #{(expand (view (?subject ?relation ?value)
                              ... {?key ?attribute} ... ?premise))
-                   (:keyword ?relation)
-                   ({:head (?subject ?relation ?value) :body [... ?premise] :row ?row :rows ?rows}
-                    syntax/repeat
-                    {:each [... ?each] :rest [... ?rest] :markup ?markup :by ?by})}
-         :assert #{(syntax (all (claim (:dialog.view/rows any)
-                                  {:the :dialog.view/rows :cardinality :one})
-                                (deduce {:when   #{... ?each
-                                                   (?row = ?markup)
-                                                   ({:view ?relation :of ?subject} entity/from ?listed)}
-                                         :assert #{(?listed :dialog.view/rows (list ?row by: ?by))}})
-                                (view (?subject ?relation ?value)
-                                  ... {?key ?attribute}
-                                  ... ?rest
-                                  ({:view ?relation :of ?subject} entity/from ?listed)
-                                  (?listed :dialog.view/rows (option ?found))
-                                  (?none = [])
-                                  ({:source ?found :fallback ?none} coalesce ?rows))))}
+                   ({:head (?subject ?relation ?value) :body [... ?premise]}
+                    syntax/view
+                    {:head ?head :body [... ?rest]})}
+         :assert #{(syntax (view ?head ... {?key ?attribute} ... ?rest))}
          :name   :repeat})
 
 ; A view expands as a concept does: its markup is an `=` constraint

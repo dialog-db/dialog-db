@@ -63,11 +63,19 @@ What this changes for you:
   refused: a premise two repeats beside each other read, a repeat no
   premise reads, a variable a repeat and the value outside it join on, a
   `key:` or `by:` that names no variable, a root hole no premise binds.
+- A shape whose subject is a variable read only inside a repeat is
+  refused as `ShapeError::Unrooted`: its value would be one of each
+  row's subject.
+- A shape whose head's subject is a constant, `(rule (app:1 :app/page
+  {:html …}) …)`, is kept and selected for that subject alone.
+- A callee's variables put in a caller are renamed to names no author
+  writes (`?title[call1]`), so a caller's `?title-call1` stays its own.
+- `view::Places::shaped` gives the places of a shaped `{:html …}`
+  value, so `HtmlMount` keeps it.
 
 Why: a select's value and a subscription's changes to it are one thing,
 and the change is derived from the rule's shape, never by diffing two
-values. This is the first stage of the general design that replaces the
-view-specific plans.
+values. The view-specific plans are gone: a view is a shape too.
 
 ### A commit declaring a durable layer under a name no stack can open is refused
 
@@ -99,16 +107,17 @@ anything behind.
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025),
 [design/views/event-bindings.md, §1](./design/views/event-bindings.md#1-where-the-mapping-is-written-inline-in-the-handler-decided-built).
 
-An analyzer built `with_view_plans()` lowers each agreed `view` whose
-head says its markup alone, `(view (?s :todo/list {:html ?h}) … (?h =
-MARKUP))`, to a plan as well as to its rules. A `select` of that view
-alone compiles to `Step::View`, which `Live::watch`, the mount layer and
-`HtmlMount` keep: a change to the data gives the ops of what changed, a
-`Set`, a `Create` and `Place` of a new row, a `Remove`, and never the
-page drawn again. A view may read another view, which is placed where
-its markup stands, and holds at most one repeat, `(... X)`, whose rows
-are known by the key of its first keyed read, or the entity of its
-first read.
+A `view` whose markup repeats, `(view (?s :todo/list {:html ?h}) …
+(?h = MARKUP))`, is sugar for a rule whose head holds the markup:
+`(rule (?s :todo/list {:html MARKUP}) …)`, kept as a shape (see the
+entry above). A `select` of it compiles to `Step::Subscribed`, and
+`Subscription::leveled`, `view::Places::shaped` and `HtmlMount` keep
+it: a change to the data gives the ops of what changed, a `Set`, a
+`Create` and `Place` of a new row, a `Move` of a row whose order
+changed, a `Remove`, and never the page drawn again. A view whose
+markup places another such view's is a call: the callee's markup and
+premises are put in where it stands. A view with no repeat is a value
+as before.
 
 A handler in its markup is keyed as HTML spells events, `:onclick`,
 `:onchange`, `:onsubmit`, and is a send of a declared command or an
@@ -130,9 +139,17 @@ the keeper to check and stage.
 
 What this changes for you:
 
-- Opt in with `Analyzer::with_view_plans()`, and watch the plan with
-  `Live::watch(plan.clone(), plan.given.clone())`. Without it nothing
-  changes.
+- Breaking: `Analyzer::with_view_plans()` is gone, and with it the
+  lowering of a view to a plan: a select of a view no longer compiles
+  to `Step::View`. A view whose markup repeats is a shape for every
+  analyzer: no rule of it is stored, staging it says `Did::Shaped`, and
+  its select is `Step::Subscribed`. Keep it with `Subscription::leveled` and draw it
+  with `Places::shaped(&shaped, &policies)`.
+- Breaking: the `:dialog.view/rows` fold a repeating view expanded to,
+  and the `syntax/repeat` formula, are gone; the prelude's `view` rule
+  calls `syntax/view`, which puts the markup in the rule's head.
+- A handler names a command a document declares: a send of any other
+  is refused where the view is defined, after every claim is read.
 - Breaking: `view::Event` and `dialog_html::Binding` carry
   `prevent_default` and `stop_propagation`, which the page applier
   honours. A struct literal of `view::Event` outside the notation no
@@ -157,17 +174,30 @@ What this changes for you:
   from a host's stream that sends one request at a time, each from where
   the last answer left it: two events of one turn are never refused as
   behind, and a page is never drawn again for them.
-- On the value path, a view's markup read as a value, a handler that
-  reads its event or gives options binds nothing, and nothing says so.
-  Read such a view through its plan.
-- Limits: one repeat per view, a head of `{:html ?h}` alone, and no
-  call that only filters.
-- What a replica stores and syncs is unchanged.
+- `HtmlMount` stands a repeat's rows in the order the mount places them
+  (`Place`'s `after`), and a `Move` stands the row and the lists in it
+  again where it goes.
+- Limits: a view that reads two repeats side by side over shared
+  premises is refused as crossed, and a call that only filters is
+  refused as unsupported.
+- Breaking for what a replica stores: a repeating view's rules are no
+  longer stored (see Compatibility and migration).
 
 Why: the agreed views were drawn whole on every change, which loses
 focus and caret in what a person is typing into; and a handler could
 not read what was typed. The maintainer decided the inline form on
-2026-12-02.
+2026-12-02. A view is sugar for a rule so that one path, the shape, keeps every
+value that repeats, and a view gains nothing a rule lacks.
+
+#### Compatibility and migration
+
+- A document an older release installed holds, for a view whose markup
+  repeats, its rules and the `:dialog.view/rows` facts of its fold.
+  This release neither reads nor rewrites them: the view is kept from
+  its source as a shape. Install the document again with this release;
+  the old rules stay in the branch unread. An older release cannot read
+  a view this release keeps, because nothing of it is stored. An
+  embedder has nothing to run.
 
 ### A rule names the durable memory layer of a typed name, `layer/memory`
 

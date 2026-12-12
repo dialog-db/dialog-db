@@ -1880,10 +1880,6 @@ pub struct Expander {
     prelude_read: bool,
     /// What each display's renderer accepts of a view's template.
     pub(crate) policies: crate::view::policy::Policies,
-    /// Whether a view of the agreed spelling is kept as a plan: laid out
-    /// by queries, and a select of it alone compiled to its plan
-    /// ([`crate::Analyzer::with_view_plans`]).
-    pub(crate) view_plans: bool,
 }
 
 impl Expander {
@@ -2156,12 +2152,8 @@ impl Expander {
                 false => tree.clone(),
             })
             .collect();
-        let relations = crate::phase::document::read(
-            &unskipped,
-            &mut self.relations,
-            &mut self.agreed,
-            self.view_plans,
-        );
+        let relations =
+            crate::phase::document::read(&unskipped, &mut self.relations, &mut self.agreed);
         let as_written = trees;
         let trees = relations.trees.clone();
         self.documents += 1;
@@ -2191,11 +2183,6 @@ impl Expander {
         let first_use = trees.iter().position(|tree| !core(tree));
         let rank = |at: usize| {
             let tree = &trees[at];
-            // A query a view is laid out by is defined before what asks
-            // it.
-            if relations.lowered.contains_key(&at) {
-                return 1;
-            }
             match tree.applies() {
                 Some("concept") => 0,
                 Some("rule")
@@ -2275,13 +2262,10 @@ impl Expander {
                 // the notation's, a parameter name of another domain or
                 // one too long, and not the engine's reads.
                 let written = match relations.rewritten.contains(&at) {
-                    true => {
-                        let origin = relations.lowered.get(&at).copied().unwrap_or(at);
-                        match as_written.get(origin) {
-                            Some(written) => self.held(written),
-                            None => Ok(()),
-                        }
-                    }
+                    true => match as_written.get(at) {
+                        Some(written) => self.held(written),
+                        None => Ok(()),
+                    },
                     false => self.written(tree),
                 };
                 let expanded = written
@@ -2379,16 +2363,6 @@ impl Expander {
         diagnostics.extend(self.superseded_queries(&trees, &forgotten));
         diagnostics.extend(self.diagnose());
         diagnostics.extend(self.unconcluded(reads, &trees));
-        // What is said of a query a view is laid out by is said of the
-        // view: the author wrote no such query.
-        for diagnostic in &mut diagnostics {
-            if let Some(Segment::Item(at)) = diagnostic.path.first()
-                && let Some(origin) = relations.lowered.get(at)
-            {
-                diagnostic.path = vec![Segment::Item(*origin)];
-                diagnostic.form = as_written.get(*origin).cloned();
-            }
-        }
         (primitives, diagnostics)
     }
 
@@ -5890,7 +5864,7 @@ mod tests {
             ("print.rs", include_str!("print.rs")),
             ("phase.rs", include_str!("phase.rs")),
             ("phase/ask.rs", include_str!("phase/ask.rs")),
-            ("phase/ask/view.rs", include_str!("phase/ask/view.rs")),
+            ("phase/view.rs", include_str!("phase/view.rs")),
             ("phase/claim.rs", include_str!("phase/claim.rs")),
             ("phase/compile.rs", include_str!("phase/compile.rs")),
             ("phase/core.rs", include_str!("phase/core.rs")),
