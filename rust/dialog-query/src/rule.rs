@@ -267,6 +267,10 @@ thread_local! {
     /// How many times this thread planned a canonical spelling as one a
     /// body stores (see [`Spelling::Stored`]).
     static STORED_PLANS: Cell<usize> = const { Cell::new(0) };
+    /// Whether this thread's compiles add to a rule's working spelling a
+    /// negation reading variables nothing binds (see
+    /// [`with_unplannable_spelling`]).
+    static UNPLANNABLE_SPELLING: Cell<bool> = const { Cell::new(false) };
 }
 
 /// How many times this thread planned a canonical spelling as one a body
@@ -274,6 +278,49 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn stored_plans() -> usize {
     STORED_PLANS.with(Cell::get)
+}
+
+/// Runs `compile` with every rule's working spelling given a negation
+/// that reads variables nothing binds, after the authored spelling has
+/// planned: the shape a canonicalisation bug once gave a negated premise
+/// (#974), which no canonicalisation in this release produces. It lets a
+/// test reach the refusal of a spelling that does not plan.
+#[cfg(test)]
+pub(crate) fn with_unplannable_spelling<R>(compile: impl FnOnce() -> R) -> R {
+    UNPLANNABLE_SPELLING.with(|flag| flag.set(true));
+    let result = compile();
+    UNPLANNABLE_SPELLING.with(|flag| flag.set(false));
+    result
+}
+
+/// `canonical`, under [`with_unplannable_spelling`], with its first
+/// asserted premise negated over variables of its own.
+#[cfg(test)]
+fn spoiled(mut canonical: canonical::Canonical) -> Result<canonical::Canonical, TypeError> {
+    if !UNPLANNABLE_SPELLING.with(Cell::get) {
+        return Ok(canonical);
+    }
+    let first: Vec<Premise> = canonical
+        .premises
+        .iter()
+        .find(|premise| matches!(premise, Premise::Assert(_)))
+        .cloned()
+        .into_iter()
+        .collect();
+    if !first.is_empty() {
+        let unbound: deductive::rename::Rename = deductive::rename::variables(&first)
+            .into_iter()
+            .map(|variable| (variable.clone(), format!("{variable}_unbound")))
+            .collect();
+        for premise in deductive::rename::rename_premises(&first, &unbound)? {
+            if let Premise::Assert(proposition) = premise {
+                canonical
+                    .premises
+                    .push(Premise::Unless(Negation::not(proposition)));
+            }
+        }
+    }
+    Ok(canonical)
 }
 
 fn compile_rule_as<T: Compile>(
@@ -521,6 +568,8 @@ fn compile_rule_as<T: Compile>(
             })
             .collect::<Vec<_>>(),
     )?;
+    #[cfg(test)]
+    let canonical = spoiled(canonical)?;
     let respelled = canonical.premises != analysis.premises;
     let authored = Authored {
         premises: analysis.premises,
