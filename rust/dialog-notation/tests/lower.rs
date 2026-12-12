@@ -1,11 +1,10 @@
 //! A view's chains lowered to the engine's nested folds: each chain a
-//! line of levels, each level grouped by the keys of its place and every
-//! place above, and a chain deeper than the cap refused by a typed error
-//! naming the view and the cap.
+//! line of levels, to any depth, each level grouped by the keys of its
+//! place and every place above.
 
 use anyhow::Result;
 use dialog_notation::view::lower::{
-    DEPTH, LowerError, Nested, collected, column, grouped, level_query, lines, nest,
+    LowerError, Nested, collected, column, grouped, level_query, lines, nest,
 };
 use dialog_notation::{Analyzer, Plan, Step, compile_with, parse};
 use dialog_query::Application;
@@ -162,48 +161,25 @@ fn it_refuses_levels_and_queries_of_another_number() -> Result<()> {
     Ok(())
 }
 
-/// A line of [`DEPTH`] levels nests into the deepest fold `nest` builds.
+/// A line nests to its own depth, whatever it is: there is no deepest
+/// fold `nest` builds.
 #[dialog_common::test]
-fn it_nests_a_line_as_deep_as_the_cap() -> Result<()> {
-    let plan = plan_of(&tree(DEPTH))?;
-    let [line] = lines(&plan)?
-        .try_into()
-        .map_err(|lines| anyhow::anyhow!("{lines:?}"))?;
-    assert_eq!(line.levels.len(), DEPTH);
-    let queries = line
-        .levels
-        .iter()
-        .map(|level| Ok(level_query(&plan, level.layer, None)?))
-        .collect::<Result<Vec<_>>>()?;
-    assert!(matches!(
-        nest("tree/level-1", &line.levels, &queries)?,
-        Nested::Four(_)
-    ));
-    Ok(())
-}
-
-/// A line one level deeper than the cap is refused, naming the view, its
-/// depth and the cap.
-#[dialog_common::test]
-fn it_refuses_a_line_deeper_than_the_cap() -> Result<()> {
-    let plan = plan_of(&tree(DEPTH + 1))?;
-    let [line] = lines(&plan)?
-        .try_into()
-        .map_err(|lines| anyhow::anyhow!("{lines:?}"))?;
-    let queries = line
-        .levels
-        .iter()
-        .map(|level| Ok(level_query(&plan, level.layer, None)?))
-        .collect::<Result<Vec<_>>>()?;
-    let refused = nest("tree/level-1", &line.levels, &queries);
-    assert!(
-        matches!(
-            &refused,
-            Err(LowerError::Deep { view, depth, cap })
-                if view == "tree/level-1" && *depth == DEPTH + 1 && *cap == DEPTH
-        ),
-        "{refused:?}"
-    );
+fn it_nests_a_line_of_any_depth() -> Result<()> {
+    for depth in [1, 2, 4, 7] {
+        let plan = plan_of(&tree(depth))?;
+        let [line] = lines(&plan)?
+            .try_into()
+            .map_err(|lines| anyhow::anyhow!("{lines:?}"))?;
+        assert_eq!(line.levels.len(), depth);
+        let queries = line
+            .levels
+            .iter()
+            .map(|level| Ok(level_query(&plan, level.layer, None)?))
+            .collect::<Result<Vec<_>>>()?;
+        let nested = nest("tree/level-1", &line.levels, &queries)?;
+        assert_eq!(nested.depth(), depth);
+        assert_eq!(matches!(nested, Nested::One(_)), depth == 1);
+    }
     Ok(())
 }
 

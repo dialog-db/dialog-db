@@ -6580,7 +6580,7 @@ mod sequence_tests;
 
 mod fold;
 pub use fold::{
-    FoldInput, FoldSubscription, LevelBatch, LevelBroadcast, LevelChange, LevelCounts, LevelNode,
-    LevelRefused, LevelReplica, LevelRow, LevelSnapshot, LevelSubscription, Lifted, Lineage,
-    NestedFoldSubscription, RowKey, Standing,
+    DeepSubscription, FoldInput, FoldSubscription, LevelBatch, LevelBroadcast, LevelChange,
+    LevelCounts, LevelNode, LevelRefused, LevelReplica, LevelRow, LevelSnapshot, LevelSubscription,
+    Lifted, Lineage, NestedFoldSubscription, RowKey, Standing,
 };

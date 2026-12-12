@@ -1,6 +1,7 @@
 //! Query trait for polymorphic querying across different store types
 
 mod application;
+mod deep;
 mod delta;
 mod fold;
 mod hash;
@@ -8,6 +9,7 @@ mod output;
 mod premises;
 
 pub use application::*;
+pub use deep::Deep;
 pub use delta::Delta;
 pub use fold::{Fold, FoldConclusion};
 pub use hash::*;

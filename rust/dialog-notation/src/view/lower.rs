@@ -11,16 +11,15 @@
 //! projection of the level below. Two chains that share
 //! levels fold those levels once each: the engine shares no prefix.
 //!
-//! A fold's depth is its type, so a line is built by [`nest`] into one of
-//! [`DEPTH`] concrete types and a deeper view is refused with
-//! [`LowerError::Deep`]. The cap is temporary: it goes when the engine
-//! has a level type whose depth is set at run time, and `nest` is then
-//! the one function to replace.
+//! A line of any depth is built by [`nest`]: one level is a [`Fold`] of
+//! its rows' query over itself, and a deeper line a fold over a [`Deep`],
+//! the engine's nested fold whose depth is set at run time.
 
 use std::collections::BTreeSet;
 
 use dialog_corpus::Value;
 use dialog_query::constraint::Equality;
+use dialog_query::query::Deep;
 use dialog_query::query::PremiseQuery;
 use dialog_query::reduce::{Aggregator, Reduce, ReduceEntry};
 use dialog_query::{
@@ -32,9 +31,6 @@ use super::mount::Chain;
 use super::places::{PlaceError, Places};
 use super::plan::{Layered, Plan, column_variable};
 use crate::{Error, data};
-
-/// The deepest line [`nest`] builds: the number of fold types it knows.
-pub const DEPTH: usize = 4;
 
 /// A hole of a level's row: its field, the place of the element it
 /// lands in, and how many places below the row's own that element is.
@@ -75,19 +71,6 @@ pub struct Line {
 /// Why a view is not lowered.
 #[derive(Debug, Error)]
 pub enum LowerError {
-    /// A chain is deeper than [`nest`] builds.
-    #[error(
-        "the view {view} has a chain of {depth} levels, and a view is kept for at most {cap} \
-         until the engine takes a depth set at run time"
-    )]
-    Deep {
-        /// The view.
-        view: String,
-        /// How many levels the chain has.
-        depth: usize,
-        /// The most [`nest`] builds, [`DEPTH`].
-        cap: usize,
-    },
     /// A chain's levels and the queries of their rows differ in number: a
     /// caller's bug, never truncated.
     #[error("the view {view} has {levels} levels and was given {queries} queries of their rows")]
@@ -402,26 +385,14 @@ pub fn projection(levels: &[Level], depth: usize) -> Result<MapPattern, String> 
     .map_err(|error| error.to_string())
 }
 
-/// A fold of one level over `I`, its rows' query `Q`.
-pub type Over<Q, I> = Fold<Q, I>;
-/// Two levels.
-pub type Two<Q> = Over<Q, Over<Q, Q>>;
-/// Three levels.
-pub type Three<Q> = Over<Q, Two<Q>>;
-/// Four levels.
-pub type Four<Q> = Over<Q, Three<Q>>;
-
-/// A chain's nested fold, by its depth.
+/// A chain's nested fold: one level, or a level over the levels below
+/// it, to any depth.
 #[derive(Clone, Debug)]
 pub enum Nested<Q> {
     /// One level.
     One(Fold<Q, Q>),
-    /// Two levels.
-    Two(Two<Q>),
-    /// Three levels.
-    Three(Three<Q>),
-    /// Four levels.
-    Four(Four<Q>),
+    /// A level over the levels below it.
+    Deep(Fold<Q, Deep<Q>>),
 }
 
 impl<Q> Nested<Q> {
@@ -429,9 +400,7 @@ impl<Q> Nested<Q> {
     pub fn depth(&self) -> usize {
         match self {
             Nested::One(_) => 1,
-            Nested::Two(_) => 2,
-            Nested::Three(_) => 3,
-            Nested::Four(_) => 4,
+            Nested::Deep(fold) => 1 + fold.inputs().depth(),
         }
     }
 }
@@ -457,9 +426,7 @@ fn level<Q: Application, I>(
 }
 
 /// A chain's nested fold: `queries` gives each level's rows, the root's
-/// first, and is as long as `levels`. A chain deeper than [`DEPTH`] is
-/// refused. The one function to replace when the engine takes a depth
-/// set at run time.
+/// first, and is as long as `levels`, of any depth.
 pub fn nest<Q: Application + Clone>(
     view: &str,
     levels: &[Level],
@@ -472,43 +439,20 @@ pub fn nest<Q: Application + Clone>(
             queries: queries.len(),
         });
     }
-    let depth = levels.len();
     let at = |depth: usize| queries[depth].clone();
-    let leaf = |depth: usize| level(view, levels, depth, at(depth), at(depth));
-    Ok(match depth {
-        0 => {
-            return Err(LowerError::Empty {
-                view: view.to_string(),
-            });
-        }
-        1 => Nested::One(leaf(0)?),
-        2 => Nested::Two(level(view, levels, 0, at(0), leaf(1)?)?),
-        3 => Nested::Three(level(
-            view,
-            levels,
-            0,
-            at(0),
-            level(view, levels, 1, at(1), leaf(2)?)?,
-        )?),
-        4 => Nested::Four(level(
-            view,
-            levels,
-            0,
-            at(0),
-            level(
-                view,
-                levels,
-                1,
-                at(1),
-                level(view, levels, 2, at(2), leaf(3)?)?,
-            )?,
-        )?),
-        depth => {
-            return Err(LowerError::Deep {
-                view: view.to_string(),
-                depth,
-                cap: DEPTH,
-            });
-        }
-    })
+    let Some(last) = levels.len().checked_sub(1) else {
+        return Err(LowerError::Empty {
+            view: view.to_string(),
+        });
+    };
+    let leaf = level(view, levels, last, at(last), at(last))?;
+    if last == 0 {
+        return Ok(Nested::One(leaf));
+    }
+    // From the innermost level out: each a fold over the ones below.
+    let mut below = Deep::One(leaf);
+    for depth in (1..last).rev() {
+        below = Deep::More(Box::new(level(view, levels, depth, at(depth), below)?));
+    }
+    Ok(Nested::Deep(level(view, levels, 0, at(0), below)?))
 }

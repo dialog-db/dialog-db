@@ -366,18 +366,14 @@ per target. No step is built yet.
   - **The engine API is on `main`, 2026-12-01** (`f19b9e4`, #939:
     `Branch::subscribe_levels`, `LevelReplica`, lineages, `stamp()`).
     It reaches this branch through `feat/notation-poc`.
-  - **A view is kept at most 4 levels deep: temporary slack.** A nested
-    fold's depth is its type (`Fold<A, Fold<B, …>>`), and a view's depth
-    is known only once its document is read.
-    - `view::lower::nest` builds one of four concrete fold types and
-      refuses a deeper chain with `LowerError::Deep { view, depth, cap }`.
-      The coordinator decided this as option (a).
-    - Pinned by `it_nests_a_line_as_deep_as_the_cap` and
-      `it_refuses_a_line_deeper_than_the_cap`, in
-      `rust/dialog-notation/tests/lower.rs`.
-    - **It goes when the engine has a level type whose depth is set at
-      run time** (option (b), the engine worker's to size). `nest` is the
-      one function to replace.
+  - **A view is kept to any depth (2026-12-12).** It was kept at most 4
+    levels deep, a nested fold's depth being its type. The engine now
+    has `dialog_query::query::Deep`, folds nested to a depth set at run
+    time, kept by `DeepSubscription` (`dialog-repository`), and
+    `view::lower::nest` builds a line of any depth over it. Pinned by
+    `it_nests_a_line_of_any_depth` (`tests/lower.rs`) and
+    `it_keeps_a_structure_six_levels_deep_as_its_rule_means_it`
+    (`tests/conformance.rs`).
   - **Done without the engine API:**
     - `view::lower::lines`, the mapping from places to levels, moved out
       of the adapter;
@@ -433,11 +429,6 @@ per target. No step is built yet.
   - Closed by lowering a count as a `count` aggregate of the level that
     shows it, over the counted read as a level that is folded and not
     shown.
-- **A chain is at most 4 levels deep** (`view::lower::DEPTH`), because
-  a nested fold's depth is its type. Every fixture view is within it:
-  the deepest is 3, `table/directory`. Closed by an engine level type
-  whose depth is set at run time; `nest` is the one function to
-  replace.
 - **Numbers read through a layer and through a level differ as Rust
   values.** A layer's own query reports its row as one record, which
   holds a stored integer `10` as the natural `UnsignedInt(10)`; a level

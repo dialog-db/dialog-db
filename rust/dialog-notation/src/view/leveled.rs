@@ -25,26 +25,25 @@
 //!   key above the fold's rows.
 
 use dialog_corpus::Value;
-use dialog_query::Fold;
+use dialog_query::query::Deep;
 use dialog_query::query::PremiseQuery;
 use dialog_repository::{
     LevelBroadcast, LevelChange as Changed, LevelNode, LevelReplica, LevelRow as Folded,
     LevelSnapshot as Folding, LevelSubscription, RowKey as FoldKey,
 };
 
-use super::lower::{self, Level, Line, LowerError, Nested, column, keyed_level_query, lines, nest};
+use super::lower::{Level, Line, LowerError, Nested, column, keyed_level_query, lines, nest};
 use super::mount::{
     Broadcast, Chain, Frame, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, RowKey,
 };
 use super::plan::{Layered, Plan};
 use crate::live::{Live, LiveError, Reader};
 
-/// A level subscription of a chain's nested fold, by its depth.
+/// A level subscription of a chain's nested fold: one level, or a level
+/// over the levels below it, to any depth.
 enum Standing {
     One(Box<LevelSubscription<PremiseQuery, PremiseQuery>>),
-    Two(Box<LevelSubscription<PremiseQuery, Fold<PremiseQuery, PremiseQuery>>>),
-    Three(Box<LevelSubscription<PremiseQuery, lower::Two<PremiseQuery>>>),
-    Four(Box<LevelSubscription<PremiseQuery, lower::Three<PremiseQuery>>>),
+    Deep(Box<LevelSubscription<PremiseQuery, Deep<PremiseQuery>>>),
 }
 
 /// A level subscription of a chain's nested fold, over `live`'s stack
@@ -63,9 +62,7 @@ macro_rules! each {
     ($standing:expr, $subscription:ident => $then:expr) => {
         match $standing {
             Standing::One($subscription) => $then,
-            Standing::Two($subscription) => $then,
-            Standing::Three($subscription) => $then,
-            Standing::Four($subscription) => $then,
+            Standing::Deep($subscription) => $then,
         }
     };
 }
@@ -171,9 +168,7 @@ impl Leveled {
             let folded = &line.levels[usize::from(once)..];
             let standing = match nest(view, folded, &queries)? {
                 Nested::One(fold) => Standing::One(Box::new(levels!(live, fold))),
-                Nested::Two(fold) => Standing::Two(Box::new(levels!(live, fold))),
-                Nested::Three(fold) => Standing::Three(Box::new(levels!(live, fold))),
-                Nested::Four(fold) => Standing::Four(Box::new(levels!(live, fold))),
+                Nested::Deep(fold) => Standing::Deep(Box::new(levels!(live, fold))),
             };
             kept.push(Kept {
                 view: view.to_string(),

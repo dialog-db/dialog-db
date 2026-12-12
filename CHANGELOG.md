@@ -72,6 +72,12 @@ What this changes for you:
   the rows of two repeats beside each other (`Crossed`), a `key:` or
   `by:` that names no variable (`Malformed`), and a variable a row shows,
   keys or orders by that no premise of it or above it binds (`Unbound`).
+- A shape nests to any depth. Before, a chain deeper than four levels
+  was refused with `LowerError::Deep` when it was selected. Breaking:
+  `LowerError::Deep`, `view::lower::DEPTH` and the fold aliases `Two`,
+  `Three`, `Four` are gone, and `Nested` is `One` or `Deep`, over the
+  engine's new `dialog_query::query::Deep`, folds nested to a depth set
+  at run time, which `dialog_repository::DeepSubscription` keeps.
 - A shape whose subject is a variable read only inside a repeat is
   refused as `ShapeError::Unrooted`: its value would be one of each
   row's subject.

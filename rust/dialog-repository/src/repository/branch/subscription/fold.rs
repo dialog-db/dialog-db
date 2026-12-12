@@ -949,6 +949,9 @@ where
     }
 }
 
+mod deep;
+pub use deep::DeepSubscription;
+
 mod levels;
 pub use levels::{
     LevelBatch, LevelBroadcast, LevelChange, LevelCounts, LevelNode, LevelRefused, LevelReplica,
