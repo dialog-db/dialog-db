@@ -210,7 +210,7 @@ pub(crate) fn compile_rule<T: Compile>(
         return Err(TypeError::ReduceInOpenRule { rule });
     }
     if !reduce.is_empty() {
-        return compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Now, None);
+        return compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Stored, None);
     }
     concluding::<T>(conclusion, Polarity::Assert, premises)
 }
@@ -238,19 +238,32 @@ pub(crate) fn compile_writes<T: Compile>(
     writes: Writes,
     premises: Vec<Premise>,
 ) -> Result<T, TypeError> {
+    compile_writes_as::<T>(conclusion, writes, premises, Spelling::Stored)
+}
+
+/// [`compile_writes`] for a rule the engine rebuilds while it reads (one
+/// whose premises it rewrote): no body stores it, so its spelling is not
+/// planned as a stored one (see [`Spelling::Now`]).
+pub(crate) fn compile_writes_internal<T: Compile>(
+    writes: Writes,
+    premises: Vec<Premise>,
+) -> Result<T, TypeError> {
+    compile_writes_as::<T>(None, writes, premises, Spelling::Now)
+}
+
+fn compile_writes_as<T: Compile>(
+    conclusion: Option<ConceptDescriptor>,
+    writes: Writes,
+    premises: Vec<Premise>,
+    spelling: Spelling,
+) -> Result<T, TypeError> {
     writes.check(T::KIND)?;
     if writes.folds() {
-        return compile_folding::<T>(writes, premises);
+        return compile_folding::<T>(writes, premises, spelling);
     }
     if writes.subject().is_none() {
         let view = writes.view();
-        return compile_rule_as::<T>(
-            view,
-            premises,
-            Vec::new(),
-            Spelling::Now,
-            Some((writes, false)),
-        );
+        return compile_rule_as::<T>(view, premises, Vec::new(), spelling, Some((writes, false)));
     }
     // The entity becomes `this` and each key its value's key operand; a
     // variable already named so moves aside.
@@ -286,7 +299,7 @@ pub(crate) fn compile_writes<T: Compile>(
                     view,
                     premises,
                     Vec::new(),
-                    Spelling::Now,
+                    spelling,
                     Some((writes, false)),
                 );
             }
@@ -296,7 +309,7 @@ pub(crate) fn compile_writes<T: Compile>(
         conclusion,
         premises,
         Vec::new(),
-        Spelling::Now,
+        spelling,
         Some((writes, true)),
     )
 }
@@ -311,7 +324,11 @@ pub(crate) fn compile_writes<T: Compile>(
 /// Only a deduction folds, every write about one entity: a group is
 /// the matches that agree on what the head writes, besides the folded
 /// values, and an induction writes per match.
-fn compile_folding<T: Compile>(writes: Writes, premises: Vec<Premise>) -> Result<T, TypeError> {
+fn compile_folding<T: Compile>(
+    writes: Writes,
+    premises: Vec<Premise>,
+    spelling: Spelling,
+) -> Result<T, TypeError> {
     let first = || {
         writes
             .iter()
@@ -359,20 +376,22 @@ fn compile_folding<T: Compile>(writes: Writes, premises: Vec<Premise>) -> Result
     let conclusion = unfolded
         .concept()
         .expect("a head of one subject is a concept's")?;
-    compile_rule_as::<T>(
-        conclusion,
-        premises,
-        reduce,
-        Spelling::Now,
-        Some((writes, true)),
-    )
+    compile_rule_as::<T>(conclusion, premises, reduce, spelling, Some((writes, true)))
 }
 
-/// When a compiled rule takes its canonical spelling.
+/// When a compiled rule takes its canonical spelling, and whether that
+/// spelling is one a body may store.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Spelling {
-    /// As it compiles: a rule its writer compiles, whose identity
-    /// everything keyed by it asks for.
+    /// As it compiles, for a rule its writer compiles: one a commit
+    /// stores, or one decoded from a stored body. Its canonical spelling
+    /// is what the body holds, so it is planned as the reader will plan
+    /// it.
+    Stored,
+    /// As it compiles, for a rule the engine writes for itself while it
+    /// reads (a covering, selecting or respelled rule, a head split
+    /// from a source): its identity is asked for, but no body stores
+    /// it, so its spelling is not planned as a stored one.
     Now,
     /// On first ask: a rule the engine writes for itself, built for
     /// every concept a query reads and rarely stored.
@@ -414,6 +433,70 @@ pub(crate) fn compile_concept<T: Compile>(
     reduce: Vec<(String, ReduceSpec)>,
 ) -> Result<T, TypeError> {
     compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Deferred, None)
+}
+
+#[cfg(test)]
+use std::cell::Cell;
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread planned a canonical spelling as one a
+    /// body stores (see [`Spelling::Stored`]).
+    static STORED_PLANS: Cell<usize> = const { Cell::new(0) };
+    /// Whether this thread's compiles add to a rule's working spelling a
+    /// negation reading variables nothing binds (see
+    /// [`with_unplannable_spelling`]).
+    static UNPLANNABLE_SPELLING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// How many times this thread planned a canonical spelling as one a body
+/// stores.
+#[cfg(test)]
+pub(crate) fn stored_plans() -> usize {
+    STORED_PLANS.with(Cell::get)
+}
+
+/// Runs `compile` with every rule's working spelling given a negation
+/// that reads variables nothing binds, after the authored spelling has
+/// planned: the shape a canonicalisation bug once gave a negated premise
+/// (#974), which no canonicalisation in this release produces. It lets a
+/// test reach the refusal of a spelling that does not plan.
+#[cfg(test)]
+pub(crate) fn with_unplannable_spelling<R>(compile: impl FnOnce() -> R) -> R {
+    UNPLANNABLE_SPELLING.with(|flag| flag.set(true));
+    let result = compile();
+    UNPLANNABLE_SPELLING.with(|flag| flag.set(false));
+    result
+}
+
+/// `canonical`, under [`with_unplannable_spelling`], with its first
+/// asserted premise negated over variables of its own.
+#[cfg(test)]
+fn spoiled(mut canonical: canonical::Canonical) -> Result<canonical::Canonical, TypeError> {
+    if !UNPLANNABLE_SPELLING.with(Cell::get) {
+        return Ok(canonical);
+    }
+    let first: Vec<Premise> = canonical
+        .premises
+        .iter()
+        .find(|premise| matches!(premise, Premise::Assert(_)))
+        .cloned()
+        .into_iter()
+        .collect();
+    if !first.is_empty() {
+        let unbound: deductive::rename::Rename = deductive::rename::variables(&first)
+            .into_iter()
+            .map(|variable| (variable.clone(), format!("{variable}_unbound")))
+            .collect();
+        for premise in deductive::rename::rename_premises(&first, &unbound)? {
+            if let Premise::Assert(proposition) = premise {
+                canonical
+                    .premises
+                    .push(Premise::Unless(Negation::not(proposition)));
+            }
+        }
+    }
+    Ok(canonical)
 }
 
 /// The shared pipeline. `head` is the rule's set of writes and whether
@@ -805,6 +888,8 @@ fn compile_rule_as<T: Compile>(
                 .collect::<Vec<_>>(),
         )?,
     };
+    #[cfg(test)]
+    let canonical = spoiled(canonical)?;
     let respelled = canonical.premises != spelled;
     let kept = written.is_some();
     let authored = Authored {
@@ -839,9 +924,15 @@ fn compile_rule_as<T: Compile>(
         // The body stores the canonical spelling, and reading it back
         // plans it: one that does not plan (a variable a negation reads
         // and nothing binds, say) is refused here with the error the
-        // reader would give, rather than stored and found unreadable.
-        Planner::with_types(analysis.premises.clone(), analysis.types.clone())
-            .plan(&Environment::new())?;
+        // reader would give, rather than stored and found unreadable. A
+        // rule the engine builds while it reads is never stored, so it
+        // does not pay for this plan on every read.
+        if spelling == Spelling::Stored {
+            #[cfg(test)]
+            STORED_PLANS.with(|count| count.set(count.get() + 1));
+            Planner::with_types(analysis.premises.clone(), analysis.types.clone())
+                .plan(&Environment::new())?;
+        }
     }
     if respelled || kept {
         analysis.authored = Some(Arc::new(authored));

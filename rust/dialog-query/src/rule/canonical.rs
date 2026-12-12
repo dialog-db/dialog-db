@@ -2963,6 +2963,126 @@ mod tests {
         assert_eq!(respelled.encode(), authored.encode(), "one body");
     }
 
+    /// A covering rule, which a read of a derived concept builds on every
+    /// resolution and never stores, is not planned as a stored spelling,
+    /// while the same body compiled by a writer is: the plan that refuses
+    /// a body a reader could not load runs where a body is stored, not on
+    /// the read path.
+    #[dialog_common::test]
+    fn a_covering_rule_built_for_a_read_is_not_planned_as_a_rule_to_store() {
+        use crate::concept::descriptor::ConceptDescriptor;
+        use crate::rule::stored_plans;
+
+        let source = rule(vec![knows("x", "friend"), knows("this", "x")]);
+        let concept: ConceptDescriptor = serde_json::from_value(json!({ "with": {
+            "friend": { "the": "social/friend", "as": "entity:" },
+            "seen": { "the": "social/seen", "as": "entity:" }
+        }}))
+        .expect("concept parses");
+
+        let before = stored_plans();
+        let covering = source
+            .covering(&concept)
+            .expect("covering compiles")
+            .expect("the rule covers the concept's friend field");
+        assert_eq!(stored_plans(), before, "a covering rule is not planned");
+
+        covering
+            .descriptor()
+            .compile()
+            .expect("the covering body compiles as a writer's rule");
+        assert_eq!(
+            stored_plans(),
+            before + 1,
+            "the same body, compiled by a writer, is respelled and planned"
+        );
+    }
+
+    /// A rule whose working spelling does not plan, as a negation reading
+    /// variables nothing binds does not, is refused when its writer
+    /// compiles it, with the error a reader of its body would give; a
+    /// rule the engine builds while it reads is not planned as one to
+    /// store, so the same spelling built for a read is not refused here.
+    /// No canonicalisation in this release produces such a spelling, so
+    /// the test produces it (`with_unplannable_spelling`).
+    #[dialog_common::test]
+    fn a_rule_whose_spelling_does_not_plan_is_refused_when_its_writer_compiles_it() {
+        use crate::concept::descriptor::ConceptDescriptor;
+        use crate::rule::{stored_plans, with_unplannable_spelling};
+
+        let when = vec![knows("x", "friend"), knows("this", "x")];
+        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+            "deduce": head("friend", "social/friend"),
+            "when": when,
+        }))
+        .expect("descriptor parses");
+
+        let before = stored_plans();
+        let refused = with_unplannable_spelling(|| descriptor.clone().compile());
+        assert!(
+            matches!(&refused, Err(TypeError::RequiredBindings { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(
+            stored_plans(),
+            before + 1,
+            "the writer's spelling is planned"
+        );
+
+        let source = descriptor.compile().expect("the rule compiles as written");
+        let concept: ConceptDescriptor = serde_json::from_value(json!({ "with": {
+            "friend": { "the": "social/friend", "as": "entity:" },
+            "seen": { "the": "social/seen", "as": "entity:" }
+        }}))
+        .expect("concept parses");
+        let covering = with_unplannable_spelling(|| source.covering(&concept));
+        assert!(
+            matches!(&covering, Ok(Some(_))),
+            "a rule built for a read is not planned as one to store: {covering:?}"
+        );
+    }
+
+    /// A stored body whose spelling does not plan, a negation reading a
+    /// variable nothing binds, is refused when it is read, with the error
+    /// its writer's compile gives. This is the check a commit makes of
+    /// every rule body it writes (see `dialog-repository`'s
+    /// `it_refuses_a_rule_body_whose_spelling_does_not_plan`).
+    #[dialog_common::test]
+    fn a_stored_body_whose_spelling_does_not_plan_is_refused_when_read() {
+        use crate::rule::body::{BodyError, encode};
+
+        let rule = json!({
+            "deduce": head("friend", "social/friend"),
+            "when": [knows("this", "friend")],
+            "unless": [{
+                "assert": head("knows", "social/knows"),
+                "where": {
+                    "this": { "?": { "name": "friend" } },
+                    "knows": { "?": { "name": "stranger" } }
+                }
+            }]
+        });
+        let descriptor: DeductiveRuleDescriptor =
+            serde_json::from_value(rule.clone()).expect("descriptor parses");
+        let compiled = descriptor.compile();
+        assert!(
+            matches!(
+                &compiled,
+                Err(TypeError::RequiredBindings { required }) if required.contains("stranger")
+            ),
+            "{compiled:?}"
+        );
+
+        // The body is one concluding a concept, in the format that holds
+        // such a head.
+        let bytes = encode(false, &rule).expect("the body encodes");
+        let read = DeductiveRule::read(&bytes);
+        assert!(
+            matches!(&read, Err(BodyError::IllTyped(reason)) if reason.contains("stranger")),
+            "{read:?}"
+        );
+    }
+
     /// The canonical spelling is a fixed point: a rule compiled from it
     /// is the same rule, with the same canonical spelling. A stored
     /// body holds only that spelling, so this is what lets it load.
