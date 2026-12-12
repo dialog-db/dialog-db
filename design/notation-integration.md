@@ -10,9 +10,11 @@ The next application demonstration is a running todo list with a live layer side
 
 ### Trying the current notebook
 
-Run `cargo run -p dialog-notation --example layered_todo` from the workspace root and open [the local prototype](http://127.0.0.1:8796). The demo opens with Base, Draft and Review visible and Base selected for edits. Hide Draft to remove “Pick up bread” and reveal Base’s “Milk” under “Oat milk”. Hide Review to remove “Choose tea” and undo its checkmark on Base’s “Buy coffee”. Showing either layer restores its contributions. Rename “Oat milk” with Base selected, then hide Draft to see the new Base title. New layers are placed on top.
+Run `cargo run -p dialog-notation --example layered_todo` from the workspace root and open <http://127.0.0.1:8796/>. The server prints the directory the notebook is kept in: `TODO_DIR`, or `dialog-layered-todo` under the system's temporary directory. Layers and todos survive a restart; `TODO_FRESH=1` starts clean, and `TODO_PORT` picks another port. The notebook starts with Base alone, selected for edits.
 
-The [notebook source](../rust/dialog-notation/tests/fixtures/layered-todo.clj) derives the highest visible title and completion value independently for each todo. The title chip identifies its source. The HTTP example renders the controls around three standing selections and uses one shared session and an in-memory repository for the lifetime of the process. Set `TODO_PORT` to run a second instance on a different local port.
+Everything on the page is the [notebook](../rust/dialog-notation/tests/fixtures/layered-todo.clj)'s views, drawn by `dialog-html`: the layer sidebar, with a visibility checkbox, an “Edit here” button that is pressed on the edit destination, and Up and Down buttons on each layer, and the todo list, with a done checkbox and the title's source on each row. A handler cannot yet read what is typed into a field (the named event declaration of `design/views/event-bindings.md` is not built), so a title or a new layer's name goes through the page's command field, which sends notation checked against the notebook: `(:todo/rename! {:item todo:milk :title "Milk"})` adds or renames a todo in the edit destination, and `(:todo/create-layer! {:layer memory:draft :label "Draft"})` puts a layer on top. Reordering is by Up and Down; drag and drop needs event data too.
+
+The host is generic: `examples/layered_todo/host.rs` keeps each view the document selects standing on a stack, draws its rows' markup on `dialog-html`'s wire host, and turns a `Fired` the page sends back into the send its handler holds; the page applies the ops with `dialog-html`'s applier (`dialog_html::wire::APPLIER`). Created layers are `memory:<name>` named layers, declared with `dialog.layer/type`; label and rank are facts in the primary, visibility and the edit destination facts in `session:`, so a restart opens with every layer shown and Base selected. `cargo test -p dialog-notation --test layered_todo` runs the interaction table below through the same host, on the volatile and the filesystem provider, the reopen row included.
 
 ### Milestone 1 — top visible layer wins
 
@@ -29,7 +31,7 @@ The todo concept joins candidate facts with visible layer IDs and their ranks. F
 | With all three visible, select Base and rename T to “Coffee”. | A direct Base read gives “Coffee”. The composed title remains “Tea”. Hiding Review and Draft reveals “Coffee”. Selection alone changes no visible title. |
 | Reopen the notebook and show the layers again. | The three durable contents and their identities survive. No document edit, rule reinstall or reconstruction of the layer list in the host is needed. |
 
-Use stable todo IDs across layers. The first slice can leave ordering of layer controls at creation order and keep edit selection and visibility local to the user. These are prototype defaults. Hiding a layer is a non-destructive view operation; physically detaching a storage layer remains a separate L12 subscription case.
+Use stable todo IDs across layers. Layers can be reordered (Up and Down swap two adjacent ranks); edit selection and visibility stay local to the user. These are prototype defaults. Hiding a layer is a non-destructive view operation; physically detaching a storage layer remains a separate L12 subscription case.
 
 ### Milestone 2 — edits across visible layers succeed by observation
 
@@ -65,7 +67,7 @@ Historical sources: [window and scroll sketch](https://github.com/dialog-db/dial
 4. Keep M1 runnable while investigating M2. First run the L14 unequal-depth and hash-reversal cases and the hidden-layer edit above. Choose observation and conflict semantics before changing stored history. Gate M2 on the same UI interaction script plus disconnected edits, repeated sync, and stable results on reopen. Use the successful notebook as the Tonk integration fixture.
 5. Deliver M3 on the same integration branch. Gate it on the rendered chat interaction trace and measured range scans above.
 
-The [layered todo fixture](../rust/dialog-notation/tests/fixtures/layered-todo.clj) exercises the first gate on volatile and filesystem storage. Its two standing views open before Draft exists. Creating Draft adds its catalog entry, selecting it sets a session fact, and renaming Milk writes Oat milk into Draft while the primary retains Milk. Run `cargo test -p dialog-notation --test layers edits_a_todo`. For a browser session, run `cargo run -p dialog-notation --example layered_todo` and open `http://127.0.0.1:8796/`. The demo uses one volatile notebook per server process. The title view currently reads the selected destination. The three-layer script above requires it to read the visible set independently of selection.
+The [layered todo fixture](../rust/dialog-notation/tests/fixtures/layered-todo.clj) is the M1 notebook. `tests/layered_todo.rs` drives the whole M1 table through its rendered controls, on volatile and filesystem storage, with a reorder case and the reopen row without reinstalling; `cargo test -p dialog-notation --test layers edits_a_todo` keeps the first gate's narrower script. Each field of a todo is elected by `max` rank over the visible layers (A3), independently of the edit destination.
 
 ## 1. What a relation name promises
 
@@ -277,6 +279,18 @@ Each valid body can contribute one candidate per subject to an unstarred concept
 ```
 
 Fixture: local yields newer draft “Working”, shared yields older published “Release”. For a highest-ranked sentinel, expect exactly the published record with title “Release”. With two published candidates use the ordinary election. Retracting the shared candidate reveals the draft. Installing the definitions in reverse order or receiving the same evidence from replicas in opposite order gives the same result. If both candidates project the same record, removing just one support keeps that record visible.
+
+### A3. Maximum field in a concept head
+
+```clojure
+(concept (?todo :todo/visible-title {:rank (max ?rank) :layer ?layer :title ?title})
+  (?layer :layer/visible true :layer/rank ?rank)
+  (?todo :todo/title ?title :in ?layer))
+```
+
+Each body match supplies a candidate record. Group candidates by subject across definitions of the relation and use Dialog’s scalar `max` ordering on the designated field. Return the entire winning record, including its rank. At equal maximum ranks apply ordinary cardinality-one election to the tied records. With no candidates the subject has no answer. The resulting concept is single-valued and needs no `*`. A many-valued input relation retains its star. The rank variable needs no binding from the caller.
+
+For Milk with Base at 0 and Draft at 1, emit Draft’s title and layer together. A different todo with a title only on Base still emits its Base record. Hiding Draft, retracting its title, or removing its last supporting definition reveals the next eligible title. Hiding every candidate withdraws the row. Completion is elected separately over layers that supply a completion value, including false. A filter on the elected title tests the winner after election. A record head with two `max` fields has no specified ordering between them and is refused.
 
 ## 4. Conformance procedure
 

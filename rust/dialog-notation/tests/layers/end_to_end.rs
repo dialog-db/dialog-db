@@ -379,7 +379,10 @@ on_both!(
 );
 
 /// The application selects the edit destination with a fact. Changing a
-/// todo in Draft keeps its original title readable from Base.
+/// todo in Draft keeps its original title readable from Base, and a
+/// standing selection of the composed title follows the layers shown
+/// (`tests/layered_todo.rs` drives the whole of milestone 1's table
+/// through the notebook's rendered page).
 async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
     branch: &Branch,
     operator: &E,
@@ -394,49 +397,47 @@ async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
         operator,
         analyzer,
     };
-    let mut views = notebook.steps().iter().filter_map(|step| {
-        let Step::Query(query) = step else {
-            return None;
-        };
-        let mut view = app.stack.subscription(query.select.clone());
-        if let Some(rule) = &query.rule {
-            view = view.with(rule);
-        }
-        Some((query, view))
-    });
-    let (sidebar, mut layers) = views.next().context("missing sidebar")?;
-    let (line, mut watched) = views.next().context("missing todo view")?;
-    app.write("(:todo/show-layer! {:layer :memory :visible true})")
-        .await?;
-    layers.poll(operator).await?;
-    watched.poll(operator).await?;
-    assert_eq!(layers.results().len(), 1);
-    assert_eq!(watched.results().len(), 1);
-    app.write(r#"(:todo/create-layer! {:layer memory:draft :label "Draft" :rank 1})"#)
-        .await?;
-    layers.poll(operator).await?;
-    let sidebar_rows = layers
-        .results()
+    let titles = "(select (?todo :todo/visible-title {:title ?title}))";
+    let query = checked(&mut app.analyzer, titles)?
+        .steps()
         .iter()
-        .map(|r| sidebar.row(r).map(|r| r.to_string()))
-        .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(sidebar_rows.len(), 2, "{sidebar_rows:?}");
-    assert!(
-        sidebar_rows.iter().any(|row| row.contains("Draft")),
-        "{sidebar_rows:?}"
+        .find_map(|step| match step {
+            Step::Query(query) => Some((**query).clone()),
+            _ => None,
+        })
+        .context("the titles are a query")?;
+    let mut watched = app.stack.subscription(query.select.clone());
+    if let Some(rule) = &query.rule {
+        watched = watched.with(rule);
+    }
+    let shown = |watched: &dialog_repository::Subscription<_>| -> Result<Vec<String>> {
+        watched
+            .results()
+            .iter()
+            .map(|row| Ok(query.row(row)?.to_string()))
+            .collect()
+    };
+    app.write(r#"(:todo/rename! {:item todo:milk :title "Milk"})"#)
+        .await?;
+    watched.poll(operator).await?;
+    let first = shown(&watched)?;
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(first[0].contains(r#""Milk""#), "{first:?}");
+    app.write(r#"(:todo/create-layer! {:layer memory:draft :label "Draft"})"#)
+        .await?;
+    assert_eq!(
+        app.rows("(select (?layer :layer/label ?label))")
+            .await?
+            .len(),
+        2
     );
     app.write("(:todo/select-layer! {:layer memory:draft})")
         .await?;
     app.write(r#"(:todo/rename! {:item todo:milk :title "Oat milk"})"#)
         .await?;
     watched.poll(operator).await?;
-    let visible = watched
-        .results()
-        .iter()
-        .map(|r| line.row(r).map(|r| r.to_string()))
-        .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(visible.len(), 1, "{visible:?}");
-    assert!(visible[0].contains("Oat milk"), "{visible:?}");
+    let renamed = shown(&watched)?;
+    assert!(renamed[0].contains("Oat milk"), "{renamed:?}");
     for (layer, title) in [("memory:draft", "Oat milk"), (":memory", "Milk")] {
         let query =
             format!("(select ({layer} claim/one {{:the :app.todo/title :of ?todo :is ?title}}))");
@@ -446,19 +447,14 @@ async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
     app.write("(:todo/select-layer! {:layer :memory})").await?;
     app.write(r#"(:todo/rename! {:item todo:milk :title "Coffee"})"#)
         .await?;
-    for (show, title) in [(true, "Oat milk"), (false, "Coffee"), (true, "Oat milk")] {
+    for (hidden, title) in [(false, "Oat milk"), (true, "Coffee"), (false, "Oat milk")] {
         app.write(&format!(
-            "(:todo/show-layer! {{:layer memory:draft :visible {show}}})"
+            "(:todo/hide-layer! {{:layer memory:draft :hidden {hidden}}})"
         ))
         .await?;
-        watched.poll(operator).await?;
-        let titles = watched
-            .results()
-            .iter()
-            .map(|r| line.row(r).map(|r| r.to_string()))
-            .collect::<Result<Vec<_>, _>>()?;
-        assert_eq!(titles.len(), 1, "{titles:?}");
-        assert!(titles[0].contains(title), "{titles:?}");
+        let read = app.rows(titles).await?;
+        assert_eq!(read.len(), 1, "{read:?}");
+        assert!(read[0].contains(title), "{read:?}");
     }
     Ok(())
 }

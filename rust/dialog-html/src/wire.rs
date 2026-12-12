@@ -83,6 +83,15 @@ use super::{HtmlError, HtmlHost, HtmlNode};
 /// sends back what it read as a [`Fired`](crate::Fired).
 pub const VERSION: u32 = 3;
 
+/// A page's applier of this contract, in JavaScript, for an embedder to
+/// serve as a module: `mount(root, fire)` gives an applier whose
+/// `apply(ops)` applies a stream of ops, as serde writes them in JSON,
+/// to `root`, and which calls `fire` with each [`Fired`](crate::Fired),
+/// `{binding, data}`, a bound event sends back. It keeps the contract
+/// above and nothing else: it knows no view, command or row value, and
+/// evaluates nothing it is given.
+pub const APPLIER: &str = include_str!("applier.js");
+
 /// One thing a page does to its tree: see the module docs for each.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum WireOp {

@@ -76,6 +76,9 @@ dialog-capability = { workspace = true }
 dialog-effects = { workspace = true }
 dialog-varsig = { workspace = true }
 tempfile = { workspace = true }
+# The `layered_todo` example's server listens on a port, natively only:
+# tokio's `net` does not build for wasm.
+tokio = { workspace = true, features = ["sync", "macros", "rt", "net"] }
 
 [lints.rust]
 # `dialog_common::test` asks whether its caller runs web integration

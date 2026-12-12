@@ -14,6 +14,71 @@ says how to cut a release.
 
 ## Unreleased
 
+### `dialog-html` ships a page-side applier of the wire contract, `wire::APPLIER`
+
+`dialog_html::wire::APPLIER` is a JavaScript module an embedder serves
+to a page. `mount(root, fire)` returns an applier whose `apply(ops)`
+applies a stream of `WireOp`s, as serde writes them in JSON, to `root`.
+It calls `fire({binding, data})` with the `Fired` of each bound event. It
+keeps the version 3 contract and nothing else. A stream of another
+version is refused before any op is applied.
+
+What this changes for you:
+
+- A host drawing on `WireHost` no longer needs its own applier. Serve
+  `APPLIER` (as `text/javascript`) and post each `Fired` back.
+- What a replica stores and syncs is unchanged.
+
+Why: an applier written by each embedder is where application logic
+creeps into a page. One that implements exactly the documented contract
+keeps the page generic.
+
+### A concept head may elect a whole record by the greatest value of one field, `(max ?rank)`
+
+[design/notation-integration.md, A3](./design/notation-integration.md#a3-maximum-field-in-a-concept-head).
+
+A field of a concept head may be written `(max ?rank)`:
+`(concept (?todo :todo/visible-title {:rank (max ?rank) :layer ?layer :title ?title}) …)`.
+Each match of each definition of the concept is a candidate record for
+its subject. The concept answers, for each subject, the whole record
+whose field is greatest by Dialog's `max` ordering, across all the
+concept's definitions. Records tied at the greatest value are left to
+the ordinary cardinality-one election, so the most recently written
+candidate wins. Retracting the winner's support reveals the next
+candidate. A subject with no candidate has no answer. The concept is
+single-valued without a `*`, and the caller need not bind the field.
+The prelude expands the form into a deduction that keeps every candidate
+and a read that elects among them, so nothing new is stored beyond what
+those two write.
+
+What this changes for you:
+
+- `(max ?var)` in a concept head's record is accepted where it was
+  refused as a record field that is not a variable.
+- A head with two `max` fields is refused: ":rank and :at both elect by
+  `max`". A `max` over anything but one variable is refused too.
+- A read that elects its claim by a ranking now keeps the ranking when a
+  rule's variables are renamed (`rename_premises`) or a blank is named in
+  it. Before, the ranking was dropped and the read fell back to the
+  ordinary election.
+- What a replica stores and syncs is unchanged for documents that do not
+  use `max`.
+
+Why: a layered notebook shows each field of a row from the highest
+visible layer that supplies it. That is an election by a rank read off
+data, across a definition per source. A ranked sentinel (A2) fixes the
+ranks in the head, so it cannot express this.
+
+#### Compatibility and migration
+
+- Nothing a replica holds is rewritten. A document using `(max ?rank)`
+  installs as a deduction and a concept in encodings older releases
+  read. An older release loads such rules, but it drops the ranking when
+  it renames the read, so it answers with the ordinary election and not
+  the greatest rank. Read a notebook that uses `max` with this release or
+  later. An older release refuses the `(max ?rank)` source itself, because
+  it never expands it. An embedder has nothing to run.
+
 ### A layer declared on a live stack is built, and what a layer name stands for is in a subscription's demand cover
 
 [#1004](https://github.com/dialog-db/dialog-db/pull/1004).
