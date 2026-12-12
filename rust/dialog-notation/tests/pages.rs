@@ -23,8 +23,8 @@ use session::Notebook;
 const TODO: &str = include_str!("fixtures/haiku-todo.clj");
 
 /// The milk and the plumber the fixture's two sends make.
-const MILK: &str = "id:AY2Z3x843egLbuHAQ5uRByriDAqMKbaQPVw9Nzq2eRMo";
-const PLUMBER: &str = "id:AQdKFJwDJUsE323DZTZVhBM2cCjyrGyKwkDaUxVhD6u3";
+const MILK: &str = "id:2nJkdMfiFegmNPemVxGsnG7hZNaWt1vW59Ljf4LsC3sV";
+const PLUMBER: &str = "id:FGR5X2jSnCkobRto7DSwK1Xos8cFndG35iR1sLjnSz6R";
 
 /// The todo list as written: the notation accepts every form of it
 /// (`tests/relations.rs`).
@@ -97,8 +97,8 @@ async fn it_gathers_the_tags_of_a_todo_into_a_set() -> Result<()> {
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/tagged ?c))").await?,
         [
-            format!(r#"(todo/tagged {PLUMBER} is: {{:title "Call the plumber" :tags #{{}}}})"#),
             format!(r#"(todo/tagged {MILK} is: {{:title "Buy milk" :tags #{{"cold" "dairy"}}}})"#),
+            format!(r#"(todo/tagged {PLUMBER} is: {{:title "Call the plumber" :tags #{{}}}})"#),
         ]
     );
     Ok(())
@@ -120,8 +120,8 @@ async fn it_answers_a_record_whose_member_may_be_missing() -> Result<()> {
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/dated ?c))").await?,
         [
-            format!(r#"(todo/dated {PLUMBER} is: {{:title "Call the plumber"}})"#),
             format!(r#"(todo/dated {MILK} is: {{:title "Buy milk" :due "monday"}})"#),
+            format!(r#"(todo/dated {PLUMBER} is: {{:title "Call the plumber"}})"#),
         ]
     );
     Ok(())
@@ -144,10 +144,10 @@ async fn it_answers_the_card_with_and_without_a_due_date() -> Result<()> {
         rows(&mut notebook, "(select (?t :todo/card ?c))").await?,
         [
             format!(
-                r#"(todo/card {PLUMBER} is: {{:title "Call the plumber" :status :todo :tags #{{}}}})"#
+                r#"(todo/card {MILK} is: {{:title "Buy milk" :status :todo :due "monday" :tags #{{"dairy"}}}})"#
             ),
             format!(
-                r#"(todo/card {MILK} is: {{:title "Buy milk" :status :todo :due "monday" :tags #{{"dairy"}}}})"#
+                r#"(todo/card {PLUMBER} is: {{:title "Call the plumber" :status :todo :tags #{{}}}})"#
             ),
         ]
     );
@@ -167,8 +167,8 @@ async fn it_answers_a_query_asked_by_fewer_members_than_its_record_holds() -> Re
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/card {:title ?x}))").await?,
         [
-            format!(r#"(todo/card {PLUMBER} is: {{:title "Call the plumber"}})"#),
             format!(r#"(todo/card {MILK} is: {{:title "Buy milk"}})"#),
+            format!(r#"(todo/card {PLUMBER} is: {{:title "Call the plumber"}})"#),
         ]
     );
     assert_eq!(
@@ -182,8 +182,8 @@ async fn it_answers_a_query_asked_by_fewer_members_than_its_record_holds() -> Re
         )
         .await?,
         [
-            format!(r#"(list/entry list:home is: {{:todo {PLUMBER} :title "Call the plumber"}})"#),
             format!(r#"(list/entry list:home is: {{:todo {MILK} :title "Buy milk"}})"#),
+            format!(r#"(list/entry list:home is: {{:todo {PLUMBER} :title "Call the plumber"}})"#),
         ]
     );
     // A query reading another by fewer members.
@@ -196,8 +196,8 @@ async fn it_answers_a_query_asked_by_fewer_members_than_its_record_holds() -> Re
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/heading ?x))").await?,
         [
-            format!(r#"(todo/heading {PLUMBER} is: "Call the plumber")"#),
             format!(r#"(todo/heading {MILK} is: "Buy milk")"#),
+            format!(r#"(todo/heading {PLUMBER} is: "Call the plumber")"#),
         ]
     );
     Ok(())
@@ -229,7 +229,7 @@ async fn it_renders_a_page_and_completes_its_todo_through_the_handler() -> Resul
         .await?;
     let page = |status: &str| {
         format!(
-            r#"(todo/sheet site:1 is: [:article [:h1 "Buy milk"] [:p :{status}] [:button {{:onclick {{:in :control :claim :many :the :app.todo/complete :of id:GgryNxr6cZ8rVmaX5FsdzCsKXrbsREVm2Xx8am9hXQ1Q :is {{:todo {MILK}}}}}}} "Done"]])"#
+            r#"(todo/sheet site:1 is: [:article [:h1 "Buy milk"] [:p :{status}] [:button {{:onclick {{:in :control :claim :many :the :app.todo/complete :of id:HrP6NLCt17JUatwqDKpRhuHNCqrNwJQ1jPBgCzK7L83x :is {{:todo {MILK}}}}}}} "Done"]])"#
         )
     };
     let found = rows(&mut notebook, "(select (?s :todo/sheet ?v))").await?;
@@ -408,7 +408,7 @@ async fn it_asks_the_todo_page_as_written_and_completes_its_todo() -> Result<()>
         .await?;
     let page = |status: &str| {
         format!(
-            r#"(todo/page site:1 is: [:article [:h1 "Buy milk"] [:p :{status}] [:button {{:onclick {{:in :control :claim :many :the :app.todo/complete :of id:GgryNxr6cZ8rVmaX5FsdzCsKXrbsREVm2Xx8am9hXQ1Q :is {{:todo {MILK}}}}}}} "Done"]])"#
+            r#"(todo/page site:1 is: [:article [:h1 "Buy milk"] [:p :{status}] [:button {{:onclick {{:in :control :claim :many :the :app.todo/complete :of id:HrP6NLCt17JUatwqDKpRhuHNCqrNwJQ1jPBgCzK7L83x :is {{:todo {MILK}}}}}}} "Done"]])"#
         )
     };
     let found = rows(&mut notebook, "(select (?s :todo/page ?v))").await?;

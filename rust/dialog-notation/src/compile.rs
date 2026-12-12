@@ -12,7 +12,7 @@
 //! | a bare head with premises, a field of it a fold, `(count ?t)` | nothing yet: Dialog-DB refuses a fold in a rule that derives |
 //! | `(assert A)`, `(retract A)` with premises | an [`InductiveRule`] |
 //! | `(assert A)` of claims on the control layer, with premises | an [`InductiveRule`] over a concept marked to hold one round |
-//! | `(:id domain label: term …)` | the entity `entity/derive` makes of the domain, the parameter names and each value in turn |
+//! | `(:id domain label: term …)` | the entity `entity/derive` makes of the domain and the record of its parts, each value under its parameter name: of the domain `entity.from`, the engine's `entity/from` of that record |
 //! | `(report A)` with one read as its premise | a [`ConceptQuery`] |
 //! | `(report A)` with any other premises | a [`DeductiveRule`] deriving the report, and a [`ConceptQuery`] of it |
 //! | `(report A)` whose premises ask `syntax/read` | a [`PremiseQuery`] of them, and no rule: a rule cannot hold it ([`crate::supplied`]) |
@@ -1624,11 +1624,10 @@ fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
     }
 }
 
-/// What `(:id domain label: term …)` is derived from before any of its
-/// values, and the values in the order they are taken: the domain and
-/// the parameter names make the seed, and the parameter names are sorted, so the entity
-/// does not depend on the order the parts were written in.
-fn seed(formula: &Formula) -> Result<(Entity, Vec<&Term>), Error> {
+/// The domain `(:id domain label: term …)` names its entity in, and its
+/// parts, each term under its parameter name. A parameter name is named
+/// once.
+fn parts(formula: &Formula) -> Result<(&str, Vec<(&str, &Term)>), Error> {
     let Some(Term::Symbol(domain)) = &formula.subject else {
         return Err(Error::Refused(
             "(:id …) needs the domain its entity is for".into(),
@@ -1645,19 +1644,20 @@ fn seed(formula: &Formula) -> Result<(Entity, Vec<&Term>), Error> {
             "(:id {domain} …) names a parameter name twice"
         )));
     }
-    let labels: Vec<&str> = parts.iter().map(|(label, _)| *label).collect();
-    let seed = derive(
-        &Value::String(domain.clone()),
-        &Value::String(labels.join(" ")),
-    );
-    Ok((seed, parts.into_iter().map(|(_, term)| term).collect()))
+    Ok((domain, parts))
+}
+
+/// The record `(:id …)` derives its entity from, of its parts: each
+/// value under its parameter name, a map whose keys are text.
+fn record_of(entries: Vec<(Value, Pattern)>) -> Result<MapPattern, Error> {
+    MapPattern::new(entries).map_err(|error| refused("the record of an (:id …)", error))
 }
 
 /// The entity `(:id domain label: term … is: ?e)`, a derivation as a
 /// premise, gives `?e` when every part it derives from is a constant:
 /// what [`id`] works out. `None` when a rule has to bind a part. The
-/// notation derived an invocation's entity so before the engine's
-/// `entity/from`, which the tests hold it to.
+/// tests hold `(:id entity.from …)` to the engine's `entity/from` of the
+/// same record: the notation and the engine derive one entity.
 #[cfg(test)]
 pub(crate) fn derived(formula: &Formula) -> Result<Option<Entity>, Error> {
     id(&Formula {
@@ -1672,18 +1672,25 @@ pub(crate) fn derived(formula: &Formula) -> Result<Option<Entity>, Error> {
 }
 
 /// The entity `(:id domain label: term …)` names when every part of it
-/// is a constant: what `entity/derive` makes of the seed and each value
-/// in turn, worked out here. `None` when a rule has to bind a part.
+/// is a constant: the engine's `entity/derive` of the domain, as text,
+/// and the record of its parts. Of the domain `entity.from` that is the
+/// engine's `entity/from` of the record
+/// ([`dialog_query::formula::entity::record`]): one derivation, the
+/// engine's. `None` when a rule has to bind a part.
 fn id(formula: &Formula) -> Result<Option<Entity>, Error> {
-    let (mut entity, terms) = seed(formula)?;
-    for term in terms {
+    let (domain, parts) = parts(formula)?;
+    let mut entries = Vec::with_capacity(parts.len());
+    for (label, term) in parts {
         // A record of constants is one value, as the rule builds it.
         let Some(value) = self::value(term, None)? else {
             return Ok(None);
         };
-        entity = derive(&Value::Entity(entity), &value);
+        entries.push((Value::String(label.to_string()), Pattern::from(value)));
     }
-    Ok(Some(entity))
+    let record = Pattern::from(record_of(entries)?)
+        .as_value()
+        .ok_or_else(|| Error::Refused(format!("(:id {domain} …) is no record of values")))?;
+    Ok(Some(derive(&Value::String(domain.to_string()), &record)))
 }
 
 /// The pattern a struct or a list is, a list written `[a b]`, and a
@@ -2532,46 +2539,68 @@ impl Scope {
         }
     }
 
-    /// `(:id domain label: term …)` where a rule binds a part of it: a
-    /// chain of `entity/derive`, from the seed through each value. The
-    /// last link binds `result`, or a variable of its own.
+    /// `(:id domain label: term …)` where a rule binds a part of it: the
+    /// engine's `entity/derive` of the domain, as text, and the record of
+    /// its parts, which the rule builds of what it binds, as [`id`] builds
+    /// it of constants. It binds `result`, or a variable of its own.
     fn id(&mut self, formula: &Formula, result: Option<&str>) -> Result<Json, Error> {
         if self.negated {
             return Err(Error::Unsupported(
                 "(:id …) inside what must not hold: Dialog-DB negates one proposition".into(),
             ));
         }
-        let (seed, terms) = seed(formula)?;
-        let mut entity = json!({ "entity:": seed.to_string() });
-        let last = terms.len().saturating_sub(1);
-        for (at, term) in terms.into_iter().enumerate() {
-            let with = match term {
+        let (domain, parts) = parts(formula)?;
+        let mut entries = Vec::with_capacity(parts.len());
+        for (label, term) in parts {
+            let pattern = match term {
+                Term::Variable(name) => Variable::<Any>::var(self.name(name)).into(),
+                Term::Blank => Variable::<Any>::var(self.fresh()).into(),
                 // A record derived from is built of what the rule binds,
                 // the record it says and no more, as `value` makes it of
                 // constants: a member that may be missing is left out
                 // where it has no value.
-                Term::Struct(form) => {
-                    let pattern = shape(form, false, &mut |name| match name {
-                        Some(name) => Variable::var(self.name(name)),
-                        None => Variable::var(self.fresh()),
-                    })?;
-                    let place = self.fresh();
-                    self.shapes.push((place.clone(), form.clone(), pattern));
-                    variable(&place)
-                }
-                term => self.term(term, None)?,
+                Term::Struct(form) => shape(form, false, &mut |name| match name {
+                    Some(name) => Variable::var(self.name(name)),
+                    None => Variable::var(self.fresh()),
+                })?,
+                term => match self::value(term, None)? {
+                    Some(value) => Pattern::from(value),
+                    None => {
+                        let bound = self.term(term, None)?;
+                        let name = bound["?"]["name"].as_str().ok_or_else(|| {
+                            Error::Unsupported(format!(
+                                "(:id {domain} …) derives from {bound} under {label}: a part is \
+                                 a value or what the rule binds"
+                            ))
+                        })?;
+                        Variable::<Any>::var(name.to_string()).into()
+                    }
+                },
             };
-            let is = match result {
-                Some(name) if at == last => variable(name),
-                _ => variable(&self.fresh()),
-            };
-            self.when.push(json!({
-                "assert": "entity/derive",
-                "where": { "of": entity, "with": with, "is": is.clone() }
-            }));
-            entity = is;
+            entries.push((Value::String(label.to_string()), pattern));
         }
-        Ok(entity)
+        let pattern = Pattern::from(record_of(entries)?);
+        let with = if self.facts {
+            // In a rule of the primitive forms the record is the pattern
+            // in the formula's cell, as `entity/from`'s is.
+            spelled(&pattern)?
+        } else {
+            let place = self.fresh();
+            // The record is written nowhere as a struct: its place stands
+            // for it, so no struct a report shows is taken for it.
+            self.shapes
+                .push((place.clone(), Syntax::Variable(place.clone()), pattern));
+            variable(&place)
+        };
+        let is = match result {
+            Some(name) => variable(name),
+            None => variable(&self.fresh()),
+        };
+        self.when.push(json!({
+            "assert": "entity/derive",
+            "where": { "of": { "text:": domain }, "with": with, "is": is.clone() }
+        }));
+        Ok(is)
     }
 
     fn read(&mut self, read: &Read) -> Result<Json, Error> {

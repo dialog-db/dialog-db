@@ -252,8 +252,8 @@ async fn it_reads_the_row_view_and_toggles_an_item_through_its_handler() -> Resu
         .await?;
     // The entity a handler holds is the invocation `(:grocery/toggle
     // {:item …})` derives: the same for a row and for a send.
-    let milk = r#"(demo.grocery item:1 row: {:html [:li [:input {:checked false :onchange {:claim :many :in :control :is {:item item:1} :of id:2GTqegQoHRKazhLCqPxexbi1FR79Ug3j4YR2sYzpYMYE :the :demo.grocery/toggle} :type "checkbox"}] "milk"]})"#;
-    let eggs = r#"(demo.grocery item:2 row: {:html [:li [:input {:checked true :onchange {:claim :many :in :control :is {:item item:2} :of id:C5bZttZ1D8CCmjPxBJXvL8sr3p7f4erP4rxi1238H5iH :the :demo.grocery/toggle} :type "checkbox"}] "eggs"]})"#;
+    let milk = r#"(demo.grocery item:1 row: {:html [:li [:input {:checked false :onchange {:claim :many :in :control :is {:item item:1} :of id:8mxMc9XuGYn9WACC6gLNrSrtaEJFjKDSqrfajAJafbSF :the :demo.grocery/toggle} :type "checkbox"}] "milk"]})"#;
+    let eggs = r#"(demo.grocery item:2 row: {:html [:li [:input {:checked true :onchange {:claim :many :in :control :is {:item item:2} :of id:436axaEqVEsFJ1tMxk9xx8ifV4QZM8Bxv4jK8yAX4DLX :the :demo.grocery/toggle} :type "checkbox"}] "eggs"]})"#;
     assert_eq!(row(&mut notebook, "item:1").await?, milk);
     assert_eq!(row(&mut notebook, "item:2").await?, eggs);
 
@@ -263,7 +263,7 @@ async fn it_reads_the_row_view_and_toggles_an_item_through_its_handler() -> Resu
     assert_eq!(
         handler.form(),
         one("(:control claim/many {:the :demo.grocery/toggle \
-               :of id:2GTqegQoHRKazhLCqPxexbi1FR79Ug3j4YR2sYzpYMYE :is {:item item:1}})")
+               :of id:8mxMc9XuGYn9WACC6gLNrSrtaEJFjKDSqrfajAJafbSF :is {:item item:1}})")
     );
     let send = phase::handler::send(&handler)?;
     assert_eq!(
@@ -445,7 +445,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
 fn it_refuses_a_handler_whose_entity_its_payload_does_not_derive() -> Result<()> {
     let markup = one(
         "[:input {:onchange {:claim :many :in :control :is {:item item:2} \
-           :of id:2GTqegQoHRKazhLCqPxexbi1FR79Ug3j4YR2sYzpYMYE :the :demo.grocery/toggle}}]",
+           :of id:8mxMc9XuGYn9WACC6gLNrSrtaEJFjKDSqrfajAJafbSF :the :demo.grocery/toggle}}]",
     );
     let [handler] = phase::handler::handlers(&markup)
         .try_into()
