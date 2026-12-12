@@ -1,0 +1,281 @@
+// A page's applier of the wire contract, version 3 (`wire.rs`, "The
+// contract a page's applier keeps"): it applies the ops a `WireHost`
+// recorded to a mount root, and hands back a `Fired` for each bound event.
+// It knows nothing of what it draws: no view, command or row value reaches
+// it, and it evaluates nothing it is given.
+//
+//   import { mount } from "/applier.js";
+//   const applier = mount(root, (fired) => post(fired));
+//   applier.apply(ops); // throws, applying none, on a stream of another version
+//
+// Ops are as serde writes `WireOp` in JSON: `{"Begin": {"version": 3}}`,
+// `{"Create": {"id": 0, "node": {"Element": {...}}}}`, and so on.
+
+export const VERSION = 3;
+
+/**
+ * What one read takes off an event, as a `Datum`. A number that is not
+ * finite (`NaN`, `Infinity`) is `Unreadable`: JSON has no spelling of it,
+ * and would send it as `null`, which is no `Datum`.
+ */
+function datum(value) {
+  if (value === undefined || value === null) return "Absent";
+  if (typeof value === "boolean") return { Boolean: value };
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? { Number: value } : "Unreadable";
+  }
+  if (typeof value === "string") return { Text: value };
+  return "Unreadable";
+}
+
+/** The property a `Property` names. */
+function property(element, which) {
+  if (!element) return undefined;
+  return which === "Checked" ? element.checked : element.value;
+}
+
+/** What `read`, a `Read`, reads off `event`. */
+function read(event, read) {
+  if (read === "Key") return event.key;
+  if (read === "Time") return event.timeStamp;
+  if (read === "Submitter") return event.submitter ? event.submitter.value : undefined;
+  if ("Target" in read) return property(event.target, read.Target);
+  if ("Current" in read) return property(event.currentTarget, read.Current);
+  if ("Control" in read) {
+    const elements = event.currentTarget && event.currentTarget.elements;
+    const control = elements ? elements[read.Control] : undefined;
+    return control ? control.value : undefined;
+  }
+  if ("Detail" in read) {
+    let at = event.detail;
+    for (const step of read.Detail) {
+      if (at === undefined || at === null) return undefined;
+      at = at[step];
+    }
+    return at;
+  }
+  return undefined;
+}
+
+/** Whether `element` is focused, or holds what is. */
+function focused(element) {
+  const active = element.ownerDocument && element.ownerDocument.activeElement;
+  return !!active && (active === element || element.contains(active));
+}
+
+/**
+ * An applier of ops to `root`, calling `fire` with `{binding, data}` when
+ * a bound event fires.
+ */
+export function mount(root, fire) {
+  const nodes = new Map();
+  const listeners = new Map();
+  // Each element whose event was sent and not yet answered, with what the
+  // control held when it fired: a Set of it is the host's answer, what the
+  // data says the control holds, and is applied whole even where the
+  // element is focused, so what was typed or ticked does not outlive an
+  // event that changed nothing. Only while the control still holds what
+  // was sent: what was typed after the event is the person's. The entry
+  // goes once the event's answer has been applied, whatever it held, so
+  // it never makes a later Set clobber typing.
+  const answering = new Map();
+
+  /** What a control holds now, as an answering Set compares it. */
+  function held(element) {
+    return { value: element.value, checked: element.checked };
+  }
+
+  function bind(id, element, events) {
+    for (const [kind, listener] of listeners.get(id) || []) {
+      element.removeEventListener(kind, listener);
+    }
+    const bound = events.map((binding) => {
+      const listener = (event) => {
+        if (binding.prevent_default) event.preventDefault();
+        if (binding.stop_propagation) event.stopPropagation();
+        const entry = { sent: held(element) };
+        answering.set(element, entry);
+        const answered = fire({
+          binding: binding.binding,
+          data: binding.reads.map((each) => datum(read(event, each))),
+        });
+        // The page's `fire` gives back what settles once the event's
+        // answer was applied; one that gives back nothing is answered at
+        // once, by the ops that follow in this turn or none.
+        const done = () => {
+          if (answering.get(element) === entry) answering.delete(element);
+        };
+        Promise.resolve(answered).then(done, done);
+      };
+      element.addEventListener(binding.kind, listener);
+      return [binding.kind, listener];
+    });
+    listeners.set(id, bound);
+  }
+
+  function attributes(element, given) {
+    for (const [name, value] of given) {
+      if (value === null) element.removeAttribute(name);
+      else element.setAttribute(name, value);
+    }
+    const entry = answering.get(element);
+    if (entry) answering.delete(element);
+    const unchanged =
+      !!entry && entry.sent.value === element.value && entry.sent.checked === element.checked;
+    if (!unchanged && focused(element)) return;
+    const tag = element.tagName;
+    const has = (name) => given.some(([held, value]) => held === name && value !== null);
+    const value = given.find(([held]) => held === "value");
+    if ((tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") && value) {
+      element.value = value[1] === null ? "" : value[1];
+    }
+    if (tag === "INPUT" && given.some(([held]) => held === "checked")) {
+      element.checked = has("checked");
+    }
+    if (tag === "OPTION" && given.some(([held]) => held === "selected")) {
+      element.selected = has("selected");
+    }
+  }
+
+  function create(id, node) {
+    if ("Text" in node) {
+      nodes.set(id, root.ownerDocument.createTextNode(node.Text));
+      return;
+    }
+    const { tag, attributes: given, events } = node.Element;
+    const element = root.ownerDocument.createElement(tag);
+    nodes.set(id, element);
+    attributes(element, given);
+    bind(id, element, events);
+  }
+
+  function set(id, node) {
+    const held = nodes.get(id);
+    if (!held) throw new Error(`no node ${id} to set`);
+    if ("Text" in node) {
+      held.textContent = node.Text;
+      return;
+    }
+    attributes(held, node.Element.attributes);
+    bind(id, held, node.Element.events);
+  }
+
+  function place(id, parent, before) {
+    const node = nodes.get(id);
+    const under = parent === null ? root : nodes.get(parent);
+    if (!node || !under) throw new Error(`no node ${id} or parent ${parent} to place`);
+    const next = before === null ? null : nodes.get(before);
+    if (before !== null && !next) throw new Error(`no node ${before} to place before`);
+    under.insertBefore(node, next);
+  }
+
+  function remove(id, dropped) {
+    const node = nodes.get(id);
+    if (node) node.remove();
+    for (const gone of dropped) {
+      nodes.delete(gone);
+      listeners.delete(gone);
+    }
+  }
+
+  function apply(ops) {
+    for (const op of ops) {
+      if ("Begin" in op && op.Begin.version !== VERSION) {
+        throw new Error(`a stream in version ${op.Begin.version}, and this applier keeps ${VERSION}`);
+      }
+    }
+    for (const op of ops) {
+      if ("Begin" in op) {
+        nodes.clear();
+        listeners.clear();
+        answering.clear();
+        root.replaceChildren();
+      } else if ("Create" in op) {
+        create(op.Create.id, op.Create.node);
+      } else if ("Set" in op) {
+        set(op.Set.id, op.Set.node);
+      } else if ("Place" in op) {
+        place(op.Place.id, op.Place.parent, op.Place.before);
+      } else if ("Remove" in op) {
+        remove(op.Remove.id, op.Remove.dropped);
+      } else {
+        throw new Error(`no op ${JSON.stringify(op)}`);
+      }
+    }
+  }
+
+  return { apply };
+}
+
+/**
+ * A page kept from a host's stream of ops: an applier mounted on `root`,
+ * and where the page stands in the stream, the stream's nonce and how
+ * many of its ops it applied. Every request, a poll, a fired event or a
+ * send, goes one at a time, each once the answer to the one before was
+ * applied, and says where the page stands when it goes: two events fired
+ * in one turn are sent one after the other, the second from where the
+ * first's answer left the page, never both from where the page stood
+ * before either.
+ *
+ * `transport(path, body)` gives back `{status, json}` for the request:
+ * `/ops`, `/fired` or `/send`, with `{nonce, after, …}`. `said(text)`
+ * shows why a request was refused, `""` to clear it.
+ *
+ *   const page = connect(root, transport, said);
+ *   page.poll(); page.post("/send", { source });
+ */
+export function connect(root, transport, said) {
+  // The nonce is text, as it is sent: a number past 2^53 would not be
+  // held exactly.
+  let nonce = "0";
+  let after = 0;
+  let queue = Promise.resolve();
+
+  function take(since) {
+    // Ops that start the stream again put the page back; others only where
+    // they follow what it applied. Older or other ops are never applied.
+    if (since.from === 0) {
+      nonce = since.nonce;
+      after = 0;
+    } else if (since.nonce !== nonce || since.from !== after) {
+      return;
+    }
+    page.apply(since.ops);
+    after += since.ops.length;
+  }
+
+  function answer(response) {
+    if (response.status === 204) return;
+    if (response.status === 409) {
+      said(response.json.refused);
+      take(response.json.since);
+      return;
+    }
+    if (response.status < 200 || response.status >= 300) {
+      said(String(response.json));
+      return;
+    }
+    take(response.json);
+  }
+
+  /** `task` once every request before it is answered. */
+  function serial(task) {
+    const run = queue.then(task);
+    queue = run.catch((error) => said(String(error)));
+    return queue;
+  }
+
+  function post(path, body) {
+    return serial(async () => {
+      said("");
+      answer(await transport(path, { nonce, after, ...body }));
+    });
+  }
+
+  function poll() {
+    return serial(async () => answer(await transport("/ops", { nonce, after })));
+  }
+
+  const page = mount(root, (fired) => post("/fired", { fired }));
+  return { post, poll, settled: () => queue, at: () => ({ nonce, after }) };
+}

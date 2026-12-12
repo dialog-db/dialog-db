@@ -956,6 +956,58 @@ impl Expander {
                 .keys()
                 .filter(|signature| signature.name == event.command)
                 .collect();
+            // A command of the agreed spelling, `(command (:todo/rename!
+            // {:item entity :title text}) …)`: its payload's fields.
+            let claimed: Vec<BTreeSet<String>> = self
+                .relations
+                .claims(&event.command)
+                .iter()
+                .filter(|claim| claim.command)
+                .map(|claim| match &claim.value {
+                    crate::phase::Type::Record(fields) => {
+                        fields.iter().map(|(name, _)| name.clone()).collect()
+                    }
+                    _ => BTreeSet::new(),
+                })
+                .collect();
+            if commands.is_empty() && !claimed.is_empty() {
+                let given: BTreeSet<String> = event
+                    .fields
+                    .iter()
+                    .map(|(label, _)| label.clone())
+                    .collect();
+                if !claimed.contains(&given) {
+                    let declared = &claimed[0];
+                    let missing: Vec<&String> = declared.difference(&given).collect();
+                    let extra: Vec<&String> = given.difference(declared).collect();
+                    let said = |names: &[&String]| {
+                        names
+                            .iter()
+                            .map(|name| format!(":{name}"))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    };
+                    let why = match (missing.is_empty(), extra.is_empty()) {
+                        (false, true) => format!("it leaves out {}", said(&missing)),
+                        (true, false) => {
+                            format!("it gives {}, which it declares not", said(&extra))
+                        }
+                        _ => format!(
+                            "it leaves out {} and gives {}, which it declares not",
+                            said(&missing),
+                            said(&extra)
+                        ),
+                    };
+                    return Err(Error::Refused(format!(
+                        ":on{} sends :{}: a handler gives every field its command declares and \
+                         no other, {}; {why}",
+                        event.kind,
+                        event.command,
+                        said(&declared.iter().collect::<Vec<_>>())
+                    )));
+                }
+                continue;
+            }
             if commands.is_empty() {
                 return Err(Error::Refused(format!(
                     ":on/{} posts {}, which is no command declared",
@@ -1321,6 +1373,35 @@ impl Expander {
         conditions: &[Syntax],
         optional: &BTreeSet<String>,
     ) -> Result<Vec<Syntax>, Error> {
+        // Conditions that bind no variable, about one entity they name by
+        // its value, `(concept.sidebar cfg:sidebar top: _)`: a check of
+        // that entity, its row the entity alone. A view of a constant
+        // subject reads so (`phase/ask.rs`, `view_queries`).
+        if columns.is_empty()
+            && let Some(entity) = conditions.iter().find_map(|condition| {
+                match (condition.is_formula(), items(condition).first()) {
+                    (false, Some(entity @ Syntax::Constant(dialog_corpus::Value::Entity(_)))) => {
+                        Some(entity.clone())
+                    }
+                    _ => None,
+                }
+            })
+        {
+            let mut parts = vec![apply(
+                "report",
+                vec![Syntax::Application(
+                    Box::new(Syntax::Reference(ROW.into())),
+                    Parameters {
+                        items: vec![entity.clone()],
+                        terms: BTreeMap::from([("c0".to_string(), entity)]),
+                    },
+                )],
+            )];
+            parts.extend(conditions.iter().cloned());
+            let mut rules = Vec::new();
+            self.each(&apply("rule", parts), &mut rules)?;
+            return Ok(rules);
+        }
         if columns.is_empty() {
             return Err(Error::Unsupported(format!(
                 "{}: conditions that bind no variable are a check, and a query of one is not \

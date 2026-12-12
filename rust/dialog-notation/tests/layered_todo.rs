@@ -1,0 +1,1610 @@
+//! The layered todo notebook (`tests/fixtures/layered-todo.clj`), driven
+//! through every row of milestone 1's interaction table
+//! (`design/notation-integration.md`, "Milestone 1 — top visible layer
+//! wins") on the volatile provider and, natively, on the filesystem one.
+//!
+//! The notebook is kept by the example's host
+//! (`examples/layered_todo/host.rs`), the code the browser page talks
+//! to, and the page is a replica of the one the browser holds: it applies
+//! the host's ops as the browser's applier does, from the `Begin` of the
+//! stream and then only the ops after the last it applied. Each step is
+//! taken by firing a control's binding in that page, with what the
+//! browser reads off the event (the text typed, the time), and each
+//! step's ops are checked to touch only what the step changed: nothing is
+//! drawn again.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use anyhow::{Context, Result, bail, ensure};
+use dialog_html::wire::WireOp;
+use dialog_html::{Binding, Datum, Fired, HtmlNode, Property, Read, Refused};
+use dialog_notation::apply::Writer;
+use dialog_repository::Branch;
+
+#[path = "../examples/layered_todo/host.rs"]
+mod host;
+use host::{Host, HostError, Since};
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+const NOTEBOOK: &str = include_str!("fixtures/layered-todo.clj");
+
+/// A page as the browser holds it: the nodes the host's ops made, and
+/// where in the stream it is.
+#[derive(Debug, Default)]
+struct Page {
+    nonce: u64,
+    after: usize,
+    nodes: BTreeMap<u32, HtmlNode>,
+    children: BTreeMap<Option<u32>, Vec<u32>>,
+    parents: BTreeMap<u32, Option<u32>>,
+    /// What a person typed into a control, by its node, as the page's
+    /// live `value` holds it: kept until the page applies a `Set` of
+    /// the control, which the applier applies whole after the control's
+    /// event was sent (`dialog_html::wire`).
+    typed: BTreeMap<u32, String>,
+}
+
+impl Page {
+    /// Apply `since` as the applier does: from its start where it starts
+    /// with `Begin`, after the last op applied otherwise.
+    fn take(&mut self, since: &Since) -> Result<()> {
+        if since.from != 0 {
+            ensure!(
+                since.nonce == self.nonce && since.from == self.after,
+                "ops of {}@{} given to a page at {}@{}",
+                since.nonce,
+                since.from,
+                self.nonce,
+                self.after
+            );
+        }
+        for op in &since.ops {
+            self.op(op)?;
+        }
+        self.nonce = since.nonce;
+        self.after = since.from + since.ops.len();
+        Ok(())
+    }
+
+    fn unplace(&mut self, id: u32) {
+        if let Some(parent) = self.parents.remove(&id)
+            && let Some(siblings) = self.children.get_mut(&parent)
+        {
+            siblings.retain(|sibling| *sibling != id);
+        }
+    }
+
+    fn op(&mut self, op: &WireOp) -> Result<()> {
+        match op {
+            WireOp::Begin { .. } => *self = Page::default(),
+            WireOp::Create { id, node } => {
+                ensure!(
+                    self.nodes.insert(*id, node.clone()).is_none(),
+                    "node {id} made twice"
+                );
+            }
+            WireOp::Set { id, node } => {
+                let held = self.nodes.get_mut(id).with_context(|| format!("no {id}"))?;
+                *held = node.clone();
+                self.typed.remove(id);
+            }
+            WireOp::Place { id, parent, before } => {
+                self.unplace(*id);
+                let siblings = self.children.entry(*parent).or_default();
+                let at = match before {
+                    Some(before) => siblings
+                        .iter()
+                        .position(|sibling| sibling == before)
+                        .with_context(|| format!("{before} is not under {parent:?}"))?,
+                    None => siblings.len(),
+                };
+                siblings.insert(at, *id);
+                self.parents.insert(*id, *parent);
+            }
+            WireOp::Remove { id, dropped } => {
+                self.unplace(*id);
+                for gone in dropped {
+                    self.nodes.remove(gone);
+                    self.children.remove(&Some(*gone));
+                    self.parents.remove(gone);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Where the page stands in the stream.
+    fn at(&self) -> host::At {
+        host::At {
+            nonce: self.nonce,
+            after: self.after,
+        }
+    }
+
+    /// What the control `id` shows: what was typed into it, or else its
+    /// `value`.
+    fn value(&self, id: u32) -> Option<&str> {
+        self.typed
+            .get(&id)
+            .map(String::as_str)
+            .or_else(|| self.attribute(id, "value"))
+    }
+
+    /// Catch up with `host`; the ops applied.
+    fn sync(&mut self, host: &Host) -> Result<Vec<WireOp>> {
+        let since = host.since(self.nonce, self.after);
+        self.take(&since)?;
+        Ok(since.ops)
+    }
+
+    /// The nodes under `id`, `id` first, in document order.
+    fn under(&self, id: Option<u32>) -> Vec<u32> {
+        let mut all = Vec::new();
+        let mut stack: Vec<u32> = self
+            .children
+            .get(&id)
+            .map(|c| c.iter().rev().copied().collect())
+            .unwrap_or_default();
+        if let Some(id) = id {
+            all.push(id);
+        }
+        while let Some(next) = stack.pop() {
+            all.push(next);
+            if let Some(children) = self.children.get(&Some(next)) {
+                stack.extend(children.iter().rev());
+            }
+        }
+        all
+    }
+
+    fn attribute(&self, id: u32, name: &str) -> Option<&str> {
+        match self.nodes.get(&id)? {
+            HtmlNode::Element { attributes, .. } => attributes
+                .iter()
+                .find(|(key, _)| key == name)
+                .and_then(|(_, value)| value.as_deref()),
+            HtmlNode::Text(_) => None,
+        }
+    }
+
+    fn has(&self, id: u32, class: &str) -> bool {
+        self.attribute(id, "class")
+            .is_some_and(|classes| classes.split(' ').any(|c| c == class))
+    }
+
+    fn text(&self, id: u32) -> String {
+        self.under(Some(id))
+            .into_iter()
+            .filter_map(|node| match self.nodes.get(&node)? {
+                HtmlNode::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every element of `class` on the page, in document order.
+    fn all(&self, class: &str) -> Vec<u32> {
+        self.under(None)
+            .into_iter()
+            .filter(|id| self.has(*id, class))
+            .collect()
+    }
+
+    /// The first element of `class` under `id`.
+    fn find(&self, id: Option<u32>, class: &str) -> Result<u32> {
+        self.under(id)
+            .into_iter()
+            .find(|node| self.has(*node, class))
+            .with_context(|| format!("no {class} under {id:?}"))
+    }
+
+    /// The row of `class` whose `attribute` is `value`.
+    fn row(&self, class: &str, attribute: &str, value: &str) -> Result<u32> {
+        self.all(class)
+            .into_iter()
+            .find(|id| self.attribute(*id, attribute) == Some(value))
+            .with_context(|| format!("no {class} with {attribute}={value}"))
+    }
+
+    /// The one event `id` binds.
+    fn binding(&self, id: u32) -> Result<Binding> {
+        match self.nodes.get(&id) {
+            Some(HtmlNode::Element { events, .. }) if events.len() == 1 => Ok(events[0].clone()),
+            other => bail!("{id} binds no one event: {other:?}"),
+        }
+    }
+}
+
+/// What the browser reads off an event: the text typed into the control,
+/// or into the form's control of that name, and when it happened.
+#[derive(Debug, Default, Clone)]
+struct Typed {
+    value: Option<String>,
+    controls: Vec<(String, String)>,
+    time: Option<f64>,
+}
+
+impl Typed {
+    fn value(text: &str) -> Self {
+        Typed {
+            value: Some(text.into()),
+            ..Typed::default()
+        }
+    }
+
+    fn control(name: &str, text: &str, time: f64) -> Self {
+        Typed {
+            controls: vec![(name.into(), text.into())],
+            time: Some(time),
+            ..Typed::default()
+        }
+    }
+
+    fn read(&self, read: &Read) -> Datum {
+        let text = |text: Option<&String>| match text {
+            Some(text) => Datum::Text(text.clone()),
+            None => Datum::Absent,
+        };
+        match read {
+            Read::Target(Property::Value) | Read::Current(Property::Value) => {
+                text(self.value.as_ref())
+            }
+            Read::Control(name) => text(
+                self.controls
+                    .iter()
+                    .find(|(control, _)| control == name)
+                    .map(|(_, value)| value),
+            ),
+            Read::Time => self.time.map_or(Datum::Absent, Datum::Number),
+            _ => Datum::Absent,
+        }
+    }
+}
+
+/// What one step's ops did, by kind.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Count {
+    begin: usize,
+    create: usize,
+    set: usize,
+    place: usize,
+    remove: usize,
+}
+
+impl std::fmt::Display for Count {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} Begin, {} Create, {} Set, {} Place, {} Remove",
+            self.begin, self.create, self.set, self.place, self.remove
+        )
+    }
+}
+
+fn count(ops: &[WireOp]) -> Count {
+    let mut count = Count::default();
+    for op in ops {
+        match op {
+            WireOp::Begin { .. } => count.begin += 1,
+            WireOp::Create { .. } => count.create += 1,
+            WireOp::Set { .. } => count.set += 1,
+            WireOp::Place { .. } => count.place += 1,
+            WireOp::Remove { .. } => count.remove += 1,
+        }
+    }
+    count
+}
+
+/// The node each op is about.
+fn touched(ops: &[WireOp]) -> BTreeSet<u32> {
+    ops.iter()
+        .filter_map(|op| match op {
+            WireOp::Begin { .. } => None,
+            WireOp::Create { id, .. }
+            | WireOp::Set { id, .. }
+            | WireOp::Place { id, .. }
+            | WireOp::Remove { id, .. } => Some(*id),
+        })
+        .collect()
+}
+
+/// One todo as the page shows it.
+#[derive(Debug, Clone, PartialEq)]
+struct Todo {
+    item: String,
+    title: String,
+    source: String,
+    done: bool,
+}
+
+/// One layer as the sidebar shows it.
+#[derive(Debug, Clone, PartialEq)]
+struct Layer {
+    layer: String,
+    label: String,
+    visible: bool,
+    editing: bool,
+}
+
+/// The notebook, its page, and the log of what each step sent.
+struct Session<'a, E> {
+    host: Host,
+    page: Page,
+    env: &'a E,
+    /// Each step and what its ops did.
+    log: Vec<(String, Count)>,
+}
+
+impl<'a, E: Writer> Session<'a, E> {
+    async fn open(branch: Branch, install: bool, env: &'a E) -> Result<Self> {
+        let host = Host::open(branch, NOTEBOOK, install, env).await?;
+        let mut page = Page::default();
+        let ops = page.sync(&host)?;
+        ensure!(
+            matches!(ops.first(), Some(WireOp::Begin { .. })),
+            "a new page is sent the stream from its Begin"
+        );
+        Ok(Session {
+            host,
+            page,
+            env,
+            log: Vec::new(),
+        })
+    }
+
+    /// Fire the event `id` binds, read as `typed`; the ops it sent the
+    /// page, after checking the page is sent them since what it applied,
+    /// with no `Begin`.
+    async fn fire(&mut self, step: &str, id: u32, typed: &Typed) -> Result<Vec<WireOp>> {
+        let binding = self.page.binding(id)?;
+        let fired = Fired {
+            binding: binding.binding,
+            data: binding.reads.iter().map(|read| typed.read(read)).collect(),
+        };
+        if let Some(value) = &typed.value {
+            self.page.typed.insert(id, value.clone());
+        }
+        let sent = self
+            .host
+            .fire(self.page.at(), &fired, self.env)
+            .await
+            .with_context(|| step.to_string())?;
+        let ops = self.page.sync(&self.host)?;
+        ensure!(ops == sent, "{step}: the page is sent what the step made");
+        ensure!(count(&ops).begin == 0, "{step}: nothing drawn again");
+        self.log.push((step.to_string(), count(&ops)));
+        Ok(ops)
+    }
+
+    /// Fire the control of `class` in the sidebar row of `layer`.
+    async fn on_layer(&mut self, layer: &str, class: &str) -> Result<Vec<WireOp>> {
+        let row = self.page.row("layer", "data-layer", layer)?;
+        let control = self.page.find(Some(row), class)?;
+        self.fire(&format!("{class} {layer}"), control, &Typed::default())
+            .await
+    }
+
+    /// Fire the control of `class` in the row of the todo `item`.
+    async fn on_todo(&mut self, item: &str, class: &str, typed: &Typed) -> Result<Vec<WireOp>> {
+        let row = self.page.row("todo", "data-item", item)?;
+        let control = self.page.find(Some(row), class)?;
+        self.fire(&format!("{class} {item}"), control, typed).await
+    }
+
+    /// Add a todo through the add form, typed `title` at `time`; the new
+    /// todo's entity.
+    /// What the add form fires with `title` typed at `time`, unsent.
+    fn add_fired(&self, title: &str, time: f64) -> Result<Fired> {
+        let binding = self.page.binding(self.page.find(None, "add")?)?;
+        Ok(Fired {
+            binding: binding.binding,
+            data: binding
+                .reads
+                .iter()
+                .map(|read| Typed::control("title", title, time).read(read))
+                .collect(),
+        })
+    }
+
+    async fn add(&mut self, title: &str, time: f64) -> Result<String> {
+        let before: BTreeSet<String> = self.todos()?.into_iter().map(|t| t.item).collect();
+        let form = self.page.find(None, "add")?;
+        let ops = self
+            .fire(
+                &format!("add {title}"),
+                form,
+                &Typed::control("title", title, time),
+            )
+            .await?;
+        let added: Vec<Todo> = self
+            .todos()?
+            .into_iter()
+            .filter(|t| !before.contains(&t.item))
+            .collect();
+        let [todo] = added.as_slice() else {
+            bail!("adding {title} added {added:?}");
+        };
+        ensure!(todo.title == title, "{todo:?}");
+        // Creates for one row: every node made is in the new row.
+        let row = self.page.row("todo", "data-item", &todo.item)?;
+        let rows: BTreeSet<u32> = self.page.under(Some(row)).into_iter().collect();
+        for op in &ops {
+            if let WireOp::Create { id, .. } = op {
+                ensure!(rows.contains(id), "adding {title} made {id} out of its row");
+            }
+        }
+        Ok(todo.item.clone())
+    }
+
+    /// Type `title` into the title of `item`.
+    async fn rename(&mut self, item: &str, title: &str) -> Result<Vec<WireOp>> {
+        self.on_todo(item, "title", &Typed::value(title)).await
+    }
+
+    /// Create the layer `name` through the sidebar's form.
+    async fn create(&mut self, name: &str, time: f64) -> Result<Vec<WireOp>> {
+        let form = self.page.find(None, "create-layer")?;
+        self.fire(
+            &format!("create {name}"),
+            form,
+            &Typed::control("name", name, time),
+        )
+        .await
+    }
+
+    /// The todos the page shows, by their entity.
+    fn todos(&self) -> Result<Vec<Todo>> {
+        let page = &self.page;
+        let mut shown: Vec<Todo> = page
+            .all("todo")
+            .into_iter()
+            .map(|row| {
+                Ok(Todo {
+                    item: page
+                        .attribute(row, "data-item")
+                        .context("data-item")?
+                        .into(),
+                    title: page
+                        .value(page.find(Some(row), "title")?)
+                        .unwrap_or_default()
+                        .into(),
+                    source: page.text(page.find(Some(row), "source")?),
+                    done: page.attribute(row, "data-done") == Some("true"),
+                })
+            })
+            .collect::<Result<_>>()?;
+        shown.sort_by(|a, b| a.item.cmp(&b.item));
+        Ok(shown)
+    }
+
+    /// The titles shown, each with the label of its layer, by entity.
+    fn titles(&self) -> Result<Vec<(String, String)>> {
+        Ok(self
+            .todos()?
+            .into_iter()
+            .map(|todo| (todo.title, todo.source))
+            .collect())
+    }
+
+    /// The layers the sidebar shows, in the order shown.
+    fn layers(&self) -> Result<Vec<Layer>> {
+        let page = &self.page;
+        page.all("layer")
+            .into_iter()
+            .map(|row| {
+                Ok(Layer {
+                    layer: page
+                        .attribute(row, "data-layer")
+                        .context("data-layer")?
+                        .into(),
+                    label: page.text(page.find(Some(row), "label")?),
+                    visible: page.attribute(row, "data-visible") == Some("true"),
+                    editing: page.attribute(row, "data-editing") == Some("true"),
+                })
+            })
+            .collect()
+    }
+
+    fn labels(&self) -> Result<Vec<String>> {
+        Ok(self.layers()?.into_iter().map(|l| l.label).collect())
+    }
+
+    /// The nodes of the todo `item`'s row.
+    fn todo_nodes(&self, item: &str) -> Result<BTreeSet<u32>> {
+        let row = self.page.row("todo", "data-item", item)?;
+        Ok(self.page.under(Some(row)).into_iter().collect())
+    }
+
+    /// The nodes of the sidebar row of `layer`.
+    fn layer_nodes(&self, layer: &str) -> Result<BTreeSet<u32>> {
+        let row = self.page.row("layer", "data-layer", layer)?;
+        Ok(self.page.under(Some(row)).into_iter().collect())
+    }
+
+    async fn rows(&mut self, text: &str) -> Result<Vec<String>> {
+        self.host.rows(text, self.env).await
+    }
+
+    /// The title of `item` one layer holds, read from that layer alone.
+    async fn title_in(&mut self, layer: &str, item: &str) -> Result<Vec<String>> {
+        self.rows(&format!(
+            "(select ({layer} claim/one {{:the :app.todo/title :of {item} :is ?title}}))"
+        ))
+        .await
+    }
+
+    /// `item`'s title in Base, draft and review, each read alone.
+    async fn titles_in_each(&mut self, item: &str) -> Result<Vec<Vec<String>>> {
+        let mut read = Vec::new();
+        for layer in [":memory", "memory:draft", "memory:review"] {
+            read.push(self.title_in(layer, item).await?);
+        }
+        Ok(read)
+    }
+
+    /// What `session:` holds: which layers are hidden, and where edits go.
+    async fn session(&mut self) -> Result<Vec<String>> {
+        let mut held = self.rows("(select (?layer :layer/hidden ?hidden))").await?;
+        held.extend(
+            self.rows("(select (cfg:sidebar :sidebar/destination ?layer))")
+                .await?,
+        );
+        Ok(held)
+    }
+}
+
+/// A single-layer read of `item`'s title, as the select answers it.
+fn titled(item: &str, title: &str) -> Vec<String> {
+    vec![format!(r#"(app.todo {item} title: "{title}")"#)]
+}
+
+fn pair(title: &str, source: &str) -> (String, String) {
+    (title.to_string(), source.to_string())
+}
+
+/// Every op of `ops` is about a node of `nodes`.
+fn within(ops: &[WireOp], nodes: &BTreeSet<u32>, step: &str) -> Result<()> {
+    let out: Vec<u32> = touched(ops).difference(nodes).copied().collect();
+    ensure!(
+        out.is_empty(),
+        "{step} touched {out:?} out of {nodes:?}: {ops:?}"
+    );
+    Ok(())
+}
+
+/// The ids a run of the table minted, to read layers by after: by the
+/// filesystem test alone, which is native.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+struct Table {
+    milk: String,
+    bread: String,
+}
+
+/// Rows 1 to 5 of the table and reordering, on the session's branch,
+/// each step's ops checked to touch what it changed and nothing else.
+async fn interaction_table<E: Writer>(at: &mut Session<'_, E>) -> Result<Table> {
+    ensure!(at.todos()?.is_empty(), "the notebook starts empty");
+    assert_eq!(
+        at.layers()?,
+        [Layer {
+            layer: "memory".into(),
+            label: "Base".into(),
+            visible: true,
+            editing: true,
+        }],
+        "Base alone, shown, edits going to it"
+    );
+
+    // Row 1. Base holds T = "Milk", open: its status ticked and unticked
+    // in Base. Create draft above Base and select it.
+    let t = at.add("Milk", 1.0).await?;
+    let row = at.todo_nodes(&t)?;
+    let ops = at.on_todo(&t, "done", &Typed::default()).await?;
+    within(&ops, &row, "checking T")?;
+    let counted = count(&ops);
+    ensure!(
+        counted.create == 0 && counted.remove == 0 && counted.set > 0,
+        "checking T sets its row's nodes: {counted}"
+    );
+    assert!(at.todos()?[0].done);
+    at.on_todo(&t, "done", &Typed::default()).await?;
+    assert_eq!(
+        at.rows(&format!(
+            "(select (:memory claim/one {{:the :app.todo/done :of {t} :is ?done}}))"
+        ))
+        .await?,
+        [format!("(app.todo {t} done: false)")],
+        "Base holds T open"
+    );
+    at.create("draft", 2.0).await?;
+    let before = at.todos()?;
+    at.on_layer("memory:draft", "edit").await?;
+    assert_eq!(at.todos()?, before, "selecting changes nothing shown");
+    assert_eq!(
+        at.layers()?
+            .iter()
+            .map(|l| (l.label.as_str(), l.editing))
+            .collect::<Vec<_>>(),
+        [("Base", false), ("draft", true)],
+        "the sidebar shows both, draft above Base and selected"
+    );
+    assert!(
+        at.title_in("memory:draft", &t).await?.is_empty(),
+        "draft alone has no title for T"
+    );
+
+    // Row 2. Rename T to "Oat milk" and add U = "Bread".
+    let row = at.todo_nodes(&t)?;
+    let ops = at.rename(&t, "Oat milk").await?;
+    within(&ops, &row, "renaming T")?;
+    let counted = count(&ops);
+    ensure!(
+        counted
+            == Count {
+                set: counted.set,
+                ..Count::default()
+            }
+            && counted.set > 0,
+        "renaming sets and does nothing else: {counted}"
+    );
+    let u = at.add("Bread", 3.0).await?;
+    let mut expected = vec![
+        Todo {
+            item: t.clone(),
+            title: "Oat milk".into(),
+            source: "draft".into(),
+            done: false,
+        },
+        Todo {
+            item: u.clone(),
+            title: "Bread".into(),
+            source: "draft".into(),
+            done: false,
+        },
+    ];
+    expected.sort_by(|a, b| a.item.cmp(&b.item));
+    assert_eq!(
+        at.todos()?,
+        expected,
+        "T once, draft's title beside Base's status; U appears"
+    );
+    assert_eq!(
+        at.title_in(":memory", &t).await?,
+        titled(&t, "Milk"),
+        "Base still holds Milk"
+    );
+    assert!(
+        at.title_in(":memory", &u).await?.is_empty(),
+        "Base has no U"
+    );
+    let by = |pairs: [(&String, (String, String)); 2]| {
+        let mut pairs = pairs.to_vec();
+        pairs.sort_by(|a, b| a.0.cmp(b.0));
+        pairs.into_iter().map(|(_, p)| p).collect::<Vec<_>>()
+    };
+
+    // Row 3. Create review above draft, select it and rename T to "Tea".
+    at.create("review", 4.0).await?;
+    at.on_layer("memory:review", "edit").await?;
+    at.rename(&t, "Tea").await?;
+    assert_eq!(
+        at.titles()?,
+        by([(&t, pair("Tea", "review")), (&u, pair("Bread", "draft"))]),
+        "Tea from review; U still from draft"
+    );
+
+    // Row 4. Hide review, then draft, then show review while draft stays
+    // hidden; then show draft again. Hiding touches the layer's sidebar
+    // row and the rows of the todos it decides, nothing else.
+    let mut decided = at.layer_nodes("memory:review")?;
+    decided.extend(at.todo_nodes(&t)?);
+    let ops = at.on_layer("memory:review", "visible").await?;
+    within(&ops, &decided, "hiding review")?;
+    assert_eq!(
+        at.titles()?,
+        by([
+            (&t, pair("Oat milk", "draft")),
+            (&u, pair("Bread", "draft"))
+        ])
+    );
+    let mut decided = at.layer_nodes("memory:draft")?;
+    decided.extend(at.todo_nodes(&t)?);
+    decided.extend(at.todo_nodes(&u)?);
+    let ops = at.on_layer("memory:draft", "visible").await?;
+    within(&ops, &decided, "hiding draft")?;
+    ensure!(count(&ops).remove == 1, "U's row goes: {}", count(&ops));
+    assert_eq!(at.titles()?, [pair("Milk", "Base")], "U goes with draft");
+    at.on_layer("memory:review", "visible").await?;
+    assert_eq!(at.titles()?, [pair("Tea", "review")]);
+    assert_eq!(
+        at.layers()?
+            .iter()
+            .map(|l| (l.label.as_str(), l.visible))
+            .collect::<Vec<_>>(),
+        [("Base", true), ("draft", false), ("review", true)],
+        "a hidden layer stays in the sidebar"
+    );
+    at.on_layer("memory:draft", "visible").await?;
+    assert_eq!(
+        at.titles()?,
+        by([(&t, pair("Tea", "review")), (&u, pair("Bread", "draft"))]),
+        "showing draft restores U and leaves Tea on top"
+    );
+
+    // Row 5. All three shown, select Base and rename T to "Coffee".
+    let before = at.titles()?;
+    at.on_layer("memory", "edit").await?;
+    assert_eq!(at.titles()?, before, "selection alone changes no title");
+    let title = at
+        .page
+        .find(Some(at.page.row("todo", "data-item", &t)?), "title")?;
+    let ops = at.rename(&t, "Coffee").await?;
+    ensure!(
+        matches!(ops.as_slice(), [WireOp::Set { id, .. }] if *id == title),
+        "a title under review's changes nothing shown: the title's input alone is set back \
+         to what the data says: {ops:?}"
+    );
+    assert_eq!(
+        at.page.value(title),
+        Some("Tea"),
+        "the input shows the elected title, not what was typed"
+    );
+    assert_eq!(
+        at.titles_in_each(&t).await?,
+        [
+            titled(&t, "Coffee"),
+            titled(&t, "Oat milk"),
+            titled(&t, "Tea")
+        ],
+        "the rename wrote Base and nothing else"
+    );
+    assert_eq!(at.titles()?, before, "the composed title stays Tea");
+    at.on_layer("memory:review", "visible").await?;
+    at.on_layer("memory:draft", "visible").await?;
+    assert_eq!(at.titles()?, [pair("Coffee", "Base")]);
+    at.on_layer("memory:review", "visible").await?;
+    at.on_layer("memory:draft", "visible").await?;
+    assert_eq!(at.titles()?, before);
+
+    // Reordering: review moved below draft trades their ranks, and
+    // draft's title wins T; moved up again, review's does. The sidebar
+    // lists its layers by the key each stands under, so the two layers
+    // trade keys: the two rows under those keys are set to what the
+    // other showed, and T's row to the title elected now. Nothing is
+    // made, removed or placed, and nothing else is touched. (A reorder
+    // as a `Place` of the same node is a known gap of the mount:
+    // `design/views/direction.md`, "Known gap: a row's identity is its
+    // key".)
+    let mut moved = at.layer_nodes("memory:review")?;
+    moved.extend(at.layer_nodes("memory:draft")?);
+    moved.extend(at.todo_nodes(&t)?);
+    let ops = at.on_layer("memory:review", "lower").await?;
+    within(&ops, &moved, "lowering review")?;
+    let counted = count(&ops);
+    ensure!(
+        counted
+            == Count {
+                set: counted.set,
+                ..Count::default()
+            }
+            && counted.set > 0,
+        "lowering sets the two rows: {counted}"
+    );
+    assert_eq!(at.labels()?, ["Base", "review", "draft"]);
+    assert_eq!(
+        at.rows("(select (?layer :layer/rank ?rank))").await?,
+        [
+            "(app.layer :memory rank: 0)",
+            "(app.layer memory:draft rank: 2)",
+            "(app.layer memory:review rank: 1)"
+        ],
+        "the two ranks traded"
+    );
+    assert_eq!(
+        at.titles()?,
+        by([
+            (&t, pair("Oat milk", "draft")),
+            (&u, pair("Bread", "draft"))
+        ])
+    );
+    let ops = at.on_layer("memory:review", "raise").await?;
+    within(&ops, &moved, "raising review")?;
+    let counted = count(&ops);
+    ensure!(
+        counted
+            == Count {
+                set: counted.set,
+                ..Count::default()
+            }
+            && counted.set > 0,
+        "raising sets the two rows: {counted}"
+    );
+    assert_eq!(
+        at.titles()?,
+        by([(&t, pair("Tea", "review")), (&u, pair("Bread", "draft"))])
+    );
+    // The top layer raised, and the bottom one lowered, stay put.
+    let ops = at.on_layer("memory:review", "raise").await?;
+    ensure!(ops.is_empty(), "raising the top layer sends nothing");
+    let ops = at.on_layer("memory", "lower").await?;
+    ensure!(ops.is_empty(), "lowering the bottom layer sends nothing");
+    assert_eq!(at.labels()?, ["Base", "draft", "review"]);
+
+    // Completion is elected apart from the title: ticked in review, T is
+    // done while review is shown, and its title and status both fall to
+    // the layers below when review is hidden.
+    at.on_layer("memory:review", "edit").await?;
+    at.on_todo(&t, "done", &Typed::default()).await?;
+    let shown = at.todos()?;
+    let shown_t = shown.iter().find(|todo| todo.item == t).context("T")?;
+    assert_eq!((shown_t.title.as_str(), shown_t.done), ("Tea", true));
+    at.on_layer("memory:review", "visible").await?;
+    let shown = at.todos()?;
+    let shown_t = shown.iter().find(|todo| todo.item == t).context("T")?;
+    assert_eq!((shown_t.title.as_str(), shown_t.done), ("Oat milk", false));
+    at.on_layer("memory:review", "visible").await?;
+    Ok(Table { milk: t, bread: u })
+}
+
+/// Each step of the table and what its ops did, printed for the record.
+fn report<E>(at: &Session<'_, E>) {
+    for (step, counted) in &at.log {
+        println!("{step}: {counted}");
+    }
+}
+
+#[dialog_common::test]
+async fn it_runs_the_interaction_table_on_a_volatile_stack() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    interaction_table(&mut at).await?;
+    report(&at);
+    Ok(())
+}
+
+/// Creating a layer that is one already creates nothing, sent twice or
+/// named for Base, whose name is empty: no second rank, no move in the
+/// sidebar.
+#[dialog_common::test]
+async fn it_creates_a_layer_once() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    at.create("draft", 1.0).await?;
+    let ranks = at.rows("(select (?layer :layer/rank ?rank))").await?;
+    let sidebar = at
+        .rows("(select (cfg:sidebar :sidebar/at {?key ?layer}))")
+        .await?;
+    let ops = at.create("draft", 2.0).await?;
+    ensure!(ops.is_empty(), "draft again changes nothing: {ops:?}");
+    let ops = at.create("", 3.0).await?;
+    ensure!(ops.is_empty(), "Base again changes nothing: {ops:?}");
+    assert_eq!(at.rows("(select (?layer :layer/rank ?rank))").await?, ranks);
+    assert_eq!(
+        at.rows("(select (cfg:sidebar :sidebar/at {?key ?layer}))")
+            .await?,
+        sidebar
+    );
+    assert_eq!(at.labels()?, ["Base", "draft"]);
+    Ok(())
+}
+
+/// An event the host cannot build a command from is refused, typed, and
+/// nothing is written: one whose element is gone, one from a page of
+/// another stream, and one read other than its binding asks.
+#[dialog_common::test]
+async fn it_refuses_an_event_it_builds_nothing_from_and_writes_nothing() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    at.create("draft", 1.0).await?;
+    at.on_layer("memory:draft", "edit").await?;
+    let u = at.add("Bread", 2.0).await?;
+    // U's checkbox, then U's row gone with draft hidden.
+    let row = at.page.row("todo", "data-item", &u)?;
+    let checkbox = at.page.binding(at.page.find(Some(row), "done")?)?;
+    at.on_layer("memory:draft", "visible").await?;
+    ensure!(at.page.row("todo", "data-item", &u).is_err(), "U is gone");
+
+    let revision = at.host.branch().revision();
+    let session = at.session().await?;
+    let len = at.host.len();
+
+    let gone = Fired {
+        binding: checkbox.binding,
+        data: Vec::new(),
+    };
+    let refused = at.host.fire(at.page.at(), &gone, &env).await;
+    let error = refused.expect_err("an event of a gone element");
+    ensure!(
+        matches!(
+            error.downcast_ref::<HostError>(),
+            Some(HostError::Event(Refused::Stale(id))) if *id == checkbox.binding
+        ),
+        "{error}"
+    );
+
+    let edit = at.page.binding(at.page.find(
+        Some(at.page.row("layer", "data-layer", "memory:draft")?),
+        "edit",
+    )?)?;
+    let elsewhere = Fired {
+        binding: edit.binding,
+        data: Vec::new(),
+    };
+    let error = at
+        .host
+        .fire(
+            host::At {
+                nonce: at.page.nonce.wrapping_add(1),
+                ..at.page.at()
+            },
+            &elsewhere,
+            &env,
+        )
+        .await
+        .expect_err("an event of another stream");
+    ensure!(
+        matches!(
+            error.downcast_ref::<HostError>(),
+            Some(HostError::Stream { .. })
+        ),
+        "{error}"
+    );
+
+    let read = Fired {
+        binding: edit.binding,
+        data: vec![Datum::Text("memory:review".into())],
+    };
+    let error = at
+        .host
+        .fire(at.page.at(), &read, &env)
+        .await
+        .expect_err("an event read other than its binding asks");
+    ensure!(
+        matches!(
+            error.downcast_ref::<HostError>(),
+            Some(HostError::Event(Refused::Shape {
+                reads: 0,
+                sent: 1,
+                ..
+            }))
+        ),
+        "{error}"
+    );
+
+    assert_eq!(at.host.branch().revision(), revision, "nothing committed");
+    assert_eq!(at.session().await?, session, "session: holds the same");
+    assert_eq!(at.host.len(), len, "no op sent");
+    Ok(())
+}
+
+/// A page that is new, or holds another stream, or more ops than the
+/// stream has, is sent the stream from its `Begin`; one that is current
+/// is sent the ops after the last it applied.
+#[dialog_common::test]
+async fn it_sends_a_page_the_ops_since_what_it_applied() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    ensure!(!at.host.is_empty(), "a stream starts with Begin");
+    let held = at.host.len();
+    at.add("Milk", 1.0).await?;
+    let since = at.host.since(at.host.nonce(), held);
+    ensure!(since.from == held && !since.ops.is_empty());
+    ensure!(!matches!(since.ops[0], WireOp::Begin { .. }));
+    for (nonce, after) in [
+        (0, 0),
+        (at.host.nonce().wrapping_add(1), held),
+        (at.host.nonce(), at.host.len() + 1),
+    ] {
+        let since = at.host.since(nonce, after);
+        ensure!(since.from == 0, "{nonce}@{after}");
+        ensure!(matches!(since.ops.first(), Some(WireOp::Begin { .. })));
+        let mut fresh = Page::default();
+        fresh.take(&since)?;
+        ensure!(
+            fresh.under(None).len() == at.page.under(None).len(),
+            "the stream from Begin draws the page as it stands"
+        );
+    }
+    Ok(())
+}
+
+/// The nonce a page is sent comes back from it as it was, whatever it
+/// is: it crosses as text. A nonce of the clock in nanoseconds is past
+/// 2^53, and one that is not a multiple of 1000 would come back as
+/// another as a JSON number, which a page holds as a double. A number a
+/// page cannot hold exactly is read as no nonce: the page is sent the
+/// stream from its start, and an event from it is refused as of another
+/// stream.
+#[test]
+fn it_takes_a_nonce_to_a_page_and_back_as_it_was() -> Result<()> {
+    ensure!(
+        (1_800_000_000_000_000_123_u64 as f64) as u64 != 1_800_000_000_000_000_123,
+        "a double holds a nanosecond nonce as another"
+    );
+    for nonce in [1_800_000_000_000_000_123_u64, u64::MAX, 7] {
+        let sent = Since {
+            nonce,
+            from: 0,
+            ops: Vec::new(),
+        }
+        .json()
+        .to_string();
+        let read: serde_json::Value = serde_json::from_str(&sent)?;
+        ensure!(read["nonce"].is_string(), "{sent}: the nonce is text");
+        // The page sends back what it read.
+        let back = serde_json::json!({ "nonce": read["nonce"], "after": 3 }).to_string();
+        let back: serde_json::Value = serde_json::from_str(&back)?;
+        assert_eq!(
+            host::At::of(back.get("nonce"), back.get("after")),
+            host::At { nonce, after: 3 }
+        );
+        // As a number, past what a page holds exactly, it is no nonce.
+        if nonce > dialog_html::wire::nonce::EXACT {
+            let number = serde_json::json!(nonce);
+            assert_eq!(host::At::of(Some(&number), None), host::At::default());
+        }
+    }
+    Ok(())
+}
+
+/// Whatever a person types is the value of the field it is read into,
+/// and nothing else: a quote, a backslash, a newline, a parenthesis, a
+/// semicolon, text that looks like a send. The send is checked as a tree,
+/// so nothing typed is read as notation: no other command, no other form,
+/// no other todo.
+#[dialog_common::test]
+async fn it_takes_typed_text_as_a_value_and_never_as_notation() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    let t = at.add("Milk", 1.0).await?;
+    let hostile = [
+        r#"say "hi""#,
+        r"back\slash",
+        "two\nlines",
+        r#"")"#,
+        "a; (:todo/add! {:title \"x\" :at 1})",
+        "x\n(:todo/add! {:title \"y\" :at 2})",
+        r#"(:todo/rename! {:item todo:other :title "z"})"#,
+        "})]",
+    ];
+    for typed in hostile {
+        at.rename(&t, typed).await?;
+        assert_eq!(
+            at.title_in(":memory", &t).await?,
+            [format!(
+                "(app.todo {t} title: {})",
+                dialog_notation::Syntax::Constant(dialog_corpus::Value::String(typed.into()))
+            )],
+            "{typed:?} is the title"
+        );
+        assert_eq!(at.todos()?.len(), 1, "{typed:?} added no todo");
+    }
+    // Added as a new todo's title, each is that title alone.
+    for (time, typed) in hostile.iter().enumerate() {
+        let item = at.add(typed, 10.0 + time as f64).await?;
+        assert_eq!(
+            at.todos()?
+                .into_iter()
+                .find(|todo| todo.item == item)
+                .map(|todo| todo.title),
+            Some(typed.to_string())
+        );
+    }
+    assert_eq!(at.todos()?.len(), 1 + hostile.len(), "one todo per add");
+    // Notation a person types into the page's field is read as notation,
+    // and checked as any send is.
+    at.host
+        .send(
+            &format!(r#"(:todo/rename! {{:item {t} :title "plain"}})"#),
+            &env,
+        )
+        .await?;
+    at.page.sync(&at.host)?;
+    assert_eq!(at.title_in(":memory", &t).await?, titled(&t, "plain"));
+    // A todo whose entity the notation cannot write as text, `x:a;`, is
+    // renamed through the page all the same: the entity is a value of the
+    // tree the host sends. A host that wrote the send as text and read it
+    // again would be refused here (`Command::text`, `Unwritable`).
+    let odd = "x:a;";
+    let entity = odd.parse::<dialog_query::Entity>()?;
+    at.host
+        .branch()
+        .transact(|transaction| {
+            let entity = entity.clone();
+            async move {
+                Ok::<_, dialog_repository::CommitError>(
+                    transaction.assert(
+                        dialog_query::the!("app.todo/title")
+                            .of(entity)
+                            .is("Odd".to_string()),
+                    ),
+                )
+            }
+        })
+        .perform(&env)
+        .await?;
+    at.host.branch().refresh(&env).await?;
+    at.host.step(&env).await?;
+    at.page.sync(&at.host)?;
+    at.rename(odd, "Even").await?;
+    assert_eq!(
+        at.todos()?
+            .into_iter()
+            .find(|todo| todo.item == odd)
+            .map(|todo| todo.title),
+        Some("Even".to_string()),
+        "renamed through the tree"
+    );
+    Ok(())
+}
+
+/// A write that landed is never answered as refused, whatever fails after
+/// it. Where the view's step fails, the stream is started again and the
+/// page sent it from its `Begin`. Where the start fails too, the host
+/// answers [`HostError::Unkept`], which is no refusal: the write stands.
+/// The stream is then stopped: its nonce moved on, every event is refused
+/// as [`HostError::Stopped`] while a start fails, and none is built from
+/// rows the data may no longer hold. Once a start succeeds, the page is
+/// sent the new stream and its events are taken again.
+#[dialog_common::test]
+async fn it_never_refuses_a_landed_write_and_stops_a_stream_it_cannot_start() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    // The step after the commit fails: started again, answered as kept.
+    let first = at.host.nonce();
+    at.host.fail(host::Faults {
+        step: 1,
+        ..Default::default()
+    });
+    let held = at.page.at();
+    let fired = at.add_fired("Milk", 1.0)?;
+    let done = at.host.fire(held, &fired, &env).await;
+    ensure!(done.is_ok(), "kept after a start: {done:?}");
+    let (answered, refused) = at.host.answer(held, &done);
+    ensure!(refused.is_none(), "a landed write is no refusal");
+    ensure!(at.host.nonce() != first && answered.from == 0);
+    at.page.take(&answered)?;
+    ensure!(at.todos()?.len() == 1, "the new stream draws Milk");
+
+    // The step and the start both fail (the step's start, then the
+    // commit's), and the start the next request tries: unkept, and
+    // stopped.
+    at.host.fail(host::Faults {
+        step: 1,
+        restart: 3,
+        ..Default::default()
+    });
+    let held = at.page.at();
+    let fired = at.add_fired("Bread", 2.0)?;
+    let done = at.host.fire(held, &fired, &env).await;
+    let error = done.as_ref().expect_err("unkept");
+    ensure!(
+        matches!(
+            error.downcast_ref::<HostError>(),
+            Some(HostError::Unkept(_))
+        ),
+        "{error}"
+    );
+    let (_, refused) = at.host.answer(held, &done);
+    ensure!(refused.is_none(), "an unkept write is no refusal");
+    ensure!(at.host.stopped().is_some(), "the stream is stopped");
+    ensure!(at.host.nonce() != held.nonce, "its nonce moved on");
+    ensure!(
+        at.rows("(select (?t :todo/title \"Bread\"))").await?.len() == 1,
+        "Bread was written"
+    );
+    // A start fails again: the next event is refused as stopped.
+    let error = at.host.fire(held, &fired, &env).await.expect_err("stopped");
+    ensure!(
+        matches!(
+            error.downcast_ref::<HostError>(),
+            Some(HostError::Stopped(_))
+        ),
+        "{error}"
+    );
+    // A start succeeds: the page is sent the new stream, which shows both.
+    ensure!(at.host.step(&env).await.is_ok());
+    ensure!(at.host.stopped().is_none(), "started again");
+    let since = at.host.since(held.nonce, held.after);
+    ensure!(since.from == 0);
+    at.page.take(&since)?;
+    ensure!(at.todos()?.len() == 2, "Milk and Bread");
+    Ok(())
+}
+
+/// A control that cannot be put back after a write landed starts the
+/// stream again: the write is never answered as refused.
+#[dialog_common::test]
+async fn it_starts_the_stream_again_where_a_control_cannot_be_put_back() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    let t = at.add("Milk", 1.0).await?;
+    at.create("draft", 2.0).await?;
+    at.on_layer("memory:draft", "edit").await?;
+    at.on_todo(&t, "done", &Typed::default()).await?;
+    at.on_layer("memory", "edit").await?;
+    // Unticked in Base, draft still says done: the box is put back, and
+    // the putting back fails.
+    let first = at.host.nonce();
+    at.host.fail(host::Faults {
+        restore: 1,
+        ..Default::default()
+    });
+    let row = at.page.row("todo", "data-item", &t)?;
+    let checkbox = at.page.find(Some(row), "done")?;
+    let binding = at.page.binding(checkbox)?;
+    let held = at.page.at();
+    let done = at
+        .host
+        .fire(
+            held,
+            &Fired {
+                binding: binding.binding,
+                data: Vec::new(),
+            },
+            &env,
+        )
+        .await;
+    ensure!(done.is_ok(), "a landed write: {done:?}");
+    let (answered, refused) = at.host.answer(held, &done);
+    ensure!(refused.is_none());
+    ensure!(
+        at.host.nonce() != first && answered.from == 0,
+        "started again"
+    );
+    at.page.take(&answered)?;
+    ensure!(at.todos()?[0].done, "the box shows T done, as draft says");
+    Ok(())
+}
+
+/// A page that has not applied every op of the stream is behind: what it
+/// showed when the event fired may not be what the row holds now, as
+/// another tab hid a layer it shows as shown, so the event is refused as
+/// [`HostError::Behind`], typed, nothing is written, and the page is sent
+/// the ops it missed. Caught up, the same event is taken.
+#[dialog_common::test]
+async fn it_refuses_an_event_from_a_page_that_is_behind() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    at.create("draft", 1.0).await?;
+    // A second tab, as current as the first.
+    let mut other = Page::default();
+    other.sync(&at.host)?;
+    // The first hides draft; the second still shows it shown.
+    at.on_layer("memory:draft", "visible").await?;
+    let row = other.row("layer", "data-layer", "memory:draft")?;
+    ensure!(other.attribute(row, "data-visible") == Some("true"));
+    let toggle = other.binding(other.find(Some(row), "visible")?)?;
+    let fired = Fired {
+        binding: toggle.binding,
+        data: Vec::new(),
+    };
+    let revision = at.host.branch().revision();
+    let session = at.session().await?;
+    let len = at.host.len();
+    let done = at.host.fire(other.at(), &fired, &env).await;
+    let error = done.as_ref().expect_err("an event of a page behind");
+    ensure!(
+        matches!(
+            error.downcast_ref::<HostError>(),
+            Some(HostError::Behind { held, now }) if *held == other.after && *now == len
+        ),
+        "{error}"
+    );
+    assert_eq!(at.host.branch().revision(), revision, "nothing committed");
+    assert_eq!(at.session().await?, session, "session: holds the same");
+    ensure!(
+        at.host
+            .log_after(len)
+            .iter()
+            .all(|op| matches!(op, WireOp::Set { .. })),
+        "no op made but the toggle set back: {:?}",
+        at.host.log_after(len)
+    );
+    // It is answered with the ops it missed, from where it stands: never
+    // the stream from its `Begin`, which would draw the page again.
+    let (answered, refused) = at.host.answer(other.at(), &done);
+    ensure!(refused.is_some(), "the event is refused");
+    ensure!(
+        answered.from == other.after
+            && !answered
+                .ops
+                .iter()
+                .any(|op| matches!(op, WireOp::Begin { .. })),
+        "the missed ops, not a Begin: {answered:?}"
+    );
+    // Caught up, it shows draft hidden, and its toggle shows it again.
+    other.take(&answered)?;
+    ensure!(other.after == at.host.len(), "the page holds every op");
+    let row = other.row("layer", "data-layer", "memory:draft")?;
+    ensure!(other.attribute(row, "data-visible") == Some("false"));
+    at.host.fire(other.at(), &fired, &env).await?;
+    at.page.sync(&at.host)?;
+    assert_eq!(
+        at.layers()?
+            .iter()
+            .map(|l| (l.label.as_str(), l.visible))
+            .collect::<Vec<_>>(),
+        [("Base", true), ("draft", true)]
+    );
+    Ok(())
+}
+
+/// A tick the data does not take, on a todo whose completion a higher
+/// layer decides, is put back: the box shows what the notebook shows,
+/// not what was ticked.
+#[dialog_common::test]
+async fn it_puts_a_control_back_where_its_event_changed_nothing_shown() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    let t = at.add("Milk", 1.0).await?;
+    at.create("draft", 2.0).await?;
+    at.on_layer("memory:draft", "edit").await?;
+    at.on_todo(&t, "done", &Typed::default()).await?;
+    ensure!(at.todos()?[0].done, "draft ticks T");
+    // Untick it in Base: draft still says done.
+    at.on_layer("memory", "edit").await?;
+    let row = at.page.row("todo", "data-item", &t)?;
+    let checkbox = at.page.find(Some(row), "done")?;
+    let ops = at.on_todo(&t, "done", &Typed::default()).await?;
+    ensure!(
+        matches!(ops.as_slice(), [WireOp::Set { id, .. }] if *id == checkbox),
+        "the box alone is set back: {ops:?}"
+    );
+    ensure!(
+        at.page.attribute(checkbox, "checked").is_some(),
+        "the box shows T done, as draft says"
+    );
+    Ok(())
+}
+
+/// A stream past its limit is started again, once, under a new nonce,
+/// from the view as it stands: a page of the old stream is sent the new
+/// one from its `Begin` (what the server answers a refused event with,
+/// a 409), and an event from it is refused as of another stream. The
+/// first drawing does not count toward the limit, so a view whose
+/// drawing alone is past it is not started again on every step.
+#[dialog_common::test]
+async fn it_starts_a_stream_again_past_its_limit_once() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let host = Host::open(branch, NOTEBOOK, true, &env)
+        .await?
+        .with_limit(5);
+    let mut at = Session {
+        host,
+        page: Page::default(),
+        env: &env,
+        log: Vec::new(),
+    };
+    at.page.sync(&at.host)?;
+    let first = at.host.nonce();
+    // Nothing changed: no op, no restart, though the drawing alone is
+    // past the limit.
+    ensure!(at.host.len() > 5, "the drawing is past the limit");
+    ensure!(at.host.step(&env).await?.is_empty());
+    ensure!(
+        at.host.nonce() == first,
+        "not started again for its drawing"
+    );
+    // A todo added is more ops than the limit: started again.
+    let held = at.page.at();
+    let form = at.page.find(None, "add")?;
+    let binding = at.page.binding(form)?;
+    let fired = Fired {
+        binding: binding.binding,
+        data: binding
+            .reads
+            .iter()
+            .map(|read| Typed::control("title", "Milk", 1.0).read(read))
+            .collect(),
+    };
+    at.host.fire(held, &fired, &env).await?;
+    let second = at.host.nonce();
+    ensure!(second != first, "started again under a new nonce");
+    let since = at.host.since(held.nonce, held.after);
+    ensure!(since.from == 0 && since.nonce == second);
+    ensure!(matches!(since.ops.first(), Some(WireOp::Begin { .. })));
+    let error = at
+        .host
+        .fire(held, &fired, &env)
+        .await
+        .expect_err("an event of the old stream");
+    ensure!(
+        matches!(
+            error.downcast_ref::<HostError>(),
+            Some(HostError::Stream { held: h, now }) if *h == first && *now == second
+        ),
+        "{error}"
+    );
+    // The page re-syncs from the new Begin and shows the todo.
+    at.page.take(&since)?;
+    ensure!(at.todos()?.len() == 1, "the new stream draws the todo");
+    ensure!(at.host.step(&env).await?.is_empty());
+    ensure!(at.host.nonce() == second, "started again once");
+    Ok(())
+}
+
+/// A todo is added whatever the browser's `.timeStamp` is: a whole
+/// number, which the send writes as an integer, or a fraction, which it
+/// writes as a float. Two adds of one title are two todos.
+#[dialog_common::test]
+async fn it_adds_a_todo_at_a_whole_or_a_fractional_time() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    let whole = at.add("Milk", 1200.0).await?;
+    let fraction = at.add("Milk", 1234.5678).await?;
+    ensure!(whole != fraction, "two adds, two todos");
+    assert_eq!(
+        at.titles()?,
+        [pair("Milk", "Base"), pair("Milk", "Base")],
+        "both added to Base"
+    );
+    Ok(())
+}
+
+/// The names no layer can have (`layer/memory`): empty, which is Base's,
+/// with a space, shaped like a path, or holding a `:`.
+const NO_LAYER: [&str; 6] = ["", "my draft", "../x", "a/b", "..", "a:b"];
+
+/// Each name of [`NO_LAYER`] typed into the create form creates nothing
+/// and writes nothing: no op, no rank, no declaration, the branch where
+/// it was.
+async fn creates_no_layer<E: Writer>(at: &mut Session<'_, E>) -> Result<()> {
+    let revision = at.host.branch().revision();
+    let declared = at.rows("(select (?layer :layer/type ?type))").await?;
+    for (time, name) in NO_LAYER.iter().enumerate() {
+        let ops = at.create(name, time as f64).await?;
+        ensure!(ops.is_empty(), "{name:?} changes nothing shown: {ops:?}");
+    }
+    assert_eq!(at.labels()?, ["Base"]);
+    assert_eq!(
+        at.rows("(select (?layer :layer/rank ?rank))").await?,
+        ["(app.layer :memory rank: 0)"]
+    );
+    assert_eq!(
+        at.rows("(select (?layer :layer/type ?type))").await?,
+        declared,
+        "no layer declared"
+    );
+    assert_eq!(at.host.branch().revision(), revision, "nothing written");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_creates_no_layer_of_a_name_no_layer_can_have() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    creates_no_layer(&mut at).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../examples/layered_todo/store.rs"]
+mod store;
+
+/// [`creates_no_layer`] on the filesystem provider, where a name shaped
+/// like a path would be one: nothing is written beside the notebook's
+/// directory, and the notebook opens again, Base alone. Native only: the
+/// filesystem provider is the native one; the volatile provider, which
+/// keys by the raw string, runs the same names in
+/// `it_creates_no_layer_of_a_name_no_layer_can_have`, in the browser too.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_creates_no_layer_of_a_name_no_layer_can_have_on_a_filesystem_stack() -> Result<()> {
+    let outer = tempfile::tempdir()?;
+    let root = outer.path().join("notebook");
+    std::fs::create_dir(&root)?;
+    let (env, branch) = store::open(&root).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    creates_no_layer(&mut at).await?;
+    let beside: Vec<_> = std::fs::read_dir(outer.path())?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(beside, ["notebook"], "nothing written beside the notebook");
+    drop(at);
+    drop(env);
+    let (env, branch) = store::open(&root).await?;
+    let at = Session::open(branch, false, &env).await?;
+    assert_eq!(at.labels()?, ["Base"], "the notebook opens again");
+    Ok(())
+}
+
+/// The table on the filesystem provider, then row 6: the notebook closed
+/// with draft hidden and edits going to review, and opened again from its
+/// directory, holds the same layers, contents and identities, and opening
+/// writes nothing: no document applied again, no rule installed, no layer
+/// list rebuilt by the host. What `session:` held, which layers were
+/// hidden and where edits went, is a run's own and starts over: every
+/// layer shown, edits going to Base. Native only: the filesystem provider
+/// is the native one; the web run of the volatile test,
+/// `it_runs_the_interaction_table_on_a_volatile_stack`, covers rows 1 to
+/// 5 in the browser.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_runs_the_interaction_table_and_reopens_on_a_filesystem_stack() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (env, branch) = store::open(root.path()).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    let table = interaction_table(&mut at).await?;
+    report(&at);
+    let catalog = at.rows("(select (?layer :layer/label ?label))").await?;
+    let held = at.titles_in_each(&table.milk).await?;
+    at.on_layer("memory:draft", "visible").await?;
+    at.on_layer("memory:review", "edit").await?;
+    assert_eq!(
+        at.layers()?
+            .iter()
+            .map(|l| (l.label.as_str(), l.visible, l.editing))
+            .collect::<Vec<_>>(),
+        [
+            ("Base", true, false),
+            ("draft", false, false),
+            ("review", true, true)
+        ],
+        "closed with draft hidden and edits going to review"
+    );
+    drop(at);
+    drop(env);
+
+    let (env, branch) = store::open(root.path()).await?;
+    let revision = branch.revision();
+    ensure!(revision.is_some(), "the branch is there again");
+    let mut at = Session::open(branch.clone(), false, &env).await?;
+    assert_eq!(branch.revision(), revision, "opening wrote nothing");
+    assert_eq!(
+        at.rows("(select (?layer :layer/label ?label))").await?,
+        catalog
+    );
+    assert_eq!(at.titles_in_each(&table.milk).await?, held);
+    assert_eq!(
+        at.layers()?
+            .iter()
+            .map(|l| (l.label.as_str(), l.visible, l.editing))
+            .collect::<Vec<_>>(),
+        [
+            ("Base", true, true),
+            ("draft", true, false),
+            ("review", true, false)
+        ],
+        "every layer shown again, edits going to Base"
+    );
+    // The layers opened again take writes as before, and an edit goes to
+    // Base.
+    at.rename(&table.bread, "Rye bread").await?;
+    assert_eq!(
+        at.title_in(":memory", &table.bread).await?,
+        titled(&table.bread, "Rye bread")
+    );
+    at.on_layer("memory:draft", "edit").await?;
+    at.rename(&table.bread, "Sourdough").await?;
+    assert_eq!(
+        at.title_in("memory:draft", &table.bread).await?,
+        titled(&table.bread, "Sourdough")
+    );
+    Ok(())
+}

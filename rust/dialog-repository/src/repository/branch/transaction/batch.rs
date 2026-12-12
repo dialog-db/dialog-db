@@ -27,7 +27,8 @@ use crate::Channel;
 use crate::Ephemeral;
 use crate::placement::{
     Observed, Pointer, Recorded, active_layer, control_layer, follows_selection, memory_layer,
-    refuse_active_alias, selected, session_layer, take_dispatched, writes_pointer,
+    refuse_active_alias, refuse_misnamed_durables, selected, session_layer, take_dispatched,
+    writes_pointer,
 };
 use crate::repository::archive::erased;
 use crate::repository::branch::asset::store_assets;
@@ -1261,6 +1262,19 @@ where
         + 'static,
 {
     refuse_nan(changes.log().iter().map(|(_, _, change)| change))?;
+    refuse_misnamed_durables(
+        changes
+            .log()
+            .iter()
+            .map(|(the, of, change)| (of, the, change))
+            .chain(changes.shares().iter().flat_map(|(_, share)| {
+                share.iter().chain(
+                    share
+                        .iter_in()
+                        .map(|(_, of, the, change)| (of, the, change)),
+                )
+            })),
+    )?;
     let operator = Identify.perform(env).await?;
     let composite = match &stack {
         Some(stack) => stack.composite.clone(),
@@ -1440,6 +1454,18 @@ where
             ticks.push(derived);
         }
     }
+    // A declaration a rule wrote is refused as one the link wrote: the
+    // check above saw the link's own writes alone, and a layer no stack
+    // can open must not land either way.
+    refuse_misnamed_durables(changes.iter().chain(ticks.iter().flatten().flat_map(
+        |(_, share)| {
+            share.iter().chain(
+                share
+                    .iter_in()
+                    .map(|(_, of, the, change)| (of, the, change)),
+            )
+        },
+    )))?;
     // A rule body a rule's firing retracted is withdrawn as one the
     // link retracts itself, and the index facts are settled under every
     // entity a body is retracted from, once every write is in.

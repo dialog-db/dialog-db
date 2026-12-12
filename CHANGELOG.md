@@ -14,6 +14,260 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule whose value holds repeats is kept as a shape, and its value as a subscription's edits
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025),
+[`design/views/differential-subscriptions.md`](./design/views/differential-subscriptions.md).
+
+A rule whose head's value is a literal with repeats in it, nested to any
+depth and side by side, `(rule (?b :board/view {:name ?bn :lists (...
+{:name ?ln :cards (... … key: ?c by: ?ct)} key: ?l by: ?ln)}) …)`,
+compiles to `Step::Shaped`, the static shape its value is kept by. Each
+repeat is a level of the engine's leveled subscriptions, its rows told
+apart by `key:` and ordered by `by:`, and `ValueHost` folds the edits a
+`Mount` makes of its frames into the value the rule means. Before, such a
+rule was refused.
+
+What this changes for you:
+
+- A `deduce` or `rule` of one relation whose value holds a repeat is no
+  longer refused. Staging it does nothing and says `Did::Shaped`: nothing
+  of it is written to the branch, and a select of its relation finds no
+  rows yet.
+- New: `view::shape` (`Shaped`, `Shape`, `Part`, `ValueHost`,
+  `ShapeError`), `Leveled::over` and `Lowered`, which keep any structure
+  whose levels are laid out as lines, and `Layered`, what a level's
+  query is made of (`Plan::layered`). `keyed_level_query` takes a
+  `Layered` in place of a `Plan`.
+- A shape whose premises cannot be given out among its repeats is
+  refused: a premise two repeats beside each other read, a repeat no
+  premise reads, a variable a repeat and the value outside it join on, a
+  `key:` or `by:` that names no variable, a root hole no premise binds.
+
+Why: a select's value and a subscription's changes to it are one thing,
+and the change is derived from the rule's shape, never by diffing two
+values. This is the first stage of the general design that replaces the
+view-specific plans.
+
+### A commit declaring a durable layer under a name no stack can open is refused
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025).
+
+A write of `dialog.layer/type` `branch:` for a layer whose name is not
+`memory:<name>`, with `<name>` a branch name, is refused at the commit
+with `CommitError::InvalidPlacement`. Before, it committed. Then every
+later open of a stack on that branch failed on it, so one bad
+declaration bricked the branch. The check is the one the open makes
+(`durable_name`).
+
+What this changes for you:
+
+- A transaction that declares `memory:../x`, `memory:a/b` or
+  `session:x` as a durable layer fails at the commit, and nothing is
+  written. Through a stack or a bare branch, the result is the same.
+- So does a commit whose rules write such a declaration, a command's
+  rule asserting `(?layer :layer/type :branch)` from its payload: the
+  check runs again on what the rules derived, before anything is minted.
+- A channel's name is still checked when a stack opens, not at the
+  commit.
+
+Why: the commit is where the mistake can be refused without leaving
+anything behind.
+
+### An agreed view selected alone is kept incrementally, and its handlers read the event inline
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025),
+[design/views/event-bindings.md, §1](./design/views/event-bindings.md#1-where-the-mapping-is-written-inline-in-the-handler-decided-built).
+
+An analyzer built `with_view_plans()` lowers each agreed `view` whose
+head says its markup alone, `(view (?s :todo/list {:html ?h}) … (?h =
+MARKUP))`, to a plan as well as to its rules. A `select` of that view
+alone compiles to `Step::View`, which `Live::watch`, the mount layer and
+`HtmlMount` keep: a change to the data gives the ops of what changed, a
+`Set`, a `Create` and `Place` of a new row, a `Remove`, and never the
+page drawn again. A view may read another view, which is placed where
+its markup stands, and holds at most one repeat, `(... X)`, whose rows
+are known by the key of its first keyed read, or the entity of its
+first read.
+
+A handler in its markup is keyed as HTML spells events, `:onclick`,
+`:onchange`, `:onsubmit`, and is a send of a declared command or an
+options map:
+
+```clojure
+[:input {:onchange (:todo/rename! {:item ?todo :title .target.value})}]
+[:form {:onsubmit {:assert (:todo/add! {:title .currentTarget.elements.title.value
+                                        :at .timeStamp})
+                   :prevent-default true}} …]
+```
+
+A field is a row variable, a value, or a path into the event from a
+closed set. Any other path, a field the command does not declare, one
+it declares left out, and a string under an `on…` key are refused where
+the view is defined. `dialog_html::Command::send` and `Command::text`
+write the command a `Fired` builds as the send a person would type, for
+the keeper to check and stage.
+
+What this changes for you:
+
+- Opt in with `Analyzer::with_view_plans()`, and watch the plan with
+  `Live::watch(plan.clone(), plan.given.clone())`. Without it nothing
+  changes.
+- Breaking: `view::Event` and `dialog_html::Binding` carry
+  `prevent_default` and `stop_propagation`, which the page applier
+  honours. A struct literal of `view::Event` outside the notation no
+  longer builds; `view::Event` is now `#[non_exhaustive]`, so a field
+  added later is not another break.
+- `dialog_html::Command::text` is for reading: it refuses, as
+  `SendError::Unwritable`, a send with no text that reads back as it (an
+  entity value holding `(` or `;`). A host checks `Command::send`, the
+  tree, with `dialog_notation::check_trees`, never the text read again,
+  so typed text can never become another command or another form.
+- `dialog_html::wire::nonce` writes a stream's nonce as text: a page
+  holds a JSON number exactly only up to 2^53.
+- `HtmlMount::restore` sets a fired control again as the data draws it;
+  the page applier applies the first `Set` of an element after its event
+  was sent whole, focused or not, while the control still holds what it
+  sent, so a control does not keep what was typed or ticked when the
+  event changed nothing it shows, and what was typed after the event
+  stays. The event is forgotten once its answer was applied: the page's
+  `fire` gives back a promise that settles then. A select's `value` is
+  set as an input's is.
+- The page applier gives `connect(root, transport, said)`, a page kept
+  from a host's stream that sends one request at a time, each from where
+  the last answer left it: two events of one turn are never refused as
+  behind, and a page is never drawn again for them.
+- On the value path, a view's markup read as a value, a handler that
+  reads its event or gives options binds nothing, and nothing says so.
+  Read such a view through its plan.
+- Limits: one repeat per view, a head of `{:html ?h}` alone, and no
+  call that only filters.
+- What a replica stores and syncs is unchanged.
+
+Why: the agreed views were drawn whole on every change, which loses
+focus and caret in what a person is typing into; and a handler could
+not read what was typed. The maintainer decided the inline form on
+2026-12-02.
+
+### A rule names the durable memory layer of a typed name, `layer/memory`
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025).
+
+`({:name ?name} layer/memory ?layer)` binds `?layer` to `memory:<name>`
+where `?name` is a name a durable layer can have: one path segment of
+letters, digits, `.`, `_` and `-`, not empty and not starting with `.`.
+Any other name, `../x`, `a/b`, `my list`, or the empty one, which is
+Base's, is no row.
+
+What this changes for you:
+
+- A rule can create a layer whose name a person typed; the layered todo
+  notebook does.
+- What a replica stores and syncs is unchanged.
+
+Why: a durable layer must be named `memory:<name>`, so an entity
+`entity/from` derives, `id:…`, cannot be one; and a rule that declared a
+layer under a name the stack refuses left a notebook that does not open
+again.
+
+### A subscription to a ranked read keeps electing by rank
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025).
+
+A subscription derives a touched entity again by restricting the read
+to it. The restriction rebuilt the attribute read without its ranking,
+so a ranked read (`claim/max`) elected the newest claim instead of the
+greatest.
+
+What this changes for you:
+
+- A view or a subscription over a ranked read shows what a fresh read
+  elects, after a change as before it.
+- What a replica stores and syncs is unchanged.
+
+Why: a subscription must answer what a read of the same query answers.
+
+### The page applier sends a number that is not finite as `Unreadable`
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025).
+
+`wire::APPLIER` sends `NaN` and the infinities read off an event as
+`Unreadable`, as it does any other value it cannot send.
+
+What this changes for you:
+
+- A command field read off an event is never `NaN` or infinite. A host
+  refuses an `Unreadable` read as before.
+- What a replica stores and syncs is unchanged.
+
+Why: JSON writes such a number as `null`, which is no `Datum`, so the
+whole event was refused as malformed instead of the one field.
+
+### `dialog-html` ships a page-side applier of the wire contract, `wire::APPLIER`
+
+`dialog_html::wire::APPLIER` is a JavaScript module an embedder serves
+to a page. `mount(root, fire)` returns an applier whose `apply(ops)`
+applies a stream of `WireOp`s, as serde writes them in JSON, to `root`.
+It calls `fire({binding, data})` with the `Fired` of each bound event. It
+keeps the version 3 contract and nothing else. A stream of another
+version is refused before any op is applied.
+
+What this changes for you:
+
+- A host drawing on `WireHost` no longer needs its own applier. Serve
+  `APPLIER` (as `text/javascript`) and post each `Fired` back.
+- What a replica stores and syncs is unchanged.
+
+Why: an applier written by each embedder is where application logic
+creeps into a page. One that implements exactly the documented contract
+keeps the page generic.
+
+### A concept head may elect a whole record by the greatest value of one field, `(max ?rank)`
+
+[design/notation-integration.md, A3](./design/notation-integration.md#a3-maximum-field-in-a-concept-head).
+
+A field of a concept head may be written `(max ?rank)`:
+`(concept (?todo :todo/visible-title {:rank (max ?rank) :layer ?layer :title ?title}) …)`.
+Each match of each definition of the concept is a candidate record for
+its subject. The concept answers, for each subject, the whole record
+whose field is greatest by Dialog's `max` ordering, across all the
+concept's definitions. Records tied at the greatest value are left to
+the ordinary cardinality-one election, so the most recently written
+candidate wins. Retracting the winner's support reveals the next
+candidate. A subject with no candidate has no answer. The concept is
+single-valued without a `*`, and the caller need not bind the field.
+The prelude expands the form into a deduction that keeps every candidate
+and a read that elects among them, so nothing new is stored beyond what
+those two write.
+
+What this changes for you:
+
+- `(max ?var)` in a concept head's record is accepted where it was
+  refused as a record field that is not a variable.
+- A head with two `max` fields is refused: ":rank and :at both elect by
+  `max`". A `max` over anything but one variable is refused too.
+- A read that elects its claim by a ranking now keeps the ranking when a
+  rule's variables are renamed (`rename_premises`) or a blank is named in
+  it. Before, the ranking was dropped and the read fell back to the
+  ordinary election.
+- What a replica stores and syncs is unchanged for documents that do not
+  use `max`.
+
+Why: a layered notebook shows each field of a row from the highest
+visible layer that supplies it. That is an election by a rank read off
+data, across a definition per source. A ranked sentinel (A2) fixes the
+ranks in the head, so it cannot express this.
+
+#### Compatibility and migration
+
+- Nothing a replica holds is rewritten. A document using `(max ?rank)`
+  installs as a deduction and a concept in encodings older releases
+  read. An older release loads such rules, but it drops the ranking when
+  it renames the read, so it answers with the ordinary election and not
+  the greatest rank. Read a notebook that uses `max` with this release or
+  later. An older release refuses the `(max ?rank)` source itself, because
+  it never expands it. An embedder has nothing to run.
+
 ### A read of a derived concept no longer plans the rules it builds as rules to store
 
 [#1027](https://github.com/dialog-db/dialog-db/pull/1027).

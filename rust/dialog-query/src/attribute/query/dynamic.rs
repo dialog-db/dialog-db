@@ -103,6 +103,13 @@ impl DynamicAttributeQuery {
         DynamicAttributeQuery::Only(query.ranked(ranking))
     }
 
+    pub(crate) fn ranking(&self) -> Option<&Ranking> {
+        match self {
+            Self::Only(query) => query.ranking(),
+            Self::All(_) => None,
+        }
+    }
+
     /// Get the 'the' (attribute) term.
     pub fn the(&self) -> &Term<Relation> {
         match self {
@@ -381,7 +388,7 @@ impl DynamicAttributeQuery {
             },
             is => is.clone(),
         };
-        DynamicAttributeQuery::new(
+        let query = DynamicAttributeQuery::new(
             self.the().clone(),
             of,
             is,
@@ -389,7 +396,11 @@ impl DynamicAttributeQuery {
             Some(self.cardinality()),
         )
         .with_layer(self.layer().clone())
-        .with_deduced(self.deduced().clone())
+        .with_deduced(self.deduced().clone());
+        match self.ranking() {
+            Some(pick) => query.ranked(pick.clone()),
+            None => query,
+        }
     }
 
     /// The read of a relation some rule may derive: the relation's
@@ -466,10 +477,7 @@ impl DynamicAttributeQuery {
         if !self.cause().is_blank() {
             terms.insert(CAUSE.to_string(), Term::<Any>::from(self.cause()));
         }
-        let ranking = match self {
-            DynamicAttributeQuery::Only(query) => query.ranking().cloned(),
-            DynamicAttributeQuery::All(_) => None,
-        };
+        let ranking = self.ranking().cloned();
         Some((
             ConceptQuery {
                 predicate: ConceptDescriptor::of_attribute(&ConceptFieldDescriptor::required(
@@ -602,8 +610,8 @@ impl Application for DynamicAttributeQuery {
                 // name; pinning it would sever the join.
                 Restriction::Unsupported
             }
-            _ => Restriction::Scoped(
-                DynamicAttributeQuery::new(
+            _ => {
+                let scoped = DynamicAttributeQuery::new(
                     self.the().clone(),
                     Term::Constant(Value::Entity(entity.clone())),
                     self.is().clone(),
@@ -611,8 +619,15 @@ impl Application for DynamicAttributeQuery {
                     Some(self.cardinality()),
                 )
                 .with_layer(self.layer().clone())
-                .with_deduced(self.deduced().clone()),
-            ),
+                .with_deduced(self.deduced().clone());
+                // A ranked read elects one claim per cell; the scoped
+                // re-read must elect the same way or it would deliver
+                // every candidate of the entity.
+                Restriction::Scoped(match self.ranking() {
+                    Some(pick) => scoped.ranked(pick.clone()),
+                    None => scoped,
+                })
+            }
         }
     }
 }
@@ -1440,6 +1455,41 @@ mod tests {
         assert!(!one.is().is_optional(), "One variant strips Nothing");
         assert!(matches!(many, DynamicAttributeQuery::All(_)));
         assert!(matches!(one, DynamicAttributeQuery::Only(_)));
+    }
+
+    /// A ranked read restricted to one entity elects by the same
+    /// ranking: the subscription re-reads a touched entity through
+    /// `restrict`, and a read that dropped the ranking would elect the
+    /// newer claim in place of the greatest.
+    #[dialog_common::test]
+    fn it_keeps_the_ranking_when_restricted_to_an_entity() -> anyhow::Result<()> {
+        use crate::selective::{Ranking, Selective};
+        let ranked = DynamicAttributeQuery::new(
+            Term::var("the"),
+            Term::var("of"),
+            Term::var("is"),
+            Term::var("cause"),
+            Some(Cardinality::Many),
+        )
+        .ranked(Ranking::new(Selective::Max, Vec::new()));
+        let entity = Entity::new()?;
+        let Restriction::Scoped(scoped) = ranked.restrict(&entity) else {
+            anyhow::bail!("a read with a variable entity is scoped");
+        };
+        assert_eq!(scoped.of(), &Term::Constant(Value::Entity(entity)));
+        assert_eq!(scoped.ranking(), ranked.ranking());
+        assert!(
+            matches!(
+                scoped.ranking(),
+                Some(Ranking {
+                    aggregate: Selective::Max,
+                    ..
+                })
+            ),
+            "{:?}",
+            scoped.ranking()
+        );
+        Ok(())
     }
 
     /// The schema's `is` slot never carries the `Nothing` bit,

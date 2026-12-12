@@ -81,6 +81,11 @@ pub enum Step {
     /// A view: the plan a back end maintains it by, every layer's query
     /// compiled. Nothing of it is written to a branch.
     View(Box<crate::view::plan::Plan>),
+    /// A rule whose value is structured, with repeats in it: the shape a
+    /// select or a subscription of its value is kept by
+    /// (`design/views/differential-subscriptions.md`). Nothing of it is
+    /// written to a branch.
+    Shaped(Box<crate::view::shape::Shaped>),
     /// A query asked: the Dialog-DB queries its rows come from, and how
     /// they are put together into its answers. Nothing of it is written.
     Select(Box<crate::select::Selection>),
@@ -496,7 +501,8 @@ impl Step {
             .collect();
         if let Step::View(plan) = self {
             derives.extend(
-                (0..plan.layers.len()).filter_map(|layer| plan.query(layer, None).ok()?.derives),
+                (0..plan.layers.len())
+                    .filter_map(|layer| plan.query(layer, plan.given.as_ref()).ok()?.derives),
             );
         }
         derives
@@ -1155,15 +1161,17 @@ pub(crate) fn compiled(
             if plan.layers[layer].conditions.is_empty() {
                 continue;
             }
-            let query = plan.query(layer, None).map_err(|error| match error {
-                Error::Refused(why) => {
-                    Error::Refused(format!("the view {}, layer {layer}: {why}", plan.name))
-                }
-                Error::Unsupported(why) => {
-                    Error::Unsupported(format!("the view {}, layer {layer}: {why}", plan.name))
-                }
-                other => other,
-            })?;
+            let query = plan
+                .query(layer, plan.given.as_ref())
+                .map_err(|error| match error {
+                    Error::Refused(why) => {
+                        Error::Refused(format!("the view {}, layer {layer}: {why}", plan.name))
+                    }
+                    Error::Unsupported(why) => {
+                        Error::Unsupported(format!("the view {}, layer {layer}: {why}", plan.name))
+                    }
+                    other => other,
+                })?;
             if let Some(name) = query.asks() {
                 return Err(Error::Refused(format!(
                     "({name} …) is asked in a `select` alone: the view {}, layer {layer}, is kept \
@@ -1986,7 +1994,7 @@ fn typed_member(word: &str, name: Option<String>) -> Result<Variable<Any>, Error
 /// Dialog-DB's formulas a rule may name, each with its inputs: the
 /// cells it reads, its value being `is`. A formula of one input takes it
 /// as the part with no parameter name.
-pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 18] = [
+pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 19] = [
     ("math/sum", &["of", "with"]),
     ("math/difference", &["of", "subtract"]),
     ("math/product", &["of", "times"]),
@@ -2005,6 +2013,7 @@ pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 18] = [
     ("boolean/or", &["left", "right"]),
     ("boolean/not", &["value"]),
     ("float/parse", &["text"]),
+    ("layer/memory", &["name"]),
 ];
 
 /// Whether a struct holds a variable, which a rule binds: a struct with

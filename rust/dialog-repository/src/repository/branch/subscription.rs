@@ -3009,6 +3009,81 @@ mod tests {
         Ok(())
     }
 
+    /// A subscription standing on a ranked attribute read, the read a
+    /// `claim/max` premise makes, keeps electing by rank when a write
+    /// re-derives one entity: the restricted re-read keeps the ranking.
+    /// A newer claim of a lower rank leaves the elected claim as it is,
+    /// and a claim of a higher rank replaces it. Unranked, the re-read
+    /// would elect the newer claim, whatever its rank.
+    #[dialog_common::test]
+    async fn it_keeps_electing_by_rank_when_a_ranked_read_is_rederived() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let doc = Entity::new()?;
+        let rank = |rank: u32| the!("doc/rank").of(doc.clone()).is(rank);
+        branch
+            .transaction()
+            .assert(rank(10))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+
+        let proposition: dialog_query::Proposition = serde_json::from_value(serde_json::json!({
+            "assert": {
+                "the": { "symbol:": "doc/rank" },
+                "cardinality": "one",
+                "pick": { "aggregate": "max", "listed": [] }
+            },
+            "where": { "of": { "?": { "name": "of" } }, "is": { "?": { "name": "is" } } }
+        }))?;
+        let dialog_query::Proposition::Attribute(query) = proposition else {
+            anyhow::bail!("an attribute read: {proposition:?}");
+        };
+        let mut subscription = branch.subscribe(*query);
+        let elected = |claims: &[Claim]| -> Vec<Value> {
+            claims.iter().map(|claim| claim.is.clone()).collect()
+        };
+        let initial = subscription.poll(&operator).await?.expect("initial");
+        assert_eq!(elected(&initial.asserted), vec![Value::from(10u32)]);
+
+        // A newer claim of a lower rank: the election stands.
+        branch
+            .transaction()
+            .assert(rank(3))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        if let Some(delta) = subscription.poll(&operator).await? {
+            assert!(
+                delta.asserted.is_empty() && delta.retracted.is_empty(),
+                "a lower rank moves nothing: {delta:?}"
+            );
+        }
+        assert_eq!(elected(subscription.results()), vec![Value::from(10u32)]);
+
+        // A claim of a higher rank replaces the elected one.
+        branch
+            .transaction()
+            .assert(rank(20))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        let delta = subscription.poll(&operator).await?.expect("a higher rank");
+        assert_eq!(elected(&delta.retracted), vec![Value::from(10u32)]);
+        assert_eq!(elected(&delta.asserted), vec![Value::from(20u32)]);
+        assert_eq!(elected(subscription.results()), vec![Value::from(20u32)]);
+        assert_eq!(
+            subscription.recomputes(),
+            1,
+            "each write was re-derived for its entity, through the restricted read"
+        );
+        Ok(())
+    }
+
     /// A literal key selects one entry: `member: {N5: ?member}` binds
     /// only the member stored under `todo.list/N5`.
     #[dialog_common::test]

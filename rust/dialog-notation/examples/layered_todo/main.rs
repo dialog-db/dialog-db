@@ -1,4 +1,32 @@
-//! Run with cargo run -p dialog-notation --example layered_todo.
+//! The layered todo notebook (`tests/fixtures/layered-todo.clj`) in a
+//! browser.
+//!
+//! ```sh
+//! cargo run -p dialog-notation --example layered_todo
+//! # then open http://127.0.0.1:8796/
+//! ```
+//!
+//! The server is a generic host of a notebook whose page is a view
+//! (`host.rs`): it keeps the view the document selects standing on a
+//! stack, as the engine maintains it, and streams the page the ops of
+//! each change. The page (`index.html`) applies them with `dialog-html`'s
+//! applier (`dialog_html::wire::APPLIER`) and sends back a `Fired` for
+//! each control used, with what the control's binding reads off the event:
+//! the text typed into a field, whether a box is ticked. The host builds
+//! the command the binding posts and sends it. Neither knows what the
+//! notebook is about.
+//!
+//! The repository is kept on the filesystem, under `TODO_DIR`, or
+//! `dialog-layered-todo` in the system's temporary directory; the
+//! directory is printed at start. Layers and todos survive a restart.
+//! `TODO_FRESH=1` starts clean, removing the directory first. The
+//! document is installed the first time a directory is used, and only
+//! read after. `TODO_PORT` picks another port.
+//!
+//! The page also has a field that sends what is typed into it as
+//! notation, checked against the notebook as any send is: a way to look
+//! into a running notebook, which nothing on the page needs.
+
 #[cfg(target_arch = "wasm32")]
 fn main() {}
 
@@ -9,251 +37,178 @@ async fn main() -> anyhow::Result<()> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)]
+mod host;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod store;
+
+#[cfg(not(target_arch = "wasm32"))]
 mod native {
-    use anyhow::{Context, Result, bail, ensure};
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
+    use anyhow::{Context, Result};
     use axum::{
         Json, Router,
-        extract::State,
-        http::StatusCode,
-        response::Html,
+        extract::{Query, State},
+        http::{StatusCode, header},
+        response::{Html, IntoResponse, Response},
         routing::{get, post},
     };
-    use dialog_corpus::Value;
-    use dialog_notation::{Analyzer, Checked, Step, Syntax, check, stage};
+    use dialog_html::Fired;
     use serde_json::{Value as JsonValue, json};
     use tokio::sync::{mpsc, oneshot};
 
+    use super::host::{At, Host, Since};
+
+    /// The notebook this example hosts. The host reads nothing else of it.
     const DOCUMENT: &str = include_str!("../../tests/fixtures/layered-todo.clj");
-    type Request = (JsonValue, oneshot::Sender<Result<JsonValue>>);
-    fn checked(analyzer: &mut Analyzer, source: &str) -> Result<Checked> {
-        let document = check(analyzer, source);
-        if let Some(error) = document.refusals().next() {
-            bail!("{}", error.message);
-        }
-        Ok(document)
+
+    /// The notebook's stylesheet: how it looks, over the classes its views
+    /// write. The host serves it and reads nothing of it.
+    const STYLESHEET: &str = include_str!("../../tests/fixtures/layered-todo.css");
+
+    /// What the page asks of the notebook. Each is answered with the ops
+    /// the page applies next.
+    enum Ask {
+        /// Nothing but those ops.
+        Since(At),
+        /// A control was used.
+        Fired(At, Fired),
+        /// Notation typed into the page's field.
+        Notation(At, String),
     }
 
-    fn action(input: &JsonValue, rank: usize) -> Result<Option<String>> {
-        let field = |name: &str| -> Result<&str> {
-            let text = input[name].as_str().context("missing text field")?;
-            ensure!(
-                !text.is_empty() && text.len() <= 200,
-                "enter 1–200 characters"
-            );
-            Ok(text)
-        };
-        let layer = || -> Result<&str> {
-            let name = field("layer")?;
-            ensure!(
-                name == "memory:"
-                    || name.strip_prefix("memory:").is_some_and(|s| !s.is_empty()
-                        && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')),
-                "invalid layer"
-            );
-            Ok(name)
-        };
-        let item = || -> Result<&str> {
-            let id = input
-                .get("item")
-                .map_or(Some("todo:milk"), JsonValue::as_str)
-                .context("invalid todo")?;
-            ensure!(
-                id.len() <= 100
-                    && id
-                        .strip_prefix("todo:")
-                        .is_some_and(|suffix| !suffix.is_empty()
-                            && suffix
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b == b'-')),
-                "invalid todo"
-            );
-            Ok(id)
-        };
-        Ok(match field("action")? {
-            "read" => None,
-            "create" => {
-                let id = layer()?;
-                ensure!(id != "memory:", "Base already exists");
-                Some(format!(
-                    "(:todo/create-layer! {{:layer {id} :label {} :rank {rank}}})",
-                    serde_json::to_string(field("label")?)?
-                ))
-            }
-            "select" => Some(format!("(:todo/select-layer! {{:layer {}}})", layer()?)),
-            "rename" => Some(format!(
-                "(:todo/rename! {{:item {} :title {}}})",
-                item()?,
-                serde_json::to_string(field("title")?)?
-            )),
-            "check" => Some(format!(
-                "(:todo/check! {{:item {} :done {}}})",
-                item()?,
-                input["done"]
-                    .as_bool()
-                    .context("missing completion state")?
-            )),
-            "show" => Some(format!(
-                "(:todo/show-layer! {{:layer {} :visible {}}})",
-                layer()?,
-                input["visible"].as_bool().context("missing visibility")?
-            )),
-            _ => bail!("unknown action"),
-        })
-    }
+    type Request = (Ask, oneshot::Sender<(Since, Option<String>)>);
 
-    fn row(row: Syntax) -> Result<JsonValue> {
-        let params = row.operand().context("expected a view row")?;
-        let subject = params.items.first().context("missing row entity")?;
-        let Syntax::Constant(Value::Entity(id)) = subject else {
-            bail!("invalid row subject")
-        };
-        let record = params
-            .terms
-            .values()
-            .next()
-            .context("missing view record")?;
-        let Syntax::Map(fields) = record else {
-            bail!("expected record: {row}")
-        };
-        let markup = fields
-            .iter()
-            .find(|(key, _)| key == &Syntax::Reference("html".into()))
-            .context("missing markup")?;
-        let Syntax::Tuple(nodes) = &markup.1 else {
-            bail!("expected markup: {row}")
-        };
-        let Some(Syntax::Constant(Value::String(label))) = nodes.last() else {
-            bail!("missing label: {row}")
-        };
-        let mut result = json!({"id":id.as_str(),"label":label});
-        if let Some(Syntax::Map(attrs)) = nodes.get(1) {
-            for (key, value) in attrs {
-                if let Syntax::Reference(name) = key {
-                    result[name] = match value {
-                        Syntax::Constant(Value::Boolean(b)) => json!(b),
-                        Syntax::Constant(Value::Entity(e)) => json!(e.as_str()),
-                        _ => json!(value.to_string()),
-                    };
-                }
-            }
-        }
-        Ok(result)
-    }
-
-    async fn request(
-        State(queue): State<mpsc::Sender<Request>>,
-        Json(input): Json<JsonValue>,
-    ) -> Result<Json<JsonValue>, (StatusCode, String)> {
+    async fn ask(queue: &mpsc::Sender<Request>, asked: Ask) -> Response {
         let (send, receive) = oneshot::channel();
-        queue
-            .send((input, send))
-            .await
-            .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "notebook stopped".into()))?;
-        receive
-            .await
-            .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "notebook stopped".into()))?
-            .map(Json)
-            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+        if queue.send((asked, send)).await.is_err() {
+            return (StatusCode::SERVICE_UNAVAILABLE, "the notebook stopped").into_response();
+        }
+        match receive.await {
+            // Refused: the page is told why, and given the ops that put it
+            // back as the notebook holds it, so a box it ticked is
+            // unticked again.
+            Ok((answered, Some(refused))) => (
+                StatusCode::CONFLICT,
+                Json(json!({ "refused": refused, "since": answered.json() })),
+            )
+                .into_response(),
+            Ok((answered, None)) if answered.ops.is_empty() => {
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Ok((answered, None)) => Json(answered.json()).into_response(),
+            Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "the notebook stopped").into_response(),
+        }
+    }
+
+    /// Where a page stands, as its request says: a page that says nothing
+    /// holds nothing.
+    fn at(input: &HashMap<String, JsonValue>) -> At {
+        At::of(input.get("nonce"), input.get("after"))
+    }
+
+    async fn ops(
+        State(queue): State<mpsc::Sender<Request>>,
+        Query(input): Query<HashMap<String, JsonValue>>,
+    ) -> Response {
+        ask(&queue, Ask::Since(at(&input))).await
+    }
+
+    async fn fired(
+        State(queue): State<mpsc::Sender<Request>>,
+        Json(input): Json<HashMap<String, JsonValue>>,
+    ) -> Response {
+        match input
+            .get("fired")
+            .map(|fired| serde_json::from_value::<Fired>(fired.clone()))
+        {
+            Some(Ok(fired)) => ask(&queue, Ask::Fired(at(&input), fired)).await,
+            Some(Err(error)) => (StatusCode::BAD_REQUEST, error.to_string()).into_response(),
+            None => (StatusCode::BAD_REQUEST, "expected {nonce, after, fired}").into_response(),
+        }
+    }
+
+    async fn send(
+        State(queue): State<mpsc::Sender<Request>>,
+        Json(input): Json<HashMap<String, JsonValue>>,
+    ) -> Response {
+        match input.get("source").and_then(JsonValue::as_str) {
+            Some(source) => ask(&queue, Ask::Notation(at(&input), source.to_string())).await,
+            None => (StatusCode::BAD_REQUEST, "expected {nonce, after, source}").into_response(),
+        }
+    }
+
+    /// The directory the repository is kept under.
+    fn directory() -> PathBuf {
+        std::env::var_os("TODO_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("dialog-layered-todo"))
     }
 
     pub async fn serve() -> Result<()> {
-        let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
-        let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
-        let branch = repo.branch("main").open().perform(&env).await?;
-        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let doc = checked(&mut analyzer, DOCUMENT)?;
-        dialog_notation::apply(&branch, &doc, &env).await?;
-        let stack = branch.stack().perform(&env).await?;
+        let root = directory();
+        if std::env::var("TODO_FRESH").is_ok_and(|fresh| fresh == "1") && root.exists() {
+            std::fs::remove_dir_all(&root)
+                .with_context(|| format!("removing {}", root.display()))?;
+            println!("started clean: removed {}", root.display());
+        }
+        std::fs::create_dir_all(&root)?;
+        println!("notebook kept in {}", root.display());
+        // The document is installed once per directory; after, the
+        // branch holds it and it is only read.
+        let installed = root.join("installed");
+        let install = !installed.exists();
+        let (env, branch) = super::store::open(&root).await?;
+        let mut host = Host::open(branch, DOCUMENT, install, &env).await?;
+        if install {
+            std::fs::write(&installed, DOCUMENT)?;
+        } else if std::fs::read_to_string(&installed)? != DOCUMENT {
+            println!(
+                "the notebook changed since this directory was made; run with TODO_FRESH=1 to \
+                 install it again"
+            );
+        }
 
-        let mut views = Vec::new();
-        for step in doc.steps() {
-            if let Step::Query(query) = step {
-                let mut view = stack.subscription(query.select.clone());
-                if let Some(rule) = &query.rule {
-                    view = view.with(rule);
-                }
-                views.push((query, view));
-            }
-        }
-        ensure!(
-            views.len() == 3,
-            "expected sidebar, titles and completed items"
-        );
-        // Apply the same commands a user would issue, in edit order.
-        for source in [
-            "(:todo/show-layer! {:layer :memory :visible true})",
-            "(:todo/select-layer! {:layer :memory})",
-            r#"(:todo/rename! {:item todo:coffee :title "Buy coffee"})"#,
-            r#"(:todo/create-layer! {:layer memory:draft :label "Draft" :rank 1})"#,
-            "(:todo/select-layer! {:layer memory:draft})",
-            r#"(:todo/rename! {:item todo:milk :title "Oat milk"})"#,
-            r#"(:todo/rename! {:item todo:bread :title "Pick up bread"})"#,
-            r#"(:todo/create-layer! {:layer memory:review :label "Review" :rank 2})"#,
-            "(:todo/select-layer! {:layer memory:review})",
-            r#"(:todo/rename! {:item todo:tea :title "Choose tea"})"#,
-            "(:todo/check! {:item todo:coffee :done true})",
-            "(:todo/select-layer! {:layer :memory})",
-        ] {
-            let command = checked(&mut analyzer, source)?;
-            let (tx, _) = stage(stack.transaction(), &command, &env).await?;
-            tx.commit()
-                .publish()
-                .perform(&env)
-                .await
-                .with_context(|| format!("applying {source}"))?;
-            branch.refresh(&env).await?;
-            for (_, view) in &mut views {
-                view.poll(&env).await?;
-            }
-        }
         let (queue, mut inbox) = mpsc::channel::<Request>(16);
         let routes = Router::new()
             .route("/", get(|| async { Html(include_str!("index.html")) }))
+            .route(
+                "/applier.js",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "text/javascript")],
+                        dialog_html::wire::APPLIER,
+                    )
+                }),
+            )
             .route("/notebook.clj", get(|| async { DOCUMENT }))
-            .route("/api", post(request))
+            .route(
+                "/notebook.css",
+                get(|| async { ([(header::CONTENT_TYPE, "text/css")], STYLESHEET) }),
+            )
+            .route("/ops", get(ops))
+            .route("/fired", post(fired))
+            .route("/send", post(send))
             .with_state(queue);
         let port = std::env::var("TODO_PORT")
             .unwrap_or_else(|_| "8796".into())
             .parse::<u16>()?;
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+        println!("open http://127.0.0.1:{port}/");
         tokio::spawn(async move { axum::serve(listener, routes).await.expect("serve notebook") });
-        let mut state = [Vec::new(), Vec::new(), Vec::new()];
-        let mut selected = String::from("memory:");
-        let mut next_rank = 3;
-        while let Some((input, reply)) = inbox.recv().await {
-            let result = async {
-                if let Some(source) = action(&input, next_rank)? {
-                    let doc = checked(&mut analyzer, &source)?;
-                    let (tx, _) = stage(stack.transaction(), &doc, &env).await?;
-                    tx.commit().publish().perform(&env).await?;
-                    branch.refresh(&env).await?;
-                    if input["action"] == "create" { next_rank += 1; }
-                    if input["action"] == "select" { selected = input["layer"].as_str().unwrap().into(); }
-                }
-                for (index, ((query, view), rows)) in views.iter_mut().zip(&mut state).enumerate() {
-                    if view.poll(&env).await?.is_some() || rows.is_empty() {
-                        *rows = view
-                            .results()
-                            .iter()
-                            .map(|r| {
-                                let answer = query.row(r)?;
-                                if index == 2 {
-                                    let id = answer
-                                        .operand()
-                                        .and_then(|p| p.items.first())
-                                        .context("missing completed item")?;
-                                    Ok(json!(id.to_string()))
-                                } else {
-                                    row(answer)
-                                }
-                            })
-                            .collect::<Result<Vec<_>>>()?;
-                    }
-                }
-                Ok(json!({"layers":state[0],"todos":state[1],"completed":state[2],"selected":selected}))
-            }
-            .await;
-            let _ = reply.send(result);
+        while let Some((asked, reply)) = inbox.recv().await {
+            let (at, done) = match asked {
+                Ask::Since(at) => (at, Ok(Vec::new())),
+                Ask::Fired(at, fired) => (at, host.fire(at, &fired, &env).await),
+                Ask::Notation(at, source) => (at, host.send(&source, &env).await),
+            };
+            // The ops the page has not applied, and why it was refused:
+            // a refused control is put back by ops of the stream, never
+            // by drawing the page again (`Host::answer`).
+            let _ = reply.send(host.answer(at, &done));
         }
         Ok(())
     }

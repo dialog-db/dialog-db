@@ -247,7 +247,7 @@ pub use apply::{
     Answer, Answers, Applied, ApplyError, Did, DocumentReport, FormAnswer, FormReport, Stage,
     answer, apply, stage,
 };
-pub use check::{Checked, check, check_forms};
+pub use check::{Checked, check, check_forms, check_trees};
 pub use compile::{Premised, Query, Step, Write, compile, compile_with};
 pub use declare::{Concept, Declaration, Key, Line};
 pub use diagnostic::{Diagnostic, LeftOut, Severity};
@@ -259,10 +259,10 @@ pub use select::{Folded, Selection};
 #[cfg(feature = "inspect")]
 pub use syntax::Signature;
 pub use syntax::{Parameters, Syntax};
-pub use view::plan::Plan;
 /// A view's plan, its parts: for the tests.
 #[cfg(feature = "inspect")]
 pub use view::plan::{Condition, Count, FoldedCount, Layer, Place, Placed, Why};
+pub use view::plan::{Layered, Plan};
 pub use view::tree::{Address, Content, Given, Patch, Posted, Rendered, Shown};
 #[cfg(feature = "inspect")]
 pub use view::tree::{Change, Counts, Maintainer, Row, render};

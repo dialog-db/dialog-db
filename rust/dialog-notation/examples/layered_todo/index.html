@@ -1,164 +1,83 @@
 <!doctype html>
 <html lang="en">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Layered todos</title>
-<style>
-* { box-sizing: border-box }
-body { margin: 0; background: #f6f5ef; color: #262e28; font: 16px/1.5 "Inter", system-ui, sans-serif }
-header, main { max-width: 66rem; margin: auto; padding: 1.5rem }
-header { display: flex; align-items: baseline; justify-content: space-between; border-bottom: 1px solid #cfcec5 }
-h1 { margin: 0; font: 2.8rem Georgia, serif }
-h2 { margin: 0; font-size: 1.15rem }
-a { color: #325b4a }
-main { display: grid; grid-template-columns: minmax(0, 1fr) 19rem; gap: 2rem }
-section, aside { background: #fffefa; border: 1px solid #d6d8ce; border-radius: .7rem; padding: 1.35rem; align-self: start }
-form, .task, .layer, .heading { display: flex; align-items: center; gap: .6rem }
-.heading { justify-content: space-between }
-form { margin-top: 1rem }
-input, button { font: inherit }
-input[type=text] { min-width: 0; flex: 1; border: 1px solid #abb2a7; border-radius: .35rem; padding: .45rem .65rem }
-button { border: 1px solid #aeb7aa; background: white; border-radius: .35rem; padding: .4rem .7rem; color: #284a39; cursor: pointer }
-form button { background: #315740; color: white }
-ul { list-style: none; padding: 0; margin: 1rem 0 0 }
-.task, .layer { padding: .7rem 0; border-top: 1px solid #e3e4da }
-input[type=checkbox], input[type=radio] { width: 1.1rem; height: 1.1rem; accent-color: #315740; cursor: pointer }
-.task-name, .layer label { flex: 1; overflow-wrap: anywhere }
-.task.done .task-name { text-decoration: line-through; color: #647064 }
-.chip { border-radius: .3rem; padding: .1rem .45rem; font-size: .8rem; background: var(--tint) }
-.layer label { display: flex; align-items: center; gap: .4rem; cursor: pointer }
-.swatch { width: .7em; height: .7em; border-radius: 50%; background: var(--tint); border: 1px solid #0002 }
-.caption, #count { font-size: .87rem; color: #566256 }
-#notice { color: #96441d }
-@media(max-width: 700px) { main { grid-template-columns: 1fr; gap: 1rem } main, header { padding: 1rem } .task { flex-wrap: wrap } }
-</style>
-<header><h1>Layered todos</h1><a href="/notebook.clj">Notebook source</a></header>
-<main>
-<section>
-  <div class="heading"><h2>Todo list</h2><span id="count"></span></div>
-  <div class="caption" id="destination"></div>
-  <form id="add-task"><input id="title" type="text" aria-label="New todo" required maxlength="160" placeholder="Add a todo"><button>Add</button></form>
-  <ul id="tasks"></ul>
-  <p id="empty" hidden>No todos on the visible layers.</p>
-  <p id="notice" role="status"></p>
-</section>
-<aside>
-  <h2>Layers</h2>
-  <p class="caption">Check layers to show them. Select a name to edit on that layer. Higher layers win.</p>
-  <ul id="layers"></ul>
-  <form id="add-layer"><input id="name" type="text" aria-label="New layer name" placeholder="Layer name" required maxlength="80"><button>Add layer</button></form>
-</aside>
-</main>
-<script>
-const el = id => document.getElementById(id);
-const palette = ['#d7e6dc', '#e0dafa', '#ffe0ba', '#cce7ef', '#efcfd6'];
-let state;
-let pending = false;
+  <head>
+    <meta charset="utf-8" />
+    <title>notebook</title>
+    <!--
+      A page for any notebook whose page is a view. What it shows, and
+      every control on it, is the view, drawn by dialog-html's applier
+      from the ops the server streams: each change is the ops of what it
+      changed, so nothing is drawn again and what is being typed stays.
+      The page holds where it stands in the stream, applies only the ops
+      that follow, and sends back each control used, one request at a
+      time, each from where the last answer left it. It knows nothing of
+      what the notebook is about: how it looks is the notebook's own
+      stylesheet, served at /notebook.css.
+    -->
+    <!-- The notebook's own stylesheet, served beside it: how the
+         notebook looks is the notebook's, over the classes its views
+         write. -->
+    <link rel="stylesheet" href="/notebook.css" />
+    <style>
+      output { display: block; max-width: 66rem; margin: 1rem auto; white-space: pre-wrap; color: #96441d; font: 13px ui-monospace, monospace; }
+      details { max-width: 66rem; margin: 3rem auto; padding: 0 1.5rem; color: #666; }
+      details form { display: flex; gap: 0.5rem; }
+      details textarea { flex: 1; font: 13px ui-monospace, monospace; min-height: 3rem; }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <output id="refused"></output>
+    <details>
+      <summary>Send notation (to look into the notebook; nothing on the page needs it)</summary>
+      <form id="command">
+        <textarea name="source"></textarea>
+        <button type="submit">Send</button>
+      </form>
+    </details>
+    <script type="module">
+      import { connect } from "/applier.js";
 
-async function send(action, fields = {}) {
-  const response = await fetch('/api', {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({action, ...fields})
-  });
-  if (!response.ok) throw Error(await response.text());
-  return response.json();
-}
-async function run(operation) {
-  if (pending) return;
-  pending = true;
-  document.querySelector('main').inert = true;
-  el('notice').textContent = '';
-  try { state = await operation(); }
-  catch (error) { el('notice').textContent = error.message; }
-  finally {
-    if (state) draw();
-    pending = false;
-    document.querySelector('main').inert = false;
-  }
-}
-function node(tag, className, text) {
-  const element = document.createElement(tag);
-  element.className = className;
-  element.textContent = text;
-  return element;
-}
-function layerRow(layer) {
-  const row = node('li', 'layer', '');
-  row.style.setProperty('--tint', palette[layer['data-rank'] % palette.length]);
-  const show = document.createElement('input');
-  show.type = 'checkbox';
-  show.checked = layer['data-visible'];
-  show.setAttribute('aria-label', 'Show ' + layer.label);
-  show.onchange = () => run(() => send('show', {layer: layer.id, visible: show.checked}));
-  const label = document.createElement('label');
-  const edit = document.createElement('input');
-  edit.type = 'radio';
-  edit.name = 'destination';
-  edit.checked = state.selected === layer.id;
-  edit.onchange = () => run(() => send('select', {layer: layer.id}));
-  label.append(edit, node('span', 'swatch', ''), layer.label);
-  row.append(show, label);
-  return row;
-}
-function taskRow(todo) {
-  const done = state.completed.includes(todo.id);
-  const row = node('li', done ? 'task done' : 'task', '');
-  const check = document.createElement('input');
-  check.type = 'checkbox';
-  check.checked = done;
-  check.setAttribute('aria-label', 'Complete ' + todo.label);
-  check.onchange = () => run(() => send('check', {item: todo.id, done: check.checked}));
-  const title = node('span', 'task-name', todo.label);
-  const source = state.layers.find(layer => layer.id === todo['data-layer']);
-  const chip = node('span', 'chip', source.label);
-  chip.title = 'Title from ' + source.label;
-  chip.style.setProperty('--tint', palette[source['data-rank'] % palette.length]);
-  const edit = node('button', '', 'Edit');
-  edit.setAttribute('aria-label', 'Edit ' + todo.label);
-  edit.onclick = () => {
-    const form = document.createElement('form');
-    const input = document.createElement('input');
-    input.type = 'text'; input.value = todo.label; input.required = true; input.maxLength = 160;
-    input.setAttribute('aria-label', 'Todo title');
-    form.append(input, node('button', '', 'Save'));
-    const cancel = node('button', '', 'Cancel');
-    cancel.type = 'button'; cancel.onclick = draw; form.append(cancel);
-    form.onsubmit = event => {
-      event.preventDefault();
-      run(() => send('rename', {item: todo.id, title: input.value.trim()}));
-    };
-    row.replaceChildren(form); input.focus(); input.select();
-  };
-  row.append(check, title, chip, edit);
-  return row;
-}
-function draw() {
-  const layers = [...state.layers].sort((a,b) => b['data-rank'] - a['data-rank']);
-  const target = layers.find(layer => layer.id === state.selected);
-  el('destination').textContent = 'Editing on ' + target.label + (target['data-visible'] ? '' : ' (hidden)');
-  el('layers').replaceChildren(...layers.map(layerRow));
-  const todos = [...state.todos].sort((a,b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
-  el('tasks').replaceChildren(...todos.map(taskRow));
-  el('empty').hidden = todos.length > 0;
-  el('count').textContent = todos.filter(t => state.completed.includes(t.id)).length + ' of ' + todos.length + ' done';
-}
-el('add-task').onsubmit = event => {
-  event.preventDefault();
-  run(async () => {
-    const result = await send('rename', {item: 'todo:' + crypto.randomUUID(), title: el('title').value.trim()});
-    el('title').value = '';
-    return result;
-  });
-};
-el('add-layer').onsubmit = event => {
-  event.preventDefault();
-  run(async () => {
-    const layer = 'memory:' + crypto.randomUUID();
-    await send('create', {layer, label: el('name').value.trim()});
-    el('name').value = '';
-    return send('select', {layer});
-  });
-};
-run(() => send('read'));
-</script>
+      const refused = document.getElementById("refused");
+
+      // One request to the host: a poll is a GET of the ops after where
+      // the page stands, anything else a POST of what it says.
+      async function transport(path, body) {
+        const response =
+          path === "/ops"
+            ? await fetch(`/ops?nonce=${body.nonce}&after=${body.after}`)
+            : await fetch(path, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify(body),
+              });
+        const json =
+          response.status === 204
+            ? null
+            : response.ok || response.status === 409
+              ? await response.json()
+              : await response.text();
+        return { status: response.status, json };
+      }
+
+      // Every request goes one at a time, each from where the answer to
+      // the one before left the page (`connect` in the applier).
+      const page = connect(document.getElementById("app"), transport, (text) => {
+        refused.textContent = text;
+      });
+
+      document.getElementById("command").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const field = event.target.elements.source;
+        await page.post("/send", { source: field.value });
+        if (!refused.textContent) field.value = "";
+      });
+
+      async function poll() {
+        await page.poll();
+        setTimeout(poll, 1000);
+      }
+      poll();
+    </script>
+  </body>
 </html>

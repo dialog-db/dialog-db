@@ -84,6 +84,46 @@ impl Analyzer {
         self
     }
 
+    /// This analyzer, keeping each view of the agreed spelling as a plan
+    /// the engine maintains: `(select (?p :todo/page {:html ?h}))`, a
+    /// read of a view's relation alone, compiles to
+    /// [`Step::View`](crate::Step::View), whose plan
+    /// [`Live::watch`](crate::live::Live::watch) keeps, each change to the
+    /// data the edits of what changed. The view keeps its rules, so any
+    /// other read of it reads its markup as a value, as it does without
+    /// this. A view laid out so is one whose head says its markup alone,
+    /// `(view (?s :todo/row {:html ?h}) premise… (?h = MARKUP))`, with
+    /// at most one repeat, `(... X)`; its handlers are the events of its
+    /// template, each posting its command
+    /// (`design/views/event-bindings.md`).
+    ///
+    /// A handler that reads its event, `:onchange (:todo/rename! {:title
+    /// .target.value})`, or says what the page does with it,
+    /// `{:assert (…) :prevent-default true}`, has a meaning only here:
+    /// the markup a view's rules compute as a value leaves it out, so on
+    /// that path the element binds no event, and nothing says so. Read a
+    /// view whose handlers read their events through the plan this gives
+    /// (`design/views/direction.md`, "Debt: two rendering paths").
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), dialog_notation::Error> {
+    /// use dialog_notation::{Analyzer, Step, check};
+    /// // With a renderer's policy too, `with_policies(dialog_html::policies())`.
+    /// let mut analyzer = Analyzer::new()?.with_view_plans();
+    /// let checked = check(&mut analyzer, "(select (?p :todo/page {:html ?h}))");
+    /// let plan = checked.steps().iter().find_map(|step| match step {
+    ///     Step::View(plan) => Some(plan.clone()),
+    ///     _ => None,
+    /// });
+    /// # let _ = plan;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn with_view_plans(mut self) -> Self {
+        self.expander.view_plans = true;
+        self
+    }
+
     /// The policies it reads views under.
     pub(crate) fn policies(&self) -> &crate::view::policy::Policies {
         &self.expander.policies

@@ -67,7 +67,7 @@ use dialog_notation::view::{Attribute, Element, Input, Node, Piece};
 mod event;
 pub mod markup;
 pub mod policy;
-pub use event::{Binding, Command, Datum, Field, Fired, Property, Read, Refused};
+pub use event::{Binding, Command, Datum, Field, Fired, Property, Read, Refused, SendError};
 pub use policy::{Html, policies};
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -359,8 +359,8 @@ fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<HtmlNode, Html
                     kind: event.kind.clone(),
                     binding: *id,
                     reads,
-                    prevent_default: false,
-                    stop_propagation: false,
+                    prevent_default: event.prevent_default,
+                    stop_propagation: event.stop_propagation,
                 })
             })
             .collect::<Result<_, HtmlError>>()?,
@@ -595,6 +595,46 @@ impl<H: HtmlHost> HtmlMount<H> {
             name: event.command.clone(),
             fields,
         })
+    }
+
+    /// The node of the element `binding` is bound on, where the binding
+    /// stands.
+    pub fn element_of(&self, binding: u32) -> Option<&H::Node> {
+        let (path, at, _) = self.bound.get(&binding)?;
+        self.rows.get(path)?.elements.get(at)
+    }
+
+    /// Set the element `binding` is bound on again, as the row's values
+    /// draw it now: what a host does when the event it fired changed
+    /// nothing that element shows, so a control a person typed into or
+    /// ticked is put back to what the data says rather than keeping what
+    /// was typed. Only a control is set, an `input`, `textarea` or
+    /// `select`, the elements whose state a person changes in place. The
+    /// node set, or `None` where the binding no longer stands, its
+    /// element is gone, or it is no control: nothing is set.
+    pub fn restore(&mut self, binding: u32) -> Result<Option<H::Node>, HtmlError> {
+        let Some((path, at, _)) = self.bound.get(&binding).cloned() else {
+            return Ok(None);
+        };
+        let repeat = self.repeat(&path)?.clone();
+        let Some(row) = self.rows.get(&path) else {
+            return Ok(None);
+        };
+        let (Some(node), Some(element)) = (row.elements.get(&at), element_at(&repeat.markup, &at))
+        else {
+            return Ok(None);
+        };
+        if !matches!(
+            element.tag.to_ascii_lowercase().as_str(),
+            "input" | "textarea" | "select"
+        ) {
+            return Ok(None);
+        }
+        let ids = row.bindings.get(&at).map(Vec::as_slice).unwrap_or_default();
+        let drawn = local(element, &row.holes, ids)?;
+        let node = node.clone();
+        self.host.set(&node, drawn)?;
+        Ok(Some(node))
     }
 
     /// Apply a mount's edits, in order. An edit that names a row not

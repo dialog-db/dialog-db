@@ -222,6 +222,9 @@ pub enum Did {
     /// A stored rule retracted, by its entity: every fact it was stored
     /// as, as stored.
     Uninstalled(Entity),
+    /// A rule whose value is structured, kept as the shape its selects
+    /// and subscriptions are kept by: nothing of it is written.
+    Shaped,
 }
 
 /// What a form installed.
@@ -349,6 +352,10 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
             }
             Step::Query(_) | Step::Select(_) | Step::View(_) => {
                 did.push(Did::Asked);
+                transaction
+            }
+            Step::Shaped(_) => {
+                did.push(Did::Shaped);
                 transaction
             }
             // Read through the transaction, so a rule installed by a form

@@ -52,6 +52,13 @@ pub fn compile(definition: &Definition) -> Result<Compiled, Error> {
         _ => None,
     };
     let name = definition.key("name").cloned();
+    if let Some(shaped) = shaped(definition)? {
+        return Ok(Compiled {
+            steps: vec![Step::Shaped(Box::new(shaped))],
+            name,
+            description,
+        });
+    }
     if let Some(repeat) = definition
         .when
         .iter()
@@ -126,6 +133,53 @@ fn sent(definition: &Definition) -> Result<Definition, Error> {
         sent.retract = sent.retract.iter().map(fact).collect();
     }
     Ok(sent)
+}
+
+/// `definition`, where it is a rule deducing one relation whose value
+/// holds a repeat and whose premises hold none, laid out as the shape
+/// its value is kept by; `None` for any other definition.
+fn shaped(definition: &Definition) -> Result<Option<crate::view::shape::Shaped>, Error> {
+    let [fact] = definition.assert.as_slice() else {
+        return Ok(None);
+    };
+    if definition.kind != Kind::Deduce
+        || !definition.retract.is_empty()
+        || !crate::view::shape::repeats(&fact.is)
+        || definition
+            .when
+            .iter()
+            .chain(&definition.unless)
+            .any(|premise| repeated(&premise.form()).is_some())
+    {
+        return Ok(None);
+    }
+    let The::Attribute(relation) = &fact.the else {
+        return Ok(None);
+    };
+    let mut keys = Keys::default();
+    let mut premises = Vec::new();
+    for premise in &definition.when {
+        premises.push(match premise {
+            Premise::Fact(fact) => engine_read(&keys.apart(fact))?,
+            other => engine_premise(other)?,
+        });
+    }
+    for premise in &definition.unless {
+        let read = match premise {
+            Premise::Fact(fact) => engine_read(&keys.apart(fact))?,
+            other => engine_premise(other)?,
+        };
+        premises.push(Syntax::Application(
+            Box::new(Syntax::Reference("unless".into())),
+            Parameters {
+                items: vec![read],
+                ..Parameters::default()
+            },
+        ));
+    }
+    Ok(Some(crate::view::shape::Shaped::new(
+        relation, &fact.of, &fact.is, premises,
+    )?))
 }
 
 /// The first repeat `(... X)` in `tree`.

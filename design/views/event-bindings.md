@@ -74,95 +74,67 @@ Tonk's reasons:
 
 ## Approach
 
-### 1. Where the mapping is written: a named event declaration (decided)
+### 1. Where the mapping is written: inline, in the handler (decided, built)
 
-**Decided by the maintainer, 2026-12-02:** "I think reusable events
-concepts make sense to me". The notation gains a named event
-declaration, as tonk's `event!:` is. A template binds an event by
-naming the declaration and the command.
+**Decided by the maintainer, 2026-12-02**
+(`thr_efgcrzvpyg/human.md`, 07:11 and 07:32), after both sketches were
+put side by side:
 
-**The form.** An event is declared like a concept: a head that names it
-and the display it is for, then what it reads.
+- 07:11: "I think inline version reads better to me although I would
+  not go with :on/edit :on/change and instead use whichever spelling
+  hiccup uses. I don't like :post though if anything I'd call it
+  :assert".
+- 07:32: "I don't get why it has to be :on-click vs :onclick policy does
+  not has to just refuse anything there but rather only support form we
+  define."
 
-```clojure
-; Submitting the add-item form: the title is the form's named control.
-(event (on/add-item display: :html type: "submit" prevent-default: true)
-  (reads title: .currentTarget.elements.title.value))
-
-; The terminal's own, against the same command.
-(event (on/add-item display: :tui type: "activate")
-  (reads title: .value))
-```
-
-- **The head.**
-  - The event's name, `on/<name>`.
-  - `display:`, the renderer it is for.
-  - `type:`, the platform event. It defaults to `<name>`.
-  - `prevent-default:` and `stop-propagation:`, each `false` unless
-    said.
-- **`(reads field: path …)`** maps command fields to what the platform
-  gives. It holds paths only, read under the display's policy (§2).
-- **Resolution.** A declaration is stored and resolved like the others,
-  by its name and the display of the template that names it. Two
-  declarations of one name for two displays are two declarations: the
-  renderer's display picks exactly one, so it is never a union. A name
-  with no declaration for the template's display is refused at
-  definition.
-
-**The binding.** A template keeps today's spelling, with the attribute
-naming the event and the value naming the command:
+So an author writes the handler where the event is, in the agreed
+spelling:
 
 ```clojure
-[:form {:on/add-item (todo/add list: ?l)} …]
+[:input {:onchange (:todo/rename! {:item ?todo :title .target.value})}]
+[:form {:onsubmit {:assert (:todo/add! {:title .currentTarget.elements.title.value})
+                   :prevent-default true}}
+  [:input {:name "title"}] [:button "Add"]]
 ```
 
-The binding's terms give only what the row and the view know: row
-variables and literals. The declaration's `reads` give what the event
-knows. A field that has a source in both places is refused. Together
-they must give every required field of the command and no unknown one,
-the check `expand/query.rs` `events` already makes, extended by the
-declaration's `reads`. An optional command field may have no source: as
-in tonk, the command is built without it.
+- **The event key** is spelled as HTML and hiccup spell it: `:onclick`,
+  `:onchange`, `:onsubmit`, `:oninput`. Not `:on/click`, not
+  `:on-click`. The policy refuses everything under an `on…` name but the
+  form below: a string there (`:onclick "alert(1)"`) and any other value
+  are refused where the view is defined.
+- **The value** is a send of a declared command, `(:todo/rename! {…})`,
+  or an options map whose command is under `:assert`, with
+  `:prevent-default` and `:stop-propagation`, each `false` unless said.
+- **A field's value** is one of:
+  - a row variable, `?todo`, the row's value as it is when the event
+    fires;
+  - a literal, kept as its value;
+  - a path into the event from the closed set (§2), `.target.value`. Any
+    other path is refused at definition, naming the set.
+- **Completeness** stays a check at definition (§3): the handler gives
+  every field the command declares and no other.
 
-This split is a departure from tonk. Tonk's `where:` also maps `{field}`
-to a field of the enclosing row, which only works because tonk's rows
-have fixed field names. A notation row's variables are named by each
-view's author, so a reusable declaration cannot name them. The view
-names them at the binding.
+**On the wire (§4)** nothing changes. A `Binding` carries the event's
+kind, its options and its reads. The keeper builds the command from the
+binding's row values and literals, and from the reads filled by
+`Fired`. The page never sees the command.
 
-**Does the inline form stay?** Recommended: no. The coordinator leans
-the same way: one way, the named one. The inline form
-`:on/click (cmd field: .detail.x)` would be sugar for an anonymous
-declaration of the template's display. It does not cost nothing:
-- **DOM paths come back into templates**, so a template is no longer
-  domain-shaped. That is the property named declarations exist for.
-- **The closed set is checked in two places**, in templates and in
-  declarations.
-- **A reader has two forms to learn for one thing.**
+**Built** on the plan path: an analyzer
+`with_view_plans` lowers an agreed `view` to a plan, and the template's
+handlers become its bindings (`src/phase/ask/view.rs`,
+`src/view/markup.rs`). `Command::text` in `dialog-html` writes the
+command a `Fired` builds as the send a person would type, and the
+keeper checks it as any send. Pinned by `tests/view_plans.rs` (a path
+out of the set, a missing or extra field, a string under `:onclick`,
+each refused) and `dialog-html/tests/plans.rs`, and driven end to end by
+`tests/layered_todo.rs`. On the value path, where a view's rules compute
+its markup as a value, a handler that reads its event or gives options
+is left out and binds nothing (`design/views/direction.md`, "Debt: two
+rendering paths").
 
-What the named form costs: a library binds `on/click` without writing
-an `(event (on/click display: :html))` of its own. So the displays ship
-plain declarations in a prelude: `on/click`, `on/change`, `on/input`,
-`on/submit` (`prevent-default: true`), and `on/toggle`, each with no
-`reads`. A binding with no event data names one of those.
-
-**The closed set inside a declaration.** A declaration's paths are read
-under the policy of its `display:`. HTML's is the set in §2. A terminal
-declares its own, and the terminal's renderer gives its policy, as it
-gives the markup's (`view::policy`). The check moves from the template
-(`readable` in `markup.rs`, built) to the declaration, unchanged.
-
-**What changes in the fixtures.** In the notebook view, `:on/blockedit
-(block/edit subject: ?n source: .detail.source notebook:
-.detail.notebook)` becomes a declaration and a binding:
-- the declaration: `(event (on/blockedit display: :html)
-  (reads source: .detail.source notebook: .detail.notebook))`;
-- the binding: `:on/blockedit (block/edit subject: ?n)`.
-
-**On the wire (§4)** nothing changes. A `Binding` carries the
-declaration's `type`, options and reads. The keeper builds the command
-from the binding's row values and literals, and from the declaration's
-reads filled by `Fired`.
+The named declaration this section used to describe is stopped; see
+[Alternatives](#alternatives).
 
 ### 2. What a path may read: a closed set (built)
 
@@ -252,11 +224,16 @@ holds, and problems 1 to 3 come back.
   - `Unknown`: an id never issued.
 
   Neither is ever applied.
-- **Typing event data by the field's declared type** is a step in
-  `dialog-notation`. The embedder calls it on the `Command` that
-  `fired` returns, beside whatever evaluates the command. A value that
-  does not convert is refused, naming the field; a non-numeric string
-  for a number field is refused, not taken as zero.
+- **Typing event data by the field's declared type** is the send's
+  own check. As built, the keeper writes the `Command` that `fired`
+  returns as a send (`Command::text`: text as text, a whole number as an
+  integer, any other as a float, a boolean as a boolean) and checks it
+  through the analyzer as a typed send, so the command's claim types
+  each field there. A value that does not convert is refused, naming
+  the field; a number not finite, or an object, is refused before
+  (`SendError::Unreadable`). The layered todo notebook adds a todo at a
+  whole and at a fractional `.timeStamp` alike
+  (`it_adds_a_todo_at_a_whole_or_a_fractional_time`).
 - **The applier:** a wasm entry built from `BrowserHost`, behind a
   `page` feature. Its gzipped size is measured before anything depends
   on it, against the weight of a plain JS applier of the same rules.
@@ -275,6 +252,14 @@ element's word, as trusted as the page's scripts.
 
 ## Alternatives
 
+- **A named event declaration** (`(event (on/add-item display: :html
+  type: "submit" prevent-default: true) (reads title: …))`, bound as
+  `:on/add-item (todo/add list: ?l)`). This section recorded it as
+  decided on the strength of "I think reusable events concepts make
+  sense to me". It was not: the maintainer asked for both sketches and
+  then chose the inline form (2026-12-02, 07:11 and 07:32, quoted in
+  §1). **Stopped.** It may come back later, at most as a shorthand that
+  expands to the inline form.
 - **B. Binding ids, with author paths left open.** This leaves
   problem 4 open.
 - **C. The page keeps `Posted`, and the keeper signs each one.** The
@@ -291,7 +276,7 @@ element's word, as trusted as the page's scripts.
 | D | yes | no | yes | no |
 | E | yes | no | yes | with §2 |
 
-The mapping's form is no longer among the alternatives: the maintainer decided it (§1).
+The mapping's form is decided (§1): the inline handler.
 
 ## Tests, in order
 
@@ -313,17 +298,18 @@ The mapping's form is no longer among the alternatives: the maintainer decided i
    shows, by design, and the test says so.
 8. Typing: a read that does not convert to the field's declared type is
    refused, naming the field.
-9. Event options: `prevent-default` and `stop-propagation` reach the
-   listener from the declaration.
-10. A binding naming an event with no declaration for its display is
-    refused. So is one that gives a field both the binding and the
-    declaration give, or that leaves a required field without a source.
-    An optional field with no source is left out of the command.
+9. Built: event options, `:prevent-default` and `:stop-propagation`,
+   reach the binding from the handler, and the applier calls each only
+   where the binding says
+   (`it_stops_an_event_going_further_where_the_binding_says`,
+   `it_sends_back_what_a_bound_event_reads_as_datums`).
+10. Built: a handler that leaves out a field its command declares, or
+    gives one it does not, is refused at definition, and so is a string
+    under an `on…` key (`tests/view_plans.rs`).
 
 ## Left for the maintainer
 
-1. The event declaration's syntax (§1), and whether the inline form goes
-   (recommended).
-2. The keeper builds (recommended) or the page builds, as tonk does.
-3. The rulings above: kept ids, two refusals, where typing lives, the
+1. The keeper builds (recommended, and built) or the page builds, as
+   tonk does.
+2. The rulings above: kept ids, two refusals, where typing lives, the
    applier's form and its size budget, wire version 3.

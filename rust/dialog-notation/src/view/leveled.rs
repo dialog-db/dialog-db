@@ -32,11 +32,11 @@ use dialog_repository::{
     LevelSnapshot as Folding, LevelSubscription, RowKey as FoldKey,
 };
 
-use super::lower::{self, Level, LowerError, Nested, column, keyed_level_query, lines, nest};
+use super::lower::{self, Level, Line, LowerError, Nested, column, keyed_level_query, lines, nest};
 use super::mount::{
     Broadcast, Chain, Frame, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, RowKey,
 };
-use super::plan::Plan;
+use super::plan::{Layered, Plan};
 use crate::live::{Live, LiveError, Reader};
 
 /// A level subscription of a chain's nested fold, by its depth.
@@ -87,6 +87,53 @@ struct Kept {
     held: Option<LevelReplica>,
 }
 
+/// A chain lowered for its level subscription: its line, whether its
+/// root stands once above the fold (a root of no condition), and the
+/// query of the rows of each level the fold keeps, the root's first
+/// unless it stands once.
+#[derive(Clone, Debug)]
+pub struct Lowered {
+    /// The chain and its levels.
+    pub line: Line,
+    /// Whether its root stands once, above the fold.
+    pub once: bool,
+    /// The query of each folded level's rows.
+    pub queries: Vec<PremiseQuery>,
+}
+
+impl Lowered {
+    /// Each of `lines` lowered over the queries `layered` makes, for
+    /// `entity` where it is given: a root of no condition stands once,
+    /// and every other level is folded by its keyed query
+    /// ([`keyed_level_query`]).
+    pub fn all(
+        layered: Layered<'_>,
+        lines: Vec<Line>,
+        entity: Option<&Value>,
+    ) -> Result<Vec<Self>, crate::Error> {
+        lines
+            .into_iter()
+            .map(|line| {
+                let once = line.levels.first().is_some_and(|root| {
+                    layered
+                        .layers
+                        .get(root.layer)
+                        .is_some_and(|layer| layer.conditions.is_empty())
+                });
+                let folded = &line.levels[usize::from(once)..];
+                let queries = (0..folded.len())
+                    .map(|depth| keyed_level_query(layered, folded, depth, entity))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(Self {
+                    line,
+                    once,
+                    queries,
+                })
+            })
+            .collect()
+    }
+}
+
 /// A view's chains, each kept by a level subscription.
 pub struct Leveled {
     chains: Vec<Chain>,
@@ -104,25 +151,32 @@ impl Leveled {
                 view: plan.name.clone(),
             }));
         }
+        let lowered = Lowered::all(plan.layered(), lines(plan)?, entity)?;
+        Self::over(live, &plan.name, lowered)
+    }
+
+    /// The chains `lowered` names, each kept over `live` as
+    /// [`new`](Self::new) keeps a plan's: what any structure whose
+    /// levels are laid out as lines is kept by, a plan's or a shape's
+    /// ([`Shaped`](super::shape::Shaped)).
+    pub fn over(live: &Live, view: &str, lowered: Vec<Lowered>) -> Result<Self, LiveError> {
         let mut chains = Vec::new();
         let mut kept = Vec::new();
-        for line in lines(plan)? {
-            let once = line
-                .levels
-                .first()
-                .is_some_and(|root| plan.layers[root.layer].conditions.is_empty());
+        for Lowered {
+            line,
+            once,
+            queries,
+        } in lowered
+        {
             let folded = &line.levels[usize::from(once)..];
-            let queries = (0..folded.len())
-                .map(|depth| keyed_level_query(plan, folded, depth, entity))
-                .collect::<Result<Vec<_>, _>>()?;
-            let standing = match nest(&plan.name, folded, &queries)? {
+            let standing = match nest(view, folded, &queries)? {
                 Nested::One(fold) => Standing::One(Box::new(levels!(live, fold))),
                 Nested::Two(fold) => Standing::Two(Box::new(levels!(live, fold))),
                 Nested::Three(fold) => Standing::Three(Box::new(levels!(live, fold))),
                 Nested::Four(fold) => Standing::Four(Box::new(levels!(live, fold))),
             };
             kept.push(Kept {
-                view: plan.name.clone(),
+                view: view.to_string(),
                 shared: line.chain.shared,
                 levels: line.levels,
                 once,
