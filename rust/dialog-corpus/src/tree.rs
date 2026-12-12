@@ -52,7 +52,7 @@ use crate::{
     Datum, DeltaOverlay, DialogCorpusError, ENTITY_KEY_TAG, EntityKey, EntityKeyPart, Fact,
     FactView, Instruction, Key, KeyView, KeyViewConstruct, KeyViewMut, Selector, SelectorMatch,
     Standing, State, VALUE_KEY_TAG, Value, ValueDataType, ValueKey, decode_value_parts,
-    encode_bytes, encode_value_owned,
+    encode_bytes, encode_value_owned, escape_bytes,
     key::varkey::{self, KeyLayout, KeyRef, ValuePayload, ValueRef, parse_key_layout},
     key::{EncodedValue, fact_index_keys, fact_index_keys_with, reproject_index_keys},
     make_reference, match_selector_and_key_ref,
@@ -492,8 +492,9 @@ fn apply_prefix_bounds<K: KeyViewMut + AsRef<[u8]>>(
     }
     let has_value_bounds = selector.value_lower().is_some() || selector.value_upper().is_some();
     // A value prefix bounds the value tail directly: the payload's inline
-    // order-preserving bytes for a string are the raw UTF-8, so the prefix's
-    // raw bytes are the lower bound and `prefix ‖ 0xFE…` the upper (mirroring
+    // order-preserving bytes for a string are its UTF-8 with each zero
+    // byte escaped, so the escaped prefix is the lower bound and it
+    // followed by `0xFE…` the upper (mirroring
     // the entity/attribute prefixes, but on the value slot). An exact value
     // takes precedence and skips this. A value prefix needs every field
     // before the value slot to be exact or at its minimum: `selector_range`
@@ -519,9 +520,17 @@ fn apply_prefix_bounds<K: KeyViewMut + AsRef<[u8]>>(
         // below the full probe bytes. The upper edge needs no clamp (cluster
         // keys terminate before the probe's next byte) and the per-entry
         // check re-establishes exactness.
+        //
+        // Both edges hold the prefix as a stored string's encoding begins
+        // with it, each zero byte escaped as `00 FF`: the raw bytes of a
+        // prefix holding a zero sort below the strings beginning with it
+        // (`A 00` against `A 00 FF`), whose keys then lie above the upper
+        // edge.
         let bytes = prefix.as_bytes();
-        let lo = prefix_lower(&bytes[..bytes.len().min(manifest.spill_prefix as usize)]);
-        let hi = prefix_upper(bytes);
+        let lo = prefix_lower(&escape_bytes(
+            &bytes[..bytes.len().min(manifest.spill_prefix as usize)],
+        ));
+        let hi = prefix_upper(&escape_bytes(bytes));
         // The lower edge's fragment is unterminated, so whatever follows it
         // in the key compares against the stored value's next byte: an
         // attribute set after it (`Al ‖ person/name`) sorts above `Alice`
@@ -2575,6 +2584,9 @@ mod range_tests {
 
 #[cfg(test)]
 mod attribute_below_tests;
+
+#[cfg(test)]
+mod value_prefix_nul_tests;
 
 #[cfg(test)]
 mod reverse_scan_tests;
