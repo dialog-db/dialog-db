@@ -15,7 +15,12 @@
 //! to take in one more. The notation's `(:id domain …)` is one
 //! derivation of the domain, as text, and the record of its parts, so
 //! `(:id entity.from …)` is `entity/from` of that record.
+//!
+//! `layer/memory` derives nothing: it names the durable memory layer of
+//! a name, `memory:<name>`, where the name is one a layer can be given,
+//! so a rule can create a layer whose name a person typed.
 
+use dialog_effects::branch::invalid_name;
 use merkle_reference::{Reference, Type};
 
 use crate::corpus::Entity;
@@ -110,6 +115,42 @@ impl Derive {
             with: input.with,
             is,
         }]
+    }
+}
+
+/// The scheme every durable memory layer is named under.
+const MEMORY: &str = "memory:";
+
+/// The durable memory layer of a name: `layer/memory`.
+///
+/// `memory:<name>`, where `name` is one a durable layer can be given, a
+/// branch name ([`invalid_name`]): one path
+/// segment of letters, digits, `.`, `_` and `-`, not empty and not
+/// starting with `.`. Any other name, `../x`, `a/b`, `my list` or the
+/// empty one (Base's, `memory:` itself), is no row, so a rule that
+/// declares the layer it names declares only one the stack can build.
+#[derive(Debug, Clone, Formula)]
+pub struct MemoryLayer {
+    /// The layer's name: `draft`.
+    pub name: String,
+    /// The layer, `memory:draft`.
+    #[output(cost = 2)]
+    pub is: Entity,
+}
+
+impl MemoryLayer {
+    /// The layer `name` names; no row where it names none.
+    pub fn compute(input: Input<Self>) -> Vec<Self> {
+        if invalid_name(&input.name).is_some() {
+            return vec![];
+        }
+        match format!("{MEMORY}{}", input.name).parse::<Entity>() {
+            Ok(is) => vec![MemoryLayer {
+                name: input.name,
+                is,
+            }],
+            Err(_) => vec![],
+        }
     }
 }
 
@@ -263,5 +304,42 @@ mod tests {
         });
         assert_eq!(computed.len(), 1);
         assert_eq!(computed[0].is, derive(&of, &with));
+    }
+
+    #[dialog_common::test]
+    fn it_names_the_memory_layer_of_a_name_a_layer_can_have() {
+        for name in ["draft", "Review-2", "q3_notes", "v1.0"] {
+            let computed = MemoryLayer::compute(MemoryLayerInput { name: name.into() });
+            assert_eq!(computed.len(), 1, "{name}");
+            assert_eq!(
+                computed[0].is,
+                format!("memory:{name}")
+                    .parse::<Entity>()
+                    .expect("an entity")
+            );
+        }
+    }
+
+    #[dialog_common::test]
+    fn it_names_no_layer_of_a_name_a_layer_cannot_have() {
+        for name in [
+            "",
+            ".",
+            "..",
+            "../x",
+            "a/b",
+            "a\\b",
+            ".hidden",
+            "my draft",
+            "a:b",
+            "caf\u{e9}",
+        ] {
+            assert!(
+                MemoryLayer::compute(MemoryLayerInput { name: name.into() }).is_empty(),
+                "{name:?} names no layer"
+            );
+        }
+        let long = "a".repeat(256);
+        assert!(MemoryLayer::compute(MemoryLayerInput { name: long }).is_empty());
     }
 }

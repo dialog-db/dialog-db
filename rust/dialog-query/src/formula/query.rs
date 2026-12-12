@@ -167,6 +167,7 @@ define_formulas! {
 
     "entity/derive"           => DeriveEntity(super::entity::Derive, super::entity::DeriveQuery),
     "entity/from"             => EntityFrom(super::entity::FromRecord, super::entity::FromRecordQuery),
+    "layer/memory"            => MemoryLayer(super::entity::MemoryLayer, super::entity::MemoryLayerQuery),
 
     "dialog/revision"         => Revision(super::revision::Revision, super::revision::RevisionQuery),
     "dialog/revision-parent"  => RevisionParent(super::revision::RevisionParent, super::revision::RevisionParentQuery),
@@ -392,6 +393,7 @@ mod tests {
     use crate::constraint::equality::Equality;
     use crate::formula::entity::Derive;
     use crate::formula::entity::FromRecord;
+    use crate::formula::entity::MemoryLayer;
     use crate::term::Term;
     use crate::types::Any;
     use serde_json::json;
@@ -569,6 +571,15 @@ mod tests {
             is: Term::var("num"),
         });
         assert_round_trip(fq, "signed-integer/parse", &["text", "is"]);
+    }
+
+    #[test]
+    fn it_serializes_memory_layer_formula() {
+        let fq = FormulaQuery::MemoryLayer(Query::<MemoryLayer> {
+            name: Term::var("name"),
+            is: Term::var("layer"),
+        });
+        assert_round_trip(fq, "layer/memory", &["name", "is"]);
     }
 
     #[test]
