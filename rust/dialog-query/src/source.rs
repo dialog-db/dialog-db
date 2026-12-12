@@ -49,6 +49,9 @@ pub(crate) mod test {
     use dialog_repository::Branch;
     use dialog_search_tree::nodes;
     use dialog_storage::provider::storage::VolatileSpace;
+    use futures_util::StreamExt;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     type Operator = DialogOperator<VolatileSpace, dialog_peer::Session>;
 
@@ -59,6 +62,7 @@ pub(crate) mod test {
         operator: &'b Operator,
         rules: RuleRegistry,
         memo: Memo,
+        streamed: Arc<AtomicUsize>,
     }
 
     /// What evaluation keeps between queries is the operator's to hold.
@@ -87,7 +91,20 @@ pub(crate) mod test {
                 operator,
                 rules,
                 memo: Memo::default(),
+                streamed: Arc::default(),
             }
+        }
+
+        /// How many facts the selects made through this env have streamed
+        /// since it was made or [`reset`](Self::reset): the work a query
+        /// did, counted where it reads the tree.
+        pub fn streamed(&self) -> usize {
+            self.streamed.load(Ordering::SeqCst)
+        }
+
+        /// Start counting streamed facts from zero.
+        pub fn reset(&self) {
+            self.streamed.store(0, Ordering::SeqCst);
         }
     }
 
@@ -116,7 +133,10 @@ pub(crate) mod test {
                 .select(input)
                 .perform(self.operator)
                 .await?;
-            Ok(Box::pin(stream))
+            let streamed = self.streamed.clone();
+            Ok(Box::pin(stream.inspect(move |_| {
+                streamed.fetch_add(1, Ordering::SeqCst);
+            })))
         }
     }
 
@@ -186,7 +206,6 @@ pub(crate) mod test {
             .await
         }
     }
-    // Node reads for the scans, of the branch's subject: what the operator
     // Node reads for the scans, of the branch's subject: what the operator
     /// answers at once is at once here too.
     impl Provider<nodes::Read<CorpusNode>> for TestEnv<'_> {

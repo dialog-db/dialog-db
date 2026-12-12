@@ -152,6 +152,37 @@ A declaration with one exact layer fixes the destination. A declaration with a v
 | L6 | Explicit layer elector over the variants | Rank by the listed order. With `max`, the rightmost eligible layer with a candidate wins; `min` picks the leftmost. The elected record comes from that layer. |
 | L7 | Subscribe while only memory holds a value. Later create session with a newer value, then retract it. | Bare unstarred read emits memory → session → memory. Starred read gains then loses the session value. A layer outside the eligible set contributes nothing. |
 
+### L0. What a layer is, and when it exists
+
+A layer's name says what kind of layer it is. Nothing else decides it.
+
+| Name | Kind | Exists when | Read before it exists | Write before it exists |
+|---|---|---|---|---|
+| `memory:` | The primary, durable | Always | n/a | n/a |
+| `memory:<name>` | A durable named layer | It is declared in the primary. A declaration made while a stack is live builds the layer at once | Reads as empty | Refused: the whole dispatch fails with `UnboundLayer` and writes nothing |
+| `session:`, `session:<name>` | A local session layer | Its first write, or when the host opens it from Rust | Reads as empty | Creates it |
+| `channel:`, `channel:<name>` | A one-tick channel | Its first write, or when the host opens it from Rust | Reads as empty | Creates it |
+| Any other scheme | No layer | Never | Reads nothing | A rule naming it as a constant is refused at install; named at run time it takes no write |
+
+- **Discovery.** When a session layer or a channel comes to exist, by a write or from Rust, the stack records it as a fact in its own `session:` layer: `(session:<name> dialog.layer/type session:)`, and likewise `channel:`. A query can therefore enumerate the layers that exist. The record lives exactly as long as the layer does, because both are held by the stack's session store: closing the stack discards both, and a backup that keeps the layer keeps the record. There is no operation that removes a session layer or a channel from a live stack today; if one is added, it retracts the record in the same step. A declared memory layer is already discoverable through its declaration in the primary.
+- **No selection.** There is no `active:` alias and no selected layer. `control:` is renamed `channel:`; `Branch::upgrade_rules` renames it in stored rules.
+- **Another writer's move is seen.** When another stack or another handle moves a durable layer (writes into it, so the primary's pointer to it changes), a stack's next read and its subscriptions' next poll use the new pointer. The stack does not wait for a dispatch of its own.
+- **An application's layers are its own data.** The todo notebook keeps its catalog (label, rank, visibility) as ordinary facts and declares a memory layer for each entry, so the layers persist.
+
+**Proposed by the maintainer, 2026-12-11; not yet built: a memory layer is a branch of a named repository.** A memory layer names a repository, by its DID, and a branch in it. A stack is opened on one such branch, its primary. Whether a layer travels with the primary is then derived, not a second kind of layer:
+
+| | The layer's repository is the primary's | It is another repository |
+|---|---|---|
+| Who receives it | The primary's upstreams | Only that repository's own upstreams |
+| May the primary record where the layer stands | Yes, as today: one commit names every such layer's tree | No. The pointer would disclose the layer to the primary's readers; the stack records it locally |
+| A write into it from facts read elsewhere | Not a disclosure | A disclosure, checked as #1021 describes |
+
+This address already exists: an upstream is either a branch on this replica or a branch of a repository held at a peer (`Upstream::Local`, `Upstream::Remote` in `repository/branch/upstream.rs`), with the tree last synced. So a mount needs no new record. A layer is a local branch, the stack reads several local branches as one, and each branch pulls from and pushes to its own upstreams with the machinery a branch already has. What must stay distinct is the relation: a branch merges what it pulls from its upstream, and a stack reads a layer beside its primary without merging it. If Private Notes were listed as an upstream of the shared primary itself, a pull would merge it in and the next push would publish it.
+
+The todo notebook's layers are branches of the notebook's own repository, so milestone 1 is unchanged. Private Notes inside Shared Workspace is a branch of another repository. What this leaves to settle: how the notation names a layer of another repository (a local name the stack maps to the repository and branch, so a shared rule does not spell one person's DID); whether access is granted per repository, which is what makes "same repository, same readers" true; and how edits are ordered across layers that no single commit ties together (milestone 2).
+
+Implementation source: #1012 for the model, plus two behaviours of #1004 kept for memory layers (a declaration on a live stack is built; a moved durable pointer is observed). The session and channel declarations of #1004 and the `active:` alias of #994 are removed.
+
 ### L8. A layer obtained from data
 
 ```clojure
@@ -313,3 +344,48 @@ For each accepted read case, compare the current subscription result with a fres
 | Read scope vs. supersession | A session write narrows a multi-layer claim while the visible winner lives in memory. | Test that the memory claim survives. Specify which concurrent claims within the target layer the replacing write supersedes against the existing storage contract. |
 
 Source context: [design journal](https://github.com/dialog-db/dialog-db/blob/design/layer-resolution/design/layer-resolution/journal.md), [layer election implementation](https://github.com/dialog-db/dialog-db/pull/1009), and [star implementation](https://github.com/dialog-db/dialog-db/pull/1020). Later maintainer clarifications in this design discussion govern the examples above.
+
+## 6. Calls made on the maintainer's behalf
+
+Each of these was decided by the supervising session so that work could proceed. Any of them can be overruled; the alternative and its cost are stated so that overruling is cheap.
+
+| Date | Call | Alternative not taken | Why |
+|---|---|---|---|
+| 2026-12-11 | The discovery record of a session layer or channel is a `dialog.layer/type` fact in the stack's own `session:` layer, living as long as the layer does (L0). | A separate relation, or a record in the primary. | The maintainer asked for records in `session:`. Reusing the attribute a memory declaration uses lets one query list every layer. A record in the primary would sync a local layer's existence to other replicas. |
+| 2026-12-11 | In the engine, a write or rule head that names no layer goes to the branch the stack is opened on (`memory:`), the same place it goes on a bare branch. In the notation, a write must still resolve to one layer (L5). | Refuse a layerless write in the engine as well. | Maintainer's suggestion, 2026-12-11. A stack is a branch with layers added, so the branch is the one home that needs no name; a stored rule then means the same with and without a stack, and no stored rule changes identity on upgrade. Cost: the unnamed destination is the durable, synced one, so a forgotten layer in Rust code publishes; the confidentiality check on writes (#1021) is what catches that, not this default. |
+| 2026-12-11 | A rule head that names an undeclared `memory:<name>` fails the dispatch (L0). | Drop that head and commit the rest (#1004, part D). | A dropped head hides a routing mistake: the todo notebook would lose an edit without a trace. Section 5 already says a write is never redirected. Cost: one bad route fails the whole command. |
+| 2026-12-11 | The retired `(query ...)` definition is removed, with its compatibility code; fixtures that use it move to `concept` and `select`. | Keep accepting it for older fixtures. | Maintainer's decision: nobody built on it. |
+| 2026-12-11 | `entity/from` has one derivation, the engine's (`dialog_query::formula::entity`, from the seed and the record's own reference). The notation calls it and keeps no chain of its own. | Keep the notation's earlier chain (seed, sorted keys joined, each value). | The two disagreed after the stacks were merged (14 tests). The engine's is a later, deliberate fix: under the joined-keys chain two records whose text keys split the same words differently named one entity. Two derivations would let a sent command and the rule reading it disagree. Nothing released holds entities derived the old way. |
+| 2026-12-11 | Retracting a rule withdraws every body stored for it, including one an earlier release stored (#974, on `main`). | Leave the earlier-format body behind, as two notation tests expected. | `main` decided this in #974; the notation tests predate it. |
+| 2026-12-11 | Compatibility is owed only to what the v0.5.0 release could store: rule body format 3, the `control:` name, declared session layers and channels. A rule v0.5.0 stored that derived rows there still upgrades and derives the same rows, unless its type admits nothing. Formats 4, 5 and 6 and everything else landed since get no upgrade path. | Carry an upgrade path for every format `main` has held. | Maintainer, 2026-12-11: nothing landed since 0.5 has shipped. Upgrade code and tests for unshipped formats are to be removed, as their own item. |
+| 2026-12-11 | The post-0.5 rule-type corpus (111 format-4 bodies recorded from `main` at 625cb31) and its test are deleted (#1024). The format 4 and 5 decoding code stays until a separate cleanup removes it. | Regenerate the corpus from v0.5.0 in format 3. | v0.5.0 reads up to format 3, so no shipped replica holds any of those bodies. Regenerating is a larger job with its own value; it is not owed by this work. |
+| 2026-12-11 | A view's event handler is written inline with the HTML spelling: `:onchange (:todo/rename! {:item ?t :title .target.value})`, or `{:assert (cmd …) :prevent-default true}` for options. Event paths come from the closed set `dialog-html` reads. The named `(event …)` declaration is stopped. | The named declaration `design/views/event-bindings.md` recorded as decided. | The maintainer chose the inline form on 2026-12-02 (after first leaning to named declarations) and confirmed it on 2026-12-11; the note was never updated. |
+| 2026-12-11 | A change to the data reaches the page as the wire ops for what changed. The page is drawn from nothing only when it loads. | Redraw the whole page per change, as the first milestone 1 draft did. | The maintainer: incremental view maintenance is the point. |
+
+### Release gates
+
+No release has been cut since v0.5.0 (2026-11-19): there is no 0.5.1 and no 0.6. Two things were planned ahead of the notation and are still open, so they gate its release:
+
+- A release from `release/0.5` carrying the format-level refusal (#948, merged there, untagged), so that a v0.5 replica refuses what it cannot read.
+- #959, by which `main` mints format level 1 (open, conflicting).
+
+The notation ships after both, as the following minor release.
+
+### Which layer a deduced fact is in
+
+Agreed in direction by the maintainer on 2026-12-11; not needed for milestone 1.
+
+Today (#981) a deduced fact is placed in the topmost layer among the facts it cites, and a read naming a layer is refused when a deduction cites two non-primary layers, or when the relation is derived on a cycle of rules. That rests on an order among layers, which this spec says does not exist (L1).
+
+**A deduced fact is in no layer; it has sources.** Two separate things follow from that.
+
+1. **Reads narrow the inputs.** A read narrowed to a set of layers evaluates the rule over those layers, so a deduction is seen exactly when every fact it needs is inside the narrowing. `:in ?layer` with the layer free enumerates single layers, so it returns only what each layer derives by itself. A rule head that spells a layer still places its write there.
+2. **A derivation carries the set of layers it read.** This is not used to answer reads. It is the label the cross-layer confidentiality design (#1021) checks when a derived value is written into a layer: the write is a disclosure from every source layer to the destination's readers. The set includes every layer read, not only the layer of the winning fact: a layer read and found empty counts (an `unless` discloses absence), and so does a layer whose candidate lost an election. A single "highest" level is not enough, because layers' audiences are not ordered: notes shared with Alice and notes shared with Bob have no higher one. The set of sources is kept, and what it permits is computed when the write is checked, so a later change of a layer's readers or a delegation from one source applies without re-deriving. The same set answers the integrity question, which layers influenced this write. The first version may record one set per rule evaluation, which the subscription demand cover already gathers; that is sound but coarse, and a per-row set is the refinement if it asks for approval too often.
+
+| Option | A deduction from a Draft title and a Base rank, read `:in :draft` | Cost |
+|---|---|---|
+| Chosen: narrow the inputs, carry sources as a label | Not returned; returned when the read covers both layers. Writing it into a shared layer is checked against Draft and Base | One evaluation per distinct narrowing. Works on cycles. A source set per evaluation, later per row |
+| In every layer it cites | Returned, also under `:in :base` | Reads as if Draft alone holds something it cannot derive alone |
+| In one chosen layer (today) | Returned or refused, depending on an order | Needs an order among layers; refused on cycles. A single layer under-reports the sources, so a confidentiality check built on it would miss a disclosure |
+
+Prior art: Datomic applies a rule to one named database, and a rule's results answer rule clauses only, never data patterns. IFDB (Schultz and Liskov, 2013) answers a query from the tuples whose labels the reader may see ("query by label") and labels a result by what was read. Provenance semirings (Green, Karvounarakis and Tannen, 2007) give the per-row form of the source set.
