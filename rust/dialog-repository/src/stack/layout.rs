@@ -146,9 +146,15 @@ struct State {
 }
 
 impl State {
-    /// What the three places declare together.
+    /// What the three places declare together. A declaration of the
+    /// session store set aside outranks the tree's of the same layer as
+    /// any of its declarations does: the layer is not built.
     fn resolved(&self) -> Result<Vec<(Entity, LayerType)>, CommitError> {
-        let mut layers = Layers::of(self.committed.clone(), self.overlaid.clone());
+        let mut committed = self.committed.clone();
+        for aside in &self.overlaid_aside {
+            committed.remove(&aside.layer);
+        }
+        let mut layers = Layers::of(committed, self.overlaid.clone());
         layers.lay(&self.held)?;
         Ok(layers.layers())
     }

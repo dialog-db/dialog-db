@@ -430,20 +430,20 @@ variables, and repeating until nothing more is fixed:
 - an entry of a keyed collection, `(?l :list/item {?k ?t})`, fixes
   nothing: a collection has many entries, so `?k` and `?t` are both
   identity unless something else fixes them;
-- a read of a concept fixes its value once `?e` is fixed when the
-  concept is functional: it has one definition, and that definition's
-  premises fix every field of its head from its subject by these same
-  rules (`(concept (?item :grocery/item {:name ?name :done ?done})
-  (?item :grocery/name ?name :grocery/done ?done))` over two
-  cardinality-one claims). A concept with several definitions is their
-  union, and fixes nothing unless it elects. **Proposed, for the
-  maintainer:** without it every record concept, which the analyzed form
-  reads `(:many {…})`, is identity, so toggling a grocery item would
-  remove its row and add another, and the grocery view's root would be
-  refused (below);
-- a read whose relation is cardinality many, a starred claim
-  `(:card/tag* text)` or one declared `:cardinality :many`, and a concept
-  that is not functional and elects nothing, fixes nothing.
+- a read of a relation whose name has no star fixes its value once
+  `?e` is fixed, a concept or a claim of a record as much as an
+  attribute: by §3 (A1/A2) an unstarred relation elects one whole
+  candidate per subject, however many definitions it has. The analyzed
+  form reads a concept `(:many {…})` whatever its name, so the analyzer
+  passes the shape which relations are unstarred. Toggling a grocery
+  item is then a `set` of its row's `done`, since `:grocery/item` has
+  no star (decided 2026-12-13, §6 of `design/notation-integration.md`;
+  the earlier proposal of "functional concepts" by analysis of their
+  definitions is dropped: no case was found that the star rule gets
+  wrong);
+- a read whose relation is starred, `(:card/tag* text)`, a concept
+  `:todo/tag*`, fixes nothing: a starred relation is a collection, and
+  its values are part of the identity.
 
 A row's **identity is its own variables that are not determined**, in
 the order its premises first name them. So over `(?t :todo/title
@@ -514,10 +514,34 @@ What this needs, built in stage 3 and kept:
 - `Mount` keeps siblings sorted by order and finds a row by identity.
 - A change of order alone is `Edit::Move` with the same identity.
 
-The todo sidebar orders its layers through a collection: through a
-positional relation once the agreed spelling can declare one, else the
-keyed collection it stored before (`:sidebar/at {"r1000" layer}`),
-restored; raise and lower write the entry's key.
+Both collections are one abstraction to the shape: an **entry** of a
+collection introduces the row's entity, the entry's key (a name, or a
+position) orders it, and a change of the key alone is a move. The
+analyzed form already reads both as `(:entry X by: KIND key: ?k)`, so
+the shape takes the entry's `key:` as its order whatever `KIND` is.
+
+The todo sidebar orders its layers through the keyed collection, which
+the notation spells today (`:sidebar/at {"r1000" layer}`); raise and
+lower write the entry's key. A positional relation then replaces it in
+stage 5, with a fixture that reorders through one and a test that two
+replicas reordering concurrently converge to one order (the maintainer
+asked that order lean on positional relations, since they converge).
+
+**Proposed spelling of a positional relation in a claim.** A claim of a
+keyed collection writes its key type where a record would be,
+`(claim (:channel/log {text entity}))`. A positional relation is the
+same with the key type `position`: `(claim (:sidebar/order {position
+entity}))`, read `(cfg:sidebar :sidebar/order {?p ?layer})`, its key a
+fractional position (`dialog_corpus::position`), and a new position
+between two derived by the `dialog/position` formula that exists. It
+adds one key type to a form that exists, and reads exactly as a keyed
+collection reads, which is what the shape needs. Considered and not
+proposed: a sequence type, `(:sidebar/order [entity])`, which reads as
+a value that is a vector and so as one value a subject replaced whole,
+not as entries that move one at a time; a `:positional true` option on
+the claim, which says the same in more words and leaves the key's type
+unwritten; and a keyword key `{:position entity}`, which reads as a
+record with one field.
 
 A move across parents (a card to another list) is a remove and an add
 while identity is scoped to the parent path. Making it a `move` needs

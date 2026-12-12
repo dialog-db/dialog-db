@@ -58,6 +58,11 @@ pub struct Analyzer {
     /// The rules whose value is structured, by their relation: what a
     /// select of one is kept by.
     shapes: std::collections::BTreeMap<String, crate::view::shape::Shaped>,
+    /// The analyzed trees of the rules kept on a branch, which read what
+    /// is stored of each relation they name: a relation one of them
+    /// reads or writes is never kept as a shape after, which stores
+    /// nothing.
+    stored: Vec<crate::syntax::Syntax>,
 }
 
 impl Analyzer {
@@ -78,6 +83,7 @@ impl Analyzer {
         Ok(Analyzer {
             expander: Expander::new()?,
             shapes: std::collections::BTreeMap::new(),
+            stored: Vec::new(),
         })
     }
 
@@ -101,6 +107,19 @@ impl Analyzer {
     /// Keep `shaped`, so that a select of its relation is kept by it.
     pub(crate) fn keep_shape(&mut self, shaped: &crate::view::shape::Shaped) {
         self.shapes.insert(shaped.name.clone(), shaped.clone());
+    }
+
+    /// Keep `tree`, the analyzed tree of a rule kept on a branch.
+    pub(crate) fn keep_stored(&mut self, tree: &crate::syntax::Syntax) {
+        self.stored.push(tree.clone());
+    }
+
+    /// The first rule kept on a branch that reads or writes `relation`.
+    pub(crate) fn stored_reading(&self, shaped: &crate::view::shape::Shaped) -> bool {
+        let only = std::collections::BTreeMap::from([(shaped.name.clone(), shaped.clone())]);
+        self.stored
+            .iter()
+            .any(|tree| crate::view::shape::reads(tree, &only).is_some())
     }
 
     /// Keep no shape of `relation`.

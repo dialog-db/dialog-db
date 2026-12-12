@@ -14,28 +14,35 @@ says how to cut a release.
 
 ## Unreleased
 
-### A stack sets aside a layer declaration it cannot build, and opens
+### A stack sets aside a layer declaration that arrives already written and that it cannot build, and opens
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025).
 
-A `dialog.layer/type` declaration in the primary's tree or its session
-store that no stack can build no longer fails the stack. Examples are
-a type this release does not know, an alias, a channel under `memory:`,
-and a durable layer outside `memory:<name>`. The stack builds every
-other layer, and `Stack::set_aside` reports the ones it skipped as
-`SetAsideLayer` (the layer, the declared type and the reason). Before,
-the open failed with `CommitError::InvalidPlacement`, and so did every
-later read through a stack once a pull brought such a declaration.
+A commit of this release refuses a layer declaration no stack can build
+(see the entry below). A `dialog.layer/type` declaration that arrives
+already written, by a pull from a peer, from another release, or from
+another session into the primary's session store, no longer fails the
+stack. Examples are a type this release does not know, an alias, a
+layer under `active:`, a channel under `memory:`, and a durable layer
+outside `memory:<name>`. The stack builds every other layer, and
+`Stack::set_aside` reports the ones it skipped as `SetAsideLayer` (the
+layer, the declared type and the reason). Before, the open failed with
+`CommitError::InvalidPlacement`, and so did every later read through a
+stack once a pull brought such a declaration.
 
 What this changes for you:
 
-- `branch.stack()` opens on a branch whose schema declares a layer it
-  cannot build. Before, it failed with `InvalidPlacement`.
+- `branch.stack()` opens on a branch whose schema holds a declaration
+  it cannot build. Before, it failed with `InvalidPlacement`.
 - A write naming a set-aside layer is refused with
   `CommitError::UnboundLayer`, and nothing is written, as for any
   layer the stack does not hold.
+- The session store outranks the tree for a layer both declare, even
+  when the stack sets its declaration aside: that layer is not built.
+- A session store that declares one layer two ways declares it no way:
+  the layer is set aside and not built.
 - A declaration the stack makes itself (`Stack::declare`) that it
-  cannot build still fails the open with `InvalidPlacement`: that
+  cannot build still fails the open with `InvalidPlacement`. That
   declaration comes from the program, not from data.
 
 Why: data that a peer, another release or another session wrote must
@@ -135,6 +142,13 @@ What this changes for you:
 - New: `Shaped::said` writes an edit in the change notation, `(set
   [:lists (... l:1) :name] "To do")`, `(add …)`, `(remove …)`, `(move
   …)`, for tests, logs and a person.
+- What a form means no longer depends on where it is written: a select
+  or a rule that reads a relation kept as a shape reads the shape when
+  it is written before the shaped rule in the document, as after it.
+  A document that keeps a relation as a shape after an earlier one kept
+  a rule on the branch reading or writing it as stored is refused with
+  `ShapeError::Stored`: a shape stores nothing, and that rule would
+  read nothing.
 - Breaking: every `view` is kept as a shape, whether its markup repeats
   or not; one that repeats nothing is a shape of its root alone. A view
   stores no rule, and a select of it answers its subscription's fold. A
@@ -155,30 +169,32 @@ Why: a select's value and a subscription's changes to it are one thing,
 and the change is derived from the rule's shape, never by diffing two
 values. The view-specific plans are gone: a view is a shape too.
 
-### A commit declaring a durable layer under a name no stack can open is refused
+### A commit declaring a layer no stack can build is refused
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025).
 
-A write of `dialog.layer/type` `branch:` for a layer whose name is not
-`memory:<name>`, with `<name>` a branch name, is refused at the commit
-with `CommitError::InvalidPlacement`. Before, it committed. Then every
-later open of a stack on that branch failed on it, so one bad
-declaration bricked the branch. The check is the one the open makes
-(`durable_name`).
+A write of `dialog.layer/type` that no stack can build is refused at
+the commit with `CommitError::InvalidPlacement`. That covers a type this
+release does not know, an alias, a layer named `active:` or under it, a
+channel under `memory:`, `session:` or `active:`, and a durable layer
+whose name is not `memory:<name>` with `<name>` a branch name. Before,
+it committed. Then every later open of a stack on that branch failed on
+it, so one bad declaration bricked the branch. The check is the one the
+open makes.
 
 What this changes for you:
 
-- A transaction that declares `memory:../x`, `memory:a/b` or
-  `session:x` as a durable layer fails at the commit, and nothing is
-  written. Through a stack or a bare branch, the result is the same.
+- A transaction that declares such a layer fails at the commit, and
+  nothing is written. Through a stack or a bare branch, the result is
+  the same.
 - So does a commit whose rules write such a declaration, a command's
   rule asserting `(?layer :layer/type :branch)` from its payload: the
-  check runs again on what the rules derived, before anything is minted.
-- A channel's name is still checked when a stack opens, not at the
-  commit.
+  check runs again on what the rules derived, before anything is
+  minted.
 
 Why: the commit is where the mistake can be refused without leaving
-anything behind.
+anything behind. What arrives already written is set aside instead
+(the entry above).
 
 ### An agreed view selected alone is kept incrementally, and its handlers read the event inline
 

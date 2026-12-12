@@ -619,6 +619,16 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
             r#"(demo.grocery item:2 card: {:html [:li "eggs" [:small _]]})"#
         ]
     );
+    // `_` is how the notation writes a hole holding nothing in a value;
+    // on a page it is no text at all.
+    let mut page = notebook
+        .page(
+            "(select (item:2 :grocery/card {:html ?h}))",
+            dialog_html::StringHost::default(),
+        )
+        .await?;
+    notebook.frame(&mut page).await?;
+    assert_eq!(page.html.host().html(), "<li>eggs<small></small></li>");
     Ok(())
 }
 

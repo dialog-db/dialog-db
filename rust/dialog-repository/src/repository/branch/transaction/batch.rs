@@ -27,7 +27,7 @@ use crate::Channel;
 use crate::Ephemeral;
 use crate::placement::{
     Observed, Pointer, Recorded, active_layer, control_layer, follows_selection, memory_layer,
-    refuse_active_alias, refuse_misnamed_durables, selected, session_layer, take_dispatched,
+    refuse_active_alias, refuse_unbuildable_layers, selected, session_layer, take_dispatched,
     writes_pointer,
 };
 use crate::repository::archive::erased;
@@ -1262,7 +1262,7 @@ where
         + 'static,
 {
     refuse_nan(changes.log().iter().map(|(_, _, change)| change))?;
-    refuse_misnamed_durables(
+    refuse_unbuildable_layers(
         changes
             .log()
             .iter()
@@ -1457,7 +1457,7 @@ where
     // A declaration a rule wrote is refused as one the link wrote: the
     // check above saw the link's own writes alone, and a layer no stack
     // can open must not land either way.
-    refuse_misnamed_durables(changes.iter().chain(ticks.iter().flatten().flat_map(
+    refuse_unbuildable_layers(changes.iter().chain(ticks.iter().flatten().flat_map(
         |(_, share)| {
             share.iter().chain(
                 share

@@ -599,8 +599,10 @@ pub enum LayerType {
     /// channel; what a dispatch writes into it lands on the outside end
     /// as one tick of its log once the dispatch has published, read with
     /// [`Stack::arrivals`](crate::Stack::arrivals). Named by any entity
-    /// but one under [`MEMORY`] or [`SESSION`]: a channel named so fails
-    /// the open with [`CommitError::InvalidPlacement`]. Bare
+    /// but one under [`MEMORY`] or [`SESSION`]: a channel named so is
+    /// refused with [`CommitError::InvalidPlacement`], at the commit that
+    /// declares it or the open of a stack that does, and set aside where
+    /// it arrives already written ([`SetAsideLayer`]). Bare
     /// [`CONTROL`], the loopback, is every stack's, and declaring it
     /// builds nothing; [`Stack::channel`](crate::Stack::channel) creates
     /// one at run time.
@@ -622,9 +624,10 @@ pub enum LayerType {
     /// stack has for the layer it has selected, its `dialog.layer/alias`
     /// naming that layer. It holds no rows: a write naming it lands in
     /// the layer it stands for, a read naming it is refused. The stack
-    /// declares it in its own layer when it opens; a schema or a stack
-    /// that declares an alias fails the open with
-    /// [`CommitError::InvalidPlacement`].
+    /// declares it in its own layer when it opens; a commit or a stack
+    /// that declares an alias is refused with
+    /// [`CommitError::InvalidPlacement`], and one that arrives already
+    /// written is set aside ([`SetAsideLayer`]).
     Alias,
 }
 
@@ -645,7 +648,8 @@ impl LayerType {
     }
 }
 
-/// Read a `dialog.layer/type` value as a layer type, or fail the open.
+/// Read a `dialog.layer/type` value as a layer type, or refuse it with
+/// [`CommitError::InvalidPlacement`].
 pub(crate) fn scheme(layer: &Entity, value: &Value) -> Result<LayerType, CommitError> {
     let scheme = match value {
         Value::Entity(kind) if *kind == *SESSION_LAYER => Some(LayerType::Session),
@@ -761,8 +765,8 @@ pub(crate) fn tree_value(tree: &crate::TreeReference) -> Value {
 
 /// Check that `layer`, declared durable, is named `memory:<name>`: a
 /// layer declared durable under any other name, or with a name that is
-/// not a branch name, fails the open. The name is the layer's alone; no
-/// branch is opened for it.
+/// not a branch name, is refused with [`CommitError::InvalidPlacement`].
+/// The name is the layer's alone; no branch is opened for it.
 pub(crate) fn durable_name(layer: &Entity) -> Result<(), CommitError> {
     let text = layer.to_string();
     let name = text.strip_prefix(MEMORY).unwrap_or_default();
@@ -775,26 +779,23 @@ pub(crate) fn durable_name(layer: &Entity) -> Result<(), CommitError> {
     Ok(())
 }
 
-/// Refuse a write among `writes` that declares a durable layer
-/// (`dialog.layer/type` `branch:`) under a name a stack refuses to open
-/// ([`durable_name`]), with [`CommitError::InvalidPlacement`], before
-/// anything is settled: nothing is written, where the commit would
-/// otherwise land and every later open of a stack on the branch fail on
-/// it. [`MEMORY`] itself, the primary, is every stack's and declared by
-/// it ([`Recorded::implied`]). A channel's name is checked at the open
-/// alone: a stack refuses one named for another type of layer, and the
-/// declaration of it stands.
-pub(crate) fn refuse_misnamed_durables<'a>(
+/// Refuse a write among `writes` that declares a layer no stack can
+/// build ([`declaration`]): a type this release does not know, an alias,
+/// a layer named under `active:`, a channel under `memory:`, `session:`
+/// or `active:`, a durable layer outside `memory:<name>`. Refused with
+/// [`CommitError::InvalidPlacement`] before anything is settled: nothing
+/// is written. What this release writes, a stack can build; a
+/// declaration that arrives already written, by a pull or from another
+/// release, is set aside by the stack instead ([`SetAsideLayer`]).
+pub(crate) fn refuse_unbuildable_layers<'a>(
     writes: impl Iterator<Item = (&'a Entity, &'a Relation, &'a Change)>,
 ) -> Result<(), CommitError> {
-    let (declares, memory) = (layer_type_attr(), memory_layer());
+    let declares = layer_type_attr();
     for (of, the, change) in writes {
         if *the == declares
-            && *of != memory
-            && let Change::Assert(Value::Entity(kind), _) = change
-            && *kind == *BRANCH_TYPE_ENTITY
+            && let Change::Assert(value, _) = change
         {
-            durable_name(of)?;
+            declaration(of, value)?;
         }
     }
     Ok(())
@@ -865,33 +866,59 @@ pub struct SetAsideLayer {
     pub reason: String,
 }
 
+/// Read `value`, the `dialog.layer/type` of `layer`, as a layer a stack
+/// can build, or refuse it with [`CommitError::InvalidPlacement`].
+pub(crate) fn declaration(layer: &Entity, value: &Value) -> Result<LayerType, CommitError> {
+    scheme(layer, value).and_then(|kind| buildable(layer, kind).map(|()| kind))
+}
+
 /// Read `value`, the `dialog.layer/type` of `layer` in the primary's
 /// tree or its session store, as a layer a stack builds, or as one it
 /// sets aside.
 pub(crate) fn declared(layer: &Entity, value: &Value) -> Result<LayerType, SetAsideLayer> {
-    scheme(layer, value)
-        .and_then(|kind| buildable(layer, kind).map(|()| kind))
-        .map_err(|error| SetAsideLayer {
-            layer: layer.clone(),
-            declared: value.clone(),
-            reason: error.to_string(),
-        })
+    declaration(layer, value).map_err(|error| SetAsideLayer {
+        layer: layer.clone(),
+        declared: value.clone(),
+        reason: error.to_string(),
+    })
 }
 
 /// The declarations among `types`, the `dialog.layer/type` facts one
-/// place holds, by layer, and those set aside.
+/// place holds, by layer, and those set aside. A place that declares one
+/// layer two ways declares it no way: the layer is set aside, and none
+/// of its declarations is built.
 pub(crate) fn declarations(
     types: impl IntoIterator<Item = Fact>,
 ) -> (HashMap<Entity, LayerType>, Vec<SetAsideLayer>) {
+    let mut by_layer: Vec<(Entity, Vec<Value>)> = Vec::new();
+    for fact in types {
+        match by_layer.iter_mut().find(|(layer, _)| *layer == fact.of) {
+            Some((_, values)) => values.push(fact.is),
+            None => by_layer.push((fact.of, vec![fact.is])),
+        }
+    }
     let mut built = HashMap::new();
     let mut aside = Vec::new();
-    for fact in types {
-        match declared(&fact.of, &fact.is) {
-            Ok(kind) => {
-                built.insert(fact.of, kind);
+    for (layer, values) in by_layer {
+        if let [value] = values.as_slice() {
+            match declared(&layer, value) {
+                Ok(kind) => {
+                    built.insert(layer, kind);
+                }
+                Err(set) => aside.push(set),
             }
-            Err(set) => aside.push(set),
+            continue;
         }
+        let said: Vec<String> = values.iter().map(|value| format!("{value:?}")).collect();
+        aside.push(SetAsideLayer {
+            reason: format!(
+                "dialog.layer/type of {layer} is declared {} ways in one place: {}",
+                values.len(),
+                said.join(", ")
+            ),
+            layer,
+            declared: values[0].clone(),
+        });
     }
     (built, aside)
 }

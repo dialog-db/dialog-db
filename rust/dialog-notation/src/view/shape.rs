@@ -177,6 +177,18 @@ pub enum ShapeError {
         /// The rule's relation.
         relation: String,
     },
+    /// A relation that a rule kept on a branch reads or writes, as
+    /// stored, kept as a shape after it: nothing of a shape is stored,
+    /// so that rule would read nothing.
+    #[error(
+        "{relation} is read or written as stored by a rule an earlier document kept on the \
+         branch, and a value kept as a shape is not stored, so that rule would read nothing: \
+         keep {relation} as a shape before a rule reads it, or retract that rule first"
+    )]
+    Stored {
+        /// The relation.
+        relation: String,
+    },
     /// A second rule of one document that keeps a relation as a shape.
     #[error(
         "{relation} is kept as a shape by two rules of one document: one rule defines a value \
@@ -211,6 +223,7 @@ impl ShapeError {
             // A variable and a relation are shown as they are.
             other @ (ShapeError::Unbound(_)
             | ShapeError::Unrooted(_)
+            | ShapeError::Stored { .. }
             | ShapeError::Redefined { .. }) => other,
         }
     }
