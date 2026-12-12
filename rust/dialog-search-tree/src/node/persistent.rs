@@ -1291,28 +1291,31 @@ where
             }
         }
 
-        let (layout, columns) = if uniform {
-            let schema = Key::schema(first_layout);
-            // Buffered keys are raw bytes, and the split borrows from them
-            // directly ([`Key::components_of`]): no typed key is
-            // reconstructed, no per-op row list is materialized: the slices
-            // land straight in the per-column vecs the encoder consumes.
-            (
+        // Buffered keys are raw bytes, and the split borrows from them
+        // directly ([`Key::components_of`]): no typed key is reconstructed,
+        // no per-op row list is materialized: the slices land straight in
+        // the per-column vecs the encoder consumes.
+        let split = if uniform {
+            encode_split_keys::<Key>(
+                &Key::schema(first_layout),
                 first_layout,
-                encode_split_keys::<Key>(
-                    &schema,
-                    first_layout,
-                    entries.iter().map(|entry| entry.key.as_slice()),
-                    entries.len(),
-                )?,
-            )
+                entries.iter().map(|entry| entry.key.as_slice()),
+                entries.len(),
+            )?
         } else {
-            // The opaque schema is a single whole-key arena column; encode it
-            // directly from the key slices rather than through the per-row
-            // component table (which would allocate a one-slice row per op).
-            let keys: Vec<&[u8]> = entries.iter().map(|entry| entry.key.as_slice()).collect();
-            let (prefix, stream) = encode_keys(&keys);
-            (MIXED_LAYOUT, vec![ColumnData::Arena { prefix, stream }])
+            None
+        };
+        let (layout, columns) = match split {
+            Some(columns) => (first_layout, columns),
+            // A buffer that straddles layouts, or holds a key that does not
+            // split under its layout: the opaque schema is a single
+            // whole-key arena column, encoded directly from the key slices
+            // rather than through the per-row component table (which would
+            // allocate a one-slice row per op).
+            None => {
+                let keys: Vec<&[u8]> = entries.iter().map(|entry| entry.key.as_slice()).collect();
+                (MIXED_LAYOUT, encode_whole_keys(&keys))
+            }
         };
 
         Ok((count, layout, columns))
@@ -1486,16 +1489,21 @@ where
 /// no typed key reconstruction, and no per-key allocation. Shared by the leaf
 /// and novelty-buffer encoders, whose keys both live as plain bytes.
 ///
-/// Enforces the [`Key`] contract before anything is encoded: the slice count
-/// must match the schema (a surplus slice would otherwise be silently
-/// dropped by the column encoder, data loss in a content-addressed node)
-/// and the slices must cover the key's bytes exactly.
+/// Enforces the [`Key`] contract before anything is encoded: the slices
+/// must cover the key's bytes exactly. A key that splits into another
+/// number of slices than the schema has components (one its key type
+/// cannot read, such as a stored key of a newer format, which splits into
+/// the one whole-key slice) does not fit the layout at all: `None`, and the
+/// caller encodes the keys whole under the opaque schema
+/// ([`MIXED_LAYOUT`]), which every key fits. Encoding such a row under the
+/// schema would silently drop a surplus slice, data loss in a
+/// content-addressed node.
 fn encode_split_keys<'a, Key>(
     schema: &Schema,
     layout: u8,
     keys: impl Iterator<Item = &'a [u8]>,
     count: usize,
-) -> Result<Vec<ColumnData>, DialogSearchTreeError>
+) -> Result<Option<Vec<ColumnData>>, DialogSearchTreeError>
 where
     Key: self::Key,
 {
@@ -1509,11 +1517,7 @@ where
         row.clear();
         Key::components_of(key, layout, &mut row)?;
         if row.len() != schema.len() {
-            return Err(DialogSearchTreeError::Node(format!(
-                "Key split into {} components for a schema of {}",
-                row.len(),
-                schema.len()
-            )));
+            return Ok(None);
         }
         if row.iter().map(|slice| slice.len()).sum::<usize>() != key.len() {
             return Err(DialogSearchTreeError::Node(
@@ -1524,7 +1528,14 @@ where
             column.push(slice);
         }
     }
-    encode_column_values(schema, &values)
+    encode_column_values(schema, &values).map(Some)
+}
+
+/// The keys encoded whole, as the opaque schema's one arena column: the
+/// encoding of a [`MIXED_LAYOUT`] leaf or novelty buffer.
+fn encode_whole_keys(keys: &[&[u8]]) -> Vec<ColumnData> {
+    let (prefix, stream) = encode_keys(keys);
+    vec![ColumnData::Arena { prefix, stream }]
 }
 
 /// Groups a node-wide buffer (sorted by key) into per-link buffers by the
@@ -1709,6 +1720,8 @@ where
     /// layout, it is encoded under the opaque whole-key schema and marked
     /// with [`MIXED_LAYOUT`], so decode stays correct without a tree-shape
     /// change; such leaves are rare (one per layout boundary in the tree).
+    /// A leaf holding a key that does not split under its layout's schema
+    /// (a stored key its key type cannot read) is encoded the same way.
     pub fn from_entries<Key: self::Key>(
         entries: Vec<impl Borrow<Entry<Key, Value>> + Into<Entry<Key, Value>>>,
     ) -> Result<Self, DialogSearchTreeError> {
@@ -1728,30 +1741,31 @@ where
             .iter()
             .all(|entry| entry.borrow().key.layout() == first_layout);
 
-        let (layout, schema) = if uniform {
-            (first_layout, Key::schema(first_layout))
-        } else {
-            (MIXED_LAYOUT, crate::Schema::opaque())
-        };
-
         // Split every key into its component slices, borrowing from the keys.
-        // Under the mixed-layout opaque schema, a structured key's own split
-        // would push its (varying) components, so the whole key is encoded as
-        // the single opaque component directly.
-        let columns = if layout == MIXED_LAYOUT {
-            let keys: Vec<&[u8]> = entries
-                .iter()
-                .map(|entry| entry.borrow().key.as_ref())
-                .collect();
-            let (prefix, stream) = encode_keys(&keys);
-            vec![ColumnData::Arena { prefix, stream }]
-        } else {
+        let split = if uniform {
             encode_split_keys::<Key>(
-                &schema,
-                layout,
+                &Key::schema(first_layout),
+                first_layout,
                 entries.iter().map(|entry| entry.borrow().key.as_ref()),
                 entries.len(),
             )?
+        } else {
+            None
+        };
+        // A leaf that straddles layouts, or holds a key that does not split
+        // under its layout (one its key type cannot read, such as a stored
+        // key of a newer format), is encoded under the opaque schema: a
+        // structured key's own split would push its (varying) components, so
+        // the whole key is encoded as the single opaque component directly.
+        let (layout, columns) = match split {
+            Some(columns) => (first_layout, columns),
+            None => {
+                let keys: Vec<&[u8]> = entries
+                    .iter()
+                    .map(|entry| entry.borrow().key.as_ref())
+                    .collect();
+                (MIXED_LAYOUT, encode_whole_keys(&keys))
+            }
         };
 
         let values = entries

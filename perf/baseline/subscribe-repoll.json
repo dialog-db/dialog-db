@@ -23,8 +23,8 @@
     "span.settle": 1,
     "span.write_instructions": 1
   },
-  "instructions": 9343199,
-  "instructions_outside_allocator": 6962515,
+  "instructions": 9349065,
+  "instructions_outside_allocator": 6960813,
   "allocations": {
     "alloc.bytes": 6657091,
     "alloc.calls": 10865,

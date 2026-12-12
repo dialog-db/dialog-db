@@ -68,7 +68,6 @@ fn sizes(values: &[Value]) -> anyhow::Result<Vec<Instruction>> {
                     the: size(),
                     of: Entity::new()?,
                     is: value.clone(),
-                    cause: None,
                 },
                 Cardinality::Many,
             ))
@@ -690,7 +689,6 @@ fn every_type_items() -> anyhow::Result<Vec<Instruction>> {
                 the: size(),
                 of: of.clone(),
                 is: value.clone(),
-                cause: None,
             },
             Cardinality::Many,
         ));
@@ -699,7 +697,6 @@ fn every_type_items() -> anyhow::Result<Vec<Instruction>> {
                 the: "item/label".parse()?,
                 of,
                 is: Value::String(format!("{value:?}")),
-                cause: None,
             },
             Cardinality::Many,
         ));

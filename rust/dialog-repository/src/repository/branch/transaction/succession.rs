@@ -35,11 +35,11 @@ use crate::repository::CellSettlement;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv};
 use crate::repository::staged::squash;
 use crate::rules::derives_attr;
-use crate::{CommitError, Ephemeral, Staged};
+use crate::{CommitError, Ephemeral, Staged, memory_layer};
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
 use dialog_corpus::{
-    Cause, Change, Changes, Entity, Fact, Relation as CorpusRelation, Select, Selector, Value,
+    Change, Changes, Entity, Fact, Relation as CorpusRelation, Select, Selector, Value,
 };
 use dialog_query::Application as _;
 use dialog_query::attribute::{AttributeDescriptor, Relation, The};
@@ -48,7 +48,7 @@ use dialog_query::rule::statement::Reach;
 use dialog_query::source::SelectRules;
 use dialog_query::types::Any;
 use dialog_query::{
-    Binding, Cardinality, Claim, ConceptDescriptor, ConceptFieldDescriptor, ConceptQuery, Match,
+    Binding, Cardinality, ConceptDescriptor, ConceptFieldDescriptor, ConceptQuery, Match,
     Parameters, Standing, Term,
 };
 use futures_util::TryStreamExt;
@@ -183,6 +183,11 @@ impl ReadSettlement {
             return Ok(());
         }
         let line = QueryEnv::over(composite.clone(), overlay.clone(), env);
+        // A share lands in the layer it names, which elects among its own
+        // rows of a cell, as the commit settles it: a row another layer
+        // holds is no claim it succeeds. The primary's writes are settled
+        // against every layer's claims, as the commit settles them.
+        let within = layer.layer().filter(|layer| **layer != memory_layer());
         for index in self.upto..log.len() {
             let (the, of, change) = &log[index];
             let key = (the.clone(), of.clone());
@@ -194,10 +199,10 @@ impl ReadSettlement {
                     self.prefix.apply_change(the, of, change);
                     continue;
                 }
-                // The cell's claims as the line holds them, with the
-                // cell's earlier writes, all settling to themselves,
-                // replayed over them.
-                let mut cell = Cell::over(claims_of(&line, the, of).await?);
+                // The cell's claims as the line holds them in `within`,
+                // with the cell's earlier writes, all settling to
+                // themselves, replayed over them.
+                let mut cell = Cell::over(claims_in(&line, the, of, within).await?);
                 for (earlier_the, earlier_of, earlier) in &log[..index] {
                     if earlier_the == the && earlier_of == of {
                         let written = cell.stage(earlier, &[], self.edition)?;
@@ -259,7 +264,6 @@ impl ReadSettlement {
             the: the.clone(),
             of: of.clone(),
             is: value.clone(),
-            cause: None,
         };
         let mut settlement = CellSettlement::default();
         for value in cell.line.iter().chain(held.iter()) {
@@ -347,18 +351,32 @@ fn overlay_holds(composite: &Composite, the: &CorpusRelation, of: &Entity) -> bo
             .any(|(_, memory)| !memory.scan(&selector).is_empty())
 }
 
-/// The claims a cell holds as `view` reads them: the stored claims a
-/// write can succeed, the commit's own writes bound for the primary
-/// among them (an earlier round of induction's included), and the rows
-/// it cannot: the session overlay's, a layer's share's and the
-/// loopback's.
+/// The claims a cell holds as `view` reads them in every layer (see
+/// [`claims_in`]).
 async fn claims_of(
     view: &QueryEnv<'_>,
     the: &CorpusRelation,
     of: &Entity,
 ) -> Result<Vec<Candidate>, CommitError> {
+    claims_in(view, the, of, None).await
+}
+
+/// The claims a cell holds as `view` reads them in `layer`, or in every
+/// layer when none is named: the stored claims a write can succeed, the
+/// commit's own writes bound for the primary among them (an earlier
+/// round of induction's included), and the rows it cannot: the session
+/// overlay's, a layer's share's and the loopback's.
+async fn claims_in(
+    view: &QueryEnv<'_>,
+    the: &CorpusRelation,
+    of: &Entity,
+    layer: Option<&Entity>,
+) -> Result<Vec<Candidate>, CommitError> {
     let failed = |error: &dyn Display| CommitError::Succession(error.to_string());
-    let selector = Selector::new().the(the.clone()).of(of.clone());
+    let mut selector = Selector::new().the(the.clone()).of(of.clone());
+    if let Some(layer) = layer {
+        selector = selector.in_layer(layer.clone());
+    }
     let rows = Provider::<Select<'_>>::execute(view, selector)
         .await
         .map_err(|error| failed(&error))?
@@ -381,10 +399,7 @@ async fn claims_of(
         };
         let claim = row.key().is_some() || written();
         claims.push(Candidate {
-            standing: Some(Standing::new(
-                row.standing(),
-                Claim::from(fact.clone()).cause().clone(),
-            )),
+            standing: Some(Standing::new(row.standing())),
             value: fact.is,
             claim,
         });
@@ -597,11 +612,10 @@ impl Cell {
         edition: Edition,
     ) -> Result<Vec<Change>, CommitError> {
         // A staged claim stands as a reader sees it: at the commit's
-        // edition with no cause, like every claim of one commit, so a
-        // tie among them falls to the value, as it does in every read
-        // and in the tree.
+        // edition, like every claim of one commit, so a tie among them
+        // falls to the value, as it does in every read and in the tree.
         let staged = |value: &Value| Candidate {
-            standing: Some(Standing::new(Some((edition, [0; 32])), Cause([0; 32]))),
+            standing: Some(Standing::new(Some((edition, [0; 32])))),
             value: value.clone(),
             claim: true,
         };
@@ -818,7 +832,6 @@ mod tests {
             ),
             of: of.clone(),
             is: Value::UnsignedInt(value.into()),
-            cause: None,
             cardinality: Some(Cardinality::One),
         }
     }

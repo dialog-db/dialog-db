@@ -26,7 +26,7 @@ use std::marker::PhantomData;
 
 use crate::attribute::Relation;
 use crate::corpus::CorpusTypeError;
-pub use crate::corpus::{Cause, Composite, CorpusRelation, Entity, Type, Value};
+pub use crate::corpus::{Composite, CorpusRelation, Entity, Type, Value};
 
 /// Trait implemented by type descriptors: named ZSTs that
 /// represent a runtime type at the Rust type level.
@@ -290,7 +290,6 @@ impl_typed!(Vec<u8>, Bytes);
 impl_typed!(Entity, EntityType);
 impl_typed!(CorpusRelation, Symbol);
 impl_typed!(Relation, Symbol);
-impl_typed!(Cause, Bytes);
 impl_typed!(Value, Any);
 impl_typed!(Composite, CompositeType);
 
@@ -332,7 +331,6 @@ impl_scalar!(
     Entity,
     CorpusRelation,
     Vec<u8>,
-    Cause,
     Relation,
     RecordBytes,
     Composite

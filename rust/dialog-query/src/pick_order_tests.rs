@@ -166,7 +166,6 @@ async fn a_pick_orders_numbers_by_value() -> anyhow::Result<()> {
                     the: Relation::from(format!("{prefix}/case{index}").parse::<CorpusRelation>()?),
                     of: of.clone(),
                     is: value.clone(),
-                    cause: None,
                     cardinality: Some(Cardinality::Many),
                 });
             }
@@ -296,7 +295,6 @@ async fn pin_a_fold_refuses_numbers_of_several_types_and_orders_one_type_by_valu
                     the: Relation::from(format!("{set}/{side}").parse::<CorpusRelation>()?),
                     of: of.clone(),
                     is: value.clone(),
-                    cause: None,
                     cardinality: Some(Cardinality::Many),
                 });
             }
@@ -395,7 +393,6 @@ async fn pin_a_pick_over_values_of_several_non_number_types_orders_them_by_type(
             the: Relation::from("mixed/value".parse::<CorpusRelation>()?),
             of: of.clone(),
             is: value,
-            cause: None,
             cardinality: Some(Cardinality::Many),
         });
     }

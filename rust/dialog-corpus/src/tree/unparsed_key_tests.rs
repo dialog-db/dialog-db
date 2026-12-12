@@ -39,7 +39,6 @@ fn size(is: &str) -> anyhow::Result<Fact> {
         the: "item/size".parse()?,
         of: "item:1".parse()?,
         is: Value::String(is.into()),
-        cause: None,
     })
 }
 
@@ -203,6 +202,78 @@ async fn a_cardinality_one_write_leaves_a_claim_of_a_type_it_does_not_know() -> 
                 assert_eq!(
                     answer,
                     vec![size("fine")?],
+                    "type {type_byte}, {selector:?}"
+                );
+            }
+        }
+        assert!(holds(&tree, &store, &keys).await?, "the claim stays stored");
+    }
+    Ok(())
+}
+
+/// The claims of `item/size` of `count` entities around `item:1`, each its
+/// own text: enough that each ordering's region of the tree spans several
+/// leaves, and every leaf but the region's first and last holds keys of
+/// that ordering alone.
+fn neighbours(count: usize) -> anyhow::Result<Vec<Instruction>> {
+    (0..count)
+        .map(|at| {
+            Ok(Instruction::Assert(
+                Fact {
+                    the: "item/size".parse()?,
+                    of: format!("item:0{at:05}").parse()?,
+                    is: Value::String(format!("size {at}")),
+                },
+                Cardinality::Many,
+            ))
+        })
+        .chain((0..count).map(|at| {
+            Ok(Instruction::Assert(
+                Fact {
+                    the: "item/size".parse()?,
+                    of: format!("item:2{at:05}").parse()?,
+                    is: Value::String(format!("size {at}")),
+                },
+                Cardinality::Many,
+            ))
+        }))
+        .collect()
+}
+
+/// A write that lands in a leaf whose every other key is of the same
+/// ordering as a stored key this release does not parse succeeds: the leaf
+/// cannot be split into that ordering's columns, so it is stored whole-key,
+/// and the claim stays stored and passed over. The leaf's keys are fixed,
+/// so the position does not depend on the tree's shape elsewhere.
+#[dialog_common::test]
+async fn a_write_beside_a_claim_of_a_type_it_does_not_know_in_a_leaf_of_its_ordering_lands()
+-> anyhow::Result<()> {
+    for type_byte in UNKNOWN_TYPES {
+        let store = Blocks::new();
+        let mut tree = Corpus::empty_in(test_subject());
+        let mut delta = ArchiveDelta::zero();
+        tree.apply(&store, &mut delta, stream::iter(neighbours(2_000)?))
+            .await?;
+        let entries = unknown_typed(type_byte)?;
+        let keys: Vec<Key> = entries.iter().map(|(key, _)| key.clone()).collect();
+        tree.record(&store, &mut delta, entries.into()).await?;
+        tree.apply(
+            &store,
+            &mut delta,
+            stream::iter(vec![Instruction::Assert(size("large")?, Cardinality::Many)]),
+        )
+        .await?;
+        delta.flush_into(&store);
+        for selector in selectors()? {
+            let answers = scanned(&tree, &store, selector.clone()).await?;
+            for answer in answers {
+                let of_the_cell: Vec<Fact> = answer
+                    .into_iter()
+                    .filter(|fact| fact.of.to_string() == "item:1")
+                    .collect();
+                assert_eq!(
+                    of_the_cell,
+                    vec![size("large")?],
                     "type {type_byte}, {selector:?}"
                 );
             }

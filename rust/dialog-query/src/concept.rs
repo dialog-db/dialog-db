@@ -172,7 +172,6 @@ where
             is: <<N as Attribute>::Type as Into<Value>>::into(
                 <Self as Attribute>::value(self).clone(),
             ),
-            cause: None,
             cardinality: Some(descriptor.cardinality()),
         };
         buf.push(expr);
@@ -249,7 +248,6 @@ where
                 is: <<N as Attribute>::Type as Into<Value>>::into(
                     <N as Attribute>::value(inner).clone(),
                 ),
-                cause: None,
                 cardinality: Some(descriptor.cardinality()),
             };
             buf.push(expr);

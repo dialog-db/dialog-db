@@ -1940,7 +1940,6 @@ mod tests {
                 the: "user/name".parse()?,
                 of: "user:seed".parse()?,
                 is: Value::String("Seed".to_string()),
-                cause: None,
             },
             dialog_corpus::Cardinality::Many,
         )]))
@@ -1969,7 +1968,6 @@ mod tests {
                 the: "user/name".parse()?,
                 of: "user:main".parse()?,
                 is: Value::String("Main data".to_string()),
-                cause: None,
             },
             dialog_corpus::Cardinality::Many,
         )]))
@@ -2010,7 +2008,6 @@ mod tests {
                 the: "user/name".parse()?,
                 of: "user:main".parse()?,
                 is: Value::String("Main data".to_string()),
-                cause: None,
             },
             dialog_corpus::Cardinality::Many,
         )]))
@@ -2023,7 +2020,6 @@ mod tests {
                 the: "user/email".parse()?,
                 of: "user:dev".parse()?,
                 is: Value::String("dev@test.com".to_string()),
-                cause: None,
             },
             dialog_corpus::Cardinality::Many,
         )]))
@@ -2109,7 +2105,6 @@ mod tests {
                 the: "user/name".parse()?,
                 of: "user:main".parse()?,
                 is: Value::String("Main data".to_string()),
-                cause: None,
             },
             dialog_corpus::Cardinality::Many,
         )]))
@@ -2125,7 +2120,6 @@ mod tests {
                     the: "user/email".parse()?,
                     of: "user:feature".parse()?,
                     is: Value::String("feature@test.com".to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -2178,7 +2172,6 @@ mod tests {
                 the: "user/name".parse()?,
                 of: "user:main".parse()?,
                 is: Value::String("Main data".to_string()),
-                cause: None,
             },
             dialog_corpus::Cardinality::Many,
         )]))
@@ -2200,7 +2193,6 @@ mod tests {
                     the: "user/email".parse()?,
                     of: "user:feature".parse()?,
                     is: Value::String("feature@test.com".to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -2282,7 +2274,6 @@ mod tests {
                     the: the.parse()?,
                     of: of.parse()?,
                     is: Value::String(of.to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             ))
@@ -2345,7 +2336,6 @@ mod tests {
                 the: "user/name".parse()?,
                 of: "user:main".parse()?,
                 is: Value::String("Main data".to_string()),
-                cause: None,
             },
             dialog_corpus::Cardinality::Many,
         )]))
@@ -2397,7 +2387,6 @@ mod tests {
                     the: "user/name".parse()?,
                     of: entity.parse()?,
                     is: Value::String(name.to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )])
@@ -2475,7 +2464,6 @@ mod tests {
                 the: "user/name".parse()?,
                 of: "user:main".parse()?,
                 is: Value::String("Main data".to_string()),
-                cause: None,
             },
             dialog_corpus::Cardinality::Many,
         )]))
@@ -2545,7 +2533,6 @@ mod tests {
                         the: "user/name".parse()?,
                         of: format!("user:{name}").parse()?,
                         is: Value::String(value.to_string()),
-                        cause: None,
                     },
                     dialog_corpus::Cardinality::Many,
                 )]))
@@ -2608,7 +2595,6 @@ mod tests {
                 the: "user/name".parse()?,
                 of: "user:main".parse()?,
                 is: Value::String("Main data".to_string()),
-                cause: None,
             },
             dialog_corpus::Cardinality::Many,
         )]))
@@ -2668,7 +2654,6 @@ mod tests {
                         the: "user/name".parse()?,
                         of: format!("user:{name}").parse()?,
                         is: Value::String(name.to_string()),
-                        cause: None,
                     },
                     dialog_corpus::Cardinality::Many,
                 )]))
@@ -2792,7 +2777,6 @@ mod history_tests {
                 the: the.parse().unwrap(),
                 of: of.parse().unwrap(),
                 is: Value::String(value.to_string()),
-                cause: None,
             },
             dialog_corpus::Cardinality::Many,
         )
@@ -3192,7 +3176,6 @@ mod history_tests {
             the: "post/title".parse()?,
             of: "post:1".parse()?,
             is: Value::String("Hej".to_string()),
-            cause: None,
         })]))
         .perform(&operator)
         .await?;
@@ -3298,7 +3281,6 @@ mod history_tests {
                 the: "post/title".parse()?,
                 of: "post:1".parse()?,
                 is: Value::String("Hej".to_string()),
-                cause: None,
             })]))
             .perform(&operator)
             .await?;
@@ -3396,7 +3378,6 @@ mod history_tests {
                     the: "post/title".parse()?,
                     of: "post:1".parse()?,
                     is: Value::String("Hi".to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::One,
             )]))
@@ -3567,7 +3548,6 @@ mod history_tests {
                     the: "post/title".parse()?,
                     of: "post:1".parse()?,
                     is: Value::String("Hi".to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::One,
             )]))
@@ -3786,7 +3766,6 @@ mod history_tests {
                     the: "post/title".parse()?,
                     of: "post:1".parse()?,
                     is: Value::String(value.to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::One,
             ))
@@ -3890,7 +3869,6 @@ mod history_tests {
                 the: "post/title".parse()?,
                 of: "post:1".parse()?,
                 is: Value::String("Hej".to_string()),
-                cause: None,
             })]))
             .perform(&operator)
             .await?;
@@ -3962,7 +3940,6 @@ mod history_tests {
                     the: "task/label".parse().unwrap(),
                     of: "task:7".parse().unwrap(),
                     is: Value::String(value.to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )
@@ -3991,7 +3968,6 @@ mod history_tests {
                 the: "task/label".parse()?,
                 of: "task:7".parse()?,
                 is: Value::String("urgent".to_string()),
-                cause: None,
             })]))
             .perform(&operator)
             .await?;
@@ -4028,7 +4004,6 @@ mod history_tests {
                 the: "task/label".parse()?,
                 of: "task:7".parse()?,
                 is: Value::String("urgent".to_string()),
-                cause: None,
             })]))
             .perform(&operator)
             .await?;
@@ -4082,7 +4057,6 @@ mod history_tests {
             the: "task/label".parse().unwrap(),
             of: "task:7".parse().unwrap(),
             is: Value::String("urgent".to_string()),
-            cause: None,
         };
 
         // Bob labels the task; Alice and Mallory sync it.
@@ -4218,7 +4192,6 @@ mod history_tests {
                 the: "post/title".parse()?,
                 of: "post:1".parse()?,
                 is: Value::String("Hej".to_string()),
-                cause: None,
             })]))
             .perform(&operator)
             .await?;
@@ -4300,7 +4273,6 @@ mod history_tests {
                 the: "user/name".parse()?,
                 of: "user:1".parse()?,
                 is: Value::String("Bob".to_string()),
-                cause: None,
             },
             dialog_corpus::Cardinality::One,
         )]))
@@ -4700,7 +4672,6 @@ mod history_tests {
                 the: "post/title".parse()?,
                 of: "post:1".parse()?,
                 is: Value::String("Spam".to_string()),
-                cause: None,
             })]))
             .perform(&operator)
             .await?;
@@ -4941,7 +4912,6 @@ mod history_tests {
             the: "post/title".parse()?,
             of: "post:1".parse()?,
             is: Value::String("Spam".to_string()),
-            cause: None,
         })]))
         .perform(&operator)
         .await?;
@@ -5059,7 +5029,6 @@ mod history_tests {
             the: "post/title".parse()?,
             of: "post:1".parse()?,
             is: Value::String("Spam".to_string()),
-            cause: None,
         })]))
         .perform(&operator)
         .await?;
@@ -5232,12 +5201,7 @@ mod history_tests {
                 let of: dialog_corpus::Entity = entity(next(4)).parse()?;
                 let the: dialog_corpus::Relation = "bench/field".parse()?;
                 let is = value(next(3));
-                let fact = Fact {
-                    the,
-                    of,
-                    is,
-                    cause: None,
-                };
+                let fact = Fact { the, of, is };
                 let instruction = match next(3) {
                     0 => Instruction::Assert(fact, dialog_corpus::Cardinality::Many),
                     1 => Instruction::Assert(fact, dialog_corpus::Cardinality::One),
@@ -5510,7 +5474,6 @@ mod history_tests {
             the: "task/label".parse()?,
             of: "task:bobs-victim".parse()?,
             is: Value::String("urgent".to_string()),
-            cause: None,
         })]))
         .perform(&operator)
         .await?;
@@ -5518,7 +5481,6 @@ mod history_tests {
             the: "task/label".parse()?,
             of: "task:ours-victim".parse()?,
             is: Value::String("blocked".to_string()),
-            cause: None,
         })]))
         .perform(&operator)
         .await?;

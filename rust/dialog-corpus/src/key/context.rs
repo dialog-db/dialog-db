@@ -50,13 +50,10 @@ pub fn context_entry(origin: &Origin, watermark: &Watermark) -> (Key, State<Datu
     record.extend_from_slice(&watermark.count.to_be_bytes());
     (
         context_key(origin),
-        State::Added(Datum {
-            cause: None,
-            blob: Some(record),
-            version: None,
-            collapsed: Vec::new(),
-            supersedes: Vec::new(),
-            retraction: false,
+        State::Added({
+            let mut datum = Datum::default();
+            datum.blob = Some(record);
+            datum
         }),
     )
 }

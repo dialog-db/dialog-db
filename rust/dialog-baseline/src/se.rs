@@ -362,7 +362,6 @@ pub fn se_instructions(commit: &[SeFact]) -> Result<Vec<Instruction>> {
             the: Relation::from_str(&fact.the)?,
             of: Entity::from_str(&fact.of)?,
             is: fact.value.to_dialog()?,
-            cause: None,
         };
         instructions.push(if is_multi_valued(&fact.the) {
             Instruction::Assert(stated, dialog_corpus::Cardinality::Many)

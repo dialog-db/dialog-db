@@ -18,6 +18,7 @@ mod fold;
 mod keyed;
 mod member;
 mod number;
+mod pull;
 mod read;
 mod replica;
 mod rule;
@@ -330,6 +331,14 @@ pub fn catalog() -> Vec<Spec> {
             cross_cpu_pct: 0.0,
             layout_pct: 0.0,
             prepare: |size| Box::pin(subscribe::pulled(size)),
+        },
+        Spec {
+            name: "pull-merge",
+            size: 20000,
+            about: "a pull that merges two branches that each rewrote names in alternate bands of the population: the merged tree stitched from ranges of the two",
+            cross_cpu_pct: 0.0,
+            layout_pct: 0.0,
+            prepare: |size| Box::pin(pull::merge(size)),
         },
         Spec {
             name: "subscribe-sequence",

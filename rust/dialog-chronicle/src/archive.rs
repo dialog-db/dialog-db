@@ -4258,7 +4258,6 @@ mod tests {
                 the: Relation::from_str("test/profile")?,
                 of: Entity::from_str(&format!("test:{name}"))?,
                 is: composite.clone(),
-                cause: None,
             };
             let key = EntityKey::from_fact(&fact, &manifest).0;
             Ok(Buffer::from(segment_block(vec![key], &manifest)?))

@@ -1097,12 +1097,15 @@ mod tests {
         Ok(())
     }
 
-    /// A key type violating the components/schema contract (two slices under
-    /// the default one-component opaque schema) must be rejected at encode
-    /// time: a surplus slice would otherwise be silently dropped from the
-    /// content-addressed node bytes.
+    /// A key that splits into another number of slices than its layout's
+    /// schema has components (two slices under the default one-component
+    /// schema here; a stored key its key type cannot read, in practice) does
+    /// not fit the layout: the segment keeps the keys whole under the opaque
+    /// schema ([`MIXED_LAYOUT`]) rather than failing, and rather than
+    /// silently dropping a surplus slice from the content-addressed node
+    /// bytes. The key reads back whole.
     #[dialog_common::test]
-    async fn it_rejects_keys_whose_components_violate_their_schema() -> Result<()> {
+    async fn it_keeps_keys_whole_whose_components_do_not_fit_their_schema() -> Result<()> {
         #[derive(Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
         struct BadKey([u8; 4]);
         impl AsRef<[u8]> for BadKey {
@@ -1140,8 +1143,23 @@ mod tests {
             }
         }
 
-        let entries = vec![Entry::new(BadKey([1, 2, 3, 4]), vec![0u8])];
-        assert!(PersistentSegment::from_entries(entries).is_err());
+        let entries = vec![
+            Entry::new(BadKey([1, 2, 3, 4]), vec![0u8]),
+            Entry::new(BadKey([1, 2, 3, 5]), vec![1u8]),
+        ];
+        let segment = PersistentSegment::from_entries(entries.clone())?;
+        assert_eq!(segment.layout, MIXED_LAYOUT);
+        assert_eq!(segment.columns.len(), 1, "one whole-key column");
+
+        let body = PersistentNodeBody::segment_from_entries(entries, Manifest::default())?;
+        let node: PersistentNode<BadKey, Vec<u8>> = PersistentNode::try_from(&body)?;
+        let segment = node.as_segment()?;
+        let mut decoded = segment.keys::<BadKey>()?;
+        for expected in [[1, 2, 3, 4], [1, 2, 3, 5]] {
+            let (_, bytes) = decoded.next_key()?.expect("entry present");
+            assert_eq!(bytes, expected.to_vec());
+        }
+        assert!(decoded.next_key()?.is_none());
         Ok(())
     }
 
