@@ -16,6 +16,7 @@
 //! | `(retract head attribute… premise…)` | `(induce {:when #{premise…} :retract #{head} …})` | `retract` |
 //! | `(assert* [head…] …)`, `(retract* [head…] …)` | the same with every head | `assert*`, `retract*` |
 //! | `(deduce head attribute… premise…)`, `(deduce* [head…] …)` | `(deduce {:when #{premise…} :assert #{head…} …})` | `deduce`, `deduce*` |
+//! | `(concept (?s :rel {:rank (max ?rank) …}) premise…)`, one field of the head's record `(max ?var)` | `(deduce* …)` keeping every candidate record of each subject and its rank, many-valued, and the concept reading the candidate of the greatest rank (`claim/max`) as the whole record: design A3 | `max-field` |
 //! | `(concept head attribute… premise…)` | `(deduce {… :name relation})`, and the claim of a relation written in full | `concept` |
 //! | `(view head attribute… premise…)`, its markup repeating `(... X)` | `(all claim deduce view)`: the claim of `:dialog.view/rows`, a deduction folding a row `X` for each match of what X reads into a list of the view's rows, and the view reading that list, or an empty one, where the repeat stood | `repeat` |
 //! | `(view head attribute… premise…)` | the same as `concept`, the markup an `=` constraint | `view` |
@@ -88,7 +89,10 @@
 //!    it, `repeat` in the prelude, says what the form becomes; the
 //!    formula only takes the form apart. Pinned by
 //!    `it_expands_a_view_that_repeats_to_a_fold_of_its_rows_and_a_drawing`
-//!    (`tests/lists.rs`).
+//!    (`tests/lists.rs`). `syntax/max-field` likewise finds the one
+//!    `(max ?var)` field of a concept head's record for `max-field`, and
+//!    refuses a second; pinned by `it_refuses_a_record_elected_by_two_fields`
+//!    (`tests/star.rs`).
 //!
 //! Nothing of what each written form means is here: take the prelude's
 //! rule for a word away and that word expands to nothing

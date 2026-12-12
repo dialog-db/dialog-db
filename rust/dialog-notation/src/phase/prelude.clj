@@ -131,6 +131,35 @@
 ; declares the claim of it beside the rule, its value the head's, which
 ; declaring it types by the body's facts; every match is a fact, so its
 ; cardinality is many.
+;
+; A head record with a field written `(max ?rank)` elects one whole
+; record a subject (`design/notation-integration.md`, A3). Each match of
+; a body is a candidate: its rank is kept, many a subject, under an
+; attribute the relation's name derives, so every definition of the
+; relation adds to one set; its record is kept under the slot of its
+; subject and rank. The concept reads the greatest rank, `claim/max`,
+; and the record at its slot through `claim/one`: equal ranks fall to
+; the ordinary election of one value. With no candidate there is no
+; record. Where the record has no such field, `syntax/max-field` gives
+; nothing and the rules below apply.
+(deduce {:when   #{(expand (concept (?subject ?relation ?value)
+                             ... {?key ?attribute} ... ?premise))
+                   (:keyword ?relation)
+                   ({:relation ?relation :record ?value} syntax/max-field
+                    [?rank ?record ?ranks ?records])}
+         :assert #{(syntax (all
+                    (deduce* [(_ claim/many {:the ?ranks :of ?subject :is ?rank})
+                              (_ claim/many {:the ?records :of ?slot :is ?record})]
+                      ... ?premise
+                      ({:subject ?subject :rank ?rank} entity/from ?slot))
+                    (concept (?subject ?relation ?record)
+                      ... {?key ?attribute}
+                      (_ claim/max {:the ?ranks :of ?subject :is ?rank})
+                      ({:subject ?subject :rank ?rank} entity/from ?slot)
+                      (_ claim/one {:the ?records :of ?slot :is ?winner})
+                      (?winner = ?record))))}
+         :name :max-field})
+
 (deduce {:when   #{(expand (concept (?subject ?relation ?value)
                              ... {?key ?attribute} ... ?premise))
                    (:relation ?relation)}

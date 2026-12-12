@@ -103,6 +103,13 @@ impl DynamicAttributeQuery {
         DynamicAttributeQuery::Only(query.ranked(ranking))
     }
 
+    pub(crate) fn ranking(&self) -> Option<&Ranking> {
+        match self {
+            Self::Only(query) => query.ranking(),
+            Self::All(_) => None,
+        }
+    }
+
     /// Get the 'the' (attribute) term.
     pub fn the(&self) -> &Term<Relation> {
         match self {
@@ -381,7 +388,7 @@ impl DynamicAttributeQuery {
             },
             is => is.clone(),
         };
-        DynamicAttributeQuery::new(
+        let query = DynamicAttributeQuery::new(
             self.the().clone(),
             of,
             is,
@@ -389,7 +396,11 @@ impl DynamicAttributeQuery {
             Some(self.cardinality()),
         )
         .with_layer(self.layer().clone())
-        .with_deduced(self.deduced().clone())
+        .with_deduced(self.deduced().clone());
+        match self.ranking() {
+            Some(pick) => query.ranked(pick.clone()),
+            None => query,
+        }
     }
 
     /// The read of a relation some rule may derive: the relation's
@@ -466,10 +477,7 @@ impl DynamicAttributeQuery {
         if !self.cause().is_blank() {
             terms.insert(CAUSE.to_string(), Term::<Any>::from(self.cause()));
         }
-        let ranking = match self {
-            DynamicAttributeQuery::Only(query) => query.ranking().cloned(),
-            DynamicAttributeQuery::All(_) => None,
-        };
+        let ranking = self.ranking().cloned();
         Some((
             ConceptQuery {
                 predicate: ConceptDescriptor::of_attribute(&ConceptFieldDescriptor::required(
