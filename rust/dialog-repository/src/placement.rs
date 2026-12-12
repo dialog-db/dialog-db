@@ -775,6 +775,31 @@ pub(crate) fn durable_name(layer: &Entity) -> Result<(), CommitError> {
     Ok(())
 }
 
+/// Refuse a write among `writes` that declares a durable layer
+/// (`dialog.layer/type` `branch:`) under a name a stack refuses to open
+/// ([`durable_name`]), with [`CommitError::InvalidPlacement`], before
+/// anything is settled: nothing is written, where the commit would
+/// otherwise land and every later open of a stack on the branch fail on
+/// it. [`MEMORY`] itself, the primary, is every stack's and declared by
+/// it ([`Recorded::implied`]). A channel's name is checked at the open
+/// alone: a stack refuses one named for another type of layer, and the
+/// declaration of it stands.
+pub(crate) fn refuse_misnamed_durables<'a>(
+    writes: impl Iterator<Item = (&'a Entity, &'a Relation, &'a Change)>,
+) -> Result<(), CommitError> {
+    let (declares, memory) = (layer_type_attr(), memory_layer());
+    for (of, the, change) in writes {
+        if *the == declares
+            && *of != memory
+            && let Change::Assert(Value::Entity(kind), _) = change
+            && *kind == *BRANCH_TYPE_ENTITY
+        {
+            durable_name(of)?;
+        }
+    }
+    Ok(())
+}
+
 /// Check that `layer`, a channel, is not named under [`MEMORY`],
 /// [`SESSION`] or [`ACTIVE`], which name the other types of layer: a
 /// channel named so is refused with [`CommitError::InvalidPlacement`].

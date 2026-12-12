@@ -5537,6 +5537,80 @@ mod tests {
         Ok(())
     }
 
+    /// A commit declaring a durable layer under a name the stack would
+    /// refuse to open, `memory:` with a name no branch can have, is refused
+    /// at the commit with `InvalidPlacement`, through the branch and
+    /// through a stack: nothing is written, and the branch's stack still
+    /// opens.
+    async fn misnamed_durable_scenario<S: dialog_peer::PeerSpace>(
+        session: &Peer<S, dialog_peer::Session>,
+        peer: &Peer<S>,
+    ) -> Result<()> {
+        for name in ["memory:../x", "memory:a/b", "memory:..", "session:x"] {
+            let repo = test_repo(session, peer).await;
+            let branch = repo.branch("main").open().perform(session).await?;
+            let head = branch.revision();
+            let committed = branch
+                .transaction()
+                .assert(LayerDeclaration::new(name.parse()?, LayerType::Branch))
+                .commit()
+                .publish()
+                .perform(session)
+                .await;
+            assert!(
+                matches!(committed, Err(CommitError::InvalidPlacement { .. })),
+                "{name}: through the branch: {committed:?}"
+            );
+            branch.refresh(session).await?;
+            assert_eq!(branch.revision(), head, "{name}: the primary did not move");
+
+            let stack = branch.stack().perform(session).await?;
+            let committed = stack
+                .transaction()
+                .assert(LayerDeclaration::new(name.parse()?, LayerType::Branch))
+                .commit()
+                .publish()
+                .perform(session)
+                .await;
+            assert!(
+                matches!(committed, Err(CommitError::InvalidPlacement { .. })),
+                "{name}: through a stack: {committed:?}"
+            );
+            branch.refresh(session).await?;
+            assert_eq!(branch.revision(), head, "{name}: the primary did not move");
+            assert_eq!(
+                branch.overlay().revision().sequence,
+                0,
+                "{name}: nothing was written into session:"
+            );
+            branch
+                .stack()
+                .perform(session)
+                .await
+                .map_err(|error| anyhow::anyhow!("{name}: the stack opens: {error}"))?;
+        }
+        Ok(())
+    }
+
+    #[dialog_common::test]
+    async fn it_refuses_a_commit_declaring_a_durable_layer_it_cannot_open() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        misnamed_durable_scenario(&operator, &peer).await
+    }
+
+    /// The same as
+    /// [`it_refuses_a_commit_declaring_a_durable_layer_it_cannot_open`],
+    /// kept on the filesystem, where a name is a path.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[dialog_common::test]
+    async fn it_refuses_a_commit_declaring_a_durable_layer_it_cannot_open_on_a_filesystem()
+    -> Result<()> {
+        use crate::helpers::filesystem_session_with_peer;
+        let root = tempfile::tempdir()?;
+        let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+        misnamed_durable_scenario(&session, &peer).await
+    }
+
     /// `stack.sync()` pushes the primary to the upstream it pushes to,
     /// carrying the tree it points the durable layer at, and a second
     /// replica tracking that upstream reads the layer once it pulls: the
