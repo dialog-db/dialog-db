@@ -502,6 +502,168 @@ async fn it_reveals_the_next_candidate_and_withdraws_with_none() -> Result<()> {
     Ok(())
 }
 
+/// The claims [`CARDS`] reads.
+const CARD_CLAIMS: &str = r#"
+    (claim (:doc/local* {:rank integer :title text} :in :memory) :app.doc/local)
+    (claim (:doc/shared* {:rank integer :title text} :in :memory) :app.doc/shared)"#;
+
+/// The definition of the card that reads the local claim.
+const LOCAL_CARD: &str = r#"
+    (concept (?d :doc/card {:rank (max ?r) :title ?t})
+      (?d :doc/local* {:rank ?r :title ?t}))"#;
+
+/// The definition of the card that reads the shared claim.
+const SHARED_CARD: &str = r#"
+    (concept (?d :doc/card {:rank (max ?r) :title ?t})
+      (?d :doc/shared* {:rank ?r :title ?t}))"#;
+
+/// Zebra from local at 2 and Ant from shared at 10, of `doc:a`.
+const ZEBRA_AND_ANT: &str = r#"(assert (doc:a :doc/local* {:rank 2 :title "Zebra"}))
+    (assert (doc:a :doc/shared* {:rank 10 :title "Ant"}))"#;
+
+/// A relation written in full, `:app.doc/card`, elects by its `max` field
+/// as a short name does: the whole record of the highest rank, across
+/// both definitions.
+#[dialog_common::test]
+async fn it_elects_by_max_on_a_relation_written_in_full() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook
+        .submit(&format!(
+            "{CARD_CLAIMS}
+             (concept (?d :app.doc/card {{:rank (max ?r) :title ?t}})
+               (?d :doc/local* {{:rank ?r :title ?t}}))
+             (concept (?d :app.doc/card {{:rank (max ?r) :title ?t}})
+               (?d :doc/shared* {{:rank ?r :title ?t}}))"
+        ))
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    notebook.submit(ZEBRA_AND_ANT).await?;
+    assert_eq!(
+        rows(
+            &mut notebook,
+            "(select (?d :app.doc/card {:rank ?r :title ?t}))"
+        )
+        .await?,
+        [r#"(app.doc doc:a card: {:rank 10 :title "Ant"})"#]
+    );
+    Ok(())
+}
+
+/// The election does not depend on the order the definitions were
+/// installed in, nor on whether one document or two supplied them.
+#[dialog_common::test]
+async fn it_elects_the_same_record_whatever_order_or_document_defines_it() -> Result<()> {
+    for (first, second, label) in [
+        (LOCAL_CARD, SHARED_CARD, "local, then shared, apart"),
+        (SHARED_CARD, LOCAL_CARD, "shared, then local, apart"),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CARD_CLAIMS).await?;
+        notebook.submit(first).await?;
+        notebook.submit(second).await?;
+        notebook.submit(ZEBRA_AND_ANT).await?;
+        assert_eq!(
+            rows(&mut notebook, CARD).await?,
+            [card("doc:a", 10, "Ant")],
+            "{label}"
+        );
+    }
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(&format!("{CARD_CLAIMS}{SHARED_CARD}{LOCAL_CARD}"))
+        .await?;
+    notebook.submit(ZEBRA_AND_ANT).await?;
+    assert_eq!(
+        rows(&mut notebook, CARD).await?,
+        [card("doc:a", 10, "Ant")],
+        "shared, then local, together"
+    );
+    Ok(())
+}
+
+/// A select that constrains the elected record tests the winner after
+/// the election: it finds the winner by its title or its rank, and never
+/// a candidate that lost.
+#[dialog_common::test]
+async fn it_filters_on_the_elected_record_after_the_election() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CARDS).await?;
+    notebook.submit(ZEBRA_AND_ANT).await?;
+    assert_eq!(
+        rows(
+            &mut notebook,
+            r#"(select (?d :doc/card {:rank ?r :title "Ant"}))"#
+        )
+        .await?,
+        [card("doc:a", 10, "Ant")]
+    );
+    assert_eq!(
+        rows(
+            &mut notebook,
+            "(select (?d :doc/card {:rank 10 :title ?t}))"
+        )
+        .await?,
+        [card("doc:a", 10, "Ant")]
+    );
+    assert_eq!(
+        rows(
+            &mut notebook,
+            r#"(select (?d :doc/card {:rank ?r :title "Zebra"}))"#
+        )
+        .await?,
+        Vec::<String>::new(),
+        "the losing title is no card"
+    );
+    assert_eq!(
+        rows(&mut notebook, "(select (?d :doc/card {:rank 2 :title ?t}))").await?,
+        Vec::<String>::new(),
+        "the losing rank is no card"
+    );
+    Ok(())
+}
+
+/// The rules a branch stores whose `dialog.rule/reads` index names
+/// `attribute`.
+async fn rules_reading(notebook: &mut Notebook, attribute: &str) -> Result<Vec<String>> {
+    let rows = notebook
+        .submit("(select (dialog.rule/reads of: ?r is: ?v))")
+        .await?
+        .0;
+    let mut rules: Vec<String> = rows
+        .iter()
+        .filter(|row| row.contains(attribute))
+        .filter_map(|row| {
+            row.split_whitespace()
+                .find(|word| word.starts_with("rule:"))
+                .map(str::to_string)
+        })
+        .collect();
+    rules.sort();
+    rules.dedup();
+    Ok(rules)
+}
+
+/// Removing the last definition that supports the winner reveals the
+/// other definition's candidate: with the shared definition's rules
+/// retracted, Zebra from local is the card.
+#[dialog_common::test]
+async fn it_reveals_the_other_candidate_when_the_winners_definition_is_removed() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CARDS).await?;
+    notebook.submit(ZEBRA_AND_ANT).await?;
+    assert_eq!(rows(&mut notebook, CARD).await?, [card("doc:a", 10, "Ant")]);
+    let shared = rules_reading(&mut notebook, "app.doc/shared").await?;
+    anyhow::ensure!(!shared.is_empty(), "the shared definition is stored");
+    for rule in &shared {
+        notebook.submit(&format!("(retract {rule})")).await?;
+    }
+    assert_eq!(
+        rows(&mut notebook, CARD).await?,
+        [card("doc:a", 2, "Zebra")]
+    );
+    Ok(())
+}
+
 /// A head record with two `max` fields is refused where it is defined,
 /// naming both: which of two maxima orders the records is not said.
 #[dialog_common::test]
