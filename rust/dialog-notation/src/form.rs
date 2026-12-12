@@ -734,8 +734,12 @@ fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), 
             // its parameter name is. A type word written bare as a key,
             // `{text entity}`, is a keyed collection's key type and no
             // field name: `(:list/item {text entity})`, the head of a
-            // claim, stays the collection it says.
-            if let [Part::Bare(Form::Map(entries))] = parts.as_slice()
+            // claim, stays the collection it says. A repeat's row is a
+            // value, `(... {:text ?it :done ?id})`, no call: it stays the
+            // record it is, its fields in the order written.
+            let repeat = matches!(&head, Form::Symbol(name) if name == crate::pattern::REST);
+            if !repeat
+                && let [Part::Bare(Form::Map(entries))] = parts.as_slice()
                 && !entries.is_empty()
                 && entries.iter().all(|(key, _)| {
                     (matches!(key, Form::Symbol(name)

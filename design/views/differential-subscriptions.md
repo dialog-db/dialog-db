@@ -145,9 +145,9 @@ entity, `?l`, `?c`, `?i`, `?g`, which determines what each shows, and
 the items stand in the order of their key `?k` in the card's collection;
 the others in the order of their entities (§3.1). This one has four
 levels under the board: lists, cards, and under each card two sibling
-repeats, items and tags. A repeat's row written as a record alone,
-`(... {:text ?it :done ?id})`, is read as the repeat's terms, so its
-fields stand in the order of their names, `{:done … :text …}`.
+repeats, items and tags. A repeat's row is a value: written as a
+record, `(... {:text ?it :done ?id})`, it keeps its fields in the order
+written.
 
 **How premises are given out among repeats (built, `view/shape.rs`
 `assign`).** First each variable is given a part, then each premise.
@@ -238,7 +238,7 @@ repeat as a vector, in order:
 {:name "Home"
  :lists [{:name "To do"
           :cards [{:title "Milk"
-                   :items [{:done false :text "2 L"}]
+                   :items [{:text "2 L" :done false}]
                    :tags  [{:tag "shop"}]}]}]}
 ```
 
@@ -251,7 +251,7 @@ The first frame of a subscription is the same value as edits from nothing:
 (set [:name] "Home")
 (add [:lists (... l:todo)] {:name "To do"} :after nil)
 (add [:lists (... l:todo) :cards (... c:1)] {:title "Milk"} :after nil)
-(add [:lists (... l:todo) :cards (... c:1) :items (... i:1)] {:done false :text "2 L"} :after nil)
+(add [:lists (... l:todo) :cards (... c:1) :items (... i:1)] {:text "2 L" :done false} :after nil)
 (add [:lists (... l:todo) :cards (... c:1) :tags (... g:1)] {:tag "shop"} :after nil)
 ```
 
@@ -259,7 +259,7 @@ After each change:
 
 | Change | Edits | Touches |
 |---|---|---|
-| `(assert (c:1 :card/items {"c" i:2}))` and its text and done | `(add [:lists (... l:todo) :cards (... c:1) :items (... i:2)] {:done false :text "eggs"} :after i:1)` (`i:1` is at `"b"`, before `"c"`) | one row at depth 3 |
+| `(assert (c:1 :card/items {"c" i:2}))` and its text and done | `(add [:lists (... l:todo) :cards (... c:1) :items (... i:2)] {:text "eggs" :done false} :after i:1)` (`i:1` is at `"b"`, before `"c"`) | one row at depth 3 |
 | `i:1`'s entry moved from `"b"` to `"d"`, and its text set | `(move [… :items (... i:1)] :after i:2)`, `(set [… :items (... i:1) :text] "milk 2 L")` | one row, same identity |
 | `(assert (i:1 :item/done true))` | `(set [:lists (... l:todo) :cards (... c:1) :items (... i:1) :done] true)` | one field at depth 3 |
 | `(retract (g:1 :tag/card c:1))` | `(remove [:lists (... l:todo) :cards (... c:1) :tags (... g:1)])` | the sibling repeat only |

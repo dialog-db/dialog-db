@@ -363,20 +363,10 @@ impl Reading {
         Ok(match tree {
             _ if is_repeat(tree) => {
                 let operand = tree.operand().expect("a repeat is an application");
-                let fields: Vec<(Syntax, Syntax)> = operand
-                    .terms
-                    .iter()
-                    .map(|(term, value)| (field(term), value.clone()))
-                    .collect();
-                // A record written alone is read as the repeat's terms,
-                // `(... {:title ?t})` as `(... title: ?t)`: its row.
-                let record;
-                let row = match (operand.items.as_slice(), fields.is_empty()) {
+                // A repeat holds its row alone, a value: a record keeps
+                // the order its fields are written in.
+                let row = match (operand.items.as_slice(), operand.terms.is_empty()) {
                     ([row], true) => row,
-                    ([], false) => {
-                        record = Syntax::Map(fields);
-                        &record
-                    }
                     _ => return Err(ShapeError::Malformed(tree.to_string())),
                 };
                 let index = self.parts.len();
@@ -2082,6 +2072,8 @@ mod tests {
             "{:items (... ?it key: ?i)}",
             "{:items (... ?it by: ?it)}",
             "{:items (... ?it key: \"a\")}",
+            "{:items (... {:text ?it} key: ?i)}",
+            "{:items (... text: ?it)}",
         ] {
             let refused = shaped(
                 value,
@@ -2093,6 +2085,30 @@ mod tests {
                 "{value}: {refused}"
             );
         }
+    }
+
+    /// A repeat's row written as a record is a value, and keeps the order
+    /// its author wrote its fields in: `{:text … :done …}`, not sorted.
+    #[test]
+    fn it_keeps_a_record_rows_fields_in_the_order_written() {
+        let shaped = shaped(
+            "{:items (... {:text ?it :done ?id})}",
+            &[
+                "(board ?b name: (:one _))",
+                "(item ?i board: (:one ?b))",
+                "(item ?i text: (:one ?it))",
+                "(item ?i done: (:one ?id))",
+            ],
+        )
+        .unwrap();
+        let Shape::Record(fields) = &shaped.parts[1].row else {
+            panic!("a record row: {:?}", shaped.parts[1].row);
+        };
+        let names: Vec<String> = fields
+            .iter()
+            .map(|(key, _)| key.to_string().trim_start_matches(':').to_string())
+            .collect();
+        assert_eq!(names, ["text", "done"]);
     }
 
     #[test]

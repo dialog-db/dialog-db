@@ -379,25 +379,25 @@ const BOARD_STEPS: [(&str, &str, &str); 10] = [
            (assert (c:1 :card/items {"b" i:1}))
            (assert (i:1 :item/text "2 L" :item/done false))
            (assert (g:1 :tag/card c:1 :tag/text "shop"))"#,
-        r#"{:name "Home" :lists [{:cards [{:items [{:done false :text "2 L"}] :tags [{:tag "shop"}] :title "Milk"}] :name "To do"}]}"#,
+        r#"{:name "Home" :lists [{:name "To do" :cards [{:title "Milk" :items [{:text "2 L" :done false}] :tags [{:tag "shop"}]}]}]}"#,
     ),
     (
         "an item added",
         r#"(assert (c:1 :card/items {"c" i:2}))
            (assert (i:2 :item/text "eggs" :item/done false))"#,
-        r#"{:name "Home" :lists [{:cards [{:items [{:done false :text "2 L"} {:done false :text "eggs"}] :tags [{:tag "shop"}] :title "Milk"}] :name "To do"}]}"#,
+        r#"{:name "Home" :lists [{:name "To do" :cards [{:title "Milk" :items [{:text "2 L" :done false} {:text "eggs" :done false}] :tags [{:tag "shop"}]}]}]}"#,
     ),
     (
         ITEM_REORDERED,
         r#"(retract (c:1 :card/items {"b" i:1}))
            (assert (c:1 :card/items {"d" i:1}))
            (assert (i:1 :item/text "milk 2 L"))"#,
-        r#"{:name "Home" :lists [{:cards [{:items [{:done false :text "eggs"} {:done false :text "milk 2 L"}] :tags [{:tag "shop"}] :title "Milk"}] :name "To do"}]}"#,
+        r#"{:name "Home" :lists [{:name "To do" :cards [{:title "Milk" :items [{:text "eggs" :done false} {:text "milk 2 L" :done false}] :tags [{:tag "shop"}]}]}]}"#,
     ),
     (
         "an item ticked",
         r#"(assert (i:1 :item/done true))"#,
-        r#"{:name "Home" :lists [{:cards [{:items [{:done false :text "eggs"} {:done true :text "milk 2 L"}] :tags [{:tag "shop"}] :title "Milk"}] :name "To do"}]}"#,
+        r#"{:name "Home" :lists [{:name "To do" :cards [{:title "Milk" :items [{:text "eggs" :done false} {:text "milk 2 L" :done true}] :tags [{:tag "shop"}]}]}]}"#,
     ),
     (
         "two items swap, and a third goes between them",
@@ -409,32 +409,32 @@ const BOARD_STEPS: [(&str, &str, &str); 10] = [
            (assert (i:1 :item/text "a milk"))
            (assert (i:2 :item/text "z eggs"))
            (assert (i:3 :item/text "m tea" :item/done false))"#,
-        r#"{:name "Home" :lists [{:cards [{:items [{:done true :text "a milk"} {:done false :text "m tea"} {:done false :text "z eggs"}] :tags [{:tag "shop"}] :title "Milk"}] :name "To do"}]}"#,
+        r#"{:name "Home" :lists [{:name "To do" :cards [{:title "Milk" :items [{:text "a milk" :done true} {:text "m tea" :done false} {:text "z eggs" :done false}] :tags [{:tag "shop"}]}]}]}"#,
     ),
     (
         "a tag removed beside the items",
         r#"(retract (g:1 :tag/card c:1))"#,
-        r#"{:name "Home" :lists [{:cards [{:items [{:done true :text "a milk"} {:done false :text "m tea"} {:done false :text "z eggs"}] :tags [] :title "Milk"}] :name "To do"}]}"#,
+        r#"{:name "Home" :lists [{:name "To do" :cards [{:title "Milk" :items [{:text "a milk" :done true} {:text "m tea" :done false} {:text "z eggs" :done false}] :tags []}]}]}"#,
     ),
     (
         "a list added before the other",
         r#"(assert (l:done :list/board b:1 :list/name "Done"))"#,
-        r#"{:name "Home" :lists [{:cards [] :name "Done"} {:cards [{:items [{:done true :text "a milk"} {:done false :text "m tea"} {:done false :text "z eggs"}] :tags [] :title "Milk"}] :name "To do"}]}"#,
+        r#"{:name "Home" :lists [{:name "Done" :cards []} {:name "To do" :cards [{:title "Milk" :items [{:text "a milk" :done true} {:text "m tea" :done false} {:text "z eggs" :done false}] :tags []}]}]}"#,
     ),
     (
         CARD_MOVED,
         r#"(assert (c:1 :card/list l:done))"#,
-        r#"{:name "Home" :lists [{:cards [{:items [{:done true :text "a milk"} {:done false :text "m tea"} {:done false :text "z eggs"}] :tags [] :title "Milk"}] :name "Done"} {:cards [] :name "To do"}]}"#,
+        r#"{:name "Home" :lists [{:name "Done" :cards [{:title "Milk" :items [{:text "a milk" :done true} {:text "m tea" :done false} {:text "z eggs" :done false}] :tags []}]} {:name "To do" :cards []}]}"#,
     ),
     (
         CARD_REMOVED,
         r#"(retract (c:1 :card/list l:done))"#,
-        r#"{:name "Home" :lists [{:cards [] :name "Done"} {:cards [] :name "To do"}]}"#,
+        r#"{:name "Home" :lists [{:name "Done" :cards []} {:name "To do" :cards []}]}"#,
     ),
     (
         "the board renamed",
         r#"(assert (b:1 :board/name "Work"))"#,
-        r#"{:name "Work" :lists [{:cards [] :name "Done"} {:cards [] :name "To do"}]}"#,
+        r#"{:name "Work" :lists [{:name "Done" :cards []} {:name "To do" :cards []}]}"#,
     ),
 ];
 
@@ -450,11 +450,11 @@ const BOARD_EDITS: [&[&str]; 10] = [
         r#"(set [:name] "Home")"#,
         r#"(add [:lists (... l:todo)] {:name "To do"} :after nil)"#,
         r#"(add [:lists (... l:todo) :cards (... c:1)] {:title "Milk"} :after nil)"#,
-        r#"(add [:lists (... l:todo) :cards (... c:1) :items (... i:1)] {:done false :text "2 L"} :after nil)"#,
+        r#"(add [:lists (... l:todo) :cards (... c:1) :items (... i:1)] {:text "2 L" :done false} :after nil)"#,
         r#"(add [:lists (... l:todo) :cards (... c:1) :tags (... g:1)] {:tag "shop"} :after nil)"#,
     ],
     &[
-        r#"(add [:lists (... l:todo) :cards (... c:1) :items (... i:2)] {:done false :text "eggs"} :after i:1)"#,
+        r#"(add [:lists (... l:todo) :cards (... c:1) :items (... i:2)] {:text "eggs" :done false} :after i:1)"#,
     ],
     &[
         r#"(move [:lists (... l:todo) :cards (... c:1) :items (... i:1)] :after i:2)"#,
@@ -464,7 +464,7 @@ const BOARD_EDITS: [&[&str]; 10] = [
     &[
         r#"(move [:lists (... l:todo) :cards (... c:1) :items (... i:1)] :after nil)"#,
         r#"(move [:lists (... l:todo) :cards (... c:1) :items (... i:2)] :after i:1)"#,
-        r#"(add [:lists (... l:todo) :cards (... c:1) :items (... i:3)] {:done false :text "m tea"} :after i:1)"#,
+        r#"(add [:lists (... l:todo) :cards (... c:1) :items (... i:3)] {:text "m tea" :done false} :after i:1)"#,
         r#"(set [:lists (... l:todo) :cards (... c:1) :items (... i:1) :text] "a milk")"#,
         r#"(set [:lists (... l:todo) :cards (... c:1) :items (... i:2) :text] "z eggs")"#,
     ],
@@ -1061,22 +1061,22 @@ const DEEP_STEPS: [(&str, &str, &str); 4] = [
            (assert (n:c :n/parent n:b :n/name "c"))
            (assert (n:d :n/parent n:c :n/name "d"))
            (assert (n:e :n/parent n:d :n/name "e"))"#,
-        r#"{:name "r" :kids [{:kids [{:kids [{:kids [{:kids [{:name "e"}] :name "d"}] :name "c"}] :name "b"}] :name "a"}]}"#,
+        r#"{:name "r" :kids [{:name "a" :kids [{:name "b" :kids [{:name "c" :kids [{:name "d" :kids [{:name "e"}]}]}]}]}]}"#,
     ),
     (
         "a sibling at the sixth level, after the other, whose entity is first",
         r#"(assert (n:e2 :n/parent n:d :n/name "a e"))"#,
-        r#"{:name "r" :kids [{:kids [{:kids [{:kids [{:kids [{:name "e"} {:name "a e"}] :name "d"}] :name "c"}] :name "b"}] :name "a"}]}"#,
+        r#"{:name "r" :kids [{:name "a" :kids [{:name "b" :kids [{:name "c" :kids [{:name "d" :kids [{:name "e"} {:name "a e"}]}]}]}]}]}"#,
     ),
     (
         "the deepest renamed where it stands",
         r#"(assert (n:e :n/name "0 e"))"#,
-        r#"{:name "r" :kids [{:kids [{:kids [{:kids [{:kids [{:name "0 e"} {:name "a e"}] :name "d"}] :name "c"}] :name "b"}] :name "a"}]}"#,
+        r#"{:name "r" :kids [{:name "a" :kids [{:name "b" :kids [{:name "c" :kids [{:name "d" :kids [{:name "0 e"} {:name "a e"}]}]}]}]}]}"#,
     ),
     (
         "the third level cut: what is under it goes",
         r#"(retract (n:c :n/parent n:b))"#,
-        r#"{:name "r" :kids [{:kids [{:kids [] :name "b"}] :name "a"}]}"#,
+        r#"{:name "r" :kids [{:name "a" :kids [{:name "b" :kids []}]}]}"#,
     ),
 ];
 
@@ -1107,7 +1107,7 @@ const CARRIED_STEPS: [(&str, &str, &str); 2] = [
            (assert (i:1 :item/text "a 2 L" :item/done false))
            (assert (i:2 :item/text "m eggs" :item/done false))
            (assert (g:1 :tag/card c:1 :tag/text "shop"))"#,
-        r#"{:name "Home" :lists [{:cards [] :name "Done"} {:cards [{:items [{:done false :text "a 2 L"} {:done false :text "m eggs"}] :tags [{:tag "shop"}] :title "Milk"}] :name "To do"}]}"#,
+        r#"{:name "Home" :lists [{:name "Done" :cards []} {:name "To do" :cards [{:title "Milk" :items [{:text "a 2 L" :done false} {:text "m eggs" :done false}] :tags [{:tag "shop"}]}]}]}"#,
     ),
     (
         "the card moved and an item it holds given a key past the other's",
@@ -1115,7 +1115,7 @@ const CARRIED_STEPS: [(&str, &str, &str); 2] = [
            (retract (c:1 :card/items {"a" i:1}))
            (assert (c:1 :card/items {"z" i:1}))
            (assert (i:1 :item/text "z 2 L"))"#,
-        r#"{:name "Home" :lists [{:cards [{:items [{:done false :text "m eggs"} {:done false :text "z 2 L"}] :tags [{:tag "shop"}] :title "Milk"}] :name "Done"} {:cards [] :name "To do"}]}"#,
+        r#"{:name "Home" :lists [{:name "Done" :cards [{:title "Milk" :items [{:text "m eggs" :done false} {:text "z 2 L" :done false}] :tags [{:tag "shop"}]}]} {:name "To do" :cards []}]}"#,
     ),
 ];
 
@@ -1245,15 +1245,14 @@ const RECORD_LEVELS: &[Level] = &[
 
 /// Each change to the boards of records, and the value the rule means after:
 /// two items of one card and two tags are each two rows, never their
-/// product. A row written as a record alone, `(... {:name ?ln …})`, is
-/// read as the repeat's terms, so its fields stand in the order of their
-/// names.
+/// product. A row written as a record, `(... {:name ?ln :cards …})`,
+/// keeps its fields in the order written.
 const RECORDS_STEPS: [(&str, &str, &str); 5] = [
     (
         "a board with a list and no card",
         r#"(assert (b:1 :board/name "Home"))
            (assert (l:1 :list/board b:1 :list/name "To do"))"#,
-        r#"{:name "Home" :lists [{:cards [] :name "To do"}]}"#,
+        r#"{:name "Home" :lists [{:name "To do" :cards []}]}"#,
     ),
     (
         "a card with two items and two tags",
@@ -1262,33 +1261,22 @@ const RECORDS_STEPS: [(&str, &str, &str); 5] = [
            (assert (i:2 :item/card c:1 :item/text "oat"))
            (assert (g:1 :tag/card c:1 :tag/text "shop"))
            (assert (g:2 :tag/card c:1 :tag/text "cold"))"#,
-        r#"{:name "Home"
-            :lists [{:cards [{:items [{:text "2 L"} {:text "oat"}] :tags [{:tag "shop"} {:tag "cold"}] :title "Milk"}]
-                     :name "To do"}]}"#,
+        r#"{:name "Home" :lists [{:name "To do" :cards [{:title "Milk" :items [{:text "2 L"} {:text "oat"}] :tags [{:tag "shop"} {:tag "cold"}]}]}]}"#,
     ),
     (
         "a second list, after the first",
         r#"(assert (l:2 :list/board b:1 :list/name "Done"))"#,
-        r#"{:name "Home"
-            :lists [{:cards [{:items [{:text "2 L"} {:text "oat"}] :tags [{:tag "shop"} {:tag "cold"}] :title "Milk"}]
-                     :name "To do"}
-                    {:cards [] :name "Done"}]}"#,
+        r#"{:name "Home" :lists [{:name "To do" :cards [{:title "Milk" :items [{:text "2 L"} {:text "oat"}] :tags [{:tag "shop"} {:tag "cold"}]}]} {:name "Done" :cards []}]}"#,
     ),
     (
         "an item's text changed",
         r#"(assert (i:1 :item/text "3 L"))"#,
-        r#"{:name "Home"
-            :lists [{:cards [{:items [{:text "3 L"} {:text "oat"}] :tags [{:tag "shop"} {:tag "cold"}] :title "Milk"}]
-                     :name "To do"}
-                    {:cards [] :name "Done"}]}"#,
+        r#"{:name "Home" :lists [{:name "To do" :cards [{:title "Milk" :items [{:text "3 L"} {:text "oat"}] :tags [{:tag "shop"} {:tag "cold"}]}]} {:name "Done" :cards []}]}"#,
     ),
     (
         "a tag removed",
         r#"(retract (g:2 :tag/card c:1))"#,
-        r#"{:name "Home"
-            :lists [{:cards [{:items [{:text "3 L"} {:text "oat"}] :tags [{:tag "shop"}] :title "Milk"}]
-                     :name "To do"}
-                    {:cards [] :name "Done"}]}"#,
+        r#"{:name "Home" :lists [{:name "To do" :cards [{:title "Milk" :items [{:text "3 L"} {:text "oat"}] :tags [{:tag "shop"}]}]} {:name "Done" :cards []}]}"#,
     ),
 ];
 

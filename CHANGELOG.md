@@ -126,6 +126,9 @@ What this changes for you:
   holds no note, so the command must declare it optional, `:note (option
   text)`. One declared required is refused at check, naming the field
   and the variable.
+- A repeat's row is a value: `(... {:text ?it :done ?id})` keeps its
+  record's fields in the order written. A repeat holds its row alone;
+  one written with terms, `(... text: ?it)`, is refused as `Malformed`.
 - `phase::compile` knows of no relation, so a shape's read of a concept
   holds many values there; `phase::compile_declared` compiles over the
   claims a `Relations` declares.
