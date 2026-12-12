@@ -4,7 +4,9 @@
 (`design/notation-integration.md`, §6): milestone 1 is done on this
 design, not on the view-specific bridge. This note proposes the model, the
 change notation, the hard cases and a staged build. It is grounded in the
-code at `feat/layered-todo-m1`.
+code at `feat/layered-todo-m1`. The coordinator's review of 2026-12-12
+fixed the repeat syntax, a repeat's value, path slots, the implicit-key
+warning and the scope (each a row of that §6).
 
 ## 1. The model
 
@@ -18,10 +20,10 @@ with holes and repeats:
 
 - a **scalar** hole (`?title`) is replaced whole;
 - a **record** literal (`{:title ?t :done ?d}`) changes field by field;
-- a **repeat** (`(... X)`) is a keyed collection of rows. Its rows are
-  added, removed or updated by key, and moved when their order value
-  changes. It nests to any depth, and a level can hold several repeats
-  side by side;
+- a **repeat** (`(... X key: ?k by: ?o)`, `key:` and `by:` both
+  optional) is a collection of rows. Its rows are added, removed or
+  updated by identity, and moved when their order value changes. It nests
+  to any depth, and a level can hold several repeats side by side;
 - an **opaque** value (a formula's whole string, a list built by `list`, a
   value passed through a variable whose structure the text does not spell
   out) is a scalar: replaced whole.
@@ -37,6 +39,16 @@ subscription to the same select returns that value first, as edits from
 nothing, then the changes to it. Folding the edits of a subscription from
 nothing gives exactly the value the select returns, after every change.
 That equation is the conformance test (`tests/conformance.rs`, stage 1).
+
+**A repeat's value is the ordered sequence of its rows**, in the order of
+`by:`, else of identity. Where the repeat is a child of a tuple (markup),
+its rows are spliced into the tuple in its place. Where it is the value of
+a record field, they are a vector. Keys appear in change paths and never
+in the value: a rule that wants a row's key in its value writes it into
+the row (`{:id ?c :title ?ct}`). A map keyed by identity would lose the
+order `by:` gives, and the equation above could not hold. A host that
+folds edits into a value therefore keeps each row's identity beside the
+value, as `Mount` keeps paths beside holes.
 
 **The change is derived from the change, never by diffing two values.** A
 repeat is a level of the engine's leveled subscriptions. A level's rows
@@ -68,8 +80,25 @@ itself, not in the todo notebook.
 A change is a form over a key path. A path is a vector of steps:
 
 - a field step is a keyword, `:title`;
-- a static child of a tuple is its index, `2`;
-- a row of a repeat is `(... KEY)`, its identity.
+- a static position in a tuple is its index, the tag at 0: in
+  `[:li {:class "x"} ?t]`, the attributes are `1` and `?t` is `2`;
+- a row of a repeat is `(... KEY)`, its identity, **after the step that
+  names the repeat's own slot**: the field whose value it is, or its
+  static index in the tuple that holds it.
+
+The slot step is what keeps a path unambiguous where a tuple holds two
+repeats, or static children around one. In
+`[:ul [:li "head"] (... A) (... B)]` a row of the first repeat is
+`[2 (... a:1)]` and a row of the second is `[3 (... b:1)]`: a repeat
+counts as one position of the tuple it is written in, whatever number of
+rows it splices there. A record field names its repeat already,
+`[:items (... item:a)]`.
+
+`Mount` and `Edit` already address rows so. A `mount::Step` is a chain
+and a row key, and a chain with its depth names exactly one repeat; the
+repeat's static slot is `places::Repeat::{at, slot}`. Two sibling
+repeats are two chains, so their rows never share a step. What the
+notation adds is printing that slot as the step before `(... KEY)`.
 
 ```clojure
 (set    [:items (... item:a) :title] "Rye")               ; replace a scalar
@@ -93,10 +122,12 @@ beside them its tags.
 
 ```clojure
 (rule (?b :board/view {:name ?bn
-                       :lists (... ?l {:name ?ln
-                                       :cards (... ?c {:title ?ct
-                                                       :items (... ?i {:text ?it :done ?id})
-                                                       :tags  (... ?g {:tag ?gt})})})})
+                       :lists (... {:name ?ln
+                                    :cards (... {:title ?ct
+                                                 :items (... {:text ?it :done ?id} key: ?i by: ?it)
+                                                 :tags  (... {:tag ?gt} key: ?g)}
+                                                key: ?c by: ?ct)}
+                                   key: ?l by: ?ln)})
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln)
   (?c :card/list ?l)  (?c :card/title ?ct)
@@ -104,20 +135,26 @@ beside them its tags.
   (?g :tag/card ?c)   (?g :tag/text ?gt))
 ```
 
-`(... ?l V)` is a keyed repeat: `?l` is the key, `V` the row. A repeat's
-premises are the reads only its row names, as the expansion already splits
-them (`syntax/repeat`). This one has four levels under the board: lists,
-cards, and under each card two sibling repeats, items and tags.
+`(... V key: ?l by: ?ln)` is a keyed repeat: `V` is the row, as in every
+repeat today; `key:` names its identity and `by:` its order, both
+optional. A repeat's premises are the reads only its row names, as the
+expansion already splits them (`syntax/repeat`). This one has four levels
+under the board: lists, cards, and under each card two sibling repeats,
+items and tags.
 
-The select `(select (b:1 :board/view ?v))` returns:
+The select `(select (b:1 :board/view ?v))` returns the rows of each
+repeat as a vector, in order:
 
 ```clojure
 {:name "Home"
- :lists {l:todo {:name "To do"
-                 :cards {c:1 {:title "Milk"
-                              :items {i:1 {:text "2 L" :done false}}
-                              :tags  {g:1 {:tag "shop"}}}}}}}
+ :lists [{:name "To do"
+          :cards [{:title "Milk"
+                   :items [{:text "2 L" :done false}]
+                   :tags  [{:tag "shop"}]}]}]}
 ```
+
+The keys `l:todo`, `c:1`, `i:1` and `g:1` are not in the value. They are
+in the paths of the changes, which the fold keeps beside it.
 
 The first frame of a subscription is the same value as edits from nothing:
 
@@ -133,10 +170,12 @@ After each change:
 
 | Change | Edits | Touches |
 |---|---|---|
-| `(assert (i:2 :item/card c:1 :item/text "eggs" :item/done false))` | `(add [:lists (... l:todo) :cards (... c:1) :items (... i:2)] {:text "eggs" :done false} :after i:1)` | one row at depth 3 |
+| `(assert (i:2 :item/card c:1 :item/text "eggs" :item/done false))` | `(add [:lists (... l:todo) :cards (... c:1) :items (... i:2)] {:text "eggs" :done false} :after i:1)` (`"2 L"` sorts before `"eggs"`) | one row at depth 3 |
+| `(assert (i:1 :item/text "milk 2 L"))` | `(set [… :items (... i:1) :text] "milk 2 L")`, `(move [… :items (... i:1)] :after i:2)` | one row, same identity |
 | `(assert (i:1 :item/done true))` | `(set [:lists (... l:todo) :cards (... c:1) :items (... i:1) :done] true)` | one field at depth 3 |
 | `(retract (g:1 :tag/card c:1))` | `(remove [:lists (... l:todo) :cards (... c:1) :tags (... g:1)])` | the sibling repeat only |
 | `(assert (c:1 :card/list l:done))` | `(remove [… (... l:todo) :cards (... c:1)])` then `(add [… (... l:done) :cards (... c:1)] {…whole card…})`; a `move` across parents once identity is kept apart from the parent path (§3.1) | one card subtree |
+| `(retract (c:1 :card/list l:todo))` | `(remove [:lists (... l:todo) :cards (... c:1)])`: its items and tags go with it, with no edit of their own | one card subtree |
 
 A change at depth 3 touches only that row: the level of items is the only
 level whose premises read `:item/done`.
@@ -153,25 +192,29 @@ level whose premises read `:item/done`.
   (?layer :layer/label ?label)
   (?html = [:section {:class "todos"} [:h2 "Todos"] FORM
              [:ul {:class "todo-list"}
-               (... ?todo [:li {:class "todo" :data-item ?todo :data-done ?done}
-                            [:input {:type "checkbox" :checked ?done
-                                     :onchange (:todo/check! {:item ?todo :done ?undone})}]
-                            [:input {:class "title" :value ?title
-                                     :onchange (:todo/rename! {:item ?todo :title .target.value})}]
-                            [:span {:class "source"} ?label]]
-                    by: ?title)]]))
+               (... [:li {:class "todo" :data-item ?todo :data-done ?done}
+                      [:input {:type "checkbox" :checked ?done
+                               :onchange (:todo/check! {:item ?todo :done ?undone})}]
+                      [:input {:class "title" :value ?title
+                               :onchange (:todo/rename! {:item ?todo :title .target.value})}]
+                      [:span {:class "source"} ?label]]
+                    key: ?todo by: ?title)]]))
 ```
 
-The select returns the markup value with one `li` per todo. The first
-frame adds the `section` and then one row per todo. Its paths are
-`[4 (... T)]` (the `ul` is child 4 of the `section`).
+The select returns the markup value with one `li` per todo, spliced into
+the `ul` where the repeat stands. The first frame adds the `section` and
+then one row per todo. A row's path is `[4 2 (... T)]`: the `ul` is
+position 4 of the `section` (`:section`, its attributes, `h2`, `FORM`,
+`ul`) and the repeat is position 2 of the `ul`. Inside a row, the title
+input is position 3 of the `li`, its attributes 1; the label is position
+2 of the `span`, which is position 4 of the `li`.
 
 | Change | Edits |
 |---|---|
-| add Bread | `(add [4 (... U)] [:li …] :after T)` |
-| rename T to Oat milk in draft | `(set [4 (... T) 1 :value] "Oat milk")`, `(set [4 (... T) 2 0] "draft")` |
-| hide draft, U leaves | `(remove [4 (... U)])`, plus `set`s of T's title and label |
-| rename so T sorts after U (with `by: ?title`) | the `set`s, then `(move [4 (... T)] :after U)` |
+| add Bread | `(add [4 2 (... U)] [:li …] :after T)` |
+| rename T to Oat milk in draft | `(set [4 2 (... T) 3 1 :value] "Oat milk")`, `(set [4 2 (... T) 4 2] "draft")` |
+| hide draft, U leaves | `(remove [4 2 (... U)])`, plus `set`s of T's title and label |
+| rename so T sorts after U (`by: ?title`) | the `set`s, then `(move [4 2 (... T)] :after U)` |
 
 A handler is a value in the tree. `(:todo/check! {:item T :done true})` is
 set as the `:onchange` of the checkbox when `?undone` changes.
@@ -188,12 +231,13 @@ set as the `:onchange` of the checkbox when `?undone` changes.
 A variable bound by a read of another rule's structured result, and
 placed whole in this one's, is a **call**. The callee's shape is put where
 the variable stands. Its paths are prefixed by the caller's
-(`[1 0 …]` for the list, `[1 1 …]` for the sidebar). This is what
+(`[2 1 …]` for the list and `[2 2 …]` for the sidebar: the `main` is
+position 2 of the `div`, after `:div` and the `header`). This is what
 `Plan` does today for a view reading a view. Under this design it holds
 for any rule head with a structured pattern. The first frame is the
 header, then the two callees' first frames under their prefixes. A change
-to a todo is the list's edits under `[1 0]`. Lowering a layer is the
-sidebar's `move` under `[1 1]`, plus the list's `set`s of the titles the
+to a todo is the list's edits under `[2 1]`. Lowering a layer is the
+sidebar's `move` under `[2 2]`, plus the list's `set`s of the titles the
 lowering decides.
 
 ## 2. What exists, what changes, what goes
@@ -245,10 +289,29 @@ where their tests move:
 The smallest example is `(... [:li ?title])` over `(?t :todo/title
 ?title)`. The row variables are `?t` and `?title`.
 
-- **Identity.** A row is identified by the explicit key `(... ?t X)`, or
-  else by every variable the repeat ranges over, `{?t ?title}`. With the
-  implicit key, a rename is a remove and an add.
+- **Identity.** A row is identified by the explicit key,
+  `(... X key: ?t)`, or else by every variable the repeat ranges over,
+  `{?t ?title}`. With the implicit key, a rename is a remove and an add.
 - **Order.** The order is `by:`, or else the identity.
+
+**The implicit key is a footgun, so the analyzer warns.** The semantics
+stay: without `key:`, a row is every variable it ranges over. But a
+rename is then a remove and an add, and in HTML that drops the focus and
+the selection of the very input being typed into. The analyzer warns
+when a repeat has no `key:` and its row ranges over an entity variable
+(one that stands as the subject of a read) together with value variables
+read from it. The warning reads:
+
+```text
+this repeat has no key:, so each row is told apart by every variable it
+ranges over (?t ?title). A change of ?title removes the row and adds
+another, and a page loses the focus of an input in it. Write
+`key: ?t` to keep the row through the change.
+```
+
+It is a warning and not an error: a repeat over values alone, `(... [:li
+?tag])`, means its implicit key, and a rule that wants a change to replace
+the row can say so by leaving the warning. Stage 3 adds the test.
 
 The review's R3 was that today's key is "the first read's own subject",
 which depends on premise order. It ends here: the key comes from the
@@ -264,8 +327,8 @@ What this needs:
 - A change of order alone is `Edit::Move` with the same identity.
 
 The keyed collection the todo sidebar stores (`:sidebar/at
-{"r1000" layer}`) then goes away: the sidebar repeats `(... ?layer X by:
-?rank)`.
+{"r1000" layer}`) then goes away: the sidebar repeats `(... X key: ?layer
+by: ?rank)`.
 
 A move across parents (a card to another list) is a remove and an add
 while identity is scoped to the parent path. Making it a `move` needs
@@ -284,7 +347,7 @@ on one todo.
   holds it").
 
 **Answer: the rule's meaning wins.** A nested repetition must be written
-as a repeat, `[:li ?title (... ?tag [:span ?tag])]`, which is a level.
+as a repeat, `[:li ?title (... [:span ?tag])]`, which is a level.
 The plan's implicit repetition by cardinality is removed.
 
 ### 3.3 Two definitions of one relation
@@ -332,7 +395,7 @@ hole. Cost: one `set` per change, however large the value.
 
 ### 3.6 A count or fold beside rows
 
-The smallest example is `{:open (count ?t) :items (... ?t {…})}`. The
+The smallest example is `{:open (count ?t) :items (... {…} key: ?t)}`. The
 count is a level of its own whose single row is the aggregate, which
 `Plan::counts` and `FoldedCount` already do. Adding an item edits two
 places: one `add` under `:items` and one `set` of `:open`. A fold whose
@@ -345,7 +408,7 @@ The smallest example:
 ```clojure
 (view (?n :tree/node {:html ?h})
   (?n :node/label ?l)
-  (?h = [:li ?l [:ul (... ?c [:tree/node-of ?c])]]))
+  (?h = [:li ?l [:ul (... ?ch key: ?c)]]))
 ```
 
 Here a child row is the same relation of the child, `(?c :node/parent ?n)
@@ -359,18 +422,34 @@ Here a child row is the same relation of the child, `(?c :node/parent ?n)
 - The engine evaluates a recursive rule by re-evaluating the whole query
   (sapling PDD018 says the same of Dialog DB's live query).
 
-**Proposed answer: adjacency.** The subscription of a self-recursive
-structure is a flat keyed collection of nodes, `{?n {:label ?l :parent
-?p}}`. It is one level, so a change at depth 7 is one row's edit. A host
-that wants nesting assembles it from the parent field; `dialog-html` can
-place a row under its parent's element. The value a select returns is the
-nested tree, folded from the same rows.
+**Proposed answer: adjacency.** The value of a self-recursive structure,
+for a select and for a subscription alike, is a flat repeat of its nodes,
+each naming its parent: `[{:id ?n :label ?l :parent ?p} …]`, with `key:
+?n`. It is one level, so a change at depth 7 is one row's edit, and the
+"one shape" equation holds over it as over any other repeat. A host that
+wants nesting assembles it from the parent field; `dialog-html` can place
+a row under its parent's element.
 
-The cost: the static shape no longer fixes the depth, so the "one shape"
-equation holds over the adjacency form, and the nested value is a
-reading of it. This is the one place where the general design changes a
-result's shape. It is not a place where views must stay special: the same
-holds for any recursive structure.
+This is the one place where the general design changes a result's shape
+from what the rule's text draws. It is not a place where views must stay
+special: the same holds for any recursive structure.
+
+**The alternative, for the maintainer to weigh: a recursive call
+instantiated per node.** The rule's nested shape stays the value, and
+each node's children are a call of the same rule, kept as its own
+instance. It needs:
+
+- a dynamic chain in the engine: levels created and dropped as nodes come
+  and go, where today a fold's depth is fixed when it is compiled
+  (`leveled::Standing` has one variant per depth, up to four);
+- one subscription per node, each with its own generations, so a tree of
+  a thousand nodes keeps a thousand standing queries;
+- a cycle check at run time, since data can make a node its own
+  ancestor.
+
+That costs more in the engine and per node than one adjacency level, and
+it is open whether its first frame is bounded. Stage 6 waits for the
+maintainer's choice between the two.
 
 ### 3.8 A result read through a variable from another rule
 
@@ -440,7 +519,7 @@ needs from a live query. For each item:
   an entry re-evaluates that entry's row. This is how the leveled
   subscriptions maintain today.
 - **A rule whose head holds the entry key evaluates its body once per
-  entry.** Delivered for a keyed repeat `(... ?k X)`: the level's rows are
+  entry.** Delivered for a keyed repeat `(... X key: ?k)`: the level's rows are
   per key. It is not a promise about a flat rule whose head merely
   contains a key; that is the engine's evaluation order, outside this
   note.
@@ -493,8 +572,9 @@ subscription's edits, after every change, every fixture) growing with it.
    `Live::watch` keeps it. The call case of §3.4 is pinned.
 3. **Identity apart from order.** `LevelRow` carries `(identity, order)`.
    A change of order alone is a `Move`. The todo sidebar repeats
-   `(... ?layer … by: ?rank)` and its stored `:sidebar/at` goes. The
-   page's identity per layer comes from the rule.
+   `(... … key: ?layer by: ?rank)` and its stored `:sidebar/at` goes. The
+   page's identity per layer comes from the rule. The analyzer warns on
+   an implicit key over an entity and its values (§3.1), with a test.
 4. **`view` is sugar.** Views expand to rules with tree heads, composed by
    calls. The todo page, the grocery and chat views, and the haiku list
    move to the general path. `with_view_plans` and `phase/ask/view.rs` are
@@ -503,7 +583,16 @@ subscription's edits, after every change, every fixture) growing with it.
    definitions by election, counts beside rows. `Markup`, `:html/render`,
    `Watched::poll`'s `Maintainer`/`Patch` and the legacy query-view
    spelling are deleted, with their tests moved (§2).
-6. **Recursion by adjacency** (§3.7), if the maintainer accepts that shape.
+6. **Recursion** (§3.7): adjacency, or a recursive call per node, as the
+   maintainer chooses.
+
+**Scope.** Milestone 1 is done at the end of stage 4: the todo page on
+the general path, the bridge and `with_view_plans` deleted. Stage 5
+follows at once on the same integration branch, and it lands before the
+integration branch merges to `main`: the maintainer's rule is one
+rendering path, so `Markup`, `:html/render` and `Watched::poll`'s
+`Maintainer` cannot ship beside the general path. Stage 6 waits for the
+maintainer's choice.
 
 ## 7. Where views must stay special
 
