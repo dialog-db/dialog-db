@@ -167,6 +167,16 @@ A layer's name says what kind of layer it is. Nothing else decides it.
 - **Another writer's move is seen.** When another stack or another handle moves a durable layer (writes into it, so the primary's pointer to it changes), a stack's next read and its subscriptions' next poll use the new pointer. The stack does not wait for a dispatch of its own.
 - **An application's layers are its own data.** The todo notebook keeps its catalog (label, rank, visibility) as ordinary facts and declares a memory layer for each entry, so the layers persist.
 
+**Proposed by the maintainer, 2026-12-11; not yet built: a memory layer is a branch of a named repository.** A memory layer names a repository, by its DID, and a branch in it. A stack is opened on one such branch, its primary. Whether a layer travels with the primary is then derived, not a second kind of layer:
+
+| | The layer's repository is the primary's | It is another repository |
+|---|---|---|
+| Who receives it | The primary's upstreams | Only that repository's own upstreams |
+| May the primary record where the layer stands | Yes, as today: one commit names every such layer's tree | No. The pointer would disclose the layer to the primary's readers; the stack records it locally |
+| A write into it from facts read elsewhere | Not a disclosure | A disclosure, checked as #1021 describes |
+
+The todo notebook's layers are branches of the notebook's own repository, so milestone 1 is unchanged. Private Notes inside Shared Workspace is a branch of another repository. What this leaves to settle: how the notation names a layer of another repository (a local name the stack maps to the repository and branch, so a shared rule does not spell one person's DID); whether access is granted per repository, which is what makes "same repository, same readers" true; and how edits are ordered across layers that no single commit ties together (milestone 2).
+
 Implementation source: #1012 for the model, plus two behaviours of #1004 kept for memory layers (a declaration on a live stack is built; a moved durable pointer is observed). The session and channel declarations of #1004 and the `active:` alias of #994 are removed.
 
 ### L8. A layer obtained from data
