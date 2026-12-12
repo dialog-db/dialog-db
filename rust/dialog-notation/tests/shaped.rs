@@ -1,0 +1,140 @@
+//! A select of a rule whose value is structured: its answers are the
+//! fold of its subscription's first frame
+//! (`design/views/differential-subscriptions.md`, stage 2).
+
+use anyhow::{Result, bail};
+use dialog_notation::{Analyzer, Answer, Checked, Error, Step, answer, check, stage};
+use dialog_repository::Stack;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+/// Boards and their lists.
+const BOARDS: &str = r#"
+(claim (:board/name text) :app.board/name)
+(claim (:list/board entity) :app.list/board)
+(claim (:list/name text) :app.list/name)
+(claim (:board/view any) :app.board/view)
+(claim (:board/busy boolean) :app.board/busy)
+(rule (?b :board/view {:name ?bn :lists (... {:name ?ln} key: ?l by: ?ln)})
+  (?b :board/name ?bn)
+  (?l :list/board ?b) (?l :list/name ?ln))
+"#;
+
+/// Two boards, one with two lists.
+const DATA: &str = r#"
+(assert (b:1 :board/name "Home"))
+(assert (b:2 :board/name "Work"))
+(assert (l:1 :list/board b:1 :list/name "To do"))
+(assert (l:2 :list/board b:1 :list/name "Done"))
+"#;
+
+fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
+    let checked = check(analyzer, text);
+    if let Some(refused) = checked.refusals().next() {
+        bail!("refused: {}", refused.message);
+    }
+    Ok(checked)
+}
+
+/// A stack with `BOARDS` and `DATA` on it, and the analyzer that read
+/// them.
+async fn boards<E: dialog_notation::apply::Writer>(env: &E, stack: &Stack) -> Result<Analyzer> {
+    let mut analyzer = Analyzer::new()?;
+    for text in [BOARDS, DATA] {
+        let checked = checked(&mut analyzer, text)?;
+        let (transaction, _) = stage(stack.transaction(), &checked, env).await?;
+        transaction.commit().publish().perform(env).await?;
+    }
+    Ok(analyzer)
+}
+
+/// What `text`, a select, answers, each row as the notation writes it.
+async fn rows<E: dialog_notation::live::Reader>(
+    analyzer: &mut Analyzer,
+    stack: &Stack,
+    text: &str,
+    env: &E,
+) -> Result<Vec<String>> {
+    let checked = checked(analyzer, text)?;
+    if !matches!(checked.steps(), [Step::Subscribed(_)]) {
+        bail!("{text} is no subscription: {:?}", checked.steps().len());
+    }
+    let mut said = Vec::new();
+    for form in answer(stack, &checked, env).await.forms {
+        let Answer::Rows(rows) = form.answered? else {
+            bail!("{text} answers no rows");
+        };
+        said.extend(rows.iter().map(ToString::to_string));
+    }
+    Ok(said)
+}
+
+#[dialog_common::test]
+async fn it_answers_a_select_of_every_subject_by_folding_its_subscription() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let main = repo.branch("main").open().perform(&env).await?;
+    let stack = main.stack().perform(&env).await?;
+    let mut analyzer = boards(&env, &stack).await?;
+    let said = rows(&mut analyzer, &stack, "(select (?b :board/view ?v))", &env).await?;
+    assert_eq!(
+        said,
+        [
+            r#"(app.board b:1 view: {:name "Home" :lists [{:name "Done"} {:name "To do"}]})"#,
+            r#"(app.board b:2 view: {:name "Work" :lists []})"#,
+        ]
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_answers_a_select_of_a_pattern_with_the_values_it_matches() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let main = repo.branch("main").open().perform(&env).await?;
+    let stack = main.stack().perform(&env).await?;
+    let mut analyzer = boards(&env, &stack).await?;
+    let said = rows(
+        &mut analyzer,
+        &stack,
+        r#"(select (?b :board/view {:name "Work" :lists ?lists}))"#,
+        &env,
+    )
+    .await?;
+    assert_eq!(said, [r#"(app.board b:2 view: {:name "Work" :lists []})"#]);
+    let said = rows(
+        &mut analyzer,
+        &stack,
+        "(select (b:1 :board/view {:name ?name}))",
+        &env,
+    )
+    .await?;
+    assert_eq!(said, [r#"(app.board b:1 view: {:name "Home"})"#]);
+    Ok(())
+}
+
+/// A rule that reads a shaped value for a filter is refused: nothing of a
+/// shaped rule is stored for it to read, and it would read nothing.
+#[dialog_common::test]
+async fn it_refuses_a_rule_that_reads_a_shaped_value_for_a_filter() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    checked(&mut analyzer, BOARDS)?;
+    let refused = check(
+        &mut analyzer,
+        "(rule (?b :board/busy true) (?b :board/view {:lists ?l}) (?l != []))",
+    );
+    let refusal = refused
+        .refusals()
+        .next()
+        .and_then(|diagnostic| diagnostic.refusal.clone());
+    assert!(
+        matches!(&refusal, Some(Error::Unsupported(why)) if why.contains("kept as a shape")),
+        "{refusal:?}"
+    );
+    assert!(
+        refused.steps().is_empty(),
+        "a refused rule installs nothing"
+    );
+    Ok(())
+}

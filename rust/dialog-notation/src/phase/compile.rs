@@ -47,12 +47,22 @@ pub struct Compiled {
 
 /// Compile `definition`.
 pub fn compile(definition: &Definition) -> Result<Compiled, Error> {
+    compile_with(definition, &Shapes::new())
+}
+
+/// The rules whose value is structured, by their relation: what a rule
+/// that reads one's value and places it in its own calls.
+pub(crate) type Shapes = std::collections::BTreeMap<String, crate::view::shape::Shaped>;
+
+/// Compile `definition`, a read of a relation of `shapes` placed whole in
+/// its value a call of that rule.
+pub(crate) fn compile_with(definition: &Definition, shapes: &Shapes) -> Result<Compiled, Error> {
     let description = match definition.key("description") {
         Some(Syntax::Constant(Value::String(text))) => Some(text.clone()),
         _ => None,
     };
     let name = definition.key("name").cloned();
-    if let Some(shaped) = shaped(definition)? {
+    if let Some(shaped) = shaped(definition, shapes)? {
         return Ok(Compiled {
             steps: vec![Step::Shaped(Box::new(shaped))],
             name,
@@ -85,7 +95,9 @@ pub fn compile(definition: &Definition) -> Result<Compiled, Error> {
 
 /// The steps the primitive form `form` compiles to, its `description:`
 /// term, where the check gave it the comment above it, its description.
-pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
+/// A read of a relation of `shapes` placed whole in its value is a call
+/// of that rule ([`compile_with`]).
+pub(crate) fn compiled_with(form: &Syntax, shapes: &Shapes) -> Result<Vec<Step>, Error> {
     let mut definition = Definition::read(form).map_err(|(_, error)| error)?;
     if definition.key("description").is_none()
         && let Some(said) = form
@@ -94,7 +106,7 @@ pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
     {
         definition.keys.push(("description".into(), said.clone()));
     }
-    compile(&definition).map(|compiled| compiled.steps)
+    compile_with(&definition, shapes).map(|compiled| compiled.steps)
 }
 
 /// `definition`, where it is a send as data, with the entity of each
@@ -136,15 +148,18 @@ fn sent(definition: &Definition) -> Result<Definition, Error> {
 }
 
 /// `definition`, where it is a rule deducing one relation whose value
-/// holds a repeat and whose premises hold none, laid out as the shape
-/// its value is kept by; `None` for any other definition.
-fn shaped(definition: &Definition) -> Result<Option<crate::view::shape::Shaped>, Error> {
+/// holds a repeat, or the value of a rule of `shapes` it calls, and whose
+/// premises hold no repeat, laid out as the shape its value is kept by;
+/// `None` for any other definition.
+fn shaped(
+    definition: &Definition,
+    shapes: &Shapes,
+) -> Result<Option<crate::view::shape::Shaped>, Error> {
     let [fact] = definition.assert.as_slice() else {
         return Ok(None);
     };
     if definition.kind != Kind::Deduce
         || !definition.retract.is_empty()
-        || !crate::view::shape::repeats(&fact.is)
         || definition
             .when
             .iter()
@@ -177,8 +192,11 @@ fn shaped(definition: &Definition) -> Result<Option<crate::view::shape::Shaped>,
             },
         ));
     }
+    let Some((value, premises)) = crate::view::shape::called(&fact.is, premises, shapes)? else {
+        return Ok(None);
+    };
     Ok(Some(crate::view::shape::Shaped::new(
-        relation, &fact.of, &fact.is, premises,
+        relation, &fact.of, &value, premises,
     )?))
 }
 

@@ -55,6 +55,9 @@ impl Analysis {
 #[derive(Clone, Debug)]
 pub struct Analyzer {
     expander: Expander,
+    /// The rules whose value is structured, by their relation: what a
+    /// select of one is kept by.
+    shapes: std::collections::BTreeMap<String, crate::view::shape::Shaped>,
 }
 
 impl Analyzer {
@@ -74,6 +77,7 @@ impl Analyzer {
     pub fn new() -> Result<Self, Error> {
         Ok(Analyzer {
             expander: Expander::new()?,
+            shapes: std::collections::BTreeMap::new(),
         })
     }
 
@@ -127,6 +131,21 @@ impl Analyzer {
     /// The policies it reads views under.
     pub(crate) fn policies(&self) -> &crate::view::policy::Policies {
         &self.expander.policies
+    }
+
+    /// The rules whose value is structured, by their relation.
+    pub(crate) fn shapes(&self) -> &std::collections::BTreeMap<String, crate::view::shape::Shaped> {
+        &self.shapes
+    }
+
+    /// Keep `shaped`, so that a select of its relation is kept by it.
+    pub(crate) fn keep_shape(&mut self, shaped: &crate::view::shape::Shaped) {
+        self.shapes.insert(shaped.name.clone(), shaped.clone());
+    }
+
+    /// Keep no shape of `relation`.
+    pub(crate) fn forget_shape(&mut self, relation: &str) {
+        self.shapes.remove(relation);
     }
 
     /// Analyze `trees`: keep the definitions among them, and give every

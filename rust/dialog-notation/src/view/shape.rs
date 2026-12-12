@@ -32,7 +32,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-#[cfg(feature = "repository")]
 use dialog_corpus::Value;
 use thiserror::Error;
 
@@ -92,6 +91,13 @@ pub struct Shaped {
     /// The variable of the subject of the rule's head, empty where the
     /// subject is a constant.
     pub entity: String,
+    /// The subject of the rule's head.
+    pub subject: Syntax,
+    /// The rule's value, each call in it put in.
+    pub value: Syntax,
+    /// The rule's premises, each as the engine reads one, a call's
+    /// premises among them in its place.
+    pub premises: Vec<Syntax>,
     /// The parts, the root first.
     pub parts: Vec<Part>,
     /// One layer per part, the conditions of its level's query.
@@ -132,12 +138,22 @@ pub enum ShapeError {
     /// A hole of the root that no premise of it binds.
     #[error("the value shows ?{0}, which no premise outside its repeats binds")]
     Unbound(String),
+    /// A call whose pattern is not the shape of the callee's value, or
+    /// whose subject is not the callee's.
+    #[error(
+        "{premise} places the value of a rule kept as a shape, and asks it by a pattern that \
+         is not that value's shape, or of a subject that is not that rule's"
+    )]
+    Called {
+        /// The read.
+        premise: String,
+    },
 }
 
 impl From<ShapeError> for Error {
     fn from(error: ShapeError) -> Self {
         match error {
-            ShapeError::Shared { .. } | ShapeError::Crossed { .. } => {
+            ShapeError::Shared { .. } | ShapeError::Crossed { .. } | ShapeError::Called { .. } => {
                 Error::Unsupported(error.to_string())
             }
             _ => Error::Refused(error.to_string()),
@@ -311,7 +327,7 @@ impl Shaped {
             shown(&part.row.clone(), &mut part.holes);
         }
         let outside: BTreeSet<String> = names(subject).into_iter().collect();
-        give(&mut parts, &reading.written, 0, &outside, premises)?;
+        give(&mut parts, &reading.written, 0, &outside, premises.clone())?;
         // The root is one per subject.
         parts[0].identity = match entity.is_empty() {
             true => Vec::new(),
@@ -362,6 +378,9 @@ impl Shaped {
         Ok(Self {
             name: name.to_string(),
             entity,
+            subject: subject.clone(),
+            value: value.clone(),
+            premises,
             parts,
             layers,
             chains,
@@ -423,12 +442,322 @@ impl Shaped {
 
     /// A host that folds the edits of its mount into its value.
     pub fn host(&self) -> ValueHost {
-        ValueHost {
-            parts: self.parts.clone(),
-            lines: self.chains.iter().map(|(_, line)| line.clone()).collect(),
-            root: None,
+        ValueHost::new(
+            self.parts.clone(),
+            self.chains.iter().map(|(_, line)| line.clone()).collect(),
+        )
+    }
+}
+
+/// A select of a shaped rule's value, `(select (b:1 :board/view ?v))`:
+/// its answers are the fold of its subscription's first frame, and a
+/// subscription of it is kept by the same levels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Subscription {
+    /// The rule.
+    pub shaped: Shaped,
+    /// The subject the select asks of: a constant, or a variable for
+    /// every subject.
+    pub subject: Syntax,
+    /// What the select asks of the value: a variable for the whole, or
+    /// a pattern its fields are matched by.
+    pub value: Syntax,
+}
+
+/// The read `(domain subject name: term)` as the analyzer writes one: its
+/// relation, `domain/name`, its subject and its term, the cardinality
+/// and type wrappers around it, `(:one …)`, taken off.
+fn read_of(tree: &Syntax) -> Option<(String, &Syntax, &Syntax)> {
+    let Syntax::Application(operator, operand) = tree else {
+        return None;
+    };
+    let Syntax::Reference(domain) = &**operator else {
+        return None;
+    };
+    let [subject] = operand.items.as_slice() else {
+        return None;
+    };
+    let mut terms = operand.terms.iter();
+    let (Some((name, term)), None) = (terms.next(), terms.next()) else {
+        return None;
+    };
+    let mut term = term;
+    while let Syntax::Application(wrapper, inner) = term
+        && matches!(&**wrapper, Syntax::Constant(Value::Entity(label)) if label.as_str().ends_with(':'))
+        && let [one] = inner.items.as_slice()
+        && inner.terms.is_empty()
+    {
+        term = one;
+    }
+    Some((format!("{domain}/{name}"), subject, term))
+}
+
+/// The first relation of `shapes` that `tree` reads or writes anywhere:
+/// in a read as the engine writes one, `(app.board ?b view: ?v)`, or as
+/// a primitive fact names it, `{:the :app.board/view …}`.
+pub(crate) fn reads<'a>(tree: &Syntax, shapes: &'a BTreeMap<String, Shaped>) -> Option<&'a str> {
+    if let Some((relation, _)) = tree
+        .as_label()
+        .and_then(|label| shapes.get_key_value(label))
+    {
+        return Some(relation);
+    }
+    match tree {
+        Syntax::Application(operator, operand) => {
+            if let Syntax::Reference(domain) = &**operator {
+                for name in operand.terms.keys() {
+                    if let Some((relation, _)) = shapes.get_key_value(&format!("{domain}/{name}")) {
+                        return Some(relation);
+                    }
+                }
+            }
+            reads(operator, shapes)
+                .or_else(|| operand.items.iter().find_map(|item| reads(item, shapes)))
+                .or_else(|| operand.terms.values().find_map(|term| reads(term, shapes)))
+        }
+        Syntax::Tuple(items) => items.iter().find_map(|item| reads(item, shapes)),
+        Syntax::Map(entries) => entries
+            .iter()
+            .find_map(|(key, value)| reads(key, shapes).or_else(|| reads(value, shapes))),
+        _ => None,
+    }
+}
+
+/// Whether `value` is what `pattern` asks, each of its variables bound
+/// into `bound`: a record pattern asks for the fields it names, of any
+/// record that has them.
+fn bind(pattern: &Syntax, value: &Syntax, bound: &mut BTreeMap<String, Syntax>) -> bool {
+    match (pattern, value) {
+        (Syntax::Blank, _) => true,
+        (Syntax::Variable(name), _) => match bound.get(name) {
+            Some(held) => held == value,
+            None => {
+                bound.insert(name.clone(), value.clone());
+                true
+            }
+        },
+        (Syntax::Map(asked), Syntax::Map(held)) => asked.iter().all(|(key, asked)| {
+            held.iter()
+                .find(|(field, _)| field == key)
+                .is_some_and(|(_, held)| bind(asked, held, bound))
+        }),
+        (Syntax::Tuple(asked), Syntax::Tuple(held)) => {
+            asked.len() == held.len()
+                && asked
+                    .iter()
+                    .zip(held)
+                    .all(|(asked, held)| bind(asked, held, bound))
+        }
+        _ => pattern == value,
+    }
+}
+
+/// `tree` with each variable `bound` names put in.
+fn filled(tree: &Syntax, bound: &BTreeMap<String, Syntax>) -> Syntax {
+    match tree {
+        Syntax::Variable(name) => bound.get(name).cloned().unwrap_or_else(|| tree.clone()),
+        Syntax::Application(operator, operand) => Syntax::Application(
+            Box::new(filled(operator, bound)),
+            Parameters {
+                items: operand
+                    .items
+                    .iter()
+                    .map(|item| filled(item, bound))
+                    .collect(),
+                terms: operand
+                    .terms
+                    .iter()
+                    .map(|(name, term)| (name.clone(), filled(term, bound)))
+                    .collect(),
+            },
+        ),
+        Syntax::Tuple(items) => {
+            Syntax::Tuple(items.iter().map(|item| filled(item, bound)).collect())
+        }
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (filled(key, bound), filled(value, bound)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+impl Subscription {
+    /// `tree`, where it is a select whose one read is of a relation of
+    /// `shapes`, as the analyzer writes one: `(rule (report READ) READ)`.
+    pub(crate) fn of(tree: &Syntax, shapes: &BTreeMap<String, Shaped>) -> Option<Self> {
+        if tree.applies() != Some("rule") {
+            return None;
+        }
+        let [report, read] = tree.operand()?.items.as_slice() else {
+            return None;
+        };
+        if report.applies() != Some("report")
+            || report.operand()?.items.as_slice() != std::slice::from_ref(read)
+        {
+            return None;
+        }
+        let (relation, subject, value) = read_of(read)?;
+        let shaped = shapes.get(&relation)?;
+        Some(Self {
+            shaped: shaped.clone(),
+            subject: subject.clone(),
+            value: value.clone(),
+        })
+    }
+
+    /// The subject it asks of, where it asks of one.
+    pub fn entity(&self) -> Option<Value> {
+        match &self.subject {
+            Syntax::Constant(value) => Some(value.clone()),
+            _ => None,
         }
     }
+
+    /// Its answers from what `host` holds: for each subject whose value
+    /// is what it asks, the read with the subject and the value put in,
+    /// `(app.board b:1 view: {…})`.
+    pub fn rows(&self, host: &ValueHost) -> Vec<Syntax> {
+        let (domain, name) = self
+            .shaped
+            .name
+            .split_once('/')
+            .unwrap_or((self.shaped.name.as_str(), ""));
+        host.values()
+            .into_iter()
+            .filter_map(|(key, value)| {
+                let mut bound = BTreeMap::new();
+                let subject = match &self.subject {
+                    Syntax::Variable(variable) => {
+                        let held = key
+                            .values()
+                            .iter()
+                            .find(|(field, _)| *field == self.shaped.entity)
+                            .and_then(|(_, value)| value.clone())
+                            .map_or(Syntax::Blank, Syntax::Constant);
+                        bound.insert(variable.clone(), held.clone());
+                        held
+                    }
+                    other => other.clone(),
+                };
+                if !bind(&self.value, &value, &mut bound) {
+                    return None;
+                }
+                Some(Syntax::Application(
+                    Box::new(Syntax::Reference(domain.to_string())),
+                    Parameters {
+                        items: vec![subject],
+                        terms: BTreeMap::from([(name.to_string(), filled(&self.value, &bound))]),
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    /// Its levels, kept over `live`.
+    #[cfg(feature = "repository")]
+    pub fn leveled(
+        &self,
+        live: &crate::live::Live,
+    ) -> Result<super::leveled::Leveled, crate::live::LiveError> {
+        self.shaped.leveled(live, self.entity().as_ref())
+    }
+
+    /// Its answers now, read from `live`: the first frame of a new
+    /// subscription, folded.
+    #[cfg(feature = "repository")]
+    pub async fn answer<E: crate::live::Reader>(
+        &self,
+        live: &crate::live::Live,
+        env: &E,
+    ) -> Result<Vec<Syntax>, crate::live::LiveError> {
+        let mut leveled = self.leveled(live)?;
+        let mut mount = super::mount::Mount::new(leveled.chains().to_vec())?;
+        let mut host = self.shaped.host();
+        host.apply(&mount.apply(leveled.poll(env).await?)?)?;
+        Ok(self.rows(&host))
+    }
+}
+
+/// `value` and `premises` with each call put in, where the value holds a
+/// repeat or calls a rule of `shapes`; `None` where it does neither.
+///
+/// A read of a shaped rule's value whose variables `value` places, and
+/// no other premise reads, is a **call**: the callee's value is put
+/// where they stand, and its premises among `premises`, each of its
+/// variables renamed apart and its subject the read's subject. A callee
+/// with no answer leaves the caller with none, as the read would. A read
+/// for a filter, whose variables another premise reads, is left as it
+/// is, and refused where it is compiled.
+pub(crate) fn called(
+    value: &Syntax,
+    premises: Vec<Syntax>,
+    shapes: &BTreeMap<String, Shaped>,
+) -> Result<Option<(Syntax, Vec<Syntax>)>, ShapeError> {
+    let shown: BTreeSet<String> = names(value).into_iter().collect();
+    let read_elsewhere = |at: usize, name: &String| {
+        premises
+            .iter()
+            .enumerate()
+            .any(|(other, premise)| other != at && names(premise).contains(name))
+    };
+    let mut value = value.clone();
+    let mut kept = Vec::new();
+    let mut calls = 0;
+    for (at, premise) in premises.iter().enumerate() {
+        let call = read_of(premise).and_then(|(relation, subject, term)| {
+            let callee = shapes.get(&relation)?;
+            let placed = names(term);
+            let whole = !placed.is_empty()
+                && placed
+                    .iter()
+                    .all(|name| shown.contains(name) && !read_elsewhere(at, name));
+            whole.then_some((callee, subject, term))
+        });
+        let Some((callee, subject, term)) = call else {
+            kept.push(premise.clone());
+            continue;
+        };
+        calls += 1;
+        let refused = || ShapeError::Called {
+            premise: premise.to_string(),
+        };
+        // The callee's variables renamed apart, its subject the read's.
+        let mut renamed: BTreeMap<String, Syntax> = BTreeMap::new();
+        let mut every = names(&callee.value);
+        every.extend(callee.premises.iter().flat_map(names));
+        for name in every {
+            renamed.insert(
+                name.clone(),
+                Syntax::Variable(format!("{name}-call{calls}")),
+            );
+        }
+        match &callee.subject {
+            Syntax::Variable(name) => {
+                renamed.insert(name.clone(), subject.clone());
+            }
+            constant if constant == subject => {}
+            _ => return Err(refused()),
+        }
+        let given = filled(&callee.value, &renamed);
+        let mut bound = BTreeMap::new();
+        if !bind(term, &given, &mut bound) {
+            return Err(refused());
+        }
+        value = filled(&value, &bound);
+        kept.extend(
+            callee
+                .premises
+                .iter()
+                .map(|premise| filled(premise, &renamed)),
+        );
+    }
+    if calls == 0 && !repeats(&value) {
+        return Ok(None);
+    }
+    Ok(Some((value, kept)))
 }
 
 /// Give out `pool` among part `at` and the parts below it: each repeat
@@ -612,68 +941,74 @@ pub enum HostError {
 
 /// A value folded from edits: what a host that applies a subscription's
 /// edits to a value holds. Each row's key is kept beside it, as a mount
-/// keeps paths beside holes; the value holds none of them.
+/// keeps paths beside holes; the value holds none of them. A shape kept
+/// for no one subject has a root row, and a value, for each subject.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ValueHost {
     parts: Vec<Part>,
     lines: Vec<Vec<usize>>,
-    root: Option<Row>,
+    /// The roots, as the rows of part 0 under a row that is no one's.
+    top: Row,
 }
 
 impl ValueHost {
-    /// The part a step of a path names: its chain's level at its depth.
+    /// A host of `parts` whose chains are `lines`, holding nothing.
+    fn new(parts: Vec<Part>, lines: Vec<Vec<usize>>) -> Self {
+        Self {
+            parts,
+            lines,
+            top: Row {
+                key: RowKey::new([]),
+                holes: Holes::new(),
+                repeats: BTreeMap::new(),
+            },
+        }
+    }
+
+    /// The part the step at `depth` of `path` names: its chain's level
+    /// at that depth.
     fn part(&self, path: &Path, depth: usize) -> Result<usize, HostError> {
-        let step = &path[depth];
-        self.lines
-            .get(step.chain)
+        path.get(depth)
+            .and_then(|step| self.lines.get(step.chain))
             .and_then(|line| line.get(depth))
             .copied()
             .ok_or_else(|| HostError::Unplaced(format!("{path:?}")))
     }
 
-    /// The rows of the repeat a row at `path` stands among, and that
-    /// row's part.
-    fn siblings(&mut self, path: &Path) -> Result<(&mut Vec<Row>, usize), HostError> {
-        let depth = path.len() - 1;
-        let part = self.part(path, depth)?;
+    /// The rows the row at `path` stands among.
+    fn siblings(&mut self, path: &Path) -> Result<&mut Vec<Row>, HostError> {
+        let depth = path
+            .len()
+            .checked_sub(1)
+            .ok_or_else(|| HostError::Missing("[]".into()))?;
+        let parts = (0..=depth)
+            .map(|at| self.part(path, at))
+            .collect::<Result<Vec<_>, _>>()?;
         let missing = || HostError::Missing(format!("{path:?}"));
-        let mut row = self.root.as_mut().ok_or_else(missing)?;
-        for (at, step) in path.iter().enumerate().take(depth).skip(1) {
-            let below = self
-                .lines
-                .get(step.chain)
-                .and_then(|line| line.get(at))
-                .copied()
-                .ok_or_else(|| HostError::Unplaced(format!("{path:?}")))?;
+        let mut row = &mut self.top;
+        for (step, part) in path.iter().zip(&parts).take(depth) {
             row = row
                 .repeats
-                .get_mut(&below)
+                .get_mut(part)
                 .and_then(|rows| rows.iter_mut().find(|row| row.key == step.key))
                 .ok_or_else(missing)?;
         }
-        Ok((row.repeats.entry(part).or_default(), part))
+        Ok(row.repeats.entry(parts[depth]).or_default())
     }
 
     /// The row at `path`.
     fn row(&mut self, path: &Path) -> Result<&mut Row, HostError> {
         let missing = || HostError::Missing(format!("{path:?}"));
-        if path.len() == 1 {
-            return self.root.as_mut().ok_or_else(missing);
-        }
-        let key = path.last().expect("a path").key.clone();
-        let (rows, _) = self.siblings(path)?;
-        rows.iter_mut()
+        let key = path.last().ok_or_else(missing)?.key.clone();
+        self.siblings(path)?
+            .iter_mut()
             .find(|row| row.key == key)
             .ok_or_else(missing)
     }
 
     /// Put `row` at `path`, after the sibling keyed `after`, or first.
     fn put(&mut self, path: &Path, after: Option<&RowKey>, row: Row) -> Result<(), HostError> {
-        if path.len() == 1 {
-            self.root = Some(row);
-            return Ok(());
-        }
-        let (rows, _) = self.siblings(path)?;
+        let rows = self.siblings(path)?;
         let at = match after {
             None => 0,
             Some(after) => {
@@ -690,11 +1025,8 @@ impl ValueHost {
     /// Take the row at `path` out, with everything under it.
     fn take(&mut self, path: &Path) -> Result<Row, HostError> {
         let missing = || HostError::Missing(format!("{path:?}"));
-        if path.len() == 1 {
-            return self.root.take().ok_or_else(missing);
-        }
-        let key = path.last().expect("a path").key.clone();
-        let (rows, _) = self.siblings(path)?;
+        let key = path.last().ok_or_else(missing)?.key.clone();
+        let rows = self.siblings(path)?;
         let at = rows
             .iter()
             .position(|row| row.key == key)
@@ -741,10 +1073,22 @@ impl ValueHost {
         Ok(())
     }
 
-    /// The value held: none where the root has no row.
+    /// The value held of the one subject there is: none where the root
+    /// has no row.
     pub fn value(&self) -> Option<Syntax> {
-        let root = self.root.as_ref()?;
-        Some(self.render(&self.parts[0].row, &[root]))
+        self.values().into_iter().next().map(|(_, value)| value)
+    }
+
+    /// The value held of each subject, beside its root's key, in the
+    /// order of the keys.
+    pub fn values(&self) -> Vec<(RowKey, Syntax)> {
+        self.top
+            .repeats
+            .get(&0)
+            .into_iter()
+            .flatten()
+            .map(|root| (root.key.clone(), self.render(&self.parts[0].row, &[root])))
+            .collect()
     }
 
     /// The value of a hole, from the innermost row that holds it.

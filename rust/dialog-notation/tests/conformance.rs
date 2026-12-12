@@ -18,7 +18,7 @@ use dialog_notation::live::{Live, Watched};
 use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::{Edit, Mount};
 use dialog_notation::view::places::Places;
-use dialog_notation::view::shape::{Shaped, ValueHost};
+use dialog_notation::view::shape::{Subscription, ValueHost};
 use dialog_notation::{Analyzer, Checked, Step, Syntax, check, parse, stage};
 use dialog_repository::Stack;
 
@@ -603,13 +603,14 @@ fn shown(value: Option<&Syntax>) -> String {
     value.map_or("nothing".into(), ToString::to_string)
 }
 
-/// A shaped rule kept by its subscription on one stack, its edits folded
-/// into a value.
+/// A select of a shaped rule's value, subscribed on one stack, its edits
+/// folded into a value.
 struct Kept<'a, E> {
     stack: Stack,
     analyzer: Analyzer,
-    shaped: Shaped,
-    subject: dialog_corpus::Value,
+    /// The select, as written.
+    select: String,
+    subscription: Subscription,
     leveled: Leveled,
     mount: Mount,
     host: ValueHost,
@@ -617,28 +618,27 @@ struct Kept<'a, E> {
 }
 
 impl<'a, E: dialog_notation::apply::Writer> Kept<'a, E> {
-    /// `notebook` installed on `stack`, and the one shaped rule of it kept
-    /// for `subject`.
-    async fn open(stack: Stack, notebook: &str, subject: &str, env: &'a E) -> Result<Self> {
+    /// `notebook` installed on `stack`, and `select`, a select of the
+    /// value of one subject of its shaped rule, subscribed.
+    async fn open(stack: Stack, notebook: &str, select: &str, env: &'a E) -> Result<Self> {
         let mut analyzer = Analyzer::new()?;
         let installed = checked(&mut analyzer, notebook)?;
-        let shaped = installed
+        let (transaction, _) = stage(stack.transaction(), &installed, env).await?;
+        transaction.commit().publish().perform(env).await?;
+        let subscription = checked(&mut analyzer.clone(), select)?
             .steps()
             .iter()
             .find_map(|step| match step {
-                Step::Shaped(shaped) => Some((**shaped).clone()),
+                Step::Subscribed(subscription) => Some((**subscription).clone()),
                 _ => None,
             })
-            .context("the notebook keeps a shaped rule")?;
-        let (transaction, _) = stage(stack.transaction(), &installed, env).await?;
-        transaction.commit().publish().perform(env).await?;
-        let subject = dialog_corpus::Value::Entity(subject.parse()?);
-        let (leveled, mount, host) = Self::subscribe(&stack, &shaped, &subject)?;
+            .with_context(|| format!("{select} is kept by a subscription"))?;
+        let (leveled, mount, host) = Self::subscribe(&stack, &subscription)?;
         Ok(Self {
             stack,
             analyzer,
-            shaped,
-            subject,
+            select: select.to_string(),
+            subscription,
             leveled,
             mount,
             host,
@@ -646,15 +646,14 @@ impl<'a, E: dialog_notation::apply::Writer> Kept<'a, E> {
         })
     }
 
-    /// A new subscription of `shaped` for `subject`, holding nothing.
+    /// A new subscription of `subscription`, holding nothing.
     fn subscribe(
         stack: &Stack,
-        shaped: &Shaped,
-        subject: &dialog_corpus::Value,
+        subscription: &Subscription,
     ) -> Result<(Leveled, Mount, ValueHost)> {
-        let leveled = shaped.leveled(&Live::over(stack.clone()), Some(subject))?;
+        let leveled = subscription.leveled(&Live::over(stack.clone()))?;
         let mount = Mount::new(leveled.chains().to_vec())?;
-        Ok((leveled, mount, shaped.host()))
+        Ok((leveled, mount, subscription.shaped.host()))
     }
 
     /// The edits of what changed since the last poll, folded in.
@@ -667,14 +666,14 @@ impl<'a, E: dialog_notation::apply::Writer> Kept<'a, E> {
 
     /// What a subscription opened now folds its first frame to.
     async fn fresh(&self) -> Result<Option<Syntax>> {
-        let (mut leveled, mut mount, mut host) =
-            Self::subscribe(&self.stack, &self.shaped, &self.subject)?;
+        let (mut leveled, mut mount, mut host) = Self::subscribe(&self.stack, &self.subscription)?;
         host.apply(&mount.apply(leveled.poll(self.env).await?)?)?;
         Ok(host.value())
     }
 
-    /// The value held agrees with `expected`, and with what a fresh
-    /// subscription folds its first frame to.
+    /// The value held agrees with `expected`, with what a fresh
+    /// subscription folds its first frame to, and with what the select
+    /// answers.
     async fn agree(&self, step: &str, expected: Option<&str>) -> Result<()> {
         let held = self.host.value();
         let expected = expected.map(written).transpose()?;
@@ -693,7 +692,49 @@ impl<'a, E: dialog_notation::apply::Writer> Kept<'a, E> {
                 shown(fresh.as_ref())
             );
         }
+        let selected = self.selected().await?;
+        if held != selected {
+            bail!(
+                "{step}: the edits fold to\n  {}\nand the select answers\n  {}",
+                shown(held.as_ref()),
+                shown(selected.as_ref())
+            );
+        }
         Ok(())
+    }
+
+    /// What the select answers: the value of its one row, or nothing for
+    /// no row.
+    async fn selected(&self) -> Result<Option<Syntax>> {
+        let name = self
+            .subscription
+            .shaped
+            .name
+            .split_once('/')
+            .map(|(_, name)| name)
+            .context("a relation is domain/name")?;
+        let checked = checked(&mut self.analyzer.clone(), &self.select)?;
+        let mut values = Vec::new();
+        for form in dialog_notation::answer(&self.stack, &checked, self.env)
+            .await
+            .forms
+        {
+            let dialog_notation::Answer::Rows(rows) = form.answered? else {
+                bail!("{} answers no rows", self.select);
+            };
+            for row in rows {
+                let value = row
+                    .operand()
+                    .and_then(|operand| operand.terms.get(name))
+                    .with_context(|| format!("{row} holds no {name}"))?;
+                values.push(value.clone());
+            }
+        }
+        match <[Syntax; 1]>::try_from(values) {
+            Ok([value]) => Ok(Some(value)),
+            Err(values) if values.is_empty() => Ok(None),
+            Err(values) => bail!("{} answers {} rows", self.select, values.len()),
+        }
     }
 
     /// Send `text`, and fold the edits of what it changed.
@@ -711,7 +752,7 @@ async fn it_keeps_a_structure_four_levels_deep_as_its_rule_means_it() -> Result<
     let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
     let main = repo.branch("main").open().perform(&env).await?;
     let stack = main.stack().perform(&env).await?;
-    let mut kept = Kept::open(stack, BOARDS, "b:1", &env).await?;
+    let mut kept = Kept::open(stack, BOARDS, "(select (b:1 :board/view ?v))", &env).await?;
     kept.poll().await?;
     kept.agree("nothing yet", None).await?;
     for (step, text, expected) in BOARD_STEPS {
@@ -728,6 +769,70 @@ async fn it_keeps_a_structure_four_levels_deep_as_its_rule_means_it() -> Result<
                 "the card's path is the board, its list and the card"
             );
         }
+    }
+    Ok(())
+}
+
+/// A page that places the value of another shaped rule, a call: the
+/// callee's lists stand in the page, kept by the page's levels.
+const CALLED: &str = r#"
+(claim (:board/name text) :app.board/name)
+(claim (:board/open boolean) :app.board/open)
+(claim (:list/board entity) :app.list/board)
+(claim (:list/name text) :app.list/name)
+(claim (:board/lists any) :app.board/lists)
+(claim (:board/page any) :app.board/page)
+(rule (?b :board/lists {:lists (... {:name ?ln} key: ?l by: ?ln)})
+  (?b :board/open true)
+  (?l :list/board ?b) (?l :list/name ?ln))
+(rule (?b :board/page {:title ?bn :lists ?lists})
+  (?b :board/name ?bn)
+  (?b :board/lists {:lists ?lists}))
+"#;
+
+/// The page through its callee's answer and its absence: a part with no
+/// answer leaves the page with none (§3.4), and a part with no rows
+/// leaves it with an empty one.
+const CALLED_STEPS: [(&str, &str, Option<&str>); 5] = [
+    (
+        "named and not open: the part has no answer, nor has the page",
+        r#"(assert (b:1 :board/name "Home"))"#,
+        None,
+    ),
+    (
+        "opened with no lists",
+        r#"(assert (b:1 :board/open true))"#,
+        Some(r#"{:title "Home" :lists []}"#),
+    ),
+    (
+        "a list",
+        r#"(assert (l:1 :list/board b:1 :list/name "To do"))"#,
+        Some(r#"{:title "Home" :lists [{:name "To do"}]}"#),
+    ),
+    (
+        "renamed",
+        r#"(assert (b:1 :board/name "Work"))"#,
+        Some(r#"{:title "Work" :lists [{:name "To do"}]}"#),
+    ),
+    (
+        "closed: the part goes, and the page with it",
+        r#"(assert (b:1 :board/open false))"#,
+        None,
+    ),
+];
+
+#[dialog_common::test]
+async fn it_keeps_a_page_that_calls_another_rule_as_its_rule_means_it() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let main = repo.branch("main").open().perform(&env).await?;
+    let stack = main.stack().perform(&env).await?;
+    let mut kept = Kept::open(stack, CALLED, "(select (b:1 :board/page ?v))", &env).await?;
+    kept.poll().await?;
+    kept.agree("nothing yet", None).await?;
+    for (step, text, expected) in CALLED_STEPS {
+        kept.change(text).await?;
+        kept.agree(step, expected).await?;
     }
     Ok(())
 }

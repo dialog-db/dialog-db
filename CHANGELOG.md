@@ -32,8 +32,19 @@ What this changes for you:
 
 - A `deduce` or `rule` of one relation whose value holds a repeat is no
   longer refused. Staging it does nothing and says `Did::Shaped`: nothing
-  of it is written to the branch, and a select of its relation finds no
-  rows yet.
+  of it is written to the branch.
+- A select of its value, `(select (b:1 :board/view ?v))`, `(select (?b
+  :board/view {:name ?n}))`, compiles to `Step::Subscribed`. It answers
+  the fold of a new subscription's first frame, one row per subject whose
+  value the pattern matches (a record pattern asks for the fields it
+  names). `Subscription::leveled` keeps the same select as a
+  subscription.
+- A rule that reads another shaped rule's value and places it whole in
+  its own, `(rule (?b :board/page {:lists ?l}) (?b :board/lists {:lists
+  ?l}))`, is a call: the callee's shape and premises are put in. Where
+  the callee has no answer, the caller has none. Any other read or write
+  of a shaped relation, a read for a filter among them, is refused as
+  unsupported: nothing of a shaped rule is stored for it to read.
 - New: `view::shape` (`Shaped`, `Shape`, `Part`, `ValueHost`,
   `ShapeError`), `Leveled::over` and `Lowered`, which keep any structure
   whose levels are laid out as lines, and `Layered`, what a level's

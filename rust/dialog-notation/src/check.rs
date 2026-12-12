@@ -225,7 +225,7 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
     let mut failed: BTreeSet<usize> = BTreeSet::new();
     for (tree, origin) in analysis.analyzed.iter().zip(&analysis.origin) {
         let tree = described(tree, &checked.written, *origin);
-        let compiled = crate::compile::compiled(&tree, trial.policies());
+        let compiled = compiled_under(&tree, &mut trial);
         let shown = tree.to_string();
         analyzed.push(tree);
         match compiled {
@@ -262,6 +262,36 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
         *analyzer = trial;
     }
     checked
+}
+
+/// The steps `tree` compiles to under `analyzer`. A select of a shaped
+/// rule's value is its subscription, and any other read or write of one
+/// is refused: nothing of a shaped rule is stored for it to read. A
+/// shaped rule is kept by `analyzer`, for the selects after it.
+fn compiled_under(tree: &Syntax, analyzer: &mut Analyzer) -> Result<Vec<Step>, Error> {
+    if let Some(subscription) = crate::view::shape::Subscription::of(tree, analyzer.shapes()) {
+        return Ok(vec![Step::Subscribed(Box::new(subscription))]);
+    }
+    let steps = crate::compile::compiled_with(tree, analyzer.policies(), analyzer.shapes())?;
+    let mut shaped = steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Shaped(shaped) => Some(shaped),
+            _ => None,
+        })
+        .peekable();
+    if shaped.peek().is_none()
+        && let Some(relation) = crate::view::shape::reads(tree, analyzer.shapes())
+    {
+        return Err(Error::Unsupported(format!(
+            "{relation} is kept as a shape, its value structured: a select reads it alone, \
+             `(select (?s :rel ?value))`, and no rule reads or writes it yet"
+        )));
+    }
+    for shaped in shaped {
+        analyzer.keep_shape(shaped);
+    }
+    Ok(steps)
 }
 
 /// What the compiler refuses of the rule `shown`, which came of the tree
@@ -313,7 +343,7 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
         let tree = described(tree, &checked.written, *origin);
         // The analyzer refused what no rule may write, so the tree is
         // compiled as `check` compiles it, and a refusal is said alike.
-        match crate::compile::compiled(&tree, analyzer.policies()) {
+        match compiled_under(&tree, analyzer) {
             Ok(steps) => compiled.push((*origin, tree, steps)),
             Err(error) => {
                 refused.insert(*origin);
@@ -335,6 +365,16 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
             vec![Segment::Item(origin)],
             error,
         ));
+    }
+    // A shaped rule of a form refused is not kept for the selects after.
+    for (origin, _, steps) in &compiled {
+        if refused.contains(origin) {
+            for step in steps {
+                if let Step::Shaped(shaped) = step {
+                    analyzer.forget_shape(&shaped.name);
+                }
+            }
+        }
     }
     for (origin, tree, steps) in compiled {
         if refused.contains(&origin) {

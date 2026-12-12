@@ -132,6 +132,12 @@ pub enum LiveError {
     /// A view could not be lowered to the engine's nested folds.
     #[error(transparent)]
     Lower(#[from] crate::view::lower::LowerError),
+    /// A frame the mount did not take.
+    #[error(transparent)]
+    Mount(#[from] crate::view::mount::MountError),
+    /// Edits a value host did not take.
+    #[error(transparent)]
+    Host(#[from] crate::view::shape::HostError),
 }
 
 /// A branch the notation's selections and views are kept on, read alone

@@ -86,6 +86,10 @@ pub enum Step {
     /// (`design/views/differential-subscriptions.md`). Nothing of it is
     /// written to a branch.
     Shaped(Box<crate::view::shape::Shaped>),
+    /// A select of a shaped rule's value: answered by folding the first
+    /// frame of its subscription, and kept by the same levels. Nothing of
+    /// it is written.
+    Subscribed(Box<crate::view::shape::Subscription>),
     /// A query asked: the Dialog-DB queries its rows come from, and how
     /// they are put together into its answers. Nothing of it is written.
     Select(Box<crate::select::Selection>),
@@ -1145,11 +1149,21 @@ pub(crate) fn compiled(
     form: &Syntax,
     policies: &crate::view::policy::Policies,
 ) -> Result<Vec<Step>, Error> {
+    compiled_with(form, policies, &crate::phase::compile::Shapes::new())
+}
+
+/// [`compiled`], a primitive rule that places the value of a rule of
+/// `shapes` in its own a call of it.
+pub(crate) fn compiled_with(
+    form: &Syntax,
+    policies: &crate::view::policy::Policies,
+    shapes: &crate::phase::compile::Shapes,
+) -> Result<Vec<Step>, Error> {
     // A primitive `deduce` or `induce`, the form the way down gives and
     // one a document may write, is compiled by the phase that compiles
     // the primitive forms.
     if matches!(form.applies(), Some("deduce" | "induce")) {
-        return crate::phase::compile::compiled(form);
+        return crate::phase::compile::compiled_with(form, shapes);
     }
     // A query whose answer is markup is laid out in layers, each a query
     // of its own, and maintained where it is rendered: nothing of it is
