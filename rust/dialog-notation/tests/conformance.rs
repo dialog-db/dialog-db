@@ -341,6 +341,42 @@ const BOARD_STEPS: [(&str, &str, &str); 10] = [
 /// The step of [`BOARD_STEPS`] that removes a card with its items.
 const CARD_REMOVED: &str = "a card removed with what is under it";
 
+/// The edits of each step of [`BOARD_STEPS`], in the change notation
+/// (`Shaped::said`): a change touches the rows it changes and no other;
+/// a reorder moves a row and sets what changed in it; a card that goes,
+/// or moves, takes what is under it with it in one edit.
+const BOARD_EDITS: [&[&str]; 10] = [
+    &[
+        r#"(set [:name] "Home")"#,
+        r#"(add [:lists (... l:todo)] {:name "To do"} :after nil)"#,
+        r#"(add [:lists (... l:todo) :cards (... c:1)] {:title "Milk"} :after nil)"#,
+        r#"(add [:lists (... l:todo) :cards (... c:1) :items (... i:1)] {:text "2 L" :done false} :after nil)"#,
+        r#"(add [:lists (... l:todo) :cards (... c:1) :tags (... g:1)] {:tag "shop"} :after nil)"#,
+    ],
+    &[
+        r#"(add [:lists (... l:todo) :cards (... c:1) :items (... i:2)] {:text "eggs" :done false} :after i:1)"#,
+    ],
+    &[
+        r#"(move [:lists (... l:todo) :cards (... c:1) :items (... i:1)] :after i:2)"#,
+        r#"(set [:lists (... l:todo) :cards (... c:1) :items (... i:1) :text] "milk 2 L")"#,
+    ],
+    &[r#"(set [:lists (... l:todo) :cards (... c:1) :items (... i:1) :done] true)"#],
+    &[
+        r#"(move [:lists (... l:todo) :cards (... c:1) :items (... i:1)] :after nil)"#,
+        r#"(move [:lists (... l:todo) :cards (... c:1) :items (... i:2)] :after i:1)"#,
+        r#"(add [:lists (... l:todo) :cards (... c:1) :items (... i:3)] {:text "m tea" :done false} :after i:1)"#,
+        r#"(set [:lists (... l:todo) :cards (... c:1) :items (... i:1) :text] "a milk")"#,
+        r#"(set [:lists (... l:todo) :cards (... c:1) :items (... i:2) :text] "z eggs")"#,
+    ],
+    &["(remove [:lists (... l:todo) :cards (... c:1) :tags (... g:1)])"],
+    &[r#"(add [:lists (... l:done)] {:name "Done"} :after nil)"#],
+    &[
+        "(move [:lists (... l:todo) :cards (... c:1)] [:lists (... l:done) :cards (... c:1)] :after nil)",
+    ],
+    &["(remove [:lists (... l:done) :cards (... c:1)])"],
+    &[r#"(set [:name] "Work")"#],
+];
+
 /// The value `text` writes, as the notation reads it.
 fn written(text: &str) -> Result<Syntax> {
     let [value] = <[Syntax; 1]>::try_from(parse(text)?)
@@ -927,37 +963,14 @@ async fn it_keeps_a_structure_four_levels_deep_as_its_rule_means_it() -> Result<
     let mut kept = Kept::open(stack, BOARDS, "(select (b:1 :board/view ?v))", &env).await?;
     kept.poll().await?;
     kept.agree("nothing yet", None).await?;
-    for (step, text, expected) in BOARD_STEPS {
+    for ((step, text, expected), said) in BOARD_STEPS.into_iter().zip(BOARD_EDITS) {
         let edits = kept.change(text).await?;
         kept.agree(step, Some(expected)).await?;
-        // A card that goes takes its items and tags with it: one edit.
-        if step == CARD_REMOVED {
-            let [Edit::Remove { path }] = edits.as_slice() else {
-                bail!("{step}: a card removed is one remove, and the edits are {edits:?}");
-            };
-            assert_eq!(
-                path.len(),
-                3,
-                "the card's path is the board, its list and the card"
-            );
-        }
-        // A rename past a sibling changes the order alone: the item is
-        // set and moved, and stays the row it was.
-        if step == ITEM_REORDERED {
-            let [Edit::Move { from, to, after }, Edit::Set { path, .. }] = edits.as_slice() else {
-                bail!("{step}: a reorder is a move and a set, and the edits are {edits:?}");
-            };
-            assert_eq!(from, to, "the item stays where its parents are");
-            assert_eq!(from, path, "the item moved is the item set");
-            assert!(after.is_some(), "the item goes after its sibling");
-        }
-        // A card moved to another list goes with its items and tags.
-        if step == CARD_MOVED {
-            let [Edit::Move { from, to, .. }] = edits.as_slice() else {
-                bail!("{step}: a card moved is one move, and the edits are {edits:?}");
-            };
-            assert_ne!(from, to, "the card moves to another list");
-        }
+        let written: Vec<String> = edits
+            .iter()
+            .flat_map(|edit| kept.subscription.shaped.said(edit))
+            .collect();
+        assert_eq!(written, said, "{step}: the edits are {edits:?}");
     }
     Ok(())
 }

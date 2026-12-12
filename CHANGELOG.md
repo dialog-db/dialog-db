@@ -101,6 +101,9 @@ What this changes for you:
   writes (`?title[call1]`), so a caller's `?title-call1` stays its own.
 - `view::Places::shaped` gives the places of a shaped `{:html …}`
   value, so `HtmlMount` keeps it.
+- New: `Shaped::said` writes an edit in the change notation, `(set
+  [:lists (... l:1) :name] "To do")`, `(add …)`, `(remove …)`, `(move
+  …)`, for tests, logs and a person.
 
 Why: a select's value and a subscription's changes to it are one thing,
 and the change is derived from the rule's shape, never by diffing two

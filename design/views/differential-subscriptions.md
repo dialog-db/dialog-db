@@ -114,6 +114,13 @@ hole, or as one `set` of a record path with a partial record,
 `(set [:items (... item:a)] {:title "Rye"})`. The notation is for tests,
 for logs and for a person; hosts take `Edit`s.
 
+Built: `Shaped::said` writes an `Edit` so, one `set` per hole in the
+order the row shows them; a move within the same parent is written
+`(move PATH :after K)` and one to another parent `(move FROM TO :after
+K)`; the root's key is not written, and its first frame is its `set`s.
+`tests/conformance.rs` pins example (i)'s edits, every step, in this
+notation.
+
 ### Three worked examples
 
 **(i) A structure that is not markup, three levels deep with siblings.**
@@ -252,10 +259,10 @@ After each change:
 | Change | Edits | Touches |
 |---|---|---|
 | `(assert (i:2 :item/card c:1 :item/text "eggs" :item/done false))` | `(add [:lists (... l:todo) :cards (... c:1) :items (... i:2)] {:text "eggs" :done false} :after i:1)` (`"2 L"` sorts before `"eggs"`) | one row at depth 3 |
-| `(assert (i:1 :item/text "milk 2 L"))` | `(set [… :items (... i:1) :text] "milk 2 L")`, `(move [… :items (... i:1)] :after i:2)` | one row, same identity |
+| `(assert (i:1 :item/text "milk 2 L"))` | `(move [… :items (... i:1)] :after i:2)`, `(set [… :items (... i:1) :text] "milk 2 L")` | one row, same identity |
 | `(assert (i:1 :item/done true))` | `(set [:lists (... l:todo) :cards (... c:1) :items (... i:1) :done] true)` | one field at depth 3 |
 | `(retract (g:1 :tag/card c:1))` | `(remove [:lists (... l:todo) :cards (... c:1) :tags (... g:1)])` | the sibling repeat only |
-| `(assert (c:1 :card/list l:done))` | `(remove [… (... l:todo) :cards (... c:1)])` then `(add [… (... l:done) :cards (... c:1)] {…whole card…})`; a `move` across parents once identity is kept apart from the parent path (§3.1) | one card subtree |
+| `(assert (c:1 :card/list l:done))` | `(move [:lists (... l:todo) :cards (... c:1)] [:lists (... l:done) :cards (... c:1)] :after nil)`: the card goes with its items and tags | one card subtree |
 | `(retract (c:1 :card/list l:todo))` | `(remove [:lists (... l:todo) :cards (... c:1)])`: its items and tags go with it, with no edit of their own | one card subtree |
 
 A change at depth 3 touches only that row: the level of items is the only

@@ -41,6 +41,8 @@ use super::plan::{Condition, Layer, Layered, Why};
 use crate::Error;
 use crate::syntax::{Parameters, Syntax};
 
+mod said;
+
 /// The static shape of a value, as its rule's text spells it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
