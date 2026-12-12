@@ -45,8 +45,8 @@ use parking_lot::{Mutex, RwLock};
 
 use super::durable::{Durables, Pinned, claims, standing};
 use crate::placement::{
-    LayerDeclaration, LayerType, Layers, channel_name, control_layer, declarations, durable_name,
-    layer_type_attr, memory_layer, scheme, session_layer,
+    LayerDeclaration, LayerType, Layers, alias_name, channel_name, control_layer, declarations,
+    durable_name, layer_type_attr, memory_layer, scheme, session_layer,
 };
 use crate::{Branch, Channel, CommitError, Ephemeral, Revision, TreeEnv, TreeReference};
 
@@ -360,7 +360,7 @@ impl Layout {
         let (memory, own, control) = (memory_layer(), session_layer(), control_layer());
         let mut wanted = Vec::with_capacity(resolved.len());
         for (layer, kind) in resolved {
-            if let Err(error) = crate::placement::alias_name(&layer, kind) {
+            if let Err(error) = alias_name(&layer, kind) {
                 if strict {
                     return Err(error);
                 }

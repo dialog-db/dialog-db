@@ -14,8 +14,8 @@
 //! - **A send as data.** A send's entity is derived in its `:when`
 //!   ([`super::claim::invocation`]); where that derivation is all a
 //!   write's premises are and it derives from constants alone, the
-//!   entity is worked out here, as `entity/derive` works it out
-//!   (`crate::compile`, `(:id …)`), and the write is made once, as any
+//!   entity is worked out here by the engine's own `entity/from`
+//!   (`dialog_query::formula::entity::record`), and the write is made once, as any
 //!   write of data is: a rule of no fact premise would never be woken.
 
 use std::collections::BTreeMap;
@@ -646,11 +646,13 @@ mod tests {
     use super::*;
     use crate::parse::parse;
 
-    /// The engine's `entity/from` names the entity the notation derived
-    /// before it, `(:id entity.from …)` through `entity/derive`, so an
-    /// invocation and a record derived before name the same entity now.
+    /// The notation and the engine derive one entity from one record: a
+    /// send's invocation worked out here, `(:id entity.from …)` of the
+    /// same parts, and the engine's `entity/from` a rule runs
+    /// (`dialog_query::formula::entity::record`) name the same entity, so
+    /// a command the host sends and a rule that reads it agree.
     #[dialog_common::test]
-    fn it_derives_the_entity_the_notation_derived_before() -> Result<(), Error> {
+    fn it_derives_one_entity_in_the_notation_and_the_engine() -> Result<(), Error> {
         for (record, parts) in [
             (
                 "{:relation :demo.grocery/toggle :payload {:item item:1}}",
@@ -671,13 +673,18 @@ mod tests {
                 name: "entity/from".into(),
                 output: Syntax::Variable("e".into()),
             };
-            let now = derived(&premise)?.expect("an entity from constants");
-            let before = parse(&format!("(:id entity.from {parts} is: ?e)"))?.remove(0);
-            let primitive::Premise::Formula(before) = primitive::premise(&before)? else {
+            let sent = derived(&premise)?.expect("an entity from constants");
+            let engine = crate::compile::value(&primitive::term(&parse(record)?.remove(0))?, None)?
+                .as_ref()
+                .and_then(dialog_query::formula::entity::record)
+                .expect("the engine's entity of a record");
+            assert_eq!(sent, engine, "{record}: a send and the engine");
+            let id = parse(&format!("(:id entity.from {parts} is: ?e)"))?.remove(0);
+            let primitive::Premise::Formula(id) = primitive::premise(&id)? else {
                 panic!("{record}: a formula");
             };
-            let before = crate::compile::derived(&before)?.expect("an entity from constants");
-            assert_eq!(now, before, "{record}");
+            let id = crate::compile::derived(&id)?.expect("an entity from constants");
+            assert_eq!(id, engine, "{record}: (:id entity.from …) and the engine");
         }
         Ok(())
     }
