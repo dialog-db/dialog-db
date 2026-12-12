@@ -97,6 +97,14 @@ impl Analyzer {
     /// template, each posting its command
     /// (`design/views/event-bindings.md`).
     ///
+    /// A handler that reads its event, `:onchange (:todo/rename! {:title
+    /// .target.value})`, or says what the page does with it,
+    /// `{:assert (…) :prevent-default true}`, has a meaning only here:
+    /// the markup a view's rules compute as a value leaves it out, so on
+    /// that path the element binds no event, and nothing says so. Read a
+    /// view whose handlers read their events through the plan this gives
+    /// (`design/views/direction.md`, "Debt: two rendering paths").
+    ///
     /// ```no_run
     /// # fn main() -> Result<(), dialog_notation::Error> {
     /// use dialog_notation::{Analyzer, Step, check};

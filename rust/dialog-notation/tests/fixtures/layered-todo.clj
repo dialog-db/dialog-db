@@ -3,8 +3,6 @@
 ; on it is a view below; the host mounts `:todo/page` and sends back the
 ; handlers its controls hold.
 
-; ---- Layers ----
-
 ; Every layer here is a real memory layer of the repository. Base is the
 ; primary, `memory:`. Each layer created at run time is a durable named
 ; memory layer, `memory:<name>`: the engine builds one once the primary
@@ -32,19 +30,16 @@
 (assert (memory: :layer/label "Base" :layer/rank 0))
 (assert (cfg:sidebar :sidebar/at {"r1000" :memory}))
 
-; ---- Commands ----
-
 ; What the page's controls send. Each names the layer or the todo it is
 ; about, and nothing of where it is written: the rules below route it.
-(command (:todo/create-layer! {:layer entity :label text}) :app.todo/create-layer)
+(command (:todo/create-layer! {:name text}) :app.todo/create-layer)
 (command (:todo/raise-layer! {:layer entity}) :app.todo/raise-layer)
 (command (:todo/lower-layer! {:layer entity}) :app.todo/lower-layer)
 (command (:todo/select-layer! {:layer entity}) :app.todo/select-layer)
 (command (:todo/hide-layer! {:layer entity :hidden boolean}) :app.todo/hide-layer)
+(command (:todo/add! {:title text :at float}) :app.todo/add)
 (command (:todo/rename! {:item entity :title text}) :app.todo/rename)
 (command (:todo/check! {:item entity :done boolean}) :app.todo/check)
-
-; ---- The layer catalog ----
 
 ; The highest rank any layer has.
 (concept (cfg:sidebar :sidebar/top {:rank (max ?rank)})
@@ -56,10 +51,16 @@
   (?other :layer/rank ?rank)
   (?rank < ?mine))
 
-; A new layer is declared, so the engine builds it, and placed on top.
-(assert* [(?layer :layer/type :branch :layer/label ?label :layer/rank ?rank)
+; A new layer is the memory layer of the name typed, `memory:<name>`,
+; labelled with it, declared, so the engine builds it, and placed on top.
+; A name that is a layer already creates nothing, and neither does one no
+; layer can have (`layer/memory`): empty, which is Base's, with a space,
+; or shaped like a path.
+(assert* [(?layer :layer/type :branch :layer/label ?name :layer/rank ?rank)
           (cfg:sidebar :sidebar/at {?key ?layer})]
-  (_ :todo/create-layer! {:layer ?layer :label ?label})
+  (_ :todo/create-layer! {:name ?name})
+  ({:name ?name} layer/memory ?layer)
+  (unless (?layer :layer/rank _))
   (cfg:sidebar :sidebar/top {:rank ?top})
   ({:of ?top :with 1} math/sum ?rank)
   ({:of ?rank :with 1000} math/sum ?place)
@@ -98,8 +99,6 @@
   (?layer :layer/hidden true)
   (?visible = false))
 
-; ---- Where edits go ----
-
 (assert (cfg:sidebar :sidebar/destination ?layer)
   (_ :todo/select-layer! {:layer ?layer}))
 
@@ -122,6 +121,14 @@
   (?layer != ?editing)
   (?on = false))
 
+; A todo added is a new entity, named by its title and the time it was
+; added at, the event's `.timeStamp`, so adding one title twice adds two
+; todos; its title is written into the layer edits go to.
+(assert (?todo :todo/title ?title :in ?layer)
+  (_ :todo/add! {:title ?title :at ?at})
+  ({:title ?title :at ?at} entity/from ?todo)
+  (cfg:sidebar :sidebar/editing {:layer ?layer}))
+
 ; Renaming a todo writes its title into the layer edits go to; a todo
 ; no layer has a title for yet is added so. Checking one writes its
 ; completion there.
@@ -131,8 +138,6 @@
 (assert (?todo :todo/done ?done :in ?layer)
   (_ :todo/check! {:item ?todo :done ?done})
   (cfg:sidebar :sidebar/editing {:layer ?layer}))
-
-; ---- Composition ----
 
 ; Per field, the value of the highest-ranked shown layer that has one,
 ; with the layer it came from. Title and completion are elected apart,
@@ -155,10 +160,9 @@
   (unless (?todo :todo/completed _))
   (?done = false))
 
-; ---- Views ----
-
 ; The sidebar: every layer, hidden ones too, top first. Each says
-; whether it is shown, which one edits go to, and moves up or down.
+; whether it is shown, which one edits go to, and moves up or down. Below
+; them, a form names a new layer.
 (view (cfg:sidebar :todo/sidebar {:html ?html})
   (cfg:sidebar :sidebar/top _)
   (cfg:sidebar :sidebar/at {?key ?layer})
@@ -185,10 +189,17 @@
                         "Up"]
                       [:button {:class "lower" :aria-label "Move down"
                                 :onclick (:todo/lower-layer! {:layer ?layer})}
-                        "Down"]])]]))
+                        "Down"]])]
+             [:form {:class "create-layer"
+                     :onsubmit {:assert (:todo/create-layer!
+                                          {:name .currentTarget.elements.name.value})
+                                :prevent-default true}}
+               [:input {:name "name" :aria-label "New layer"}]
+               [:button {:type "submit"} "Add layer"]]]))
 
-; The todos: each title, with the label of the layer it came from, and
-; whether it is done, which may come from another layer.
+; The todos: each title, typed over to rename it, with the label of the
+; layer it came from, and whether it is done, which may come from another
+; layer. Above them, a form adds one.
 (view (cfg:sidebar :todo/list {:html ?html})
   (cfg:sidebar :sidebar/top _)
   (?todo :todo/visible-title {:layer ?layer :title ?title})
@@ -197,20 +208,21 @@
   (?layer :layer/label ?label)
   (?html = [:section {:class "todos"}
              [:h2 "Todos"]
-             [:p {:class "hint"}
-               "A handler cannot yet read what is typed, so a title or a new layer's name is "
-               "sent as a command: "
-               [:code "(:todo/rename! {:item todo:milk :title \"Milk\"})"]
-               " adds or renames a todo in the layer edits go to; "
-               [:code "(:todo/create-layer! {:layer memory:draft :label \"Draft\"})"]
-               " puts a new layer on top."]
+             [:form {:class "add"
+                     :onsubmit {:assert (:todo/add!
+                                          {:title .currentTarget.elements.title.value
+                                           :at .timeStamp})
+                                :prevent-default true}}
+               [:input {:name "title" :aria-label "New todo"}]
+               [:button {:type "submit"} "Add"]]
              [:ul {:class "todo-list" :style "padding: 0; list-style: none;"}
                (... [:li {:class "todo" :data-item ?todo :data-done ?done
                           :style "display: flex; gap: .5rem; align-items: center; padding: .4rem 0;"}
                       [:input {:type "checkbox" :class "done" :aria-label "Done"
                                :checked ?done
                                :onchange (:todo/check! {:item ?todo :done ?undone})}]
-                      [:span {:class "title"} ?title]
+                      [:input {:class "title" :aria-label "Title" :value ?title
+                               :onchange (:todo/rename! {:item ?todo :title .target.value})}]
                       [:code {:class "item" :style "font-size: .75em; color: #6b736b;"} ?todo]
                       [:span {:class "source" :data-layer ?layer
                               :style "font-size: .8em; padding: .1rem .4rem; border-radius: .3rem; background: #e3e7dc;"} ?label]])]]))

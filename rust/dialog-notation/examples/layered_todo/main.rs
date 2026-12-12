@@ -6,13 +6,15 @@
 //! # then open http://127.0.0.1:8796/
 //! ```
 //!
-//! The server is a generic host of a notebook whose page is its views
-//! (`host.rs`): it keeps every view the document selects standing on a
-//! stack, draws each one's markup with `dialog-html`'s wire host, and
-//! sends the page the ops. The page (`index.html`) applies them with
-//! `dialog-html`'s applier (`dialog_html::wire::APPLIER`) and sends back
-//! a `Fired` for each control used; the host turns it into the send the
-//! control's handler holds. Neither knows what the notebook is about.
+//! The server is a generic host of a notebook whose page is a view
+//! (`host.rs`): it keeps the view the document selects standing on a
+//! stack, as the engine maintains it, and streams the page the ops of
+//! each change. The page (`index.html`) applies them with `dialog-html`'s
+//! applier (`dialog_html::wire::APPLIER`) and sends back a `Fired` for
+//! each control used, with what the control's binding reads off the event:
+//! the text typed into a field, whether a box is ticked. The host builds
+//! the command the binding posts and sends it. Neither knows what the
+//! notebook is about.
 //!
 //! The repository is kept on the filesystem, under `TODO_DIR`, or
 //! `dialog-layered-todo` in the system's temporary directory; the
@@ -21,11 +23,9 @@
 //! document is installed the first time a directory is used, and only
 //! read after. `TODO_PORT` picks another port.
 //!
-//! A handler in a view cannot read what was typed into a field yet (the
-//! named event declaration of `design/views/event-bindings.md`, §1, is
-//! not built), so the page also has a command field, which sends what is
-//! typed into it as notation, checked against the notebook as any send
-//! is: that is how a todo gets a title and a layer a name.
+//! The page also has a field that sends what is typed into it as
+//! notation, checked against the notebook as any send is: a way to look
+//! into a running notebook, which nothing on the page needs.
 
 #[cfg(target_arch = "wasm32")]
 fn main() {}
@@ -45,6 +45,7 @@ mod store;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
+    use std::collections::HashMap;
     use std::path::PathBuf;
 
     use anyhow::{Context, Result};
@@ -59,25 +60,34 @@ mod native {
     use serde_json::{Value as JsonValue, json};
     use tokio::sync::{mpsc, oneshot};
 
-    use super::host::{Frame, Host};
+    use super::host::{Host, Since};
 
     /// The notebook this example hosts. The host reads nothing else of it.
     const DOCUMENT: &str = include_str!("../../tests/fixtures/layered-todo.clj");
 
-    /// What the page asks of the notebook.
-    enum Ask {
-        /// The page as drawn now.
-        Frame,
-        /// A control was used on the page drawn in `generation`.
-        Fired { generation: u64, fired: Fired },
-        /// Notation typed into the command field.
-        Send(String),
+    /// Where a page stands in the stream: the stream's nonce, and how many
+    /// of its ops it applied.
+    #[derive(Clone, Copy)]
+    struct At {
+        nonce: u64,
+        after: usize,
     }
 
-    type Request = (Ask, oneshot::Sender<Result<Frame>>);
+    /// What the page asks of the notebook. Each is answered with the ops
+    /// the page applies next.
+    enum Ask {
+        /// Nothing but those ops.
+        Since(At),
+        /// A control was used.
+        Fired(At, Fired),
+        /// Notation typed into the page's field.
+        Send(At, String),
+    }
 
-    fn frame(frame: &Frame) -> Result<JsonValue> {
-        Ok(json!({ "generation": frame.generation, "ops": serde_json::to_value(&frame.ops)? }))
+    type Request = (Ask, oneshot::Sender<(Since, Option<String>)>);
+
+    fn since(since: &Since) -> JsonValue {
+        json!({ "nonce": since.nonce, "from": since.from, "ops": since.ops })
     }
 
     async fn ask(queue: &mpsc::Sender<Request>, asked: Ask) -> Response {
@@ -86,58 +96,67 @@ mod native {
             return (StatusCode::SERVICE_UNAVAILABLE, "the notebook stopped").into_response();
         }
         match receive.await {
-            Ok(Ok(drawn)) => match frame(&drawn) {
-                Ok(body) => Json(body).into_response(),
-                Err(error) => {
-                    (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response()
-                }
-            },
-            Ok(Err(error)) => (StatusCode::BAD_REQUEST, format!("{error:#}")).into_response(),
+            // Refused: the page is told why, and given the ops that put it
+            // back as the notebook holds it, so a box it ticked is
+            // unticked again.
+            Ok((answered, Some(refused))) => (
+                StatusCode::CONFLICT,
+                Json(json!({ "refused": refused, "since": since(&answered) })),
+            )
+                .into_response(),
+            Ok((answered, None)) if answered.ops.is_empty() => {
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Ok((answered, None)) => Json(since(&answered)).into_response(),
             Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "the notebook stopped").into_response(),
         }
     }
 
-    /// The page drawn now, or nothing where it is still the generation
-    /// the page has.
-    async fn current(
-        State(queue): State<mpsc::Sender<Request>>,
-        Query(after): Query<std::collections::HashMap<String, String>>,
-    ) -> Response {
-        let response = ask(&queue, Ask::Frame).await;
-        let Some(seen) = after.get("after").and_then(|seen| seen.parse::<u64>().ok()) else {
-            return response;
+    /// Where a page stands, as its request says: a page that says nothing
+    /// holds nothing.
+    fn at(input: &HashMap<String, JsonValue>) -> At {
+        let number = |name: &str| {
+            input.get(name).and_then(|value| match value {
+                JsonValue::Number(number) => number.as_u64(),
+                JsonValue::String(text) => text.parse().ok(),
+                _ => None,
+            })
         };
-        // A page polling for change is told only of a newer drawing.
-        let (parts, body) = response.into_parts();
-        let bytes = match axum::body::to_bytes(body, usize::MAX).await {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                return (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response();
-            }
-        };
-        let generation = serde_json::from_slice::<JsonValue>(&bytes)
-            .ok()
-            .and_then(|drawn| drawn["generation"].as_u64());
-        if generation == Some(seen) {
-            return StatusCode::NO_CONTENT.into_response();
+        At {
+            nonce: number("nonce").unwrap_or_default(),
+            after: number("after").unwrap_or_default() as usize,
         }
-        Response::from_parts(parts, axum::body::Body::from(bytes))
+    }
+
+    async fn ops(
+        State(queue): State<mpsc::Sender<Request>>,
+        Query(input): Query<HashMap<String, JsonValue>>,
+    ) -> Response {
+        ask(&queue, Ask::Since(at(&input))).await
     }
 
     async fn fired(
         State(queue): State<mpsc::Sender<Request>>,
-        Json(input): Json<JsonValue>,
+        Json(input): Json<HashMap<String, JsonValue>>,
     ) -> Response {
-        let generation = input["generation"].as_u64();
-        let fired = serde_json::from_value::<Fired>(input["fired"].clone());
-        match (generation, fired) {
-            (Some(generation), Ok(fired)) => ask(&queue, Ask::Fired { generation, fired }).await,
-            _ => (StatusCode::BAD_REQUEST, "expected {generation, fired}").into_response(),
+        match input
+            .get("fired")
+            .map(|fired| serde_json::from_value::<Fired>(fired.clone()))
+        {
+            Some(Ok(fired)) => ask(&queue, Ask::Fired(at(&input), fired)).await,
+            Some(Err(error)) => (StatusCode::BAD_REQUEST, error.to_string()).into_response(),
+            None => (StatusCode::BAD_REQUEST, "expected {nonce, after, fired}").into_response(),
         }
     }
 
-    async fn send(State(queue): State<mpsc::Sender<Request>>, source: String) -> Response {
-        ask(&queue, Ask::Send(source)).await
+    async fn send(
+        State(queue): State<mpsc::Sender<Request>>,
+        Json(input): Json<HashMap<String, JsonValue>>,
+    ) -> Response {
+        match input.get("source").and_then(JsonValue::as_str) {
+            Some(source) => ask(&queue, Ask::Send(at(&input), source.to_string())).await,
+            None => (StatusCode::BAD_REQUEST, "expected {nonce, after, source}").into_response(),
+        }
     }
 
     /// The directory the repository is kept under.
@@ -184,7 +203,7 @@ mod native {
                 }),
             )
             .route("/notebook.clj", get(|| async { DOCUMENT }))
-            .route("/frame", get(current))
+            .route("/ops", get(ops))
             .route("/fired", post(fired))
             .route("/send", post(send))
             .with_state(queue);
@@ -195,12 +214,19 @@ mod native {
         println!("open http://127.0.0.1:{port}/");
         tokio::spawn(async move { axum::serve(listener, routes).await.expect("serve notebook") });
         while let Some((asked, reply)) = inbox.recv().await {
-            let result = match asked {
-                Ask::Frame => Ok(()),
-                Ask::Fired { generation, fired } => host.fire(generation, &fired, &env).await,
-                Ask::Send(source) => host.send(&source, &env).await,
+            let (at, done) = match asked {
+                Ask::Since(at) => (at, Ok(Vec::new())),
+                Ask::Fired(at, fired) => (at, host.fire(at.nonce, &fired, &env).await),
+                Ask::Send(at, source) => (at, host.send(&source, &env).await),
             };
-            let _ = reply.send(result.map(|()| host.frame().clone()));
+            let refused = done.err().map(|error| format!("{error:#}"));
+            // A refused page is sent the stream from its start: what it
+            // shows is put back as the notebook holds it.
+            let answered = match refused {
+                Some(_) => host.since(0, 0),
+                None => host.since(at.nonce, at.after),
+            };
+            let _ = reply.send((answered, refused));
         }
         Ok(())
     }

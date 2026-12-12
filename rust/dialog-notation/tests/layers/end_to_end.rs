@@ -379,7 +379,7 @@ on_both!(
 );
 
 /// The application selects the edit destination with a fact. Changing a
-/// todo in Draft keeps its original title readable from Base, and a
+/// todo in draft keeps its original title readable from Base, and a
 /// standing selection of the composed title follows the layers shown
 /// (`tests/layered_todo.rs` drives the whole of milestone 1's table
 /// through the notebook's rendered page).
@@ -423,7 +423,7 @@ async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
     let first = shown(&watched)?;
     assert_eq!(first.len(), 1, "{first:?}");
     assert!(first[0].contains(r#""Milk""#), "{first:?}");
-    app.write(r#"(:todo/create-layer! {:layer memory:draft :label "Draft"})"#)
+    app.write(r#"(:todo/create-layer! {:name "draft"})"#)
         .await?;
     assert_eq!(
         app.rows("(select (?layer :layer/label ?label))")

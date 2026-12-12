@@ -4,11 +4,12 @@
     <meta charset="utf-8" />
     <title>notebook</title>
     <!--
-      A page for any notebook whose page is its views. What it shows,
-      and every control on it, is the views' markup, drawn by
-      dialog-html's applier from the ops the server sends. The page
-      itself only polls for a newer drawing, sends back each control
-      used, and offers a field for typing notation. It knows nothing of
+      A page for any notebook whose page is a view. What it shows, and
+      every control on it, is the view, drawn by dialog-html's applier
+      from the ops the server streams: each change is the ops of what it
+      changed, so nothing is drawn again and what is being typed stays.
+      The page holds where it stands in the stream, applies only the ops
+      that follow, and sends back each control used. It knows nothing of
       what the notebook is about; its styles are for elements and ARIA
       states alone.
     -->
@@ -16,61 +17,86 @@
       body { font: 15px/1.4 system-ui, sans-serif; margin: 2rem; color: #222; }
       ul, ol { list-style: none; padding: 0; }
       li { padding: 0.25rem 0; display: flex; gap: 0.5rem; align-items: center; }
-      button { font: inherit; }
+      button, input { font: inherit; }
       button[aria-pressed="true"] { font-weight: bold; background: #234; color: white; }
       code { color: #666; font-size: 0.8em; }
-      form { margin-top: 2rem; display: flex; gap: 0.5rem; }
-      form textarea { flex: 1; font: 13px ui-monospace, monospace; min-height: 3rem; }
       output { display: block; white-space: pre-wrap; color: #a00; font: 13px ui-monospace, monospace; }
+      details { margin-top: 3rem; color: #666; }
+      details form { display: flex; gap: 0.5rem; }
+      details textarea { flex: 1; font: 13px ui-monospace, monospace; min-height: 3rem; }
     </style>
   </head>
   <body>
     <div id="app"></div>
-    <form id="command">
-      <textarea name="source" placeholder="notation to send, checked against the notebook"></textarea>
-      <button type="submit">Send</button>
-    </form>
     <output id="refused"></output>
+    <details>
+      <summary>Send notation (to look into the notebook; nothing on the page needs it)</summary>
+      <form id="command">
+        <textarea name="source"></textarea>
+        <button type="submit">Send</button>
+      </form>
+    </details>
     <script type="module">
       import { mount } from "/applier.js";
 
       const refused = document.getElementById("refused");
-      let generation = 0;
+      // Where the page stands: the stream's nonce, and how many of its
+      // ops it applied. A page that holds nothing is sent every op.
+      let nonce = 0;
+      let after = 0;
+
+      function take(since) {
+        // Ops that start the stream again put the page back; others only
+        // where they follow what it applied. Older or other ops are
+        // never applied.
+        if (since.from === 0) {
+          nonce = since.nonce;
+          after = 0;
+        } else if (since.nonce !== nonce || since.from !== after) {
+          return;
+        }
+        page.apply(since.ops);
+        after += since.ops.length;
+      }
 
       async function answer(response) {
         if (response.status === 204) return;
+        if (response.status === 409) {
+          const said = await response.json();
+          refused.textContent = said.refused;
+          take(said.since);
+          return;
+        }
         if (!response.ok) {
           refused.textContent = await response.text();
           return;
         }
-        const frame = await response.json();
-        if (frame.generation === generation) return;
-        generation = frame.generation;
-        page.apply(frame.ops);
+        take(await response.json());
       }
 
       async function post(path, body) {
         refused.textContent = "";
-        await answer(await fetch(path, { method: "POST", ...body }));
+        await answer(
+          await fetch(path, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ nonce, after, ...body }),
+          }),
+        );
       }
 
-      const page = mount(document.getElementById("app"), (fired) =>
-        post("/fired", {
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ generation, fired }),
-        }),
-      );
+      const page = mount(document.getElementById("app"), (fired) => post("/fired", { fired }));
 
       document.getElementById("command").addEventListener("submit", async (event) => {
         event.preventDefault();
         const field = event.target.elements.source;
-        await post("/send", { body: field.value });
+        await post("/send", { source: field.value });
         if (!refused.textContent) field.value = "";
       });
 
       async function poll() {
         try {
-          await answer(await fetch(`/frame?after=${generation}`));
+          await answer(await fetch(`/ops?nonce=${nonce}&after=${after}`));
         } catch (error) {
           refused.textContent = String(error);
         }
