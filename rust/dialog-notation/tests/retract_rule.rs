@@ -428,10 +428,11 @@ fn in_format_4(rule: &dialog_query::DeductiveRule) -> Result<Vec<u8>> {
 
 /// A rule whose body is stored in an earlier format, 4, as a release
 /// before this one wrote it: encoding the rule again gives other bytes,
-/// so the engine's retraction of the rule, which encodes it, leaves its
-/// body behind, as this pins. `(retract rule:…)` retracts the body as it
-/// is stored, with the rest, so `Branch::upgrade_rules` finds nothing of
-/// the rule to install again.
+/// and still the engine's retraction of the rule withdraws every body
+/// stored for it, the earlier one too, so nothing is left behind, as
+/// this pins. An earlier body that arrives again alone, `(retract
+/// rule:…)` retracts as it is stored, so `Branch::upgrade_rules` finds
+/// nothing of the rule to install again.
 async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
     branch: &Branch,
     operator: &E,
@@ -481,8 +482,9 @@ async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
         "one body, the earlier one: {held:?}"
     );
 
-    // The engine's retraction of the rule, by encoding it, leaves the
-    // earlier body: the bytes it retracts are not the ones stored.
+    // The engine's retraction of the rule withdraws every body stored
+    // for it, the earlier one too, though the bytes it encodes are not
+    // the ones stored: nothing of the rule is left behind.
     branch
         .transact(|transaction| {
             let compiled = compiled.clone();
@@ -490,12 +492,29 @@ async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
         })
         .perform(operator)
         .await?;
+    assert_eq!(
+        stored(&mut analyzer, branch, operator, &rule).await?,
+        Vec::<String>::new(),
+        "the engine's retraction leaves no body behind"
+    );
+
+    // A body in the earlier format that arrives alone, with no index
+    // (a sync cut short), is retracted by `(retract rule:…)` as it is
+    // stored.
+    branch
+        .transact(|transaction| {
+            let earlier = earlier.clone();
+            async move {
+                Ok::<_, dialog_repository::CommitError>(transaction.assert(source(earlier)))
+            }
+        })
+        .perform(operator)
+        .await?;
     let left = stored(&mut analyzer, branch, operator, &rule).await?;
     assert!(
         matches!(left.as_slice(), [only] if only.starts_with("source:")),
-        "the earlier body is left behind: {left:?}"
+        "the earlier body alone: {left:?}"
     );
-
     submit(
         &mut analyzer,
         branch,
@@ -508,9 +527,7 @@ async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
         Vec::<String>::new()
     );
     // Nothing is left for the upgrade to find: it rewrites and installs
-    // nothing, and the rule derives nothing after it. (The engine's own
-    // retraction leaves the earlier body, which the upgrade installs
-    // again; that is the engine's to fix, and tested there.)
+    // nothing, and the rule derives nothing after it.
     let upgraded = branch.upgrade_rules().perform(operator).await?;
     assert!(
         upgraded.rewritten.is_empty() && upgraded.reinstalled.is_empty(),
