@@ -344,6 +344,18 @@ Each of these was decided by the supervising session so that work could proceed.
 | 2026-12-11 | `entity/from` has one derivation, the engine's (`dialog_query::formula::entity`, from the seed and the record's own reference). The notation calls it and keeps no chain of its own. | Keep the notation's earlier chain (seed, sorted keys joined, each value). | The two disagreed after the stacks were merged (14 tests). The engine's is a later, deliberate fix: under the joined-keys chain two records whose text keys split the same words differently named one entity. Two derivations would let a sent command and the rule reading it disagree. Nothing released holds entities derived the old way. |
 | 2026-12-11 | Retracting a rule withdraws every body stored for it, including one an earlier release stored (#974, on `main`). | Leave the earlier-format body behind, as two notation tests expected. | `main` decided this in #974; the notation tests predate it. |
 | 2026-12-11 | Compatibility is owed only to what the v0.5.0 release could store: rule body format 3, the `control:` name, declared session layers and channels. A rule v0.5.0 stored that derived rows there still upgrades and derives the same rows, unless its type admits nothing. Formats 4, 5 and 6 and everything else landed since get no upgrade path. | Carry an upgrade path for every format `main` has held. | Maintainer, 2026-12-11: nothing landed since 0.5 has shipped. Upgrade code and tests for unshipped formats are to be removed, as their own item. |
+| 2026-12-11 | The post-0.5 rule-type corpus (111 format-4 bodies recorded from `main` at 625cb31) and its test are deleted (#1024). The format 4 and 5 decoding code stays until a separate cleanup removes it. | Regenerate the corpus from v0.5.0 in format 3. | v0.5.0 reads up to format 3, so no shipped replica holds any of those bodies. Regenerating is a larger job with its own value; it is not owed by this work. |
+| 2026-12-11 | A view's event handler is written inline with the HTML spelling: `:onchange (:todo/rename! {:item ?t :title .target.value})`, or `{:assert (cmd …) :prevent-default true}` for options. Event paths come from the closed set `dialog-html` reads. The named `(event …)` declaration is stopped. | The named declaration `design/views/event-bindings.md` recorded as decided. | The maintainer chose the inline form on 2026-12-02 (after first leaning to named declarations) and confirmed it on 2026-12-11; the note was never updated. |
+| 2026-12-11 | A change to the data reaches the page as the wire ops for what changed. The page is drawn from nothing only when it loads. | Redraw the whole page per change, as the first milestone 1 draft did. | The maintainer: incremental view maintenance is the point. |
+
+### Release gates
+
+No release has been cut since v0.5.0 (2026-11-19): there is no 0.5.1 and no 0.6. Two things were planned ahead of the notation and are still open, so they gate its release:
+
+- A release from `release/0.5` carrying the format-level refusal (#948, merged there, untagged), so that a v0.5 replica refuses what it cannot read.
+- #959, by which `main` mints format level 1 (open, conflicting).
+
+The notation ships after both, as the following minor release.
 
 ### Which layer a deduced fact is in
 
