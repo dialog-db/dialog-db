@@ -150,6 +150,25 @@ A declaration with one exact layer fixes the destination. A declaration with a v
 | L6 | Explicit layer elector over the variants | Rank by the listed order. With `max`, the rightmost eligible layer with a candidate wins; `min` picks the leftmost. The elected record comes from that layer. |
 | L7 | Subscribe while only memory holds a value. Later create session with a newer value, then retract it. | Bare unstarred read emits memory → session → memory. Starred read gains then loses the session value. A layer outside the eligible set contributes nothing. |
 
+### L0. What a layer is, and when it exists
+
+A layer's name says what kind of layer it is. Nothing else decides it.
+
+| Name | Kind | Exists when | Read before it exists | Write before it exists |
+|---|---|---|---|---|
+| `memory:` | The primary, durable | Always | n/a | n/a |
+| `memory:<name>` | A durable named layer | It is declared in the primary. A declaration made while a stack is live builds the layer at once | Reads as empty | Refused: the whole dispatch fails with `UnboundLayer` and writes nothing |
+| `session:`, `session:<name>` | A local session layer | Its first write, or when the host opens it from Rust | Reads as empty | Creates it |
+| `channel:`, `channel:<name>` | A one-tick channel | Its first write, or when the host opens it from Rust | Reads as empty | Creates it |
+| Any other scheme | No layer | Never | Reads nothing | A rule naming it as a constant is refused at install; named at run time it takes no write |
+
+- **Discovery.** When a session layer or a channel comes to exist, by a write or from Rust, the stack records it as a fact in its own `session:` layer: `(session:<name> dialog.layer/type session:)`, and likewise `channel:`. A query can therefore enumerate the layers that exist. The record is withdrawn when the layer is dropped. A declared memory layer is already discoverable through its declaration in the primary.
+- **No selection.** There is no `active:` alias and no selected layer. `control:` is renamed `channel:`; `Branch::upgrade_rules` renames it in stored rules.
+- **Another writer's move is seen.** When another stack or another handle moves a durable layer (writes into it, so the primary's pointer to it changes), a stack's next read and its subscriptions' next poll use the new pointer. The stack does not wait for a dispatch of its own.
+- **An application's layers are its own data.** The todo notebook keeps its catalog (label, rank, visibility) as ordinary facts and declares a memory layer for each entry, so the layers persist.
+
+Implementation source: #1012 for the model, plus two behaviours of #1004 kept for memory layers (a declaration on a live stack is built; a moved durable pointer is observed). The session and channel declarations of #1004 and the `active:` alias of #994 are removed.
+
 ### L8. A layer obtained from data
 
 ```clojure
@@ -299,3 +318,28 @@ For each accepted read case, compare the current subscription result with a fres
 | Read scope vs. supersession | A session write narrows a multi-layer claim while the visible winner lives in memory. | Test that the memory claim survives. Specify which concurrent claims within the target layer the replacing write supersedes against the existing storage contract. |
 
 Source context: [design journal](https://github.com/dialog-db/dialog-db/blob/design/layer-resolution/design/layer-resolution/journal.md), [layer election implementation](https://github.com/dialog-db/dialog-db/pull/1009), and [star implementation](https://github.com/dialog-db/dialog-db/pull/1020). Later maintainer clarifications in this design discussion govern the examples above.
+
+## 6. Calls made on the maintainer's behalf
+
+Each of these was decided by the supervising session so that work could proceed. Any of them can be overruled; the alternative and its cost are stated so that overruling is cheap.
+
+| Date | Call | Alternative not taken | Why |
+|---|---|---|---|
+| 2026-12-11 | The discovery record of a session layer or channel is a `dialog.layer/type` fact in the stack's own `session:` layer, withdrawn when the layer is dropped (L0). | A separate relation, or a record in the primary. | The maintainer asked for records in `session:`. Reusing the attribute a memory declaration uses lets one query list every layer. A record in the primary would sync a local layer's existence to other replicas. |
+| 2026-12-11 | A notation write with no resolvable layer is refused by the compiler (L5). The Rust API keeps its default: a write that names no layer lands in the primary. | Refuse an unqualified write in the engine too. | The rule that a write names its layer is a rule of the language. Refusing in the engine would break every Rust caller that writes to the primary today and buys the notation nothing. |
+| 2026-12-11 | A rule head that names an undeclared `memory:<name>` fails the dispatch (L0). | Drop that head and commit the rest (#1004, part D). | A dropped head hides a routing mistake: the todo notebook would lose an edit without a trace. Section 5 already says a write is never redirected. Cost: one bad route fails the whole command. |
+| 2026-12-11 | The retired `(query ...)` definition is removed, with its compatibility code; fixtures that use it move to `concept` and `select`. | Keep accepting it for older fixtures. | Maintainer's decision: nobody built on it. |
+
+### Open: which layer a deduced fact is in
+
+Not needed for milestone 1; recorded so it is decided before milestone 2.
+
+Today (#981) a deduced fact is placed in the topmost layer among the facts it cites, and a read naming a layer is refused when a deduction cites two non-primary layers, or when the relation is derived on a cycle of rules. That rests on an order among layers, which this spec says does not exist (L1).
+
+Recommended rule: a deduced fact has no layer of its own. A read narrowed to a set of layers evaluates the rule over those layers, so a deduction is seen exactly when every fact it needs is inside the narrowing. `:in ?layer` with the layer free enumerates single layers, so it returns only what each layer derives by itself. A rule head that spells a layer still places its write there.
+
+| Option | A deduction from a Draft title and a Base rank, read `:in :draft` | Cost |
+|---|---|---|
+| Recommended: narrow the inputs | Not returned; returned when the read covers both layers | One evaluation per distinct narrowing. Works on cycles. No tag stored |
+| In every layer it cites | Returned, also under `:in :base` | Reads as if Draft alone holds something it cannot derive alone. Needs the cited set carried on every row |
+| In one chosen layer (today) | Returned or refused, depending on an order | Needs an order among layers; refused on cycles |
