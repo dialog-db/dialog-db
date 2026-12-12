@@ -14,6 +14,41 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule whose value holds repeats is kept as a shape, and its value as a subscription's edits
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025),
+[`design/views/differential-subscriptions.md`](./design/views/differential-subscriptions.md).
+
+A rule whose head's value is a literal with repeats in it, nested to any
+depth and side by side, `(rule (?b :board/view {:name ?bn :lists (...
+{:name ?ln :cards (... … key: ?c by: ?ct)} key: ?l by: ?ln)}) …)`,
+compiles to `Step::Shaped`, the static shape its value is kept by. Each
+repeat is a level of the engine's leveled subscriptions, its rows told
+apart by `key:` and ordered by `by:`, and `ValueHost` folds the edits a
+`Mount` makes of its frames into the value the rule means. Before, such a
+rule was refused.
+
+What this changes for you:
+
+- A `deduce` or `rule` of one relation whose value holds a repeat is no
+  longer refused. Staging it does nothing and says `Did::Shaped`: nothing
+  of it is written to the branch, and a select of its relation finds no
+  rows yet.
+- New: `view::shape` (`Shaped`, `Shape`, `Part`, `ValueHost`,
+  `ShapeError`), `Leveled::over` and `Lowered`, which keep any structure
+  whose levels are laid out as lines, and `Layered`, what a level's
+  query is made of (`Plan::layered`). `keyed_level_query` takes a
+  `Layered` in place of a `Plan`.
+- A shape whose premises cannot be given out among its repeats is
+  refused: a premise two repeats beside each other read, a repeat no
+  premise reads, a variable a repeat and the value outside it join on, a
+  `key:` or `by:` that names no variable, a root hole no premise binds.
+
+Why: a select's value and a subscription's changes to it are one thing,
+and the change is derived from the rule's shape, never by diffing two
+values. This is the first stage of the general design that replaces the
+view-specific plans.
+
 ### A commit declaring a durable layer under a name no stack can open is refused
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025).

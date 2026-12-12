@@ -15,9 +15,11 @@ use anyhow::{Context, Result, bail};
 use dialog_html::StringHost;
 use dialog_html::markup::Markup;
 use dialog_notation::live::{Live, Watched};
-use dialog_notation::view::mount::Mount;
+use dialog_notation::view::leveled::Leveled;
+use dialog_notation::view::mount::{Edit, Mount};
 use dialog_notation::view::places::Places;
-use dialog_notation::{Analyzer, Checked, Step, Syntax, check, stage};
+use dialog_notation::view::shape::{Shaped, ValueHost};
+use dialog_notation::{Analyzer, Checked, Step, Syntax, check, parse, stage};
 use dialog_repository::Stack;
 
 #[cfg(target_arch = "wasm32")]
@@ -468,4 +470,264 @@ async fn it_keeps_the_layered_page_as_its_rule_derives_it() -> Result<()> {
         Order::Free(TODO_ROWS),
     )
     .await
+}
+
+/// Boards hold lists, lists hold cards, and a card holds its checklist
+/// items and, beside them, its tags: example (i) of the design note, a
+/// value that is no markup, four levels deep, with two repeats side by
+/// side under a card.
+const BOARDS: &str = r#"
+(claim (:board/name text) :app.board/name)
+(claim (:list/board entity) :app.list/board)
+(claim (:list/name text) :app.list/name)
+(claim (:card/list entity) :app.card/list)
+(claim (:card/title text) :app.card/title)
+(claim (:item/card entity) :app.item/card)
+(claim (:item/text text) :app.item/text)
+(claim (:item/done boolean) :app.item/done)
+(claim (:tag/card entity) :app.tag/card)
+(claim (:tag/text text) :app.tag/text)
+(claim (:board/view any) :app.board/view)
+(rule (?b :board/view {:name  ?bn
+                           :lists (... {:name  ?ln
+                                        :cards (... {:title ?ct
+                                                     :items (... {:text ?it :done ?id} key: ?i by: ?it)
+                                                     :tags  (... {:tag ?gt} key: ?g)}
+                                                    key: ?c by: ?ct)}
+                                       key: ?l by: ?ln)})
+  (?b :board/name ?bn)
+  (?l :list/board ?b) (?l :list/name ?ln)
+  (?c :card/list ?l)  (?c :card/title ?ct)
+  (?i :item/card ?c)  (?i :item/text ?it) (?i :item/done ?id)
+  (?g :tag/card ?c)   (?g :tag/text ?gt))
+"#;
+
+/// Each change to the boards, as `(label, notation, the value after)`:
+/// the value is what the rule means, written by hand.
+const BOARD_STEPS: [(&str, &str, &str); 9] = [
+    (
+        "a board",
+        r#"(assert (b:1 :board/name "Home"))
+           (assert (l:todo :list/board b:1 :list/name "To do"))
+           (assert (c:1 :card/list l:todo :card/title "Milk"))
+           (assert (i:1 :item/card c:1 :item/text "2 L" :item/done false))
+           (assert (g:1 :tag/card c:1 :tag/text "shop"))"#,
+        r#"{:name "Home"
+            :lists [{:name "To do"
+                     :cards [{:title "Milk"
+                              :items [{:text "2 L" :done false}]
+                              :tags [{:tag "shop"}]}]}]}"#,
+    ),
+    (
+        "an item added",
+        r#"(assert (i:2 :item/card c:1 :item/text "eggs" :item/done false))"#,
+        r#"{:name "Home"
+            :lists [{:name "To do"
+                     :cards [{:title "Milk"
+                              :items [{:text "2 L" :done false} {:text "eggs" :done false}]
+                              :tags [{:tag "shop"}]}]}]}"#,
+    ),
+    (
+        "an item renamed past another, which by: orders",
+        r#"(assert (i:1 :item/text "milk 2 L"))"#,
+        r#"{:name "Home"
+            :lists [{:name "To do"
+                     :cards [{:title "Milk"
+                              :items [{:text "eggs" :done false} {:text "milk 2 L" :done false}]
+                              :tags [{:tag "shop"}]}]}]}"#,
+    ),
+    (
+        "an item ticked",
+        r#"(assert (i:1 :item/done true))"#,
+        r#"{:name "Home"
+            :lists [{:name "To do"
+                     :cards [{:title "Milk"
+                              :items [{:text "eggs" :done false} {:text "milk 2 L" :done true}]
+                              :tags [{:tag "shop"}]}]}]}"#,
+    ),
+    (
+        "a tag removed beside the items",
+        r#"(retract (g:1 :tag/card c:1))"#,
+        r#"{:name "Home"
+            :lists [{:name "To do"
+                     :cards [{:title "Milk"
+                              :items [{:text "eggs" :done false} {:text "milk 2 L" :done true}]
+                              :tags []}]}]}"#,
+    ),
+    (
+        "a list added before the other",
+        r#"(assert (l:done :list/board b:1 :list/name "Done"))"#,
+        r#"{:name "Home"
+            :lists [{:name "Done" :cards []}
+                    {:name "To do"
+                     :cards [{:title "Milk"
+                              :items [{:text "eggs" :done false} {:text "milk 2 L" :done true}]
+                              :tags []}]}]}"#,
+    ),
+    (
+        "a card moved to another list",
+        r#"(assert (c:1 :card/list l:done))"#,
+        r#"{:name "Home"
+            :lists [{:name "Done"
+                     :cards [{:title "Milk"
+                              :items [{:text "eggs" :done false} {:text "milk 2 L" :done true}]
+                              :tags []}]}
+                    {:name "To do" :cards []}]}"#,
+    ),
+    (
+        CARD_REMOVED,
+        r#"(retract (c:1 :card/list l:done))"#,
+        r#"{:name "Home"
+            :lists [{:name "Done" :cards []} {:name "To do" :cards []}]}"#,
+    ),
+    (
+        "the board renamed",
+        r#"(assert (b:1 :board/name "Work"))"#,
+        r#"{:name "Work"
+            :lists [{:name "Done" :cards []} {:name "To do" :cards []}]}"#,
+    ),
+];
+
+/// The step of [`BOARD_STEPS`] that removes a card with its items.
+const CARD_REMOVED: &str = "a card removed with what is under it";
+
+/// The value `text` writes, as the notation reads it.
+fn written(text: &str) -> Result<Syntax> {
+    let [value] = <[Syntax; 1]>::try_from(parse(text)?)
+        .map_err(|trees| anyhow::anyhow!("{text} is {} values", trees.len()))?;
+    Ok(value)
+}
+
+/// What a value prints as, or `nothing`.
+fn shown(value: Option<&Syntax>) -> String {
+    value.map_or("nothing".into(), ToString::to_string)
+}
+
+/// A shaped rule kept by its subscription on one stack, its edits folded
+/// into a value.
+struct Kept<'a, E> {
+    stack: Stack,
+    analyzer: Analyzer,
+    shaped: Shaped,
+    subject: dialog_corpus::Value,
+    leveled: Leveled,
+    mount: Mount,
+    host: ValueHost,
+    env: &'a E,
+}
+
+impl<'a, E: dialog_notation::apply::Writer> Kept<'a, E> {
+    /// `notebook` installed on `stack`, and the one shaped rule of it kept
+    /// for `subject`.
+    async fn open(stack: Stack, notebook: &str, subject: &str, env: &'a E) -> Result<Self> {
+        let mut analyzer = Analyzer::new()?;
+        let installed = checked(&mut analyzer, notebook)?;
+        let shaped = installed
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                Step::Shaped(shaped) => Some((**shaped).clone()),
+                _ => None,
+            })
+            .context("the notebook keeps a shaped rule")?;
+        let (transaction, _) = stage(stack.transaction(), &installed, env).await?;
+        transaction.commit().publish().perform(env).await?;
+        let subject = dialog_corpus::Value::Entity(subject.parse()?);
+        let (leveled, mount, host) = Self::subscribe(&stack, &shaped, &subject)?;
+        Ok(Self {
+            stack,
+            analyzer,
+            shaped,
+            subject,
+            leveled,
+            mount,
+            host,
+            env,
+        })
+    }
+
+    /// A new subscription of `shaped` for `subject`, holding nothing.
+    fn subscribe(
+        stack: &Stack,
+        shaped: &Shaped,
+        subject: &dialog_corpus::Value,
+    ) -> Result<(Leveled, Mount, ValueHost)> {
+        let leveled = shaped.leveled(&Live::over(stack.clone()), Some(subject))?;
+        let mount = Mount::new(leveled.chains().to_vec())?;
+        Ok((leveled, mount, shaped.host()))
+    }
+
+    /// The edits of what changed since the last poll, folded in.
+    async fn poll(&mut self) -> Result<Vec<Edit>> {
+        let frame = self.leveled.poll(self.env).await?;
+        let edits = self.mount.apply(frame)?;
+        self.host.apply(&edits)?;
+        Ok(edits)
+    }
+
+    /// What a subscription opened now folds its first frame to.
+    async fn fresh(&self) -> Result<Option<Syntax>> {
+        let (mut leveled, mut mount, mut host) =
+            Self::subscribe(&self.stack, &self.shaped, &self.subject)?;
+        host.apply(&mount.apply(leveled.poll(self.env).await?)?)?;
+        Ok(host.value())
+    }
+
+    /// The value held agrees with `expected`, and with what a fresh
+    /// subscription folds its first frame to.
+    async fn agree(&self, step: &str, expected: Option<&str>) -> Result<()> {
+        let held = self.host.value();
+        let expected = expected.map(written).transpose()?;
+        if held != expected {
+            bail!(
+                "{step}: the rule means\n  {}\nand the edits fold to\n  {}",
+                shown(expected.as_ref()),
+                shown(held.as_ref())
+            );
+        }
+        let fresh = self.fresh().await?;
+        if held != fresh {
+            bail!(
+                "{step}: the edits fold to\n  {}\nand a fresh subscription to\n  {}",
+                shown(held.as_ref()),
+                shown(fresh.as_ref())
+            );
+        }
+        Ok(())
+    }
+
+    /// Send `text`, and fold the edits of what it changed.
+    async fn change(&mut self, text: &str) -> Result<Vec<Edit>> {
+        let checked = checked(&mut self.analyzer, text)?;
+        let (transaction, _) = stage(self.stack.transaction(), &checked, self.env).await?;
+        transaction.commit().publish().perform(self.env).await?;
+        self.poll().await
+    }
+}
+
+#[dialog_common::test]
+async fn it_keeps_a_structure_four_levels_deep_as_its_rule_means_it() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let main = repo.branch("main").open().perform(&env).await?;
+    let stack = main.stack().perform(&env).await?;
+    let mut kept = Kept::open(stack, BOARDS, "b:1", &env).await?;
+    kept.poll().await?;
+    kept.agree("nothing yet", None).await?;
+    for (step, text, expected) in BOARD_STEPS {
+        let edits = kept.change(text).await?;
+        kept.agree(step, Some(expected)).await?;
+        // A card that goes takes its items and tags with it: one edit.
+        if step == CARD_REMOVED {
+            let [Edit::Remove { path }] = edits.as_slice() else {
+                bail!("{step}: a card removed is one remove, and the edits are {edits:?}");
+            };
+            assert_eq!(
+                path.len(),
+                3,
+                "the card's path is the board, its list and the card"
+            );
+        }
+    }
+    Ok(())
 }

@@ -259,10 +259,10 @@ pub use select::{Folded, Selection};
 #[cfg(feature = "inspect")]
 pub use syntax::Signature;
 pub use syntax::{Parameters, Syntax};
-pub use view::plan::Plan;
 /// A view's plan, its parts: for the tests.
 #[cfg(feature = "inspect")]
 pub use view::plan::{Condition, Count, FoldedCount, Layer, Place, Placed, Why};
+pub use view::plan::{Layered, Plan};
 pub use view::tree::{Address, Content, Given, Patch, Posted, Rendered, Shown};
 #[cfg(feature = "inspect")]
 pub use view::tree::{Change, Counts, Maintainer, Row, render};

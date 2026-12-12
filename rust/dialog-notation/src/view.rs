@@ -57,6 +57,7 @@ pub(crate) mod plan;
 pub mod policy;
 #[cfg(not(feature = "markup"))]
 pub(crate) mod policy;
+pub mod shape;
 pub(crate) mod tree;
 
 pub(crate) use markup::shape;

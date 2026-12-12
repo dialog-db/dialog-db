@@ -30,7 +30,7 @@ use thiserror::Error;
 
 use super::mount::Chain;
 use super::places::{PlaceError, Places};
-use super::plan::{Plan, column_variable};
+use super::plan::{Layered, Plan, column_variable};
 use crate::{Error, data};
 
 /// The deepest line [`nest`] builds: the number of fold types it knows.
@@ -224,7 +224,7 @@ pub fn level_query(
     layer: usize,
     entity: Option<&Value>,
 ) -> Result<PremiseQuery, Error> {
-    keyed_query(plan, layer, entity, &BTreeSet::new())
+    keyed_query(plan.layered(), layer, entity, &BTreeSet::new())
 }
 
 /// The query of the rows of the level at `depth` of `levels`, as
@@ -235,7 +235,7 @@ pub fn level_query(
 /// it has a value and not at all where it has none, as one that mentions
 /// a field of cardinality many is drawn once per value.
 pub fn keyed_level_query(
-    plan: &Plan,
+    plan: Layered<'_>,
     levels: &[Level],
     depth: usize,
     entity: Option<&Value>,
@@ -255,7 +255,7 @@ pub fn keyed_level_query(
 }
 
 fn keyed_query(
-    plan: &Plan,
+    plan: Layered<'_>,
     layer: usize,
     entity: Option<&Value>,
     keyed: &BTreeSet<String>,
@@ -303,15 +303,18 @@ fn keyed_query(
     // in them: a level groups by it all the same.
     if let Some(value) = entity
         && !plan.entity.is_empty()
-        && plan.layers[layer].row.contains(&plan.entity)
+        && plan.layers[layer]
+            .row
+            .iter()
+            .any(|name| name == plan.entity)
     {
         premises.push(Premise::Assert(Proposition::Constraint(
             Constraint::Equality(Equality {
-                this: Pattern::Term(Term::var(column(&plan.entity))),
+                this: Pattern::Term(Term::var(column(plan.entity))),
                 is: Pattern::Term(Term::Constant(value.clone())),
             }),
         )));
-        selected.push(column(&plan.entity));
+        selected.push(column(plan.entity));
     }
     let refused =
         |error| Error::Refused(format!("layer {layer} of the view {}: {error}", plan.name));

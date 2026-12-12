@@ -1233,11 +1233,56 @@ impl Plan {
         self.query_keyed(layer, entity, &BTreeSet::new())
     }
 
-    /// [`Plan::query`], for a level whose instances are told apart by
-    /// `keyed` among others: a column of `keyed` that only optional fields
-    /// bind is bound as its premise binds it, so a level selects it by an
-    /// equality, which holds of no absent value and drops the row of an
-    /// instance not drawn.
+    /// What the queries of its layers are made of.
+    pub fn layered(&self) -> Layered<'_> {
+        Layered {
+            name: &self.name,
+            entity: &self.entity,
+            layers: &self.layers,
+        }
+    }
+
+    /// [`Layered::query_keyed`] of its layers.
+    pub(crate) fn query_keyed(
+        &self,
+        layer: usize,
+        entity: Option<&Value>,
+        keyed: &BTreeSet<String>,
+    ) -> Result<Query, Error> {
+        self.layered().query_keyed(layer, entity, keyed)
+    }
+
+    /// [`Layered::optional`] of its layers.
+    pub(crate) fn optional(&self, layer: usize) -> BTreeSet<String> {
+        self.layered().optional(layer)
+    }
+
+    /// [`Layered::columns`] of its layers.
+    pub(crate) fn columns(&self, layer: usize, given: bool) -> Result<Vec<String>, Error> {
+        self.layered().columns(layer, given)
+    }
+}
+
+/// What the queries of a view's layers are made of: its name, the
+/// variable of the entity it is of, and its layers. A plan has one
+/// ([`Plan::layered`]), and so has a shape
+/// ([`Shaped`](super::shape::Shaped)).
+#[derive(Clone, Copy, Debug)]
+pub struct Layered<'a> {
+    /// The view's name.
+    pub name: &'a str,
+    /// The variable of the entity it is of, empty where it is of none.
+    pub entity: &'a str,
+    /// Its layers.
+    pub layers: &'a [Layer],
+}
+
+impl Layered<'_> {
+    /// The query of `layer`, for a level whose instances are told apart
+    /// by `keyed` among others: a column of `keyed` that only optional
+    /// fields bind is bound as its premise binds it, so a level selects
+    /// it by an equality, which holds of no absent value and drops the
+    /// row of an instance not drawn.
     pub(crate) fn query_keyed(
         &self,
         layer: usize,
@@ -1262,7 +1307,7 @@ impl Plan {
             .iter()
             .map(|condition| match &given {
                 Some(value) if !self.entity.is_empty() => {
-                    substitute(&condition.premise, &self.entity, value)
+                    substitute(&condition.premise, self.entity, value)
                 }
                 _ => condition.premise.clone(),
             })
@@ -1376,7 +1421,9 @@ impl Plan {
             .cloned()
             .collect())
     }
+}
 
+impl Plan {
     /// A match of layer `layer`'s query as a row: each variable of
     /// `Layer::row` and what it was bound to, the entity rendered too
     /// where it was given. Every column is bound by the layer's query, so

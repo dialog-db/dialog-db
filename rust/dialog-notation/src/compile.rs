@@ -81,6 +81,11 @@ pub enum Step {
     /// A view: the plan a back end maintains it by, every layer's query
     /// compiled. Nothing of it is written to a branch.
     View(Box<crate::view::plan::Plan>),
+    /// A rule whose value is structured, with repeats in it: the shape a
+    /// select or a subscription of its value is kept by
+    /// (`design/views/differential-subscriptions.md`). Nothing of it is
+    /// written to a branch.
+    Shaped(Box<crate::view::shape::Shaped>),
     /// A query asked: the Dialog-DB queries its rows come from, and how
     /// they are put together into its answers. Nothing of it is written.
     Select(Box<crate::select::Selection>),
