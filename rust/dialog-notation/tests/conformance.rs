@@ -504,7 +504,7 @@ const BOARDS: &str = r#"
 
 /// Each change to the boards, as `(label, notation, the value after)`:
 /// the value is what the rule means, written by hand.
-const BOARD_STEPS: [(&str, &str, &str); 9] = [
+const BOARD_STEPS: [(&str, &str, &str); 10] = [
     (
         "a board",
         r#"(assert (b:1 :board/name "Home"))
@@ -528,7 +528,7 @@ const BOARD_STEPS: [(&str, &str, &str); 9] = [
                               :tags [{:tag "shop"}]}]}]}"#,
     ),
     (
-        "an item renamed past another, which by: orders",
+        ITEM_REORDERED,
         r#"(assert (i:1 :item/text "milk 2 L"))"#,
         r#"{:name "Home"
             :lists [{:name "To do"
@@ -546,12 +546,23 @@ const BOARD_STEPS: [(&str, &str, &str); 9] = [
                               :tags [{:tag "shop"}]}]}]}"#,
     ),
     (
+        "two items swap, and a third goes between them",
+        r#"(assert (i:1 :item/text "a milk"))
+           (assert (i:2 :item/text "z eggs"))
+           (assert (i:3 :item/card c:1 :item/text "m tea" :item/done false))"#,
+        r#"{:name "Home"
+            :lists [{:name "To do"
+                     :cards [{:title "Milk"
+                              :items [{:text "a milk" :done true} {:text "m tea" :done false} {:text "z eggs" :done false}]
+                              :tags [{:tag "shop"}]}]}]}"#,
+    ),
+    (
         "a tag removed beside the items",
         r#"(retract (g:1 :tag/card c:1))"#,
         r#"{:name "Home"
             :lists [{:name "To do"
                      :cards [{:title "Milk"
-                              :items [{:text "eggs" :done false} {:text "milk 2 L" :done true}]
+                              :items [{:text "a milk" :done true} {:text "m tea" :done false} {:text "z eggs" :done false}]
                               :tags []}]}]}"#,
     ),
     (
@@ -561,16 +572,16 @@ const BOARD_STEPS: [(&str, &str, &str); 9] = [
             :lists [{:name "Done" :cards []}
                     {:name "To do"
                      :cards [{:title "Milk"
-                              :items [{:text "eggs" :done false} {:text "milk 2 L" :done true}]
+                              :items [{:text "a milk" :done true} {:text "m tea" :done false} {:text "z eggs" :done false}]
                               :tags []}]}]}"#,
     ),
     (
-        "a card moved to another list",
+        CARD_MOVED,
         r#"(assert (c:1 :card/list l:done))"#,
         r#"{:name "Home"
             :lists [{:name "Done"
                      :cards [{:title "Milk"
-                              :items [{:text "eggs" :done false} {:text "milk 2 L" :done true}]
+                              :items [{:text "a milk" :done true} {:text "m tea" :done false} {:text "z eggs" :done false}]
                               :tags []}]}
                     {:name "To do" :cards []}]}"#,
     ),
@@ -769,9 +780,32 @@ async fn it_keeps_a_structure_four_levels_deep_as_its_rule_means_it() -> Result<
                 "the card's path is the board, its list and the card"
             );
         }
+        // A rename past a sibling changes the order alone: the item is
+        // set and moved, and stays the row it was.
+        if step == ITEM_REORDERED {
+            let [Edit::Move { from, to, after }, Edit::Set { path, .. }] = edits.as_slice() else {
+                bail!("{step}: a reorder is a move and a set, and the edits are {edits:?}");
+            };
+            assert_eq!(from, to, "the item stays where its parents are");
+            assert_eq!(from, path, "the item moved is the item set");
+            assert!(after.is_some(), "the item goes after its sibling");
+        }
+        // A card moved to another list goes with its items and tags.
+        if step == CARD_MOVED {
+            let [Edit::Move { from, to, .. }] = edits.as_slice() else {
+                bail!("{step}: a card moved is one move, and the edits are {edits:?}");
+            };
+            assert_ne!(from, to, "the card moves to another list");
+        }
     }
     Ok(())
 }
+
+/// The step of [`BOARD_STEPS`] whose rename reorders an item.
+const ITEM_REORDERED: &str = "an item renamed past another, which by: orders";
+
+/// The step of [`BOARD_STEPS`] that moves a card to another list.
+const CARD_MOVED: &str = "a card moved to another list";
 
 /// A page that places the value of another shaped rule, a call: the
 /// callee's lists stand in the page, kept by the page's levels.

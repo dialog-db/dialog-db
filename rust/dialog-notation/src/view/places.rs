@@ -140,6 +140,7 @@ impl Places {
                         id: format!("{}#0", plan.name),
                         parent: None,
                         shared: 0,
+                        order: Vec::new(),
                     });
                     (0, 0)
                 }
@@ -151,6 +152,7 @@ impl Places {
                             id,
                             parent: Some(chains[chain].id.clone()),
                             shared: level + 1,
+                            order: Vec::new(),
                         });
                         (chains.len() - 1, level + 1)
                     } else {

@@ -161,11 +161,13 @@ fn it_places_the_paged_list_as_one_chain_of_two_levels() -> Result<()> {
             id,
             parent: None,
             shared: 0,
+            order,
         },
     ] = places.chains()
     else {
         panic!("{:?}", places.chains());
     };
+    assert!(order.is_empty(), "a plan's rows stand in key order");
     let root = places.get(id, 0).expect("the root");
     assert_eq!(root.markup.tag, "ol");
     assert_eq!(

@@ -22,9 +22,8 @@
 //!
 //! A part's rows stand in the order of `by:` and then of their key. A
 //! row is told apart by `key:`, or else by every variable the part
-//! ranges over. Until order is kept apart from identity, the order
-//! value is part of a row's key: a change of `by:` alone removes the row
-//! and adds it again where it now stands.
+//! ranges over. Its order is no part of its key: a change of `by:` alone
+//! moves the row, which stays the row it was (`Edit::Move`).
 //!
 //! [`ValueHost`] folds the edits a [`Mount`](super::mount::Mount) makes
 //! of a shape's frames into the value, which the conformance test
@@ -74,8 +73,9 @@ pub struct Part {
     pub key: Vec<String>,
     /// The variables `by:` names, empty where it names none.
     pub by: Vec<String>,
-    /// What tells its rows apart and orders them, as a row's key: the
-    /// order first, then the identity.
+    /// What tells its rows apart, a row's key: `key:`, or else every
+    /// variable it ranges over. Its rows stand in the order of `by:`,
+    /// then of this.
     pub identity: Vec<String>,
     /// The variables its row shows, outside the repeats in it.
     pub holes: Vec<String>,
@@ -105,6 +105,10 @@ pub struct Shaped {
     /// The chains, each the parts down one line, as the mount takes
     /// them.
     chains: Vec<(Chain, Vec<usize>)>,
+    /// What is worth saying of the shape without refusing it: each
+    /// repeat with no `key:` whose rows a change of a value would
+    /// replace (`design/views/differential-subscriptions.md`, §3.1).
+    pub warnings: Vec<String>,
 }
 
 /// A shape that cannot be laid out as levels.
@@ -222,16 +226,23 @@ impl Reading {
         Ok(match tree {
             _ if is_repeat(tree) => {
                 let operand = tree.operand().expect("a repeat is an application");
-                let [row] = operand.items.as_slice() else {
-                    return Err(ShapeError::Malformed(tree.to_string()));
-                };
-                if operand
+                let fields: Vec<(Syntax, Syntax)> = operand
                     .terms
-                    .keys()
-                    .any(|term| term != "key" && term != "by")
-                {
-                    return Err(ShapeError::Malformed(tree.to_string()));
-                }
+                    .iter()
+                    .filter(|(term, _)| *term != "key" && *term != "by")
+                    .map(|(term, value)| (Syntax::Reference(term.clone()), value.clone()))
+                    .collect();
+                // A record written alone is read as the repeat's terms,
+                // `(... {:title ?t})` as `(... title: ?t)`: its row.
+                let record;
+                let row = match (operand.items.as_slice(), fields.is_empty()) {
+                    ([row], true) => row,
+                    ([], false) => {
+                        record = Syntax::Map(fields);
+                        &record
+                    }
+                    _ => return Err(ShapeError::Malformed(tree.to_string())),
+                };
                 let index = self.parts.len();
                 self.parts.push(Part {
                     row: Shape::Literal(Syntax::Blank),
@@ -357,7 +368,7 @@ impl Shaped {
                     }
                 }
             }
-            for name in &parts[index].holes {
+            for name in parts[index].holes.iter().chain(&parts[index].by) {
                 if !row.contains(name) {
                     row.push(name.clone());
                 }
@@ -375,6 +386,7 @@ impl Shaped {
         }
         let mut chains = Vec::new();
         lay(name, &parts, vec![0], None, &mut chains);
+        let warnings = unkeyed(&parts, &reading.written);
         Ok(Self {
             name: name.to_string(),
             entity,
@@ -384,6 +396,7 @@ impl Shaped {
             parts,
             layers,
             chains,
+            warnings,
         })
     }
 
@@ -417,6 +430,12 @@ impl Shaped {
                         holes: self.parts[*at]
                             .holes
                             .iter()
+                            .chain(
+                                self.parts[*at]
+                                    .by
+                                    .iter()
+                                    .filter(|by| !self.parts[*at].holes.contains(by)),
+                            )
                             .map(|field| Hole {
                                 field: field.clone(),
                                 place: *at,
@@ -867,7 +886,7 @@ fn give(
             true => ranged,
             false => parts[child].key.clone(),
         };
-        let mut identity = parts[child].by.clone();
+        let mut identity: Vec<String> = Vec::new();
         for name in key {
             if !identity.contains(&name) {
                 identity.push(name);
@@ -877,6 +896,48 @@ fn give(
         give(parts, written, child, &seen, premises)?;
     }
     Ok(())
+}
+
+/// What to say of each repeat of `parts` that has no `key:` and ranges
+/// over an entity and a value read of it: each row is told apart by the
+/// value too, so a change of the value removes the row and adds another,
+/// and a page loses the focus of an input in it. A repeat over values
+/// alone means its implicit key, and is said nothing of.
+fn unkeyed(parts: &[Part], written: &[Syntax]) -> Vec<String> {
+    let mut said = Vec::new();
+    for (part, repeat) in parts.iter().zip(written).skip(1) {
+        if !part.key.is_empty() {
+            continue;
+        }
+        let found = part.premises.iter().find_map(|premise| {
+            let (_, Syntax::Variable(entity), term) = read_of(premise)? else {
+                return None;
+            };
+            if !part.identity.contains(entity) {
+                return None;
+            }
+            let value = names(term)
+                .into_iter()
+                .find(|name| name != entity && part.identity.contains(name))?;
+            Some((entity.clone(), value))
+        });
+        let Some((entity, value)) = found else {
+            continue;
+        };
+        let ranged = part
+            .identity
+            .iter()
+            .map(|name| format!("?{name}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        said.push(format!(
+            "{repeat}: this repeat has no key:, so each row is told apart by every variable it \
+             ranges over ({ranged}). A change of ?{value} removes the row and adds another, and \
+             a page loses the focus of an input in it. Write `key: ?{entity}` to keep the row \
+             through the change."
+        ));
+    }
+    said
 }
 
 /// Lay the chains from `line`, a chain hanging from `parent` where it
@@ -896,6 +957,7 @@ fn lay(
             id: id.clone(),
             parent: parent.as_ref().map(|(chain, _)| chain.clone()),
             shared: parent.as_ref().map_or(0, |(_, shared)| *shared),
+            order: Vec::new(),
         },
         Vec::new(),
     ));
@@ -913,6 +975,7 @@ fn lay(
             None => break,
         }
     }
+    into[index].0.order = line.iter().map(|at| parts[*at].by.clone()).collect();
     into[index].1 = line;
     for (branch, shared) in pending {
         lay(name, parts, branch, Some((id.clone(), shared)), into);
@@ -1199,9 +1262,14 @@ mod tests {
             .collect();
         assert_eq!(premises, [1, 2, 2]);
         assert_eq!(shaped.parts[0].identity, ["b"]);
-        // The order first, then the identity.
-        assert_eq!(shaped.parts[1].identity, ["ln", "l"]);
+        // A row is told apart by its key, and ordered by `by:` apart
+        // from it.
+        assert_eq!(shaped.parts[1].identity, ["l"]);
         assert_eq!(shaped.parts[2].identity, ["c"]);
+        let [(chain, _)] = shaped.chains.as_slice() else {
+            panic!("one chain: {:?}", shaped.chains);
+        };
+        assert_eq!(chain.order, [vec![], vec!["ln".to_string()], vec![]]);
     }
 
     #[test]

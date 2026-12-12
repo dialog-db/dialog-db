@@ -230,6 +230,9 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
         analyzed.push(tree);
         match compiled {
             Ok(compiled) => {
+                checked
+                    .diagnostics
+                    .extend(warned(&compiled, &trees, *origin));
                 forms.extend(std::iter::repeat_n(*origin, compiled.len()));
                 steps.extend(compiled);
             }
@@ -262,6 +265,26 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
         *analyzer = trial;
     }
     checked
+}
+
+/// What the steps a form at `origin` of `trees` compiled to say of it
+/// without refusing it: a shape's warnings.
+fn warned(steps: &[Step], trees: &[Syntax], origin: usize) -> Vec<Diagnostic> {
+    steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Shaped(shaped) => Some(&shaped.warnings),
+            _ => None,
+        })
+        .flatten()
+        .map(|warning| {
+            Diagnostic::warned(
+                trees.get(origin).cloned(),
+                vec![Segment::Item(origin)],
+                warning.clone(),
+            )
+        })
+        .collect()
 }
 
 /// The steps `tree` compiles to under `analyzer`. A select of a shaped
@@ -344,7 +367,10 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
         // The analyzer refused what no rule may write, so the tree is
         // compiled as `check` compiles it, and a refusal is said alike.
         match compiled_under(&tree, analyzer) {
-            Ok(steps) => compiled.push((*origin, tree, steps)),
+            Ok(steps) => {
+                checked.diagnostics.extend(warned(&steps, &trees, *origin));
+                compiled.push((*origin, tree, steps));
+            }
             Err(error) => {
                 refused.insert(*origin);
                 let shown = tree.to_string();

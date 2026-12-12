@@ -138,3 +138,62 @@ async fn it_refuses_a_rule_that_reads_a_shaped_value_for_a_filter() -> Result<()
     );
     Ok(())
 }
+
+/// Todos, for the implicit key.
+const TODOS: &str = r#"
+(claim (:board/name text) :app.board/name)
+(claim (:board/tag text) :app.board/tag)
+(claim (:todo/board entity) :app.todo/board)
+(claim (:todo/title text) :app.todo/title)
+(claim (:board/titles any) :app.board/titles)
+(claim (:board/tags any) :app.board/tags)
+"#;
+
+/// A repeat with no `key:` over an entity and a value read of it is
+/// warned of: a change of the value would replace the row (§3.1). It is
+/// not refused, and one keyed is said nothing of.
+#[dialog_common::test]
+fn it_warns_of_a_repeat_told_apart_by_a_value_of_its_entity() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    checked(&mut analyzer, TODOS)?;
+    let unkeyed = checked(
+        &mut analyzer.clone(),
+        "(rule (?b :board/titles {:titles (... {:title ?title})})
+           (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))",
+    )?;
+    let [warning] = unkeyed.diagnostics() else {
+        bail!("one warning: {:?}", unkeyed.diagnostics());
+    };
+    assert_eq!(warning.severity(), dialog_notation::Severity::Warning);
+    assert!(
+        warning.message.contains("Write `key: ?t`")
+            && warning.message.contains("A change of ?title"),
+        "{}",
+        warning.message
+    );
+    assert!(matches!(unkeyed.steps(), [Step::Shaped(_)]));
+    let keyed = checked(
+        &mut analyzer.clone(),
+        "(rule (?b :board/titles {:titles (... {:title ?title} key: ?t)})
+           (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))",
+    )?;
+    assert!(keyed.diagnostics().is_empty(), "{:?}", keyed.diagnostics());
+    Ok(())
+}
+
+/// A repeat over values alone means its implicit key: nothing is said.
+#[dialog_common::test]
+fn it_says_nothing_of_a_repeat_over_values_alone() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    checked(&mut analyzer, TODOS)?;
+    let values = checked(
+        &mut analyzer,
+        "(rule (?b :board/tags {:tags (... ?tag)}) (?b :board/name _) (?b :board/tag ?tag))",
+    )?;
+    assert!(
+        values.diagnostics().is_empty(),
+        "{:?}",
+        values.diagnostics()
+    );
+    Ok(())
+}

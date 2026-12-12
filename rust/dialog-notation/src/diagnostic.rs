@@ -99,6 +99,19 @@ impl Diagnostic {
         }
     }
 
+    /// A warning about `form`, at `path`: something worth saying about
+    /// it that does not refuse it.
+    pub fn warned(form: Option<Syntax>, path: Path, message: String) -> Self {
+        Diagnostic {
+            form,
+            message,
+            path,
+            span: None,
+            refusal: None,
+            left_out: None,
+        }
+    }
+
     /// How much it matters: a refusal is an error, anything else a
     /// warning.
     pub fn severity(&self) -> Severity {

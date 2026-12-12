@@ -45,6 +45,15 @@ What this changes for you:
   the callee has no answer, the caller has none. Any other read or write
   of a shaped relation, a read for a filter among them, is refused as
   unsupported: nothing of a shaped rule is stored for it to read.
+- A row is told apart by `key:` and ordered by `by:` apart from it. A
+  change of the order alone is an `Edit::Move` of the same row, after
+  its `Edit::Set`, and a row moved to another parent is one
+  `Edit::Move`. `mount::Chain` has a new field, `order`, the holes each
+  level's rows are ordered by: empty for a plan's chains, whose rows
+  stand in key order as before.
+- A repeat with no `key:` whose rows range over an entity and a value
+  read of it is warned of: a change of the value replaces the row. Write
+  `key: ?entity` to keep it.
 - New: `view::shape` (`Shaped`, `Shape`, `Part`, `ValueHost`,
   `ShapeError`), `Leveled::over` and `Lowered`, which keep any structure
   whose levels are laid out as lines, and `Layered`, what a level's
