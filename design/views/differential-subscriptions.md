@@ -141,34 +141,59 @@ optional. This one has four levels under the board: lists, cards, and
 under each card two sibling repeats, items and tags.
 
 **How premises are given out among repeats (built, `view/shape.rs`
-`give`).** Going down from the root, each repeat takes every premise that
-names one of its own variables (one no part above it names), and then,
-transitively, every premise that names a variable one of those binds.
-What no repeat takes is the part's own. A premise that two repeats beside
-each other both reach is given to **each**: a rule's variables are one
-binding, so each repeat's rows are what its premises give with the
-other's joined in where they name one another's variables.
+`assign`).** First each variable is given a part, then each premise.
 
-- Example (i) is kept: `(?i :item/card ?c)` names `?i`, so the items
-  take it and `:item/text`, `:item/done`; `(?g :tag/card ?c)` names `?g`,
-  so the tags take theirs. No premise reaches both, and `?c` is the
-  card's (`tests/conformance.rs`,
-  `it_keeps_a_structure_four_levels_deep_as_its_rule_means_it`).
-- Two siblings joined by a premise are kept too:
-  `{:items (... {:text ?it} key: ?i) :tags (... {:tag ?gt} key: ?g)}`
-  over `(?i :item/board ?b) (?i :item/text ?it) (?i :item/tag ?g) (?g
-  :tag/text ?gt)` gives both repeats `(?i :item/tag ?g)`: the items are
-  the board's items that have a tag, and the tags are the tags those
-  items have, each once (`it_keeps_two_repeats_beside_each_other_that_one_premise_joins`).
-  So is a view that shows the same rows twice, `[:div [:ul (... [:li
-  ?title] key: ?todo)] [:ol (... [:li ?title] key: ?todo)]]` over one
-  set of premises (`tests/lists.rs`).
+1. The subject's variables are the root's. What a part's row shows, its
+   `key:` and its `by:` are that part's; where a row shows what a row
+   above it shows, the variable is the one above's, and where two rows
+   beside each other show it, it is of both.
+2. Any other variable is of the part whose shown variables it is fewest
+   premises from, never going through a variable of another part. Where
+   two parts on one line are as near, it is the inner one's; where parts
+   beside each other are, it is of each. A variable no shown variable
+   reaches is placed the same way from each part's key and the subject,
+   and one nothing reaches is the root's.
+3. A premise is read by the innermost part of its variables, and so
+   stands in that part's level query and every level below it. Where its
+   variables are of several parts beside each other it is read by each,
+   unless two of its variables are each of one of those parts alone: then
+   it joins two repeats' rows, and is refused as `ShapeError::Crossed`.
+4. Each repeat reads a premise (`Unread` otherwise), and every variable a
+   part shows, keys or orders by is bound on its line (`Unbound`
+   otherwise). A repeat with no `key:` tells its rows apart by its own
+   variables: what it shows first, then the other variables of its part
+   in the order its premises name them, never a variable of a repeat
+   inside it.
 
-Until 2026-12-12 such a premise was refused as `ShapeError::Crossed`.
-That refused shapes a rule means plainly, so it is gone; nothing refuses
-sibling repeats for sharing premises. A repeat with no `key:` still
-ranges over every variable of its premises, the other repeat's joined
-ones among them (§3.1): write `key:` for one row per entity.
+Examples, each a test:
+
+- Example (i) is kept, with its keys and with every `key:` and `by:`
+  taken out: `?l` is two premises from what the root shows and one from
+  `?ln`, so it is the lists'; `?c` is the cards'; `(?i :item/card ?c)`
+  is read by the items, the innermost of `?i` and `?c`. Without keys the
+  lists' rows are told apart by `?ln ?l` and the items' by `?id ?it ?i`,
+  and two items and two tags of one card are two rows each, never their
+  product (`tests/conformance.rs`,
+  `it_keeps_a_structure_four_levels_deep_as_its_rule_means_it` and
+  `it_keeps_a_structure_with_no_key_as_its_rule_means_it`).
+- A repeat joined on a variable the root reads and does not show is
+  kept: in `{:owner ?n :items (... {:text ?it} key: ?i)}` over `(?b
+  :board/owner ?o) (?o :user/name ?n) (?i :item/owner ?o)`, `?o` is one
+  premise from `?n` and two from `?it`, so it is the root's;
+  `(?b :board/owner ?o)` stays at the root, and a board whose owner has
+  no item has the value `{:owner "Ann" :items []}`
+  (`it_keeps_a_repeat_joined_on_a_variable_the_root_reads`).
+- Two repeats beside each other over the same rows are kept, each
+  reading the premises: `[:div [:ul (... [:li ?title] key: ?todo)] [:ol
+  (... [:li ?title] key: ?todo)]]` (`tests/lists.rs`).
+- A premise that joins two repeats beside each other is refused:
+  `{:items (... ?it key: ?i) :tags (... ?gt key: ?g)}` over `(?i
+  :item/tag ?g)`, whose `?i` is the items' alone and `?g` the tags'
+  alone, is `Crossed`. Each repeat holds its own rows, so what joins them
+  is read inside one of them (`it_refuses_a_premise_that_joins_two_repeats_beside_each_other`).
+  The maintainer's sibling requirement, "many lists containing many items
+  containing many items", nests repeats and puts repeats beside each
+  other over their own rows; it needs no such join.
 
 The select `(select (b:1 :board/view ?v))` returns the rows of each
 repeat as a vector, in order:

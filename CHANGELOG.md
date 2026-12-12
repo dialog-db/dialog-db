@@ -59,14 +59,19 @@ What this changes for you:
   whose levels are laid out as lines, and `Layered`, what a level's
   query is made of (`Plan::layered`). `keyed_level_query` takes a
   `Layered` in place of a `Plan`.
+- Each variable of a shape's premises is of the part whose shown
+  variables it is nearest, and a premise is read by the innermost part
+  of its variables (`design/views/differential-subscriptions.md`, "How
+  premises are given out"). A repeat needs no `key:` to nest: with none,
+  its rows are told apart by its own variables, never a repeat's inside
+  it. A repeat may join on a variable a row above it reads and does not
+  show. Two repeats beside each other over the same rows each read the
+  premises.
 - A shape whose premises cannot be given out among its repeats is
-  refused: a repeat no premise reads, a variable a repeat and the value
-  outside it join on, a `key:` or `by:` that names no variable, a root
-  hole no premise binds.
-- A premise two repeats beside each other both reach is read by each,
-  so each holds its rows joined with the other's: `{:items (... ?it
-  key: ?i) :tags (... ?gt key: ?g)}` over `(?i :item/tag ?g)` holds the
-  items that have a tag and the tags those items have.
+  refused: a repeat no premise reads (`Unread`), a premise that joins
+  the rows of two repeats beside each other (`Crossed`), a `key:` or
+  `by:` that names no variable (`Malformed`), and a variable a row shows,
+  keys or orders by that no premise of it or above it binds (`Unbound`).
 - A shape whose subject is a variable read only inside a repeat is
   refused as `ShapeError::Unrooted`: its value would be one of each
   row's subject.

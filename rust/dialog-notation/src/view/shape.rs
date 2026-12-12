@@ -120,21 +120,19 @@ pub enum ShapeError {
     /// A repeat no premise but its row names.
     #[error("{0} repeats once per row, and no premise but the value's names what it holds")]
     Unread(String),
-    /// A variable that a repeat's premises and the premises outside it
-    /// both read, and that neither shows.
+    /// A premise that joins the rows of two repeats beside each other:
+    /// two of its variables are each of one of them alone.
     #[error(
-        "{repeat} and the value outside it both read ?{variable}, through premises that \
-         range over the repeat's rows: bind ?{variable} outside the repeat by premises of its \
-         own, or read it inside the repeat alone"
+        "{premise} joins the rows of two repeats beside each other: each holds its own rows, so \
+         read what joins them inside one repeat"
     )]
-    Shared {
-        /// The repeat.
-        repeat: String,
-        /// The variable.
-        variable: String,
+    Crossed {
+        /// The premise.
+        premise: String,
     },
-    /// A hole of the root that no premise of it binds.
-    #[error("the value shows ?{0}, which no premise outside its repeats binds")]
+    /// A variable a row shows, or keys or orders its rows by, that no
+    /// premise of it or of a row above it binds.
+    #[error("the value shows ?{0}, which no premise of its row or of a row above it binds")]
     Unbound(String),
     /// A subject that only the repeats read.
     #[error(
@@ -158,7 +156,7 @@ pub enum ShapeError {
 impl From<ShapeError> for Error {
     fn from(error: ShapeError) -> Self {
         match error {
-            ShapeError::Shared { .. } | ShapeError::Called { .. } | ShapeError::Unrooted(_) => {
+            ShapeError::Crossed { .. } | ShapeError::Called { .. } | ShapeError::Unrooted(_) => {
                 Error::Unsupported(error.to_string())
             }
             _ => Error::Refused(error.to_string()),
@@ -203,7 +201,7 @@ pub fn unrepeated(tree: &Syntax) -> Syntax {
                         .terms
                         .iter()
                         .filter(|(term, _)| *term != "key" && *term != "by")
-                        .map(|(term, value)| (Syntax::Reference(term.clone()), unrepeated(value)))
+                        .map(|(term, value)| (field(term), unrepeated(value)))
                         .collect(),
                 ),
             }
@@ -227,6 +225,15 @@ pub fn unrepeated(tree: &Syntax) -> Syntax {
                 .collect(),
         ),
         other => other.clone(),
+    }
+}
+
+/// The key of a record's field `term`, as `{:term …}` reads it: a name,
+/// or for a name the notation keeps, `:text`, the keyword it is.
+fn field(term: &str) -> Syntax {
+    match crate::parse(&format!("{{:{term} _}}")).as_deref() {
+        Ok([Syntax::Map(entries)]) if entries.len() == 1 => entries[0].0.clone(),
+        _ => Syntax::Reference(term.to_string()),
     }
 }
 
@@ -272,7 +279,7 @@ impl Reading {
                     .terms
                     .iter()
                     .filter(|(term, _)| *term != "key" && *term != "by")
-                    .map(|(term, value)| (Syntax::Reference(term.clone()), value.clone()))
+                    .map(|(term, value)| (field(term), value.clone()))
                     .collect();
                 // A record written alone is read as the repeat's terms,
                 // `(... {:title ?t})` as `(... title: ?t)`: its row.
@@ -379,8 +386,7 @@ impl Shaped {
         for part in &mut parts {
             shown(&part.row.clone(), &mut part.holes);
         }
-        let outside: BTreeSet<String> = names(subject).into_iter().collect();
-        give(&mut parts, &reading.written, 0, &outside, premises.clone())?;
+        assign(&mut parts, &reading.written, subject, &premises)?;
         // The root is one per subject.
         parts[0].identity = match entity.is_empty() {
             true => Vec::new(),
@@ -885,127 +891,261 @@ pub(crate) fn called(
     Ok(Some((value, kept)))
 }
 
-/// Give out `pool` among part `at` and the parts below it: each repeat
-/// in its row takes the premises that name its own variables, the ones
-/// no part above names, and every premise that names a variable one of
-/// those binds; the rest are `at`'s own. `outside` is what the parts
-/// above it name.
-///
-/// A premise two repeats beside each other both reach is read by each:
-/// a rule's variables are one binding, so each repeat's rows are what
-/// its premises give, joined with the other's where they name one
-/// another's variables. `{:items (... ?it key: ?i) :tags (... ?gt key:
-/// ?g)}` over `(?i :item/tag ?g)` holds each item that has a tag and
-/// each tag that has an item.
-fn give(
-    parts: &mut [Part],
-    written: &[Syntax],
+/// Whether part `ancestor` stands above part `part`, or is it.
+fn above(parts: &[Part], ancestor: usize, mut part: usize) -> bool {
+    loop {
+        if part == ancestor {
+            return true;
+        }
+        match parts[part].parent {
+            Some(parent) => part = parent,
+            None => return false,
+        }
+    }
+}
+
+/// `among` with every part that stands above another of them left out:
+/// the innermost on each line.
+fn innermost(parts: &[Part], among: &BTreeSet<usize>) -> BTreeSet<usize> {
+    among
+        .iter()
+        .copied()
+        .filter(|part| {
+            !among
+                .iter()
+                .any(|other| other != part && above(parts, *part, *other))
+        })
+        .collect()
+}
+
+/// How far each variable is from `from`, in premises: a variable of
+/// `from` is 0, one a premise names beside it 1, and so on, never going
+/// on from a variable `fixed` gives another part than `at`: that part's,
+/// which is no way into this one.
+fn reach(
     at: usize,
-    outside: &BTreeSet<String>,
-    pool: Vec<Syntax>,
-) -> Result<(), ShapeError> {
-    let mut seen: BTreeSet<String> = outside.clone();
-    seen.extend(parts[at].holes.iter().cloned());
-    seen.extend(parts[at].key.iter().cloned());
-    seen.extend(parts[at].by.iter().cloned());
-    let mut taken: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); pool.len()];
-    let children = parts[at].children.clone();
-    let mut owned: Vec<BTreeSet<String>> = Vec::new();
-    for child in &children {
-        let mut own: BTreeSet<String> = names(&written[*child])
-            .into_iter()
-            .filter(|name| !seen.contains(name))
-            .collect();
-        loop {
-            let mut grew = false;
-            for (index, premise) in pool.iter().enumerate() {
-                if taken[index].contains(child) {
-                    continue;
-                }
-                let read = names(premise);
-                if !read.iter().any(|name| own.contains(name)) {
-                    continue;
-                }
-                taken[index].insert(*child);
-                grew = true;
-                own.extend(read.into_iter().filter(|name| !seen.contains(name)));
+    from: &BTreeSet<String>,
+    read: &[Vec<String>],
+    fixed: &BTreeMap<String, BTreeSet<usize>>,
+) -> BTreeMap<String, usize> {
+    let mut far: BTreeMap<String, usize> = from.iter().map(|name| (name.clone(), 0)).collect();
+    let mut edge: Vec<String> = from.iter().cloned().collect();
+    let mut step = 0;
+    while !edge.is_empty() {
+        step += 1;
+        let mut next = Vec::new();
+        for names in read {
+            if !names.iter().any(|name| edge.contains(name)) {
+                continue;
             }
-            if !grew {
-                break;
-            }
-        }
-        if !taken.iter().any(|takers| takers.contains(child)) {
-            return Err(ShapeError::Unread(written[*child].to_string()));
-        }
-        owned.push(own);
-    }
-    let mut mine = Vec::new();
-    let mut theirs: BTreeMap<usize, Vec<Syntax>> = BTreeMap::new();
-    for (premise, takers) in pool.into_iter().zip(taken) {
-        match takers.is_empty() {
-            true => mine.push(premise),
-            false => {
-                for child in takers {
-                    theirs.entry(child).or_default().push(premise.clone());
-                }
-            }
-        }
-    }
-    // A variable a repeat's premises bind that the premises left here
-    // read too would join the two, and a hole of this row that only a
-    // repeat's premises bind would be bound once per row of it: each
-    // refused.
-    let here: BTreeSet<String> = mine.iter().flat_map(names).collect();
-    for (child, own) in children.iter().zip(&owned) {
-        let read: BTreeSet<String> = theirs
-            .get(child)
-            .into_iter()
-            .flatten()
-            .flat_map(names)
-            .collect();
-        let shared = own.iter().find(|name| here.contains(*name)).or_else(|| {
-            parts[at].holes.iter().find(|hole| {
-                !outside.contains(*hole) && !here.contains(*hole) && read.contains(*hole)
-            })
-        });
-        if let Some(variable) = shared {
-            return Err(ShapeError::Shared {
-                repeat: written[*child].to_string(),
-                variable: variable.clone(),
-            });
-        }
-    }
-    seen.extend(here);
-    parts[at].premises = mine;
-    for child in children {
-        let premises = theirs.remove(&child).unwrap_or_default();
-        // Its rows are told apart by its key, or else by every variable
-        // it ranges over: those of its row and its premises that no part
-        // above it names.
-        let ranged: Vec<String> = {
-            let mut ranged = parts[child].holes.clone();
-            for premise in &premises {
-                for name in names(premise) {
-                    if !ranged.contains(&name) {
-                        ranged.push(name);
+            for name in names {
+                if !far.contains_key(name) {
+                    far.insert(name.clone(), step);
+                    if fixed.get(name).is_none_or(|parts| parts.contains(&at)) {
+                        next.push(name.clone());
                     }
                 }
             }
-            ranged.retain(|name| !seen.contains(name));
-            ranged
+        }
+        edge = next;
+    }
+    far
+}
+
+/// Give out `premises` among `parts`, and tell each repeat's rows apart.
+///
+/// Each variable is of one part, or of several beside each other:
+///
+/// - the subject's are the root's, and what a part's row shows, its
+///   `key:` and its `by:` are that part's, the outermost where a row
+///   shows what a row above it shows;
+/// - any other is of the part whose shown variables it is fewest premises
+///   from, the innermost on a line where two are as near, and of each of
+///   several beside each other as near. One no shown variable reaches is
+///   placed so by the part's key, and one nothing reaches is the root's.
+///
+/// So `(?l :list/board ?b) (?l :list/name ?ln)` puts `?l` with the lists
+/// that show `?ln`, and `(?b :board/owner ?o) (?o :user/name ?n)` puts
+/// `?o` with the root that shows `?n`, though a repeat reads it too.
+///
+/// A premise is read by the innermost part of its variables. Where those
+/// are several beside each other, it is read by each, a premise of the
+/// same rows shown twice, unless two of its variables are each of one of
+/// them alone: that premise would join two repeats' rows, and is refused
+/// as [`ShapeError::Crossed`].
+///
+/// A repeat with no `key:` tells its rows apart by every variable of its
+/// own: what it shows and the variables of its part, never a repeat's
+/// inside it.
+fn assign(
+    parts: &mut [Part],
+    written: &[Syntax],
+    subject: &Syntax,
+    premises: &[Syntax],
+) -> Result<(), ShapeError> {
+    let read: Vec<Vec<String>> = premises.iter().map(names).collect();
+    // The variables each part shows, outermost first.
+    let mut of: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    for name in names(subject) {
+        of.insert(name, BTreeSet::from([0]));
+    }
+    let mut shown: Vec<BTreeSet<String>> = vec![BTreeSet::new(); parts.len()];
+    let mut keyed: Vec<BTreeSet<String>> = vec![BTreeSet::new(); parts.len()];
+    // A variable a row above shows is that row's; one a row beside shows
+    // is of both.
+    let mut claim = |name: &String, at: usize| -> bool {
+        let beside = match of.get(name) {
+            None => true,
+            Some(owners) => owners
+                .iter()
+                .all(|owner| !above(parts, *owner, at) && !above(parts, at, *owner)),
         };
-        let key = match parts[child].key.is_empty() {
-            true => ranged,
-            false => parts[child].key.clone(),
-        };
-        let mut identity: Vec<String> = Vec::new();
-        for name in key {
-            if !identity.contains(&name) {
-                identity.push(name);
+        if beside {
+            of.entry(name.clone()).or_default().insert(at);
+        }
+        beside
+    };
+    for (at, part) in parts.iter().enumerate() {
+        for name in part.holes.iter().chain(&part.by) {
+            if claim(name, at) {
+                shown[at].insert(name.clone());
             }
         }
-        parts[child].identity = identity;
-        give(parts, written, child, &seen, premises)?;
+        for name in &part.key {
+            if claim(name, at) {
+                keyed[at].insert(name.clone());
+            }
+        }
+    }
+    let fixed = of.clone();
+    let near: Vec<BTreeMap<String, usize>> = shown
+        .iter()
+        .enumerate()
+        .map(|(at, from)| reach(at, from, &read, &fixed))
+        .collect();
+    let keyed_near: Vec<BTreeMap<String, usize>> = (0..parts.len())
+        .map(|at| {
+            let mut from = keyed[at].clone();
+            from.extend(shown[at].iter().cloned());
+            if at == 0 {
+                from.extend(names(subject));
+            }
+            reach(at, &from, &read, &fixed)
+        })
+        .collect();
+    let mut every: Vec<String> = Vec::new();
+    for names in &read {
+        for name in names {
+            if !every.contains(name) {
+                every.push(name.clone());
+            }
+        }
+    }
+    for name in &every {
+        if of.contains_key(name) {
+            continue;
+        }
+        let nearest = |by: &[BTreeMap<String, usize>]| -> BTreeSet<usize> {
+            let Some(least) = by.iter().filter_map(|far| far.get(name)).min() else {
+                return BTreeSet::new();
+            };
+            by.iter()
+                .enumerate()
+                .filter(|(_, far)| far.get(name) == Some(least))
+                .map(|(at, _)| at)
+                .collect()
+        };
+        let mut parts_of = nearest(&near);
+        if parts_of.is_empty() {
+            parts_of = nearest(&keyed_near);
+        }
+        if parts_of.is_empty() {
+            parts_of.insert(0);
+        }
+        of.insert(name.clone(), innermost(parts, &parts_of));
+    }
+    let mut given: Vec<Vec<Syntax>> = vec![Vec::new(); parts.len()];
+    for (premise, names) in premises.iter().zip(&read) {
+        let mut readers = BTreeSet::new();
+        for name in names {
+            readers.extend(of[name].iter().copied());
+        }
+        if readers.is_empty() {
+            readers.insert(0);
+        }
+        let readers = innermost(parts, &readers);
+        if readers.len() > 1 {
+            // Two of its variables each of one repeat alone, beside the
+            // other: the premise joins their rows.
+            let alone: Vec<usize> = names
+                .iter()
+                .filter_map(|name| {
+                    let parts_of = innermost(parts, &of[name]);
+                    match parts_of.len() {
+                        1 => parts_of.into_iter().next(),
+                        _ => None,
+                    }
+                })
+                .filter(|part| readers.iter().any(|reader| above(parts, *part, *reader)))
+                .collect();
+            let crossed = alone.iter().any(|one| {
+                alone
+                    .iter()
+                    .any(|other| !above(parts, *one, *other) && !above(parts, *other, *one))
+            });
+            if crossed {
+                return Err(ShapeError::Crossed {
+                    premise: premise.to_string(),
+                });
+            }
+        }
+        for reader in readers {
+            given[reader].push(premise.clone());
+        }
+    }
+    for (at, premises) in given.into_iter().enumerate() {
+        parts[at].premises = premises;
+    }
+    // Each repeat is read, and what each part shows is bound on its line.
+    for at in 1..parts.len() {
+        if parts[at].premises.is_empty() {
+            return Err(ShapeError::Unread(written[at].to_string()));
+        }
+    }
+    let subject_names = names(subject);
+    for at in 0..parts.len() {
+        let mut bound: BTreeSet<String> = subject_names.iter().cloned().collect();
+        let mut line = Some(at);
+        while let Some(part) = line {
+            bound.extend(parts[part].premises.iter().flat_map(names));
+            line = parts[part].parent;
+        }
+        let part = &parts[at];
+        if let Some(hole) = part
+            .holes
+            .iter()
+            .chain(&part.key)
+            .chain(&part.by)
+            .find(|name| !bound.contains(*name))
+        {
+            return Err(ShapeError::Unbound(hole.clone()));
+        }
+    }
+    // A repeat with no `key:` tells its rows apart by its own variables.
+    for (at, part) in parts.iter_mut().enumerate().skip(1) {
+        if !part.key.is_empty() {
+            part.identity = part.key.clone();
+            continue;
+        }
+        let mut identity: Vec<String> = part.holes.clone();
+        for premise in &part.premises {
+            for name in names(premise) {
+                if !identity.contains(&name) && of.get(&name).is_some_and(|of| of.contains(&at)) {
+                    identity.push(name);
+                }
+            }
+        }
+        part.identity = identity;
     }
     Ok(())
 }
@@ -1427,14 +1567,31 @@ mod tests {
     }
 
     #[test]
-    fn it_gives_a_premise_two_repeats_beside_each_other_read_to_each() {
-        let shaped = shaped(
+    fn it_refuses_a_premise_that_joins_two_repeats_beside_each_other() {
+        let refused = shaped(
             "{:items (... ?it key: ?i) :tags (... ?gt key: ?g)}",
             &[
                 "(?b :board/name _)",
                 "(?i :item/text ?it)",
                 "(?g :tag/text ?gt)",
                 "(?i :item/tag ?g)",
+            ],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&refused, ShapeError::Crossed { premise } if premise == "(?i :item/tag ?g)"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn it_gives_each_of_two_repeats_of_the_same_rows_the_premises_of_both() {
+        let shaped = shaped(
+            "{:a (... ?t key: ?x) :b (... ?t key: ?x)}",
+            &[
+                "(?b :board/name _)",
+                "(?b :board/item ?x)",
+                "(?x :item/title ?t)",
             ],
         )
         .unwrap();
@@ -1445,18 +1602,54 @@ mod tests {
                 .map(ToString::to_string)
                 .collect()
         };
-        assert!(
-            read(1).contains(&"(?i :item/tag ?g)".to_string()),
-            "{:?}",
-            read(1)
+        assert_eq!(read(0), ["(?b :board/name _)"]);
+        assert_eq!(read(1), ["(?b :board/item ?x)", "(?x :item/title ?t)"]);
+        assert_eq!(read(2), read(1));
+    }
+
+    /// Example (i) of the design note with no `key:` anywhere: each
+    /// repeat's entity is its own, found by what it shows, and its rows
+    /// are told apart by its own variables, never by those of a repeat
+    /// inside it.
+    #[test]
+    fn it_gives_out_example_i_with_no_key() {
+        let shaped = shaped(
+            "{:name ?bn :lists (... {:name ?ln :cards (... {:title ?ct :items (... {:text ?it :done ?id}) :tags (... {:tag ?gt})})})}",
+            &[
+                "(?b :board/name ?bn)",
+                "(?l :list/board ?b)",
+                "(?l :list/name ?ln)",
+                "(?c :card/list ?l)",
+                "(?c :card/title ?ct)",
+                "(?i :item/card ?c)",
+                "(?i :item/text ?it)",
+                "(?i :item/done ?id)",
+                "(?g :tag/card ?c)",
+                "(?g :tag/text ?gt)",
+            ],
+        )
+        .unwrap();
+        let premises: Vec<usize> = shaped
+            .parts
+            .iter()
+            .map(|part| part.premises.len())
+            .collect();
+        assert_eq!(premises, [1, 2, 2, 3, 2]);
+        let identities: Vec<Vec<String>> = shaped
+            .parts
+            .iter()
+            .map(|part| part.identity.clone())
+            .collect();
+        assert_eq!(
+            identities,
+            [
+                vec!["b"],
+                vec!["ln", "l"],
+                vec!["ct", "c"],
+                vec!["id", "it", "i"],
+                vec!["gt", "g"],
+            ]
         );
-        assert!(
-            read(2).contains(&"(?i :item/tag ?g)".to_string()),
-            "{:?}",
-            read(2)
-        );
-        assert_eq!(shaped.parts[1].identity, ["i"]);
-        assert_eq!(shaped.parts[2].identity, ["g"]);
     }
 
     #[test]
@@ -1465,9 +1658,12 @@ mod tests {
         assert!(matches!(refused, ShapeError::Unread(_)), "{refused}");
     }
 
+    /// A repeat joined on a variable its parent reads and does not show:
+    /// the variable is the parent's, so the premise that binds it stays
+    /// there, and the repeat reads it.
     #[test]
-    fn it_refuses_a_variable_a_repeat_and_the_premises_outside_it_join_on() {
-        let refused = shaped(
+    fn it_joins_a_repeat_on_a_variable_a_row_above_it_reads() {
+        let shaped = shaped(
             "{:name ?n :items (... ?it key: ?i)}",
             &[
                 "(?b :board/owner ?o)",
@@ -1476,11 +1672,32 @@ mod tests {
                 "(?i :item/text ?it)",
             ],
         )
-        .unwrap_err();
-        assert!(
-            matches!(&refused, ShapeError::Shared { variable, .. } if variable == "n"),
-            "{refused}"
-        );
+        .unwrap();
+        let read = |part: usize| -> Vec<String> {
+            shaped.parts[part]
+                .premises
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        };
+        assert_eq!(read(0), ["(?b :board/owner ?o)", "(?o :user/name ?n)"]);
+        assert_eq!(read(1), ["(?i :item/owner ?o)", "(?i :item/text ?it)"]);
+    }
+
+    /// A premise of the variables of a row above alone stays there.
+    #[test]
+    fn it_keeps_a_premise_of_a_row_above_with_it() {
+        let shaped = shaped(
+            "{:items (... ?it key: ?i)}",
+            &[
+                "(?b :board/open true)",
+                "(?i :item/board ?b)",
+                "(?i :item/text ?it)",
+            ],
+        )
+        .unwrap();
+        assert_eq!(shaped.parts[0].premises.len(), 1);
+        assert_eq!(shaped.parts[1].premises.len(), 2);
     }
 
     #[test]
