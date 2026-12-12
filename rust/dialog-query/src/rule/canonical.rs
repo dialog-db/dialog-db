@@ -2430,6 +2430,41 @@ mod tests {
         assert_eq!(respelled.encode(), authored.encode(), "one body");
     }
 
+    /// A covering rule, which a read of a derived concept builds on every
+    /// resolution and never stores, is not planned as a stored spelling,
+    /// while the same body compiled by a writer is: the plan that refuses
+    /// a body a reader could not load runs where a body is stored, not on
+    /// the read path.
+    #[dialog_common::test]
+    fn a_covering_rule_built_for_a_read_is_not_planned_as_a_rule_to_store() {
+        use crate::concept::descriptor::ConceptDescriptor;
+        use crate::rule::stored_plans;
+
+        let source = rule(vec![knows("x", "friend"), knows("this", "x")]);
+        let concept: ConceptDescriptor = serde_json::from_value(json!({ "with": {
+            "friend": { "the": "social/friend", "as": "entity:" },
+            "seen": { "the": "social/seen", "as": "entity:" }
+        }}))
+        .expect("concept parses");
+
+        let before = stored_plans();
+        let covering = source
+            .covering(&concept)
+            .expect("covering compiles")
+            .expect("the rule covers the concept's friend field");
+        assert_eq!(stored_plans(), before, "a covering rule is not planned");
+
+        covering
+            .descriptor()
+            .compile()
+            .expect("the covering body compiles as a writer's rule");
+        assert_eq!(
+            stored_plans(),
+            before + 1,
+            "the same body, compiled by a writer, is respelled and planned"
+        );
+    }
+
     /// The canonical spelling is a fixed point: a rule compiled from it
     /// is the same rule, with the same canonical spelling. A stored
     /// body holds only that spelling, so this is what lets it load.
