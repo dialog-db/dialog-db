@@ -4730,18 +4730,24 @@ mod tests {
             "the tree's declaration alone builds it"
         );
 
-        branch.overlay().assert(
-            dialog_query::the!("dialog.layer/type")
-                .of(notes.clone())
-                .is("queue:".parse::<Entity>()?),
-        )?;
+        // Planted as another release would write them: this release's
+        // session store refuses the first
+        // (`it_refuses_a_session_store_declaration_no_stack_can_build`).
+        let plant = |of: &Entity, kind: &str| -> Result<()> {
+            let mut changes = dialog_corpus::Changes::new();
+            dialog_corpus::Statement::assert(
+                dialog_query::the!("dialog.layer/type")
+                    .of(of.clone())
+                    .is(kind.parse::<Entity>()?),
+                &mut changes,
+            );
+            branch.overlay().apply_unguarded(changes)?;
+            Ok(())
+        };
+        plant(&notes, "queue:")?;
         let twice = layer("twice");
         for kind in ["session:", "channel:"] {
-            branch.overlay().assert(
-                dialog_query::the!("dialog.layer/type")
-                    .of(twice.clone())
-                    .is(kind.parse::<Entity>()?),
-            )?;
+            plant(&twice, kind)?;
         }
         let stack = branch.stack().perform(&operator).await?;
         assert_eq!(stack.layers(), implied_and([]), "neither is built");
@@ -4751,6 +4757,144 @@ mod tests {
             read::<String>(stack.query(), &operator, "doc/title", &doc).await?,
             [r#"String("Kept")"#]
         );
+        Ok(())
+    }
+
+    /// A declaration a pull brought that this stack sets aside is the
+    /// program's to take back: the local branch retracts it by an
+    /// ordinary commit, which a commit never refuses, and a stack opened
+    /// after reports nothing set aside and builds every layer it did.
+    #[dialog_common::test]
+    async fn it_lets_a_program_retract_a_pulled_declaration_it_set_aside() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let upstream = repo.branch("upstream").open().perform(&operator).await?;
+        upstream
+            .transaction()
+            .assert(LayerDeclaration::new(layer("state"), LayerType::Session))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        upstream.refresh(&operator).await?;
+        planted(&upstream, &operator, "session:later", "queue:").await?;
+
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        branch.set_upstream(&upstream).perform(&operator).await?;
+        branch
+            .pull(crate::Download::MinimalRanges)
+            .perform(&operator)
+            .await?;
+        let stack = branch.stack().perform(&operator).await?;
+        assert_eq!(set_aside(&stack), ["session:later"]);
+        drop(stack);
+
+        let later: Entity = "session:later".parse()?;
+        branch
+            .transaction()
+            .retract(
+                dialog_query::the!("dialog.layer/type")
+                    .of(later.clone())
+                    .is("queue:".parse::<Entity>()?),
+            )
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        assert!(set_aside(&stack).is_empty(), "{:?}", set_aside(&stack));
+        assert_eq!(stack.layers(), implied_and([layer("state")]));
+        Ok(())
+    }
+
+    /// The branch's session store refuses, as a commit does, a
+    /// declaration no stack can build: a type this release does not
+    /// know, an alias, a channel under `memory:`. Each is refused with
+    /// `UnboundLayer`'s store-side kin, `UnbuildableLayer`, and the
+    /// store holds nothing of it; a stack opened after sets nothing
+    /// aside. A buildable declaration lands.
+    #[dialog_common::test]
+    async fn it_refuses_a_session_store_declaration_no_stack_can_build() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let declarations = || {
+            branch
+                .overlay()
+                .scan(&Selector::new().the(crate::layer_type_attr()))
+        };
+        for (name, kind) in [
+            ("session:later", "queue:"),
+            ("session:x", "alias:"),
+            ("memory:x", "channel:"),
+        ] {
+            let refused = branch.overlay().assert(
+                dialog_query::the!("dialog.layer/type")
+                    .of(name.parse::<Entity>()?)
+                    .is(kind.parse::<Entity>()?),
+            );
+            assert!(
+                matches!(
+                    refused,
+                    Err(dialog_corpus::DialogCorpusError::UnbuildableLayer(_))
+                ),
+                "{name} {kind}: {refused:?}"
+            );
+            assert!(declarations().is_empty(), "{name}: nothing written");
+        }
+        let stack = branch.stack().perform(&operator).await?;
+        assert!(set_aside(&stack).is_empty());
+        drop(stack);
+
+        branch
+            .overlay()
+            .assert(LayerDeclaration::new(layer("tab"), LayerType::Session))?;
+        assert_eq!(declarations().len(), 1);
+        let stack = branch.stack().perform(&operator).await?;
+        assert_eq!(stack.layers(), implied_and([layer("tab")]));
+        Ok(())
+    }
+
+    /// A layer is declared in the primary, its tree or its session store,
+    /// which a stack reads; a `dialog.layer/type` written into a layer is
+    /// read by nothing, so a commit refuses it with `InvalidPlacement`
+    /// rather than keep what would never take effect, and writes
+    /// nothing.
+    #[dialog_common::test]
+    async fn it_refuses_a_layer_declaration_written_into_a_layer() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        branch
+            .transaction()
+            .assert(LayerDeclaration::new(layer("state"), LayerType::Session))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let before = branch.revision();
+        for into in [layer("state"), session_layer()] {
+            let refused = stack
+                .assert(
+                    dialog_query::the!("dialog.layer/type")
+                        .of(layer("other"))
+                        .is(session_layer())
+                        .at(into.clone()),
+                )
+                .perform(&operator)
+                .await;
+            assert!(
+                matches!(&refused, Err(CommitError::InvalidPlacement { .. })),
+                "{into}: {:?}",
+                refused.err()
+            );
+            branch.refresh(&operator).await?;
+            assert_eq!(branch.revision(), before, "{into}: nothing written");
+        }
+        assert_eq!(stack.layers(), implied_and([layer("state")]));
         Ok(())
     }
 

@@ -801,6 +801,32 @@ pub(crate) fn refuse_unbuildable_layers<'a>(
     Ok(())
 }
 
+/// Refuse a `dialog.layer/type` among `shares`, the writes routed into
+/// each layer but the primary, [`MEMORY`]: a stack reads the layers it
+/// builds from the primary's tree and its session store alone, so a
+/// declaration written into a layer would be read by nothing. Refused
+/// with [`CommitError::InvalidPlacement`] before anything is settled.
+pub(crate) fn refuse_layered_declarations(shares: &[(Entity, Changes)]) -> Result<(), CommitError> {
+    let declares = layer_type_attr();
+    let primary = memory_layer();
+    for (layer, share) in shares.iter().filter(|(layer, _)| *layer != primary) {
+        let declared = share
+            .iter()
+            .map(|(of, the, _)| (of, the))
+            .chain(share.iter_in().map(|(_, of, the, _)| (of, the)))
+            .find(|(_, the)| **the == declares);
+        if let Some((of, _)) = declared {
+            return Err(CommitError::InvalidPlacement {
+                attribute: format!("dialog.layer/type of {of}"),
+                value: format!(
+                    "written into {layer}: a layer is declared in the primary, which a stack reads"
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Check that `layer`, a channel, is not named under [`MEMORY`],
 /// [`SESSION`] or [`ACTIVE`], which name the other types of layer: a
 /// channel named so is refused with [`CommitError::InvalidPlacement`].

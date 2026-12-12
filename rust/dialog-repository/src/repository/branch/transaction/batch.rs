@@ -27,8 +27,8 @@ use crate::Channel;
 use crate::Ephemeral;
 use crate::placement::{
     Observed, Pointer, Recorded, active_layer, control_layer, follows_selection, memory_layer,
-    refuse_active_alias, refuse_unbuildable_layers, selected, session_layer, take_dispatched,
-    writes_pointer,
+    refuse_active_alias, refuse_layered_declarations, refuse_unbuildable_layers, selected,
+    session_layer, take_dispatched, writes_pointer,
 };
 use crate::repository::archive::erased;
 use crate::repository::branch::asset::store_assets;
@@ -1328,6 +1328,7 @@ where
             .collect();
         merge_shares(&mut shares, resolved);
     }
+    refuse_layered_declarations(&shares)?;
     // A write into a channel is a dispatch: the first tick's stimulus,
     // read as a row of the channel, landing in no layer. One into the
     // loopback, `control:`, is bound for no layer, as a dispatched
@@ -1449,6 +1450,9 @@ where
     }
     for round in rounds {
         let (derived, primary) = route_shares(round, &held)?;
+        // A rule that writes a declaration into a layer is refused as a
+        // link that does.
+        refuse_layered_declarations(&derived)?;
         changes.merge(primary);
         if !derived.is_empty() {
             ticks.push(derived);

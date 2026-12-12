@@ -73,6 +73,14 @@ pub enum DialogCorpusError {
     #[error("Assets can only be changed by a transaction's commit, not by {0}")]
     AssetsUnsupported(String),
 
+    /// A write into a branch's session store declares a layer no stack
+    /// can build: a `dialog.layer/type` of a type this release does not
+    /// know, an alias, or a name its type does not take. A commit refuses
+    /// the same declaration; the store refuses it too, so nothing a stack
+    /// would set aside is written by this release. Says the layer and why.
+    #[error("A layer declaration no stack can build: {0}")]
+    UnbuildableLayer(String),
+
     /// Raw bytes could not be interpreted as an entity
     #[error("Could not convert bytes into entity: {0}")]
     InvalidEntity(String),
