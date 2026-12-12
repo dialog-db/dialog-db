@@ -1,9 +1,10 @@
 //! Views in the agreed spelling (`guide/src/definitions.md`, "What Bob
-//! wrote"): a `view` expands as a `concept` does, its markup an `=`
-//! constraint in `:when`, and a handler in the markup is a send inside a
-//! value, resolved through its claim like any other send. Each phase's
-//! form, the view read on a branch, its handler taken from the markup
-//! and sent, a renamed command, and the refusals.
+//! wrote"): a `view` expands to one rule whose head holds its markup,
+//! each handler in it the event a page posts, and is kept as the shape
+//! of its value whether it repeats or not
+//! (`design/views/differential-subscriptions.md`). Each phase's form, the
+//! view read on a branch as its subscription's fold, its handler fired on
+//! a page and sent, a renamed command, and the refusals.
 
 #![allow(deprecated)]
 
@@ -89,35 +90,45 @@ fn refusals(text: &str) -> Result<Vec<(Vec<Segment>, Error)>> {
         .collect())
 }
 
-/// The row view expands to a `deduce` in short names, its markup an `=`
-/// constraint in `:when` and the handler in it as written (listing E3);
-/// resolved, the handler is the write a send is, its entity derived in
-/// `:when`, and the uses record it at its place in the markup.
+/// The row view expands first to the view whose head holds its markup,
+/// the handler in it the event a page posts, `:on/change`, and then to a
+/// `deduce` in short names; resolved, its reads and its head are in the
+/// primitive spelling and the handler stays the event it is.
 #[dialog_common::test]
 fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
     let view = form(GROCERY, "view")?;
     let step = phase::expand_once(&view)
         .map_err(|(_, error)| error)?
         .expect("a step");
-    assert_eq!(step.rule, "view");
-    let [deduce] = step.forms().try_into().expect("one form");
+    assert_eq!(step.rule, "markup");
+    let [inlined] = step.forms().try_into().expect("one form");
     assert_eq!(
-        deduce,
-        core_form(
-            r#"(deduce
-                 {:when        #{(?item :grocery/item {:name ?name :done ?done})
-                                 (?view = [:li
-                                           [:input {:type "checkbox" :checked ?done
-                                                    :onchange (:grocery/toggle {:item ?item})}]
-                                           ?name])}
-                  :assert      #{(?item :grocery/row {:html ?view})}
-                  :name        :grocery/row
-                  :description "An item as a line of the list."})"#
-        )
+        inlined,
+        one(r#"(view (?item :grocery/row
+                       {:html [:li
+                               [:input {:type "checkbox" :checked ?done
+                                        :on/change (grocery/toggle item: ?item)}]
+                               ?name]})
+                 :description "An item as a line of the list."
+                 (?item :grocery/item {:name ?name :done ?done}))"#)
     );
     let core = phase::expand(&view)
         .map_err(|(_, error)| error)?
         .expect("a core form");
+    assert_eq!(
+        core.form(),
+        core_form(
+            r#"(deduce
+                 {:when        #{(?item :grocery/item {:name ?name :done ?done})}
+                  :assert      #{(?item :grocery/row
+                                   {:html [:li
+                                           [:input {:type "checkbox" :checked ?done
+                                                    :on/change (grocery/toggle item: ?item)}]
+                                           ?name]})}
+                  :name        :grocery/row
+                  :description "An item as a line of the list."})"#
+        )
+    );
     let resolved = phase::resolve(&core, &relations(GROCERY)?).map_err(|(_, error)| error)?;
     assert_eq!(
         resolved.primitive.form(),
@@ -125,16 +136,13 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
             r#"(deduce
                  {:when   #{(_ claim/many
                               {:the :demo.grocery/item :of ?item
-                               :is {:name (text ?name) :done (boolean ?done) ... _}})
-                            (?view = [:li
-                                      [:input {:type "checkbox" :checked ?done
-                                               :onchange (:control claim/many
-                                                           {:the :demo.grocery/toggle
-                                                            :of ?invocation
-                                                            :is {:item ?item}})}]
-                                      ?name])
-                            ({:relation :demo.grocery/toggle :payload {:item ?item}} entity/from ?invocation)}
-                  :assert #{(_ claim/many {:the :demo.grocery/row :of ?item :is {:html ?view}})}
+                               :is {:name (text ?name) :done (boolean ?done) ... _}})}
+                  :assert #{(_ claim/many
+                              {:the :demo.grocery/row :of ?item
+                               :is {:html [:li
+                                           [:input {:type "checkbox" :checked ?done
+                                                    :on/change (grocery/toggle item: ?item)}]
+                                           ?name]}})}
                   :name        :grocery/row
                   :description "An item as a line of the list."})"#
         )
@@ -143,8 +151,6 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
         uses(&resolved),
         [
             "{:name :grocery/item :refers claim:‹› :produced [:when 0]}",
-            "{:name :grocery/toggle :refers claim:‹› :produced [:when 1 2 1 1 :onchange]}",
-            "{:name :grocery/toggle :refers claim:‹› :produced [:when 2]}",
             "{:name :grocery/row :refers claim:‹› :produced [:assert 0]}",
         ]
     );
@@ -158,7 +164,8 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
     Ok(())
 }
 
-/// The rules `text` compiles to, by their entities, after `claims`.
+/// The rules `text` compiles to, by their entities, after `claims`, and
+/// the shapes it keeps, each as it is laid out.
 fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
     let mut analyzer = Analyzer::new()?;
     let checked = check(&mut analyzer, &format!("{claims}\n{text}"));
@@ -173,15 +180,16 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
         .filter_map(|step| match step {
             Step::Induce(rule) => Some(format!("induce {}", rule.this())),
             Step::Deduce(rule) => Some(format!("deduce {}", rule.this())),
+            Step::Shaped(shaped) => Some(format!("shaped {shaped:?}")),
             _ => None,
         })
         .collect())
 }
 
-/// The row view's primitive form, given as text, compiles to the rule
-/// the written view compiles to.
+/// The row view's primitive form, given as text, is kept as the shape
+/// the written view is kept as, and neither stores a rule.
 #[dialog_common::test]
-fn it_compiles_the_primitive_row_view_to_the_rule_of_the_written_one() -> Result<()> {
+fn it_compiles_the_primitive_row_view_to_the_shape_of_the_written_one() -> Result<()> {
     let claims: String = phase::read(GROCERY)?
         .iter()
         .filter(|form| matches!(form.applies(), Some("claim" | "command")))
@@ -190,28 +198,26 @@ fn it_compiles_the_primitive_row_view_to_the_rule_of_the_written_one() -> Result
         .join("\n");
     let written = rules(&claims, &form(GROCERY, "view")?.to_string())?;
     assert_eq!(written.len(), 1, "{written:?}");
-    assert!(written[0].starts_with("deduce rule:"), "{written:?}");
+    assert!(written[0].starts_with("shaped "), "{written:?}");
     let primitive = rules(
         &claims,
         r#"(deduce
              {:when   #{(_ claim/many
                           {:the :demo.grocery/item :of ?item
-                           :is {:name (text ?name) :done (boolean ?done) ... _}})
-                        (?view = [:li
-                                  [:input {:type "checkbox" :checked ?done
-                                           :onchange (:control claim/many
-                                                       {:the :demo.grocery/toggle
-                                                        :of ?invocation
-                                                        :is {:item ?item}})}]
-                                  ?name])
-                        ({:relation :demo.grocery/toggle :payload {:item ?item}} entity/from ?invocation)}
-              :assert #{(_ claim/many {:the :demo.grocery/row :of ?item :is {:html ?view}})}})"#,
+                           :is {:name (text ?name) :done (boolean ?done) ... _}})}
+              :assert #{(_ claim/many
+                          {:the :demo.grocery/row :of ?item
+                           :is {:html [:li
+                                       [:input {:type "checkbox" :checked ?done
+                                                :on/change (grocery/toggle item: ?item)}]
+                                       ?name]}})}})"#,
     )?;
     assert_eq!(primitive, written);
     Ok(())
 }
 
-/// The row of `item`, as `(select …)` reports it.
+/// The row of `item`, as `(select …)` reports it: the fold of the
+/// view's subscription.
 async fn row(notebook: &mut Notebook, item: &str) -> Result<String> {
     let found = notebook
         .submit("(select (?i :grocery/row {:html ?h}))")
@@ -223,120 +229,17 @@ async fn row(notebook: &mut Notebook, item: &str) -> Result<String> {
         .ok_or_else(|| anyhow::anyhow!("no row of {item}"))
 }
 
-/// The markup a row reports: the value of its `:html`.
-fn markup(row: &str) -> Syntax {
-    let Syntax::Application(_, operand) = one(row) else {
-        panic!("{row} is no row");
-    };
-    let Some(Syntax::Map(entries)) = operand.terms.get("row") else {
-        panic!("{row} has no record");
-    };
-    entries
-        .iter()
-        .find_map(|(key, value)| (key == &Syntax::Reference("html".into())).then(|| value.clone()))
-        .expect("an :html")
-}
-
 /// The row view on a branch: two items, each row's markup exact, its
-/// handler the toggle of that item under the invocation the send of it
-/// derives. The handler taken from item:1's markup and sent toggles
-/// item:1 alone, and the row read again shows it.
-#[dialog_common::test]
-async fn it_reads_the_row_view_and_toggles_an_item_through_its_handler() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook.submit(GROCERY).await?;
-    notebook
-        .submit(
-            r#"(item:1 :grocery/name "milk" :grocery/done false)
-               (item:2 :grocery/name "eggs" :grocery/done true)"#,
-        )
-        .await?;
-    // The entity a handler holds is the invocation `(:grocery/toggle
-    // {:item …})` derives: the same for a row and for a send.
-    let milk = r#"(demo.grocery item:1 row: {:html [:li [:input {:checked false :onchange {:claim :many :in :control :is {:item item:1} :of id:8mxMc9XuGYn9WACC6gLNrSrtaEJFjKDSqrfajAJafbSF :the :demo.grocery/toggle} :type "checkbox"}] "milk"]})"#;
-    let eggs = r#"(demo.grocery item:2 row: {:html [:li [:input {:checked true :onchange {:claim :many :in :control :is {:item item:2} :of id:436axaEqVEsFJ1tMxk9xx8ifV4QZM8Bxv4jK8yAX4DLX :the :demo.grocery/toggle} :type "checkbox"}] "eggs"]})"#;
-    assert_eq!(row(&mut notebook, "item:1").await?, milk);
-    assert_eq!(row(&mut notebook, "item:2").await?, eggs);
-
-    let [handler] = phase::handler::handlers(&markup(milk))
-        .try_into()
-        .expect("one handler");
-    assert_eq!(
-        handler.form(),
-        one("(:control claim/many {:the :demo.grocery/toggle \
-               :of id:8mxMc9XuGYn9WACC6gLNrSrtaEJFjKDSqrfajAJafbSF :is {:item item:1}})")
-    );
-    let send = phase::handler::send(&handler)?;
-    assert_eq!(
-        send.form(),
-        core_form(
-            r#"(induce {:when #{({:relation :demo.grocery/toggle :payload {:item item:1}} entity/from ?invocation)}
-                        :assert #{(:control claim/many {:the :demo.grocery/toggle :of ?invocation
-                                                        :is {:item item:1}})}})"#
-        )
-    );
-    // The send is the one the toggle written as data resolves to.
-    let written = phase::resolve(
-        &phase::expand(&one("(:grocery/toggle {:item item:1})"))
-            .map_err(|(_, error)| error)?
-            .expect("a core form"),
-        &relations(GROCERY)?,
-    )
-    .map_err(|(_, error)| error)?;
-    // The rule that sends names its variable apart, `?invocation[0]`.
-    assert_eq!(
-        written
-            .primitive
-            .form()
-            .to_string()
-            .replace("?invocation[0]", "?invocation"),
-        send.form().to_string()
-    );
-
-    let (_, said) = notebook.submit(&send.form().to_string()).await?;
-    assert!(said.is_empty(), "{said:?}");
-    assert_eq!(
-        row(&mut notebook, "item:1").await?,
-        milk.replace(":checked false", ":checked true")
-    );
-    assert_eq!(row(&mut notebook, "item:2").await?, eggs);
-    assert_eq!(
-        notebook.submit("(select (?i :grocery/done ?d))").await?.0,
-        [
-            "(demo.grocery item:1 done: true)",
-            "(demo.grocery item:2 done: true)"
-        ]
-    );
-    Ok(())
-}
-
-/// The row of item:1 drawn by `dialog-html` on its wire host: the ops a
-/// page is sent, and the id of the one event bound, the checkbox's
-/// `change`.
-fn drawn(
-    row: &str,
-) -> Result<(
-    dialog_html::markup::Markup<dialog_html::wire::WireHost>,
-    Vec<dialog_html::wire::WireOp>,
-)> {
-    let mut drawn = dialog_html::markup::Markup::new(dialog_html::wire::WireHost::new());
-    drawn.draw(&markup(row))?;
-    let ops = drawn.host_mut().take();
-    Ok((drawn, ops))
-}
-
-/// The grocery row end to end through `dialog-html`, with no browser:
-/// the row view read on a branch, its markup drawn on the wire host, the
-/// checkbox's handler crossing to the page as a binding of `change` with
-/// an id and nothing of the command, the event the page sends back for
-/// it, `Fired` of that id, turned by the mount into the handler's fact,
-/// sent by `phase::handler::send`, and the item read toggled. A handler
-/// changed after the rule built it, its payload naming another item, is
-/// drawn and fired the same way and refused as `Error::Forged` where it
-/// is sent, and nothing is written.
+/// handler the event a page posts, the toggle of that item. Drawn by
+/// `dialog-html` on its wire host with no browser, the checkbox's
+/// handler crosses to the page as a binding of `change` with an id and
+/// nothing of the command; the event the page sends back, `Fired` of
+/// that id, is turned by the mount into the toggle of item:1, which
+/// sent toggles item:1 alone, and the row read again shows it, as the
+/// page's next frame does.
 #[dialog_common::test]
 async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() -> Result<()> {
-    use dialog_html::wire::WireOp;
+    use dialog_html::wire::{WireHost, WireOp};
     use dialog_html::{Binding, Fired, HtmlNode};
 
     let mut notebook = Notebook::open().await?;
@@ -347,8 +250,16 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
                (item:2 :grocery/name "eggs" :grocery/done true)"#,
         )
         .await?;
-    let milk = row(&mut notebook, "item:1").await?;
-    let (page, ops) = drawn(&milk)?;
+    let milk = r#"(demo.grocery item:1 row: {:html [:li [:input {:type "checkbox" :checked false :on/change (grocery/toggle item: item:1)}] "milk"]})"#;
+    let eggs = r#"(demo.grocery item:2 row: {:html [:li [:input {:type "checkbox" :checked true :on/change (grocery/toggle item: item:2)}] "eggs"]})"#;
+    assert_eq!(row(&mut notebook, "item:1").await?, milk);
+    assert_eq!(row(&mut notebook, "item:2").await?, eggs);
+
+    let mut page = notebook
+        .page("(select (item:1 :grocery/row {:html ?h}))", WireHost::new())
+        .await?;
+    notebook.frame(&mut page).await?;
+    let ops = page.html.host_mut().take();
     let change = Binding {
         kind: "change".into(),
         binding: 0,
@@ -373,8 +284,8 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
                 node: HtmlNode::Element {
                     tag: "input".into(),
                     attributes: vec![
-                        ("checked".into(), None),
                         ("type".into(), Some("checkbox".into())),
+                        ("checked".into(), None),
                     ],
                     events: vec![change],
                 },
@@ -401,12 +312,13 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
         ]
     );
     // The page sends back the id and what it read, nothing.
-    let handler = page.fired(&Fired {
+    let command = page.html.fired(&Fired {
         binding: 0,
         data: Vec::new(),
     })?;
-    let send = phase::handler::send(&handler)?;
-    let (_, said) = notebook.submit(&send.form().to_string()).await?;
+    let sent = command.text()?;
+    assert_eq!(sent, "(:grocery/toggle {:item item:1})");
+    let (_, said) = notebook.submit(&sent).await?;
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(
         notebook.submit("(select (?i :grocery/done ?d))").await?.0,
@@ -415,27 +327,32 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
             "(demo.grocery item:2 done: true)"
         ]
     );
-
-    // The row's handler changed after the rule built it: its payload names
-    // item:2 under item:1's invocation.
-    let forged = milk.replace(":is {:item item:1}", ":is {:item item:2}");
-    assert_ne!(forged, milk);
-    let (page, _) = drawn(&forged)?;
-    let handler = page.fired(&Fired {
-        binding: 0,
-        data: Vec::new(),
-    })?;
-    let refused = phase::handler::send(&handler);
-    assert!(
-        matches!(&refused, Err(Error::Forged(fact)) if fact.contains("item:2")),
-        "{refused:?}"
-    );
     assert_eq!(
-        notebook.submit("(select (?i :grocery/done ?d))").await?.0,
-        [
-            "(demo.grocery item:1 done: true)",
-            "(demo.grocery item:2 done: true)"
-        ]
+        row(&mut notebook, "item:1").await?,
+        milk.replace(":checked false", ":checked true")
+    );
+    assert_eq!(row(&mut notebook, "item:2").await?, eggs);
+    notebook.frame(&mut page).await?;
+    // The page's next frame sets the checkbox, and nothing else.
+    assert_eq!(
+        page.html.host_mut().take(),
+        [WireOp::Set {
+            id: 1,
+            node: HtmlNode::Element {
+                tag: "input".into(),
+                attributes: vec![
+                    ("type".into(), Some("checkbox".into())),
+                    ("checked".into(), Some(String::new())),
+                ],
+                events: vec![Binding {
+                    kind: "change".into(),
+                    binding: 0,
+                    reads: Vec::new(),
+                    prevent_default: false,
+                    stop_propagation: false,
+                }],
+            },
+        }]
     );
     Ok(())
 }
@@ -459,12 +376,11 @@ fn it_refuses_a_handler_whose_entity_its_payload_does_not_derive() -> Result<()>
     Ok(())
 }
 
-/// A handler is a command: what a row's handler writes is in the
+/// A handler is a command: what a handler record writes is in the
 /// control layer, through `claim/many`, under the attribute its entity
-/// is derived from. A handler record edited after the rule built it to
-/// write into another layer, through another selector, or another
-/// attribute, its entity left as built, is refused where it is sent,
-/// and nothing is written.
+/// is derived from. A handler record edited to write into another layer,
+/// through another selector, or another attribute, its entity left as
+/// built, is refused where it is sent, and nothing is written.
 #[dialog_common::test]
 async fn it_refuses_a_handler_edited_to_another_layer_selector_or_attribute() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -472,7 +388,14 @@ async fn it_refuses_a_handler_edited_to_another_layer_selector_or_attribute() ->
     notebook
         .submit(r#"(item:1 :grocery/name "milk" :grocery/done false)"#)
         .await?;
-    let milk = row(&mut notebook, "item:1").await?;
+    // The toggle of item:1 as a handler record: its entity the invocation
+    // `(:grocery/toggle {:item item:1})` derives.
+    let milk = "[:input {:onchange {:claim :many :in :control :is {:item item:1} \
+                :of id:8mxMc9XuGYn9WACC6gLNrSrtaEJFjKDSqrfajAJafbSF :the :demo.grocery/toggle}}]";
+    let [handler] = phase::handler::handlers(&one(milk))
+        .try_into()
+        .expect("one handler");
+    phase::handler::send(&handler)?;
     for (from, to, said) in [
         (":in :control", ":in :active", "(:active claim/many"),
         (":claim :many", ":claim :one", "(:control claim/one"),
@@ -484,7 +407,7 @@ async fn it_refuses_a_handler_edited_to_another_layer_selector_or_attribute() ->
     ] {
         assert!(milk.contains(from), "{milk}");
         let edited = milk.replace(from, to);
-        let [handler] = phase::handler::handlers(&markup(&edited))
+        let [handler] = phase::handler::handlers(&one(&edited))
             .try_into()
             .expect("one handler");
         let refused = phase::handler::send(&handler);
@@ -501,26 +424,39 @@ async fn it_refuses_a_handler_edited_to_another_layer_selector_or_attribute() ->
 }
 
 /// The command's short name changed in its claim and in the document:
-/// the handler resolves to the same attribute, and the uses record the
-/// handler under the name written.
+/// the view's handler posts the event under the name written, and the
+/// command that event is, sent, resolves to the same attribute, the use
+/// recording it under that name.
 #[dialog_common::test]
 fn it_resolves_a_handler_of_a_renamed_command_to_the_same_attribute() -> Result<()> {
     let renamed = GROCERY.replace(":grocery/toggle", ":grocery/check");
     assert!(renamed.contains("(command (:grocery/check {:item entity})"));
     assert!(renamed.contains(":onchange (:grocery/check {:item ?item})"));
-    let resolve = |text: &str| -> Result<phase::Resolved> {
-        let core = phase::expand(&form(text, "view")?)
+    let resolve = |text: &str, form: &Syntax| -> Result<phase::Resolved> {
+        let core = phase::expand(form)
             .map_err(|(_, error)| error)?
             .expect("a core form");
         phase::resolve(&core, &relations(text)?).map_err(|(_, error)| error.into())
     };
-    let (before, after) = (resolve(GROCERY)?, resolve(&renamed)?);
-    assert_eq!(after.primitive.form(), before.primitive.form());
-    assert_eq!(
-        uses(&after)[1],
-        "{:name :grocery/check :refers claim:‹› :produced [:when 1 2 1 1 :onchange]}"
+    let view = resolve(&renamed, &form(&renamed, "view")?)?;
+    assert!(
+        view.primitive
+            .form()
+            .to_string()
+            .contains(":on/change (grocery/check item: ?item)"),
+        "{}",
+        view.primitive.form()
     );
-    assert_ne!(after.uses[1].refers, before.uses[1].refers);
+    let before = resolve(GROCERY, &one("(:grocery/toggle {:item item:1})"))?;
+    let after = resolve(&renamed, &one("(:grocery/check {:item item:1})"))?;
+    assert_eq!(after.primitive.form(), before.primitive.form());
+    assert!(
+        uses(&after)
+            .iter()
+            .any(|used| used.starts_with("{:name :grocery/check :refers claim:‹›")),
+        "{:?}",
+        uses(&after)
+    );
     Ok(())
 }
 
@@ -621,14 +557,13 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
 }
 
 /// A view with an element that uses an optional variable, `[:small
-/// ?note]`: it expands and resolves as written, and the written view and
-/// its primitive form given as text compile to one rule. Stored, the
-/// element is not left out where the variable has no value: Dialog-DB
-/// builds a list of what its items are, and an item holding a variable
-/// with no value makes no list (`Pattern::build`,
-/// `rust/dialog-query/src/pattern.rs:419`; only a record's member is left
-/// out where it is absent), so the item with no note has no card at all.
-/// A page, a query, leaves the element out (`tests/pages.rs`).
+/// ?note]`: it expands and resolves to the rule whose head holds its
+/// markup, and the written view and its primitive form given as text are
+/// kept as one shape. The item with no note has a card, its note's hole
+/// holding nothing, `_`: the read of the note is optional, so the row is
+/// there without it. (A rule stored the card as a list, and an item
+/// holding a variable with no value made no list, so that item had no
+/// card at all.)
 #[dialog_common::test]
 async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()> {
     let view = r#"(view (?item :grocery/card {:html ?view})
@@ -640,20 +575,19 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
         core_form(
             r#"(deduce
                  {:when   #{(?item :grocery/name ?name)
-                            (?item :grocery/note (option ?note))
-                            (?view = [:li ?name [:small ?note]])}
-                  :assert #{(?item :grocery/card {:html ?view})}
+                            (?item :grocery/note (option ?note))}
+                  :assert #{(?item :grocery/card {:html [:li ?name [:small ?note]]})}
                   :name   :grocery/card})"#
         )
     );
     let primitive = r#"(deduce
          {:when   #{(_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})
-                    (_ claim/one {:the :demo.grocery/note :of ?item :is (option (text ?note))})
-                    (?view = [:li ?name [:small ?note]])}
-          :assert #{(_ claim/many {:the :demo.grocery/card :of ?item :is {:html ?view}})}})"#;
+                    (_ claim/one {:the :demo.grocery/note :of ?item :is (option (text ?note))})}
+          :assert #{(_ claim/many {:the :demo.grocery/card :of ?item
+                                   :is {:html [:li ?name [:small ?note]]}})}})"#;
     assert_eq!(
         resolved,
-        core_form(&primitive.replace("}})}})", "}})}\n :name :grocery/card})"))
+        core_form(&primitive.replace("]}})}})", "]}})}\n :name :grocery/card})"))
     );
     let claims: String = phase::read(&format!("{GROCERY}\n{MORE}"))?
         .iter()
@@ -680,14 +614,17 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
             .submit("(select (?i :grocery/card {:html ?h}))")
             .await?
             .0,
-        [r#"(demo.grocery item:1 card: {:html [:li "milk" [:small "oat"]]})"#]
+        [
+            r#"(demo.grocery item:1 card: {:html [:li "milk" [:small "oat"]]})"#,
+            r#"(demo.grocery item:2 card: {:html [:li "eggs" [:small _]]})"#
+        ]
     );
     Ok(())
 }
 
-/// A handler is a send like any other: one of a relation no claim
-/// declares is refused at the handler as written, and one that names the
-/// entity it writes is a write like any; a view of a short name whose
+/// A handler is the event a page posts, a send of a declared command:
+/// one of a command no claim declares is refused at the view's markup,
+/// and so is a fact written as a handler; a view of a short name whose
 /// record no claim of the name has is refused naming it.
 #[dialog_common::test]
 fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
@@ -698,28 +635,25 @@ fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
                (?view = [:li [:input {{:onchange {handler}}}] ?name]))"
         )
     };
-    // The view is the 7th form after the 7 of the fixture; its markup is
-    // the constraint's part 1, the `[:input …]` its item 1, the
-    // attributes its item 1, and `:onchange` their value 0.
-    let at = |form: usize| {
-        vec![
-            Segment::Item(form),
-            Segment::Item(2),
-            Segment::Item(1),
-            Segment::Item(1),
-            Segment::Item(1),
-            Segment::Value(0),
-        ]
-    };
+    // The view is the form after those of the fixture; its markup is the
+    // constraint's part 1, and the constraint its item 2.
     let forms = phase::read(GROCERY)?.len();
+    let at = vec![Segment::Item(forms), Segment::Item(2)];
     let refused = refusals(&view("(:grocery/untoggle {:item ?item})"))?;
     assert!(
-        matches!(refused.as_slice(), [(path, Error::Undeclared(name))]
-            if name == ":grocery/untoggle" && path.starts_with(&at(forms))),
+        matches!(refused.as_slice(), [(path, Error::Refused(message))]
+            if message.contains("grocery/untoggle") && message.contains("no command declared")
+                && *path == [at.clone(), vec![Segment::Item(1)]].concat()),
         "{refused:?}"
     );
+    // A fact written as the handler, naming the entity it writes, is no
+    // event a page can post: the command is built where the event fires.
     let refused = refusals(&view("(?item :grocery/toggle {:item ?item})"))?;
-    assert!(refused.is_empty(), "{refused:?}");
+    assert!(
+        matches!(refused.as_slice(), [(path, Error::Refused(message))]
+            if message.contains("a handler is a send") && *path == at),
+        "{refused:?}"
+    );
     // A view of a short name no claim declares infers its claim, as a
     // concept does (`tests/inferred.rs`); one whose record no claim of
     // its name has is refused naming it.

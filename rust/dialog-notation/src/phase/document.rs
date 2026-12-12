@@ -464,18 +464,14 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     refused.extend(undefined);
     let (mut trees, held) = hold(&trees, |tree| agreed(tree, rules));
     refused.extend(held);
-    // A view kept as a shape is declared as it is read, so a view after
-    // it that places its markup calls it.
+    // Every view is kept as a shape, its markup in its head.
     let mut kept = Vec::new();
     for (at, tree) in trees.iter_mut().enumerate() {
         if refused.iter().any(|(held, _)| *held == at) {
             continue;
         }
-        match super::view::shaped(tree, relations) {
+        match super::view::shaped(tree) {
             Ok(Some(shaped)) => {
-                if let Some(name) = super::view::relation(&shaped) {
-                    relations.declare_view(name);
-                }
                 *tree = shaped;
                 kept.push(at);
             }
@@ -500,7 +496,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
         if phased.refused.contains_key(&at) {
             continue;
         }
-        if let Err(refusal) = super::view::commands(&trees[at], relations) {
+        if let Err(refusal) = super::view::commands(&trees[at], &written[at], relations) {
             phased.refuse(at, &written[at], refusal);
         }
     }

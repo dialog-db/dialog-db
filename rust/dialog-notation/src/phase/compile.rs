@@ -146,7 +146,8 @@ fn sent(definition: &Definition) -> Result<Definition, Error> {
 }
 
 /// `definition`, where it is a rule deducing one relation whose value
-/// holds a repeat, or the value of a rule of `shapes` it calls, and whose
+/// holds a repeat, is a view's markup, or the value of a rule of `shapes`
+/// it calls, and whose
 /// premises hold no repeat, laid out as the shape its value is kept by;
 /// `None` for any other definition.
 fn shaped(

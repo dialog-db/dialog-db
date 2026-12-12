@@ -9,7 +9,7 @@
 //!
 //! | formula | gives |
 //! |---|---|
-//! | `syntax/view` | a view whose markup repeats a part, `(... X)`, as the view whose head holds its markup ([`view`]) |
+//! | `syntax/view` | a view as the view whose head holds its markup ([`view`]) |
 //! | `syntax/max-field` | a concept's head record that elects by a field, `{:rank (max ?rank) …}`: the rank variable, the record, and the attributes the election keeps its candidates under ([`max_field`]) |
 //!
 //! A pattern takes a form apart where its shape says where each part
@@ -24,7 +24,7 @@ use super::super::member;
 /// The formulas a rule about syntax may name.
 pub(crate) const FORMULAS: [&str; 2] = [VIEW, MAX_FIELD];
 
-/// The formula that puts the markup of a view that repeats in its head.
+/// The formula that puts the markup of a view in its head.
 const VIEW: &str = "syntax/view";
 
 /// The formula that splits a head record electing by a field
@@ -127,8 +127,8 @@ fn max_field(input: &Syntax) -> Result<Option<Syntax>, Error> {
     ])))
 }
 
-/// `syntax/view`: a view whose markup repeats a part, `(?view = [:ul
-/// (... X)])`, as the view whose head holds its markup, each handler in
+/// `syntax/view`: a view, its markup `(?view = [:ul (... X)])` or
+/// `(?view = [:h1 ?name])`, as the view whose head holds its markup, each handler in
 /// it the event a page posts (`super::super::view`, `inlined`).
 ///
 /// ```clj
@@ -141,15 +141,12 @@ fn max_field(input: &Syntax) -> Result<Option<Syntax>, Error> {
 ///   :body [(?list :list/item {?position ?todo}) (?todo :todo/title ?title)]})
 /// ```
 ///
-/// A view whose markup repeats nothing gives nothing, and expands as it
-/// is.
+/// A view whose markup repeats nothing has its markup in its head too.
 fn view(input: &Syntax) -> Result<Option<Syntax>, Error> {
     let (Some(head), Some(Syntax::Tuple(body))) = (part(input, "head"), part(input, "body")) else {
         return Ok(None);
     };
-    let relations = super::super::claim::Relations::new();
-    let Some((head, rest)) =
-        super::super::view::inlined(head, body, &relations).map_err(|(_, error)| error)?
+    let Some((head, rest)) = super::super::view::inlined(head, body).map_err(|(_, error)| error)?
     else {
         return Ok(None);
     };

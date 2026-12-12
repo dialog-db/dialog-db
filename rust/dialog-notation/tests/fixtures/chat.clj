@@ -6,8 +6,7 @@
 ; `tests/chat.rs` runs it.
 ;
 ; What repeats a part of a view once per row, the channel list and the
-; page that holds it and the log, is in `chat-list.clj`: a stored list is
-; a fold, which this branch does not store.
+; page that holds it and the log, is in `chat-list.clj`.
 ;
 ; A line starting `; CHANGED:` says where this document departs from the
 ; old one and why; a line starting `; WAITS:` says what the old one did
@@ -201,25 +200,6 @@
   (?view = [:li {:class "chat-line" :style "height: 20px;"}
              [:span {:class "chat-author"} ?name]
              [:span {:class "chat-text"} ?x]]))
-
-; CHANGED: the old channel item read the page to open the channel on from
-; `.currentTarget.dataset.page`, which no element of the list set. A
-; handler holds only what its row binds (`design/views/event-bindings.md`,
-; §2: "say the row's variable"), so an item is of a page, and the page is
-; its subject.
-
-; A channel in a page's list of channels: `#name` and its count, and a
-; click opens it on the page.
-(claim (:chat/channel-item {:channel entity :html any})
-  {:the :xyz.chat/channel-item :cardinality :many})
-
-(view (?p :chat/channel-item {:channel ?c :html ?view})
-  (?p :page/channel _)
-  (?c :channel/name ?name :channel/head ?head)
-  (?view = [:li {:class "chat-channel"}
-             [:a {:onclick (:chat/open {:page ?p :channel ?c})} "#" ?name]
-             [:span {:class "chat-count"} ?head]]))
-
 
 ; ---- Queries ----
 

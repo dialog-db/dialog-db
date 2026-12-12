@@ -490,13 +490,28 @@ async fn it_receives_one_invocation_from_data_a_rule_and_a_handler() -> Result<(
         rows(&mut notebook, "(select (?x :demo/expected ?e))").await?,
         [format!("(demo/expected x:1 is: {invocation})")]
     );
-    // From a handler: the button's handler is the fact of the same
-    // invocation.
-    let buttons = rows(&mut notebook, "(select (?x :demo/button {:html ?h}))").await?;
-    let [button] = buttons.as_slice() else {
-        panic!("{buttons:?}");
-    };
-    assert!(button.contains(&format!(":of {invocation}")), "{button}");
+    // From a handler: the button drawn on a page, clicked, posts the
+    // command of the same payload, which sent is the same invocation.
+    let mut page = notebook
+        .page(
+            "(select (x:1 :demo/button {:html ?h}))",
+            dialog_html::StringHost::default(),
+        )
+        .await?;
+    notebook.frame(&mut page).await?;
+    let sent = page
+        .html
+        .fired(&dialog_html::Fired {
+            binding: 0,
+            data: Vec::new(),
+        })?
+        .text()?;
+    assert_eq!(sent, r#"(:demo/ping {:n "a"})"#);
+    notebook.submit(&sent).await?;
+    assert_eq!(
+        rows(&mut notebook, "(select (?task :demo/heard* ?n))").await?,
+        heard
+    );
     Ok(())
 }
 

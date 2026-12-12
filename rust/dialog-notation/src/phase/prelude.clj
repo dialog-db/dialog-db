@@ -190,17 +190,17 @@
          :assert #{(refusal ?head "is no head of a concept: it is one relation of one subject, `(?t :todo/card {:title ?x})`")}
          :name   :concept})
 
-; A view whose markup repeats a part, `(... X)`, is the view whose head
-; holds its markup (`syntax/view`), each handler in it the event a page
-; posts: one rule, whose value is kept as its shape (`view/shape.rs`),
-; and expanded by the rules below.
+; A view is the view whose head holds its markup (`syntax/view`), each
+; handler in it the event a page posts: one rule, whose value is kept as
+; its shape (`view/shape.rs`), whether it repeats a part, `(... X)`, or
+; not, and expanded by the rules below.
 (deduce {:when   #{(expand (view (?subject ?relation ?value)
                              ... {?key ?attribute} ... ?premise))
                    ({:head (?subject ?relation ?value) :body [... ?premise]}
                     syntax/view
                     {:head ?head :body [... ?rest]})}
          :assert #{(syntax (view ?head ... {?key ?attribute} ... ?rest))}
-         :name   :repeat})
+         :name   :markup})
 
 ; A view expands as a concept does: its markup is an `=` constraint
 ; among its premises. What would set it apart, how a later view

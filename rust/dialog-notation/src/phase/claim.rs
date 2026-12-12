@@ -50,7 +50,7 @@
 //!
 //! What a `concept` declares is said in one place, [`Relations::concept`].
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use dialog_corpus::Value;
 
@@ -866,10 +866,6 @@ pub struct Query {
 pub struct Relations {
     claims: BTreeMap<String, Vec<Claim>>,
     queries: BTreeMap<String, Query>,
-    /// The views in the agreed spelling kept as shapes, by their
-    /// relation's short name: a view that reads one's markup and places
-    /// it calls it (`super::view`).
-    views: BTreeSet<String>,
 }
 
 impl Relations {
@@ -926,16 +922,6 @@ impl Relations {
     /// Declare the query `name`.
     pub fn declare_query(&mut self, name: &str, record: bool) {
         self.queries.insert(name.to_string(), Query { record });
-    }
-
-    /// Declare the view of the relation `name` kept as a shape.
-    pub(crate) fn declare_view(&mut self, name: &str) {
-        self.views.insert(name.to_string());
-    }
-
-    /// Whether the view of the relation `name` is kept as a shape.
-    pub(crate) fn view(&self, name: &str) -> bool {
-        self.views.contains(name)
     }
 
     /// The claims of the short name `name`, every signature.

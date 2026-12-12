@@ -228,6 +228,19 @@ fn is_repeat(tree: &Syntax) -> bool {
         if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST))
 }
 
+/// Whether `tree` is the value of a view, a record whose `:html` is
+/// markup, `{:html [:p ?title]}`: kept as a shape whether it repeats or
+/// not.
+pub fn is_view(tree: &Syntax) -> bool {
+    let Syntax::Map(entries) = tree else {
+        return false;
+    };
+    entries.iter().any(|(key, value)| {
+        matches!(key, Syntax::Reference(name) if name == "html")
+            && matches!(value, Syntax::Tuple(_))
+    })
+}
+
 /// Whether `tree` holds a repeat anywhere.
 pub fn repeats(tree: &Syntax) -> bool {
     match tree {
@@ -913,7 +926,8 @@ impl Subscription {
 }
 
 /// `value` and `premises` with each call put in, where the value holds a
-/// repeat or calls a rule of `shapes`; `None` where it does neither.
+/// repeat, is a view's ([`is_view`]) or calls a rule of `shapes`; `None`
+/// where it is none of these.
 ///
 /// A read of a shaped rule's value whose variables `value` places, and
 /// no other premise reads, is a **call**: the callee's value is put
@@ -988,7 +1002,7 @@ pub(crate) fn called(
                 .map(|premise| filled(premise, &renamed)),
         );
     }
-    if calls == 0 && !repeats(&value) {
+    if calls == 0 && !repeats(&value) && !is_view(&value) {
         return Ok(None);
     }
     // What is left of a read of a shaped rule filters by it, and nothing

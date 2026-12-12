@@ -6,11 +6,11 @@
 //! page's channel in `session:` and the command in `control:`; a query
 //! of the notation answers a page's messages in the order of the log's
 //! keys; every form shows back and reads back, and every rule it stores
-//! reads back as the rule written; a view that does not repeat draws
-//! through `dialog-html`, and its handler opens a channel.
-//!
-//! What repeats a part of a view once per row, `fixtures/chat-list.clj`,
-//! waits on #992: it is expanded and resolved here, and not stored.
+//! reads back as the rule written. What repeats a part of a view once
+//! per row, `fixtures/chat-list.clj`, is kept as the shape of its value:
+//! the page is answered as its subscription's fold, and a page of the
+//! channel list draws through `dialog-html`, where a click opens a
+//! channel.
 
 #![allow(deprecated)]
 
@@ -20,7 +20,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use anyhow::{Result, anyhow, bail, ensure};
 use dialog_notation::apply::Writer;
 use dialog_notation::phase::{self, Core, Definition, Kind, Relations, engine};
-use dialog_notation::{Analyzer, Answer, Error, Step, Syntax, apply, check, check_forms, stage};
+use dialog_notation::{Analyzer, Answer, Error, Step, apply, check, check_forms, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::{DeductiveRule, InductiveRule};
 use dialog_repository::{Branch, Stack};
@@ -79,7 +79,7 @@ async fn it_accepts_and_stores_every_form_of_the_chat() -> Result<()> {
         "{:?}",
         checked.diagnostics()
     );
-    assert_eq!(phase::read(CHAT)?.len(), 32);
+    assert_eq!(phase::read(CHAT)?.len(), 30);
     chat().await?;
     Ok(())
 }
@@ -177,9 +177,9 @@ fn shown_back(before: &str, text: &str) -> Result<Vec<(Definition, Vec<Step>)>> 
 /// Every form of the chat shows back as a form that reads as itself, as
 /// written, expanded and resolved; every rule it compiles to, stored and
 /// read back as a primitive form, compiles to the same rule, the same
-/// entity. The two concepts, the two views and the five short-form rules
-/// are the nine rules; a query has no primitive form, and is shown back
-/// as written.
+/// entity. The two concepts and the five short-form rules are the seven
+/// rules; the view is kept as a shape and stores none, and a query has
+/// no primitive form, and is shown back as written.
 #[dialog_common::test]
 fn it_shows_every_form_back_and_reads_it_again() -> Result<()> {
     let definitions = shown_back("", CHAT)?;
@@ -197,32 +197,59 @@ fn it_shows_every_form_back_and_reads_it_again() -> Result<()> {
             compiled += 1;
         }
     }
-    assert_eq!(compiled, 9);
+    assert_eq!(compiled, 7);
     Ok(())
 }
 
-/// Store the page and its two list folds, then read a posted line through
-/// the folded channel value.
+/// The page, its channel list and its lines each a repeat, stores no
+/// rule; a select of it answers its subscription's fold: the channels in
+/// the order of their names, and the open channel's lines in the order
+/// of its log's keys, each line the line view called in.
 #[dialog_common::test]
-async fn it_stores_and_reads_the_chat_list_folds() -> Result<()> {
+async fn it_answers_the_chat_page_as_the_fold_of_its_subscription() -> Result<()> {
     let definitions = shown_back(CHAT, LIST)?;
-    let folds = definitions
-        .iter()
-        .filter(|(form, _)| form.form().to_string().contains("(list ?"));
-    assert_eq!(folds.count(), 2);
+    assert!(
+        definitions.iter().all(|(_, steps)| steps.is_empty()),
+        "{:?}",
+        definitions
+            .iter()
+            .map(|(form, _)| form.form().to_string())
+            .collect::<Vec<_>>()
+    );
     let mut notebook = chat().await?;
     notebook.submit(LIST).await?;
-    notebook.submit(PEOPLE).await?;
+    notebook
+        .submit(&format!(
+            "{PEOPLE}
+             (:chat/create {{:channel channel:random :name \"random\" :position \"a\"}})
+             (:chat/open {{:page page:1 :channel channel:general}})"
+        ))
+        .await?;
+    notebook
+        .submit(&post("world", "2", "person:bob", "c"))
+        .await?;
     notebook
         .submit(&post("hello", "1", "person:ada", "b"))
         .await?;
-    let lines = rows(
-        &mut notebook,
-        "(select (channel:general :channel/lines ?lines))",
-    )
-    .await?;
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].contains("hello"), "{lines:?}");
+    let [page] = rows(&mut notebook, "(select (page:1 :chat/ui {:html ?h}))")
+        .await?
+        .try_into()
+        .map_err(|found| anyhow!("one page: {found:?}"))?;
+    // `world` was posted first, at a later key than `hello`.
+    assert_eq!(
+        page,
+        concat!(
+            r##"(xyz.chat page:1 ui: {:html [:div {:class "chat-page"} "##,
+            r##"[:ul {:class "chat-channels"} "##,
+            r##"[:li {:class "chat-channel"} [:a {:on/click (chat/open channel: channel:general page: page:1)} "#" "general"] [:span {:class "chat-count"} 2]] "##,
+            r##"[:li {:class "chat-channel"} [:a {:on/click (chat/open channel: channel:random page: page:1)} "#" "random"] [:span {:class "chat-count"} 0]]] "##,
+            r##"[:section {:class "chat-channel-view" :data-channel channel:general} [:h2 "#" "general"] "##,
+            r##"[:ol {:class "chat-log" :style "height: 1000px; overflow-y: auto;"} "##,
+            r##"[:li {:class "chat-line" :style "height: 20px;"} [:span {:class "chat-author"} "ada"] [:span {:class "chat-text"} "hello"]] "##,
+            r##"[:li {:class "chat-line" :style "height: 20px;"} [:span {:class "chat-author"} "bob"] [:span {:class "chat-text"} "world"]]] "##,
+            r##"[:form {:class "chat-post"} [:input {:name "text"}]]]]})"##
+        )
+    );
     Ok(())
 }
 
@@ -598,42 +625,6 @@ async fn it_sends_into_the_layer_a_stack_selects_on_a_filesystem_stack() -> Resu
     sends_into_the_layer_a_stack_selects(&branch, &operator).await
 }
 
-/// `text` read as one form.
-fn one(text: &str) -> Result<Syntax> {
-    dialog_notation::parse(text)?
-        .into_iter()
-        .next()
-        .ok_or_else(|| anyhow!("one form"))
-}
-
-/// The markup of a row of a view, the value of its record's `:html`.
-fn markup(row: &str, relation: &str) -> Result<Syntax> {
-    let Syntax::Application(_, operand) = one(row)? else {
-        bail!("{row} is no row");
-    };
-    let Some(Syntax::Map(entries)) = operand.terms.get(relation) else {
-        bail!("{row} has no record");
-    };
-    entries
-        .iter()
-        .find_map(|(key, value)| (key == &Syntax::Reference("html".into())).then(|| value.clone()))
-        .ok_or_else(|| anyhow!("{row} has no :html"))
-}
-
-/// `markup` drawn by `dialog-html` on its wire host, and the ops a page
-/// is sent.
-fn drawn(
-    markup: &Syntax,
-) -> Result<(
-    dialog_html::markup::Markup<dialog_html::wire::WireHost>,
-    Vec<dialog_html::wire::WireOp>,
-)> {
-    let mut drawn = dialog_html::markup::Markup::new(dialog_html::wire::WireHost::new());
-    drawn.draw(markup)?;
-    let ops = drawn.host_mut().take();
-    Ok((drawn, ops))
-}
-
 /// The events the ops bind, and the text they put on the page.
 fn bound(ops: &[dialog_html::wire::WireOp]) -> (Vec<dialog_html::Binding>, Vec<String>) {
     let (mut events, mut texts) = (Vec::new(), Vec::new());
@@ -651,17 +642,17 @@ fn bound(ops: &[dialog_html::wire::WireOp]) -> (Vec<dialog_html::Binding>, Vec<S
 }
 
 /// A message's line, a view that does not repeat, drawn by `dialog-html`
-/// binds no event; a channel's item in a page's list of channels binds
-/// one click, the page sent its id and nothing of the command. The click
-/// fired, the mount gives back the handler's fact, which sent opens the
-/// channel on the page; the item's handler changed after the view built
-/// it, its payload naming another page, is refused as forged where it is
-/// sent, and nothing is written.
+/// binds no event; a page's list of channels binds one click a channel,
+/// the page sent its id and nothing of the command. The click on
+/// `#random` fired, the mount gives back the command of that row, which
+/// sent opens the channel on the page.
 #[dialog_common::test]
 async fn it_draws_a_channel_item_and_opens_the_channel_through_its_handler() -> Result<()> {
     use dialog_html::Fired;
+    use dialog_html::wire::WireHost;
 
     let mut notebook = chat().await?;
+    notebook.submit(LIST).await?;
     notebook
         .submit(&format!(
             "{PEOPLE}
@@ -673,65 +664,43 @@ async fn it_draws_a_channel_item_and_opens_the_channel_through_its_handler() -> 
         .submit(&post("hello", "1", "person:ada", "b"))
         .await?;
 
-    let [line] = rows(&mut notebook, "(select (?m :chat/line {:html ?h}))")
-        .await?
-        .try_into()
-        .map_err(|found| anyhow!("one line: {found:?}"))?;
-    let (_, ops) = drawn(&markup(&line, "line")?)?;
-    let (events, texts) = bound(&ops);
+    let mut lines = notebook
+        .page("(select (?m :chat/line {:html ?h}))", WireHost::new())
+        .await?;
+    notebook.frame(&mut lines).await?;
+    let (events, texts) = bound(&lines.html.host_mut().take());
     assert!(events.is_empty(), "{events:?}");
     assert_eq!(texts, ["ada", "hello"]);
 
-    let items = rows(
-        &mut notebook,
-        "(select (?p :chat/channel-item {:channel ?c :html ?h}))",
-    )
-    .await?;
-    let random = items
-        .iter()
-        .find(|row| row.contains(":channel channel:random"))
-        .ok_or_else(|| anyhow!("{items:?}"))?;
-    assert_eq!(items.len(), 2, "{items:?}");
-    let (page, ops) = drawn(&markup(random, "channel-item")?)?;
+    let mut list = notebook
+        .page(
+            "(select (page:1 :chat/channels {:html ?h}))",
+            WireHost::new(),
+        )
+        .await?;
+    notebook.frame(&mut list).await?;
+    let ops = list.html.host_mut().take();
     let (events, texts) = bound(&ops);
     assert!(
-        matches!(events.as_slice(), [binding] if binding.kind == "click" && binding.reads.is_empty()),
+        matches!(events.as_slice(), [general, random]
+            if general.kind == "click" && random.kind == "click"
+                && general.reads.is_empty() && random.reads.is_empty()),
         "{events:?}"
     );
-    assert_eq!(texts, ["#", "random", "0"]);
+    assert_eq!(texts, ["#", "general", "1", "#", "random", "0"]);
     assert!(
-        !format!("{ops:?}").contains("xyz.chat/open"),
+        !format!("{ops:?}").contains("chat/open"),
         "the page is sent nothing of the command"
     );
-    let handler = page.fired(&Fired {
-        binding: events[0].binding,
+    let command = list.html.fired(&Fired {
+        binding: events[1].binding,
         data: Vec::new(),
     })?;
-    let send = phase::handler::send(&handler)?;
-    let (_, said) = notebook.submit(&send.form().to_string()).await?;
+    let (_, said) = notebook.submit(&command.text()?).await?;
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(
         rows(&mut notebook, "(select (?p :page/channel ?c))").await?,
         ["(xyz.chat.page page:1 channel: channel:random)"]
-    );
-
-    // Forged: the payload names page:2 under page:1's invocation.
-    let forged = random.replace(":page page:1}", ":page page:2}");
-    assert_ne!(&forged, random);
-    let (page, _) = drawn(&markup(&forged, "channel-item")?)?;
-    let handler = page.fired(&Fired {
-        binding: events[0].binding,
-        data: Vec::new(),
-    })?;
-    let refused = phase::handler::send(&handler);
-    assert!(
-        matches!(&refused, Err(Error::Forged(fact)) if fact.contains("page:2")),
-        "{refused:?}"
-    );
-    assert_eq!(
-        rows(&mut notebook, "(select (?p :page/channel ?c))").await?,
-        ["(xyz.chat.page page:1 channel: channel:random)"],
-        "nothing is written for page:2"
     );
     Ok(())
 }
@@ -914,20 +883,24 @@ async fn it_keeps_a_member_named_as_a_type_word_in_every_place() -> Result<()> {
                 "{word}: {read}: {answered:?}"
             );
         }
-        let [row] = rows(&mut notebook, "(select (?d :doc/row {:html ?h}))")
-            .await?
-            .try_into()
-            .map_err(|found| anyhow!("{word}: one row: {found:?}"))?;
-        let (page, ops) = drawn(&markup(&row, "row")?)?;
-        let (events, _) = bound(&ops);
+        let mut page = notebook
+            .page(
+                "(select (?d :doc/row {:html ?h}))",
+                dialog_html::wire::WireHost::new(),
+            )
+            .await?;
+        notebook.frame(&mut page).await?;
+        let (events, _) = bound(&page.html.host_mut().take());
         let [binding] = events.as_slice() else {
             bail!("{word}: one click: {events:?}");
         };
-        let handler = page.fired(&Fired {
-            binding: binding.binding,
-            data: Vec::new(),
-        })?;
-        let send = phase::handler::send(&handler)?.form().to_string();
+        let send = page
+            .html
+            .fired(&Fired {
+                binding: binding.binding,
+                data: Vec::new(),
+            })?
+            .text()?;
         assert!(send.contains(&format!(r#":{word} "hi""#)), "{word}: {send}");
         let (_, said) = notebook.submit(&send).await?;
         assert!(said.is_empty(), "{word}: {said:?}");

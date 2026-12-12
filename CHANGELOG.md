@@ -106,6 +106,21 @@ What this changes for you:
 - New: `Shaped::said` writes an edit in the change notation, `(set
   [:lists (... l:1) :name] "To do")`, `(add …)`, `(remove …)`, `(move
   …)`, for tests, logs and a person.
+- Breaking: every `view` is kept as a shape, whether its markup repeats
+  or not; one that repeats nothing is a shape of its root alone. A view
+  stores no rule, and a select of it answers its subscription's fold. A
+  rule that reads a view's value, such as a list folded by hand, `(list
+  ?line by: ?k)`, is refused: write the repeat in a view, `(... ?line
+  key: ?m by: ?k)`. A view's handler is the event a page posts,
+  `:on/change (grocery/toggle item: ?item)`, which `HtmlMount` turns
+  into the command when it fires; it is no longer the `entity/from`
+  invocation fact a stored value held, and a fact written as a handler,
+  `:onchange (?item :grocery/toggle {:item ?item})`, is refused. A
+  refused handler's command is said at the view's markup. An optional
+  read a view shows leaves its hole empty, `[:small _]`, where the
+  stored view had no value for the subject at all. The expansion step
+  that puts a view's markup in its head is named `markup` (it was
+  `repeat`) and applies to every view.
 
 Why: a select's value and a subscription's changes to it are one thing,
 and the change is derived from the rule's shape, never by diffing two

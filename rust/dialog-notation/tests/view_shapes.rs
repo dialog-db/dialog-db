@@ -1,5 +1,5 @@
-//! An agreed `view` whose markup repeats, or places another such view's
-//! markup, is a rule kept as the shape of its value, and a select of it
+//! An agreed `view` is a rule kept as the shape of its value, whether
+//! its markup repeats or not, and a select of it
 //! checks to a [`Step::Subscribed`]: a repeat is a nested level, a view
 //! another view reads is a call of its rule, and a handler is the event
 //! of a declared command whose fields may read the event.
@@ -98,9 +98,10 @@ fn an_agreed_view_with_a_repeat_checks_to_a_shape() -> Result<()> {
 }
 
 /// A view whose markup neither repeats nor places another view's is a
-/// rule as any other: a select of it reads the value it derives.
+/// shape too, of its root alone: a select of it is its subscription, and
+/// the page it gives is the fold of the root's one row.
 #[dialog_common::test]
-fn a_view_with_no_repeat_is_a_value() -> Result<()> {
+fn a_view_with_no_repeat_is_a_shape_of_its_root() -> Result<()> {
     let notebook = r#"
 (claim (:app/name text) :app.app/name)
 (view (app:main :app/title {:html ?html})
@@ -108,7 +109,10 @@ fn a_view_with_no_repeat_is_a_value() -> Result<()> {
   (?html = [:h1 ?name]))
 "#;
     let checked = selected(notebook, "(select (?app :app/title {:html ?html}))")?;
-    assert!(subscribed(&checked).is_none(), "{:?}", checked.steps());
+    let subscription =
+        subscribed(&checked).ok_or_else(|| anyhow::anyhow!("{:?}", checked.steps()))?;
+    assert_eq!(subscription.shaped.parts.len(), 1, "{subscription:?}");
+    assert_eq!(subscription.shaped.value.to_string(), "{:html [:h1 ?name]}");
     Ok(())
 }
 

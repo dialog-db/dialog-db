@@ -467,11 +467,12 @@ fn compare(definition: &Definition, rule: &Step) -> Result<String> {
 fn it_reads_back_each_fixtures_rules_as_the_primitive_forms_they_were() -> Result<()> {
     let mut differ = Vec::new();
     for (name, text, rules) in [
-        ("grocery", GROCERY, 3),
+        // Its view is kept as a shape: no rule of it is stored.
+        ("grocery", GROCERY, 2),
         ("haiku-todo", TODO, 3),
         ("toggle", TOGGLE, 1),
         ("pair", PAIR, 1),
-        ("ping", PING, 3),
+        ("ping", PING, 2),
         ("schedule", SCHEDULE, 2),
         ("clear", CLEAR, 1),
         ("keyed", KEYED, 1),

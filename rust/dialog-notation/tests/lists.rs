@@ -66,7 +66,7 @@ fn view() -> Result<Syntax> {
 }
 
 /// The view, written in the agreed spelling, expands by two rules about
-/// syntax, `repeat` and then `view`, to one core form: the deduction of
+/// syntax, `markup` and then `view`, to one core form: the deduction of
 /// the list's view whose head holds its markup, the repeat in it, and
 /// the button in a row the event a page posts, `:on/click`, with the
 /// row's task.
@@ -78,7 +78,7 @@ fn it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup() -> R
         .into_iter()
         .map(|step| step.rule)
         .collect();
-    assert_eq!(steps, ["repeat", "view"]);
+    assert_eq!(steps, ["markup", "view"]);
     let cores: Vec<String> = phase::expand_all(&view)
         .map_err(|(_, error)| error)?
         .iter()
@@ -101,7 +101,7 @@ fn it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup() -> R
         )
         .to_string()]
     );
-    // A view that repeats nothing is the one rule it was.
+    // A view that repeats nothing has its markup in its head too.
     let plain = one("(view (?list :list/view {:html ?view})
            (?list :list/name ?name)
            (?view = [:h1 ?name]))");
@@ -111,9 +111,22 @@ fn it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup() -> R
             .into_iter()
             .map(|step| step.rule)
             .collect::<Vec<_>>(),
-        ["view"]
+        ["markup", "view"]
     );
-    assert_eq!(phase::expand_all(&plain).map_err(|(_, e)| e)?.len(), 1);
+    let cores: Vec<String> = phase::expand_all(&plain)
+        .map_err(|(_, e)| e)?
+        .iter()
+        .map(|core| core.form().to_string())
+        .collect();
+    assert_eq!(
+        cores,
+        [core_form(
+            "(deduce {:when   #{(?list :list/name ?name)}
+                      :assert #{(?list :list/view {:html [:h1 ?name]})}
+                      :name   :list/view})"
+        )
+        .to_string()]
+    );
     Ok(())
 }
 
@@ -629,8 +642,9 @@ const HAND_WRITTEN: &str = r#"(claim (:list/rows any) {:the :app.list/rows :card
 
 /// A view that repeats compiles to no rule, however its variables are
 /// named: it is kept as the shape of its value, and nothing of it is
-/// stored. A list an author folds by hand into a relation of its own,
-/// and a view reading it, are two rules, as any two rules are.
+/// stored. A list an author folds by hand into a relation of its own is
+/// a rule, as any deduction is; the view reading it, which repeats
+/// nothing, is a shape too and stores no rule.
 #[dialog_common::test]
 fn it_stores_no_rule_of_a_view_that_repeats() -> Result<()> {
     let view = view()?.to_string();
@@ -656,7 +670,7 @@ fn it_stores_no_rule_of_a_view_that_repeats() -> Result<()> {
         Vec::<Entity>::new()
     );
     let by_hand = identities(HAND_WRITTEN)?;
-    assert_eq!(by_hand.len(), 2, "{by_hand:?}");
+    assert_eq!(by_hand.len(), 1, "{by_hand:?}");
     Ok(())
 }
 

@@ -18,11 +18,12 @@
 //!
 //! ```no_run
 //! # use dialog_notation::live::{Live, Reader};
-//! # use dialog_notation::{Plan, Selection};
+//! # use dialog_notation::Selection;
+//! # use dialog_notation::view::shape::Subscription;
 //! # async fn example<E: Reader>(
 //! #     branch: dialog_repository::Branch,
 //! #     selection: Selection,
-//! #     plan: Plan,
+//! #     subscription: Subscription,
 //! #     env: &E,
 //! # ) -> Result<(), dialog_notation::live::LiveError> {
 //! let live = Live::new(branch);
@@ -31,9 +32,9 @@
 //! // Kept current: each poll gives the answers again when a row moved.
 //! let mut standing = live.standing(selection)?;
 //! let first = standing.poll(env).await?;
-//! // A view: each poll gives its patches.
-//! let mut watched = live.watch(plan, None)?;
-//! let patches = watched.poll(env).await?;
+//! // A structured select: each poll gives the frame of what changed.
+//! let mut leveled = live.watch(&subscription)?;
+//! let frame = leveled.poll(env).await?;
 //! # Ok(())
 //! # }
 //! ```

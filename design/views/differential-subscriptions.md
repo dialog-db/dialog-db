@@ -669,11 +669,21 @@ subscription's edits, after every change, every fixture) growing with it.
    deleted. Built: a view whose markup repeats, or places a shaped view's,
    is rewritten to a rule whose head holds the markup (`phase/view.rs`,
    the prelude's `syntax/view`), kept as a shape; `Places::shaped` draws
-   it. The grocery and chat views repeat nothing and stay values.
+   it. The grocery and chat views repeated nothing and stayed values
+   until stage 5.
 5. **The rest of §3.** Cardinality-many as written repeats, alternative
    definitions by election, counts beside rows. `Markup`, `:html/render`,
    `Watched::poll`'s `Maintainer`/`Patch` and the legacy query-view
-   spelling are deleted, with their tests moved (§2).
+   spelling are deleted, with their tests moved (§2). Built first: every
+   view is kept as a shape, one that repeats nothing a shape of its root
+   alone, so a view stores no rule and its handlers are events the page
+   posts. The grocery row, the chat line and the chat's channel list
+   (now a repeat of the page, its hand folds gone) are drawn through
+   their subscriptions. Found on the way: a variable the root does not
+   show, reached from the subject and from a repeat's shown variables
+   at the same distance, is the repeat's (the innermost-on-a-tie rule),
+   so a root hole read through it is `Unbound`; the chat page shows its
+   channel, `:data-channel ?c`, to keep it the root's.
 6. **Recursion** (§3.7): adjacency, or a recursive call per node, as the
    maintainer chooses.
 

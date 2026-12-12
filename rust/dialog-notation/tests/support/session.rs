@@ -212,6 +212,57 @@ impl Notebook {
         report.sort();
         Ok((report, applied.diagnostics))
     }
+
+    /// The select `text` of a view, checked by what was submitted so far,
+    /// kept on the branch as its subscription and drawn on `host`, a page
+    /// holding nothing until its first [`frame`](Self::frame).
+    #[allow(dead_code)]
+    pub async fn page<H: dialog_html::HtmlHost>(&mut self, text: &str, host: H) -> Result<Page<H>> {
+        let checked = check(&mut self.analyzer, text);
+        let subscription = checked
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                dialog_notation::Step::Subscribed(subscription) => Some((**subscription).clone()),
+                _ => None,
+            })
+            .ok_or_else(|| anyhow::anyhow!("no subscription: {:?}", checked.steps()))?;
+        // Kept on the branch, as a submit writes, so it reads the branch's
+        // session overlay where `session:` facts land.
+        let leveled = dialog_notation::live::Live::new(self.branch.clone()).watch(&subscription)?;
+        let mount = dialog_notation::view::mount::Mount::new(leveled.chains().to_vec())?;
+        let places = dialog_notation::view::places::Places::shaped(
+            &subscription.shaped,
+            &dialog_html::policies(),
+        )?;
+        Ok(Page {
+            leveled,
+            mount,
+            html: dialog_html::HtmlMount::new(host, places)?,
+        })
+    }
+
+    /// The edits of what changed on the branch since `page`'s last frame,
+    /// drawn on it.
+    #[allow(dead_code)]
+    pub async fn frame<H: dialog_html::HtmlHost>(
+        &self,
+        page: &mut Page<H>,
+    ) -> Result<Vec<dialog_notation::view::mount::Edit>> {
+        self.branch.refresh(&self.operator).await?;
+        let edits = page.mount.apply(page.leveled.poll(&self.operator).await?)?;
+        page.html.apply(&edits)?;
+        Ok(edits)
+    }
+}
+
+/// A select of a view kept on a notebook's branch, and the page its
+/// edits draw ([`Notebook::page`]).
+#[allow(dead_code)]
+pub struct Page<H: dialog_html::HtmlHost> {
+    pub leveled: dialog_notation::view::leveled::Leveled,
+    pub mount: dialog_notation::view::mount::Mount,
+    pub html: dialog_html::HtmlMount<H>,
 }
 
 /// The notation's own error where the driver failed with one, so a

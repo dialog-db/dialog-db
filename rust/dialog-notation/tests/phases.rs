@@ -346,7 +346,7 @@ fn it_has_a_rule_for_each_written_form_and_no_other() {
             "concept",
             "concept",
             "concept",
-            "repeat",
+            "markup",
             "view",
             "view",
             "view",
@@ -611,7 +611,8 @@ fn it_resolves_the_toggle_to_its_primitive_form_and_its_uses() -> Result<()> {
     Ok(())
 }
 
-/// The rules `text` compiles to, by their entities, after `claims`.
+/// The rules `text` compiles to, by their entities, after `claims`, and
+/// the shapes it keeps, each as it is laid out.
 fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
     let mut analyzer = Analyzer::new()?;
     let checked = check(&mut analyzer, &format!("{claims}\n{text}"));
@@ -626,6 +627,7 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
         .filter_map(|step| match step {
             Step::Induce(rule) => Some(format!("induce {}", rule.this())),
             Step::Deduce(rule) => Some(format!("deduce {}", rule.this())),
+            Step::Shaped(shaped) => Some(format!("shaped {shaped:?}")),
             _ => None,
         })
         .collect())
@@ -663,16 +665,13 @@ fn it_compiles_the_primitive_forms_to_the_rules_the_written_ones_compile_to() ->
            (deduce
              {:when   #{(_ claim/many
                           {:the :demo.grocery/item :of ?item
-                           :is {:name (text ?name) :done (boolean ?done) ... _}})
-                        (?view = [:li
-                                  [:input {:type "checkbox" :checked ?done
-                                           :onchange (:control claim/many
-                                                       {:the :demo.grocery/toggle
-                                                        :of ?invocation
-                                                        :is {:item ?item}})}]
-                                  ?name])
-                        ({:relation :demo.grocery/toggle :payload {:item ?item}} entity/from ?invocation)}
-              :assert #{(_ claim/many {:the :demo.grocery/row :of ?item :is {:html ?view}})}})"#,
+                           :is {:name (text ?name) :done (boolean ?done) ... _}})}
+              :assert #{(_ claim/many
+                          {:the :demo.grocery/row :of ?item
+                           :is {:html [:li
+                                       [:input {:type "checkbox" :checked ?done
+                                                :on/change (grocery/toggle item: ?item)}]
+                                       ?name]}})}})"#,
     )?;
     assert_eq!(primitive, written);
     Ok(())

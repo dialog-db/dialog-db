@@ -61,7 +61,7 @@ fn it_installs_one_engine_rule_a_definition_of_each_fixture() -> Result<()> {
     let (grocery, deduce, induce) = installed(GROCERY)?;
     assert_eq!(
         (grocery.len(), deduce, induce),
-        (GROCERY_RULES, 2, 1),
+        (GROCERY_RULES, 1, 1),
         "{grocery:?}"
     );
     let (todo, deduce, induce) = installed(TODO)?;
@@ -172,9 +172,9 @@ async fn it_reads_a_deduced_attribute_alike_through_a_concept_and_a_fact() -> Re
     Ok(())
 }
 
-/// The engine rules the grocery list installs: its two concepts and its
-/// toggle, as before a form became one rule (each writes one fact).
-const GROCERY_RULES: usize = 3;
+/// The engine rules the grocery list installs: its concept and its
+/// toggle. Its view is kept as a shape and installs none.
+const GROCERY_RULES: usize = 2;
 /// The engine rules the todo list installs: its three `induce`s. A rule
 /// a fact it wrote made seven.
 const TODO_RULES: usize = 3;

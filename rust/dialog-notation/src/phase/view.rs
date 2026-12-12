@@ -1,6 +1,6 @@
-//! A view whose markup repeats a part, or places the markup of another
-//! such view, is sugar for a rule whose head holds its markup
-//! (`design/views/differential-subscriptions.md`, §6 stage 4):
+//! A view is sugar for a rule whose head holds its markup, whether the
+//! markup repeats a part, places the markup of another view, or neither
+//! (`design/views/differential-subscriptions.md`, §6 stages 4 and 5):
 //!
 //! ```clj
 //! (view (cfg:list :todo/list {:html ?html})
@@ -60,26 +60,9 @@ fn markup_at(premises: &[Syntax], html: &str) -> Option<usize> {
     }
 }
 
-/// The variables of `tree`.
-fn names(tree: &Syntax) -> BTreeSet<String> {
-    let mut found = Vec::new();
-    tree.variables(&mut found);
-    found.into_iter().collect()
-}
-
-/// The relation a view reads by `premise`, where it reads a view kept as
-/// a shape, with the variables the read binds.
-fn called(premise: &Syntax, relations: &Relations) -> Option<BTreeSet<String>> {
-    let (_, relation, value) = fact_parts(premise)?;
-    let name = relation.as_label()?;
-    relations.view(name).then(|| names(&value))
-}
-
-/// `tree`, a `view` whose markup repeats a part or places the markup of
-/// a view of `relations` kept as a shape, as the view whose head holds
-/// its markup ([`inlined`]); `None` for any other form, which expands as
-/// it is.
-pub(crate) fn shaped(tree: &Syntax, relations: &Relations) -> Result<Option<Syntax>, Refusal> {
+/// `tree`, a `view`, as the view whose head holds its markup
+/// ([`inlined`]); `None` for any other form, which expands as it is.
+pub(crate) fn shaped(tree: &Syntax) -> Result<Option<Syntax>, Refusal> {
     if tree.applies() != Some("view") {
         return Ok(None);
     }
@@ -95,7 +78,7 @@ pub(crate) fn shaped(tree: &Syntax, relations: &Relations) -> Result<Option<Synt
     while from + 1 < items.len() && !matches!(items[from], Syntax::Application(..)) {
         from += 2;
     }
-    let Some((head, premises)) = inlined(head, &items[from..], relations)
+    let Some((head, premises)) = inlined(head, &items[from..])
         .map_err(|(at, error)| (vec![Segment::Item(from + at)], error))?
     else {
         return Ok(None);
@@ -116,15 +99,14 @@ pub(crate) fn shaped(tree: &Syntax, relations: &Relations) -> Result<Option<Synt
 pub(crate) type Inlined = (Syntax, Vec<Syntax>);
 
 /// A view's `head`, `(?s :rel {:html ?h})`, and its `premises`, where its
-/// markup, `(?h = MARKUP)`, repeats a part or places the markup of a view
-/// of `relations` kept as a shape: the head with the markup in it, each
-/// handler the event a page posts ([`events`]), and the premises but the
-/// markup's. `None` where it does neither; a refusal says the premise it
-/// is of, by its index.
+/// markup, `(?h = MARKUP)`: the head with the markup in it, each handler
+/// the event a page posts ([`events`]), and the premises but the markup's.
+/// Every view is kept as a shape, one whose markup repeats nothing a shape
+/// of the root level alone. `None` where the head or the markup is not of
+/// a view; a refusal says the premise it is of, by its index.
 pub(crate) fn inlined(
     head: &Syntax,
     premises: &[Syntax],
-    relations: &Relations,
 ) -> Result<Option<Inlined>, (usize, Error)> {
     let Syntax::Application(subject, parts) = head else {
         return Ok(None);
@@ -144,14 +126,6 @@ pub(crate) fn inlined(
     let Some((_, _, markup)) = formula_parts(&premises[at]) else {
         return Ok(None);
     };
-    let placed = names(markup);
-    let calls = premises
-        .iter()
-        .filter_map(|premise| called(premise, relations))
-        .any(|bound| !bound.is_disjoint(&placed));
-    if !crate::view::shape::repeats(markup) && !calls {
-        return Ok(None);
-    }
     let lowered = events(markup).map_err(|error| (at, error))?;
     let value = Syntax::Map(
         entries
@@ -178,18 +152,28 @@ pub(crate) fn inlined(
     Ok(Some((head, rest)))
 }
 
-/// The short name of the relation `tree`, a view kept as a shape,
-/// derives.
-pub(crate) fn relation(tree: &Syntax) -> Option<&str> {
-    let (_, relation, _) = fact_parts(tree.operand()?.items.first()?)?;
-    relation.as_label()
-}
-
 /// Whether every event the markup of `tree`, a view [`shaped`], binds
 /// posts a command of `relations`, with every field of it and no other:
-/// asked once the document's commands are declared.
-pub(crate) fn commands(tree: &Syntax, relations: &Relations) -> Result<(), Refusal> {
-    let at = |error| (vec![Segment::Item(0)], error);
+/// asked once the document's commands are declared. A refusal says the
+/// markup as `written` holds it, `(?html = [:ul …])`, where it is a
+/// premise of its own, and the head otherwise.
+pub(crate) fn commands(
+    tree: &Syntax,
+    written: &Syntax,
+    relations: &Relations,
+) -> Result<(), Refusal> {
+    let place = written
+        .operand()
+        .and_then(|operand| {
+            let html = html_of(&fact_parts(operand.items.first()?)?.2)?.to_string();
+            let at = operand.items.iter().position(|premise| {
+                matches!(formula_parts(premise),
+                    Some((Syntax::Variable(left), "=", _)) if *left == html)
+            })?;
+            Some(vec![Segment::Item(at), Segment::Item(1)])
+        })
+        .unwrap_or_else(|| vec![Segment::Item(0)]);
+    let at = |error| (place.clone(), error);
     let Some((_, _, value)) = tree
         .operand()
         .and_then(|operand| operand.items.first())

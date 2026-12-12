@@ -104,14 +104,14 @@ fn identities(text: &str) -> Result<Vec<String>> {
 }
 
 /// What each fixture compiled to before the split, as [`identities`]
-/// gives it.
+/// gives it, but the rules of its views: a view is kept as a shape, and
+/// stores no rule.
 const BEFORE: &[(&str, &[&str])] = &[
     (
         "grocery",
         &[
             "deduce rule:E1y3RmAL3fFzhZ84KHmNZVhVeNRXkjwXDLYC8TjKjT5C",
             "induce rule:2gzBRbtkaTMAqEvgnU4SPzbiFfEfVsmcbBxnoRdVW1Wu",
-            "deduce rule:6AuJ9VeNxLtXtCsHduQFMgw1doCGTh9VyHhBcykzMjF9",
         ],
     ),
     (
@@ -129,7 +129,6 @@ const BEFORE: &[(&str, &[&str])] = &[
             "induce rule:GHuz8wwpUVpd7Jpys6SHtqCJj2GPZsPtNvDJfZeH9uRv",
             "induce rule:G44HpsSPqNvzpQ4rEVeLEbsWxNYt3r7dqUr5UqGxVcmn",
             "deduce rule:8kMd8mYUWwGXWffqt5WYL26femKxToXqRLofaWwe4AW",
-            "deduce rule:GAD7mdrX1pSHphxhgFim2M7STmjmi2rnY32utVFxurpL",
             "induce rule:3aR3EuWSfJ2ndYnE6sDqLmBBkQpZ4PoXka6PrgLGUf8J",
         ],
     ),
