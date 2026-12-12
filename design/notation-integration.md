@@ -162,7 +162,7 @@ A layer's name says what kind of layer it is. Nothing else decides it.
 | `channel:`, `channel:<name>` | A one-tick channel | Its first write, or when the host opens it from Rust | Reads as empty | Creates it |
 | Any other scheme | No layer | Never | Reads nothing | A rule naming it as a constant is refused at install; named at run time it takes no write |
 
-- **Discovery.** When a session layer or a channel comes to exist, by a write or from Rust, the stack records it as a fact in its own `session:` layer: `(session:<name> dialog.layer/type session:)`, and likewise `channel:`. A query can therefore enumerate the layers that exist. The record is withdrawn when the layer is dropped. A declared memory layer is already discoverable through its declaration in the primary.
+- **Discovery.** When a session layer or a channel comes to exist, by a write or from Rust, the stack records it as a fact in its own `session:` layer: `(session:<name> dialog.layer/type session:)`, and likewise `channel:`. A query can therefore enumerate the layers that exist. The record lives exactly as long as the layer does, because both are held by the stack's session store: closing the stack discards both, and a backup that keeps the layer keeps the record. There is no operation that removes a session layer or a channel from a live stack today; if one is added, it retracts the record in the same step. A declared memory layer is already discoverable through its declaration in the primary.
 - **No selection.** There is no `active:` alias and no selected layer. `control:` is renamed `channel:`; `Branch::upgrade_rules` renames it in stored rules.
 - **Another writer's move is seen.** When another stack or another handle moves a durable layer (writes into it, so the primary's pointer to it changes), a stack's next read and its subscriptions' next poll use the new pointer. The stack does not wait for a dispatch of its own.
 - **An application's layers are its own data.** The todo notebook keeps its catalog (label, rank, visibility) as ordinary facts and declares a memory layer for each entry, so the layers persist.
@@ -325,21 +325,26 @@ Each of these was decided by the supervising session so that work could proceed.
 
 | Date | Call | Alternative not taken | Why |
 |---|---|---|---|
-| 2026-12-11 | The discovery record of a session layer or channel is a `dialog.layer/type` fact in the stack's own `session:` layer, withdrawn when the layer is dropped (L0). | A separate relation, or a record in the primary. | The maintainer asked for records in `session:`. Reusing the attribute a memory declaration uses lets one query list every layer. A record in the primary would sync a local layer's existence to other replicas. |
-| 2026-12-11 | A notation write with no resolvable layer is refused by the compiler (L5). The Rust API keeps its default: a write that names no layer lands in the primary. | Refuse an unqualified write in the engine too. | The rule that a write names its layer is a rule of the language. Refusing in the engine would break every Rust caller that writes to the primary today and buys the notation nothing. |
+| 2026-12-11 | The discovery record of a session layer or channel is a `dialog.layer/type` fact in the stack's own `session:` layer, living as long as the layer does (L0). | A separate relation, or a record in the primary. | The maintainer asked for records in `session:`. Reusing the attribute a memory declaration uses lets one query list every layer. A record in the primary would sync a local layer's existence to other replicas. |
+| 2026-12-11 | A write names its layer everywhere, not only in the notation. A rule head stored with no layer is refused at install, and a write through a stack that names no layer is refused. A direct write on a bare branch (no stack) goes to that branch, which is the only layer it has. `Branch::upgrade_rules` re-spells a stored head that names no layer as `memory:`, which moves the rule's identity. | Keep the engine default that a write naming no layer lands in the primary. | Maintainer, 2026-12-11: do what makes most sense, not what is compatible. One rule in both places means a rule cannot land a write somewhere its author never named. Cost: every Rust caller writing through a stack adds the layer, and upgraded rules are reinstalled under new identities. |
 | 2026-12-11 | A rule head that names an undeclared `memory:<name>` fails the dispatch (L0). | Drop that head and commit the rest (#1004, part D). | A dropped head hides a routing mistake: the todo notebook would lose an edit without a trace. Section 5 already says a write is never redirected. Cost: one bad route fails the whole command. |
 | 2026-12-11 | The retired `(query ...)` definition is removed, with its compatibility code; fixtures that use it move to `concept` and `select`. | Keep accepting it for older fixtures. | Maintainer's decision: nobody built on it. |
 
-### Open: which layer a deduced fact is in
+### Which layer a deduced fact is in
 
-Not needed for milestone 1; recorded so it is decided before milestone 2.
+Agreed in direction by the maintainer on 2026-12-11; not needed for milestone 1.
 
 Today (#981) a deduced fact is placed in the topmost layer among the facts it cites, and a read naming a layer is refused when a deduction cites two non-primary layers, or when the relation is derived on a cycle of rules. That rests on an order among layers, which this spec says does not exist (L1).
 
-Recommended rule: a deduced fact has no layer of its own. A read narrowed to a set of layers evaluates the rule over those layers, so a deduction is seen exactly when every fact it needs is inside the narrowing. `:in ?layer` with the layer free enumerates single layers, so it returns only what each layer derives by itself. A rule head that spells a layer still places its write there.
+**A deduced fact is in no layer; it has sources.** Two separate things follow from that.
+
+1. **Reads narrow the inputs.** A read narrowed to a set of layers evaluates the rule over those layers, so a deduction is seen exactly when every fact it needs is inside the narrowing. `:in ?layer` with the layer free enumerates single layers, so it returns only what each layer derives by itself. A rule head that spells a layer still places its write there.
+2. **A derivation carries the set of layers it read.** This is not used to answer reads. It is the label the cross-layer confidentiality design (#1021) checks when a derived value is written into a layer: the write is a disclosure from every source layer to the destination's readers. The set includes layers read and found empty, since an `unless` discloses absence. The first version may record one set per rule evaluation, which the subscription demand cover already gathers; that is sound but coarse, and a per-row set is the refinement if it asks for approval too often.
 
 | Option | A deduction from a Draft title and a Base rank, read `:in :draft` | Cost |
 |---|---|---|
-| Recommended: narrow the inputs | Not returned; returned when the read covers both layers | One evaluation per distinct narrowing. Works on cycles. No tag stored |
-| In every layer it cites | Returned, also under `:in :base` | Reads as if Draft alone holds something it cannot derive alone. Needs the cited set carried on every row |
-| In one chosen layer (today) | Returned or refused, depending on an order | Needs an order among layers; refused on cycles |
+| Chosen: narrow the inputs, carry sources as a label | Not returned; returned when the read covers both layers. Writing it into a shared layer is checked against Draft and Base | One evaluation per distinct narrowing. Works on cycles. A source set per evaluation, later per row |
+| In every layer it cites | Returned, also under `:in :base` | Reads as if Draft alone holds something it cannot derive alone |
+| In one chosen layer (today) | Returned or refused, depending on an order | Needs an order among layers; refused on cycles. A single layer under-reports the sources, so a confidentiality check built on it would miss a disclosure |
+
+Prior art: Datomic applies a rule to one named database, and a rule's results answer rule clauses only, never data patterns. IFDB (Schultz and Liskov, 2013) answers a query from the tuples whose labels the reader may see ("query by label") and labels a result by what was read. Provenance semirings (Green, Karvounarakis and Tannen, 2007) give the per-row form of the source set.
