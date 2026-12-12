@@ -90,3 +90,18 @@ audience is who can read it, which the access system already knows; a
 declared level would be a second statement of the same thing that could
 disagree with it. Runtime-created layers stay allowed: a layer created
 under a primary has that primary's audience.
+
+**Proposed by the maintainer, same day.** Represent each audience as a
+principal, a group, and use UCAN delegations both to record who is in it
+and to steer flows. A layer's label is then the principal it belongs to,
+and a derivation's sources are a set of principals. A flow from source
+to destination is allowed when a delegation chain gives the destination's
+principal read access to the source, so the check is one chain lookup
+between two groups and never needs the list of members. This is the
+acts-for relation of Myers and Liskov's label model, with delegation in
+its place. The order among audiences comes from the delegations and is
+not declared. Still to trace: who holds a group's key; that chains are
+transitive, so a re-delegation widens a flow unless it is attenuated;
+that a revocation does not recall what has already synced; and that a
+delegation meant to approve a recurring flow is scoped to a rule or a
+relation.
