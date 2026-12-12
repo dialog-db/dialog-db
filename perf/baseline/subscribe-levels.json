@@ -1,0 +1,35 @@
+{
+  "scenario": "subscribe-levels",
+  "size": 512,
+  "profile": "release",
+  "outcome": {
+    "changed": 1,
+    "recomputes": 0,
+    "refolds.cards": 1,
+    "refolds.notebooks": 0,
+    "rows.built": 0
+  },
+  "counters": {
+    "archive.get": 0,
+    "archive.get.bytes": 0,
+    "archive.put": 1,
+    "archive.put.bytes": 6896,
+    "span.apply_batch_reusing": 1,
+    "span.buffer_records": 2,
+    "span.commit": 1,
+    "span.resolve_bundle": 0,
+    "span.resolve_rules": 0,
+    "span.seal_batch": 1,
+    "span.settle": 1,
+    "span.write_instructions": 1
+  },
+  "instructions": 3759044,
+  "instructions_outside_allocator": 2980748,
+  "allocations": {
+    "alloc.bytes": 3356912,
+    "alloc.calls": 3439,
+    "free.calls": 3269,
+    "realloc.calls": 282,
+    "realloc.from.bytes": 92022
+  }
+}
