@@ -35,6 +35,30 @@ bytes. The raw `A 00` sorts below the stored `A 00 FF`, so the strings
 beginning with `A\0` lay above the range's upper edge, and `A 00` is the
 whole encoding of `A`, so `A` matched.
 
+### A value prefix on a named attribute finds every match
+
+[#995](https://github.com/dialog-db/dialog-db/pull/995). A selector that
+names an attribute and constrains the value by a string prefix, such as
+`person/name` beginning with `Al`, now returns every value of that
+attribute with the prefix. It used to miss the value equal to the prefix
+and every value whose next byte sorts below the attribute's first: over
+`Al`, `Alice` and `Alzbeta` it returned only `Alzbeta`.
+
+What this changes for you:
+
+- A query or a `Selector` with `the` set and `is_starting_with` returns
+  rows it used to drop. A prefix with no attribute named was not affected.
+- A subscription whose query reads an attribute of cardinality many with
+  a `starts-with` on its value now emits a later write of a matching
+  value. It used to skip a write of `Alice` or `Al` to `person/name`
+  under the prefix `Al`, since the range it watched began past them.
+- Nothing stored changes, and no signature moves.
+
+Why: the scan's lower edge wrote the attribute after the prefix, which is
+an unterminated fragment of the value, so the edge sorted above values it
+should have included and the scan began past them. A subscription
+watches the same range for changes, so it missed writes there too.
+
 ### A fact is its relation, entity and value, with no per-fact cause
 
 [#1018](https://github.com/dialog-db/dialog-db/pull/1018).

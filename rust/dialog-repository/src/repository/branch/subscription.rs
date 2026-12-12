@@ -1699,6 +1699,7 @@ mod tests {
     use dialog_query::attribute::{AttributeDescriptor, Keyed, The};
     use dialog_query::concept::descriptor::ConceptFieldDescriptor;
     use dialog_query::error::EvaluationError;
+    use dialog_query::query::{PremiseQuery, PremiseRow};
     use dialog_query::type_system::Type as Kind;
     use dialog_query::types::{Any, Type as ValueType};
     use dialog_query::{AttributeQuery, Claim, Term, the};
@@ -2301,6 +2302,109 @@ mod tests {
         // no-op, not another diff.
         assert!(subscription.poll(&operator).await?.is_none());
         Ok(())
+    }
+
+    /// A subscription whose query names an attribute and a value prefix
+    /// (`person/name` beginning with `Al`: a read of the attribute and a
+    /// `starts-with` on its value, which the planner pushes into the scan)
+    /// demands every key a matching value is stored under, so a later
+    /// write of such a value re-evaluates and emits it. The demanded
+    /// range's lower edge once put the attribute after the prefix's
+    /// unterminated fragment (`Al ‖ person/name`), which sorts above the
+    /// value key of `Alice` (`i` < `p`) and of `Al` itself: a write of
+    /// either fell outside the cover, and the poll skipped it. The read is
+    /// of cardinality many, whose scan is the prefix range; a read of
+    /// cardinality one elects each entity's winner over the whole
+    /// attribute, so its cover holds every write to it.
+    #[dialog_common::test]
+    async fn it_emits_a_value_matching_the_prefix_on_a_named_attribute() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+
+        let alzbeta = Entity::new()?;
+        branch
+            .transaction()
+            .assert(
+                the!("person/name")
+                    .of(alzbeta.clone())
+                    .is("Alzbeta".to_string()),
+            )
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+
+        let query = PremiseQuery::new(
+            vec![
+                AttributeQuery::new(
+                    Term::from(the!("person/name")),
+                    Term::<Entity>::var("this"),
+                    Term::<String>::var("name").into(),
+                    Term::blank(),
+                    Some(Cardinality::Many),
+                )
+                .into(),
+                Term::<Any>::var("name").starts_with("Al"),
+            ],
+            ["name"],
+        )?
+        .this("this")?;
+        let mut subscription = branch.subscribe(query);
+        subscription.poll(&operator).await?.expect("initial");
+        assert_eq!(
+            prefixed(subscription.results()),
+            vec![(alzbeta.clone(), "Alzbeta".to_string())],
+            "the one name beginning with Al"
+        );
+
+        // Both sort below `Al ‖ person/name` in the value-ordered index.
+        let alice = Entity::new()?;
+        let al = Entity::new()?;
+        branch
+            .transaction()
+            .assert(
+                the!("person/name")
+                    .of(alice.clone())
+                    .is("Alice".to_string()),
+            )
+            .assert(the!("person/name").of(al.clone()).is("Al".to_string()))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+
+        subscription
+            .poll(&operator)
+            .await?
+            .expect("a write of a matching value is inside the demand cover");
+        let mut expected = vec![
+            (al, "Al".to_string()),
+            (alice, "Alice".to_string()),
+            (alzbeta, "Alzbeta".to_string()),
+        ];
+        expected.sort();
+        assert_eq!(
+            prefixed(subscription.results()),
+            expected,
+            "both new names are in the result"
+        );
+        Ok(())
+    }
+
+    /// The `(this, name)` of each row of a premise query, sorted.
+    fn prefixed(rows: &[PremiseRow]) -> Vec<(Entity, String)> {
+        let mut pairs: Vec<(Entity, String)> = rows
+            .iter()
+            .map(|row| {
+                let Some(Value::String(name)) = row.get("name") else {
+                    panic!("expected a string name, got {:?}", row.get("name"))
+                };
+                (row.entity().cloned().expect("an entity"), name.clone())
+            })
+            .collect();
+        pairs.sort();
+        pairs
     }
 
     /// A subscription over one half of a mixed domain demands only
