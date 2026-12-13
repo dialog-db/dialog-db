@@ -1399,6 +1399,11 @@ pub(crate) fn recursive(relation: &str, premises: &[Syntax]) -> Result<(), Shape
 /// into `bound`: a record pattern asks for the fields it names, of any
 /// record that has them.
 fn bind(pattern: &Syntax, value: &Syntax, bound: &mut BTreeMap<String, Syntax>) -> bool {
+    // A field the read types, `{:title (text ?x)}`, asks for the term the
+    // type is put on: the checker typed it.
+    if let Some((_, inner)) = crate::phase::typed(pattern) {
+        return bind(inner, value, bound);
+    }
     match (pattern, value) {
         (Syntax::Blank, _) => true,
         (Syntax::Variable(name), _) => match bound.get(name) {
@@ -1430,6 +1435,9 @@ fn bind(pattern: &Syntax, value: &Syntax, bound: &mut BTreeMap<String, Syntax>) 
 /// `pattern` with the rest of each open record in it, `... _`, left out:
 /// what an answer holds of what the pattern asks.
 fn closed(pattern: &Syntax) -> Syntax {
+    if let Some((_, inner)) = crate::phase::typed(pattern) {
+        return inner.clone();
+    }
     match pattern {
         Syntax::Map(entries) => Syntax::Map(
             entries
@@ -2522,12 +2530,23 @@ impl ValueHost {
         match shape {
             Shape::Literal(literal) => literal.clone(),
             Shape::Hole(name) => Self::hole(name, rows),
+            // A member that may be missing, `:due (option ?due)`, is
+            // left out of the record where the row holds no value of it.
             Shape::Record(entries) => Syntax::Map(
                 entries
                     .iter()
-                    .map(|(key, value)| (key.clone(), self.render(value, rows)))
+                    .filter_map(|(key, value)| {
+                        let rendered = self.render(value, rows);
+                        let absent = optional(value).is_some() && rendered == Syntax::Blank;
+                        (!absent).then(|| (key.clone(), rendered))
+                    })
                     .collect(),
             ),
+            // A term's type and its option are what the rule's premises
+            // read it as; the value holds the term.
+            Shape::Apply(..) if let Some(inner) = optional(shape).or_else(|| untyped(shape)) => {
+                self.render(inner, rows)
+            }
             Shape::Tuple(items) => Syntax::Tuple(spliced(items)),
             Shape::Apply(operator, items, terms) => Syntax::Application(
                 operator.clone(),
@@ -2556,6 +2575,39 @@ impl ValueHost {
             _ => None,
         };
         as_gathered(gather, held.as_ref())
+    }
+}
+
+/// What `(option x)` in a value's shape holds.
+fn optional(shape: &Shape) -> Option<&Shape> {
+    match shape {
+        Shape::Apply(operator, items, terms)
+            if terms.is_empty()
+                && matches!(&**operator, Syntax::Reference(word) if word == "option") =>
+        {
+            match items.as_slice() {
+                [inner] => Some(inner),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// What a typed term in a value's shape, `(text ?x)`, holds.
+fn untyped(shape: &Shape) -> Option<&Shape> {
+    match shape {
+        Shape::Apply(operator, items, terms)
+            if terms.is_empty()
+                && matches!(&**operator, Syntax::Reference(word)
+                    if crate::primitive::TYPES.contains(&word.as_str())) =>
+        {
+            match items.as_slice() {
+                [inner @ Shape::Hole(_)] => Some(inner),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 

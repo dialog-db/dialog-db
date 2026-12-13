@@ -1392,6 +1392,48 @@ async fn it_gathers_a_set_and_a_count_of_a_field_in_a_concepts_head() -> Result<
     Ok(())
 }
 
+/// A gathering concept is read as any concept is. A member that may be
+/// missing beside a gathered field, `:motto (option ?m)`, is held where
+/// the board has one and left out where it has none, never answered as
+/// `(option …)`; and a read naming fewer fields than the record holds,
+/// `{:all ?a}`, or a member left out, `{:motto ?m}`, answers each board
+/// with what it names, as a read of a concept with no gathered field
+/// does.
+#[dialog_common::test]
+async fn it_reads_a_gathering_concept_by_fewer_fields_and_an_absent_member() -> Result<()> {
+    let replica = Replica::open(&format!(
+        "{SCORES}
+(claim (:board/motto text) :app.board/motto)
+(claim (:board/card {{:name text :motto (option text) :all any}}) :app.board/card)
+(assert (b:2 :board/name \"Away\"))
+(assert (b:1 :board/motto \"go\"))
+(concept (?b :board/card {{:name ?n :motto (option ?m) :all (distinct ?x)}})
+  (?b :board/name ?n :board/motto (option ?m)) (?b :board/score* ?x))"
+    ))
+    .await?;
+    assert_eq!(
+        replica.rows("(select (?b :board/card ?v))").await?,
+        [
+            "(app.board b:1 card: {:name \"Home\" :motto \"go\" :all #{1 3}})",
+            "(app.board b:2 card: {:name \"Away\" :all #{}})"
+        ]
+    );
+    assert_eq!(
+        replica.rows("(select (?b :board/card {:all ?a}))").await?,
+        [
+            "(app.board b:1 card: {:all #{1 3}})",
+            "(app.board b:2 card: {:all #{}})"
+        ]
+    );
+    assert_eq!(
+        replica
+            .rows("(select (?b :board/card {:name ?n :motto ?m}))")
+            .await?,
+        ["(app.board b:1 card: {:name \"Home\" :motto \"go\"})"]
+    );
+    Ok(())
+}
+
 /// What a concept gathers in a field is read as any field is: by a rule
 /// whose value places it, and by a view showing the count beside its
 /// rows, `[:div [:p ?n] [:ul ... #{[:li ?x]}]]`, where adding a score is
