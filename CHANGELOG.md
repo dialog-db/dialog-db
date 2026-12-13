@@ -110,7 +110,17 @@ What this changes for you:
   `LowerError::Counted`; the `:html/render` relation; and the `serde`
   feature.
 - Removed from `dialog-html`: `markup::Markup`, which drew a whole
-  markup value.
+  markup value, and `HtmlError::Unchecked`, which no view could reach:
+  every view is read under the `ui` policy where it is defined. Removed
+  from `dialog-notation`: `Places::displays`.
+- A view whose root shows what one entry of a keyed collection with no
+  star reaches, its key a constant, `(?s :site/param {:list ?l}) (?l
+  :item/title ?t)`, is accepted: the entry holds one member a subject.
+  It was refused as `ShapeError::Undetermined`.
+- A page reading the view of the entity its subject points at, `(?s
+  :site/at ?d) (?d :doc/ui …)`, sets that view's holes in place when the
+  subject points elsewhere: the elements are kept, and what a person
+  typed into a focused input stays in it.
 - A view whose repeat stands where no element of its markup does, a
   repeat of text, `[:ul (... ?t)]`, or the whole of a read put there,
   `[:ul ?all]`, is refused at check with the new `ShapeError::Unplaced`,
