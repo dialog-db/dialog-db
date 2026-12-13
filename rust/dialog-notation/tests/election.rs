@@ -1543,3 +1543,50 @@ async fn it_answers_a_concept_asked_with_fields_given() -> Result<()> {
     }
     Ok(())
 }
+
+/// Two definitions of one starred concept discriminated by a constant
+/// in the head, `{:kind :draft …}` and `{:kind :published …}`: a read
+/// giving the constant answers that alternative alone, by a select and
+/// by another concept's premise, and a read leaving it free answers both
+/// (`track-concept.md` C11 c, C12). The unstarred case elects before it
+/// narrows today: a `{:kind :draft}` read of a subject whose newer card
+/// is published answers nothing (reported, not pinned).
+#[dialog_common::test]
+async fn a_starred_concept_discriminated_by_a_head_constant_narrows_to_it() -> Result<()> {
+    let mut replica = Replica::open(
+        r#"
+(claim (:doc/draft text) :app.doc/draft)
+(claim (:doc/published text) :app.doc/published)
+(concept (?d :doc/card* {:kind :draft :title ?t}) (?d :doc/draft ?t))
+(concept (?d :doc/card* {:kind :published :title ?t}) (?d :doc/published ?t))
+(concept (?d :doc/drafted* {:title ?t}) (?d :doc/card* {:kind :draft :title ?t}))
+(assert (d:4 :doc/draft "Draft4"))"#,
+    )
+    .await?;
+    replica
+        .write(r#"(assert (d:4 :doc/published "Pub4"))"#)
+        .await?;
+    let draft = r#"(concept.doc d:4 card: {:kind :draft :title "Draft4"})"#;
+    let published = r#"(concept.doc d:4 card: {:kind :published :title "Pub4"})"#;
+    for (select, answers) in [
+        (
+            "(select (?d :doc/card* {:kind :draft :title ?t}))",
+            vec![draft],
+        ),
+        (
+            "(select (?d :doc/card* {:kind :published :title ?t}))",
+            vec![published],
+        ),
+        (
+            "(select (?d :doc/card* {:kind ?k :title ?t}))",
+            vec![draft, published],
+        ),
+        (
+            "(select (?d :doc/drafted* {:title ?t}))",
+            vec![r#"(concept.doc d:4 drafted: {:title "Draft4"})"#],
+        ),
+    ] {
+        assert_eq!(replica.rows(select).await?, answers, "{select}");
+    }
+    Ok(())
+}
