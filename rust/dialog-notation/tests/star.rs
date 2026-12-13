@@ -678,19 +678,27 @@ async fn it_reveals_the_other_candidate_when_the_winners_definition_is_removed()
     Ok(())
 }
 
-/// A head record with two `max` fields is refused where it is defined,
-/// naming both: which of two maxima orders the records is not said.
+/// A head record with two electing fields, two `max`, two `min`, or one
+/// of each, is refused where it is defined, naming both: which of the two
+/// orders the records is not said.
 #[dialog_common::test]
 fn it_refuses_a_record_elected_by_two_fields() -> Result<()> {
-    let refused = refusals(
-        r#"(claim (:doc/local* {:rank integer :at integer :title text} :in :memory) :app.doc/local)
-           (concept (?d :doc/card {:rank (max ?r) :at (max ?a) :title ?t})
-             (?d :doc/local* {:rank ?r :at ?a :title ?t}))"#,
-    )?;
-    assert!(
-        matches!(refused.as_slice(), [Error::Refused(why)]
-            if why.contains(":rank and :at both elect by `max`")),
-        "{refused:?}"
-    );
+    for (rank, at) in [
+        ("max", "max"),
+        ("min", "min"),
+        ("max", "min"),
+        ("min", "max"),
+    ] {
+        let refused = refusals(&format!(
+            r#"(claim (:doc/local* {{:rank integer :at integer :title text}} :in :memory) :app.doc/local)
+               (concept (?d :doc/card {{:rank ({rank} ?r) :at ({at} ?a) :title ?t}})
+                 (?d :doc/local* {{:rank ?r :at ?a :title ?t}}))"#,
+        ))?;
+        assert!(
+            matches!(refused.as_slice(), [Error::Refused(why)]
+                if why.contains(":rank and :at both elect")),
+            "{rank} {at}: {refused:?}"
+        );
+    }
     Ok(())
 }

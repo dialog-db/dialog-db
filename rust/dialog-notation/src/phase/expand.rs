@@ -17,6 +17,7 @@
 //! | `(assert* [head…] …)`, `(retract* [head…] …)` | the same with every head | `assert*`, `retract*` |
 //! | `(deduce head attribute… premise…)`, `(deduce* [head…] …)` | `(deduce {:when #{premise…} :assert #{head…} …})` | `deduce`, `deduce*` |
 //! | `(concept (?s :rel {:rank (max ?rank) …}) premise…)`, one field of the head's record `(max ?var)` | `(deduce* …)` keeping every candidate record of each subject and its rank, many-valued, and the concept reading the candidate of the greatest rank (`claim/max`) as the whole record: design A3 | `max-field` |
+//! | `(concept (?s :rel {:at (min ?at) …}) premise…)`, one field of the head's record `(min ?var)` | as `max-field`, the concept reading the candidate of the least rank (`claim/min`) as the whole record: design A3, extended 2026-12-13 | `min-field` |
 //! | `(concept head attribute… premise…)` | `(deduce {… :name relation})`, and the claim of a relation written in full | `concept` |
 //! | `(view head attribute… premise…)`, its markup spreading rows, `... {?k X}` or `... #{X}` | the view whose head holds its markup, each handler in it the event a page posts: one rule, kept as the shape of its value (`view/shape.rs`) | `repeat` |
 //! | `(view head attribute… premise…)` | the same as `concept`, the markup an `=` constraint | `view` |
@@ -90,7 +91,8 @@
 //!    `it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup`
 //!    (`tests/lists.rs`). `syntax/max-field` likewise finds the one
 //!    `(max ?var)` field of a concept head's record for `max-field`, and
-//!    refuses a second; pinned by `it_refuses_a_record_elected_by_two_fields`
+//!    `syntax/min-field` the one `(min ?var)` field for `min-field`; each
+//!    refuses a second electing field, of either kind; pinned by `it_refuses_a_record_elected_by_two_fields`
 //!    (`tests/star.rs`).
 //! 6. **A handler only a page keeps**, one whose fields read the event,
 //!    `(:item/rename! {:item ?item :title .target.value})`, or one given
