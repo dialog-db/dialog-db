@@ -584,7 +584,11 @@ impl Stack {
     /// [`CommitError::UnboundLayer`], as for any layer the stack does
     /// not hold. A declaration the stack makes itself
     /// ([`declare`](Self::declare)) is the program's, and one it cannot
-    /// build still fails the open.
+    /// build still fails the open. After these come the declarations a
+    /// durable layer's tree holds as data, which a peer's pointer may
+    /// bring: a stack declares its layers in the primary alone, so these
+    /// are read by nothing, and each is reported with the layer it was
+    /// found in.
     pub fn set_aside(&self) -> Vec<crate::SetAsideLayer> {
         self.inner.layout.set_aside()
     }
@@ -891,7 +895,7 @@ mod tests {
 
     use super::*;
     use crate::helpers::{arrive, test_repo};
-    use crate::placement::{revision_entity, tree_value};
+    use crate::placement::{branch_revision_attr, branch_tree_attr, revision_entity, tree_value};
     use crate::{LayerDeclaration, LayerType, PublishError};
     use anyhow::Result;
     use dialog_common::ConditionalSend;
@@ -4967,6 +4971,81 @@ mod tests {
         assert!(
             reasons[0].contains("declaration") && reasons[0].contains("session:state"),
             "{reasons:?}"
+        );
+        Ok(())
+    }
+
+    /// A `dialog.layer/type` that arrives as plain data in a durable
+    /// layer the primary points at, here a tree another writer minted
+    /// that declares `memory:ghost`, is read by nothing: a stack builds
+    /// its layers from the primary's declarations alone. It never stops
+    /// the stack opening or the layer reading, and it is reported as set
+    /// aside ([`Stack::set_aside`]), naming the layer it was found in. A
+    /// commit of this release refuses writing it there
+    /// (`it_refuses_a_layer_declaration_written_into_a_layer`); a peer's
+    /// pointer brings it as data, which this plants through `arrive`.
+    #[dialog_common::test]
+    async fn it_reports_a_declaration_a_durable_layer_holds_as_data() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let ghost: Entity = "memory:ghost".parse()?;
+        let notes: Entity = "memory:notes".parse()?;
+        let doc: Entity = "doc:0".parse()?;
+        let donor = repo.branch("donor").open().perform(&operator).await?;
+        donor
+            .transaction()
+            .assert(LayerDeclaration::new(ghost.clone(), LayerType::Branch))
+            .assert(
+                dialog_query::the!("doc/title")
+                    .of(doc.clone())
+                    .is("Noted".to_string()),
+            )
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        donor.refresh(&operator).await?;
+        let minted = donor.revision().expect("the donor's revision");
+
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        branch
+            .transaction()
+            .assert(LayerDeclaration::new(notes.clone(), LayerType::Branch))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        let mut pointer = Changes::new();
+        pointer.associate(
+            branch_revision_attr(),
+            notes.clone(),
+            revision_entity(&minted),
+            dialog_corpus::Cardinality::One,
+        );
+        pointer.associate(
+            branch_tree_attr(),
+            notes.clone(),
+            tree_value(&minted.tree),
+            dialog_corpus::Cardinality::One,
+        );
+        arrive(&branch, &operator, pointer).await?;
+        branch.refresh(&operator).await?;
+
+        let stack = branch.stack().perform(&operator).await?;
+        assert!(stack.layers().contains(&notes), "{:?}", stack.layers());
+        assert!(!stack.layers().contains(&ghost), "{:?}", stack.layers());
+        assert_eq!(
+            read::<String>(stack.query(), &operator, "doc/title", &doc).await?,
+            [r#"String("Noted")"#],
+            "the layer still reads"
+        );
+        let aside = stack.set_aside();
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert_eq!(aside[0].layer, ghost);
+        assert!(
+            aside[0].reason.contains(&notes.to_string()),
+            "{:?}",
+            aside[0].reason
         );
         Ok(())
     }

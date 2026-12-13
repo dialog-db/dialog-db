@@ -53,7 +53,9 @@ use parking_lot::RwLock;
 
 use dialog_capability::Fork;
 
-use crate::placement::{Pointer, branch_revision_attr, branch_tree_attr, tree_value};
+use crate::placement::{
+    Pointer, SetAsideLayer, branch_revision_attr, branch_tree_attr, layer_type_attr, tree_value,
+};
 use crate::repository::branch::transaction::induction_ignores;
 use crate::repository::source::{Caches, Live, Source, View};
 use crate::{Branch, CommitError, RemoteSite, Revision, Snapshot, TreeReference, origin_of};
@@ -386,6 +388,11 @@ pub(crate) struct Durables {
     /// lines share.
     caches: Caches,
     pinned: RwLock<Pinned>,
+    /// The `dialog.layer/type` declarations each layer's tree holds, by
+    /// layer, with the tree they were read in: read by nothing, since a
+    /// stack declares its layers in the primary alone, and so set aside
+    /// and reported ([`set_aside`](Self::set_aside)).
+    held: RwLock<HashMap<Entity, (TreeReference, Vec<SetAsideLayer>)>>,
 }
 
 impl Durables {
@@ -407,7 +414,65 @@ impl Durables {
             subject: primary.subject(),
             caches: primary.caches(),
             pinned: RwLock::new(Pinned::default()),
+            held: RwLock::new(HashMap::new()),
         }
+    }
+
+    /// These layers, carrying what `earlier`, the durables they replace,
+    /// read of the declarations a layer's tree holds.
+    pub(crate) fn carrying(self, earlier: &Durables) -> Self {
+        *self.held.write() = earlier.held.read().clone();
+        self
+    }
+
+    /// The `dialog.layer/type` declarations the layers' trees hold, as
+    /// last read, each layer's in the layers' order: data a peer's
+    /// pointer brought (this release refuses writing one into a layer),
+    /// read by nothing and reported.
+    pub(crate) fn set_aside(&self) -> Vec<SetAsideLayer> {
+        let held = self.held.read();
+        self.layers
+            .iter()
+            .filter_map(|layer| held.get(layer))
+            .flat_map(|(_, aside)| aside.iter().cloned())
+            .collect()
+    }
+
+    /// Read the declarations each layer's tree at `pinned` holds, for a
+    /// layer whose tree moved since they were last read: one range of
+    /// the attribute index a moved layer.
+    async fn read_held(&self, pinned: &Pinned, store: &dyn TreeEnv) -> Result<(), CommitError> {
+        let archive = self.archive();
+        let declares = layer_type_attr();
+        for (index, layer) in self.layers.iter().enumerate() {
+            let tree = pinned
+                .revisions
+                .get(index)
+                .and_then(|revision| revision.as_ref())
+                .map(|revision| revision.tree.clone());
+            let Some(tree) = tree else {
+                self.held.write().remove(layer);
+                continue;
+            };
+            let read = self.held.read().get(layer).map(|(read, _)| read.clone());
+            if read.as_ref() == Some(&tree) {
+                continue;
+            }
+            let aside = claims(&archive, &tree, &declares, None, store)
+                .await?
+                .into_iter()
+                .map(|(of, declared, _)| SetAsideLayer {
+                    reason: format!(
+                        "dialog.layer/type of {of} is held in {layer}, where no stack reads it: \
+                         a layer is declared in the primary"
+                    ),
+                    layer: of,
+                    declared,
+                })
+                .collect();
+            self.held.write().insert(layer.clone(), (tree, aside));
+        }
+        Ok(())
     }
 
     /// The layers, in the schema's order.
@@ -526,6 +591,7 @@ impl Durables {
         env: &Env,
     ) -> Result<bool, CommitError> {
         let pinned = self.resolve(primary, env).await?;
+        self.read_held(&pinned, erased(env)).await?;
         let mut held = self.pinned.write();
         let moved = held.revisions != pinned.revisions;
         *held = pinned;
@@ -545,14 +611,19 @@ impl Durables {
         store: &dyn TreeEnv,
     ) -> Result<(Pinned, bool), CommitError> {
         let at = primary.map(|head| head.tree.clone());
-        let seen = {
+        let current = {
             let held = self.pinned.read();
-            if self.layers.is_empty() || held.at == at {
-                return Ok((held.clone(), false));
-            }
-            held.at.clone()
+            (self.layers.is_empty() || held.at == at).then(|| held.clone())
         };
+        if let Some(held) = current {
+            // A dispatch of this stack's own may have moved a layer since
+            // its tree was last read for declarations.
+            self.read_held(&held, store).await?;
+            return Ok((held, false));
+        }
+        let seen = self.pinned.read().at.clone();
         let pinned = self.resolve_in(primary, store).await?;
+        self.read_held(&pinned, store).await?;
         let mut held = self.pinned.write();
         if held.at != seen {
             return Ok((pinned, false));

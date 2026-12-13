@@ -884,7 +884,8 @@ pub(crate) fn buildable(layer: &Entity, kind: LayerType) -> Result<(), CommitErr
 
 /// A `dialog.layer/type` declaration in the primary's tree or its
 /// session store that no stack can build: it names no type of layer
-/// this release knows, or a name its type does not take. A peer, an
+/// this release knows, or a name its type does not take. Or one a
+/// durable layer's tree holds, which no stack reads. A peer, an
 /// older or newer release, or another session may have written it, so
 /// a stack does not fail on it: it sets it aside, builds every other
 /// layer, and reports it ([`Stack::set_aside`](crate::Stack::set_aside)),

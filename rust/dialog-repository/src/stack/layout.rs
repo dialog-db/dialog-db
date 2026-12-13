@@ -361,7 +361,8 @@ impl Layout {
 
     /// The declarations of the primary's tree and of its session store
     /// that no stack can build, set aside where the stack last resolved:
-    /// the tree's first, each by layer name.
+    /// the tree's first, each by layer name; then those a durable layer's
+    /// tree holds, which no stack reads, in the layers' order.
     pub(crate) fn set_aside(&self) -> Vec<SetAsideLayer> {
         let state = self.state.read();
         let mut committed = state.committed_aside.clone();
@@ -369,6 +370,7 @@ impl Layout {
         committed.sort_by_key(|aside| aside.layer.to_string());
         overlaid.sort_by_key(|aside| aside.layer.to_string());
         committed.extend(overlaid);
+        committed.extend(self.durables().set_aside());
         committed
     }
 
@@ -478,7 +480,7 @@ impl Layout {
             })
             .collect();
         let kept = layers.iter().all(|layer| held.layers().contains(layer));
-        let durables = Durables::new(&self.primary, layers, &self.profile);
+        let durables = Durables::new(&self.primary, layers, &self.profile).carrying(&held);
         durables.set(Pinned {
             at: if kept { pinned.at } else { None },
             revisions,
