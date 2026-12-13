@@ -200,6 +200,90 @@ async fn it_stands_a_row_at_a_repeats_end_before_the_next_repeats_first_shown() 
     .await
 }
 
+/// A positional relation read by a spread, an ordered bag: several
+/// members may stand at one position, each its own row.
+const BAG: &str = r#"
+(claim (:app/name text) :app.app/name)
+(claim (:app/entry* {position entity}) :app.app.entry)
+(claim (:item/title text) :app.item/title)
+(assert (app:main :app/name "main"))
+(view (app:main :app/bag {:html ?html})
+  (app:main :app/name _)
+  (app:main :app/entry* {?at ?item}) (?item :item/title ?title)
+  (?html = [:ul ... {?at [:li {:data-item ?item} ?title]}]))
+"#;
+
+/// [`BAG`] as the test means it: a row told apart by its member, in the
+/// order of its position, members at one position in the order of their
+/// identity.
+const BAG_LEVELS: &[Level] = &[
+    root("(app:main :app/name _)"),
+    ordered(
+        "(app:main :app/entry* {?at ?item}) (?item :item/title ?title)",
+        &["item"],
+        &["at"],
+    ),
+];
+
+/// Three distinct members written at one position, in an order that is
+/// not theirs; one at a position after it; one of the three taken off,
+/// and the one after moved to the shared position.
+const BAG_STEPS: [(&str, &str); 5] = [
+    (
+        "titles",
+        r#"(assert (item:a :item/title "A")) (assert (item:b :item/title "B"))
+           (assert (item:c :item/title "C")) (assert (item:d :item/title "D"))"#,
+    ),
+    (
+        "two at one position",
+        r#"(assert (app:main :app/entry* {"N" item:c})) (assert (app:main :app/entry* {"N" item:a}))"#,
+    ),
+    (
+        "a third there, and one after",
+        r#"(assert (app:main :app/entry* {"N" item:b})) (assert (app:main :app/entry* {"O" item:d}))"#,
+    ),
+    (
+        "one of the three taken off",
+        r#"(retract (app:main :app/entry* {"N" item:a}))"#,
+    ),
+    (
+        "the one after moved among them",
+        r#"(retract (app:main :app/entry* {"O" item:d})) (assert (app:main :app/entry* {"N" item:d}))"#,
+    ),
+];
+
+/// Several distinct rows at one position of a positional relation, read
+/// by a spread, all stand, in the order of their member, and the value
+/// the edits fold to after each change is the one the select answers and
+/// the oracle puts together.
+#[dialog_common::test]
+async fn it_keeps_several_rows_at_one_position_as_its_rule_means_it() -> Result<()> {
+    conforms(BAG, ":app/bag", "app:main", BAG_LEVELS, &BAG_STEPS).await?;
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let main = repo.branch("main").open().perform(&env).await?;
+    let stack = main.stack().perform(&env).await?;
+    let select = "(select (app:main :app/bag {:html ?html}))";
+    let mut kept = Kept::open(stack, BAG, select, BAG_LEVELS, &env)
+        .await?
+        .drawn()?;
+    kept.poll().await?;
+    for (_, text) in &BAG_STEPS[..3] {
+        kept.change(text).await?;
+    }
+    kept.conforms("three at one position").await?;
+    let page = kept.page()?;
+    let at = |title: &str| {
+        page.find(&format!(">{title}<"))
+            .with_context(|| format!("{title} in {page}"))
+    };
+    assert!(
+        at("A")? < at("B")? && at("B")? < at("C")? && at("C")? < at("D")?,
+        "by member at one position, then by position: {page}"
+    );
+    Ok(())
+}
+
 const LAYERED: &str = include_str!("fixtures/layered-todo.clj");
 
 /// The steps of the layered todo notebook every one of its views is kept
