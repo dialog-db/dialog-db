@@ -1010,3 +1010,33 @@ async fn it_checks_an_inequality_of_what_a_concept_it_reads_binds() -> Result<()
     }
     Ok(())
 }
+
+/// A formula computing from what a concept it reads binds, `math/sum` of
+/// a member of another concept's answer, is accepted and answers: the
+/// concept reading it is a rule like any other, its premises one
+/// conjunction. (A `query` refused it, "computes from ?k, which only a
+/// query this one reads binds", as its reads were answered apart.)
+#[dialog_common::test]
+async fn it_computes_from_what_a_concept_it_reads_binds() -> Result<()> {
+    let mut notebook = chat().await?;
+    let (_, said) = notebook
+        .submit(
+            "(claim (:seat/number integer) :xyz.seat/number)
+             (concept (?s :seat/entry {:n ?n}) (?s :seat/number ?n))
+             (concept (?s :seat/next {:n ?more})
+               (?s :seat/entry {:n ?n})
+               ({:of ?n :with 1} math/sum ?more))
+             (seat:1 :seat/number 1)
+             (seat:2 :seat/number 41)",
+        )
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(
+        rows(&mut notebook, "(select (?s :seat/next ?r))").await?,
+        [
+            "(concept.seat seat:1 next: {:n 2})",
+            "(concept.seat seat:2 next: {:n 42})"
+        ]
+    );
+    Ok(())
+}

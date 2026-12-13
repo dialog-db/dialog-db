@@ -668,6 +668,36 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
             !message.contains("(list "),
             "{head}: does not name (list: {message}"
         );
+        // Each gathered remedy accepted runs: the board's two scores, 1
+        // and 3, counted and gathered into their set.
+        let words: &[(&str, &str)] = match head.contains(":html") {
+            true => &[("count", "[:p 2]")],
+            false => &[("count", "2"), ("distinct", "#{1 3}")],
+        };
+        for (word, value) in words {
+            let accepted = gathered(word);
+            let replica = Replica::open(&format!("{SCORES}\n{accepted}")).await?;
+            let relation = accepted
+                .split_whitespace()
+                .nth(2)
+                .ok_or_else(|| anyhow::anyhow!("a relation: {accepted}"))?
+                .to_string();
+            let select = format!("(select (b:1 {relation} ?v))");
+            let mut watched = replica.watch(&select)?;
+            watched.poll(&replica).await?;
+            let field = match head.contains(":html") {
+                true => ":html",
+                false => ":best",
+            };
+            let expected = format!("{{{field} {value}}}");
+            assert_eq!(watched.value(), expected, "{accepted}: kept standing");
+            let rows = replica.rows(&select).await?;
+            assert_eq!(rows.len(), 1, "{accepted}: {rows:?}");
+            assert!(
+                rows[0].ends_with(&format!("{expected})")),
+                "{accepted}: {rows:?}"
+            );
+        }
     }
 
     let replica = Replica::open(&format!(
@@ -1392,6 +1422,38 @@ async fn it_gathers_a_set_and_a_count_of_a_field_in_a_concepts_head() -> Result<
     Ok(())
 }
 
+/// What is gathered is gathered in a concept's field. A read that
+/// gathers, `(select (?b :board/best {:best (count ?x)}) …)`, is refused
+/// at the check naming what to write instead, a concept gathering it and
+/// a read of its field. A rule or a concept whose premises compare a
+/// gathered field, `(?n > 1)` of a concept's `(count ?x)`, is refused at
+/// the check as `Error::Unsupported`: a gathering concept is kept as the
+/// shape of its value, which a select reads whole and no premise reads
+/// yet (a known gap, `design/notation-integration.md` §6).
+#[dialog_common::test]
+async fn it_refuses_a_gather_outside_a_concepts_field_naming_what_to_write() -> Result<()> {
+    let read = refusal(&format!(
+        "{SCORES}\n(select (?b :board/best {{:best (count ?x)}}) (?b :board/score* ?x))"
+    ))?;
+    assert!(
+        matches!(&read, Some(Error::Refused(message))
+            if message.contains("(concept (?s :domain/name {:n (count ?x)})")
+                && message.contains("(?s :domain/name {:n ?n})")),
+        "{read:?}"
+    );
+    let compared = refusal(&format!(
+        "{SCORES}
+(concept (?b :board/counted {{:n (count ?x)}}) (?b :board/name _) (?b :board/score* ?x))
+(concept (?b :board/busy {{:n ?n}}) (?b :board/counted {{:n ?n}}) (?n > 1))"
+    ))?;
+    assert!(
+        matches!(&compared, Some(Error::Unsupported(message))
+            if message.contains("kept as a shape")),
+        "{compared:?}"
+    );
+    Ok(())
+}
+
 /// A gathering concept is read as any concept is. A member that may be
 /// missing beside a gathered field, `:motto (option ?m)`, is held where
 /// the board has one and left out where it has none, never answered as
@@ -1626,6 +1688,51 @@ async fn a_starred_concept_discriminated_by_a_head_constant_narrows_to_it() -> R
         (
             "(select (?d :doc/drafted* {:title ?t}))",
             vec![r#"(concept.doc d:4 drafted: {:title "Draft4"})"#],
+        ),
+    ] {
+        assert_eq!(replica.rows(select).await?, answers, "{select}");
+    }
+    Ok(())
+}
+
+/// What an unstarred concept discriminated by a head constant answers
+/// TODAY, pinned so that a change is seen: it elects one whole record
+/// a subject, the newest, and then narrows to the constant a read gives.
+/// A subject whose draft card is older and whose published card is
+/// newer answers nothing to a `{:kind :draft}` read, its published card
+/// to a `{:kind :published}` read, and the published card alone to a
+/// read leaving the kind free. Whether a read giving the constant should
+/// narrow first and then elect (answering the draft) is the maintainer's
+/// decision, awaited (`design/notation-integration.md`, A1, calls table);
+/// this test changes with it.
+#[dialog_common::test]
+async fn an_unstarred_concept_discriminated_by_a_head_constant_elects_then_narrows_today()
+-> Result<()> {
+    let mut replica = Replica::open(
+        r#"
+(claim (:doc/draft text) :app.doc/draft)
+(claim (:doc/published text) :app.doc/published)
+(concept (?d :doc/card {:kind :draft :title ?t}) (?d :doc/draft ?t))
+(concept (?d :doc/card {:kind :published :title ?t}) (?d :doc/published ?t))
+(assert (d:4 :doc/draft "Draft4"))"#,
+    )
+    .await?;
+    replica
+        .write(r#"(assert (d:4 :doc/published "Pub4"))"#)
+        .await?;
+    let published = r#"(concept.doc d:4 card: {:kind :published :title "Pub4"})"#;
+    for (select, answers) in [
+        (
+            "(select (?d :doc/card {:kind :draft :title ?t}))",
+            Vec::<&str>::new(),
+        ),
+        (
+            "(select (?d :doc/card {:kind :published :title ?t}))",
+            vec![published],
+        ),
+        (
+            "(select (?d :doc/card {:kind ?k :title ?t}))",
+            vec![published],
         ),
     ] {
         assert_eq!(replica.rows(select).await?, answers, "{select}");
