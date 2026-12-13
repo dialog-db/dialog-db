@@ -1232,3 +1232,77 @@ async fn an_induce_head_writing_several_values_of_one_cell_lands_one() -> Result
     assert_eq!(there.rows("(select (b:1 :board/best ?x))").await?, landed);
     Ok(())
 }
+
+/// Whether `error`, or an error it was caused by, is the engine's
+/// refusal of a deduction citing two layers with no order between them.
+fn unordered(error: &anyhow::Error) -> bool {
+    use dialog_notation::live::LiveError;
+    use dialog_query::error::EvaluationError;
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<LiveError>(),
+            Some(LiveError::Evaluation(
+                EvaluationError::UnorderedLayers { .. }
+            ))
+        ) || matches!(
+            cause.downcast_ref::<EvaluationError>(),
+            Some(EvaluationError::UnorderedLayers { .. })
+        )
+    })
+}
+
+/// An open decision, pinned as it stands (`design/notation-integration.md`
+/// §5, "A deduction citing two unordered layers, read `:in ?l`"): a
+/// deduced relation whose premises read facts written in two layers no
+/// stack orders, `memory:a` and `memory:b`, read `:in ?l` with `?l` bound
+/// by another premise, is accepted at the check, and the select of it
+/// and a view's subscription over it fail when they run, with the
+/// engine's `EvaluationError::UnorderedLayers`, which names the relation
+/// by Dialog-DB's name and no remedy. The same relation read with no
+/// `:in` answers. What the check accepts must run, and data must not
+/// fail a subscription: this test flips when the maintainer decides
+/// whether such a row is set aside and reported, or the read refused
+/// at the check.
+#[dialog_common::test]
+async fn a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_fails_when_it_runs()
+-> Result<()> {
+    let mut replica = Replica::open(
+        r#"(claim (:todo/title text) :app.todo/title)
+(claim (:todo/rank integer) :app.todo/rank)
+(claim (:todo/card {:title text :rank integer}) :app.todo/card)
+(claim (:app/layer entity) :app.app/layer)
+(claim (:todo/page {:html any}) :app.todo/page)
+(rule (?t :todo/card {:title ?title :rank ?r}) (?t :todo/title ?title) (?t :todo/rank ?r))
+(view (?t :todo/page {:html [:p ?title]})
+  (cfg:main :app/layer ?l)
+  (?t :todo/card {:title ?title} :in ?l))"#,
+    )
+    .await?;
+    replica
+        .write(
+            r#"(assert (t:1 :todo/title "A" :in memory:a))
+(assert (t:1 :todo/rank 1 :in memory:b))
+(assert (cfg:main :app/layer memory:a))"#,
+        )
+        .await?;
+    assert_eq!(
+        replica
+            .rows("(select (?t :todo/card {:title ?title}))")
+            .await?,
+        [r#"(app.todo t:1 card: {:rank 1 :title "A"})"#]
+    );
+    let selected = replica
+        .rows("(select (cfg:main :app/layer ?l) (?t :todo/card {:title ?title} :in ?l))")
+        .await;
+    assert!(
+        selected.as_ref().is_err_and(unordered),
+        "accepted at check, fails when asked: {selected:?}"
+    );
+    let mut page = replica.watch("(select (?t :todo/page {:html ?h}))")?;
+    let polled = page.poll(&replica).await;
+    assert!(
+        polled.as_ref().is_err_and(unordered),
+        "accepted at check, the subscription fails at its poll: {polled:?}"
+    );
+    Ok(())
+}
