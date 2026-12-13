@@ -832,9 +832,9 @@ async fn an_optional_read_of_one_value_a_subject_is_determined() -> Result<()> {
 /// it runs on the same shape machinery as a view, a repeat and all,
 /// through select and subscribe: all `view` adds is the page's reading of
 /// its markup. Starred, with no repeat inside, each match derives one
-/// tree, read by select as any starred concept's record is; no shape is
-/// kept for it, so a select of it is answered once and is not a
-/// subscription.
+/// tree, read by select as any starred concept's record is, and kept by a
+/// subscription of that select's query as any select is: no shape is
+/// kept for it, each tree is a row, and a tree added is a row added.
 #[dialog_common::test]
 async fn a_view_holds_one_page_and_a_tree_head_follows_the_star() -> Result<()> {
     let refused = refusal(
@@ -896,10 +896,37 @@ async fn a_view_holds_one_page_and_a_tree_head_follows_the_star() -> Result<()> 
     )
     .steps()
     .to_vec();
-    assert!(
-        matches!(steps.as_slice(), [Step::Query(_)]),
-        "a starred tree head keeps no shape to subscribe to: a select, not a subscription: {steps:?}"
+    let [Step::Query(query)] = steps.as_slice() else {
+        bail!("a starred tree head keeps no shape: its select is a query: {steps:?}");
+    };
+    // Subscribed: each tree a row, and a tree added a row added.
+    let mut starred = starred;
+    let mut watched = starred.stack.subscription(query.select.clone());
+    if let Some(rule) = &query.rule {
+        watched = watched.with(rule);
+    }
+    let shown = |watched: &dialog_repository::Subscription<_>| -> Result<Vec<String>> {
+        let mut rows = watched
+            .results()
+            .iter()
+            .map(|row| Ok(query.row(row)?.to_string()))
+            .collect::<Result<Vec<_>>>()?;
+        rows.sort();
+        Ok(rows)
+    };
+    watched.poll(&starred.operator).await?;
+    let first = shown(&watched)?;
+    assert_eq!(first.len(), 2, "a tree a tag, subscribed: {first:?}");
+    assert!(first[0].contains(r#"[:span "x"]"#), "{first:?}");
+    starred.write(r#"(assert (b:1 :board/tag* "z"))"#).await?;
+    watched.poll(&starred.operator).await?;
+    let next = shown(&watched)?;
+    assert_eq!(
+        next.len(),
+        3,
+        "the tree of the tag added is a row: {next:?}"
     );
+    assert!(next[2].contains(r#"[:span "z"]"#), "{next:?}");
     Ok(())
 }
 
