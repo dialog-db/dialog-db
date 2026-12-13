@@ -130,9 +130,13 @@ What this changes for you:
   and determines is one table, `design/notation-integration.md` §3.
 - What would fail when a shape is selected or subscribed to is refused
   at the check instead: its levels are laid out there
-  (`ShapeError::Unlowered`, `Asked`, `Unbound`), and a view's markup is
-  read under the page's renderer where the analyzer has one
-  (`ShapeError::Template`). A view that reads nothing,
+  (`ShapeError::Unlowered`, `Unbound`), and a view's markup is read
+  under the page's renderer (`ShapeError::Template`). An analyzer with
+  no renderer for the page refuses a view's markup as `Error::Unchecked`,
+  as it refuses any template read under no policy: no document is
+  accepted with no renderer that one would refuse. `ShapeError::Asked`
+  is gone: a rule's premise asking a formula of the notation's is
+  refused before a shape is laid out, as `Error::Unsupported`. A view that reads nothing,
   `(view (app:main :app/page {:html [:h1 "Hi"]}))`, is its constant root,
   where it failed with `LowerError::Empty`.
 - Breaking: an unstarred concept's claim is cardinality one, `Claim::inferred`

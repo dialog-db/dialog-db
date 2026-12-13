@@ -30,9 +30,10 @@ const CLAIMS: &str = r#"
 enum Then {
     /// Refused at the check, with this variant.
     Refused(fn(&Error) -> bool),
-    /// Accepted, and its select of `app:main`'s page answers this,
-    /// through a subscription as through a one-shot select.
-    Runs(&'static str),
+    /// Accepted: its select of `app:main`'s page answers the first, and
+    /// the page a subscription draws is the second, the answer's markup
+    /// drawn.
+    Runs(&'static str, &'static str),
 }
 
 /// The refusal `text` meets at the check, and how many steps it was
@@ -71,7 +72,10 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         (
             "a root that reads nothing (was `LowerError::Empty`)",
             r#"(view (app:main :app/page {:html [:h1 "Hi"]}))"#,
-            Then::Runs(r#"(demo.app app:main page: {:html [:h1 "Hi"]})"#),
+            Then::Runs(
+                r#"(demo.app app:main page: {:html [:h1 "Hi"]})"#,
+                "<h1>Hi</h1>",
+            ),
         ),
         (
             "a root that shows a starred value (was `LowerError::Undetermined` at poll)",
@@ -124,7 +128,10 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         (
             "a root whose holes its subject determines runs",
             r#"(view (app:main :app/page {:html [:h1 ?t]}) (app:main :app/title ?t))"#,
-            Then::Runs(r#"(demo.app app:main page: {:html [:h1 "Home"]})"#),
+            Then::Runs(
+                r#"(demo.app app:main page: {:html [:h1 "Home"]})"#,
+                "<h1>Home</h1>",
+            ),
         ),
     ];
     for (case, rule, then) in rows {
@@ -147,7 +154,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
                     "{case}: {installed:?}"
                 );
             }
-            Then::Runs(answer) => {
+            Then::Runs(answer, drawn) => {
                 assert!(refusal.is_none(), "{case}: {refusal:?}");
                 let mut notebook = Notebook::open().await?;
                 notebook.submit(&document).await?;
@@ -165,9 +172,40 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
                     )
                     .await?;
                 notebook.frame(&mut page).await?;
-                assert!(!page.html.host().html().is_empty(), "{case}: drawn");
+                assert_eq!(page.html.host().html(), drawn, "{case}: drawn");
             }
         }
     }
+    Ok(())
+}
+
+/// A view's markup is read under the page renderer's policy wherever it
+/// is checked, never skipped: checked with no renderer, a view is refused
+/// as unchecked, `Error::Unchecked`, so no document is accepted without a
+/// renderer that one is refused by. With the HTML renderer, markup it
+/// refuses is `ShapeError::Template`, and markup it accepts runs.
+#[dialog_common::test]
+fn it_reads_a_views_markup_under_a_renderer_or_refuses_it() -> Result<()> {
+    for markup in ["[:h1 ?t]", "[:script ?t]"] {
+        let document = format!(
+            "{CLAIMS}\n(view (app:main :app/page {{:html {markup}}}) (app:main :app/title ?t))"
+        );
+        let mut bare = Analyzer::new()?;
+        let refused = check(&mut bare, &document)
+            .refusals()
+            .find_map(|diagnostic| diagnostic.refusal.clone());
+        assert!(
+            matches!(&refused, Some(Error::Unchecked(display)) if display == "ui"),
+            "{markup} with no renderer: {refused:?}"
+        );
+    }
+    let (refused, steps) = checked(&format!(
+        "{CLAIMS}\n(view (app:main :app/page {{:html [:script ?t]}}) (app:main :app/title ?t))"
+    ))?;
+    assert!(
+        matches!(&refused, Some(Error::Shape(ShapeError::Template(_)))),
+        "{refused:?}"
+    );
+    assert_eq!(steps, 0, "nothing is kept");
     Ok(())
 }

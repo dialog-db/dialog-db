@@ -280,7 +280,13 @@ fn keyed_query(
 ) -> Result<PremiseQuery, Error> {
     let query = plan.query_keyed(layer, entity, keyed)?;
     if let Some(formula) = query.asks() {
-        return Err(ShapeError::Asked(formula.to_string()).into());
+        // A rule's premise asks only the engine's formulas, which the
+        // check refuses before a shape is laid out; one that reached here
+        // is not taken.
+        return Err(ShapeError::Unlowered(format!(
+            "({formula} …) is a formula of the notation's, which a level does not ask"
+        ))
+        .into());
     }
     let columns = plan.columns(layer, entity.is_some())?;
     // The premises, the variable each of the form's is bound as, and the

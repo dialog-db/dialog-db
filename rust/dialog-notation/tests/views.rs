@@ -77,7 +77,7 @@ fn uses(resolved: &phase::Resolved) -> Vec<String> {
 
 /// The refusals `text` meets after `GROCERY`, each with where it is said.
 fn refusals(text: &str) -> Result<Vec<(Vec<Segment>, Error)>> {
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check(&mut analyzer, &format!("{GROCERY}\n{text}"));
     Ok(checked
         .refusals()
@@ -167,7 +167,7 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
 /// The rules `text` compiles to, by their entities, after `claims`, and
 /// the shapes it keeps, each as it is laid out.
 fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check(&mut analyzer, &format!("{claims}\n{text}"));
     anyhow::ensure!(
         checked.refusals().next().is_none(),
@@ -515,7 +515,7 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
         )
         .to_string()]
     );
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check(&mut analyzer, &format!("{GROCERY}\n{MORE}\n{view}"));
     assert!(
         checked.refusals().next().is_none(),

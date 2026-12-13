@@ -210,17 +210,13 @@ pub enum ShapeError {
         /// The relation.
         relation: String,
     },
-    /// A part whose rows ask a formula whose code is the notation's,
-    /// `syntax/read` or `syntax/expand`, which a level of the engine's
-    /// fold does not ask: the formula.
-    #[error(
-        "({0} …) is asked by a rule kept as a shape: its code is the notation's, which a level of \
-         a subscription does not ask, so ask it in a `select` alone"
-    )]
-    Asked(String),
     /// A shape whose levels the engine's fold does not take: what it
     /// said. Laid out at the check, so it is never met when the value is
-    /// selected or subscribed to.
+    /// selected or subscribed to. No document is known to reach it: what
+    /// an author can write that a level cannot take is refused before a
+    /// shape is laid out, by its own variant (a rule's premise asking a
+    /// formula of the notation's, `syntax/read`, is `Error::Unsupported`).
+    /// It is the check's last guard that a shape it keeps is kept.
     #[error("the value cannot be kept by the engine's levels: {0}")]
     Unlowered(String),
     /// A view's markup that the renderer's policy refuses.
@@ -260,7 +256,6 @@ impl ShapeError {
             },
             // A variable and a relation are shown as they are.
             other @ (ShapeError::Unbound(_)
-            | ShapeError::Asked(_)
             | ShapeError::Unlowered(_)
             | ShapeError::Template(_)
             | ShapeError::Undetermined(_)
@@ -611,17 +606,17 @@ impl Shaped {
     /// for the page, as a page drawing it does: an element or an
     /// attribute the renderer refuses is refused here, at check, as
     /// `Template`, never when the page is drawn. Where `policies` know no
-    /// renderer for the page, as an analyzer made with no renderer,
-    /// nothing is read.
-    pub(crate) fn templated(&self, policies: &super::policy::Policies) -> Result<(), ShapeError> {
+    /// renderer for the page, as an analyzer made with no renderer, the
+    /// markup is refused as unchecked, `Error::Unchecked`, as any template
+    /// read under no policy is: no document is accepted with no renderer
+    /// that one would refuse.
+    pub(crate) fn templated(&self, policies: &super::policy::Policies) -> Result<(), Error> {
         let Syntax::Map(entries) = &self.value else {
             return Ok(());
         };
-        if policies.of(super::policy::UI).is_err() {
-            return Ok(());
-        }
         for (key, markup) in entries {
             if matches!(key, Syntax::Reference(name) if name == "html") {
+                policies.of(super::policy::UI)?;
                 super::template(&unrepeated(markup), super::policy::UI, policies)
                     .map_err(|error| ShapeError::Template(error.to_string()))?;
             }

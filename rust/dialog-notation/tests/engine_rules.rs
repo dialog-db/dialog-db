@@ -28,7 +28,7 @@ const TODO: &str = include_str!("fixtures/haiku-todo.clj");
 /// The engine rules `text` installs, by their entities, and how many of
 /// each kind: deductive, inductive.
 fn installed(text: &str) -> Result<(BTreeSet<String>, usize, usize)> {
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check(&mut analyzer, text);
     let mut rules = BTreeSet::new();
     let (mut deduce, mut induce) = (0, 0);
