@@ -373,6 +373,9 @@ impl Error {
             // A claim and the names a document wrote are shown as written.
             Error::Cardinality(a, b, c) => Error::Cardinality(a, b, c),
             Error::Starred(a) => Error::Starred(a),
+            Error::CollectionAttribute(a, b, c) => Error::CollectionAttribute(a, b, c),
+            Error::AttributeDomain(a, b) => Error::AttributeDomain(a, b),
+            Error::UnstarredPosition(a, b) => Error::UnstarredPosition(a, b),
             Error::Layered(a, b, c) => Error::Layered(a, b, c),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Unlike(a, b, c) => Error::Unlike(a, b, c),
@@ -541,6 +544,30 @@ pub enum Error {
          the attribute its facts are kept under is written without it, `:app.todo/tag`"
     )]
     Starred(String),
+    /// A collection claim whose `:the` is an attribute, the claim and
+    /// what it said, where a collection's entries are kept under
+    /// `<domain>/<key>` and its claim names the domain: the domain it
+    /// meant is the third.
+    #[error(
+        "{0} keeps a collection under the attribute {1}: a collection's entries are each kept \
+         under `<domain>/<key>`, so `:the` names the domain, {2}"
+    )]
+    CollectionAttribute(String, String, String),
+    /// A claim that is no collection whose `:the` is a bare domain, the
+    /// claim and the domain: its facts are kept under one attribute.
+    #[error(
+        "{0} keeps its facts under the domain {1}: a domain alone is a collection's, \
+         `(claim (:list/item {{text entity}}) :app.list.item)`; any other claim names the \
+         attribute its facts are kept under, a domain and a name, `:app.todo/title`"
+    )]
+    AttributeDomain(String, String),
+    /// A positional relation named without the star, the claim and the
+    /// name to give it: a position holds every member written at it.
+    #[error(
+        "{0} is a positional relation without a `*`: a position holds every member written at \
+         it, so its name ends in `*`, {1}"
+    )]
+    UnstarredPosition(String, String),
     /// A view whose head's relation is starred: a page is one tree a
     /// subject, so a view's relation holds one. A tree a subject holds
     /// several of is a concept or a rule whose head holds the tree.

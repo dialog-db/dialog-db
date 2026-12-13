@@ -1004,7 +1004,7 @@ async fn it_reads_and_writes_a_member_that_may_be_missing() -> Result<()> {
 async fn it_tells_a_member_named_as_a_type_word_from_a_dictionary() -> Result<()> {
     let record = one("(claim (:doc/meta {:text text}) {:the :demo.doc/meta :cardinality :one})");
     let dictionary =
-        one("(claim (:doc/index {text entity}) {:the :demo.doc/index :cardinality :one})");
+        one("(claim (:doc/index {text entity}) {:the :demo.doc.index :cardinality :one})");
     // The reader reads the record the name is applied to as the call of
     // its fields, `(:doc/meta text: text)`; the claim shows it back as
     // the record, and the dictionary as the dictionary.
@@ -1020,7 +1020,7 @@ async fn it_tells_a_member_named_as_a_type_word_from_a_dictionary() -> Result<()
     );
     assert_eq!(
         shown(&dictionary)?,
-        "(claim (:doc/index {text entity}) {:the :demo.doc/index :cardinality :one})"
+        "(claim (:doc/index {text entity}) {:the :demo.doc.index :cardinality :one})"
     );
     // In the older head the two are printed apart as written.
     assert_eq!(
@@ -1348,7 +1348,7 @@ fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> R
     let view = refusals(
         "(claim (:list/view {:html any}) {:the :app.list/view})
          (claim (:list/name text) {:the :app.list/name :cardinality :one})
-         (claim (:list/item {text entity}) {:the :app.list/item :cardinality :one})
+         (claim (:list/item {text entity}) {:the :app.list.item :cardinality :one})
          (claim (:todo/title text) {:the :app.todo/title :cardinality :one})
          (view (?list :list/view {:html ?view})
            (?list :list/name ?name)
@@ -1394,7 +1394,7 @@ fn it_holds_a_select_the_phases_lowered_to_what_a_document_may_write() -> Result
 
 /// The claims of the haiku todo list a count is read over.
 const LISTS: &str = r#"
-  (claim (:list/item {text entity}) {:the :app.list/item :cardinality :one})
+  (claim (:list/item {text entity}) {:the :app.list.item :cardinality :one})
   (claim (:todo/status [:todo :done]) {:the :app.todo/status :cardinality :one})"#;
 
 /// A count is a query's, of the rows its premises match, grouped by its

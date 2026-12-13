@@ -1,12 +1,12 @@
 //! A positional relation in the notation (`design/views/
 //! differential-subscriptions.md`, §3.1): declared `(claim
-//! (:list/item* {position entity}) :app.list/item)`, read `(?l
+//! (:list/item* {position entity}) :app.list.item)`, read `(?l
 //! :list/item* {?at ?t})` with any of its parts bound, and written at a
 //! position the engine's `dialog/position` formula makes, so that one
 //! member inserted between the same neighbours on two replicas lands at
 //! the same position. Starred, it is an ordered bag: several members may
-//! stand at one position, and none overrides another. Unstarred, it holds
-//! one member a position, elected, as any relation without `*` does.
+//! stand at one position, and none overrides another; it is always
+//! starred, and refused without the star.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -31,7 +31,7 @@ use session::Notebook;
 /// its old position and an assert at its new one.
 pub const LIST: &str = r#"
 (claim (:list/name text) :app.list/name)
-(claim (:list/item* {position entity}) :app.list/item)
+(claim (:list/item* {position entity}) :app.list.item)
 (claim (:todo/title text) :app.todo/title)
 (claim (:list/view any) :app.list/view)
 (command (:list/insert! {:list entity :item entity :after text :before text}) :app.list/insert)
@@ -242,34 +242,31 @@ async fn it_stands_both_members_written_at_one_position() -> Result<()> {
     Ok(())
 }
 
-/// Unstarred, a positional relation holds one member a position, as any
-/// relation without `*` holds one value: of two written at one position,
-/// the later stands.
+/// A position holds every member written at it, as the engine keeps a
+/// sequence, so a positional relation without `*` is refused where it is
+/// declared, `Error::UnstarredPosition`, naming the starred name, and
+/// nothing is declared: a write through the unstarred name is refused
+/// after it.
 #[dialog_common::test]
-async fn it_elects_one_member_at_a_position_of_an_unstarred_relation() -> Result<()> {
+async fn it_refuses_a_positional_relation_without_a_star() -> Result<()> {
     let mut notebook = listed().await?;
-    notebook
-        .submit("(claim (:list/slot {position entity}) :app.list/slot)")
+    for claim in [
+        "(claim (:list/slot {position entity}) :app.list.slot)",
+        "(claim (:list/slot {position entity}) {:the :app.list.slot :cardinality :one})",
+        "(claim (:list/slot {position entity}) {:the :app.list.slot :cardinality :many})",
+    ] {
+        let error = refused(&mut notebook, claim).await;
+        assert!(
+            matches!(&error, Error::UnstarredPosition(_, starred) if starred == ":list/slot*"),
+            "{claim}: {error:?}"
+        );
+    }
+    let error = refused(&mut notebook, "(assert (list:1 :list/slot {\"N\" todo:a}))").await;
+    assert!(!matches!(&error, Error::UnstarredPosition(..)), "{error:?}");
+    let (every, _) = notebook
+        .submit("(select (?l :list/item* {?at ?t}))")
         .await?;
-    notebook
-        .submit("(:list/append! {:list list:1 :item todo:a})")
-        .await?;
-    let at = position(&mut notebook, "todo:a").await?;
-    notebook
-        .submit(&format!(
-            r#"(assert (list:1 :list/slot {{"{at}" todo:a}}))"#
-        ))
-        .await?;
-    notebook
-        .submit(&format!(
-            r#"(assert (list:1 :list/slot {{"{at}" todo:b}}))"#
-        ))
-        .await?;
-    let (rows, _) = notebook
-        .submit(&format!(r#"(select (list:1 :list/slot {{"{at}" ?t}}))"#))
-        .await?;
-    assert_eq!(rows.len(), 1, "one a position: {rows:?}");
-    assert!(rows[0].ends_with("todo:b)"), "the later: {rows:?}");
+    assert!(every.is_empty(), "nothing was written: {every:?}");
     Ok(())
 }
 
@@ -293,21 +290,6 @@ async fn it_refuses_a_member_keyed_by_what_is_no_position() -> Result<()> {
         .submit("(select (?l :list/item* {?at ?t}))")
         .await?;
     assert!(every.is_empty(), "nothing was written: {every:?}");
-    Ok(())
-}
-
-/// A star or not, a positional relation says nothing else of how many:
-/// `:cardinality :many` without a star is refused as for any relation,
-/// naming the star.
-#[dialog_common::test]
-async fn it_refuses_a_positional_relation_of_many_without_a_star() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    let error = refused(
-        &mut notebook,
-        "(claim (:list/item {position entity}) {:the :app.list/item :cardinality :many})",
-    )
-    .await;
-    assert!(matches!(&error, Error::Cardinality(..)), "{error:?}");
     Ok(())
 }
 

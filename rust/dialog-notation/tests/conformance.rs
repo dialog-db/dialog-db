@@ -138,8 +138,8 @@ async fn it_orders_rows_no_entry_introduces_by_their_entity() -> Result<()> {
 /// first row the second shows, which is not the first of its entities.
 const SIDE_BY_SIDE: &str = r#"
 (claim (:app/name text) :app.app/name)
-(claim (:app/as {text entity}) :app.app/as)
-(claim (:app/bs {text entity}) :app.app/bs)
+(claim (:app/as {text entity}) :app.app.as)
+(claim (:app/bs {text entity}) :app.app.bs)
 (claim (:a/text text) :app.a/text)
 (claim (:b/text text) :app.b/text)
 (assert (app:main :app/name "main"))
@@ -408,7 +408,7 @@ const BOARDS: &str = r#"
 (claim (:list/name text) :app.list/name)
 (claim (:card/list entity) :app.card/list)
 (claim (:card/title text) :app.card/title)
-(claim (:card/items {text entity}) :app.card/items)
+(claim (:card/items {text entity}) :app.card.items)
 (claim (:item/text text) :app.item/text)
 (claim (:item/done boolean) :app.item/done)
 (claim (:tag/card entity) :app.tag/card)
@@ -1500,7 +1500,7 @@ async fn keeps(
 /// and a key changed alone moves a row and changes nothing in it.
 const KEYED: &str = r#"
 (claim (:app/name text) :app.app/name)
-(claim (:app/items {text entity}) :app.app/items)
+(claim (:app/items {text entity}) :app.app.items)
 (claim (:item/title text) :app.item/title)
 (claim (:app/ranked any) :app.app/ranked)
 (rule (?a :app/ranked {:items (... {:title ?t})})

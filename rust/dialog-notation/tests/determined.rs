@@ -261,7 +261,7 @@ async fn it_elects_one_card_across_two_definitions_of_an_unstarred_concept() -> 
 /// Lists of todos, each at a key of the list's keyed collection.
 const LISTED: &str = r#"
 (claim (:list/name text) :app.list/name)
-(claim (:list/item {text entity}) :app.list/item)
+(claim (:list/item {text entity}) :app.list.item)
 (claim (:todo/title text) :app.todo/title)
 (claim (:list/view any) :app.list/view)
 (rule (?l :list/view {:name ?n :items (... {:title ?title})})

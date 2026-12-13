@@ -493,7 +493,7 @@ What exists for the two collections today:
   `dialog/position` formula that derives a position between two
   (`tests/notation.rs`, `it_places_an_entry_between_two_with_dialog_position`).
   **Built in the agreed spelling, 2026-12-13** (`tests/positional.rs`):
-  `(claim (:list/item* {position entity}) :app.list/item)`, read
+  `(claim (:list/item* {position entity}) :app.list.item)`, read
   `(?l :list/item* {?at ?t})`, written at `({:member ?t :after ?lo
   :before ?hi} dialog/position ?at)`. The star says how many a position
   holds: starred an ordered bag, unstarred one, elected.

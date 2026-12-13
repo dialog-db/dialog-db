@@ -313,8 +313,8 @@ fn it_reads_a_claim_in_either_head_as_the_same_claim() -> Result<()> {
         ),
         (
             "list/item",
-            "(claim (:list/item {text entity}) {:the :app.list/item :cardinality :one})",
-            "(claim (entity :list/item {text entity}) {:the :app.list/item :cardinality :one})",
+            "(claim (:list/item {text entity}) {:the :app.list.item :cardinality :one})",
+            "(claim (entity :list/item {text entity}) {:the :app.list.item :cardinality :one})",
         ),
         (
             "todo/status",

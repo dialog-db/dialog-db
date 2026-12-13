@@ -37,7 +37,7 @@
 ; A channel's log: a message at each key, so a channel's messages sit
 ; side by side in key order. One message per key.
 (claim (:channel/log {text entity})
-  {:the :xyz.chat.channel/log :cardinality :one})
+  {:the :xyz.chat.channel.log :cardinality :one})
 
 ; The channel a message was posted to.
 (claim (:message/channel entity)

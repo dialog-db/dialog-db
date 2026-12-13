@@ -286,7 +286,7 @@ fn keyed(collection: &Map<String, Json>) -> crate::primitive::Keyed {
 /// it: `(layer claim/one {:the … :of … :is …})`, its value `(option …)`
 /// where the write is made only where the body binds it. A write into a
 /// keyed collection is a write of the entry its key names:
-/// `{:the (:app.list/item "a") …}`.
+/// `{:the (:app.list.item "a") …}`.
 pub fn written(write: &dialog_query::rule::Write) -> Result<Fact, Error> {
     let spelled = serde_json::to_value(write).map_err(|error| refused("a write", error))?;
     let attribute = spelled.get("attribute").cloned().unwrap_or_default();

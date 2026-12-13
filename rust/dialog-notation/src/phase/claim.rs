@@ -354,6 +354,13 @@ pub fn attribute_shape(attribute: &str) -> bool {
             .is_ok()
 }
 
+/// Whether `domain` is one a collection claim may keep its entries in:
+/// a dotted domain with no name, `app.list.item`, each entry kept under
+/// `<domain>/<key>`, the domain what Dialog-DB keeps as one.
+pub fn domain_shape(domain: &str) -> bool {
+    !domain.contains('/') && domain.contains('.') && attribute_shape(&format!("{domain}/key"))
+}
+
 /// The domain the claim a concept infers for itself keeps its facts
 /// under, before the domain of its short name: `:todo/model` is kept
 /// under `concept.todo/model` ([`Claim::inferred`]).
@@ -660,6 +667,44 @@ impl Claim {
                         if let Some(starred) = said.as_label().filter(|the| the.ends_with('*')) {
                             return Err((path(at), Error::Starred(format!(":{starred}"))));
                         }
+                        // A collection's entries are kept under
+                        // `<domain>/<key>`, the key the attribute's name, so
+                        // its claim names the domain; any other claim names
+                        // the attribute its facts are kept under.
+                        let collection = matches!(value, Type::Keyed { .. });
+                        match said.as_label() {
+                            Some(attribute) if collection && attribute_shape(attribute) => {
+                                return Err((
+                                    path(at),
+                                    Error::CollectionAttribute(
+                                        tree.to_string(),
+                                        format!(":{attribute}"),
+                                        format!(":{}", attribute.replacen('/', ".", 1)),
+                                    ),
+                                ));
+                            }
+                            Some(domain) if collection && domain_shape(domain) => {
+                                the = Some(domain.to_string());
+                                continue;
+                            }
+                            Some(domain) if !collection && domain_shape(domain) => {
+                                return Err((
+                                    path(at),
+                                    Error::AttributeDomain(tree.to_string(), format!(":{domain}")),
+                                ));
+                            }
+                            Some(_) | None if collection => {
+                                return Err(refused(
+                                    path(at),
+                                    format!(
+                                        "{tree} keeps its entries under {said}: `:the` of a \
+                                         collection is the dotted domain its entries are kept \
+                                         in, `:app.list.item`, each under `<domain>/<key>`"
+                                    ),
+                                ));
+                            }
+                            _ => {}
+                        }
                         let attribute = said
                             .as_label()
                             .filter(|attribute| attribute_shape(attribute));
@@ -755,6 +800,15 @@ impl Claim {
             (None, true) => Cardinality::Many,
             (None, false) => Cardinality::One,
         };
+        // A position holds every member written at it (the engine keeps
+        // a sequence many a position), so a positional relation is named
+        // with the star that says so.
+        if value.positional() && !starred {
+            return Err((
+                name_at,
+                Error::UnstarredPosition(tree.to_string(), format!(":{name}*")),
+            ));
+        }
         let claim = Claim {
             name: name.to_string(),
             value,

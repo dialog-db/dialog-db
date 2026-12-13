@@ -31,7 +31,7 @@ const CLAIMS: &str = r#"
 (claim (:list/title* text)
   {:the :demo.list/title :cardinality :many})
 (claim (:list/slot {text entity})
-  {:the :demo.list/slot :cardinality :one})
+  {:the :demo.list.slot :cardinality :one})
 (command (:grocery/add {:list entity :title text})
   {:the :demo.grocery/add})
 (command (:grocery/toggle {:item entity})

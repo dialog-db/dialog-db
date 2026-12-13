@@ -14,11 +14,26 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a collection claim names the domain its entries are kept in
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` §6 (calls table, 2026-12-13).
+
+A keyed collection's or positional relation's claim now names the domain its entries are kept in, `(claim (:list/item {text entity}) :app.list.item)`, since each entry is stored under `<domain>/<key>`. Before, it named an attribute, `:app.list/item`, which the notation rewrote into the domain `app.list.item`.
+
+What this changes for you:
+
+- A collection claim whose `:the` is an attribute is refused with the new `Error::CollectionAttribute`, which names the domain to write: replace `:app.list/item` with `:app.list.item`. What is stored is unchanged.
+- A claim that is no collection and names a bare domain is refused with the new `Error::AttributeDomain`.
+- A positional relation without a star is refused with the new `Error::UnstarredPosition`: a position holds every member written at it. A text- or keyword-keyed collection stays unstarred where a key holds one value.
+- A domain may be shared with ordinary attributes: a keyed read returns the domain's attributes whose value fits the entry's type, a positional read only position names, and a text key equal to an attribute's name writes that attribute.
+
+Why: the claim now says the domain the entries are stored in, as `main` and Tonk keep them, and the star keeps its one meaning, how many values one attribute holds.
+
 ### A claim declares a positional relation, `{position entity}`, and a rule places its members with `dialog/position`
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/views/differential-subscriptions.md` §3.1.
 
-A keyed collection's key may now be typed `position`: `(claim (:list/item* {position entity}) :app.list/item)` declares a positional relation, the engine's ordered collection whose members stand at fractional positions (`dialog_corpus::position`). It is read `(?l :list/item* {?at ?t})` with any of its parts bound, and written at a position the engine's `dialog/position` formula makes, `({:member ?t :after ?lo :before ?hi} dialog/position ?at)`, `""` an open end. The same member inserted between the same neighbours gets the same position on every replica. The star decides how many members a position holds, as for any relation: starred, every member written at it (an ordered bag, ties in the order of the member); unstarred, one, elected.
+A keyed collection's key may now be typed `position`: `(claim (:list/item* {position entity}) :app.list.item)` declares a positional relation, the engine's ordered collection whose members stand at fractional positions (`dialog_corpus::position`). It is read `(?l :list/item* {?at ?t})` with any of its parts bound, and written at a position the engine's `dialog/position` formula makes, `({:member ?t :after ?lo :before ?hi} dialog/position ?at)`, `""` an open end. The same member inserted between the same neighbours gets the same position on every replica. A position holds every member written at it (an ordered bag, ties in the order of the member), so a positional relation is always starred.
 
 What this changes for you:
 

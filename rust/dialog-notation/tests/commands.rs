@@ -890,7 +890,7 @@ async fn it_toggles_one_grocery_item_of_two() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_keyword_key_no_attribute_can_be_named() -> Result<()> {
     let claims = "(claim (:doc/index* {keyword any})
-                    {:the :demo.doc/index :cardinality :many})";
+                    {:the :demo.doc.index :cardinality :many})";
     let refused = refusals(claims, "(doc:1 :doc/index* {:todo/create 1})")?;
     assert!(
         matches!(refused.as_slice(), [(_, Error::Unsupported(message))] if message.contains(":todo/create")),

@@ -430,7 +430,7 @@ async fn it_reads_a_fact_record_open_and_compares_an_equal_record_closed() -> Re
 /// A rule reads a keyed collection's entries, each by its key.
 #[dialog_common::test]
 async fn it_reads_a_collections_entries_by_key_in_a_rule() -> Result<()> {
-    let text = "(claim (:list/item {text entity}) {:the :app.list/item :cardinality :one})
+    let text = "(claim (:list/item {text entity}) {:the :app.list.item :cardinality :one})
                 (claim (:todo/listed* text) {:the :app.todo/listed :cardinality :many})
                 (assert (?todo :todo/listed* ?position) (?list :list/item {?position ?todo}))";
     let (rules, deduce, induce) = installed(text)?;

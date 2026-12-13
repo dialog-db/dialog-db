@@ -73,13 +73,13 @@ const CLEAR: &str = "(claim (:grocery/done* boolean) {:the :demo.grocery/done :c
          :retract #{(:memory claim/many {:the :demo.grocery/done :of ?item :is _})}})";
 
 /// A read of a keyed collection's entries, each by its key.
-const KEYED: &str = "(claim (:list/item {text entity}) {:the :app.list/item :cardinality :one})
+const KEYED: &str = "(claim (:list/item {text entity}) {:the :app.list.item :cardinality :one})
 (claim (:todo/listed* text) {:the :app.todo/listed :cardinality :many})
 (assert (?todo :todo/listed* ?position) (?list :list/item {?position ?todo}))";
 
 /// A deduction folding its writes' values over each list's entries: the
 /// titles in the order of their positions, and how many there are.
-const FOLDED: &str = "(claim (:list/item {text entity}) {:the :app.list/item :cardinality :one})
+const FOLDED: &str = "(claim (:list/item {text entity}) {:the :app.list.item :cardinality :one})
 (claim (:todo/title text) {:the :app.todo/title :cardinality :one})
 (claim (:list/titles any) {:the :app.list/titles :cardinality :one})
 (claim (:list/size natural) {:the :app.list/size :cardinality :one})

@@ -25,7 +25,7 @@
 ; is a name, so a rank is written `r` and past 1000, where text sorts as
 ; the number does, for 9000 layers. (A keyed collection a rule derives
 ; reads back empty in another rule's body, so this one is stored.)
-(claim (:sidebar/at {text entity} :in :memory) :app.sidebar/at)
+(claim (:sidebar/at {text entity} :in :memory) :app.sidebar.at)
 
 (assert (memory: :layer/label "Base" :layer/rank 0))
 (assert (cfg:sidebar :sidebar/at {"r1000" :memory}))

@@ -15,7 +15,7 @@
 
 ; What the part of a page's path named in braces captured, by its name.
 (claim (:site/param {keyword any})
-  {:the :dialog.site/param :cardinality :one})
+  {:the :dialog.site.param :cardinality :one})
 
 ; Markup: what a page or a view shows. A query binds it, and nothing
 ; stores it.
@@ -44,7 +44,7 @@
 ; A list's todos, each at a position. One todo per position: putting
 ; another at the same position replaces it.
 (claim (:list/item {text entity})
-  {:the :app.list/item :cardinality :one})
+  {:the :app.list.item :cardinality :one})
 
 ; A list's name.
 (claim (:list/name text)

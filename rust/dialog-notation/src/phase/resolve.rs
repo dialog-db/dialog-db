@@ -711,7 +711,7 @@ fn resolved(
             }
             (
                 The::Entry {
-                    domain: member_domain(&claim.the),
+                    domain: claim.the.clone(),
                     // A keyword written as a map's key reads as a name:
                     // it is the keyword it was written as.
                     key: match key {
@@ -828,13 +828,6 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
         }
         _ => value.clone(),
     }
-}
-
-/// The domain the entries of a keyed collection kept under `the` are
-/// kept in: `app.list/item` gives `app.list.item`.
-pub(crate) fn member_domain(the: &str) -> String {
-    let (domain, name) = the.split_once('/').unwrap_or((the, ""));
-    format!("{domain}.{name}")
 }
 
 /// The members of a concept's record, typed as `when`, the concept's
