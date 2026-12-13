@@ -785,7 +785,7 @@ async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
                 &mut analyzer,
                 &branch,
                 &operator,
-                "(select (dialog.rule/source of: ?r is: ?v))"
+                "(claim (:rule/source any) :dialog.rule/source) (select (?r :rule/source ?v))"
             )
             .await?
             .0,
@@ -872,7 +872,7 @@ async fn it_refuses_a_spread_in_markup_whose_row_is_no_element() -> Result<()> {
                 &mut analyzer,
                 &branch,
                 &operator,
-                "(select (dialog.rule/source of: ?r is: ?v))"
+                "(claim (:rule/source any) :dialog.rule/source) (select (?r :rule/source ?v))"
             )
             .await?
             .0,
@@ -999,7 +999,7 @@ async fn it_refuses_a_shaped_read_it_cannot_keep_and_writes_nothing() -> Result<
                 &mut analyzer,
                 &branch,
                 &operator,
-                "(select (dialog.rule/source of: ?r is: ?v))"
+                "(claim (:rule/source any) :dialog.rule/source) (select (?r :rule/source ?v))"
             )
             .await?
             .0,
