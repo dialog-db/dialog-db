@@ -309,10 +309,12 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
 
     // As data.
     notebook
-        .submit(r#"(todo:1 :todo/title "Buy milk") (todo:1 :todo/tag* "home")"#)
+        .submit(r#"(assert (todo:1 :todo/title "Buy milk")) (assert (todo:1 :todo/tag* "home"))"#)
         .await?;
     notebook
-        .submit(r#"(todo:1 :todo/title "Buy oat milk") (todo:1 :todo/tag* "shop")"#)
+        .submit(
+            r#"(assert (todo:1 :todo/title "Buy oat milk")) (assert (todo:1 :todo/tag* "shop"))"#,
+        )
         .await?;
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/title ?title))").await?,
@@ -400,7 +402,9 @@ async fn it_reads_a_command_premise_with_no_subject() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook.submit(&format!("{claims}\n{bare}")).await?;
     assert!(said.is_empty(), "{said:?}");
-    notebook.submit("(todo:1 :todo/status :todo)").await?;
+    notebook
+        .submit("(assert (todo:1 :todo/status :todo))")
+        .await?;
     notebook.submit("(:todo/done! {:todo todo:1})").await?;
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/status ?s))").await?,
