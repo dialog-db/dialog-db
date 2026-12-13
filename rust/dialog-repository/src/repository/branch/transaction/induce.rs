@@ -556,9 +556,9 @@ where
                 if !derived.is_empty() || !emitted.is_empty() {
                     contributed.insert(entity.clone());
                 }
-                novelty.merge(derived);
-                held_claims.merge(held);
-                emitted_transients.merge(emitted);
+                absorb(&mut novelty, derived);
+                absorb(&mut held_claims, held);
+                absorb(&mut emitted_transients, emitted);
             }
         }
 
@@ -620,6 +620,18 @@ where
 
     aside.extend(unsettled_reasons);
     Ok((induced, ticks, round, aside))
+}
+
+/// Merge one firing's `firing` into the round's `round`. A round where
+/// one rule fires, the common case, takes the firing's batch as it is:
+/// it was written as the round's would have been, and a merge into an
+/// empty batch would only copy it cell by cell.
+fn absorb(round: &mut Changes, firing: Changes) {
+    if round.is_empty() {
+        *round = firing;
+    } else {
+        round.merge(firing);
+    }
 }
 
 /// What an induction run's first round read besides the commit's own

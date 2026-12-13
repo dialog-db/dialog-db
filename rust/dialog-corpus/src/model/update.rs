@@ -713,20 +713,35 @@ impl Changes {
             undo.assets.push((hash, self.assets.get(&hash).cloned()));
             self.change_asset(change);
         }
-        merge_cells(&mut self.facts, other.facts, None, undo);
+        // Each merge notes its cells in a list of its own, sized up front
+        // to the cells it touches, so the notes are never copied as they
+        // grow, however many merges a caller notes.
+        let count = |facts: &Facts| facts.values().map(HashMap::len).sum::<usize>();
+        let cells = count(&other.facts) + other.layers.values().map(count).sum::<usize>();
+        if cells == 0 {
+            return;
+        }
+        let mut noted = Vec::with_capacity(cells);
+        merge_cells(&mut self.facts, other.facts, None, &mut noted);
         for (layer, facts) in other.layers {
             if facts.is_empty() {
                 continue;
             }
             let into = self.layers.entry(layer.clone()).or_default();
-            merge_cells(into, facts, Some(&layer), undo);
+            merge_cells(into, facts, Some(&layer), &mut noted);
         }
+        undo.cells.push(noted);
     }
 
     /// Put back what the merges `undo` noted replaced, the last merge
     /// first: this batch is again what it was before the first of them.
     pub fn undo(&mut self, undo: Undo) {
-        for (layer, entity, attribute, before) in undo.cells.into_iter().rev() {
+        let cells = undo
+            .cells
+            .into_iter()
+            .rev()
+            .flat_map(|noted| noted.into_iter().rev());
+        for (layer, entity, attribute, before) in cells {
             let facts = match &layer {
                 None => &mut self.facts,
                 Some(layer) => self.layers.entry(layer.clone()).or_default(),
@@ -962,14 +977,14 @@ impl Changes {
     }
 }
 
-/// Record an assertion of `is` under `cardinality` in `cell`.
 /// What merges into a [`Changes`] replaced, noted by
 /// [`Changes::merge_noting`] for [`Changes::undo`]: each cell a merge
 /// touched, with what it held before (nothing, for a cell the merge
 /// made), and each asset change likewise, in the order they were touched.
 #[derive(Debug, Default)]
 pub struct Undo {
-    cells: Vec<NotedCell>,
+    /// The cells each merge touched, a list per merge, in merge order.
+    cells: Vec<Vec<NotedCell>>,
     assets: Vec<(Blake3Hash, Option<AssetChange>)>,
 }
 
@@ -979,7 +994,7 @@ type NotedCell = (Option<Entity>, Entity, Relation, Option<Vec<Change>>);
 
 /// Merge `other`'s cells into `into`, the cells of the primary or of
 /// `layer`, noting what each held before in `undo`.
-fn merge_cells(into: &mut Facts, other: Facts, layer: Option<&Entity>, undo: &mut Undo) {
+fn merge_cells(into: &mut Facts, other: Facts, layer: Option<&Entity>, noted: &mut Vec<NotedCell>) {
     use std::collections::hash_map::Entry;
     for (entity, attributes) in other {
         if attributes.is_empty() {
@@ -989,7 +1004,7 @@ fn merge_cells(into: &mut Facts, other: Facts, layer: Option<&Entity>, undo: &mu
         for (attribute, changes) in attributes {
             let cell = match cells.entry(attribute.clone()) {
                 Entry::Occupied(cell) => {
-                    undo.cells.push((
+                    noted.push((
                         layer.cloned(),
                         entity.clone(),
                         attribute,
@@ -998,8 +1013,7 @@ fn merge_cells(into: &mut Facts, other: Facts, layer: Option<&Entity>, undo: &mu
                     cell.into_mut()
                 }
                 Entry::Vacant(cell) => {
-                    undo.cells
-                        .push((layer.cloned(), entity.clone(), attribute, None));
+                    noted.push((layer.cloned(), entity.clone(), attribute, None));
                     cell.insert(Vec::new())
                 }
             };
@@ -1013,6 +1027,7 @@ fn merge_cells(into: &mut Facts, other: Facts, layer: Option<&Entity>, undo: &mu
     }
 }
 
+/// Record an assertion of `is` under `cardinality` in `cell`.
 fn associate_cell(cell: &mut Vec<Change>, is: Value, cardinality: Cardinality) {
     // A write under cardinality one succeeds the cell's newest claim.
     // The writes of one batch stand at one edition, so the batch's own
