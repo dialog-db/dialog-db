@@ -1791,3 +1791,115 @@ async fn it_moves_a_row_whose_key_changes_alone() -> Result<()> {
     }
     Ok(())
 }
+
+/// Rows of a reorderable set: members of an ordinary starred relation,
+/// each standing at the position it holds as an unstarred attribute of
+/// its own, `:todo/position` (`design/notation-integration.md`, "Lists
+/// and reorderable sets"). A move is one write of that attribute.
+const POSITIONED: &str = r#"
+(claim (:app/name text) :app.app/name)
+(claim (:list/todo* entity) :app.list/todo)
+(claim (:todo/position text) :app.todo/position)
+(claim (:todo/title text) :app.todo/title)
+(claim (:app/ordered any) :app.app/ordered)
+(rule (?l :app/ordered {:items [... {?pos {:title ?title}}]})
+  (?l :app/name _)
+  (?l :list/todo* ?t) (?t :todo/position ?pos) (?t :todo/title ?title))
+"#;
+
+/// [`POSITIONED`] of `app:main` as the test means it: a todo's row is
+/// told apart by the todo, and stands at its position.
+const POSITIONED_LEVELS: &[Level] = &[
+    root("(app:main :app/name _)"),
+    ordered(
+        "(app:main :list/todo* ?t) (?t :todo/position ?pos) (?t :todo/title ?title)",
+        &["t"],
+        &["pos"],
+    ),
+];
+
+/// Each change to the positioned rows, the value the rule means after
+/// it, and its edits.
+const POSITIONED_STEPS: [(&str, &str, &str, &[&str]); 7] = [
+    (
+        "two members, the later entity at the earlier position",
+        r#"(assert (app:main :app/name "main"))
+           (assert (app:main :list/todo* t:1)) (assert (app:main :list/todo* t:2))
+           (assert (t:1 :todo/position "m")) (assert (t:2 :todo/position "c"))
+           (assert (t:1 :todo/title "a")) (assert (t:2 :todo/title "b"))"#,
+        r#"{:items [{:title "b"} {:title "a"}]}"#,
+        &[
+            r#"(add [:items (... t:2)] {:title "b"} :after nil)"#,
+            r#"(add [:items (... t:1)] {:title "a"} :after t:2)"#,
+        ],
+    ),
+    (
+        "a member at a position before both",
+        r#"(assert (app:main :list/todo* t:3)) (assert (t:3 :todo/position "a"))
+           (assert (t:3 :todo/title "c"))"#,
+        r#"{:items [{:title "c"} {:title "b"} {:title "a"}]}"#,
+        &[r#"(add [:items (... t:3)] {:title "c"} :after nil)"#],
+    ),
+    (
+        "a position written alone: the row moves, and nothing in it is set",
+        r#"(assert (t:3 :todo/position "z"))"#,
+        r#"{:items [{:title "b"} {:title "a"} {:title "c"}]}"#,
+        &["(move [:items (... t:3)] :after t:1)"],
+    ),
+    (
+        "a title changed alone: the row is set where it stands",
+        r#"(assert (t:2 :todo/title "z"))"#,
+        r#"{:items [{:title "z"} {:title "a"} {:title "c"}]}"#,
+        &[r#"(set [:items (... t:2) :title] "z")"#],
+    ),
+    (
+        "a member moved to another's position: both stand, by identity",
+        r#"(assert (t:3 :todo/position "c"))"#,
+        r#"{:items [{:title "z"} {:title "c"} {:title "a"}]}"#,
+        &["(move [:items (... t:3)] :after t:2)"],
+    ),
+    (
+        "the lesser of the two moved past the other",
+        r#"(assert (t:2 :todo/position "d"))"#,
+        r#"{:items [{:title "c"} {:title "z"} {:title "a"}]}"#,
+        &["(move [:items (... t:2)] :after t:3)"],
+    ),
+    (
+        "a member taken off the list: its row goes",
+        r#"(retract (app:main :list/todo* t:2))"#,
+        r#"{:items [{:title "c"} {:title "a"}]}"#,
+        &["(remove [:items (... t:2)])"],
+    ),
+];
+
+/// A keyed spread ordered by a key its row reads, an unstarred attribute
+/// of the row's own entity, under select and subscription alike: rows
+/// stand by that key, a write of it alone moves the row, and two members
+/// at one position both stand, in the order of their identity.
+#[dialog_common::test]
+async fn it_moves_a_row_whose_position_attribute_changes_alone() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let main = repo.branch("main").open().perform(&env).await?;
+    let stack = main.stack().perform(&env).await?;
+    let mut kept = Kept::open(
+        stack,
+        POSITIONED,
+        "(select (app:main :app/ordered ?v))",
+        POSITIONED_LEVELS,
+        &env,
+    )
+    .await?;
+    kept.poll().await?;
+    kept.agree("nothing yet", None).await?;
+    for (step, text, expected, said) in POSITIONED_STEPS {
+        let edits = kept.change(text).await?;
+        kept.agree(step, Some(expected)).await?;
+        let written: Vec<String> = edits
+            .iter()
+            .flat_map(|edit| kept.subscription.shaped.said(edit))
+            .collect();
+        assert_eq!(written, said, "{step}: the edits are {edits:?}");
+    }
+    Ok(())
+}
