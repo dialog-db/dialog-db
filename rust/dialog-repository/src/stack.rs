@@ -5307,16 +5307,17 @@ mod tests {
     }
 
     /// A rule this replica writes whose head asserts `dialog.layer/type`
-    /// into a layer other than the primary is refused where it is
+    /// into a constant layer other than the primary is refused where it is
     /// written, with `InvalidPlacement`, as a commit writing that
     /// declaration into a layer itself is: a stack reads declarations
     /// from the primary alone, so what the rule wrote would take no
-    /// effect. A layer named by a variable or by `active:` may be any
-    /// layer and is refused too. Nothing is written. The same rule
-    /// arriving from a peer is not refused
-    /// (`it_commits_what_fires_a_pulled_rule_declaring_a_layer_into_a_layer`),
-    /// and one whose head names no layer, writing into the primary, is
-    /// accepted (`it_sets_aside_a_durable_layer_a_rule_declares_that_it_cannot_open`).
+    /// effect, and that is knowable from the rule alone. Nothing is
+    /// written. A layer named by a variable is bound when the rule fires
+    /// and is accepted
+    /// (`it_accepts_a_rule_declaring_a_layer_into_a_layer_it_binds`). The
+    /// same rule arriving from a peer is not refused, and one whose head
+    /// names no layer, writing into the primary, is accepted
+    /// (`it_sets_aside_a_durable_layer_a_rule_declares_that_it_cannot_open`).
     #[dialog_common::test]
     async fn it_refuses_a_rule_declaring_a_layer_into_a_layer() -> Result<()> {
         let (operator, peer) = test_session_with_peer().await;
@@ -5355,11 +5356,6 @@ mod tests {
         let rules = [
             ("session:state", into(serde_json::json!("session:state"))?),
             ("session:", into(serde_json::json!("session:"))?),
-            ("active:", into(serde_json::json!("active:"))?),
-            (
-                "?layer",
-                into(serde_json::json!({ "?": { "name": "layer" } }))?,
-            ),
         ];
         let before = branch.revision();
         for (name, rule) in rules {
@@ -5396,6 +5392,109 @@ mod tests {
                 before,
                 "{name} through a stack: nothing written"
             );
+        }
+        Ok(())
+    }
+
+    /// A rule whose head asserts `dialog.layer/type` into a layer its body
+    /// binds, `?layer`, is accepted at install: which
+    /// layer it lands in is known only when it fires (the maintainer,
+    /// 2026-12-13). A firing that lands the declaration in the primary
+    /// declares the layer, and the stack builds it; one that lands it in
+    /// another layer is set aside whole, nothing lands, the commit lands,
+    /// and `session:` says why under `dialog.rule/set-aside` of the rule.
+    #[dialog_common::test]
+    async fn it_accepts_a_rule_declaring_a_layer_into_a_layer_it_binds() -> Result<()> {
+        let into = |layer: serde_json::Value| -> Result<InductiveRule> {
+            Ok(serde_json::from_value(serde_json::json!({
+                "assert!": {
+                    "with": {
+                        "kind": {
+                            "the": "dialog.layer/type", "as": "Entity", "pick": "last",
+                            "in": layer
+                        }
+                    }
+                },
+                "when": [
+                    {
+                        "assert": {
+                            "with": {
+                                "doc": { "the": "cmd.mark/doc", "as": "Entity" },
+                                "kind": { "the": "cmd.mark/kind", "as": "Entity" },
+                                "layer": { "the": "cmd.mark/layer", "as": "Entity" }
+                            }
+                        },
+                        "where": {
+                            "doc": { "?": { "name": "this" } },
+                            "kind": { "?": { "name": "kind" } },
+                            "layer": { "?": { "name": "layer" } }
+                        }
+                    }
+                ]
+            }))?)
+        };
+        let mark = |doc: &Entity, at: &Entity| -> Result<Changes> {
+            let mut marked = Changes::new();
+            dialog_query::the!("cmd.mark/doc")
+                .of("cmd:1".parse::<Entity>()?)
+                .is(doc.clone())
+                .assert(&mut marked);
+            dialog_query::the!("cmd.mark/kind")
+                .of("cmd:1".parse::<Entity>()?)
+                .is(session_layer())
+                .assert(&mut marked);
+            dialog_query::the!("cmd.mark/layer")
+                .of("cmd:1".parse::<Entity>()?)
+                .is(at.clone())
+                .assert(&mut marked);
+            Ok(marked)
+        };
+        {
+            let name = "?layer";
+            let head = serde_json::json!({ "?": { "name": "layer" } });
+            let (operator, peer) = test_session_with_peer().await;
+            let repo = test_repo(&operator, &peer).await;
+            let branch = repo.branch("main").open().perform(&operator).await?;
+            let state = declare_state(&branch, &operator).await?;
+            let rule = into(head)?;
+            let entity = rule.this();
+            branch
+                .transaction()
+                .assert(rule)
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+            branch.refresh(&operator).await?;
+            let stack = branch.stack().perform(&operator).await?;
+
+            // Into the primary: the layer is declared, and built.
+            let landed = layer("landed");
+            stack
+                .invoke(mark(&landed, &memory_layer())?)
+                .perform(&operator)
+                .await?;
+            assert!(
+                stack.layers().contains(&landed),
+                "{name}: {:?}",
+                stack.layers()
+            );
+            assert!(set_aside_reasons(&stack, &entity)?.is_empty(), "{name}");
+
+            // Into another layer: set aside.
+            {
+                let other = layer("other");
+                let memory = ephemeral(&stack, &state).expect("the state layer").clone();
+                stack
+                    .invoke(mark(&other, &state)?)
+                    .perform(&operator)
+                    .await?;
+                assert!(held(&memory, "dialog.layer/type", &other)?.is_empty());
+                assert!(!stack.layers().contains(&other), "{:?}", stack.layers());
+                let reasons = set_aside_reasons(&stack, &entity)?;
+                assert_eq!(reasons.len(), 1, "{reasons:?}");
+                assert!(reasons[0].contains("declaration"), "{reasons:?}");
+            }
         }
         Ok(())
     }

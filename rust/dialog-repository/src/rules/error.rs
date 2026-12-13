@@ -228,12 +228,13 @@ pub(crate) fn refuse_invalid_rules(written: &Staged, cache: &RuleCache) -> Resul
 /// declarations from the primary and its session store alone, so what
 /// the rule would write there takes no effect, as a commit that writes
 /// the declaration into a layer itself is refused for
-/// ([`CommitError::InvalidPlacement`]). A head that names its layer by a
-/// variable, or `active:`, may land in any layer, and is refused too; a
-/// head naming no layer, or the primary, lands in the primary and is
-/// kept. Only a rule this replica writes is refused here: one that
-/// arrives already written is not refused, and what it derives lands
-/// where it puts it, or is set aside ([`set_aside_derived`]).
+/// ([`CommitError::InvalidPlacement`]). Only a constant layer is refused,
+/// what is knowable from the rule alone: a head that names its layer by a
+/// variable the body binds is accepted, and a firing
+/// that lands the declaration outside the primary is set aside and
+/// reported ([`set_aside_derived`]); a head naming no layer, or the
+/// primary, lands in the primary. Only a rule this replica writes is
+/// refused here: one that arrives already written is not refused.
 fn refuse_layered_declaring(
     rule: Entity,
     body: &Value,
@@ -254,13 +255,14 @@ fn refuse_layered_declaring(
         if !declaring {
             continue;
         }
-        let into = match write.attribute.layer() {
+        // Only a constant layer is known from the rule alone: a layer the
+        // body binds is known when the rule fires, and a
+        // firing that lands outside the primary is set aside then
+        // ([`set_aside_derived`]).
+        let into = match write.attribute.constant_layer() {
+            Some(layer) if layer == primary => continue,
+            Some(layer) => layer.to_string(),
             None => continue,
-            Some(_) => match write.attribute.constant_layer() {
-                Some(layer) if layer == primary => continue,
-                Some(layer) => layer.to_string(),
-                None => "a layer the rule binds when it fires".to_string(),
-            },
         };
         return Err(CommitError::InvalidPlacement {
             attribute: format!("dialog.layer/type written by rule {rule}"),

@@ -364,11 +364,15 @@ What this changes for you:
   Nothing released stored this.
 - So is a rule the commit installs whose head asserts
   `dialog.layer/type` into such a layer, with `InvalidPlacement`, and
-  nothing is written: what it would derive would take no effect. A head
-  that names its layer by a variable or by `active:` may land in any
-  layer and is refused too; one that names no layer, or `memory:`,
-  writes into the primary and is installed. The same rule arriving from
-  a peer is not refused, and what it derives lands as above.
+  nothing is written: what it would derive would take no effect. Only
+  a constant layer is refused, what is knowable from the rule alone. A
+  head that names its layer by a variable the body binds is installed:
+  a firing that lands the declaration in the
+  primary declares the layer, and one that lands it in another layer is
+  set aside and reported under `dialog.rule/set-aside`. One that names
+  no layer, or `memory:`, writes into the primary. The same rule
+  arriving from a peer is not refused, and what it derives lands as
+  above.
 
 Why: the commit is where the mistake can be refused without leaving
 anything behind. What arrives already written is set aside instead
