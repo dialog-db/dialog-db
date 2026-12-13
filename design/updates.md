@@ -3,8 +3,13 @@
 **Status: Deciding.** Phase: Directing. The problem, the survey, four
 approaches, a matrix and a recommendation are written. Nothing here is
 decided. The shape recommended below is the coordinator's suggestion,
-examined as one column among four; it is the maintainer's to accept,
-change or drop.
+examined as one column; it is the maintainer's to accept, change or
+drop. Revised the same day after the maintainer's answer to the first
+draft: "I'm not actually convinced that having no way to define command
+without its effect is a good thing, the opposite is true actually. I
+want to be able to decompose so you can define causes separately from
+their effects." Decomposition is now a requirement, and the
+recommendation changed with it (see the [journal](updates/journal.md)).
 
 Working material: [journal](updates/journal.md),
 [claims](updates/claims.md), [glossary](updates/glossary.md),
@@ -46,72 +51,83 @@ agreed spelling: 37 commands, 50 rules, 50 triggered by a command
 
 ## Problem
 
-What one action of an application does cannot be read, checked or
-removed as one thing. Its effects are spread over rules that share
-nothing but a premise. The drop of a layer is four rules in two places,
-and the page's restart three rules in two sections. Nothing ties a rule
-to the action it serves. So a rule is removed only by its content hash,
-`(retract rule:…)`. The check sees each rule alone, so what is wrong
-with the action as a whole is found at run time or not at all: a send
-written with a subject is accepted and fires under the wrong entity, and
-a chain of rules that sends commands forever is stopped after 16 rounds
-at commit. One word, `assert`, means two things at the top level of a
-document: a fact written once, and a rule installed for good. A reader
-of the notebook cannot tell from a form which one it is without counting
-its premises.
+An action's cause and its effects cannot be defined, found and removed
+apart. The cause, a `command`, lives only in the documents the check
+reads. It is not stored or synced, so it cannot stand alone on a
+replica, travel to a peer, or be retracted. Each effect is a rule
+premised on the command, so effects are already separate. But an effect
+is removed only by its content hash, `(retract rule:…)`, since its
+`:name` is stored nowhere, and nothing a document can query lists the
+effects of a cause. The check sees each rule alone, so what is wrong
+across a cause and its effects is found at run time or not at all: a
+send written with a subject is accepted and fires under the wrong
+entity, and a chain of effects that sends commands forever is stopped
+after 16 rounds at commit. Where several causes share an effect, it is
+written once per cause: the drag's cleanup is 9 rules and 27 lines for
+3 facts.
+
+The requirement (maintainer, 2026-12-13): a cause can be declared with
+no effect at all, sent, and declared in one document while its effects
+live in others, by another author, in another layer, from a peer. Each
+effect is installed and revoked on its own.
 
 ## Approaches
 
-Four approaches, and the macro that starts B. Each has the layered
-todo's command handling rewritten in it
-([approaches](updates/approaches.md)):
+Five, each with the layered todo's command handling rewritten in it
+([approaches](updates/approaches.md)), and each shown on the
+decomposition use case (a cause in a base document, a status effect and
+an audit effect in two more, a replica with the cause alone):
 
 - **A. Status quo.** `command` declares, and `assert`/`retract`/`assert*`
   rules premised on the command write.
-- **B1. `update` as a prelude macro over `induce`** (leading; the
-  maintainer, 2026-12-13: "sounds like update could just be a macro also
-  compiling to induce we already have"). B's form, with today's command
-  shape and `command` kept. The rules about syntax are written out in
-  [approaches](updates/approaches.md), with what the macro alone gives
-  and what it does not.
-- **B. `update`, effects in the body.** The head is a fact pattern on
-  the action, its subject the thing acted on. Premises read the state
-  before the update. Trailing `(assert …)`/`(retract …)` forms apply
-  together. Several `update` forms of one action are its cases, and the
-  action's name holds them.
+- **E. A decomposed.** `command` stays the cause and is stored as data.
+  Effects stay `assert`/`retract` rules, with their `:name` stored and
+  revocable. Retracting a cause makes its effects dormant, and
+  reasserting it wakes them. Retraction by pattern removes the drag's
+  duplicated cleanup.
+- **B1. `update` as a prelude macro over `induce`** (the maintainer:
+  "sounds like update could just be a macro also compiling to induce we
+  already have"). One effect, trigger first, assert and retract mixed.
+  The rules about syntax are written out.
+- **B. `update`, subject-shaped.** As B1, with the subject the thing
+  acted on, declared by `command`.
 - **C. `update`, effects in the head.** As B, with the effects in a list
-  after the action pattern and the premises last, as `assert*` takes its
-  heads.
-- **D. Effects as a derived relation.** Rules stay deductive. A rule
-  derives effect records, `(?e :dialog/assert* {:the … :is … :in …})`,
-  and the system applies them at the end of the tick, as Dedalus and
-  Bloom defer their writes.
+  after the action.
+- **D. Effects as a derived relation.** Rules derive effect records
+  that the system applies at the end of the tick, as Dedalus and Bloom
+  defer their writes.
 
 ## Approach
 
-Not decided. The [matrix](updates/direction.md) finds that B and C are
-one approach in two spellings. Each beats A where the problem is: one
-place per action, removal by name, refusals at the check. D gives up
-check-time typing and layer placement, and needs a new apply step in the
-engine.
+Not decided. The [matrix](updates/direction.md) finds that every
+approach decomposes effects already, because each compiles an effect to
+its own rule. What decomposition lacks is a cause that is data, and a
+name an effect is revoked by. Both are storage work that no effect form
+provides. Once the cause is separate, `update` adds one thing over
+today's rules: several effects, assert and retract mixed, in one firing,
+with the trigger first. The layered todo never needs that. The measured
+duplication goes with retraction by pattern, with no `update`. D still
+costs the engine and the check.
 
-The macro alone (B1) gives one place per action, cases, a case's effects
-as one `induce` firing, and a rule named by its action. It does not give
-revocation by name, since `:name` is stored nowhere today. Nor does it
-give the subject-shaped send, inferred payload types, the retirement of
-the premised top-level `assert`, or check-time refusals of a mismatched
-send or a cycle. Consuming the action after it applies needs nothing
-new, if the engine already shows a command to the first round of its
-commit only (H1 in the [claims](updates/claims.md)).
+**Recommendation (agent's opinion, open):** E.
 
-**Recommendation (agent's opinion, open):** B, the coordinator's shape,
-built from B1 up. The first step is the prelude macro to `induce`, which
-keeps today's `command` claims. After it come, in order, the stored name
-and revocation, the check-time contract (subject, payload types, acyclic
-sends), subject-shaped actions, and retiring the premised top-level
-`assert` as a standing rule ([migration](updates/migration.md)). The
-decisions it waits on are in [questions](updates/questions.md). The
-intentions it serves are in [use cases](updates/use-cases.md).
+1. `command` is the declared cause, valid alone, stored and synced.
+2. Effects stay rules, each with a stored `:name`, revoked one at a time
+   (Q7), and found from their cause by a query over the trigger index.
+3. Retracting a cause makes its effects dormant, and reasserting it
+   brings them back (Q9). This follows the maintainer's position on
+   concepts, 2026-12-02. The alternative is that retracting a cause
+   deletes its effects.
+4. The check refuses an effect over an undeclared cause (naming
+   `command`), a send or premise that does not match the cause's
+   subject (F1(b)), and a cycle among causes.
+5. Retraction by pattern, `(retract (s :a _))`, for the cleanup.
+
+`update` is not needed for any of it. It remains a cheap macro to add
+later as a spelling, if the premised top-level `assert` is retired (Q1).
+The order of work is in the [migration](updates/migration.md), the
+decisions it waits on in [questions](updates/questions.md), and the
+intentions in [use cases](updates/use-cases.md).
 
 Writing through a concept, an `update` whose head is an ordinary
 relation, is a separate and later step

@@ -1,100 +1,98 @@
 # Migration sketch
 
-In order. Each step lands alone, keeps every test green, and is useful
-without the next. Steps 1 to 3 touch the notation only. Engine work
-appears only in step 5, and only if a hypothesis fails.
+Revised 2026-12-13 for the recommendation E: causes declared apart from
+their effects. In order. Each step lands alone, keeps every test green,
+and is useful without the next. The first draft's step "an `update`
+macro first" moved to the end, as optional.
 
-## 1. `update` as a prelude macro (B1): prelude only
+## 1. Retraction by pattern: prelude, or compile
 
-- Add the `:update` rules about syntax to
-  `rust/dialog-notation/src/phase/prelude.clj`, before the `:send`,
-  `:unless` and `:unequal` rules, which then apply to the `induce` they
-  make. The rules are written out in [approaches](approaches.md), B1.
-- Settle H5 to H7 against the expander first: an empty set in a pattern,
-  an empty `:assert` or `:retract` in an `induce`, and a member pattern
-  beside `... ?premise` in a set. Where one fails, the fix is one or two
-  more rules, or a test the expander adds.
-- Tests: each case of an action fires on its action; all cases' effects
-  land in one commit; a case with no effect is refused at check, at the
-  head; a head that is no fact is refused; an effect may be a send,
-  which fires in the same commit; the layered todo, ported to B1, passes
-  `tests/layered_todo.rs` unchanged.
-- Port the layered todo to B1 (49 forms, 138 lines). `command` stays.
+- `(retract (s :a _))`, and the same in `retract*`, retracts every value
+  of the attribute, and nothing where there is none.
+- In the prelude: one rule about syntax for each pattern, concluding
+  one `(syntax (induce …))` member per pattern, each reading its fact
+  with a fresh variable for `_` and retracting it. A `retract*` of three
+  patterns yields three forms. It needs a syntax test for `_` (H7).
+  Without one, it is a change in compile.
+- Port the drag's cleanup to it: 9 rules and 27 lines become 5 and 8
+  ([approaches](approaches.md), E).
+- Tests: the cleanup on drag end, on drop and on `:page/begun!`, with
+  one, both or neither fact present, through `tests/layered_todo.rs`.
 
-What this gives: one place per action, cases, one firing per case, a
-rule named by its action in what the check reports. What it does not
-give is listed in [approaches](approaches.md), B1, "What the macro does
-not give".
-
-## 2. The name is stored, and an action is revoked by it: notation and repository
+## 2. An effect's name is stored and revocable: notation and repository
 
 - Store `:name` beside an `induce` the notation installs:
-  `<rule> dialog.rule/name <action>`, many-valued, outside the rule's
-  identity, synced with the other `dialog.rule/*` facts.
-- A revocation form (Q7) that the notation resolves at apply time into
-  one `Step::Unrule` for each rule holding the name. It is refused when
-  none does.
+  `<rule> dialog.rule/name <name>`, many-valued, outside the rule's
+  identity, synced with the other `dialog.rule/*` facts. `assert`,
+  `retract`, `assert*`, `retract*` and `induce` all take `:name` today.
+- A revocation form (Q7), resolved at apply time into one
+  `Step::Unrule` for each rule holding the name. It is refused when none
+  does.
+- A query a document can write from a cause to its effects, over
+  `dialog.rule/on`.
 - Tests as a peer, per `design-principles.md`: a peer's name fact on a
-  rule this replica cannot use leaves that rule quarantined as before,
-  and every other rule answering. A peer's revocation removes the cases
-  here, and what they wrote stays.
-- Storage tests run on the filesystem provider as well as the volatile
-  one (`authority-tests.md`).
+  rule this replica cannot use leaves that rule quarantined as before. A
+  peer's revocation removes the effect here, and what it wrote stays.
+  Storage tests run on the filesystem provider as well as the volatile
+  one.
 
-## 3. The action's contract at the check: notation
+## 3. The cause is stored: notation and repository
 
-- The action's signature: a subject or none, fixed by its cases (Q2). A
-  send that does not match is refused with a specific variant. This
-  fixes F1(b).
-- Acyclic sends: the graph of which action sends which, from the cases,
-  with a cycle refused at check, naming the actions on it (Q4).
-- A send in markup of an action no `update` handles is refused. That
-  replaces the missing warning "no rule reads this command" (port
-  findings F2 and F3).
-- Payload inference, where `command` is absent (Q3). A field the cases
-  leave undetermined is refused, with `command` as the remedy.
+- Store a `command` declaration on the branch, as rules are stored, and
+  sync it. It is valid with no effect.
+- This settles, for commands, the open row in
+  `design/notation-integration.md` §5: "Decide whether claims are to be
+  stored and synced." Once claims are synced, the set-aside half of that
+  row is owed for commands.
+- A peer's declaration that does not decode is set aside and reported,
+  and every other cause and effect answers as before.
 
-## 4. Subject-shaped actions: prelude and notation
+## 4. Dormancy: repository
 
-- `(?todo :todo/toggle!)` in an `update` head and in a send. The first
-  way is the prelude-only rewrite to `{:subject ?todo …}` (needs H8),
-  plus the same rewrite where markup sends are expanded in Rust
-  (`expand.rs`). The second is an engine change: the fact's entity is
-  the subject, and the invocation is derived from subject, relation and
-  payload.
-- Port `haiku-todo.clj` and `table-views.clj`, which read the invocation
-  entity, to derive their own entity.
-- Port the layered todo to B (27 forms, 114 lines, plus whatever
-  `command` stays).
+- An effect whose cause is retracted, or not stored on this replica,
+  does not fire, and is reported where a query can ask why, beside
+  `dialog.rule/quarantined`. Reasserting the cause wakes it (Q9).
+- A send of a retracted cause that reaches a dispatch writes nothing,
+  and is set aside and reported.
+- H10: the dormancy check runs per firing at a cost a subscription does
+  not see. Measure it with the perf gate's existing scenarios before
+  building more on it.
+- Tests as a peer: a peer retracts a cause, and the effects here go
+  dormant while unrelated rules answer as before. It reasserts the cause
+  and they fire again. A peer's effect for a cause this replica never
+  stored is dormant and reported.
 
-## 5. Retire the premised top-level `assert` and `retract`: prelude, breaking
+## 5. The cause's contract at the check: notation
 
-- Narrow the prelude's `:assert` and `:retract` rules to a head with no
-  premise. A premised one is refused at check, naming `update` and
-  `induce` (Q1).
-- Port `layers.rs` `NOTES`, the state-only retract in `forms.rs`, and
-  `PING` in `commands.rs` and `round_trip.rs` to `induce`.
-- Fix F8 on the path that is left. Top-level writes are applied in the
-  order written.
-- A `CHANGELOG.md` entry, marked breaking. No stored data changes:
-  rules already installed keep running, and only what a document may
-  say changes.
+- An effect over an undeclared cause is refused, naming `command` (Q3).
+- The subject: `command` declares one or none (Q2). A send or an
+  effect's premise that does not match is refused with a specific
+  variant. This fixes F1(b). Making the subject the thing acted on,
+  rather than the invocation, is the prelude-or-engine choice in
+  [approaches](approaches.md), B1.
+- A cycle among causes, an effect that sends its own cause directly or
+  through others, is refused at check, naming the causes on it (Q4).
+- A send of a cause with no effect is accepted and writes nothing. The
+  warning the older pipeline gave, "no rule reads this command" (port
+  findings F2 and F3), stays a warning, not a refusal: the cause may be
+  in one document and its effects in others.
 
 ## 6. Engine work, only if needed
 
-- **H1 fails.** If a case can be re-evaluated in a later round of the
-  same commit while its action is still visible, restrict a channel row
-  to the first round of its dispatch, so an action is seen once against
-  the state at arrival. That is "consume on apply".
-- **Inline chaining** (Q4, if before-state is chosen). Expand a sent
-  action's cases in the same round. This is a change to `induce.rs`'s
-  round loop.
-- **Retraction by pattern**, `(retract (s :a _))`. It can be done in the
-  prelude, as one `induce` for each pattern with the effect's fact as a
-  premise, once the expander has a test for `_` (H7). Otherwise it is
-  engine work.
+- **H1 fails.** If an effect can be re-evaluated in a later round of
+  the same commit while its action is still visible, restrict a channel
+  row to the first round of its dispatch.
+- **Inline chaining** (Q4, if before-state is chosen): expand a sent
+  action's effects in the same round.
+
+## 7. Optional: `update` as a spelling
+
+The prelude rules in [approaches](approaches.md), B1, and nothing else.
+Take this only if the premised top-level `assert` is retired (Q1), and
+effects then need a form of their own. F8 is fixed on the top-level
+write path either way.
 
 ## Not on this path
 
 D, and the later step of writing through a concept
-([writing through](writing-through.md)), which reuses steps 1 to 3.
+([writing through](writing-through.md)).

@@ -5,8 +5,11 @@ Each approach below rewrites the command handling of
 `feat/layered-todo-m1`, `b94aaccc3`): toggle, rename and check;
 creating a layer; raising and lowering; and the whole drag section, of
 layers and of todos. Claims, concepts and views stay as they are, except
-where a send changes shape. B1, the leading approach, is given whole, so
-its counts can be checked.
+where a send changes shape. B1 is given whole, so its counts can be
+checked. E, added after the maintainer asked that causes be declared
+apart from their effects, changes A only where the duplication is. The
+last two sections show every approach on that requirement and ask
+whether `update` still earns its place.
 
 Counts are of forms and of lines that hold code (comments and blank
 lines left out), over the command handling only: `command` declarations
@@ -16,11 +19,15 @@ fixture and over the rewrites as written here.
 | | forms | code lines | of which `command` |
 |---|---|---|---|
 | A, today | 48 (18 `command`, 16 `assert`, 11 `retract`, 3 `assert*`) | 142 | 18 |
+| E, A decomposed, with retraction by pattern | 44 (18 `command`, 26 rules) | 123 | 18 |
 | B1, `update` as a prelude macro, today's sends | 49 (20 `command`, 29 `update`) | 138 | 20 (two internal: `:sidebar/clear-drag!`, `:list/clear-drag!`) |
-| B, `update` with subject-shaped actions, types inferred | 27 `update` | 114 | 0; 18 more lines where `command` stays |
-| B with retraction by pattern, `(retract (s :a _))` | 26 `update` | 110 | as B |
+| B, `update` with subject-shaped actions | 45 (18 `command`, 27 `update`) | 132 | 18 |
+| B with retraction by pattern, `(retract (s :a _))` | 44 (18 `command`, 26 `update`) | 128 | 18 |
 | C, effects in the head | as B: the effects move, the count does not | as B | as B |
 | D, effects as derived records | about A's: one deduction per group of effects with one body, as `assert*` groups them today | about A's | 18 |
+
+The `command` declarations are counted in every row. The cause is always
+declared, so it costs the same 18 lines in each.
 
 What the numbers say: no approach makes the notebook much shorter. The
 cases stay: raising, lowering, dropping and adding each have two because
@@ -101,11 +108,62 @@ the pair once. Whether an inductive rule fires on a concept derived from
 a channel fact is hypothesis H3 in the [claims](claims.md); nothing in
 the fixtures does it.
 
-## B1. `update` as a prelude macro over `induce` (leading)
+## E. Status quo, decomposed (recommended)
+
+A, with the cause made data and each effect made addressable. No new
+form for effects. Five changes, none of which needs `update`:
+
+1. **The cause is `command`, stored.** A `command` declaration is kept
+   on the branch as rules are, and synced. It may declare a subject:
+   `(command (entity :todo/toggle! {}) :app.todo/toggle)`. It is valid
+   with no effect, and a send of it is accepted and writes nothing.
+2. **Each effect is a rule premised on its cause, with its own name.**
+   `(assert … :name :audit/toggle (?task :todo/toggle! {…}) …)`, as
+   today, with `:name` stored (`dialog.rule/name`) so the effect can be
+   revoked by it (Q7).
+3. **The effects of a cause are found by query**, over the trigger index
+   every inductive rule already has (`dialog.rule/on`).
+4. **Retracting the cause makes its effects dormant** and reasserting it
+   wakes them (Q9).
+5. **The measured duplication goes with retraction by pattern**, `(s :a
+   _)` in a `retract` or `retract*` head: every value of the attribute,
+   or nothing where there is none.
+
+The drag's cleanup in E. These 5 rules replace 9 (27 lines become 8):
+
+```clj
+(retract* [(cfg:sidebar :sidebar/dragging _) (cfg:sidebar :sidebar/over _)]
+  (_ :todo/drag-end! _))
+(retract* [(cfg:sidebar :sidebar/dragging _) (cfg:sidebar :sidebar/over _)]
+  (_ :todo/drop-layer! _))
+(retract* [(cfg:sidebar :sidebar/dragging _) (cfg:sidebar :sidebar/over _) (cfg:sidebar :list/dragging _)]
+  (_ :page/begun! _))
+(retract (cfg:sidebar :list/dragging _) (_ :todo/drag-todo-end! _))
+(retract (cfg:sidebar :list/dragging _) (_ :todo/drop-todo! _))
+```
+
+Everything else in E is A as it stands. The command handling is then 44
+forms and 123 lines, against A's 48 and 142.
+
+The prelude can expand a pattern retraction into an `induce` that reads
+the fact, with a fresh variable for `_`, and retracts it. Each pattern
+then needs its own `induce`, since a shared body would need every fact
+present. So `retract*` with three patterns yields three forms: one rule
+about syntax concluding several `(syntax …)` members. That needs a
+syntax test for `_` the prelude lacks (H7). Without one, it is a change
+in compile.
+
+The smaller alternative, with no new feature: a concept that holds when
+any action ending a drag arrives, read by one retract per fact (H3).
+That is 5 concept definitions and 3 rules, 8 forms against 9. It saves
+little, because the concept needs one definition per action.
+
+## B1. `update` as a prelude macro over `induce`
 
 The maintainer, 2026-12-13: "sounds like update could just be a macro
 also compiling to induce we already have". B1 is that macro, and nothing
-else. Its head is today's command fact, `(_ :todo/rename! {:item ?todo
+else. With causes declared apart (E), B1 is sugar for writing one effect:
+whether it earns its place is weighed at the end of this file. Its head is today's command fact, `(_ :todo/rename! {:item ?todo
 :title ?title})`: its subject is the invocation entity, as in a premise
 today, so `_` ignores it and `?task` binds it. Premises and effects
 follow, in any order. Each `(assert …)` and `(retract …)` is an effect.
@@ -125,27 +183,31 @@ among the premises. Each rule yields one form, so each concludes one
 `(syntax …)` member.
 
 ```clj
-; An update: the fact of its action, then premises and effects in any
-; order. It is one `induce`, named by its action, whose premises are the
-; action's fact and the rest; the rules after it move each effect out of
-; the premises, then make the `induce`.
-(deduce {:when   #{(expand (update (?subject ?action ?payload) ... ?part))
+; An update: the fact of the action it reacts to, its own attributes
+; (`:name`, `:description`), then premises and effects in any order. It
+; is one `induce`. Its premises are the action's fact and the rest; the
+; rules after it move each effect out of the premises, then make the
+; `induce`. The action is its cause, read as a premise; the `:name` is
+; the effect's own, given by its author.
+(deduce {:when   #{(expand (update (?subject ?action ?payload) ... {?key ?value} ... ?part))
                    (:keyword ?action)}
-         :assert #{(syntax (update* {:action  ?action
+         :assert #{(syntax (update* {:cause   ?action
                                      :when    #{(?subject ?action ?payload) ... ?part}
                                      :assert  #{}
-                                     :retract #{}}))}
+                                     :retract #{}
+                                     ... {?key ?value}}))}
          :name   :update})
 ; An action written with no payload, `(_ :page/begun!)`, reads any.
-(deduce {:when   #{(expand (update (?subject ?action) ... ?part))
+(deduce {:when   #{(expand (update (?subject ?action) ... {?key ?value} ... ?part))
                    (:keyword ?action)}
-         :assert #{(syntax (update* {:action  ?action
+         :assert #{(syntax (update* {:cause   ?action
                                      :when    #{(?subject ?action _) ... ?part}
                                      :assert  #{}
-                                     :retract #{}}))}
+                                     :retract #{}
+                                     ... {?key ?value}}))}
          :name   :update})
 (deduce {:when   #{(expand (update ?head ... _))}
-         :assert #{(refusal ?head "is no action: an update's head is the fact of its action, `(_ :todo/rename! {:item ?todo :title ?title})`")}
+         :assert #{(refusal ?head "is no action: an update's head is the fact of the action it reacts to, `(_ :todo/rename! {:item ?todo :title ?title})`")}
          :name   :update})
 
 ; An effect among the premises moves to the writes.
@@ -164,21 +226,23 @@ among the premises. Each rule yields one form, so each concludes one
                                      ... ?keys}))}
          :name   :update})
 
-; An update that writes nothing is refused.
-(deduce {:when   #{(expand (update* {:action ?action :assert #{} :retract #{} ... _}))}
-         :assert #{(refusal ?action "is updated by a case that writes nothing: an update ends with what it writes, `(assert (?todo :todo/title ?title))`")}
+; An update that writes nothing is refused: a cause with no effect is a
+; `command`, declared alone.
+(deduce {:when   #{(expand (update* {:cause ?action :assert #{} :retract #{} ... _}))}
+         :assert #{(refusal ?action "has an update that writes nothing: an update ends with what it writes, `(assert (?todo :todo/title ?title))`; an action with no effect is declared alone, by `command`")}
          :name   :update})
 
-; No effect is left among the premises: the update is an `induce`, named
-; by its action.
-(deduce {:when   #{(expand (update* {:action  ?action
+; No effect is left among the premises: the update is an `induce`,
+; keeping the attributes its author gave it.
+(deduce {:when   #{(expand (update* {:cause   _
                                      :when    #{... ?premise}
                                      :assert  #{... ?asserted}
-                                     :retract #{... ?retracted}}))}
+                                     :retract #{... ?retracted}
+                                     ... ?keys}))}
          :assert #{(syntax (induce {:when    #{... ?premise}
                                     :assert  #{... ?asserted}
                                     :retract #{... ?retracted}
-                                    :name    ?action}))}
+                                    ... ?keys}))}
          :name   :update})
 ```
 
@@ -197,50 +261,51 @@ last is likely.
 
 ### What the macro gives
 
-- **One place per action.** Every case of `:todo/drop-layer!` begins
-  with `(update (_ :todo/drop-layer! …)`. A reader, or a search, finds
-  them by the head.
-- **Cases.** Several `update` forms of one action are its cases. Each
-  is its own `induce`. All of them watch the action's attribute, and the
-  first round of the commit that carries the action evaluates them
-  together against one view (`induce.rs`, module comment, step 2:
-  "Sibling rules in a round read identical state").
-- **Effects as one firing.** A case's effects are the `:assert` and
-  `:retract` of one `induce`. They land in one firing, with every other
-  case's, in one commit.
-- **A rule named by its action.** The `induce` carries `:name
-  :todo/drop-layer!`. Today that name is held on the compiled definition
-  and stored nowhere (`phase/compile.rs`, `Compiled::name`: "Nothing
-  stores it yet"), so it names the rule in what the check reports, and
-  nothing more. See below.
+- **The trigger written first.** Every `update` of `:todo/drop-layer!`
+  begins with `(update (_ :todo/drop-layer! …)`. Where an author keeps
+  them together, a reader finds them there. The form does not force it.
+  Effects of one action may sit in other documents, written by other
+  authors, as the [decomposition use case](#decomposition-one-cause-effects-attached-apart)
+  needs.
+- **Several effects in one firing, assert and retract mixed.** A case's
+  effects are the `:assert` and `:retract` of one `induce`. `assert*`
+  and `retract*` cannot mix the two today; `induce` written out can.
 - **One meaning per word in the body.** Inside an `update`, `(assert …)`
   is always an effect of this case.
+- **An effect's own name.** `(update (_ :todo/toggle! {:item ?todo})
+  :name :audit/toggle …)` passes `:name` to the `induce`, as `assert`
+  passes it today. The cause is not the name: it is the action the head
+  reads.
 
 ### What the macro does not give, and what each would take
 
-- **Revoking by the action's name.** A rule is stored as `dialog.rule/*`
+- **Revoking one effect by its name.** A rule is stored as `dialog.rule/*`
   facts under its entity, a hash of its body. `:name` is "a fact about
-  the definition and not part of what it is" (`phase/core.rs`), so it
-  is not in the hash and is not stored. A rule is removed today only by
-  `(retract rule:<hash>)` (`tests/retract_rule.rs`; `Step::Unrule` in
-  `compile.rs`). Several cases share one name and have different
-  bodies, so they have different hashes. What it would take:
-  1. Store the name beside the rule, outside its identity:
-     `<rule> dialog.rule/name :todo/drop-layer!`. It is many-valued,
-     since two documents may name one body. It is stored and synced
-     with the other `dialog.rule/*` facts.
-  2. A form that retracts by name. At apply time, the notation reads
-     every rule entity holding that name and issues today's `Unrule` for
-     each. The spelling is open ([questions](questions.md), Q7).
-  3. A peer's name fact is data like any other. A rule this replica
-     cannot use is still quarantined or reported as today, and its name
-     does not change that.
-
-  The trigger index already gets close. Every case of an action is
-  stored with `dialog.rule/on` naming the action's attribute. Retracting
-  every rule `on` that attribute would also remove a rule that merely
-  reads the action beside another, so the name is the owner and the
-  index is not.
+  the definition and not part of what it is" (`phase/core.rs`), so it is
+  not in the hash, and it is not stored (`phase/compile.rs`,
+  `Compiled::name`: "Nothing stores it yet"). A rule is removed today
+  only by `(retract rule:<hash>)` (`tests/retract_rule.rs`;
+  `Step::Unrule` in `compile.rs`). What it would take: store the name
+  beside the rule, outside its identity, `<rule> dialog.rule/name
+  :audit/toggle`. It is many-valued, since two documents may name one
+  body, and it is synced with the rest of `dialog.rule/*`. Then a form
+  that retracts by name issues today's `Unrule` for each rule holding
+  it (Q7). This is the same work for `update` and for today's
+  `assert`, which also takes `:name`.
+- **Finding the effects of a cause.** Every rule premised on a command
+  is stored with `dialog.rule/on` naming the command's attribute. That
+  is the trigger index, and it answers "what reacts to
+  `:todo/toggle!`" by query, in every approach that compiles to
+  `induce`. Nothing new is needed, beyond exposing it to a query a
+  document can write.
+- **Revoking the cause.** A `command` declaration is not stored today.
+  A claim lives only in the analyzer's relations, read from the
+  documents it checks, and is not synced (`design/notation-integration.md`,
+  §5, "Claims of one attribute that differ in cardinality"). So there is
+  nothing to retract. What it would take: store a command declaration as
+  data, as rules are stored, and let a retraction of it make its effects
+  dormant ([questions](questions.md), Q9). This is independent of
+  `update`.
 - **The subject-shaped action, `(?todo :todo/toggle!)`.** Today a
   command's fact has the invocation entity as its subject. The prelude's
   `:send` rule derives that entity from `{:relation … :payload …}`.
@@ -250,53 +315,54 @@ last is likely.
   in B1 it still means the invocation. Making it the thing acted on
   takes one of two things:
   - *Prelude only.* `(?todo :todo/toggle! {…})` is rewritten to `(_
-    :todo/toggle! {:subject ?todo …})`, in `update` heads and in sends.
-    Sends in markup are not expanded by the prelude (`expand.rs`, "Not a
-    rule about syntax"), so that path changes in Rust. The `command`
-    claim gains a `:subject entity` field. This needs a template that
-    adds a key to a record taken whole (`{:subject ?s ... ?fields}`),
+    :todo/toggle! {:subject ?todo …})`, in heads and premises and in
+    sends. Sends in markup are not expanded by the prelude (`expand.rs`,
+    "Not a rule about syntax"), so that path changes in Rust. The
+    `command` gains a `:subject entity` field. This needs a template
+    that adds a key to a record taken whole (`{:subject ?s ... ?fields}`),
     which no prelude rule does today (H8).
   - *In the engine and the notation.* The action's fact has the subject
     as its entity, and the invocation is derived from subject, relation
     and payload. The two fixtures that read the invocation entity then
     derive their own (`({…} entity/from ?c)`).
 
-  Either way, a subject sent to an action declared without one, or the
-  reverse, is refused at the check. That closes the open defect where
-  `(todo:9 :todo/add! {…})` is accepted and fires as `todo:9` (port
-  finding F1(b)).
+  The subject is declared by `command`, the cause: `(command (entity
+  :todo/toggle! {}) :app.todo/toggle)`, or with no subject as today. A
+  send, or an effect's premise, that does not match is refused at the
+  check. That closes the open defect where `(todo:9 :todo/add! {…})` is
+  accepted and fires as `todo:9` (port finding F1(b)). None of this
+  needs `update`: an `assert` premised on `(?todo :todo/toggle!)` reads
+  the same.
 - **Consuming the action after it is applied.** Nothing is needed, if
   hypothesis H1 holds. A command is a row of `channel:` and never
   committed. It is the stimulus of the dispatch's first round only, and
   is gone after that tick (`stack.rs`, module comment on channels;
-  `induce.rs`, step 3). So a case is evaluated once, against the state
-  at arrival, and the action does not outlive the commit. H1 says a case
-  is not re-evaluated in a later round of the same commit when a round
-  changes what its other premises read. A test pins it: a drop whose
-  move changes `:layer/rank`, the rule's own premise, fires once. If H1
-  is false, the engine needs to restrict a channel row to the first
-  round.
+  `induce.rs`, step 3). So an effect is evaluated once, against the
+  state at arrival, and the action does not outlive the commit. H1 says
+  an effect is not re-evaluated in a later round of the same commit when
+  a round changes what its other premises read. A test pins it: a drop
+  whose move changes `:layer/rank`, the rule's own premise, fires once.
+  If H1 is false, the engine needs to restrict a channel row to the
+  first round.
 - **Top-level `assert` with premises going away.** The macro adds a
   form and removes none. `(assert FACT premise…)` still expands to an
   installed `induce` by the prelude's `:assert` rule. Retiring it is a
-  separate, breaking change. Narrow the `:assert` and `:retract` rules
-  to a head with no premise, and either refuse a premised one (pointing
-  at `update`) or run it once, as the older spelling did with `once:
-  true` (`compile.rs`, `Step::Write`). Then port the tests that use it:
-  `layers.rs` `NOTES`, the state-only `retract` in `forms.rs`, and the
-  `PING` sends in `commands.rs` and `round_trip.rs`. No fixture
-  uses it for anything but a command ([survey](survey.md)).
-- **Typing the payload.** The macro emits no `command` claim. A rule
-  about syntax sees syntax, not types, so it has nothing to type the
-  claim from. In B1, every action an `update` reads still needs its
-  `command`. An `update` of an action no claim declares fails as a
-  premise of an undeclared relation does. To drop `command`, the
-  compiler would infer the claim from the cases, as it does for a
-  concept of a short name (`phase/document.rs`, `declare_concept`,
-  `Claim::inferred`). It cannot always: `:todo/add!`'s `:at` reaches
-  only `entity/from`, which takes any value, while the page's
-  `.timeStamp` read is typed against the field. Such an action keeps its
-  `command`, or is refused at the check (Q3).
+  separate, breaking change, and it is wanted only if every effect is
+  then written as `update` (Q1). Narrow the `:assert` and `:retract`
+  rules to a head with no premise, and either refuse a premised one or
+  run it once, as the older spelling did with `once: true`
+  (`compile.rs`, `Step::Write`). Then port the tests that use it.
+- **Typing the payload.** The cause is always a declared `command`. It
+  says the action's name, its subject or none, and its payload's types.
+  It is valid with no effect at all. The macro emits no claim, and none
+  is inferred: an `update` over an action no `command` declares is
+  refused at the check, naming `command` as the remedy. Today such a
+  premise is refused as a read of an undeclared relation is; the
+  refusal only needs a message that names `command`. (Inference from
+  `update` heads, proposed in the first draft, is withdrawn. A cause
+  inferred from its effects cannot exist without one, which decomposition
+  rules out. It also fails on `:todo/add!`'s `:at`, which reaches only
+  `entity/from`.)
 
 ### The notebook in B1, whole
 
@@ -436,13 +502,14 @@ transaction function (see [prior art](prior-art.md)).
   (assert (?todo :todo/done ?done :in ?layer)))
 ```
 
-## B. `update`, subject-shaped, the effects in the body (the target)
+## B. `update`, subject-shaped, the effects in the body
 
-As B1, with three changes, each from the list above. The head's subject
-is the thing acted on. A send has the same shape, `(?todo
-:todo/toggle!)`. The payload's types are inferred where the cases
-determine them. A send among the effects is the bare action, legal
-because an action is read nowhere but in an `update`'s head.
+As B1, with two changes from the list above. The head's subject is the
+thing acted on, as the action's `command` declares. A send has the same
+shape, `(?todo :todo/toggle!)`. A send among the effects is the bare
+action: an `update` reads one action, the one in its head, so any other
+action fact in its body is a send. The `command` declarations stay as
+in A, with subjects added; they are left out below.
 
 ```clj
 (update (?todo :todo/toggle!)
@@ -835,3 +902,138 @@ set aside if it fails. And a D rule over state alone, with no action
 among its premises, derives its effect on every tick its premises hold.
 That is Dedalus's persistence, level-triggered. Today's `induce` fires
 when a match comes to hold, which is edge-triggered.
+
+## Decomposition: one cause, effects attached apart
+
+The maintainer, 2026-12-13: "I want to be able to decompose so you can
+define causes separately from their effects." The case every approach
+must carry:
+
+- a base document declares the cause, `:todo/toggle!`;
+- a second document attaches the status effect;
+- a third, installed and revocable on its own, attaches an audit-log
+  effect;
+- a third replica holds only the declaration.
+
+The base document, the same in A, E, B1 and D (B and C add the subject):
+
+```clj
+(command (:todo/toggle! {:item entity}) :app.todo/toggle)
+```
+
+### A and E
+
+```clj
+; status document
+(assert (?todo :todo/done ?next :in ?layer)
+  :name :todo/toggle-status
+  (_ :todo/toggle! {:item ?todo})
+  (?todo :todo/status {:done ?done})
+  (?done boolean/not ?next)
+  (cfg:sidebar :sidebar/editing {:layer ?layer}))
+
+; audit document
+(assert* [(cfg:audit :audit/entry* ?task) (?task :audit/item ?todo)]
+  :name :audit/toggle
+  (?task :todo/toggle! {:item ?todo}))
+```
+
+- In A, each effect is its own rule, so decomposition holds already. But
+  the audit effect is revoked only by its hash, and the cause cannot be
+  revoked at all: the `command` is not stored.
+- In E, `(retract (rule :audit/toggle))` (Q7) removes the audit effect
+  and leaves the status effect. Retracting the base document's
+  `command` makes both dormant (Q9). The effects of `:todo/toggle!` are
+  listed by a query over `dialog.rule/on`.
+- On the third replica, a send of `:todo/toggle!` is accepted and writes
+  nothing. When a pull brings the other documents' rules, they fire on
+  the next send. They are data like any rule.
+
+### B1
+
+```clj
+; status document
+(update (_ :todo/toggle! {:item ?todo})
+  :name :todo/toggle-status
+  (?todo :todo/status {:done ?done})
+  (?done boolean/not ?next)
+  (cfg:sidebar :sidebar/editing {:layer ?layer})
+  (assert (?todo :todo/done ?next :in ?layer)))
+
+; audit document
+(update (?task :todo/toggle! {:item ?todo})
+  :name :audit/toggle
+  (assert (cfg:audit :audit/entry* ?task))
+  (assert (?task :audit/item ?todo)))
+```
+
+Each `update` is an independent `induce`, so this works as E does. The
+first draft named the `induce` by its action. That is withdrawn: two
+documents' effects would share one name, and revoking one would revoke
+both.
+
+### B and C
+
+As B1, with the subject: `(command (entity :todo/toggle! {})
+:app.todo/toggle)`, then `(update (?todo :todo/toggle!) :name
+:audit/toggle …)`. In C, the effects come in a list after the head. The
+audit log can no longer use the invocation as its entry, since the
+subject is now the todo, so it derives one: `({:todo ?todo :at ?at}
+entity/from ?entry)`, which needs a time in the payload. This is the
+cost of the subject-shaped action that `haiku-todo.clj` and
+`table-views.clj` also pay ([B1](#what-the-macro-does-not-give-and-what-each-would-take)).
+
+### D
+
+```clj
+(deduce (?todo :dialog/assert* {:the :app.todo/done :is ?next :in ?layer})
+  (_ :todo/toggle! {:item ?todo})
+  (?todo :todo/status {:done ?done})
+  (?done boolean/not ?next)
+  (cfg:sidebar :sidebar/editing {:layer ?layer}))
+(deduce* [(cfg:audit :dialog/assert* {:the :app.audit/entry :is ?task :in :memory})
+          (?task :dialog/assert* {:the :app.audit/item :is ?todo :in :memory})]
+  (?task :todo/toggle! {:item ?todo}))
+```
+
+The effects decompose as deductions do. Revoking either is revoking a
+deductive rule, by hash today, by name once names are stored.
+
+### What the case shows
+
+Every approach decomposes, because each compiles an effect to its own
+rule. None needs `update` to do so. What decomposition asks of the
+system is not a new effect form. It asks for three things:
+
+- a cause stored as data, so it exists alone and can be retracted;
+- an effect's name stored, so one effect can be revoked;
+- a query from a cause to its effects.
+
+## Does `update` still earn its place?
+
+Once the cause is declared apart, an `update` is one effect, written
+trigger first. Set against today's `(assert FACT (_ :cmd {…})
+premise…)`, what is left is:
+
+- **Several effects, assert and retract mixed, in one firing.** Today's
+  `induce` written out does this already, as `haiku-list.clj`'s move
+  does. `assert*` and `retract*` cannot mix. The layered todo never mixes
+  them in one rule, and the drag's cleanup is all retractions.
+- **The trigger written first.** This is readability. In the fixture,
+  every rule writes its command as its first premise already.
+- **The one-shot top-level `assert`.** This comes from retiring the
+  premised form (Q1), not from `update`. With `update`, every effect has
+  a spelled form once the premised `assert` goes. Without it, the
+  premised `assert` stays the effect form, and a standing reaction keeps
+  its meaning too.
+- **The subject-shaped action.** This is a property of the cause and the
+  send, declared by `command`, and an `assert` premise reads it as well
+  as an `update` head does.
+
+So the gain is now small. The measured duplication, the drag's cleanup,
+is removed by retraction by pattern (E), with no `update`. The
+problem's other parts, removing by name, refusing at the check and the
+cause standing alone, are storage and check work that `update` does not
+provide. `update` remains a cheap macro: it could be added later, as a
+spelling, if retiring the premised `assert` (Q1) is chosen and effects
+need a form of their own.

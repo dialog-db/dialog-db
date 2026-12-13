@@ -3,8 +3,15 @@
 | claim | kind | backing | status |
 |---|---|---|---|
 | Actions defined as relations, with definitions that expand them into assertions and retractions, may simplify rules and settle when rules go away; revoking `:todo/toggle!` should remove its rule | opinion | the maintainer, 2026-12-13 (top story, description) | open |
-| `update` could be a macro compiling to the `induce` that exists | opinion | the maintainer, 2026-12-13, relayed by the coordinator | leading approach |
-| The shape of B (head a fact on the action, subject the thing acted on, effects trailing, cases, name owns the cases, top-level writes once) | opinion | the coordinator, 2026-12-13 | examined as one column; recommended, not decided |
+| `update` could be a macro compiling to the `induce` that exists | opinion | the maintainer, 2026-12-13, relayed by the coordinator | written out (B1); optional after decomposition |
+| Causes must be definable separately from their effects: a command with no effect is good, not bad | opinion | the maintainer, 2026-12-13, relayed: "I want to be able to decompose so you can define causes separately from their effects" | requirement |
+| Rules whose concept is retracted are skipped, not removed, and come back when it is reasserted; a name reassigned does not remove what held it | opinion | the maintainer, 2026-12-02 (`thr_efgcrzvpyg/human.md`, messages 57888, 58781, 58873) | applied by analogy to causes (Q9) |
+| A claim, a `command`'s included, is not stored on a branch or synced; only the analyzer holds it | fact | `design/notation-integration.md` §5, "Claims of one attribute that differ in cardinality" | holds |
+| Every inductive rule is stored with `dialog.rule/on` naming the attribute it watches, so an effect's cause is found by query | fact | `transaction/induce.rs` step 1 (the trigger index); `tests/retract_rule.rs` `RULE_ATTRIBUTES` | holds |
+| With causes declared apart, every approach decomposes effects, since each compiles an effect to its own rule; `update` adds only mixed effects in one firing, trigger first | opinion | the agent, from the rewrites ([approaches](approaches.md)) | open |
+| E makes the layered todo's command handling 44 forms and 123 lines (the drag's cleanup 5 rules and 8 lines) | fact | counted over [approaches](approaches.md), E, and the fixture | holds |
+| H10. Checking a cause's dormancy per firing costs nothing a subscription or the perf gate sees | hypothesis | an effect fires only on its cause's facts, and a retracted cause takes no sends, so the check is reached rarely; confirmed by the perf gate's scenarios unchanged, refuted by a gated regression | open |
+| The shape of B (head a fact on the action, subject the thing acted on, effects trailing, cases, name owns the cases, top-level writes once) | opinion | the coordinator, 2026-12-13 | examined as one column; no longer recommended: the name owning every case conflicts with decomposition |
 | The layered todo has 18 `command` declarations and 30 rules that write (16 `assert`, 11 `retract`, 3 `assert*`), all 30 triggered by a command | fact | `tests/fixtures/layered-todo.clj` at `b94aaccc3`, counted ([survey](survey.md)) | holds |
 | The agreed-spelling fixtures have 37 commands and 50 rules that write, 50 triggered by a command and none by state alone | fact | [survey](survey.md), table | holds |
 | Standing reactions to state appear in tests (`layers.rs`, `forms.rs`, `commands.rs`, `round_trip.rs`) and in no application fixture | fact, from a grep | [survey](survey.md), "Tests"; the grep was not exhaustive | holds as far as searched |
@@ -24,5 +31,5 @@
 | H7. A member pattern such as `(assert ?effect)` stands in a set beside `... ?premise`; the prelude has no test for `_` | hypothesis | the `:unless` rule does the first with `(unless ... ?not)`; the tests listed in `prelude.clj` include none for a blank | first likely; second holds as read |
 | H8. A rule-about-syntax template can add a key to a record taken whole, `{:subject ?s ... ?fields}` | hypothesis | no prelude rule does it; an expander test decides | open |
 | H9. Effect relations derived over the channel (D) are re-derived every tick by the engine, at a cost a subscription sees | hypothesis | not measured; D is not recommended, so not worth measuring now | open, parked |
-| B makes the layered todo's command handling 27 forms and 114 lines; B1 49 and 138; A 48 and 142 | fact | counted over [approaches](approaches.md) and the fixture with the same script | holds |
+| B makes the layered todo's command handling 45 forms and 132 lines, `command` included (27 and 114 without); B1 49 and 138; A 48 and 142 | fact | counted over [approaches](approaches.md) and the fixture with the same script | holds |
 | Two replicas toggling one todo at once both write the same value, and one toggle is lost | fact, by reasoning | each reads false at arrival and writes true; sync elects one write of true | holds |

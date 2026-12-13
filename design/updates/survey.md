@@ -177,8 +177,7 @@ findings F1(b) and F8, 2026-12-13). Neither is fixed on this branch.
   (`tests/notation.rs`, around line 664). A send has no subject today,
   so this should be refused at the check with a specific variant.
 
-How the approaches meet them: B and C give the subject a meaning, the
-thing acted on, so F1(b) turns into a check that a send matches its
-action's signature. F8 is in the path of top-level writes, which every
+How the approaches meet them: once `command` declares a subject or none
+(Q2), F1(b) turns into a check that a send matches its cause. F8 is in the path of top-level writes, which every
 approach keeps. Retiring the premised `assert` leaves that path one
 meaning, but F8 still needs its own fix.

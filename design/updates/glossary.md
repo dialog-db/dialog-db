@@ -13,17 +13,24 @@
   relation and the payload (`prelude.clj`, `:send`).
 - **Subject (of an action).** In B, the entity the action is about,
   written first in its head and its sends. In A and B1, the invocation.
+- **Cause.** An action as declared by `command`: its name, its subject
+  or none, its payload's types. Valid with no effect.
+- **Dormant.** Of an effect whose cause is retracted or not stored here:
+  kept, not fired, reported; it fires again once the cause is declared.
 - **Update.** A definition of what an action does: its head is the
   action's fact; its body is premises and effects. Proposed word (Q6).
-- **Case.** One `update` form of an action. All cases whose premises
-  match apply.
-- **Effect.** An `(assert …)` or `(retract …)` in an update, or a send.
-  A case's effects apply together, in the commit that carries the
-  action.
+- **Case.** One effect of an action among several. All whose premises
+  match apply. The first draft gave an action's cases to its name; that
+  is withdrawn.
+- **Effect.** A rule that reacts to one cause: today an `assert`,
+  `retract`, `assert*` or `retract*` premised on the command, or one
+  `update`. Installed, named and revoked on its own. Its writes apply in
+  the commit that carries the action.
 - **Statement.** A top-level write with no premise, made once where it
   stands in the document (`compile.rs`, `Step::Assert`, `Step::Retract`).
 - **Standing reaction.** An inductive rule premised on state alone, not
   on an action, that writes whenever its match comes to hold, for as
   long as it is stored.
-- **Revoke.** Retract every stored rule an action's name holds.
+- **Revoke.** Retract an effect by its stored name, or a cause by its
+  declaration (which makes its effects dormant).
 - **Chaining.** An effect that sends another action.
