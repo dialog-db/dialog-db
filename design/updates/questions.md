@@ -10,6 +10,11 @@ cause is always a declared `command`), Q7 is now about revoking one
 effect, and Q9 about revoking the cause. Q1, Q5 and Q6 now matter only
 if `update` is adopted.
 
+Revised again the same day for approach F, every relation with a read
+and a write definition ([read and write](read-and-write.md)). Q10 to
+Q16 are new and matter only if F is taken; Q10 comes first, since the
+others are spelled by its answer. Q7's spelling is open again.
+
 ## Q1. Does the premised top-level `assert` stay?
 
 Example: `(assert (?n :note/echo ?t) (?n :note/title ?t))` from
@@ -124,18 +129,22 @@ Changed. Example: the audit-log effect of `:todo/toggle!`, `:name
   has to find the hash, which a query over `dialog.rule/on` can give.
 - *By its name.* Store `:name` beside the rule (`dialog.rule/name`,
   outside its identity, many-valued), and retract every rule holding
-  it. Candidate spellings: `(retract (rule :audit/toggle))`, which reads
-  as retracting the rule so named and sits beside `(retract rule:…)`;
-  or `(retract :audit/toggle)`, which is shorter but looks like
-  retracting a relation.
+  it. The spelling is open. The first draft proposed `(retract (rule
+  :audit/toggle))`, but the word `rule` was removed from the notation,
+  so it is not available. Candidates: `(retract :audit/toggle)`, short,
+  but it looks like retracting a relation; or the retraction naming the
+  form that made the rule, `(retract (effect :audit/toggle))` under F,
+  `(retract (concept :todo/status))` for a concept's definitions. It is
+  the same question as how any stored rule, a concept's definition
+  included, is retracted by name, and is answered once for all of them.
 - Two documents that give one name to two effects revoke together. The
   name belongs to whoever uses it, as a concept's name does
   (maintainer, 2026-12-02: "Giving same concept two names is totally
   fine").
 
-**Recommendation:** by name, `(retract (rule :audit/toggle))`. A name no
-rule holds is refused at apply, as `(retract rule:…)` of an unknown rule
-is (`apply.rs`: "no rule is stored under …").
+**Recommendation:** by name, spelling open. A name no rule holds is
+refused at apply, as `(retract rule:…)` of an unknown rule is
+(`apply.rs`: "no rule is stored under …").
 
 ## Q8. Does defining an effect again add or replace?
 
@@ -197,3 +206,141 @@ What dormant means in each place:
   dormant effects.
 
 **Recommendation:** dormant, with delete as the alternative.
+
+## Q10. If F: is `!` part of a relation's name, or a mode on a mention?
+
+The maintainer: "Maybe relation name itself needs ! suffix not sure".
+Both readings on one example ([read and write](read-and-write.md#j-the--suffix-part-of-the-name-or-a-mode-on-a-mention)):
+
+```clj
+; 1. part of the name: the action is :todo/toggle!, a write needs a form
+(command (entity :todo/toggle! {}) :app.todo/toggle)
+(effect (?todo :todo/toggle! {})
+  (?todo :todo/status {:done ?done})
+  (?done boolean/not ?next)
+  (assert (?todo :todo/status {:done ?next})))
+
+; 2. a mode on a mention: the action is :todo/toggle, `!` says "write"
+(command (entity :todo/toggle {}) :app.todo/toggle)
+(effect (?todo :todo/toggle! {})
+  (?todo :todo/status {:done ?done})
+  (?done boolean/not ?next)
+  (?todo :todo/status! {:done ?next}))
+```
+
+- *Part of the name.* No porting for the 27 `!`-named commands. `!`
+  marks no write, so a body needs `(assert …)` around a write (that is
+  B), and writing through a concept pairs a read name with a second,
+  write name.
+- *A mode on a mention.* One name per relation; the head, the send and
+  the body's write are one notation; writing through a concept needs no
+  second name. 27 declarations lose their `!`, and the sends and
+  handlers of 10 commands gain one. `*!` when both apply, `:todo/tag*!`;
+  `!*` refused, naming `*!`. A read of a command without `!` is refused
+  (Q15). The stored attribute, `app.todo/add`, is the same in both.
+
+**Recommendation:** a mode on a mention.
+
+## Q11. If F: the word for the defining form
+
+Example: `(effect (?todo :todo/status! {:done ?done}) …)` beside
+`(concept (?todo :todo/status {:done ?done}) …)`.
+
+- `assert`, the maintainer's word, means the opposite direction today:
+  head the write, premises the trigger. Redefining it after retiring the
+  premised `assert` (Q1) leaves a time when one text has two opposite
+  meanings, and a document from before is accepted and does something
+  else.
+- `update`: his first word and Elm's; a verb beside the noun `concept`.
+- `effect`: a noun beside `concept`, and this note's word for one rule
+  reacting to one cause.
+- `on` reads as an event handler; `interpret` is exact and long.
+
+**Recommendation:** `effect`; `update` second; not `assert`.
+
+## Q12. If F: how a retraction is written
+
+Example: removing a todo from the list, one value of a starred relation,
+and clearing the drag, whatever value is there.
+
+- No value, `(?todo :todo/status!)`: covers "whatever is there" only,
+  not one value of a starred relation, and reads as a send of a command
+  with no payload.
+- A sentinel value: an in-band value every type must except, which a
+  peer can write as data; the objection NI's A1 ("No sentinel") made to
+  its own sentinel.
+- Nested, `(retract (cfg:sidebar :todo/item* ?todo))` and `(retract
+  (cfg:sidebar :sidebar/dragging _))`: covers every case; asymmetric with
+  `!`.
+- `(?todo :todo/status! _)` reads as "write anything".
+
+**Recommendation:** nested `(retract …)`, `_` for whatever is there.
+
+## Q13. If F: does an effect on a claim add to storing it, or replace it?
+
+Example: another document attaches an audit effect to writes of
+`:todo/title`.
+
+- *Add.* The title is stored and the audit fires. An effect on a claim
+  is a standing reaction.
+- *Replace.* The audit document stops titles from being stored. A
+  peer's document could do the same to this replica.
+
+**Recommendation:** add. Validation belongs to the claim's type, at the
+check.
+
+## Q14. If F: a write to a relation inside its own effect, and chains
+
+The maintainer: "Or like in dedalus it happens in next tick." Example:
+`(effect (?c :counter/count! ?n) ({:of ?n :with 1} math/sum ?m) (?c
+:counter/count! ?m))`.
+
+- Every `!` write lands in the next round of the same commit and is
+  interpreted there, the effect's own relation included. That is
+  today's round model (`stack.rs`, a command "is the stimulus of the
+  next tick"), so chains between relations and self-writes are one rule.
+- Termination: refuse a cycle at the check (forbids a bounded loop in one
+  commit, such as stepping a counter through a table, which is then a
+  send a step), or bound the rounds (a runaway fails after acceptance),
+  or a commit a tick (never fails, loses atomicity, and a runaway writes
+  forever).
+- Validate-then-store as a self-write needs a base-store spelling, or
+  storing as a default the effects add to (Q13), with validation in the
+  type.
+
+**Recommendation:** next round; a cycle refused at the check, self-writes
+included, reading the branch's stored effects too; `MAX_ROUNDS` kept as
+the guard for a peer's effects, set aside and reported.
+
+## Q15. If F: what a read of a command answers
+
+Example: `(?task :todo/add {:title ?t})`, with no `!`, in a concept.
+
+- *Refused at the check*: a command holds nothing to read; its effects
+  are written as effects.
+- *The row of this tick*, as a premise reads a command today: a second
+  way to write an effect stays.
+
+**Recommendation:** refused, once `effect` exists; in the transition a
+premise on a command keeps today's meaning, so the 50 rules run while
+they are ported.
+
+## Q16. If F: an effect on a claim fires on a peer's writes
+
+Example: two replicas both hold an audit effect on `:todo/title`. A
+title written on one is audited there, syncs, and the other's next
+commit reads it in its first round, as "the watermark lag — facts that
+entered the branch since the last inducing instant (a pull …)"
+(`induce.rs`, lines 202 to 206), so it is audited there too.
+
+- *Fire on every write that enters the branch (today).* An entry whose
+  identity is derived from its inputs is written twice and stands once;
+  one with a fresh identity stands twice.
+- *Fire on local writes only.* A peer's write arrives with what its own
+  effects wrote. This needs the engine to tell a pulled fact from a
+  local one in the lag.
+
+**Recommendation:** keep today's, and say in the guide that an effect on
+a claim derives the identities it writes from its inputs. This is
+already so for every synced standing reaction; F makes such effects
+common.

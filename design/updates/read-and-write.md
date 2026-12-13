@@ -1,0 +1,667 @@
+# F. Every relation has a read definition and a write definition
+
+The maintainer, 2026-12-13, after the first five approaches:
+
+> Ok I'm now thinking what if concept defined how you infer relation
+> from claims and update (or maybe we call it something else) defined
+> how you interpret relation. Claims simply would get those
+> interpretations and inferences without declaring them. This way you
+> could define something like
+>
+> ```clj
+> (assert (?todo :todo/toggle {})
+>    (?todo :todo/status ?status)
+>    (?status boolean/not ?next)
+>    (?todo :todo/status! ?next))
+> ```
+>
+> I'm implying that ! suffix mutates whereas one without it queries. I
+> think retract can be expressed as relation without value part or some
+> concrete sentinel to make it even more explicit.
+
+And two additions the same day: "Maybe relation name itself needs !
+suffix not sure" (worked in [(j)](#j-the--suffix-part-of-the-name-or-a-mode-on-a-mention)),
+and, on a write to a relation inside its own write definition, "Or like
+in dedalus it happens in next tick" (worked in [(c)](#c-a-write-to-r-inside-rs-own-effect-and-the-dedalus-reading)).
+
+This file states the model, rewrites the layered todo in it, and works
+through the semantics it leaves open. The rewrite also sits in
+[approaches](approaches.md#f-every-relation-has-a-read-definition-and-a-write-definition),
+beside the others, and F is a column of the [matrix](direction.md).
+Everything here is the agent's reading of the idea, examined as a
+column. Recommendations are marked as recommendations. Nothing is
+decided.
+
+Spelling used in the examples: the defining form is written `effect`
+(the word is [(i)](#i-the-word-for-the-defining-form), open), `!` is a
+mode on a mention, meaning "this is a write" (reading 2 of
+[(j)](#j-the--suffix-part-of-the-name-or-a-mode-on-a-mention)), and a
+retraction is a nested `(retract …)` ([(h)](#h-retraction)). The
+maintainer wrote `assert` and no `!` on the head; the examples follow
+the recommendations, and each section says what the other spellings
+would read like.
+
+## The model
+
+A relation has two sides.
+
+1. **How it is read.** A `concept` infers it from other relations: its
+   definitions, as today. A claimed relation with no concept is read
+   from its stored facts. That is the default a claim gets without
+   declaring it.
+2. **How a write to it is interpreted.** An `effect` whose head is the
+   fact being written, and whose body reads state (premises without `!`)
+   and writes (premises whose relation carries `!`, and `(retract …)`).
+   A claimed relation is stored when written. That is the other default
+   a claim gets without declaring it.
+
+```clj
+(effect (?todo :todo/toggle! {})
+  (?todo :todo/status {:done ?done})
+  (?done boolean/not ?next)
+  (?todo :todo/status! {:done ?next}))
+```
+
+Read: "a write of `:todo/toggle` about `?todo` means: read its status,
+negate it, write the status." From the two sides, the kinds of relation
+today's notation has fall out as cases:
+
+| relation | read side | write side |
+|---|---|---|
+| a claim | its stored facts (default) | stored (default); effects add to that ([(d)](#d-a-claim-with-effects-add-or-replace)) |
+| a concept | its definitions | none until an effect defines it; a write with none is refused at check |
+| a command (an action) | none: nothing is stored ([(j)](#what-reading-an-action-relation-answers)) | its effects; the write itself lives one tick in `channel:`, as today |
+| a concept with an effect | its definitions | its effects: "writing through a concept" |
+
+So:
+
+- **A command is a relation with a write side and no storage.** It is
+  still declared by `command`, which says its name, its subject or none
+  (Q2), its payload's types and its attribute, and that its writes are
+  kept one tick in `channel:`. That is what `command` expands to today
+  (`phase/prelude.clj`, the `:command` rules: a claim `{:cardinality
+  :many :in :channel}`).
+- **A send is a write to it.** `(?todo :todo/toggle! {})` in a page's
+  handler, a host's post or an effect's body is the same notation as the
+  effect's head, because both are a write of that relation.
+- **Writing through a concept is the same mechanism**, not a later step
+  ([writing through](writing-through.md), revised): an effect whose head
+  is a concept's relation.
+- **A claim gets both defaults without declaring them**: read from
+  storage, stored when written. An effect on a claim adds to storing; it
+  does not replace it ([(d)](#d-a-claim-with-effects-add-or-replace)).
+
+### How it runs
+
+An effect is an inductive rule, compiled as today's are: an `induce`
+whose `:when` holds the head as a premise and the body's reads, whose
+`:assert` holds the body's `!` writes (the `!` dropped) and whose
+`:retract` holds the body's `(retract …)` members. For a command this is
+exactly what runs today: the head reads the command's row of `channel:`
+in the round it arrives, and the writes fold into the commit or, when
+they are writes to another command, route to the next round
+(`repository/branch/transaction/induce.rs`, module comment, steps 1 to
+3). For a write to a concept, the write has to become a row the effect
+can read: a row of `channel:` under an attribute the concept's name
+derives, never stored, as the prelude already derives attributes from a
+relation's name for `(max ?rank)` fields (`prelude.clj`, the
+`:max-field` rule's comment). That routing is a change in resolve, since
+only resolve knows a relation is derived ([writing through](writing-through.md)).
+
+### Decomposition holds
+
+- The relation is declared once, by `claim` or `command`, in one
+  document. It is valid with no effect, and a write of a command with no
+  effect is accepted and writes nothing.
+- Effects are separate forms, several, from different documents, authors,
+  layers and peers. Each compiles to its own rule. Several effects of one
+  relation are independent: every one whose head and body match applies
+  ([(k)](#k-what-a-head-matches)).
+- Each is revocable on its own by a stored `:name`. The spelling of a
+  revocation by name is open, as it is for every stored rule
+  ([questions](questions.md), Q7).
+
+### What F takes from E
+
+F is compatible with E's storage work and reuses all of it:
+
+| E's part | in F |
+|---|---|
+| the cause stored as data, valid alone, synced | the declaration of a relation (`claim` or `command`) stored and synced; for a command, exactly E's |
+| each effect's `:name` stored, revocable alone (Q7) | the same, on an `effect` |
+| effects found from their cause over `dialog.rule/on` | the same: an effect's trigger is its head's relation |
+| a retracted cause's effects dormant, woken when reasserted (Q9) | the same, for any relation whose declaration is retracted |
+| refusals at the check: undeclared cause, subject mismatch (F1(b)), cycle among causes | the same, the cycle graph taken over every relation with effects ([(b)](#b-chaining-a--write-to-a-relation-that-has-effects)) |
+| retraction by pattern, `(retract (s :a _))` | the same, inside an effect's body ([(h)](#h-retraction)) |
+
+What F adds is a surface and one capability. The surface: a form whose
+head is the trigger and whose body marks its writes with `!`. The
+capability: a write to a concept means something, by the same
+mechanism. And it gives standing reactions a place: an effect on a
+claim is one ([(d)](#d-a-claim-with-effects-add-or-replace)).
+
+## The layered todo in F
+
+In [approaches](approaches.md#f-every-relation-has-a-read-definition-and-a-write-definition),
+whole, as B1 is, so its counts can be checked. 44 forms (18 `command`, 26
+`effect`) and 131 code lines, against A's 48 and 142, E's 44 and 123, and
+B's 45 and 132. The drag's cleanup is 5 effects and 14 lines.
+
+## The semantics to pin down
+
+### (a) A body mixes reads and writes
+
+Example, a swap, which needs every read to see the state before any
+write:
+
+```clj
+(effect (?list :list/swap! {:a ?a :b ?b})
+  (?a :todo/position ?p)
+  (?b :todo/position ?q)
+  (?a :todo/position! ?q)
+  (?b :todo/position! ?p))
+```
+
+- Every read sees the state the trigger arrived in: the round's view,
+  `branch ⊕ durable changes ⊕ this round's transients`, the same for
+  every effect of one write (`induce.rs`, step 2: "Sibling rules in a
+  round read identical state").
+- The writes are collected and applied together: one-valued writes as
+  `Replace`, starred as `Assert` (`induce.rs`, step 3), all in the commit
+  that carries the trigger.
+- Premise order means nothing. The body stays a set, as `:when` is. A
+  read of a relation the same body writes reads the value before:
+  `(?a :todo/position ?p)` above is never the `?q` written beside it.
+- Two writes of one one-valued cell in one round, by one effect or two,
+  are settled by the commit's own election, the same on every replica
+  (`design/notation-integration.md` §3, the formula row). An assert and
+  a retract of one fact in one round: what the commit does is not known
+  here (H11). **Recommendation:** refuse at the check an effect that
+  asserts and retracts the same terms; pin the run-time case with a
+  test before building.
+
+**Recommendation:** as above. It is today's `induce`, unchanged.
+
+### (b) Chaining: a `!` write to a relation that has effects
+
+Example: toggle writes the status, and the status has an effect of its
+own.
+
+```clj
+(effect (?todo :todo/toggle! {})
+  (?todo :todo/status {:done ?done})
+  (?done boolean/not ?next)
+  (?todo :todo/status! {:done ?next}))
+(effect (?todo :todo/status! {:done ?done})
+  (cfg:sidebar :sidebar/editing {:layer ?layer})
+  (?todo :todo/done! ?done :in ?layer))
+```
+
+- A `!` write to a relation with effects is a write that is interpreted
+  where it lands, in the next round of the same commit: the status's
+  effect reads the state after the toggle's round. This is how a send
+  from a rule head runs today (`induce.rs`, step 3: a head landing in
+  `channel:` "routes to the next round's stimulus and is never
+  committed").
+- So within one effect, reads see the state before its writes (a); along
+  a chain, each link reads the state after the link before it. That is
+  the order of rounds, and unlike a Datomic transaction function, whose
+  nested calls all see the state before the transaction
+  ([prior art](prior-art.md)). Expanding the chain inline at the check
+  is impossible here anyway: the status's effects may come from another
+  document or a peer.
+- **Termination.** The graph has an edge R → S when an effect of R
+  writes S and S has effects. A write to a relation with no effect (a
+  plain claim) is a leaf. Today a cycle is stopped after `MAX_ROUNDS`,
+  16 (`induce.rs` line 130), at run time: the commit fails for a rule it
+  installs, a rule installed earlier is set aside
+  (`repository/error.rs`, `InductionDivergence`). One rule covers this
+  and (c); it is given there.
+
+### (c) A write to R inside R's own effect, and the Dedalus reading
+
+Example: `(effect (?t :todo/title! ?x) … (?t :todo/title! ?y))`. Three
+readings:
+
+1. **The base store**, as `super` in a class: inside R's own effect,
+   `R!` means "store R", not "interpret R". It is a scoping rule: the
+   same mention means two things by where it stands.
+2. **Refused at the check**: a self-write is the shortest cycle of (b).
+3. **The next tick, as in Dedalus** (the maintainer: "Or like in dedalus
+   it happens in next tick"). In Dedalus every fact has a timestep, a
+   head marked `@next` is derived at the next one, and storage itself is
+   a rule, `p@next :- p, not del_p`. So "store it" and "interpret it
+   again" are one mechanism: a write at one tick is interpreted at the
+   next, and persisting it is one more rule.
+
+**What a tick is here.** Today, the rounds of one commit. The stack's
+module comment says it so: a command "is the stimulus of the next tick,
+read as a row of `channel:` by a rule premised on it, and gone after
+that tick" (`rust/dialog-repository/src/stack.rs`, lines 58 to 68). One
+dispatch runs rounds until one produces nothing new (`induce.rs`, step
+4), each round a tick, and each tick that wrote a layer mints an
+instant in it: a counter stepped twice by a rule over a successor table
+is three ticks in one dispatch (`stack.rs`,
+`it_mints_one_instant_per_tick_that_wrote_a_layer`). The alternative is
+a tick per commit: each round its own commit.
+
+So reading 3 needs no new engine: R's write lands in the next round, is
+stored if R is a claim, and R's effects fire on it there, as a chained
+write to another relation does. One rule then covers (b) and (c): every
+`!` write lands in the next tick and is interpreted there, whatever the
+relation, the effect's own included.
+
+Three examples under that rule:
+
+- **A self-write that converges.** A title normalised (`text/trim` is a
+  formula assumed for the example):
+
+  ```clj
+  (effect (?t :todo/title! ?x)
+    (?x text/trim ?y)
+    (?t :todo/title! ?y))
+  ```
+
+  Tick 1 stores `" milk "` and the effect writes `"milk"`. Tick 2 stores
+  `"milk"` and the effect writes `"milk"` again. That write leaves the
+  view unchanged, so it contributes nothing (`induce.rs`, step 3, the
+  novelty check), and the loop ends. It converges because `trim` is
+  idempotent, which the check cannot know.
+- **A self-write that does not converge.**
+
+  ```clj
+  (effect (?c :counter/count! ?n)
+    ({:of ?n :with 1} math/sum ?m)
+    (?c :counter/count! ?m))
+  ```
+
+  Every tick writes a new value. It is stopped after 16 rounds and fails
+  the commit, after the check accepted it.
+- **Progress through time that is meant.** The stack test's counter,
+  stepping through a successor table, `(?s :succ/from ?n) (?s :succ/to
+  ?m)` in the body: it stops when the table ends. It is legitimate, and
+  it is the same shape as the runaway: a table with `4 → 2` in it runs
+  away. Whether it terminates is in the data.
+- **Validate, then store.** An author wants a blank title refused:
+
+  ```clj
+  (effect (?t :todo/title! ?x)
+    (unless (?x = ""))
+    (?t :todo/title! ?x))
+  ```
+
+  If a claim is stored by default ((d), add), the blank title is already
+  stored at tick 1, and this effect cannot stop it: it can only retract
+  it at tick 2, so a reader of the layer's instants sees it come and go.
+  If effects replace storing, the self-write is interpreted again next
+  tick, passes again, writes again, and never stores at all, unless
+  storage is spelled: Dedalus's persistence rule, which here is reading
+  1's base store under another name. So validate-then-store needs a
+  base-store spelling, or "storing a claim is the default, effects add"
+  and validation lives elsewhere: in the claim's type, refused at the
+  check where the writer can act, and for a peer's data, set aside on
+  read ("Data never breaks a working system").
+
+Termination, the options:
+
+| option | the converging title | the runaway counter | the successor table | atomicity | what is accepted runs |
+|---|---|---|---|---|---|
+| T1. Refuse a cycle at the check, self-writes included | refused: written instead as a command whose effect stores the trimmed value | refused | refused: each step is a send of its own, by the host or a timer, one commit each | kept | 🟢 holds |
+| T2. Accept, bound by rounds (today, 16) | runs | fails the commit after acceptance; a peer's rule is set aside | runs while the table ends | kept | 🔴 broken for the runaway |
+| T3. A tick per commit | runs, in two commits | never fails, never stops: a commit after a commit | runs, a commit a step | lost: the untrimmed title is committed and synced before the trimmed one | 🟡 nothing fails, but a runaway writes forever |
+| T4. Accept a cycle the author marks as stepping, bounded by rounds | runs, if marked | fails after acceptance, if marked | runs, if marked | kept | 🟡 broken for what the author marked |
+
+**Recommendation (agent's opinion): reading 3's mechanism with T1.**
+Every `!` write lands in the next round and is interpreted there, the
+effect's own relation included, so (b) and (c) are one rule. A cycle in
+the graph of relations with effects, a self-write included, is refused
+at the check, naming the relations on it. The check reads the effects
+stored on the branch as well as the document's, since a cycle can close
+across documents. Progress through time is written across commits: each
+step a send. `MAX_ROUNDS` stays, as the guard for a peer's effects that
+close a cycle this replica did not check; that one is set aside and
+reported, as today. Validate-then-store is not written as a self-write:
+the claim's type refuses at the check, and a normalising write is a
+command whose effect stores the normalised value. T4 is the extension to
+take if a real notebook needs a bounded loop inside one commit; it
+breaks "what is accepted runs" for what is marked, which is the
+maintainer's call. The Dedalus variant in which storing a claim is
+itself a next-tick rule, so an effect on a claim reads the value before
+the write, is worth noting: it would let an audit see "from → to". It
+costs a change in how writes to a claim with effects are staged, and is
+not needed for anything measured.
+
+### (d) A claim with effects: add or replace
+
+Example: one document claims `:todo/title`; another attaches an audit
+effect to writes of it.
+
+```clj
+(effect (?t :todo/title! ?x)
+  :name :audit/title
+  ({:todo ?t :title ?x} entity/from ?entry)
+  (cfg:audit :audit/entry*! ?entry))
+```
+
+- *Add.* The title is stored, and the audit fires. Attaching an effect
+  never changes what a write of the relation stores. An effect on a claim
+  is a standing reaction: `(assert (?n :note/echo ?t) (?n :note/title
+  ?t))` from `tests/layers.rs` is `(effect (?n :note/title! ?t) (?n
+  :note/echo! ?t))`. A standing reaction over a join fires on a change of
+  any premise; as effects it is one per premise that can change, or it
+  stays an `induce`.
+- *Replace.* An effect on a claim takes the place of storing. Then a
+  document by another author, or a peer's, can stop a claim from being
+  stored by attaching an effect: it changes what unrelated writes do,
+  which "Data never breaks a working system" forbids for a peer's data.
+
+**Recommendation:** add. Validation belongs to the claim's type, at the
+check ((c)).
+
+### (e) Read your write
+
+The read side and the write side of one relation need not agree. Lenses
+(Foster and others, 2007; [prior art](prior-art.md)) name the laws a
+well-behaved pair keeps:
+
+- **GetPut:** writing back what was read changes nothing.
+- **PutGet:** reading after a write gives what was written.
+
+In the layered todo, the status's effect writes `:todo/done` into the
+editing layer. If a higher shown layer says false, writing `{:done
+true}` reads back false: PutGet fails. Writing back the shown status
+adds a fact to the editing layer though the status read is unchanged:
+GetPut holds for the read and not for the store. Both are right for this
+notebook.
+
+**Recommendation:** check neither; both depend on data. The check warns
+where an effect of a concept writes no relation the concept reads, since
+PutGet cannot hold at all there. The guide states the laws, and an
+effect that breaks them says so in its `:description`.
+
+### (f) Layers
+
+- A `!` write names its layer as a head does: `(?todo :todo/title!
+  ?title :in ?layer)`. Every write resolves to one exact eligible layer
+  per firing (`notation-integration.md` §2, L5); a claim's own layer
+  needs no `:in`.
+- An interpreted write's own fact lives one tick in `channel:`, for a
+  command as today, and for a write to a concept under the attribute its
+  name derives. It is never committed. What is committed is what its
+  effects write, each in its own layer.
+- A write to a relation with no storage has no layer of its own. An
+  `:in` on it is an input to its effects only where the effect's head
+  names one: `(effect (?todo :todo/status! {:done ?d} :in ?layer) …)`
+  binds `?layer` to the layer written. Elsewhere, an `:in` on such a
+  write is refused at the check.
+- A deduced fact is in no layer (`notation-integration.md`, "Which layer
+  a deduced fact is in"), so a concept's write side is where a layer is
+  chosen, from data, as the status's effect chooses the editing layer.
+
+### (g) Starred relations
+
+A `!` write of a starred relation adds a value, as an `induce` head does
+(`Assert` for many, `induce.rs` step 3): `(?t :todo/tag*! "x")` adds
+`"x"` and removes nothing. A one-valued write replaces (`Replace`). A
+keyed entry, `(?l :list/item! {?k ?t})`, adds the entry; a positional
+one, `(?c :chat/message*! {?at ?m})`, adds the member at that position.
+Removing one value of a starred relation is a retraction (h).
+
+### (h) Retraction
+
+Four spellings, against one-valued, starred and keyed relations and
+against "retract whatever value is there":
+
+| spelling | one-valued, a known value | one-valued, whatever is there | starred, one value | starred, every value | keyed entry |
+|---|---|---|---|---|---|
+| no value, `(?todo :todo/status!)` | no form | `(?todo :todo/status!)` | no form | `(?t :todo/tag*!)` | `(?l :list/item!)`, every entry |
+| a sentinel value, `(?todo :todo/status! :dialog/none)` | no form | `(?todo :todo/status! :dialog/none)` | no form | the sentinel, or ambiguous | no form for one entry |
+| nested `(retract …)` | `(retract (?todo :todo/status ?s))` | `(retract (?todo :todo/status _))` | `(retract (?t :todo/tag* "x"))` | `(retract (?t :todo/tag* _))` | `(retract (?l :list/item {?k ?t}))`, `{_ ?t}` for every key |
+| a wildcard after `!`, `(?todo :todo/status! _)` | no form | as meant | no form | as meant | no form |
+
+- **No value.** It covers only "whatever is there". It cannot retract
+  one value of a starred relation, which the layered todo does
+  (`:todo/item*` on remove). And `(?todo :todo/toggle!)` with no payload
+  reads exactly as a send of an action with no payload does in B, so the
+  same spelling would mean "send" for a command and "retract" for a
+  claim. For a command, a retraction is meaningless and the check can
+  refuse it, so the confusion is caught, but only by the relation's kind.
+- **A sentinel.** A reserved value in the value's place, typed as no
+  claim's value is, so the check needs an exception in every type. A
+  peer can write the sentinel as data, so the read side has to set it
+  aside. It is an in-band signal: a value that means something other than
+  itself. NI's A1, "No sentinel", decided against a different sentinel,
+  a ranked variant in a concept head that steers the election
+  (`notation-integration.md` §3, A1 and A2). The mechanism differs; the
+  objection is the same one: a value standing for something other than
+  itself, which every reader and every type must know.
+- **Nested `(retract …)`.** It covers every case, with `_` for
+  "whatever is there", the retraction by pattern of E. It reads as
+  today's top-level `retract`, and as `(unless …)` stands among
+  premises. Its cost is asymmetry: a write is `!`, a retraction a form.
+  The fact inside carries no `!`, since `retract` already says write.
+- **A wildcard after `!`.** `(?todo :todo/status! _)` reads as "write
+  anything", an assert of an arbitrary value: `_` in a write position
+  has no other reading. It says the opposite of what it means.
+
+**Recommendation:** nested `(retract …)`, with `_` for whatever value is
+there. The no-value spelling is the maintainer's intuition and could be
+added later as sugar for `(retract (s :a _))` on a claim, refused on a
+command; it is not recommended, for the send/retract collision above.
+No sentinel, for the reason NI gave against its own.
+
+A retraction of a relation with effects is interpreted only by an effect
+whose head is a retraction, `(effect (retract (?t :todo/status _)) …)`.
+A retraction of a concept with no such effect is refused at the check,
+as a write of a concept with no effect is. A retraction of a command is
+refused: nothing is stored.
+
+### (i) The word for the defining form
+
+Today `(assert FACT premise…)` means "write FACT when the premises
+hold": the effect is the head and the trigger a premise. F's `(assert
+CAUSE body…)` means the opposite direction with the same word: the head
+is the trigger and the writes are in the body. Next to `concept`:
+
+```clj
+(concept (?todo :todo/status {:done ?done}) …)   ; how it is read
+
+(assert    (?todo :todo/status! {:done ?done}) …)  ; 1
+(update    (?todo :todo/status! {:done ?done}) …)  ; 2
+(effect    (?todo :todo/status! {:done ?done}) …)  ; 3
+(on        (?todo :todo/status! {:done ?done}) …)  ; 4
+(interpret (?todo :todo/status! {:done ?done}) …)  ; 5
+```
+
+1. **`assert`, redefined** once the premised top-level `assert` is
+   retired (the survey found every such rule is triggered by a command).
+   For as long as both meanings are read, the same text means two
+   opposite things: `(assert (:demo/ping {:n ?n}) (?x :demo/go ?n))`
+   (`tests/commands.rs`) is today a send whenever `go` holds, and in F
+   an effect of `ping` that reads `go` and writes nothing. A document
+   from before the change would be accepted under the new meaning and
+   do something else. It also reads as "assert this", which is what a
+   send is, not what a definition is.
+2. **`update`.** The maintainer's first word, Elm's for this function,
+   B's word. Next to `concept`, a verb beside a noun. "Update toggle"
+   reads oddly for a command.
+3. **`effect`.** A noun, as `concept` is: the concept of a relation and
+   the effect of writing it. It is already this note's word for one rule
+   that reacts to one cause ([glossary](glossary.md)).
+4. **`on`.** Reads as an event handler, which fits a command, and reads
+   well for a concept too ("on a write of the status"). Short, and the
+   word most likely to be wanted for something else.
+5. **`interpret`.** Exact, and long; it names the mechanism, not the
+   thing.
+
+**Recommendation:** `effect`, with `update` as the second choice. Not
+`assert`.
+
+### (j) The `!` suffix: part of the name, or a mode on a mention
+
+Today `!` is a naming convention. The layered todo and `table-views.clj`
+name their 27 commands with it, `(command (:todo/add! {…})
+:app.todo/add)`; the other 10 commands of the agreed fixtures have none,
+`(command (:grocery/toggle {:item entity}) …)`. Sends are written with
+the name as declared, `(:todo/add! {…})`, `(:grocery/toggle {…})`.
+No fixture declares both `:x` and `:x!` (checked by script over
+`tests/fixtures/*.clj`).
+
+The grammar today:
+
+- The reader takes `:` and everything after it to the next delimiter as
+  one label (`rust/dialog-notation/src/form.rs`, `atom`, lines 521 to
+  535). `!` and `*` are characters of the label; `:todo/tag*!` and
+  `:todo/tag!*` both read, as one label each.
+- Meaning comes later, from the claims. A trailing `*` is many
+  (`phase/claim.rs` line 783). A use of a name no claim declares but that
+  differs from a declared one by a trailing `!` or `*` is refused as
+  `Error::Misnamed`, naming the declared one; the near names tried are
+  `bare`, `bare!`, `bare*` and `bare!*` (`phase/claim.rs`, `undeclared`,
+  lines 1050 to 1056). So today a starred command would be `!*`. An
+  inferred claim's attribute drops both (`phase/claim.rs` line 864).
+- The stored attribute never carries either. A command's attribute is
+  written apart, `:app.todo/add`, and a stored name's part allows only
+  lowercase letters, digits and `-` (`syntax.rs`, `unspelled`, line 544).
+
+**Reading 1: `!` is part of the name.** `:todo/toggle!` is an action
+relation, distinct from any `:todo/toggle`.
+
+```clj
+(command (entity :todo/toggle! {}) :app.todo/toggle)
+(effect (?todo :todo/toggle! {})
+  (?todo :todo/status {:done ?done})
+  (?done boolean/not ?next)
+  (assert (?todo :todo/status {:done ?next})))   ; a write needs a form
+(view … :onchange (?todo :todo/toggle! {}) …)
+```
+
+- Then `!` marks no write. In a body, `(?todo :todo/status ?next)` is a
+  query, and so is `(?todo :todo/toggle! {})`: a read of the action's
+  row. A write needs another mark: `(assert …)` around it, which is B.
+- Writing through a concept pairs two names: the read name
+  `:todo/status` and a write name, `:todo/status!` or `:todo/set-status!`,
+  related by a convention or by a declaration that says so. The model's
+  "one relation, two sides" becomes two relations and a link.
+- Porting: nothing for the 27 `!`-named commands. The other 10 keep
+  their names or gain a `!` by convention only.
+- The maintainer's own example, `(?todo :todo/status! ?next)`, is a write
+  to `:todo/status`, which only reading 2 gives.
+
+**Reading 2: `!` is a mode on a mention: "this is a write".** The
+relation is `:todo/toggle`.
+
+```clj
+(command (entity :todo/toggle {}) :app.todo/toggle)
+(effect (?todo :todo/toggle! {})                 ; the head describes a write
+  (?todo :todo/status {:done ?done})             ; a read
+  (?done boolean/not ?next)
+  (?todo :todo/status! {:done ?next}))           ; a write
+(view … :onchange (?todo :todo/toggle! {}) …)    ; a send is a write
+```
+
+- One name per relation, with a read side and a write side. The head,
+  the send and the body's write are the same notation.
+- Writing through a concept needs no second name: `:todo/status` read,
+  `:todo/status!` written.
+- A pure action is a relation nothing reads. What a read of it answers
+  is below.
+- The star belongs to the name and `!` to the mention, so `!` comes
+  last: `(?t :todo/tag*! "x")` is a write of `:todo/tag*`. Resolve strips
+  one trailing `!` and finds the name as declared, star included.
+  `:todo/tag!*` is refused, `Misnamed`, naming `:todo/tag*!`. The near
+  names `undeclared` tries change from `bare!*` to `bare*!`.
+- In markup, a handler is a write, so it carries `!`: `:onclick
+  (?layer :todo/raise-layer! {})`. The host's event map keeps its
+  `:assert` key, `{:assert (?onto :todo/drop-layer! {}) :prevent-default
+  true}`; with `!` it is redundant and harmless. A handler without `!`
+  is refused at the check, naming the write.
+- Porting: the 27 declarations lose their `!`, `(command (:todo/add!
+  {…}) …)` → `(command (:todo/add {…}) …)`, and every send, handler and
+  effect head keeps its text, `(:todo/add! {…})`, since it is a write.
+  The 10 commands without `!` keep their declarations, and their sends
+  and handlers gain one: `(:grocery/toggle {…})` → `(:grocery/toggle!
+  {…})`. A premise reading a command, `(_ :todo/add! {…})` in an
+  `assert`, becomes the head of an effect, where it keeps its text. In
+  the transition, resolve can accept a declaration written with `!` as
+  the name without it, so documents port one at a time.
+- The stored attribute does not change in either reading: it is
+  `app.todo/add` today, written apart from the short name, and stays so.
+
+#### What reading an action relation answers
+
+Under reading 2, `(_ :todo/add {…})` without `!` is a read of a relation
+nothing stores.
+
+- *Refused at the check*: "`:todo/add` is a command, which holds nothing
+  to read; an effect of it is written `(effect (:todo/add! {…}) …)`".
+  Nothing accepted answers empty forever.
+- *The row of this tick*, as a premise reads a command today. Then a
+  premise on a command stays a second way to write an effect.
+
+**Recommendation:** refused, once effects exist; in the transition, a
+premise on a command keeps today's meaning, so the 50 rules run while
+they are ported.
+
+**Recommendation on (j):** reading 2, `!` as a mode on a mention, with
+`*!` when both apply. The coordinator leaned this way; it holds up on
+the examples. It keeps one name per relation, makes the head, the send
+and the body's write one notation, gives writing through a concept with
+no second name, and costs a mechanical rename of 27 declarations and a
+`!` on the sends of 10 commands. Reading 1 is B with a naming convention.
+
+### (k) What a head matches
+
+- **A record pattern matches any record with those fields**, as a read
+  of a record does: `(?todo :todo/check! {:done ?done})` binds `:done`,
+  and `{}` matches any payload. So `{}` and a head written with no
+  payload would match alike; `{}` is the spelling, so that a head never
+  reads as the no-value form of (h).
+- **Constants are cases**: `(effect (?t :todo/check! {:done true}) …)`
+  and `(effect (?t :todo/check! {:done false}) …)` are two effects, each
+  firing on its value.
+- **Several effects of one relation are independent**, not exclusive
+  cases: every one whose head and body match applies, as every
+  definition of a concept contributes (A1). Exclusive cases guard with
+  `unless`, as today. This is what decomposition needs: an audit effect
+  in another document does not compete with the status effect.
+- **A variable in the value binds what was written**, including a whole
+  payload, `(effect (?t :todo/check! ?payload) …)`.
+
+### (l) Incremental maintenance
+
+An effect is an inductive rule: it runs at commit, on writes, seeded by
+the delta and found through the trigger index (`induce.rs`, step 1).
+Subscriptions maintain deductions only, and F adds none: a concept's
+read side is unchanged. Whether a write is interpreted is known at the
+check for a local document, since a relation in a write is a constant.
+Nothing here is evaluated on a subscription's path. The one per-firing
+cost is E's dormancy test (H10).
+
+### (m) Sync, peers, set-aside, and what is accepted runs
+
+- Effects are stored rules, synced as rules are, named as in E. A write
+  of a command lives in `channel:` and never syncs; what its effects
+  wrote syncs.
+- A peer's effect that does not decode, type or plan is quarantined, as
+  a rule is (`dialog.rule/quarantined`). One whose relation is not
+  declared here, or retracted, is dormant and reported (Q9). One that
+  closes a cycle this replica did not check is set aside after
+  `MAX_ROUNDS` and reported, as today.
+- **An effect on a claim fires on a peer's writes too.** A commit's
+  first round reads "the watermark lag — facts that entered the branch
+  since the last inducing instant (a pull, a raw commit …)" (`induce.rs`,
+  lines 202 to 206). So a standing reaction runs here on data a peer
+  wrote, on the next local commit. If the peer runs the same effect, it
+  runs twice, once on each replica: an audit entry with an identity
+  derived from its inputs dedups; one with a fresh identity doubles. This
+  is today's behaviour for any synced standing reaction; F makes it
+  common, since every effect on a claim is one (Q16).
+- What is accepted runs, refused at the check: a `!` write to a relation
+  with no write side (a concept with no effect), naming `effect`; a read
+  of a command (j); a write mention in a read position, or a handler
+  without `!`; a cycle among relations with effects (c); a retraction of
+  a command; an effect that writes nothing; a subject or payload that
+  does not match the declaration (F1(b)); an `:in` on a write of a
+  relation with no storage whose effects take none (f). Not checked, by
+  design: whether the read side gives back the write (e).

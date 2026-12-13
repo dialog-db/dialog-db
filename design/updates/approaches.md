@@ -7,9 +7,12 @@ creating a layer; raising and lowering; and the whole drag section, of
 layers and of todos. Claims, concepts and views stay as they are, except
 where a send changes shape. B1 is given whole, so its counts can be
 checked. E, added after the maintainer asked that causes be declared
-apart from their effects, changes A only where the duplication is. The
-last two sections show every approach on that requirement and ask
-whether `update` still earns its place.
+apart from their effects, changes A only where the duplication is. F,
+added after the maintainer proposed that every relation have a read
+definition and a write definition, is given whole too; its model and
+semantics are in [read and write](read-and-write.md). The last two
+sections show every approach on that requirement and ask whether
+`update` still earns its place.
 
 Counts are of forms and of lines that hold code (comments and blank
 lines left out), over the command handling only: `command` declarations
@@ -25,6 +28,7 @@ fixture and over the rewrites as written here.
 | B with retraction by pattern, `(retract (s :a _))` | 44 (18 `command`, 26 `update`) | 128 | 18 |
 | C, effects in the head | as B: the effects move, the count does not | as B | as B |
 | D, effects as derived records | about A's: one deduction per group of effects with one body, as `assert*` groups them today | about A's | 18 |
+| F, a read and a write definition per relation, `effect` with `!` writes and retraction by pattern | 44 (18 `command`, 26 `effect`) | 131 | 18 |
 
 The `command` declarations are counted in every row. The cause is always
 declared, so it costs the same 18 lines in each.
@@ -903,6 +907,185 @@ among its premises, derives its effect on every tick its premises hold.
 That is Dedalus's persistence, level-triggered. Today's `induce` fires
 when a match comes to hold, which is edge-triggered.
 
+## F. Every relation has a read definition and a write definition
+
+The maintainer's idea of 2026-12-13, worked in
+[read and write](read-and-write.md): a `concept` says how a relation is
+read, an `effect` says how a write to it is interpreted, and a claim gets
+both defaults (read from storage, stored when written) without declaring
+them. A command is a relation with effects and no storage; a send is a
+write to it. Spelled with the recommendations of that file: the word
+`effect` ((i)), `!` a mode on a mention meaning "this is a write" ((j),
+reading 2), and a retraction a nested `(retract …)` with `_` for
+whatever value is there ((h)). Subjects as B: the thing acted on,
+declared by `command` (Q2); that is E's work, and orthogonal to F.
+
+The 18 `command` declarations stay, each without its `!` and with its
+subject, as reading 2 has it: `(command (entity :todo/rename {:title
+text}) :app.todo/rename)`, and `(command (:page/begun {}) :app.page/begun)`
+with none. They are counted, not repeated. The effects, whole:
+
+```clj
+(effect (cfg:sidebar :todo/create-layer! {:name ?name})
+  ({:name ?name} layer/memory ?layer)
+  (unless (?layer :layer/rank _))
+  (cfg:sidebar :sidebar/top {:at ?top})
+  ({:member ?layer :after ?top :before ""} dialog/position ?at)
+  (?layer :layer/type! :branch :layer/label! ?name :layer/position! ?at)
+  (cfg:sidebar :sidebar/layer*! ?layer))
+
+(effect (?layer :todo/lower-layer! {})
+  (?layer :layer/below {:layer ?next :at ?hi})
+  (?next :layer/below {:at ?lo})
+  ({:member ?layer :after ?lo :before ?hi} dialog/position ?at)
+  (?layer :layer/position! ?at))
+(effect (?layer :todo/lower-layer! {})
+  (?layer :layer/below {:layer ?next :at ?hi})
+  (unless (?next :layer/below _))
+  ({:member ?layer :after "" :before ?hi} dialog/position ?at)
+  (?layer :layer/position! ?at))
+(effect (?layer :todo/raise-layer! {})
+  (?next :layer/below {:layer ?layer})
+  (?next :layer/rank {:at ?lo})
+  (?over :layer/below {:layer ?next})
+  (?over :layer/rank {:at ?hi})
+  ({:member ?layer :after ?lo :before ?hi} dialog/position ?at)
+  (?layer :layer/position! ?at))
+(effect (?layer :todo/raise-layer! {})
+  (?next :layer/below {:layer ?layer})
+  (?next :layer/rank {:at ?lo})
+  (unless (?next :layer/covered _))
+  ({:member ?layer :after ?lo :before ""} dialog/position ?at)
+  (?layer :layer/position! ?at))
+
+(effect (?layer :todo/hide-layer! {:hidden ?hidden})
+  (?layer :layer/hidden! ?hidden))
+(effect (?layer :todo/select-layer! {})
+  (cfg:sidebar :sidebar/destination! ?layer))
+
+(effect (?layer :todo/drag-layer! {})
+  (cfg:sidebar :sidebar/dragging! ?layer))
+(effect (?layer :todo/drag-enter! {})
+  (cfg:sidebar :sidebar/over! ?layer))
+(effect (?layer :todo/drag-leave! {})
+  (cfg:sidebar :sidebar/over ?layer)
+  (retract (cfg:sidebar :sidebar/over ?layer)))
+(effect (?onto :todo/drop-layer! {})
+  (cfg:sidebar :sidebar/dragging ?layer)
+  (?layer != ?onto)
+  (?over :layer/below {:layer ?onto})
+  (?over != ?layer)
+  (?onto :layer/rank {:at ?lo})
+  (?over :layer/rank {:at ?hi})
+  ({:member ?layer :after ?lo :before ?hi} dialog/position ?at)
+  (?layer :layer/position! ?at))
+(effect (?onto :todo/drop-layer! {})
+  (cfg:sidebar :sidebar/dragging ?layer)
+  (?layer != ?onto)
+  (unless (?onto :layer/covered _))
+  (?onto :layer/rank {:at ?lo})
+  ({:member ?layer :after ?lo :before ""} dialog/position ?at)
+  (?layer :layer/position! ?at))
+
+; The drag's state goes when it ends, lands, or the page begins again.
+(effect (?onto :todo/drop-layer! {})
+  (retract (cfg:sidebar :sidebar/dragging _))
+  (retract (cfg:sidebar :sidebar/over _)))
+(effect (cfg:sidebar :todo/drag-end! {})
+  (retract (cfg:sidebar :sidebar/dragging _))
+  (retract (cfg:sidebar :sidebar/over _)))
+(effect (:page/begun! {})
+  (retract (cfg:sidebar :sidebar/dragging _))
+  (retract (cfg:sidebar :sidebar/over _))
+  (retract (cfg:sidebar :list/dragging _)))
+
+(effect (cfg:sidebar :todo/add! {:title ?title :at ?at})
+  ({:title ?title :at ?at} entity/from ?todo)
+  (cfg:sidebar :sidebar/editing {:layer ?layer})
+  (?todo :todo/title! ?title :in ?layer))
+(effect (cfg:sidebar :todo/add! {:title ?title :at ?at})
+  ({:title ?title :at ?at} entity/from ?todo)
+  (cfg:sidebar :todo/last {:at ?last})
+  ({:member ?todo :after ?last :before ""} dialog/position ?place)
+  (cfg:sidebar :todo/item*! ?todo)
+  (?todo :todo/position! ?place))
+(effect (cfg:sidebar :todo/add! {:title ?title :at ?at})
+  ({:title ?title :at ?at} entity/from ?todo)
+  (unless (cfg:sidebar :todo/last _))
+  ({:member ?todo :after "" :before ""} dialog/position ?place)
+  (cfg:sidebar :todo/item*! ?todo)
+  (?todo :todo/position! ?place))
+(effect (?todo :todo/remove! {})
+  (cfg:sidebar :todo/item* ?todo)
+  (retract (cfg:sidebar :todo/item* ?todo)))
+
+(effect (?todo :todo/drag-todo! {})
+  (cfg:sidebar :list/dragging! ?todo))
+(effect (?onto :todo/drop-todo! {})
+  (cfg:sidebar :list/dragging ?todo)
+  (?todo != ?onto)
+  (?onto :todo/previous {:item ?above :at ?lo})
+  (?above != ?todo)
+  (?onto :todo/position ?hi)
+  ({:member ?todo :after ?lo :before ?hi} dialog/position ?at)
+  (?todo :todo/position! ?at))
+(effect (?onto :todo/drop-todo! {})
+  (cfg:sidebar :list/dragging ?todo)
+  (?todo != ?onto)
+  (unless (?onto :todo/previous _))
+  (?onto :todo/position ?hi)
+  ({:member ?todo :after "" :before ?hi} dialog/position ?at)
+  (?todo :todo/position! ?at))
+(effect (?onto :todo/drop-todo! {})
+  (retract (cfg:sidebar :list/dragging _)))
+(effect (cfg:sidebar :todo/drag-todo-end! {})
+  (retract (cfg:sidebar :list/dragging _)))
+
+(effect (?todo :todo/rename! {:title ?title})
+  (cfg:sidebar :sidebar/editing {:layer ?layer})
+  (?todo :todo/title! ?title :in ?layer))
+(effect (?todo :todo/check! {:done ?done})
+  (cfg:sidebar :sidebar/editing {:layer ?layer})
+  (?todo :todo/done! ?done :in ?layer))
+```
+
+Counted with the same script: 26 effects in 113 lines, with the 18
+declarations 44 forms and 131 lines. The drag's cleanup is 5 effects and
+14 lines (E's is 5 rules and 8 lines: `retract*` puts the patterns on
+one line). The structure is B's; what changes is the spelling of the
+writes and of the cleanup. Each cleanup is an effect of its own, not
+part of the drop's position effects, because it applies whether or not
+either drop case matches, and because the position effects read
+`:sidebar/dragging`: all effects of one write read the state before any
+of them ([read and write](read-and-write.md#a-a-body-mixes-reads-and-writes), (a)).
+
+The views' handlers change only where a send had no `!` (none here):
+`:onclick (?layer :todo/raise-layer! {})`, as B writes them.
+
+Toggle, which the fixture does not have, written through the status (2
+forms more for toggle, 1 more for the status's write side; check
+becomes 2 lines):
+
+```clj
+(command (entity :todo/toggle {}) :app.todo/toggle)
+
+; How a write of the status is interpreted: into the layer edits go to.
+(effect (?todo :todo/status! {:done ?done})
+  (cfg:sidebar :sidebar/editing {:layer ?layer})
+  (?todo :todo/done! ?done :in ?layer))
+
+(effect (?todo :todo/toggle! {})
+  (?todo :todo/status {:done ?done})
+  (?done boolean/not ?next)
+  (?todo :todo/status! {:done ?next}))
+(effect (?todo :todo/check! {:done ?done})
+  (?todo :todo/status! {:done ?done}))
+```
+
+The write to `:todo/status` is a chained write: its effect fires in the
+next round of the same commit ((b)). Reading the status back after the
+write need not give what was written ((e)).
+
 ## Decomposition: one cause, effects attached apart
 
 The maintainer, 2026-12-13: "I want to be able to decompose so you can
@@ -915,7 +1098,8 @@ must carry:
   effect;
 - a third replica holds only the declaration.
 
-The base document, the same in A, E, B1 and D (B and C add the subject):
+The base document, the same in A, E, B1 and D (B and C add the subject;
+F adds it and drops the `!` from the name):
 
 ```clj
 (command (:todo/toggle! {:item entity}) :app.todo/toggle)
@@ -941,8 +1125,12 @@ The base document, the same in A, E, B1 and D (B and C add the subject):
 - In A, each effect is its own rule, so decomposition holds already. But
   the audit effect is revoked only by its hash, and the cause cannot be
   revoked at all: the `command` is not stored.
-- In E, `(retract (rule :audit/toggle))` (Q7) removes the audit effect
-  and leaves the status effect. Retracting the base document's
+- In E, a retraction of the name `:audit/toggle` (Q7) removes the audit
+  effect and leaves the status effect. How that retraction is spelled is
+  open: the first draft wrote `(retract (rule :audit/toggle))`, but the
+  word `rule` was removed from the notation, so that spelling is not
+  available. It is the same question as how any stored rule is retracted
+  by name. Retracting the base document's
   `command` makes both dormant (Q9). The effects of `:todo/toggle!` are
   listed by a query over `dialog.rule/on`.
 - On the third replica, a send of `:todo/toggle!` is accepted and writes
@@ -999,6 +1187,44 @@ cost of the subject-shaped action that `haiku-todo.clj` and
 The effects decompose as deductions do. Revoking either is revoking a
 deductive rule, by hash today, by name once names are stored.
 
+### F
+
+```clj
+; base document
+(command (entity :todo/toggle {:at float}) :app.todo/toggle)
+
+; status document: how a toggle writes, and how a status is written
+(effect (?todo :todo/toggle! {})
+  :name :todo/toggle-status
+  (?todo :todo/status {:done ?done})
+  (?done boolean/not ?next)
+  (?todo :todo/status! {:done ?next}))
+(effect (?todo :todo/status! {:done ?done})
+  :name :todo/status-write
+  (cfg:sidebar :sidebar/editing {:layer ?layer})
+  (?todo :todo/done! ?done :in ?layer))
+
+; audit document
+(effect (?todo :todo/toggle! {:at ?at})
+  :name :audit/toggle
+  ({:todo ?todo :at ?at} entity/from ?entry)
+  (cfg:audit :audit/entry*! ?entry)
+  (?entry :audit/item! ?todo))
+```
+
+- The cause is the relation `:todo/toggle`, declared once. Each effect
+  is its own rule, named, and revoked by its name as in E (the spelling
+  open, Q7). Retracting the declaration makes all three dormant (Q9).
+- As in B, the subject is the todo, so the audit derives its entry from
+  a time in the payload.
+- The status document defines a second relation's write side,
+  `:todo/status`, which the toggle writes through. That is writing
+  through a concept, with no form beyond `effect`. A fourth document
+  could attach an audit to writes of the status itself, and it would
+  then see writes from the toggle and from check alike.
+- On the third replica, a write of `:todo/toggle` is accepted and writes
+  nothing, as in E.
+
 ### What the case shows
 
 Every approach decomposes, because each compiles an effect to its own
@@ -1037,3 +1263,11 @@ cause standing alone, are storage and check work that `update` does not
 provide. `update` remains a cheap macro: it could be added later, as a
 spelling, if retiring the premised `assert` (Q1) is chosen and effects
 need a form of their own.
+
+F changes this answer in one respect. Its form is B's `update` with the
+writes marked by `!`, so for commands it adds what `update` adds, and no
+more. What it adds beyond that is a meaning for a write to any relation:
+a write to a concept is interpreted by the concept's effects, by the
+same mechanism as a send, and a standing reaction is an effect on a
+claim. That is the reason to take a form at all, if one is taken
+([read and write](read-and-write.md)).

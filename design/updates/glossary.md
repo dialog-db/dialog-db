@@ -24,7 +24,8 @@
   is withdrawn.
 - **Effect.** A rule that reacts to one cause: today an `assert`,
   `retract`, `assert*` or `retract*` premised on the command, or one
-  `update`. Installed, named and revoked on its own. Its writes apply in
+  `update`; in F, one `effect` form, whose head is the write it
+  interprets. Installed, named and revoked on its own. Its writes apply in
   the commit that carries the action.
 - **Statement.** A top-level write with no premise, made once where it
   stands in the document (`compile.rs`, `Step::Assert`, `Step::Retract`).
@@ -34,3 +35,14 @@
 - **Revoke.** Retract an effect by its stored name, or a cause by its
   declaration (which makes its effects dormant).
 - **Chaining.** An effect that sends another action.
+- **Read side (of a relation).** How it is read: a `concept`'s
+  definitions, or, for a claim with none, its stored facts. Approach F.
+- **Write side (of a relation).** How a write to it is interpreted: its
+  effects, and, for a claim, storing. Approach F.
+- **Write mention.** In F, reading 2 of Q10: a relation written with a
+  trailing `!` at a use site, `(?todo :todo/status! {:done true})`,
+  meaning "this is a write". The relation is `:todo/status`; `!` is not
+  part of its name. With a star, `*!`.
+- **Tick.** A round of one commit's induction: what a round writes is
+  read by the next (`stack.rs`). Dedalus's timestep, in one commit.
+

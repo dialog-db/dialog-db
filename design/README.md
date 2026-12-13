@@ -120,3 +120,11 @@ Backtracking moves a topic to an earlier phase and says so in its journal.
   a scroll. A list is a keyed collection, and a scan takes its range
   from the incoming row (B, not built). How a window and a scroll are
   said is in `window-bounds/sketch.md`, awaiting confirmation.
+- [Actions as relations whose definitions own their effects](updates.md):
+  **Directing**, Deciding. An action's cause and its effects cannot be
+  defined, found and removed apart: a `command` is not stored, and an
+  effect is removed only by its hash. Six approaches in a
+  [matrix](updates/direction.md); recommended, not decided: E (the
+  cause stored, effects named and revocable, dormancy, retraction by
+  pattern), with F (a read and a write definition for every relation,
+  `!` marking a write) as the surface to put on it.

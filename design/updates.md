@@ -1,6 +1,6 @@
 # Actions as relations whose definitions own their effects
 
-**Status: Deciding.** Phase: Directing. The problem, the survey, four
+**Status: Deciding.** Phase: Directing. The problem, the survey, six
 approaches, a matrix and a recommendation are written. Nothing here is
 decided. The shape recommended below is the coordinator's suggestion,
 examined as one column; it is the maintainer's to accept, change or
@@ -10,13 +10,18 @@ without its effect is a good thing, the opposite is true actually. I
 want to be able to decompose so you can define causes separately from
 their effects." Decomposition is now a requirement, and the
 recommendation changed with it (see the [journal](updates/journal.md)).
+Extended later the same day with approach F, the maintainer's idea that
+every relation has a read definition and a write definition
+([read and write](updates/read-and-write.md)).
 
 Working material: [journal](updates/journal.md),
 [claims](updates/claims.md), [glossary](updates/glossary.md),
 [survey of today](updates/survey.md), [prior art](updates/prior-art.md),
 [approaches, rewritten](updates/approaches.md),
+[approach F, read and write](updates/read-and-write.md),
 [decision matrix](updates/direction.md),
-[writing through a concept](updates/writing-through.md) (a later step),
+[writing through a concept](updates/writing-through.md) (part of F; a
+later step otherwise),
 [open questions](updates/questions.md), [migration](updates/migration.md).
 
 ## Description
@@ -73,7 +78,7 @@ effect is installed and revoked on its own.
 
 ## Approaches
 
-Five, each with the layered todo's command handling rewritten in it
+Six, each with the layered todo's command handling rewritten in it
 ([approaches](updates/approaches.md)), and each shown on the
 decomposition use case (a cause in a base document, a status effect and
 an audit effect in two more, a replica with the cause alone):
@@ -96,6 +101,15 @@ an audit effect in two more, a replica with the cause alone):
 - **D. Effects as a derived relation.** Rules derive effect records
   that the system applies at the end of the tick, as Dedalus and Bloom
   defer their writes.
+- **F. Every relation has a read definition and a write definition**
+  (the maintainer, later the same day). A `concept` says how a relation
+  is read; an `effect` says how a write to it is interpreted, its head
+  the write, its body reads and writes, a write marked by `!`; a claim
+  is read from storage and stored when written, without declaring
+  either. A command is a relation with effects and no storage, a send a
+  write to it, and a write to a concept means what its effects say:
+  `(effect (?todo :todo/toggle! {}) (?todo :todo/status {:done ?d})
+  (?d boolean/not ?n) (?todo :todo/status! {:done ?n}))`.
 
 ## Approach
 
@@ -123,12 +137,40 @@ costs the engine and the check.
    subject (F1(b)), and a cycle among causes.
 5. Retraction by pattern, `(retract (s :a _))`, for the cleanup.
 
-`update` is not needed for any of it. It remains a cheap macro to add
-later as a spelling, if the premised top-level `assert` is retired (Q1).
-The order of work is in the [migration](updates/migration.md), the
-decisions it waits on in [questions](updates/questions.md), and the
-intentions in [use cases](updates/use-cases.md).
+`update` is not needed for any of it. The order of work is in the
+[migration](updates/migration.md), the decisions it waits on in
+[questions](updates/questions.md), and the intentions in
+[use cases](updates/use-cases.md).
 
-Writing through a concept, an `update` whose head is an ordinary
-relation, is a separate and later step
+**F against E (agent's opinion, open).** F is not better than E, and not
+an alternative to it: it is E's storage work plus a different surface.
+Every property decomposition asks for (a cause that stands alone, an
+effect revoked by name, the effects found from their cause, dormancy,
+the check's refusals) is E's, and F reuses it whole. What F adds is the
+surface, and it is a better surface than B's `update`, which it
+replaces:
+
+- one notation for a write: a send, a handler, an effect's head and the
+  writes in its body are all `(s :r! v)`, and a read is the same mention
+  without `!`;
+- a meaning for a write to a concept, by the mechanism a send already
+  uses, where B kept that a separate later step;
+- standing reactions as effects on claims, so the premised top-level
+  `assert` could be retired (Q1) without losing them.
+
+It costs a resolve change (`!` as a write mode), a rename of 27 command
+declarations, and the answers to Q10 to Q16. For the layered todo it is
+B's size (131 lines; E's is 123). So:
+
+1. **Build E first.** Its steps 1 to 5 are common to both, and the
+   smallest first step for both is retraction by pattern
+   ([migration](updates/migration.md), step 1), which needs no decision.
+   The next common step is storing an effect's name (step 2).
+2. **Decide F's surface on Q10 first** (`!` part of the name, or a mode
+   on a mention; recommended: a mode), then Q11 (the word; recommended:
+   `effect`) and Q12 (retraction; recommended: a nested `(retract …)`
+   with `_`). If F is taken, its surface is migration step 8, in place
+   of the optional `update`.
+
+Writing through a concept is part of F, and a later step otherwise
 ([writing through](updates/writing-through.md)).

@@ -2,8 +2,8 @@
 
 |  | Understanding | Activity |
 |---|---|---|
-| **Status** | Decomposition is a requirement: a cause, `command`, stands alone, and effects attach apart and are revoked one by one. Every approach already compiles an effect to its own rule; what is missing is a stored cause and a stored effect name. `update` adds only mixed effects in one firing, trigger first. Retraction by pattern removes the measured duplication. | Directing, Deciding: five approaches, the decomposition use case on each, a matrix, a recommendation (E). Nothing decided. |
-| **Agenda** | Whether H1 holds (an action is seen in the first round only) and H10 (dormancy costs nothing seen); the maintainer's answers to Q1 to Q9, Q9 (dormant or delete) first. | The maintainer reads the revised matrix and Q9. Then a test for H1, and step 1 of the migration (retraction by pattern), which needs no other decision. |
+| **Status** | Decomposition is a requirement: a cause stands alone, and effects attach apart and are revoked one by one. Every approach already compiles an effect to its own rule; what is missing is a stored cause and a stored effect name (E). F, every relation with a read and a write definition, is E's storage plus a surface: `!` marks a write, a send and an effect's head are one notation, a write to a concept is interpreted by its effects, and an effect on a claim is a standing reaction. | Directing, Deciding: six approaches, the decomposition use case on each, a matrix, a recommendation (E, with F as the surface to put on it if one is). Nothing decided. |
+| **Agenda** | Whether H1 holds (an action is seen in the first round only), H10 (dormancy costs nothing seen), H11 (an assert and a retract of one fact in one round), H12 (F's macro changes no behaviour); the maintainer's answers to Q1 to Q16, Q9 and Q10 first. | The maintainer reads F and Q10 to Q16. Then a test for H1, and migration step 1 (retraction by pattern), common to E and F and needing no decision. |
 
 ## 2026-12-13, Directing: from the maintainer's idea to four approaches and a matrix
 
@@ -76,3 +76,58 @@ rests on H1, H10 and Q1 to Q9.
 were reworked on a new criterion. The problem statement changed to name
 decomposition.
 
+## 2026-12-13, Directing: approach F, a read and a write definition for every relation
+
+**Asked.** Nothing was put to the maintainer in this sitting. His idea,
+relayed: "what if concept defined how you infer relation from claims and
+update (or maybe we call it something else) defined how you interpret
+relation. Claims simply would get those interpretations and inferences
+without declaring them", with an example whose head is
+`(?todo :todo/toggle {})`, whose body reads `:todo/status` and writes
+`:todo/status!`, and "I'm implying that ! suffix mutates whereas one
+without it queries. I think retract can be expressed as relation without
+value part or some concrete sentinel". Two additions, relayed during the
+sitting: "Maybe relation name itself needs ! suffix not sure", and, on a
+self-write, "Or like in dedalus it happens in next tick". The questions
+are written as Q10 to Q16.
+
+**Learned.**
+- F compiles to today's `induce` as E and B do: an effect is a rule with
+  its head as a premise. For commands it is B with writes marked by `!`.
+  Everything decomposition needs is E's storage, which F reuses whole.
+  So F is E plus a surface, not a rival to E; it replaces B.
+- What F adds that no other column has: a write to a concept means
+  something, by the mechanism a send uses; and an effect on a claim is a
+  standing reaction, so retiring the premised `assert` (Q1) loses
+  nothing.
+- The layered todo in F: 44 forms, 131 lines, B's size (E 123). The
+  form does not shorten the notebook; retraction by pattern does.
+- `!` is a character of a label to the reader (`form.rs`, `atom`); its
+  meaning comes from the claims, and `Misnamed` already treats names
+  differing by a trailing `!` or `*` as near misses, with `!*` as the
+  starred command (`phase/claim.rs`, `undeclared`). The stored attribute
+  never carries either. 27 of the 37 commands in the agreed fixtures are
+  named with `!`; no fixture declares both `:x` and `:x!`.
+- Read as a mode on a mention, `!` makes the head, the send and the
+  body's write one notation; read as part of the name, it marks no write
+  and F falls back to B.
+- The rounds of one commit are already Dedalus's ticks (`stack.rs`, a
+  command "is the stimulus of the next tick"); so a chained write and a
+  self-write are one rule, and termination is the question: a cycle
+  refused at check forbids bounded loops in one commit, a round bound
+  fails after acceptance, a commit a tick loses atomicity.
+- A commit's first round reads facts that entered by pull (`induce.rs`,
+  the watermark lag), so an effect on a claim fires on a peer's writes
+  too, as synced standing reactions do today (Q16).
+- The spelling `(retract (rule :audit/toggle))` is not available: the
+  word `rule` was removed from the notation. Revocation by name is
+  recommended with its spelling open (Q7).
+
+**Decided.** Not decided. Recommendation unchanged in substance: E first.
+F is recorded as the surface to put on E if one is put on it, in place
+of the optional `update`, with Q10 decided first. Recommended answers:
+`!` a mode on a mention, `*!` when both apply (Q10); the word `effect`
+(Q11); retraction a nested `(retract …)` with `_` (Q12); an effect on a
+claim adds to storing (Q13); every write interpreted in the next round,
+self-writes included, a cycle refused at check (Q14); a read of a
+command refused (Q15). They rest on H1, H10, H11 and H12.

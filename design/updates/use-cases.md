@@ -13,3 +13,6 @@
 | An author writes a toggle that reads the state at arrival rather than trusting what the page showed | |
 | An author ends a drag from three different events without writing the clearing three times | |
 | A replica keeps working when a peer's cause or effect cannot be used here, and can ask what was set aside or is dormant | |
+| An author says what writing a derived relation means (the layered todo's status, written into the layer edits go to), and every writer of it, a toggle, a check or a handler, writes the relation rather than knowing where it lands (approach F) | |
+| An author reacts to every write of a stored relation, from wherever it comes, without changing what is stored (approach F, an effect on a claim) | |
+
