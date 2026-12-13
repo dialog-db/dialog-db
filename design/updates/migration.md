@@ -105,7 +105,7 @@ retraction by pattern. What it adds, in order:
    as B1's: an intermediate form holding the head, the premises and the
    writes found so far, one rule moving each `!` premise out of `:when`
    into `:assert`, as B1's moved each `(assert …)`, one moving each `!`
-   premise whose value is wrapped, `(s :a! (retract v))`, into
+   premise whose value is wrapped, `(s :a! (void v))`, into
    `:retract`, with a fresh variable for `_`, and a last rule making the `induce`
    with the head among its premises. With today's `!`-named commands,
    the head needs no change: `(effect (_ :todo/add! {…}) …)` reads the

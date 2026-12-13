@@ -168,3 +168,33 @@ shape with the word `retract`; Q13, recorded as the engine's rule with
 nothing to decide; Q14, a cycle refused at the check, self-writes
 included, with `MAX_ROUNDS` as the guard for peers' effects.
 
+## 2026-12-13, Directing: the maintainer decides `void`
+
+**Asked.** Nothing was put to him. His decision, relayed: the wrapper's
+word is `void`, and "We can update language to call it voiding a claim
+instead of retracting a claim." He also named a separate suffix as a
+candidate.
+
+**Learned.**
+- The separate suffix loses to the wrapper: one character between
+  asserting and voiding, a third suffix to combine with `*`, and `_`
+  still needed for whatever is there.
+- One word for one concept reaches past the wrapper: the top-level
+  `retract` and `retract*`, the core form's `:retract`, 4 prelude rules,
+  47 messages, 5 public Rust names of `dialog-notation`, 22 fixture
+  lines, 119 occurrences in notation test strings, and the notation's
+  docs. Counted in [read and write](read-and-write.md#voiding-replaces-retracting).
+- The engine's "retract" is a different thing: a fact removed from a
+  tree, used for blobs, delegations and cells too, and `retract!` is a
+  key of stored rule descriptors, so renaming it is a storage change.
+- "Voiding a claim" collides with "claim" as the declaration's word
+  (Q17).
+
+**Decided.** By the maintainer, conditional on the `!` surface being
+adopted (Q10): the wrapper `(s :r! (void v))`, `(void _)`, and voiding in
+place of retracting across the notation. Recommended, not decided: the
+rename stops at the notation's surface, its Rust names and its docs; the
+engine keeps `retract`; `retract` becomes a former word refused with
+`Error::Retired`; "voiding a fact" in the docs (Q17). Nothing outside
+this note was renamed.
+

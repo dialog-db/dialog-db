@@ -263,42 +263,42 @@ Example: `(effect (?todo :todo/status! {:done ?done}) …)` beside
 
 ## Q12. If F: how a retraction is written
 
-Revised the same day with the maintainer's candidate, a wrapper term in
-the value of a `!` write. Example: removing a todo from the list (one
-value of a starred relation) and clearing the drag (whatever value is
-there), as each spelling writes them:
+**Decided by the maintainer, 2026-12-13, conditional on the `!` surface
+(Q10) being adopted:** the wrapper shape with the word `void`,
+`(s :r! (void v))`, `(void _)` for whatever is there, and the language
+changes with it: "We can update language to call it voiding a claim
+instead of retracting a claim." What that renames is in
+[read and write](read-and-write.md#voiding-replaces-retracting).
+
+The spellings weighed, on removing a todo from the list (one value of a
+starred relation) and clearing the drag (whatever value is there):
 
 ```clj
-(cfg:sidebar :todo/item*! (not ?todo))        (cfg:sidebar :sidebar/dragging! (not _))       ; the maintainer's
-(cfg:sidebar :todo/item*! (retract ?todo))    (cfg:sidebar :sidebar/dragging! (retract _))   ; the same shape, another word
-(retract (cfg:sidebar :todo/item* ?todo))     (retract (cfg:sidebar :sidebar/dragging _))    ; nested, the earlier recommendation
+(cfg:sidebar :todo/item*! (void ?todo))       (cfg:sidebar :sidebar/dragging! (void _))      ; decided
+(cfg:sidebar :todo/item*! (not ?todo))        (cfg:sidebar :sidebar/dragging! (not _))       ; his first word
+(cfg:sidebar :todo/item*! (retract ?todo))    (cfg:sidebar :sidebar/dragging! (retract _))   ; the coordinator's word
+(cfg:sidebar :todo/item*~ ?todo)              (cfg:sidebar :sidebar/dragging~ _)             ; a separate suffix, not chosen
+(retract (cfg:sidebar :todo/item* ?todo))     (retract (cfg:sidebar :sidebar/dragging _))    ; nested, the first recommendation
 ```
 
-- *A wrapper in the value.* Every write is one notation, `(s :r! v)`; it
-  carries the value, so one value of a starred relation, a keyed entry
-  and a record are said; `_` covers whatever is there; an effect
-  interpreting a retraction has the same head shape. It is a term
-  wrapper, as `(max ?x)` and `(option ?x)` are, not a stored value, so
-  NI's "No sentinel" objection does not apply.
-- *Its word.* `not` reads, on a boolean relation, as "set to the
-  negation": `(?todo :todo/done! (not ?done))` looks like the toggle,
-  which `boolean/not` writes. `retract` mirrors the top-level form and
-  cannot be read as a value. `no` reads nearly as `not`; `none` reads as
-  a value, the sentinel reading; `drop` is clear and a new word.
-- *Nested `(retract …)`.* Covers every case too; two notations for a
-  write, and the fact inside drops its `!`.
-- No value, a sentinel, and `(s :r! _)` remain refused for the reasons in
-  [read and write](read-and-write.md#h-retraction): no value cannot say
-  one value of a starred relation and reads as a send with no payload; a
-  sentinel is a value standing for something else; `_` after `!` reads as
-  "write anything".
+- *The wrapper.* Every write is one notation, `(s :r! v)`; it carries
+  the value, so one value of a starred relation, a keyed entry and a
+  record are said; `_` covers whatever is there; an effect interpreting
+  a voiding has the same head shape. It is a term wrapper, as `(max ?x)`
+  and `(option ?x)` are, not a stored value, so NI's "No sentinel"
+  objection does not apply.
+- *Its word.* `not` reads on a boolean as the toggle, `(?todo
+  :todo/done! (not ?done))`. `void` and `retract` cannot be read as a
+  value; `void` is one word for the act everywhere, once the top-level
+  form is renamed too.
+- *A separate suffix* (his other candidate), considered and not chosen:
+  one punctuation character is all that tells asserting from voiding,
+  and a typo writes the opposite, accepted; it is a third suffix to
+  combine with `*`; "whatever is there" still needs `_`.
+- *Nested `(retract …)`*: two notations for a write.
 
 The layered todo's counts do not change with the spelling (44 forms,
-131 lines): the wrapper changes the shape of a line, not the number.
-
-**Recommendation (revised):** the wrapper shape with the word `retract`:
-`(s :r! (retract v))`, `(retract _)` for whatever is there. Second
-choice: the nested `(retract …)`. Not `not`.
+131 lines).
 
 ## Q13. If F: an effect on a claim reacts in addition to storing
 
@@ -387,3 +387,19 @@ entered the branch since the last inducing instant (a pull …)"
 a claim derives the identities it writes from its inputs. This is
 already so for every synced standing reaction; F makes such effects
 common.
+
+## Q17. If voiding replaces retracting: voiding a claim, or a fact?
+
+New. The maintainer: "call it voiding a claim instead of retracting a
+claim". In the notation, "claim" already names a declaration,
+`(claim (:todo/title text) :app.todo/title)`, so "voiding a claim" can
+be read as retracting the declaration, which is Q9's revoking of a cause,
+a different act. The engine calls an asserted fact a claim
+(`Record::Retract(Claim)`, `Statement`s passed as `claim`).
+
+- *"Voiding a fact"* in the notation's docs, "claim" kept for the
+  declaration. One word for each thing.
+- *"Claim" for both*, with the glossary saying which is meant where.
+
+**Recommendation:** "voiding a fact"; the declaration stays a claim.
+

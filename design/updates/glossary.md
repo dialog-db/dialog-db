@@ -45,4 +45,9 @@
   part of its name. With a star, `*!`.
 - **Tick.** A round of one commit's induction: what a round writes is
   read by the next (`stack.rs`). Dedalus's timestep, in one commit.
+- **Void.** In F, if the `!` surface is adopted (decided by the
+  maintainer for that case, 2026-12-13): the notation's word for what was
+  called retracting. A write that voids wraps its value, `(?t
+  :todo/tag*! (void "x"))`, `(void _)` for whatever is there. The engine
+  keeps "retract" for removing a fact from a tree.
 

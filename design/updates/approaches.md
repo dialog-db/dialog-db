@@ -916,11 +916,12 @@ both defaults (read from storage, stored when written) without declaring
 them. A command is a relation with effects and no storage; a send is a
 write to it. Spelled with the recommendations of that file: the word
 `effect` ((i)), `!` a mode on a mention meaning "this is a write" ((j),
-reading 2), and a retraction a `!` write whose value is wrapped,
-`(s :a! (retract v))`, with `(retract _)` for whatever value is there
-((h), revised: the maintainer's wrapper shape with the word
-`retract`). Subjects as B: the thing acted on, declared by `command`
-(Q2); that is E's work, and orthogonal to F.
+reading 2), and a voiding (what was called a retraction) a `!` write
+whose value is wrapped, `(s :a! (void v))`, with `(void _)` for
+whatever value is there ((h): the wrapper shape and the word `void`,
+decided by the maintainer if the `!` surface is adopted). Subjects as
+B: the thing acted on, declared by `command` (Q2); that is E's work,
+and orthogonal to F.
 
 The 18 `command` declarations stay, each without its `!` and with its
 subject, as reading 2 has it: `(command (entity :todo/rename {:title
@@ -971,7 +972,7 @@ with none. They are counted, not repeated. The effects, whole:
   (cfg:sidebar :sidebar/over! ?layer))
 (effect (?layer :todo/drag-leave! {})
   (cfg:sidebar :sidebar/over ?layer)
-  (cfg:sidebar :sidebar/over! (retract ?layer)))
+  (cfg:sidebar :sidebar/over! (void ?layer)))
 (effect (?onto :todo/drop-layer! {})
   (cfg:sidebar :sidebar/dragging ?layer)
   (?layer != ?onto)
@@ -991,15 +992,15 @@ with none. They are counted, not repeated. The effects, whole:
 
 ; The drag's state goes when it ends, lands, or the page begins again.
 (effect (?onto :todo/drop-layer! {})
-  (cfg:sidebar :sidebar/dragging! (retract _))
-  (cfg:sidebar :sidebar/over! (retract _)))
+  (cfg:sidebar :sidebar/dragging! (void _))
+  (cfg:sidebar :sidebar/over! (void _)))
 (effect (cfg:sidebar :todo/drag-end! {})
-  (cfg:sidebar :sidebar/dragging! (retract _))
-  (cfg:sidebar :sidebar/over! (retract _)))
+  (cfg:sidebar :sidebar/dragging! (void _))
+  (cfg:sidebar :sidebar/over! (void _)))
 (effect (:page/begun! {})
-  (cfg:sidebar :sidebar/dragging! (retract _))
-  (cfg:sidebar :sidebar/over! (retract _))
-  (cfg:sidebar :list/dragging! (retract _)))
+  (cfg:sidebar :sidebar/dragging! (void _))
+  (cfg:sidebar :sidebar/over! (void _))
+  (cfg:sidebar :list/dragging! (void _)))
 
 (effect (cfg:sidebar :todo/add! {:title ?title :at ?at})
   ({:title ?title :at ?at} entity/from ?todo)
@@ -1019,7 +1020,7 @@ with none. They are counted, not repeated. The effects, whole:
   (?todo :todo/position! ?place))
 (effect (?todo :todo/remove! {})
   (cfg:sidebar :todo/item* ?todo)
-  (cfg:sidebar :todo/item*! (retract ?todo)))
+  (cfg:sidebar :todo/item*! (void ?todo)))
 
 (effect (?todo :todo/drag-todo! {})
   (cfg:sidebar :list/dragging! ?todo))
@@ -1039,9 +1040,9 @@ with none. They are counted, not repeated. The effects, whole:
   ({:member ?todo :after "" :before ?hi} dialog/position ?at)
   (?todo :todo/position! ?at))
 (effect (?onto :todo/drop-todo! {})
-  (cfg:sidebar :list/dragging! (retract _)))
+  (cfg:sidebar :list/dragging! (void _)))
 (effect (cfg:sidebar :todo/drag-todo-end! {})
-  (cfg:sidebar :list/dragging! (retract _)))
+  (cfg:sidebar :list/dragging! (void _)))
 
 (effect (?todo :todo/rename! {:title ?title})
   (cfg:sidebar :sidebar/editing {:layer ?layer})
