@@ -291,6 +291,31 @@ fn an_unstarred_claim_read_in_a_free_layer_is_refused() -> Result<()> {
         ))?;
         assert!(refused.is_none(), "{body}: {refused:?}");
     }
+    // What does not bind the layer: another single-valued read in the same
+    // free layer, a premise that must not hold, or the head naming it.
+    // Each would leave the layer to range over every layer, one row a
+    // layer, the reading of "every layer's value" that is not built.
+    for (text, relation) in [
+        (
+            "(rule (?b :board/view {:name ?n :todos (... {:status ?s :route ?r})}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status ?s :in ?layer) (?t :todo/route ?r :in ?layer))",
+            "app.todo/status",
+        ),
+        (
+            "(rule (?b :board/view {:name ?n :todos (... {:status ?s})}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status ?s :in ?layer) (unless (?t :todo/route ?layer)))",
+            "app.todo/status",
+        ),
+        (
+            "(concept (?t :todo/per-layer* {:status ?s :layer ?layer}) (?t :todo/status ?s :in ?layer))",
+            "app.todo/status",
+        ),
+    ] {
+        let refused = refusal(&format!("{STATUS}\n{text}"))?;
+        assert!(
+            matches!(&refused, Some(Error::EveryLayer(named, layer))
+                if named == relation && layer == "layer"),
+            "{text}: {refused:?}"
+        );
+    }
     let starred = refusal(&format!(
         "{STATUS}\n(rule (?b :board/view {{:name ?n :todos (... {{:status ?s}})}}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status* ?s :in ?layer))"
     ))?;

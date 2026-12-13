@@ -119,10 +119,17 @@ pub(crate) fn compile_with(
 }
 
 /// Refuse a read of a relation holding one value a subject `:in` a layer
-/// variable no other premise and no head binds, whatever order the
-/// premises are written in ([`Error::EveryLayer`]): a read without a star
-/// is single-valued, elected across layers, or the value of the one layer
-/// something else names.
+/// variable no other premise binds, whatever order the premises are
+/// written in ([`Error::EveryLayer`]): a read without a star is
+/// single-valued, elected across layers, or the value of the one layer
+/// something else names. A layer is bound only by a premise that must
+/// hold and is not itself such a read `:in` it: two single-valued reads
+/// in one free layer bind each other to nothing, a premise that must not
+/// hold binds nothing, and a head that names the layer is what the rule
+/// concludes, not what it reads. Accepted, any of these would leave the
+/// layer to range over every layer the stack holds, one row a layer,
+/// which is the reading of "every layer's value of an unstarred claim"
+/// that is not built (`design/notation-integration.md` §3).
 fn one_layer(
     definition: &Definition,
     functional: &std::collections::BTreeSet<String>,
@@ -132,26 +139,38 @@ fn one_layer(
         form.variables(&mut found);
         found
     };
+    // The single-valued read `fact` names its layer by.
+    let read_in = |fact: &Fact| match (&fact.layer, &fact.the) {
+        (Syntax::Variable(layer), The::Attribute(relation))
+            if fact.selector == Selector::One || functional.contains(relation) =>
+        {
+            Some((layer.clone(), relation.clone()))
+        }
+        _ => None,
+    };
     for (at, premise) in definition.when.iter().enumerate() {
         let Premise::Fact(fact) = premise else {
             continue;
         };
-        let (Syntax::Variable(layer), The::Attribute(relation)) = (&fact.layer, &fact.the) else {
+        let Some((layer, relation)) = read_in(fact) else {
             continue;
         };
-        if fact.selector != Selector::One && !functional.contains(relation) {
-            continue;
-        }
         let bound = definition
             .when
             .iter()
             .enumerate()
             .filter(|(other, _)| *other != at)
-            .map(|(_, other)| other.form())
-            .chain(definition.unless.iter().map(Premise::form))
-            .chain(definition.assert.iter().map(Fact::form))
-            .chain(definition.retract.iter().map(Fact::form))
-            .any(|form| variables(&form).contains(layer));
+            .map(|(_, other)| match other {
+                // Another single-valued read in a free layer binds it
+                // only where it names it elsewhere than as its layer.
+                Premise::Fact(other) if read_in(other).is_some() => Fact {
+                    layer: Syntax::Blank,
+                    ..(**other).clone()
+                }
+                .form(),
+                other => other.form(),
+            })
+            .any(|form| variables(&form).contains(&layer));
         if !bound {
             return Err(Error::EveryLayer(relation.clone(), layer.clone()));
         }
