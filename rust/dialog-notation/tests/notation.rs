@@ -3703,150 +3703,182 @@ async fn it_refuses_a_partial_write_and_a_formula_in_unless_in_the_older_spellin
     Ok(())
 }
 
-/// The table's own forms, its views left out: what is run on a branch
-/// is the rules, and nothing of a view is written.
+/// The table's own forms in the agreed spelling, its views left out,
+/// with the facts `table.clj` starts from: what is run on a branch is
+/// the rules, and nothing of a view is written. Concepts read a cell, a
+/// sheet and a column whole.
 fn the_table_without_its_views() -> Result<String> {
-    let forms = dialog_notation::read(include_str!("fixtures/table.clj"))?;
-    Ok(forms
+    let forms = dialog_notation::read(include_str!("fixtures/table-views.clj"))?;
+    let rules = forms
         .iter()
         .filter(|form| form.head() != Some("view"))
         .map(ToString::to_string)
         .collect::<Vec<_>>()
-        .join("\n"))
+        .join("\n");
+    let mut cells = String::new();
+    for (at, content) in [
+        ("A1", "Item"),
+        ("B1", "Qty"),
+        ("C1", "Price"),
+        ("D1", "Total"),
+        ("A2", "Widget"),
+        ("B2", "2"),
+        ("C2", "3.5"),
+        ("D2", "=B2*C2"),
+        ("A3", "Gadget"),
+        ("B3", "1"),
+        ("C3", "12"),
+        ("D3", "=B3*C3"),
+        ("C4", "Sum"),
+        ("D4", "=SUM(D2:D3)"),
+    ] {
+        cells.push_str(&format!(
+            "(assert (id:table/book/s1!{at} :cell/sheet id:table/book/sheet1 :cell/at \"{at}\" :cell/content \"{content}\"))\n"
+        ));
+    }
+    Ok(format!(
+        r#"{rules}
+(assert (id:table/book :table/name "Demo"))
+(assert (id:table/book/sheet1 :sheet/table id:table/book :sheet/name "Sheet1" :sheet/order "m"))
+{cells}
+(concept (?c :table/cell {{:sheet ?s :at ?at :content ?x}})
+  (?c :cell/sheet ?s) (?c :cell/at ?at) (?c :cell/content ?x))
+(concept (?s :table/sheet {{:table ?t :name ?n :order ?o}})
+  (?s :sheet/table ?t) (?s :sheet/name ?n) (?s :sheet/order ?o))
+(concept (?k :table/column {{:sheet ?s :at ?at :width ?w}})
+  (?k :column/sheet ?s) (?k :column/at ?at) (?k :column/width ?w))"#
+    ))
 }
 
-/// The table's rules, run on a branch as the sketch writes them, do what
-/// table.yaml's rules do: an edit replaces a cell's content, a clear
-/// retracts the content so the cell is no `table/cell` while its address
-/// stays, a create makes the cell, sheet or column at the command's own
-/// entity, and a rename or a resize upserts the one field.
+/// The table's rules, run on a branch, do what table.yaml's rules do: an
+/// edit replaces a cell's content, a clear retracts the content so the
+/// cell is no `:table/cell` while its address stays, a create makes the
+/// cell, sheet or column at the command's own entity, and a rename or a
+/// resize upserts the one field.
 #[dialog_common::test]
 async fn it_runs_the_table_on_a_branch() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook.submit(&the_table_without_its_views()?).await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    let cells = "(select (table/cell ?c sheet: id:table/book/sheet1 at: ?at content: ?x))";
+    let cells = "(select (?c :table/cell {:sheet id:table/book/sheet1 :at ?at :content ?x}))";
     assert_eq!(report(&mut notebook, cells).await?.len(), 14);
 
     notebook
-        .submit(r#"(assert (table/edit-cell cell: id:table/book/s1!B2 content: "5"))"#)
+        .submit(r#"(:table/edit-cell! {:cell id:table/book/s1!B2 :content "5"})"#)
         .await?;
     notebook
-        .submit("(assert (table/clear-cell cell: id:table/book/s1!C4))")
+        .submit("(:table/clear-cell! {:cell id:table/book/s1!C4})")
         .await?;
     notebook
         .submit(
-            r#"(assert (table/create-cell sheet: id:table/book/sheet1 at: "E1" content: "Note" time: 1))"#,
+            r#"(:table/create-cell! {:sheet id:table/book/sheet1 :at "E1" :content "Note" :time 1})"#,
         )
         .await?;
     let after = report(&mut notebook, cells).await?;
     assert_eq!(after.len(), 14, "{after:#?}");
     assert!(after.contains(
-        &r#"(xyz.tonk.table.cell id:table/book/s1!B2 at: "B2" content: "5" sheet: id:table/book/sheet1)"#
+        &r#"(concept.table id:table/book/s1!B2 cell: {:at "B2" :content "5" :sheet id:table/book/sheet1})"#
             .to_string()
     ));
     assert!(!after.iter().any(|row| row.contains("s1!C4")), "{after:#?}");
     assert!(
         after
             .iter()
-            .any(|row| row.contains(r#"at: "E1" content: "Note""#)
-                && !row.starts_with("(xyz.tonk.table.cell id:table/book/")),
+            .any(|row| row.contains(r#"{:at "E1" :content "Note""#)
+                && !row.starts_with("(concept.table id:table/book/")),
         "{after:#?}"
     );
     assert_eq!(
-        report(
-            &mut notebook,
-            "(select (xyz.tonk.table.cell/at id:table/book/s1!C4 ?at))"
-        )
-        .await?,
+        report(&mut notebook, "(select (id:table/book/s1!C4 :cell/at ?at))").await?,
         vec![r#"(xyz.tonk.table.cell id:table/book/s1!C4 at: "C4")"#]
     );
 
     notebook
         .submit(
-            r#"(assert (table/create-sheet table: id:table/book name: "Sheet2" order: "n" time: 2))"#,
+            r#"(:table/create-sheet! {:table id:table/book :name "Sheet2" :order "n" :time 2})"#,
         )
         .await?;
     let made = report(
         &mut notebook,
-        r#"(select (table/sheet ?s table: id:table/book name: "Sheet2" order: "n"))"#,
+        r#"(select (?s :table/sheet {:table id:table/book :name "Sheet2" :order "n"}))"#,
     )
     .await?;
     let entity = |row: &str| row.split_whitespace().nth(1).map(str::to_string);
     let sheet = entity(&made[0]).expect("a sheet");
     notebook
         .submit(&format!(
-            r#"(assert (table/rename-sheet sheet: {sheet} name: "Costs"))"#
+            r#"(:table/rename-sheet! {{:sheet {sheet} :name "Costs"}})"#
         ))
         .await?;
     assert_eq!(
         report(
             &mut notebook,
-            "(select (table/sheet ?s table: id:table/book name: ?name order: ?order))"
+            "(select (?s :table/sheet {:table id:table/book :name ?name :order ?order}))"
         )
         .await?,
         vec![
-            format!(r#"(xyz.tonk.table.sheet {sheet} name: "Costs" order: "n" table: id:table/book)"#),
-            r#"(xyz.tonk.table.sheet id:table/book/sheet1 name: "Sheet1" order: "m" table: id:table/book)"#
+            format!(r#"(concept.table {sheet} sheet: {{:name "Costs" :order "n" :table id:table/book}})"#),
+            r#"(concept.table id:table/book/sheet1 sheet: {:name "Sheet1" :order "m" :table id:table/book})"#
                 .to_string(),
         ]
     );
 
     notebook
         .submit(
-            r#"(assert (table/create-column sheet: id:table/book/sheet1 at: "B" width: "80" time: 3))"#,
+            r#"(:table/create-column! {:sheet id:table/book/sheet1 :at "B" :width "80" :time 3})"#,
         )
         .await?;
-    let columns = "(select (table/column ?k sheet: id:table/book/sheet1 at: ?at width: ?w))";
+    let columns = "(select (?k :table/column {:sheet id:table/book/sheet1 :at ?at :width ?w}))";
     let column = entity(&report(&mut notebook, columns).await?[0]).expect("a column");
     notebook
         .submit(&format!(
-            r#"(assert (table/resize-column column: {column} width: "120"))"#
+            r#"(:table/resize-column! {{:column {column} :width "120"}})"#
         ))
         .await?;
     assert_eq!(
         report(&mut notebook, columns).await?,
         vec![format!(
-            r#"(xyz.tonk.table.column {column} at: "B" sheet: id:table/book/sheet1 width: "120")"#
+            r#"(concept.table {column} column: {{:at "B" :sheet id:table/book/sheet1 :width "120"}})"#
         )]
     );
     Ok(())
 }
 
-/// The entity `id` makes in a rule of a number a read gives is the one
-/// `(:id …)` names of the same number written. A written `1` is a natural,
-/// stored and read as one whatever the attribute's `as:`; and a `1`
-/// another writer stores as a signed integer names the same entity too,
-/// since `entity/derive` derives from the value's reference, which is
-/// one for the two `1`s.
+/// The entity `entity/from` makes in a rule of a number a read gives is
+/// the one it makes of the same number written. A written `1` is a
+/// natural, stored and read as one; and a `1` another writer stores as a
+/// signed integer names the same entity too, since `entity/derive`
+/// derives from the value's reference, which is one for the two `1`s.
 #[dialog_common::test]
 async fn it_names_one_entity_of_a_number_read_and_written() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
         .submit(
-            r#"(concept (todo ?t list: ?l n: ?n)
-                 (xyz.todo/list of: ?t is: ?l as: :entity cardinality: :one)
-                 (xyz.todo/n of: ?t is: ?n as: :integer cardinality: :one))
-               (concept (todo/add list: ?l n: ?n)
-                 (xyz.todo.add/list of: ?c is: ?l as: :entity in: :channel cardinality: :many)
-                 (xyz.todo.add/n of: ?c is: ?n as: :integer in: :channel cardinality: :many))
-               (rule (assert (todo ?t list: ?l n: ?n))
-                 (todo/add list: ?l n: ?n)
-                 (id ?t list: ?l n: ?n))"#,
+            r#"(claim (:todo/list entity) :xyz.todo/list)
+               (claim (:todo/n integer) :xyz.todo/n)
+               (concept (?t :todo/item {:list ?l :n ?n})
+                 (?t :todo/list ?l)
+                 (?t :todo/n ?n))
+               (command (:todo/add! {:list entity :n integer}) :xyz.todo/add)
+               (assert (?t :todo/list ?l :todo/n ?n)
+                 (_ :todo/add! {:list ?l :n ?n})
+                 ({:list ?l :n ?n} entity/from ?t))"#,
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     notebook
-        .submit(r#"(assert (todo/add list: list:home n: 1))"#)
+        .submit(r#"(:todo/add! {:list list:home :n 1})"#)
         .await?;
-    let made = report(&mut notebook, "(select (todo ?t n: ?n ...))").await?;
+    let made = report(&mut notebook, "(select (?t :todo/item {:n ?n}))").await?;
     assert_eq!(made.len(), 1, "{made:?}");
-    notebook
-        .submit(r#"(assert (xyz.todo/tag of: (:id xyz.todo list: list:home n: 1) is: "shop" as: :text))"#)
-        .await?;
-    let tagged = report(&mut notebook, "(select (xyz.todo ?t tag: ?g))").await?;
+    let named = report(
+        &mut notebook,
+        "(select (?t :todo/n ?n) ({:list list:home :n 1} entity/from ?t))",
+    )
+    .await?;
     let entity = |row: &str| row.split_whitespace().nth(1).map(str::to_string);
-    assert_eq!(entity(&tagged[0]), entity(&made[0]), "{made:?} {tagged:?}");
+    assert_eq!(named.len(), 1, "{made:?} {named:?}");
+    assert_eq!(entity(&named[0]), entity(&made[0]), "{made:?} {named:?}");
 
     use dialog_query::formula::entity::derive;
     let domain = dialog_corpus::Value::String("xyz.todo".into());
@@ -3858,7 +3890,7 @@ async fn it_names_one_entity_of_a_number_read_and_written() -> Result<()> {
     Ok(())
 }
 
-/// A formula in a select's head over two reads is the formula of each
+/// A formula in a concept's head over two reads is the formula of each
 /// row's own values: four pairs, each with its one total. Its columns
 /// were reported as fields of the entity each, and read back crossed:
 /// eight rows, each pair with both totals (tonk's tour, T1).
@@ -3867,36 +3899,38 @@ async fn it_reports_a_formula_in_the_head_of_each_rows_own_values() -> Result<()
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
         .submit(
-            r#"(concept (estimate ?t hours: ?h)
-                 (tour.todo/hours of: ?t is: ?h as: :natural cardinality: :one))
-               (assert (estimate todo:milk hours: 1))
-               (assert (estimate todo:mum hours: 1))
-               (assert (estimate todo:deck hours: 3))
-               (assert (estimate todo:seeds hours: 2))"#,
+            r#"(claim (:todo/hours natural) :tour.todo/hours)
+               (assert (todo:milk :todo/hours 1))
+               (assert (todo:mum :todo/hours 1))
+               (assert (todo:deck :todo/hours 3))
+               (assert (todo:seeds :todo/hours 2))"#,
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let rows = report(
         &mut notebook,
-        "(select (tour.morning ?a with: ?b total: (+ ?p : ?q))
-           (estimate ?a hours: ?p)
-           (estimate ?b hours: ?q)
-           (< ?p : ?q)
-           (<= (+ ?p : ?q) : 4))",
+        "(concept (?a :tour/morning* {:with ?b :total ?t})
+           (?a :todo/hours ?p)
+           (?b :todo/hours ?q)
+           (?p < ?q)
+           ({:of ?p :with ?q} math/sum ?t)
+           (?t <= 4))
+         (select (?a :tour/morning* {:with ?b :total ?t}))",
     )
     .await?;
     assert_eq!(
         rows,
         [
-            "(tour.morning todo:milk total: 3 with: todo:seeds)",
-            "(tour.morning todo:milk total: 4 with: todo:deck)",
-            "(tour.morning todo:mum total: 3 with: todo:seeds)",
-            "(tour.morning todo:mum total: 4 with: todo:deck)",
+            "(concept.tour todo:milk morning: {:total 3 :with todo:seeds})",
+            "(concept.tour todo:milk morning: {:total 4 :with todo:deck})",
+            "(concept.tour todo:mum morning: {:total 3 :with todo:seeds})",
+            "(concept.tour todo:mum morning: {:total 4 :with todo:deck})",
         ]
     );
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// What the notebook's commands write, on a branch: an edit writes the
 /// block's source, a move leaves the block under its new key alone, a
 /// placement too, a removal takes the block's entries and its own
@@ -4065,6 +4099,7 @@ async fn notebook_after_commands(fixture: &str) -> Result<Vec<Vec<String>>> {
     Ok(seen)
 }
 
+// legacy-only: goes with the older pipeline
 /// The notebook's rules written as tonk's YAML writes them answer what
 /// they answered as they were written before: the same entries and block
 /// facts after every command, so the rewrite changes the rules'
@@ -4093,6 +4128,7 @@ async fn it_runs_the_notebook_alike_with_what_the_premises_say_left_out() -> Res
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// A derived attribute concludes the fields its parameter names name (gaps row
 /// 48, the maintainer's word, 2026-11-25): a head may write `is:` beside
 /// another parameter name, and a read of both answers both. Its two terms
@@ -4217,13 +4253,45 @@ fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
     Ok(())
 }
 
-/// At the limits of what Dialog-DB keeps, a document runs end to end: a
-/// concept named in 63 bytes is declared, written and read; an attribute
-/// of 64 bytes, and a domain whose read makes one of 64, are written and
-/// read. One byte more of each is refused (`it_refuses_a_name_dialog_db_
-/// cannot_keep_in_the_authors_terms`, `src/expand.rs`).
+/// At the limits of what Dialog-DB keeps, a document runs end to end: an
+/// attribute of 64 bytes is claimed, written and read, and so is a
+/// concept over it.
 #[dialog_common::test]
 async fn it_runs_a_document_at_the_limits_of_a_name() -> Result<()> {
+    let attribute = format!("xyz.{}/name", "a".repeat(55));
+    assert_eq!(attribute.len(), 64);
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(&format!(
+            r#"(claim (:t/name text) :{attribute})
+               (concept (?x :t/card {{:name ?n}}) (?x :t/name ?n))
+               (assert (t:1 :t/name "kept"))"#
+        ))
+        .await?;
+    // The claim is read and said as the attribute's domain.
+    let kept = format!(
+        r#"({} t:1 name: "kept")"#,
+        attribute.split_once('/').unwrap().0
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (?x :t/name ?n))").await?,
+        vec![kept]
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (?x :t/card {:name ?n}))").await?,
+        vec![r#"(concept.t t:1 card: {:name "kept"})"#]
+    );
+    Ok(())
+}
+
+// legacy-only: goes with the older pipeline
+/// At the limits of what Dialog-DB keeps, in the older spelling: a
+/// concept named in 63 bytes is declared, written and read; a domain
+/// whose read makes an attribute of 64 is written and read. One byte
+/// more of each is refused (`it_refuses_a_name_dialog_db_
+/// cannot_keep_in_the_authors_terms`, `src/expand.rs`).
+#[dialog_common::test]
+async fn it_runs_a_document_at_the_limits_of_an_older_name() -> Result<()> {
     let concept = "c".repeat(63);
     let attribute = format!("xyz.{}/name", "a".repeat(55));
     let domain = format!("xyz.{}", "d".repeat(54));
@@ -4271,6 +4339,7 @@ async fn claims_of(notebook: &mut Notebook, entity: &str) -> Result<Vec<String>>
     Ok(all)
 }
 
+// legacy-only: goes with the older pipeline
 /// A retract through a concept by its entity alone retracts every claim
 /// of the concept's fields on that entity, not only the one a read under
 /// `cardinality: :one` or an elector picks: two claims of each field, as
@@ -4335,6 +4404,7 @@ async fn claims_in(
     Ok(all)
 }
 
+// legacy-only: goes with the older pipeline
 /// A retract through a concept by its entity alone retracts every claim
 /// of each field the entity holds, whichever of the concept's fields it
 /// holds: each field's claims are retracted apart from the others', so
@@ -4410,6 +4480,7 @@ async fn it_retracts_by_its_entity_whichever_fields_it_holds() -> Result<()> {
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// A write through a concept's `cardinality: :one` field succeeds the
 /// newest claim, as Dialog-DB's does, and does not clear the cell (gaps
 /// row 50, decided): the other claims stay, as Dialog-DB keeps two
@@ -4568,14 +4639,21 @@ fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result<()> {
 async fn it_refuses_a_rule_written_by_hand_that_is_no_rule() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
-        .submit("(concept (p ?t n: ?n) (xyz.p/n of: ?t is: ?n as: :text cardinality: :one))")
+        .submit(
+            "(claim (:p/n text) :xyz.p/n)
+             (claim (:rule/source text) :dialog.rule/source)
+             (claim (:rule/derives entity) :dialog.rule/derives)
+             (claim (:rule/reads entity) :dialog.rule/reads)
+             (claim (:rule/on entity) :dialog.rule/on)
+             (concept (?t :p/card {:n ?n}) (?t :p/n ?n))",
+        )
         .await?;
-    notebook.submit(r#"(assert (xyz.p x:1 n: "a"))"#).await?;
+    notebook.submit(r#"(assert (x:1 :p/n "a"))"#).await?;
     let refused = notebook
         .submit(
-            r#"(assert (xyz.p x:3 n: "c"))
-               (assert (dialog.rule rule:1 source: "not a rule"
-                 derives: on:xyz.p/n reads: on:xyz.p/n on: on:xyz.p/n))"#,
+            r#"(assert (x:3 :p/n "c"))
+               (assert (rule:1 :rule/source "not a rule"
+                 :rule/derives on:xyz.p/n :rule/reads on:xyz.p/n :rule/on on:xyz.p/n))"#,
         )
         .await
         .map_err(|error| error.downcast::<dialog_notation::ApplyError>());
@@ -4588,26 +4666,29 @@ async fn it_refuses_a_rule_written_by_hand_that_is_no_rule() -> Result<()> {
         ),
         "{refused:?}"
     );
-    notebook.submit(r#"(assert (xyz.p x:2 n: "b"))"#).await?;
+    notebook.submit(r#"(assert (x:2 :p/n "b"))"#).await?;
     assert!(
-        report(&mut notebook, "(select (dialog.rule ?r derives: ?s))")
+        report(&mut notebook, "(select (rule:1 :rule/derives ?s))")
             .await?
             .is_empty(),
         "nothing of the rule was written"
     );
-    let both = vec![r#"(xyz.p x:1 n: "a")"#, r#"(xyz.p x:2 n: "b")"#];
     assert_eq!(
-        report(&mut notebook, "(select (p ?t n: ?n))").await?,
-        both,
+        report(&mut notebook, "(select (?t :p/card {:n ?n}))").await?,
+        vec![
+            r#"(concept.p x:1 card: {:n "a"})"#,
+            r#"(concept.p x:2 card: {:n "b"})"#
+        ],
         "nor the write beside it"
     );
     assert_eq!(
-        report(&mut notebook, "(select (xyz.p ?t n: ?n))").await?,
-        both
+        report(&mut notebook, "(select (?t :p/n ?n))").await?,
+        vec![r#"(xyz.p x:1 n: "a")"#, r#"(xyz.p x:2 n: "b")"#]
     );
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// A typed read of a derived attribute reads it as a typed read of a
 /// stored attribute does (#866), written as a line is, `as:` the type of
 /// the value under `is:`: with `list/label` derived from a text, a read
@@ -4747,6 +4828,7 @@ async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// A formula in the head of a write with premises is computed from what
 /// the premises matched, as the same head in a rule is: each match writes
 /// its value, also a formula inside another and in two fields at once.
@@ -4777,6 +4859,7 @@ async fn it_computes_a_formula_in_the_head_of_a_write_with_premises() -> Result<
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// A read of a concept takes no pick, `(:last …)`, `(:all …)`, `(:max …)`
 /// or `(:min …)`, as it takes no type or cardinality: the concept says
 /// its field's cardinality, which replaced picks, and elects a claim by
@@ -4824,32 +4907,59 @@ async fn it_refuses_a_pick_on_a_concept_read() -> Result<()> {
 
 /// A pin, not a decision (the maintainer's rule that a document which
 /// passes analysis does not fail at evaluation on the types of the values
-/// it meets): what `max` answers today over values of several types.
-/// The notation writes `max` and `min` as electors only, on a concept's
-/// field or a line's value; a fold `(max ?v)`, `(count ?v)` or `(sum ?v)`
-/// in a select's head or a writing rule's head is refused when it is
-/// compiled, so no document reaches the engine's `reduce` folds, which
-/// refuse numbers of several types ("cannot order"). An elector over 3,
-/// -5 and 2.5 under no type answers 3, under `:integer` 3, under `:float`
-/// 3.0, and over a text and an entity under no type answers the text.
+/// it meets): what `max` answers today over values of several types, in
+/// a concept's head and in a read's term. Over 3, -5 and 2.5 it answers
+/// 3, and over a text and an entity it answers the text.
 #[dialog_common::test]
 async fn it_pins_what_max_answers_over_values_of_several_types_today() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            r#"(assert (xyz.c/v of: c:1 is: 3 cardinality: :many))
-               (assert (xyz.c/v of: c:1 is: -5 cardinality: :many))
-               (assert (xyz.c/v of: c:1 is: 2.5 cardinality: :many))
-               (assert (xyz.d/v of: d:1 is: "a" cardinality: :many))
-               (assert (xyz.d/v of: d:1 is: :x cardinality: :many))"#,
+            r#"(claim (:c/v* any) :xyz.c/v)
+               (claim (:d/v* any) :xyz.d/v)
+               (assert (c:1 :c/v* 3))
+               (assert (c:1 :c/v* -5))
+               (assert (c:1 :c/v* 2.5))
+               (assert (d:1 :d/v* "a"))
+               (assert (d:1 :d/v* :x))"#,
         )
         .await?;
     for (text, answers) in [
         (
-            "(concept (c ?t v: (max ?v)) (xyz.c/v of: ?t is: ?v cardinality: :many))
-             (select (c ?t v: ?v))",
-            "(xyz.c c:1 v: 3)",
+            "(concept (?t :c/top {:v (max ?v)}) (?t :c/v* ?v))
+             (select (?t :c/top {:v ?v}))",
+            "(concept.c c:1 top: {:v 3})",
         ),
+        ("(select (?t :c/v* (max ?v)))", "(xyz.c c:1 v: 3)"),
+        (
+            "(concept (?t :d/top {:v (max ?v)}) (?t :d/v* ?v))
+             (select (?t :d/top {:v ?v}))",
+            r#"(concept.d d:1 top: {:v "a"})"#,
+        ),
+        ("(select (?t :d/v* (max ?v)))", r#"(xyz.d d:1 v: "a")"#),
+    ] {
+        assert_eq!(report(&mut notebook, text).await?, vec![answers], "{text}");
+    }
+    Ok(())
+}
+
+// legacy-only: goes with the older pipeline
+/// The same pin in the older spelling: an elector on a line typed
+/// `:integer` or `:float`, and a fold in a select's head or a writing
+/// rule's head refused when it is compiled, so no document reaches the
+/// engine's `reduce` folds, which refuse numbers of several types
+/// ("cannot order").
+#[dialog_common::test]
+async fn it_pins_what_max_answers_over_values_of_several_types_on_a_typed_line() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            r#"(assert (xyz.c/v of: c:1 is: 3 cardinality: :many))
+               (assert (xyz.c/v of: c:1 is: -5 cardinality: :many))
+               (assert (xyz.c/v of: c:1 is: 2.5 cardinality: :many))"#,
+        )
+        .await?;
+    for (text, answers) in [
         (
             "(concept (ci ?t v: (max ?v))
                (xyz.c/v of: ?t is: ?v as: :integer cardinality: :many))
@@ -4861,16 +4971,6 @@ async fn it_pins_what_max_answers_over_values_of_several_types_today() -> Result
                (xyz.c/v of: ?t is: ?v as: :float cardinality: :many))
              (select (cf ?t v: ?v))",
             "(xyz.c c:1 v: 3.0)",
-        ),
-        ("(select (xyz.c/v of: ?t is: (max ?v)))", "(xyz.c c:1 v: 3)"),
-        (
-            "(concept (d ?t v: (max ?v)) (xyz.d/v of: ?t is: ?v cardinality: :many))
-             (select (d ?t v: ?v))",
-            r#"(xyz.d d:1 v: "a")"#,
-        ),
-        (
-            "(select (xyz.d/v of: ?t is: (max ?v)))",
-            r#"(xyz.d d:1 v: "a")"#,
         ),
     ] {
         assert_eq!(report(&mut notebook, text).await?, vec![answers], "{text}");
