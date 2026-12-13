@@ -32,20 +32,11 @@ const ROWS: &str = r#"
 (assert (todo:b :todo/title "b"))
 (assert (todo:c :todo/title "c"))
 (assert (todo:d :todo/title "d"))
-(assert (message:1 :message/at 10 :message/body "one"))
-(assert (message:2 :message/at 20 :message/body "two"))
-(assert (message:3 :message/at 30 :message/body "three"))
+(assert (message:1 :message/at "0010" :message/body "one"))
+(assert (message:2 :message/at "0020" :message/body "two"))
+(assert (message:3 :message/at "0030" :message/body "three"))
 (assert (window:1 :window/list list:todos :window/from "b" :window/to "d"))
-(assert (window:2 :window/list list:messages :window/from 15 :window/to 100))
-"#;
-
-/// What a list ordered by an integer needs and the notation does not
-/// spell: a message joined to `list:messages` under its time. A keyed
-/// collection's key is text, a keyword or a position, and
-/// `{integer entity}` is refused, not supported yet.
-const MESSAGES: &str = r#"
-(deduce (list:messages :list/item* {?at ?m})
-  (?m :message/at ?at))
+(assert (window:2 :window/list list:messages :window/from "0015" :window/to "0100"))
 "#;
 
 /// The select `asked`, checked after the documents, as the subscription
@@ -115,16 +106,12 @@ fn moved(edits: &[Edit]) -> (usize, usize) {
     })
 }
 
-/// One query pages both lists, a text order and an integer one: each
+/// One query pages both lists, one by title and one by time: each
 /// window shows the members of its own list whose key is in its range,
 /// in key order, each a place naming the member and its view.
 #[dialog_common::test]
-#[ignore = "spec question: list:messages orders by an integer, and a keyed collection's key \
-            is text, a keyword or a position (`{integer entity}` is refused, not supported \
-            yet), so no rule joins a message to the list under its time"]
 async fn it_pages_two_lists_by_one_query() -> Result<()> {
     let mut notebook = opened().await?;
-    write(&mut notebook, MESSAGES).await?;
     assert_eq!(
         page(&mut notebook, "window:1").await?,
         concat!(
@@ -137,8 +124,8 @@ async fn it_pages_two_lists_by_one_query() -> Result<()> {
         page(&mut notebook, "window:2").await?,
         concat!(
             r#"(xyz.list window:2 page: {:html [:ol {:data-list list:messages} "#,
-            r#"[:list-row {:subject message:2 :data-key 20 :data-view "message/row"}] "#,
-            r#"[:list-row {:subject message:3 :data-key 30 :data-view "message/row"}]]})"#
+            r#"[:list-row {:subject message:2 :data-key "0020" :data-view "message/row"}] "#,
+            r#"[:list-row {:subject message:3 :data-key "0030" :data-view "message/row"}]]})"#
         )
     );
     Ok(())
@@ -148,12 +135,8 @@ async fn it_pages_two_lists_by_one_query() -> Result<()> {
 /// list the member joined names: the to-dos as items, the messages as
 /// paragraphs.
 #[dialog_common::test]
-#[ignore = "spec question: list:messages orders by an integer, and a keyed collection's key \
-            is text, a keyword or a position (`{integer entity}` is refused, not supported \
-            yet), so no rule joins a message to the list under its time"]
 async fn it_draws_each_row_by_the_view_its_list_names() -> Result<()> {
     let mut notebook = opened().await?;
-    write(&mut notebook, MESSAGES).await?;
     let mut drawn = Vec::new();
     for window in ["window:1", "window:2"] {
         let page = page(&mut notebook, window).await?;
@@ -175,8 +158,8 @@ async fn it_draws_each_row_by_the_view_its_list_names() -> Result<()> {
         [
             r#"(xyz.todo todo:b row: {:html [:li "b"]})"#,
             r#"(xyz.todo todo:c row: {:html [:li "c"]})"#,
-            r#"(xyz.message message:2 row: {:html [:p [:time 20] " " "two"]})"#,
-            r#"(xyz.message message:3 row: {:html [:p [:time 30] " " "three"]})"#,
+            r#"(xyz.message message:2 row: {:html [:p [:time "0020"] " " "two"]})"#,
+            r#"(xyz.message message:3 row: {:html [:p [:time "0030"] " " "three"]})"#,
         ]
     );
     Ok(())
@@ -213,13 +196,24 @@ async fn it_moves_the_window_the_renderer_keeps_and_stays_live() -> Result<()> {
     let outside = notebook.frame(&mut page).await?;
     assert!(outside.is_empty(), "{outside:?}");
 
+    // A member of list:messages under a key inside window:1's range:
+    // the window names list:todos, so its page makes no edit, while the
+    // message's own list holds it.
     write(
         &mut notebook,
-        r#"(assert (message:4 :message/at 25 :message/body "another list"))"#,
+        r#"(assert (message:4 :message/at "bc" :message/body "another list"))"#,
     )
     .await?;
     let other = notebook.frame(&mut page).await?;
     assert!(other.is_empty(), "{other:?}");
+    let (members, _) = notebook
+        .submit(r#"(select (list:messages :list/item* {"bc" ?m}))"#)
+        .await?;
+    assert_eq!(
+        members.len(),
+        1,
+        "message:4 is a member of list:messages: {members:?}"
+    );
 
     write(
         &mut notebook,

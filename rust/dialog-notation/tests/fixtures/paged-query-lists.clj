@@ -1,5 +1,5 @@
 ; Two lists that join paged-query.clj: each brings the rule that joins
-; its members and the view of its rows.
+; its members, the view its list names for its rows, and that view.
 
 (claim (:todo/title text) :xyz.todo/title)
 
@@ -13,14 +13,17 @@
   (?t :todo/title ?title)
   (?row = [:li ?title]))
 
-(claim (:message/at integer) :xyz.message/at)
+; CHANGED: a message's time was an integer, and the list ordered by it.
+; A keyed collection's key is an attribute's name, so it is text: the
+; time is written as text that sorts as the time does, zero-padded,
+; `"0020"`, as a chat's log keys its messages by a position that sorts
+; as they were posted.
+(claim (:message/at text) :xyz.message/at)
 (claim (:message/body text) :xyz.message/body)
 
-; A message joins list:messages, ordered by time, drawn by message/row.
-; WAITS: a keyed collection's key is text, a keyword or a position:
-; `{integer entity}` is refused, not supported yet, so a message cannot
-; stand under its time, `(list:messages :list/item* {?at ?m})`, and no
-; rule joins a message to the list until a key may be an integer.
+; A message joins list:messages under its time, drawn by message/row.
+(deduce (list:messages :list/item* {?at ?m})
+  (?m :message/at ?at))
 (assert (list:messages :list/view "message/row"))
 
 (claim (:message/row {:html any}) :xyz.message/row)

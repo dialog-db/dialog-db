@@ -189,7 +189,10 @@ const BEFORE: &[(&str, &[&str])] = &[
     ),
     (
         "paged-query",
-        &["deduce rule:Fx4FNXdwvCnbstzz9DAVybjK8dc8GWeqhm8cwYFFaSym"],
+        &[
+            "deduce rule:Fx4FNXdwvCnbstzz9DAVybjK8dc8GWeqhm8cwYFFaSym",
+            "deduce rule:HxkT4pS9ueLEzKQm2T3Ub24o81WZgChJx721RgUFiNGG",
+        ],
     ),
 ];
 
