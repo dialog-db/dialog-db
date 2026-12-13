@@ -188,3 +188,30 @@ fn it_refuses_an_undeclared_command_in_the_primitive_form_of_a_view() -> Result<
     );
     Ok(())
 }
+
+/// An attribute that is not an event is never read as a handler, in a
+/// view or in markup a rule computes: `:open`, `:hidden`, `:selected`,
+/// `:novalidate` and `:content` are kept as written. Every attribute HTML
+/// gives that starts with `on` is an event handler, so a string under
+/// one, `:onerror "alert(1)"`, is refused as no handler, never kept as
+/// an attribute a page would run.
+#[dialog_common::test]
+fn it_reads_no_attribute_that_is_not_an_event_as_a_handler() -> Result<()> {
+    let markup = r#"[:details {:open true :hidden true} [:form {:novalidate true} [:option {:selected true :content "x"} ?n]]]"#;
+    for place in [
+        "(view (app:main :app/button {:html ?h}) (app:main :app/name ?n) (?h = MARKUP))",
+        "(rule (?i :item/button ?b) (?i :item/title ?n) (?b = MARKUP))",
+    ] {
+        let document = format!("{CLAIMS}\n{}", place.replace("MARKUP", markup));
+        let refusals = refused(&document)?;
+        assert!(refusals.is_empty(), "{document}: {refusals:?}");
+    }
+    let view = r#"(view (app:main :app/button {:html ?h}) (app:main :app/name ?n) (?h = [:img {:onerror "alert(1)"} ?n]))"#;
+    let refusals = refused(&format!("{CLAIMS}\n{view}"))?;
+    assert!(
+        refusals.iter().any(|error| matches!(error,
+            Error::Refused(why) if why.contains(":onerror") && why.contains("a handler is a send"))),
+        "{refusals:?}"
+    );
+    Ok(())
+}

@@ -124,7 +124,6 @@ pub enum PlaceError {
 pub struct Places {
     chains: Vec<Chain>,
     repeats: BTreeMap<(ChainId, usize), Repeat>,
-    displays: std::collections::BTreeSet<String>,
 }
 
 impl Places {
@@ -218,7 +217,6 @@ impl Places {
         Ok(Self {
             chains: shaped.chains(),
             repeats,
-            displays: std::collections::BTreeSet::from([UI.to_string()]),
         })
     }
 
@@ -236,13 +234,6 @@ impl Places {
             locate(value, None, &mut count, &mut paths, &mut forms);
         }
         forms.get(place).cloned().flatten()
-    }
-
-    /// The displays the shape's templates were read under, each by its
-    /// renderer's policy: a renderer
-    /// draws only places whose every template its own policy read.
-    pub fn displays(&self) -> &std::collections::BTreeSet<String> {
-        &self.displays
     }
 
     /// The chains, each after the one it hangs from: what

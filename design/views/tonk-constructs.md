@@ -298,10 +298,12 @@ element mentioning an absent field is left out whole, none or once as a
 `:many` field repeats (`design/macros/gaps.md` rows 8 and 63). As built
 on the shape path, a written repeat does that, `(... [:span ?r])`
 (`dialog-html/tests/html.rs`, `it_draws_an_absent_optional_field_as_nothing`),
-while an element that mentions an `(option …)` read outside a repeat is
-drawn empty, `<small></small>`
+and so does an element that mentions an `(option …)` read outside a
+repeat: it is left out where the field is absent, never drawn empty
 (`tests/views.rs`, `it_expands_and_resolves_a_view_with_an_optional_element`).
-Which of the two the decision asks of the latter is open.
+Only that element is left out: a handler of the row that sends the
+field sends the command without it, and a row whose own element shows
+the field is that element (`tests/optional.rs`).
 
 ## 5. A view chosen by data (9 views)
 

@@ -10,7 +10,8 @@
 //!   is made `#0`, `#1` and on in the order of what it holds, and so is
 //!   each label wherever the definition asks for itself. A label the
 //!   notation reads is kept: `is:`, what a query answers, and
-//!   `display:`, which renderer a view is for;
+//!   `display:`, which named the renderer a query view was for and is
+//!   kept so that a definition stored with it keeps its entity;
 //! - its lines, for a concept, and its conditions, for a query, are a
 //!   set, whose order says nothing;
 //! - a head parameter its body's equalities tie to a constant, directly
@@ -222,7 +223,8 @@ fn canonical_closed(form: &Syntax) -> Result<Syntax, Error> {
 
 /// Whether a head's `label` says what a definition is rather than names
 /// one of its fields: `is:`, what a query answers, and `display:`, which
-/// renderer a view is for (`view::policy::display_of`).
+/// named the renderer of the retired query view. It is still read so, so
+/// that a definition stored with it keeps the entity it was stored under.
 fn read(label: &str) -> bool {
     matches!(label, "is" | "display")
 }
