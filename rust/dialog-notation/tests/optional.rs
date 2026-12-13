@@ -21,6 +21,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_notation::view::mount::Edit;
 use dialog_notation::{Analyzer, Declaration, check};
 use dialog_query::ConceptDescriptor;
 
@@ -468,4 +469,165 @@ fn it_says_which_columns_a_query_answers_optionally() {
         .flat_map(|selection| selection.optional())
         .collect();
     assert_eq!(optional, ["is"], "{:?}", checked.diagnostics());
+}
+
+/// Blocks with a name and an optional tag, a command that may leave the
+/// tag out and one that may not.
+const BLOCKS: &str = r#"
+(claim (:app/name text) :app.app/name)
+(claim (:blk/name text) :app.blk/name)
+(claim (:blk/tag text) :app.blk/tag)
+(command (:blk/untag! {:block entity :tag (option text)}) :app.blk/untag)
+(command (:blk/strict! {:block entity :tag text}) :app.blk/strict)
+(claim (:app/blocks {:html any}) :app.app/blocks)
+(assert (app:main :app/name "main"))
+(assert (blk:1 :blk/name "one"))
+(assert (blk:1 :blk/tag "red"))
+(assert (blk:2 :blk/name "two"))"#;
+
+/// A view of `BLOCKS` whose row is `ROW`.
+fn blocks(row: &str) -> String {
+    format!(
+        r#"(view (app:main :app/blocks {{:html ?h}})
+             (app:main :app/name _)
+             (?b :blk/name ?l)
+             (?b :blk/tag (option ?t))
+             (?h = [:ul (... {row})]))"#
+    )
+}
+
+/// An optional field shown in an element and sent by a handler of the
+/// same row (the maintainer, 2026-12-03): the element that shows it is
+/// drawn once where the field has a value and not at all where it has
+/// none, the row stays, and the handler sends the command without the
+/// field where it is absent. The same through a select, a page drawn
+/// from the subscription, kept as the tag is written, and a fired
+/// handler.
+#[dialog_common::test]
+async fn it_leaves_out_only_the_element_showing_an_absent_field_a_handler_sends() -> Result<()> {
+    let row = r#"[:li ?l [:small ?t] [:button {:onclick (:blk/untag! {:block ?b :tag ?t})} "x"]]"#;
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook
+        .submit(&format!("{BLOCKS}\n{}", blocks(row)))
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    let select = "(select (app:main :app/blocks {:html ?h}))";
+    let (answer, _) = notebook.submit(select).await?;
+    assert_eq!(
+        answer,
+        [concat!(
+            r#"(app.app app:main blocks: {:html [:ul "#,
+            r#"[:li "one" [:small "red"] [:button {:onclick (:blk/untag! block: blk:1 tag: "red")} "x"]] "#,
+            r#"[:li "two" [:button {:onclick (:blk/untag! block: blk:2)} "x"]]]})"#
+        )]
+    );
+    let mut page = notebook
+        .page(select, dialog_html::StringHost::default())
+        .await?;
+    notebook.frame(&mut page).await?;
+    assert_eq!(
+        page.html.host().html(),
+        "<ul><li>one<small>red</small><button>x</button></li><li>two<button>x</button></li></ul>"
+    );
+    // The second row's button sends the command without the tag.
+    let command = page.html.fired(&dialog_html::Fired {
+        binding: 1,
+        data: Vec::new(),
+    })?;
+    assert_eq!(command.text()?, "(:blk/untag! {:block blk:2})");
+    // Tagged, the second row gains its `small`, and its button the tag
+    // it sends: an insert and a set of that row, nothing else.
+    notebook
+        .submit(r#"(assert (blk:2 :blk/tag "blue"))"#)
+        .await?;
+    let edits = notebook.frame(&mut page).await?;
+    assert!(
+        matches!(edits.as_slice(), [Edit::Insert { .. }, Edit::Set { .. }]),
+        "{edits:?}"
+    );
+    let command = page.html.fired(&dialog_html::Fired {
+        binding: 1,
+        data: Vec::new(),
+    })?;
+    assert_eq!(
+        command.text()?,
+        r#"(:blk/untag! {:block blk:2 :tag "blue"})"#
+    );
+    assert_eq!(
+        page.html.host().html(),
+        "<ul><li>one<small>red</small><button>x</button></li><li>two<small>blue</small><button>x</button></li></ul>"
+    );
+    // Untagged again, only its `small` goes, and the button sends no tag.
+    notebook
+        .submit(r#"(retract (blk:2 :blk/tag "blue"))"#)
+        .await?;
+    let edits = notebook.frame(&mut page).await?;
+    assert!(
+        matches!(edits.as_slice(), [Edit::Remove { .. }, Edit::Set { .. }]),
+        "{edits:?}"
+    );
+    assert_eq!(
+        page.html.host().html(),
+        "<ul><li>one<small>red</small><button>x</button></li><li>two<button>x</button></li></ul>"
+    );
+    Ok(())
+}
+
+/// A handler sending an optional field to a command whose field is
+/// required is refused where the view is defined, naming the field: it
+/// would have no value to send where the field is absent.
+#[dialog_common::test]
+async fn it_refuses_a_handler_sending_an_absent_field_to_a_required_one() -> Result<()> {
+    let row = r#"[:li ?l [:small ?t] [:button {:onclick (:blk/strict! {:block ?b :tag ?t})} "x"]]"#;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&mut analyzer, &format!("{BLOCKS}\n{}", blocks(row)));
+    let refused: Vec<_> = checked
+        .refusals()
+        .filter_map(|refused| refused.refusal.clone())
+        .collect();
+    assert!(
+        refused.iter().any(
+            |error| matches!(error, dialog_notation::Error::Unfilled(..))
+                && error.to_string().contains("tag")
+        ),
+        "{refused:?}"
+    );
+    assert!(checked.steps().is_empty(), "nothing is kept");
+    Ok(())
+}
+
+/// A row whose own element shows the optional field, `[:li ?t [:small
+/// ?t]]`, has no row where the field is absent (the element that shows
+/// it is the row's own), and no repeat the author did not write is
+/// refused: the second block has no row.
+#[dialog_common::test]
+async fn it_leaves_out_a_row_whose_own_element_shows_an_absent_field() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook
+        .submit(&format!("{BLOCKS}\n{}", blocks("[:li ?t [:small ?t]]")))
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    let select = "(select (app:main :app/blocks {:html ?h}))";
+    let (answer, _) = notebook.submit(select).await?;
+    assert_eq!(
+        answer,
+        [r#"(app.app app:main blocks: {:html [:ul [:li "red" [:small "red"]]]})"#]
+    );
+    let mut page = notebook
+        .page(select, dialog_html::StringHost::default())
+        .await?;
+    notebook.frame(&mut page).await?;
+    assert_eq!(
+        page.html.host().html(),
+        "<ul><li>red<small>red</small></li></ul>"
+    );
+    notebook
+        .submit(r#"(assert (blk:2 :blk/tag "blue"))"#)
+        .await?;
+    notebook.frame(&mut page).await?;
+    assert_eq!(
+        page.html.host().html(),
+        "<ul><li>red<small>red</small></li><li>blue<small>blue</small></li></ul>"
+    );
+    Ok(())
 }

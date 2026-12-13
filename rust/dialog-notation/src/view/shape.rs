@@ -386,10 +386,14 @@ pub fn unrepeated(tree: &Syntax) -> Syntax {
 /// [:small ?note])]`, and the read made required, so the repeat has a
 /// row where the field has a value and none where it has none. Where the
 /// layer's own element mentions it, in its text or an attribute, the
-/// read is made required alone: that layer has no row without it. A
-/// variable another premise reads too, or that only a handler sends, is
-/// left as it is: the read stays optional, and the handler sends the
-/// command without the field (`Error::Unfilled`).
+/// read is made required alone: that layer has no row without it, and
+/// nothing in it is repeated. Where a handler of the layer sends the
+/// field as well, the read stays optional, so the handler sends the
+/// command without the field where it is absent (a required field so
+/// sent is refused, `Error::Unfilled`), and the repeated element reads
+/// it again, required, under a name of its own: only that element is
+/// left out. A variable another premise reads too, or that only a
+/// handler sends, is left as it is.
 pub(crate) fn elided(value: &Syntax, mut premises: Vec<Syntax>) -> (Syntax, Vec<Syntax>) {
     let mut value = value.clone();
     for at in 0..premises.len() {
@@ -403,8 +407,32 @@ pub(crate) fn elided(value: &Syntax, mut premises: Vec<Syntax>) -> (Syntax, Vec<
         if elsewhere || !mentions(&value, &variable) {
             continue;
         }
-        let (shown, touched) = lifted(&value, &variable, true);
-        if !touched {
+        // A handler that sends the field too sends it absent where it is:
+        // the read stays optional for the row the handler is in, and the
+        // element that shows the field reads it again, required, under a
+        // name of its own, so it alone is left out where the field is.
+        let renamed = BTreeMap::from([(
+            variable.clone(),
+            Syntax::Variable(crate::syntax::tagged(&variable, "shown")),
+        )]);
+        if sends(&value, &variable)
+            && let (shown, Some(Touched::Repeated)) = lifted(&value, &variable, true, &renamed)
+        {
+            value = shown;
+            if let Syntax::Application(_, operand) = &premises[at]
+                && let Some(Syntax::Application(_, wrapper)) = operand.terms.get(&label)
+                && let [inner] = wrapper.items.as_slice()
+            {
+                let mut read = premises[at].clone();
+                if let Syntax::Application(_, operand) = &mut read {
+                    operand.terms.insert(label, filled(inner, &renamed));
+                }
+                premises.push(read);
+            }
+            continue;
+        }
+        let (shown, touched) = lifted(&value, &variable, true, &BTreeMap::new());
+        if touched.is_none() {
             continue;
         }
         value = shown;
@@ -463,27 +491,45 @@ fn mentions(tree: &Syntax, variable: &str) -> bool {
 /// record's entries, and an element's attributes and text, are its
 /// layer's. A record that is no element, `{:title ?t :note ?n}`, holds
 /// an absent field absent.
-fn lifted(tree: &Syntax, variable: &str, top: bool) -> (Syntax, bool) {
+fn lifted(
+    tree: &Syntax,
+    variable: &str,
+    top: bool,
+    renamed: &BTreeMap<String, Syntax>,
+) -> (Syntax, Option<Touched>) {
     match tree {
         Syntax::Tuple(items) if top => {
-            let mut touched = false;
+            // The layer's own element shows it, in its text or an
+            // attribute: the layer has no row without it, and nothing in
+            // it is repeated.
+            let own = items.iter().enumerate().any(|(index, item)| {
+                index > 0 && !matches!(item, Syntax::Tuple(_)) && !is_repeat(item) && {
+                    mentions(item, variable)
+                }
+            });
+            if own {
+                return (tree.clone(), Some(Touched::Own));
+            }
+            let mut touched = None;
             let items = items
                 .iter()
                 .enumerate()
                 .map(|(index, item)| match item {
                     Syntax::Tuple(_) if index > 0 && mentions(item, variable) => {
-                        touched = true;
+                        touched = Touched::most(touched, Touched::Repeated);
                         Syntax::Application(
                             Box::new(Syntax::Reference(crate::pattern::REST.into())),
                             Parameters {
-                                items: vec![item.clone()],
+                                items: vec![filled(item, renamed)],
                                 terms: Default::default(),
                             },
                         )
                     }
                     other => {
-                        let (lifted, inner) = lifted(other, variable, false);
-                        touched |= inner || (index > 0 && mentions(other, variable));
+                        let (lifted, inner) = lifted(other, variable, false, renamed);
+                        if let Some(inner) = inner {
+                            touched = Touched::most(touched, inner);
+                        }
                         lifted
                     }
                 })
@@ -491,12 +537,14 @@ fn lifted(tree: &Syntax, variable: &str, top: bool) -> (Syntax, bool) {
             (Syntax::Tuple(items), touched)
         }
         Syntax::Map(entries) => {
-            let mut touched = false;
+            let mut touched = None;
             let entries = entries
                 .iter()
                 .map(|(key, entry)| {
-                    let (lifted, inner) = lifted(entry, variable, top);
-                    touched |= inner;
+                    let (lifted, inner) = lifted(entry, variable, top, renamed);
+                    if let Some(inner) = inner {
+                        touched = Touched::most(touched, inner);
+                    }
                     (key.clone(), lifted)
                 })
                 .collect();
@@ -504,13 +552,15 @@ fn lifted(tree: &Syntax, variable: &str, top: bool) -> (Syntax, bool) {
         }
         Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST) =>
         {
-            let mut touched = false;
+            let mut touched = None;
             let items = operand
                 .items
                 .iter()
                 .map(|item| {
-                    let (lifted, inner) = lifted(item, variable, true);
-                    touched |= inner;
+                    let (lifted, inner) = lifted(item, variable, true, renamed);
+                    if let Some(inner) = inner {
+                        touched = Touched::most(touched, inner);
+                    }
                     lifted
                 })
                 .collect();
@@ -525,7 +575,45 @@ fn lifted(tree: &Syntax, variable: &str, top: bool) -> (Syntax, bool) {
                 touched,
             )
         }
-        other => (other.clone(), false),
+        other => (other.clone(), None),
+    }
+}
+
+/// How [`lifted`] met a variable an element shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Touched {
+    /// An element in a layer was repeated, once where it has a value.
+    Repeated,
+    /// A layer's own element shows it: the layer has no row without it.
+    Own,
+}
+
+impl Touched {
+    /// The more binding of `so_far` and `now`: a layer's own element
+    /// over a repeated one.
+    fn most(so_far: Option<Touched>, now: Touched) -> Option<Touched> {
+        Some(so_far.map_or(now, |so_far| so_far.max(now)))
+    }
+}
+
+/// Whether a handler in `tree`, an `on/<kind>` event, sends `variable`.
+fn sends(tree: &Syntax, variable: &str) -> bool {
+    match tree {
+        Syntax::Tuple(items) => items.iter().any(|item| sends(item, variable)),
+        Syntax::Map(entries) => entries.iter().any(|(key, entry)| {
+            match key {
+                Syntax::Reference(name) if name.starts_with("on/") => {
+                    names(entry).iter().any(|name| name == variable)
+                }
+                _ => false,
+            }
+        } || sends(entry, variable)),
+        Syntax::Application(_, operand) => operand
+            .items
+            .iter()
+            .chain(operand.terms.values())
+            .any(|item| sends(item, variable)),
+        _ => false,
     }
 }
 
@@ -575,10 +663,14 @@ fn authored(event: &Syntax) -> Syntax {
                 Syntax::Reference(name) => Some(name.as_str()),
                 other => other.as_label(),
             };
+            // A field whose value is absent, an optional read with no
+            // value in the row, is sent absent, and so left out.
+            let mut operand = operand.clone();
+            operand
+                .terms
+                .retain(|_, value| !matches!(value, Syntax::Blank));
             match name {
-                Some(name) => {
-                    Syntax::Application(Box::new(crate::phase::keyword(name)), operand.clone())
-                }
+                Some(name) => Syntax::Application(Box::new(crate::phase::keyword(name)), operand),
                 None => event.clone(),
             }
         }
