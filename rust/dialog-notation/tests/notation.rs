@@ -759,7 +759,7 @@ async fn it_compiles_a_view_to_its_plan() -> Result<()> {
 #[dialog_common::test]
 async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
     let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = dialog_notation::check(&mut analyzer, include_str!("fixtures/todo.clj"));
+    let checked = dialog_notation::check(&mut analyzer, include_str!("fixtures/legacy-todo.clj"));
     assert_eq!(checked.refusals().count(), 0);
     let concepts: Vec<&dialog_notation::Concept> = checked
         .declarations()

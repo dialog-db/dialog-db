@@ -20,6 +20,10 @@
 //! and the lists are a keyed collection one deduction concludes. Its
 //! second deduction, `list:messages` keyed by each message's text
 //! `:message/at`, was restored with the list it fills.
+//! The todo fixture's were recorded again when it was written in the
+//! agreed spelling: claims and commands for its concept and commands,
+//! `assert` and `concept` for its rules; a rule's identity is of the
+//! relations it reads and writes, which the claims and commands name.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -151,10 +155,10 @@ const BEFORE: &[(&str, &[&str])] = &[
     (
         "todo",
         &[
-            "induce rule:nwv8eF9XNBUnw47asWMyRkQNHMdxqDNJHrRxNJNGeD1",
-            "induce rule:ACrMFz4JEFMo34bbERi1MZkQmviw1tGPZ5tqBtMTRb8Q",
-            "induce rule:wwQC1s65gDn9QGzd4E6PYBDMK2rNHsaqtWK8zzwinnx",
-            "deduce rule:DVHu4o1tRJ6a6dYXnFc2nc8cQUjePjWWv5Drga5cDXtD",
+            "induce rule:7WdeL3kY6PeSNb8MQUxoQvbGofxSrSJT5vzT3fbdF88N",
+            "induce rule:8xGymEKWquQy9GgSA21zk7hvyyKey3tbDovCBZ58Y5TN",
+            "induce rule:6csWhuMzMyZpvP1khqFsXZBZqVTcAgwsXo6jmVG8ZRsX",
+            "deduce rule:7DipRGpareh466VyTBwWDDaRceSZTdnhk6y9FYxecqn3",
         ],
     ),
     (
