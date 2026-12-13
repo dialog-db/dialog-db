@@ -33,8 +33,11 @@ What this changes for you:
   was refused as `Error::Refused` by the engine, and is now
   `Error::Mistyped`.
 - A field typed `any`, a type the check does not know, and a number
-  read as another kind of number (`integer` into `float`) are accepted
-  as before.
+  read as a number of another kind or size (`integer` into `float`,
+  `integer` into `integer64`) are accepted as before: the engine
+  converts the value, and one that does not fit (`300` into `integer8`)
+  concludes nothing for that entity without failing the commit.
+- A retract is checked as an assert is.
 
 Why: what the check accepts must run. A rule that can never conclude
 anything was a silent mistake.

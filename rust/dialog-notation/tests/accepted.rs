@@ -343,3 +343,56 @@ async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()
     );
     Ok(())
 }
+
+/// A write between numbers of any kind or size is accepted and runs:
+/// the engine converts the value (`integer` into `integer64`, `float32`
+/// into `float`, `integer` into `float32`, `natural8` into `natural`).
+/// A value that does not fit the field's size or kind, `300` into
+/// `integer8` or `-3` into `natural`, is data: that entity concludes
+/// nothing, and the commit that wrote it, an unrelated fact beside it,
+/// lands. A retract is checked as an assert is: one whose value is read
+/// as a type the claim holds no value of is refused, `Error::Mistyped`.
+#[dialog_common::test]
+async fn it_runs_a_write_between_numbers_of_any_size() -> Result<()> {
+    for (from, to, value, shown) in [
+        ("integer", "integer64", "7", Some("7")),
+        ("integer64", "integer", "7", Some("7")),
+        ("natural", "integer", "7", Some("7")),
+        ("float32", "float", "1.5", Some("1.5")),
+        ("integer", "float32", "7", Some("7.0")),
+        ("natural8", "natural", "7", Some("7")),
+        ("integer", "integer8", "300", None),
+        ("integer", "natural", "-3", None),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook
+            .submit(&format!(
+                "(claim (:a/n {from}) :x.a/n)\n(claim (:b/n {to}) :x.b/n)\n\
+                 (claim (:c/t text) :x.c/t)\n(rule (?x :b/n ?n) (?x :a/n ?n))"
+            ))
+            .await?;
+        notebook
+            .submit(&format!("(e:1 :a/n {value})\n(e:1 :c/t \"beside\")"))
+            .await?;
+        let (rows, _) = notebook
+            .submit("(select (?x :b/n ?n))\n(select (?x :c/t ?t))")
+            .await?;
+        let mut expected: Vec<String> = shown
+            .map(|shown| format!("(x.b e:1 n: {shown})"))
+            .into_iter()
+            .collect();
+        expected.push(r#"(x.c e:1 t: "beside")"#.into());
+        assert_eq!(rows, expected, "{from} into {to}, {value}");
+    }
+    let (refusal, _) = checked(
+        "(claim (:a/n integer) :x.a/n)\n(claim (:c/t text) :x.c/t)\n\
+         (retract (?x :c/t ?n) (?x :a/n ?n))",
+    )?;
+    assert!(
+        matches!(&refusal, Some(Error::Mistyped(mistyped))
+            if mistyped.variable == "?n" && mistyped.declared == "text"
+                && mistyped.bound == "integer"),
+        "{refusal:?}"
+    );
+    Ok(())
+}

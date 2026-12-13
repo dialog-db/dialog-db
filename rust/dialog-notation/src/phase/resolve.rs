@@ -207,8 +207,10 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
         Kind::Deduce => Role::Conclude,
         Kind::Induce => Role::Write,
     };
-    if let Some(refused) = mistyped(&core.assert, &primitive.when, relations) {
-        return Err(refused);
+    for written in [&core.assert, &core.retract] {
+        if let Some(refused) = mistyped(written, &primitive.when, relations) {
+            return Err(refused);
+        }
     }
     for (set, members, into) in [
         ("assert", &core.assert, &mut primitive.assert),
@@ -245,13 +247,15 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
     Ok(Resolved { primitive, uses })
 }
 
-/// The first write of `asserted` whose value, or a collection's key,
+/// The first write of `asserted` (or retracted) whose value, or a collection's key,
 /// is a variable the premises `when` bind to a type no value of which is
 /// of the type the write's claim gives it, `(?m :message/t ?n)` with `t`
 /// text and `?n` read `(?m :message/n ?n)`, an integer: the rule would
 /// conclude nothing, so it is refused at the check. A type that is
-/// `any`, or not known on either side, refuses nothing, and numbers of
-/// one kind can be of another.
+/// `any`, or not known on either side, refuses nothing, and a number of
+/// any kind or size can be of another: the engine converts it, and a
+/// value that does not fit, `300` into `integer8`, concludes nothing for
+/// that entity, which is data, not the rule.
 fn mistyped(asserted: &[Member], when: &[Premise], relations: &Relations) -> Option<Refusal> {
     // The type words the premises read each variable as.
     let mut known: Vec<(String, String)> = Vec::new();
@@ -273,8 +277,12 @@ fn mistyped(asserted: &[Member], when: &[Premise], relations: &Relations) -> Opt
             learn(&fact.is, &mut known);
         }
     }
+    // A sized number is a number of its kind: `integer64` an integer.
     fn numeric(word: &str) -> bool {
-        matches!(word, "natural" | "integer" | "float")
+        matches!(
+            crate::primitive::sized(word).0,
+            "natural" | "integer" | "float"
+        )
     }
     // The variable of `value`, and the type words it is read as that
     // `declared` holds no value of.
