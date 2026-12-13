@@ -7026,6 +7026,100 @@ mod tests {
         Ok(())
     }
 
+    /// Two replicas that each declare the same `memory:notes` on their
+    /// own, before either syncs, and each write into it, the same
+    /// single-valued cell with different values and a cell of their own,
+    /// converge after a sync in either order: each reads one layer
+    /// holding both replicas' notes and the same value in the shared
+    /// cell, before and after a cold reopen, and both primaries point at
+    /// one tree.
+    #[dialog_common::test]
+    async fn it_converges_a_durable_layer_two_replicas_declared_apart() -> Result<()> {
+        for order in ["first then second", "second then first"] {
+            let (operator, peer) = test_session_with_peer().await;
+            let repo = test_repo(&operator, &peer).await;
+            let upstream = repo.branch("upstream").open().perform(&operator).await?;
+            upstream
+                .transaction()
+                .assert(
+                    dialog_query::the!("doc/title")
+                        .of("doc:0".parse::<Entity>()?)
+                        .is("Upstream".to_string()),
+                )
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+            let first = repo.branch("main").open().perform(&operator).await?;
+            first.set_upstream(&upstream).perform(&operator).await?;
+            let second = repo.branch("replica").open().perform(&operator).await?;
+            second.set_upstream(&upstream).perform(&operator).await?;
+            let notes = declare_notes(&first, &operator).await?;
+            declare_notes(&second, &operator).await?;
+            let a = first.stack().perform(&operator).await?;
+            let b = second.stack().perform(&operator).await?;
+
+            let shared: Entity = "doc:shared".parse()?;
+            a.assert(note(&"doc:a".parse()?, "from a", &notes))
+                .assert(headline(&shared, "a", &notes))
+                .perform(&operator)
+                .await?;
+            b.assert(note(&"doc:b".parse()?, "from b", &notes))
+                .assert(headline(&shared, "b", &notes))
+                .perform(&operator)
+                .await?;
+            let rounds = if order == "first then second" {
+                [&a, &b, &a]
+            } else {
+                [&b, &a, &b]
+            };
+            for stack in rounds {
+                stack
+                    .sync(crate::Download::QueriedRanges)
+                    .perform(&operator)
+                    .await?;
+            }
+
+            let mut elected = Vec::new();
+            for (stack, replica) in [(&a, "first"), (&b, "second")] {
+                assert_eq!(
+                    notes_read(stack, &operator, notes_in(&notes)).await?,
+                    vec![
+                        "String(\"from a\") in memory:notes".to_string(),
+                        "String(\"from b\") in memory:notes".to_string(),
+                    ],
+                    "{order}: the {replica} replica reads both replicas' notes"
+                );
+                elected.push(headline_read(stack, &operator, &shared, &notes).await?);
+            }
+            assert_eq!(elected[0], elected[1], "{order}: one election on both");
+            assert_eq!(
+                named(a.pointed(&notes)),
+                named(b.pointed(&notes)),
+                "{order}: both stacks read one tree"
+            );
+
+            for (name, replica) in [("main", "first"), ("replica", "second")] {
+                let branch = repo.branch(name).open().perform(&operator).await?;
+                let cold = branch.stack().perform(&operator).await?;
+                assert_eq!(
+                    notes_read(&cold, &operator, notes_in(&notes)).await?,
+                    vec![
+                        "String(\"from a\") in memory:notes".to_string(),
+                        "String(\"from b\") in memory:notes".to_string(),
+                    ],
+                    "{order}: the {replica} replica reopened reads both replicas' notes"
+                );
+                assert_eq!(
+                    headline_read(&cold, &operator, &shared, &notes).await?,
+                    elected[0],
+                    "{order}: the {replica} replica reopened elects as before"
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// A sync whose pull moved the primary reads the primary's new
     /// revision in `session:`, as a commit would, and a rule premised on
     /// the primary's `dialog.branch/revision` there fires on it once,
