@@ -1023,6 +1023,7 @@ async fn it_tells_a_member_named_as_a_type_word_from_a_dictionary() -> Result<()
         shown(&dictionary)?,
         "(claim (:doc/index {text entity}) {:the :demo.doc.index :cardinality :one})"
     );
+    // legacy-only: goes with the older pipeline
     // In the older head the two are printed apart as written.
     assert_eq!(
         one("(claim (entity :doc/meta {:text text}) {:the :demo.doc/meta :cardinality :one})")
