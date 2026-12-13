@@ -494,6 +494,8 @@ const SCORES: &str = r#"
 (claim (:board/score* integer) :app.board/score)
 (claim (:board/best {:best any}) :app.board/best)
 (claim (:board/page {:html any}) :app.board/page)
+(claim (:board/shown {:best any}) :app.board/shown)
+(claim (:board/top-page {:html any}) :app.board/top-page)
 (assert (b:1 :board/name "Home"))
 (assert (b:1 :board/score* 1))
 (assert (b:1 :board/score* 3))"#;
@@ -502,7 +504,9 @@ const SCORES: &str = r#"
 /// accepts, and each runs. A score of a board's many shown bare in a
 /// concept's, a plain rule's or a view's head is refused, naming a
 /// concept electing by `(max ?x)`, a read of a relation holding one
-/// value, and a repeat. `(min ?x)`, `(distinct ?x)`, `(count ?x)` and
+/// value, and a repeat. Each runs in each head: the `(max ?x)` concept
+/// read in a rule's head and in a view's, and a repeat in a concept's, a
+/// rule's and a view's. `(min ?x)`, `(distinct ?x)`, `(count ?x)` and
 /// `(list ?x by: ?k)` are not accepted in any of these heads, so the
 /// message does not name them.
 #[dialog_common::test]
@@ -534,7 +538,10 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
         "{SCORES}
 (concept (?b :board/top {{:best (max ?x)}}) (?b :board/name _) (?b :board/score* ?x))
 (rule (?b :board/best {{:best (... ?x)}}) (?b :board/name _) (?b :board/score* ?x))
-(view (?b :board/page {{:html [:ul (... [:li ?x])]}}) (?b :board/name _) (?b :board/score* ?x))"
+(view (?b :board/page {{:html [:ul (... [:li ?x])]}}) (?b :board/name _) (?b :board/score* ?x))
+(rule (?b :board/shown {{:best ?y}}) (?b :board/top {{:best ?y}}))
+(view (?b :board/top-page {{:html [:p ?y]}}) (?b :board/top {{:best ?y}}))
+(concept (?b :board/every {{:best (... ?x)}}) (?b :board/name _) (?b :board/score* ?x))"
     ))
     .await?;
     let top = replica
@@ -542,6 +549,21 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
         .await?;
     assert_eq!(top.len(), 1, "one record a board: {top:?}");
     assert!(top[0].contains('3'), "the greatest score: {top:?}");
+    // The `(max ?x)` concept read in a rule's head and a view's: one
+    // value a board, the greatest.
+    assert_eq!(
+        replica
+            .rows("(select (b:1 :board/shown {:best ?y}))")
+            .await?,
+        ["(app.board b:1 shown: {:best 3})"]
+    );
+    let mut top_page = replica.watch("(select (b:1 :board/top-page ?v))")?;
+    top_page.poll(&replica).await?;
+    assert_eq!(top_page.value(), "{:html [:p 3]}");
+    // A repeat in a concept's head: one record a board, a row a score.
+    let mut every = replica.watch("(select (b:1 :board/every ?v))")?;
+    every.poll(&replica).await?;
+    assert_eq!(every.value(), "{:best [1 3]}", "a row a score");
 
     let mut best = replica.watch("(select (b:1 :board/best ?v))")?;
     best.poll(&replica).await?;
@@ -864,28 +886,69 @@ async fn a_view_holds_one_page_and_a_tree_head_follows_the_star() -> Result<()> 
         rows[0].contains(r#"[:span "x"]"#) && rows[1].contains(r#"[:span "y"]"#),
         "{rows:?}"
     );
+    let steps = check(
+        &mut starred.analyzer.clone(),
+        "(select (b:1 :board/chips* ?v))",
+    )
+    .steps()
+    .to_vec();
     assert!(
-        starred.watch("(select (b:1 :board/chips* ?v))").is_err(),
-        "a starred tree head keeps no shape to subscribe to"
+        matches!(steps.as_slice(), [Step::Query(_)]),
+        "a starred tree head keeps no shape to subscribe to: a select, not a subscription: {steps:?}"
     );
     Ok(())
 }
 
 /// Two layers holding one subject's unstarred claim at equal editions,
-/// each at its first, break their tie the same way on two replicas that
-/// hold those layers: the election folds the claims by their standing and
-/// then the hash of the value, in any order, so a replica reading the
-/// same layers elects the same value.
+/// each at its first, break their tie the same way on two replicas, even
+/// where the replicas declared the layers in opposite orders and each
+/// wrote one layer and received the other: "here" declares `memory:a`
+/// then `memory:b`, writes `"todo"` into `a` and receives `b` from
+/// "there"; "there" declares `b` then `a`, writes `"done"` into `b` and
+/// receives `a`. A stack orders its layers by what the primary declares,
+/// so once synced both stand in one order whatever order they were
+/// declared in; the election folds the claims by their standing and then
+/// the hash of the value, in any order, so two replicas holding the same
+/// layers elect the same value.
 #[dialog_common::test]
 async fn two_layers_at_equal_editions_break_their_tie_alike_on_two_replicas() -> Result<()> {
-    let mut replicas = Replica::open_many(&["here", "there"], STATUS).await?;
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let mut replicas = Vec::new();
+    for (name, order) in [
+        ("here", ["memory:a", "memory:b"]),
+        ("there", ["memory:b", "memory:a"]),
+    ] {
+        let branch = repo.branch(name).open().perform(&operator).await?;
+        for layer in order {
+            branch
+                .transaction()
+                .assert(LayerDeclaration::new(layer.parse()?, LayerType::Branch))
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+        }
+        branch.refresh(&operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let mut replica = Replica {
+            operator: operator.clone(),
+            branch,
+            stack,
+            analyzer: Analyzer::new()?.with_policies(dialog_html::policies()),
+        };
+        replica.write(STATUS).await?;
+        replicas.push(replica);
+    }
     let (Some(mut there), Some(mut here)) = (replicas.pop(), replicas.pop()) else {
         bail!("two replicas");
     };
     here.write(r#"(assert (t:1 :todo/status "todo" :in memory:a))"#)
         .await?;
-    here.write(r#"(assert (t:1 :todo/status "done" :in memory:b))"#)
+    there
+        .write(r#"(assert (t:1 :todo/status "done" :in memory:b))"#)
         .await?;
+    here.pull(&there).await?;
     there.pull(&here).await?;
     let on_here = here.rows("(select (?t :todo/status ?s))").await?;
     let on_there = there.rows("(select (?t :todo/status ?s))").await?;
@@ -901,19 +964,27 @@ async fn two_layers_at_equal_editions_break_their_tie_alike_on_two_replicas() ->
 /// one value, the same on every replica that holds the commit.
 #[dialog_common::test]
 async fn an_induce_head_writing_several_values_of_one_cell_lands_one() -> Result<()> {
-    let mut here = Replica::open(
-        r#"
+    let text = r#"
 (claim (:board/score* integer) :app.board/score)
 (claim (:board/best integer) :app.board/best)
 (command (:board/pick {:board entity}) :app.board/pick)
 (induce {:when   #{(_ :board/pick {:board ?b}) (?b :board/score* ?x)}
          :assert #{(?b :board/best ?x)}})
 (assert (b:1 :board/score* 1))
-(assert (b:1 :board/score* 3))"#,
-    )
-    .await?;
+(assert (b:1 :board/score* 3))"#;
+    let mut replicas = Replica::open_many(&["here", "there"], text).await?;
+    let (Some(mut there), Some(mut here)) = (replicas.pop(), replicas.pop()) else {
+        bail!("two replicas");
+    };
+    // Each replica picks on its own, unsynced: the commit's election of
+    // the two writes, the greater value hash at one version, is the same
+    // on both, and lands 3.
     here.write("(:board/pick {:board b:1})").await?;
-    let rows = here.rows("(select (b:1 :board/best ?x))").await?;
-    assert_eq!(rows.len(), 1, "one value: {rows:?}");
+    there.write("(:board/pick {:board b:1})").await?;
+    let landed = ["(app.board b:1 best: 3)"];
+    assert_eq!(here.rows("(select (b:1 :board/best ?x))").await?, landed);
+    assert_eq!(there.rows("(select (b:1 :board/best ?x))").await?, landed);
+    there.pull(&here).await?;
+    assert_eq!(there.rows("(select (b:1 :board/best ?x))").await?, landed);
     Ok(())
 }
