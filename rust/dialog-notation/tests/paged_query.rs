@@ -226,17 +226,57 @@ async fn it_moves_the_window_the_renderer_keeps_and_stays_live() -> Result<()> {
     Ok(())
 }
 
-// The bounds were the query's own parameters, given by the one who asks,
-// `(select (list/span list:todos from: "b" to: "d" is: ?k))` answering
-// the keys "b" and "c" (spike finding 2). Parameters no premise binds
-// went with `query` (2026-12-13). Its port, bounds read from the
-// window's `session:` facts, `(concept (?w :list/span* {:key ?k}) (?w
-// :window/list ?l :window/from ?lo :window/to ?hi) (?l :list/item* {?k
-// ?r}) (?lo <= ?k) (?k < ?hi))` asked `(select (window:1 :list/span*
-// {:key ?k}))`, answers nothing: a concept reading a keyed collection
-// that a `deduce` concludes, `(?l :list/item* {?k ?r})`, answers none of
-// its entries, though a select and a view read them. It is left out
-// until a concept reads them.
+/// The bounds read from the window's `session:` facts by a concept of
+/// its span (spike finding 2): the keys of the members of the window's
+/// list in its range, which a `deduce` concludes. The bounds were the
+/// query's own parameters, `(select (list/span list:todos from: "b" to:
+/// "d" is: ?k))`; parameters no premise binds went with `query`
+/// (2026-12-13), and the window holds them. Moving the window moves the
+/// span.
+#[dialog_common::test]
+async fn it_takes_bounds_from_the_windows_session_facts() -> Result<()> {
+    let mut notebook = opened().await?;
+    write(
+        &mut notebook,
+        r#"(concept (?w :list/span* {:key ?k})
+             (?w :window/list ?l :window/from ?lo :window/to ?hi)
+             (?l :list/item* {?k ?r})
+             (?lo <= ?k)
+             (?k < ?hi))"#,
+    )
+    .await?;
+    let (span, diagnostics) = notebook
+        .submit("(select (?w :list/span* {:key ?k}))")
+        .await?;
+    anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert_eq!(
+        span,
+        [
+            r#"(concept.list window:1 span: {:key "b"})"#,
+            r#"(concept.list window:1 span: {:key "c"})"#,
+            r#"(concept.list window:2 span: {:key "0020"})"#,
+            r#"(concept.list window:2 span: {:key "0030"})"#,
+        ]
+    );
+
+    write(
+        &mut notebook,
+        r#"(assert (window:1 :window/list list:todos :window/from "c" :window/to "e"))"#,
+    )
+    .await?;
+    let (span, diagnostics) = notebook
+        .submit("(select (window:1 :list/span* {:key ?k}))")
+        .await?;
+    anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert_eq!(
+        span,
+        [
+            r#"(concept.list window:1 span: {:key "c"})"#,
+            r#"(concept.list window:1 span: {:key "d"})"#,
+        ]
+    );
+    Ok(())
+}
 
 /// The window kept in the stack's `session:` layer, which never syncs.
 /// The renderer writes its bounds with notation, through the stack: the
