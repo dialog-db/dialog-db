@@ -280,6 +280,12 @@ async fn it_shows_the_least_value_of_a_hole_the_rows_key_does_not_settle() -> Re
         "todo:1 {name: Errands, title: Buy milk}\n",
         "the least name is shown still"
     );
+    write(&mut notebook, r#"(assert (list list:3 name: "Chores"))"#).await?;
+    assert_eq!(
+        receiver.step(&mut watched, &notebook).await?,
+        "todo:1 {name: Chores, title: Buy milk}\n",
+        "a name less than the shown one is shown in its place"
+    );
     Ok(())
 }
 

@@ -677,7 +677,7 @@ impl Shaped {
     ) -> Result<super::leveled::Leveled, crate::live::LiveError> {
         let entity = entity.or(self.constant());
         let lowered = super::lower::Lowered::all(self.layered(), self.lines(), entity)?;
-        super::leveled::Leveled::over(live, &self.name, lowered)
+        super::leveled::Leveled::over(live, &self.name, lowered, true)
     }
 
     /// A host that folds the edits of its mount into its value.

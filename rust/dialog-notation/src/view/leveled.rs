@@ -84,6 +84,13 @@ struct Kept {
     /// What the chain holds, where it shares levels: what a row of a
     /// shared level that goes had under it.
     held: Option<LevelReplica>,
+    /// Whether the check determined every hole of its rows, as it does a
+    /// shape's: a hole holding several values is then a divergence from
+    /// what a select reads, which a debug build reports.
+    determined: bool,
+    /// For each level, the holes its rows are ordered by: a member under
+    /// two keys of one collection holds both, and stands at the least.
+    order: Vec<Vec<String>>,
 }
 
 /// A view's chains, each kept by a level subscription.
@@ -104,14 +111,22 @@ impl Leveled {
             }));
         }
         let lowered = Lowered::all(plan.layered(), lines(plan)?, entity)?;
-        Self::over(live, &plan.name, lowered)
+        Self::over(live, &plan.name, lowered, false)
     }
 
     /// The chains `lowered` names, each kept over `live` as
     /// [`new`](Self::new) keeps a plan's: what any structure whose
     /// levels are laid out as lines is kept by, a plan's or a shape's
     /// ([`Shaped`](super::shape::Shaped)).
-    pub(crate) fn over(live: &Live, view: &str, lowered: Vec<Lowered>) -> Result<Self, LiveError> {
+    ///
+    /// `determined` says the check determined every hole, as it does a
+    /// shape's ([`Kept::one`]).
+    pub(crate) fn over(
+        live: &Live,
+        view: &str,
+        lowered: Vec<Lowered>,
+        determined: bool,
+    ) -> Result<Self, LiveError> {
         let mut chains = Vec::new();
         let mut kept = Vec::new();
         for Lowered {
@@ -137,6 +152,8 @@ impl Leveled {
                 standing,
                 said: false,
                 held: None,
+                determined,
+                order: line.chain.order.clone(),
             });
             chains.push(line.chain);
         }
@@ -392,7 +409,14 @@ impl Kept {
         for hole in &self.levels[depth].holes {
             match folded.get(&column(&hole.field)) {
                 Some(value) => {
-                    holes.insert(hole.field.clone(), self.one(&hole.field, value.as_ref())?);
+                    let order = self
+                        .order
+                        .get(depth)
+                        .is_some_and(|order| order.contains(&hole.field));
+                    holes.insert(
+                        hole.field.clone(),
+                        self.one(&hole.field, value.as_ref(), order)?,
+                    );
                 }
                 None if !only_changed => {
                     holes.insert(hole.field.clone(), Self::keyed(&hole.field, own, parents));
@@ -404,14 +428,25 @@ impl Kept {
     }
 
     /// The one value a hole's distinct values are: none for none, and of
-    /// several the least, as the mount orders values. A row's identity
-    /// leaves each value it shows one value, and the check refuses a
-    /// root that shows a value its subject does not determine; what is
-    /// left to meet several is data no check sees: a member under two
-    /// keys of one collection, which stands at its least key, or what
-    /// two replicas wrote. Data never fails a subscription, so the same
-    /// value is shown on every replica and nothing is refused.
-    fn one(&self, hole: &str, values: Option<&Value>) -> Result<Option<Value>, LowerError> {
+    /// several the least, as the mount orders values. A hole the rows are
+    /// `ordered` by may hold several: a member under two keys of one
+    /// collection stands at its least key, on every replica alike.
+    ///
+    /// Under a shape the check determines every other hole from the row's
+    /// identity by what the engine elects (a cardinality-one read, a
+    /// formula of determined inputs, an equality), so the fold holds one
+    /// value, the one a select reads: what two replicas wrote to a cardinality-one claim is elected before it is
+    /// folded. Several there would show a value a select may not, so a
+    /// debug build fails on it, and a release build shows the least, the
+    /// same on every replica, rather than fail a subscription on data. A
+    /// plan's chains (`Live::watch_plan`) are not determined, and show
+    /// the least by design.
+    fn one(
+        &self,
+        hole: &str,
+        values: Option<&Value>,
+        ordered: bool,
+    ) -> Result<Option<Value>, LowerError> {
         let Some(values) = values else {
             return Ok(None);
         };
@@ -419,6 +454,11 @@ impl Kept {
             .ok()
             .flatten()
             .ok_or_else(|| LowerError::Held(format!("?{hole} is folded to {values:?}, no list")))?;
+        debug_assert!(
+            !self.determined || ordered || items.len() <= 1,
+            "?{hole} holds {} values under a shape the check determined: {items:?}",
+            items.len()
+        );
         Ok(items
             .into_iter()
             .min_by_key(|value| RowKey::new([(hole, Some(value.clone()))])))
