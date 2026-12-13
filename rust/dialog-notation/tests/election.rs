@@ -683,6 +683,92 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
     Ok(())
 }
 
+/// A read electing in its term, `(?b :board/score* (max ?x))`, asked by
+/// a select or read by a rule or a concept rather than a view (V1,
+/// 043dd7687): one value a subject, the greatest or the least of the
+/// relation's values of it, starred or not, the subject a constant or
+/// in the answer. Before 043dd7687 each of these was refused at the
+/// check, `Error::Refused` "(max …) is a fold, and stands only in a
+/// field of a head that derives", so no query the check accepted
+/// answers otherwise now. A read of no subject, `(_ :board/score* (max
+/// ?x))`, is refused as the same read with no election is: a select
+/// reports each row of an entity, so it takes no global greatest.
+#[dialog_common::test]
+async fn a_read_electing_in_its_term_answers_one_value_a_subject_outside_a_view() -> Result<()> {
+    let replica = Replica::open(
+        r#"(claim (:board/score* integer) :app.board/score)
+(claim (:board/level integer) :app.board/level)
+(claim (:board/high {:best integer}) :app.board/high)
+(claim (:board/low {:best integer}) :app.board/low)
+(concept (?b :board/peak {:best ?x}) (?b :board/score* (max ?x)))
+(rule (?b :board/high {:best ?x}) (?b :board/score* (max ?x)))
+(rule (?b :board/low {:best ?x}) (?b :board/score* (min ?x)))
+(assert (b:1 :board/score* 1))
+(assert (b:1 :board/score* 3))
+(assert (b:2 :board/score* 2))
+(assert (b:2 :board/score* 5))
+(assert (b:1 :board/level 4))
+(assert (b:2 :board/level 7))"#,
+    )
+    .await?;
+    for (select, answered) in [
+        (
+            "(select (b:1 :board/score* (max ?x)))",
+            vec!["(app.board b:1 score: 3)"],
+        ),
+        (
+            "(select (?b :board/score* (max ?x)))",
+            vec!["(app.board b:1 score: 3)", "(app.board b:2 score: 5)"],
+        ),
+        (
+            "(select (?b :board/score* (min ?x)))",
+            vec!["(app.board b:1 score: 1)", "(app.board b:2 score: 2)"],
+        ),
+        // An unstarred claim holds one value a subject: electing it
+        // answers that value.
+        (
+            "(select (?b :board/level (max ?x)))",
+            vec!["(app.board b:1 level: 4)", "(app.board b:2 level: 7)"],
+        ),
+        (
+            "(select (?b :board/high {:best ?y}))",
+            vec![
+                "(app.board b:1 high: {:best 3})",
+                "(app.board b:2 high: {:best 5})",
+            ],
+        ),
+        (
+            "(select (?b :board/low {:best ?y}))",
+            vec![
+                "(app.board b:1 low: {:best 1})",
+                "(app.board b:2 low: {:best 2})",
+            ],
+        ),
+        (
+            "(select (?b :board/peak {:best ?y}))",
+            vec![
+                "(concept.board b:1 peak: {:best 3})",
+                "(concept.board b:2 peak: {:best 5})",
+            ],
+        ),
+    ] {
+        assert_eq!(replica.rows(select).await?, answered, "{select}");
+    }
+    for select in [
+        "(select (_ :board/score* (max ?x)))",
+        "(select (_ :board/score* ?x))",
+    ] {
+        let refused = refusal(&format!(
+            "(claim (:board/score* integer) :app.board/score)\n{select}"
+        ))?;
+        assert!(
+            matches!(&refused, Some(Error::Refused(why)) if why.contains("reported of no entity")),
+            "{select}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
 /// Starred claim: a collection, every value kept; one row a value, the
 /// value part of the row's identity. A root that shows it is refused at
 /// the check.

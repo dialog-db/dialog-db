@@ -106,6 +106,16 @@ What this changes for you:
   `ShapeError::Undetermined`: the read kept the election as a fold
   inside its term instead of electing. It now elects, and a subscription keeps the
   elected value as the facts change.
+- Outside a view the same read was refused at the check, as
+  `Error::Refused` ("(max …) is a fold, and stands only in a field of
+  a head that derives"): `(select (?b :board/score* (max ?x)))`, the
+  subject a constant or in the answer, and a rule's or a concept's
+  premise `(?b :board/score* (max ?x))`. Each now answers one row a
+  subject, `(app.board b:1 score: 3)` for scores 1 and 3. No query the
+  check accepted before answers otherwise. A read of no subject,
+  `(select (_ :board/score* (max ?x)))`, is still refused, as the same
+  read with no election is (`election.rs`
+  `a_read_electing_in_its_term_answers_one_value_a_subject_outside_a_view`).
 - The `ShapeError::Undetermined` message names this remedy first.
 
 Why: an election in a read term is how an author conforms a relation
