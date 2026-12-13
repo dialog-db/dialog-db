@@ -532,8 +532,18 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             .and_then(|operand| operand.items.first())
             .is_some_and(is_fact);
         if agreed_head && matches!(tree.applies(), Some("concept" | "rule")) {
+            // One whose equalities are all it holds, `(?layer = :memory)`
+            // beside an `unless`, keeps them: they are what must hold.
+            let holds = |tree: &Syntax| {
+                tree.operand().is_some_and(|operand| {
+                    operand.items[1..]
+                        .iter()
+                        .any(|premise| premise.applies() != Some("unless"))
+                })
+            };
             match crate::expand::closure::closed_definition(tree) {
-                Ok(closed) => *tree = closed,
+                Ok(closed) if holds(&closed) || !holds(tree) => *tree = closed,
+                Ok(_) => {}
                 Err(error) => refused.push((at, (Vec::new(), error))),
             }
         }
