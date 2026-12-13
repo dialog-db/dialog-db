@@ -1776,18 +1776,18 @@ async fn a_starred_concept_discriminated_by_a_head_constant_narrows_to_it() -> R
     Ok(())
 }
 
-/// What an unstarred concept discriminated by a head constant answers
-/// TODAY, pinned so that a change is seen: it elects one whole record
-/// a subject, the newest, and then narrows to the constant a read gives.
-/// A subject whose draft card is older and whose published card is
+/// An unstarred concept discriminated by a head constant holds one
+/// record a subject: its definitions are alternatives, one elected whole,
+/// the newest, and every read sees that record, narrowed by what the read
+/// gives (the maintainer, 2026-12-13; `design/notation-integration.md`,
+/// A1). A subject whose draft card is older and whose published card is
 /// newer answers nothing to a `{:kind :draft}` read, its published card
 /// to a `{:kind :published}` read, and the published card alone to a
-/// read leaving the kind free. Whether a read giving the constant should
-/// narrow first and then elect (answering the draft) is the maintainer's
-/// decision, awaited (`design/notation-integration.md`, A1, calls table);
-/// this test changes with it.
+/// read leaving the kind free. Alternatives that must all be visible are
+/// a starred relation
+/// (`a_starred_concept_discriminated_by_a_head_constant_narrows_to_it`).
 #[dialog_common::test]
-async fn an_unstarred_concept_discriminated_by_a_head_constant_elects_then_narrows_today()
+async fn an_unstarred_concept_discriminated_by_a_head_constant_elects_then_narrows()
 -> Result<()> {
     let mut replica = Replica::open(
         r#"
