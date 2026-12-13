@@ -335,17 +335,18 @@ async fn it_shows_an_overlay_write_in_the_next_frame() -> Result<()> {
 }
 
 /// A view a page reads for the entity the page is at, `(?d :doc/ui …)`
-/// with `?d` the site's: going to another document is another instance
-/// of the read view, its row removed and the other's inserted, not the
-/// one row given the other's values, which an element reading its state
-/// when it is made would show stale; and never a move, its key being
-/// another.
+/// with `?d` the site's. `:site/at` is one a subject, so `?d` is
+/// determined by the site, and the page's root is one row a site:
+/// "The root is one per subject: its identity is the subject"
+/// (`design/views/differential-subscriptions.md` §3.1). Going to another
+/// document is then a `set` of that row's holes, the same elements
+/// kept, not a remove of one instance and an insert of another. What
+/// that keeps of the document left, typed text in a focused input, is
+/// `dialog-html`'s browser test
+/// `it_keeps_what_was_typed_for_one_document_when_the_site_goes_to_another`
+/// (a spec question of 2026-12-13).
 #[dialog_common::test]
-#[ignore = "spec question: the page's root is one row a site, and the view it reads is a call \
-            of its rule whose subject the site's `:site/at` determines, so going to another \
-            document is a `set` of the root's holes, not a remove of one instance and an \
-            insert of another"]
-async fn it_draws_a_view_called_for_another_entity_as_another_row() -> Result<()> {
+async fn it_sets_the_page_of_a_site_gone_to_another_document() -> Result<()> {
     const PAGE: &str = r#"
         (claim (:site/at entity) :xyz.site/at)
         (claim (:doc/title text) :xyz.doc/title)
@@ -381,12 +382,7 @@ async fn it_draws_a_view_called_for_another_entity_as_another_row() -> Result<()
         .iter()
         .map(|line| line.split_whitespace().next().unwrap_or_default())
         .collect();
-    assert_eq!(
-        edits,
-        ["remove", "insert"],
-        "{:?}",
-        &receiver.log.lines()[before..]
-    );
+    assert_eq!(edits, ["set"], "{:?}", &receiver.log.lines()[before..]);
     Ok(())
 }
 

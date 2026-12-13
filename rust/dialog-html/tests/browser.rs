@@ -300,6 +300,93 @@ fn it_sets_an_inputs_value_unless_someone_is_typing_in_it() -> Result<(), JsValu
     Ok(())
 }
 
+/// A site's page reads the view of the document the site is at, `(?s
+/// :site/at ?d) (?d :doc/ui {:html ?ui})`. `?d` is determined by the site
+/// (`:site/at` is one a subject), so the page's root is one row a site
+/// (`design/views/differential-subscriptions.md` §3.1, "The root is one
+/// per subject: its identity is the subject"), and going to another
+/// document is a `set` of that row's holes, the same elements kept. What
+/// a person typed into an input of the document they left, and is still
+/// in, stays in the input now showing the other document: the hazard of
+/// that rule, kept here as it stands (a spec question of 2026-12-13).
+#[wasm_bindgen_test]
+fn it_keeps_what_was_typed_for_one_document_when_the_site_goes_to_another() -> Result<(), JsValue> {
+    let places = places_of(
+        r#"
+        (claim (:site/at entity) :xyz.site/at)
+        (claim (:doc/title text) :xyz.doc/title)
+        (claim (:doc/ui {:html any}) :xyz.doc/ui)
+        (claim (:site/page {:html any}) :xyz.site/page)
+        (view (?d :doc/ui {:html ?v})
+          (?d :doc/title ?t)
+          (?v = [:article [:input {:value ?t}]]))
+        (view (?s :site/page {:html ?p})
+          (?s :site/at ?d)
+          (?d :doc/ui {:html ?ui})
+          (?p = [:main ?ui]))"#,
+        "(select (?s :site/page {:html ?p}))",
+    )?;
+    let [chain] = places.chains() else {
+        return Err(failed(format!("one chain: {:?}", places.chains())));
+    };
+    let chain = chain.id.clone();
+    let page = places.get(&chain, 0).ok_or("the page")?.clone();
+    let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or("a document")?;
+    let root = document.create_element("div")?;
+    document.body().ok_or("a body")?.append_child(&root)?;
+    let host = BrowserHost::new(root.clone(), || {}).map_err(failed)?;
+    let mut html = HtmlMount::new(host, places).map_err(failed)?;
+    let edits = mount
+        .apply(vec![Broadcast::Snapshot(LevelSnapshot {
+            chain: chain.clone(),
+            generation: 0,
+            lineage: None,
+            rows: vec![row(&page, "site:1", "One", vec![])],
+        })])
+        .map_err(failed)?;
+    html.apply(&edits).map_err(failed)?;
+    let input: HtmlInputElement = root
+        .query_selector("input")?
+        .ok_or("the document's input")?
+        .dyn_into()?;
+    assert_eq!(input.value(), "One");
+    input.focus()?;
+    input.set_value("typed for One");
+
+    let holes: Holes = page
+        .holes
+        .iter()
+        .map(|hole| (hole.field.clone(), Some(Value::String("Two".into()))))
+        .collect();
+    let edits = mount
+        .apply(vec![Broadcast::Batch(LevelBatch {
+            chain: chain.clone(),
+            from: 0,
+            to: 1,
+            from_lineage: None,
+            lineage: None,
+            changes: vec![LevelChange::Changed {
+                parents: vec![],
+                key: key("site:1"),
+                holes,
+            }],
+        })])
+        .map_err(failed)?;
+    html.apply(&edits).map_err(failed)?;
+    let now: HtmlInputElement = root
+        .query_selector("input")?
+        .ok_or("the document's input")?
+        .dyn_into()?;
+    assert!(now.is_same_node(Some(&input)), "the same input, set");
+    assert_eq!(input.get_attribute("value").as_deref(), Some("Two"));
+    assert_eq!(input.value(), "typed for One", "what was typed stays");
+    root.remove();
+    Ok(())
+}
+
 /// An attribute the element or the page set on itself is its own: a Set
 /// of the view's attributes leaves it, as a custom element that marks
 /// itself keeps its mark when the view's title changes.
