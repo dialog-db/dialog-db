@@ -323,6 +323,57 @@ fn malformed(tree: &Syntax) -> Option<(&Syntax, String)> {
     None
 }
 
+/// The first spelling in `tree` the design records and this release
+/// does not build, and what it is ([`Error::Unbuilt`]): a ranked
+/// sentinel, an application of a list of values to a variable,
+/// `([:draft :published] ?state)` (A2); and a layer elected by a variant
+/// of its own, `:in (max ?layer)` or `:in (min ?layer)`. What is quoted
+/// is not a form.
+fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
+    let mut open = vec![tree];
+    while let Some(part) = open.pop() {
+        let Syntax::Application(operator, operand) = part else {
+            match part {
+                Syntax::Map(entries) => {
+                    for (key, value) in entries.iter().rev() {
+                        open.push(value);
+                        open.push(key);
+                    }
+                }
+                Syntax::Tuple(items) => open.extend(items.iter().rev()),
+                _ => {}
+            }
+            continue;
+        };
+        if part.applies() == Some(QUOTE) {
+            continue;
+        }
+        if matches!(&**operator, Syntax::Tuple(_)) {
+            return Some((
+                part,
+                "a ranked sentinel, an election by the order of a list of values (A2)",
+            ));
+        }
+        let elected = |layer: &&Syntax| matches!(layer.applies(), Some("max" | "min"));
+        let after_in = operand
+            .items
+            .windows(2)
+            .find(|pair| pair[0].to_string() == ":in" && elected(&&pair[1]))
+            .map(|pair| &pair[1]);
+        if let Some(layer) = operand.terms.get("in").filter(elected).or(after_in) {
+            return Some((
+                layer,
+                "a layer elected by a variant of its own; read the layer bare for the value \
+                 elected across layers, or bind it by another premise",
+            ));
+        }
+        open.push(operator);
+        open.extend(operand.terms.values().rev());
+        open.extend(operand.items.iter().rev());
+    }
+    None
+}
+
 /// The first `(collect ?x)` in `tree` as written: the marker of what a
 /// read gathers before it was `distinct`. Only its shape, one part and
 /// no label: `collect` as a name is refused as one of the notation's own
@@ -2224,6 +2275,17 @@ impl Expander {
             let mut failed = Vec::new();
             for at in pending {
                 let tree = &trees[at];
+                // A spelling the design records and this release does
+                // not build is refused as that, before anything reads it
+                // as something else.
+                if let Some((part, what)) = as_written.get(at).and_then(unbuilt) {
+                    let error = Error::Unbuilt(part.to_string(), what.into());
+                    refused.insert(
+                        at,
+                        Diagnostic::refused(Some(part.clone()), vec![Segment::Item(at)], error),
+                    );
+                    continue;
+                }
                 // A claim declares, and gives no rule; a tree refused
                 // as its relations were read is refused as it was.
                 if let Some(refusal) = relations.refused.get(&at) {

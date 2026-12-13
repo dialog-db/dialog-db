@@ -442,7 +442,7 @@ async fn a_field_elected_by_its_greatest_value_is_one_record_a_subject() -> Resu
 (rule (?t :todo/view {:html [:p ?title]}) (?t :todo/title ?title :in (max ?layer)))"#,
     )?;
     assert!(
-        matches!(&refused, Some(Error::Refused(_))),
+        matches!(&refused, Some(Error::Unbuilt(_, what)) if what.contains("layer")),
         "`:in (max ?layer)` is not built: {refused:?}"
     );
     Ok(())
@@ -763,10 +763,13 @@ async fn an_optional_read_of_one_value_a_subject_is_determined() -> Result<()> {
 
 /// A view's relation holds one page a subject: a starred view is refused
 /// at the check, `Error::StarredView` (the maintainer, 2026-12-13). A tree
-/// a subject holds several of is a concept whose head holds it, which
-/// runs on the same shape machinery as a view, a repeat and all, through
-/// select and subscribe, unstarred or starred: all `view` adds is the
-/// page's reading of its markup.
+/// a subject holds several of is a concept whose head holds it. Unstarred,
+/// it runs on the same shape machinery as a view, a repeat and all,
+/// through select and subscribe: all `view` adds is the page's reading of
+/// its markup. Starred, with no repeat inside, each match derives one
+/// tree, read by select as any starred concept's record is; no shape is
+/// kept for it, so a select of it is answered once and is not a
+/// subscription.
 #[dialog_common::test]
 async fn a_view_holds_one_page_and_a_tree_head_follows_the_star() -> Result<()> {
     let refused = refusal(
@@ -799,5 +802,79 @@ async fn a_view_holds_one_page_and_a_tree_head_follows_the_star() -> Result<()> 
         replica.rows("(select (b:1 :board/tree ?v))").await?,
         [format!("(app.board b:1 tree: {tree})")]
     );
+
+    // Starred: a concept whose head holds a tree, one a tag, read by
+    // select.
+    let starred = Replica::open(
+        r#"
+(claim (:board/name text) :app.board/name)
+(claim (:board/tag* text) :app.board/tag)
+(concept (?b :board/chips* {:tag ?g :html [:span ?g]})
+  (?b :board/name _)
+  (?b :board/tag* ?g))
+(assert (b:1 :board/name "Home"))
+(assert (b:1 :board/tag* "x"))
+(assert (b:1 :board/tag* "y"))"#,
+    )
+    .await?;
+    let rows = starred
+        .rows("(select (b:1 :board/chips* {:tag ?g :html ?h}))")
+        .await?;
+    assert_eq!(rows.len(), 2, "a tree a tag: {rows:?}");
+    assert!(
+        rows[0].contains(r#"[:span "x"]"#) && rows[1].contains(r#"[:span "y"]"#),
+        "{rows:?}"
+    );
+    assert!(
+        starred.watch("(select (b:1 :board/chips* ?v))").is_err(),
+        "a starred tree head keeps no shape to subscribe to"
+    );
+    Ok(())
+}
+
+/// Two layers holding one subject's unstarred claim at equal editions,
+/// each at its first, break their tie the same way on two replicas that
+/// hold those layers: the election folds the claims by their standing and
+/// then the hash of the value, in any order, so a replica reading the
+/// same layers elects the same value.
+#[dialog_common::test]
+async fn two_layers_at_equal_editions_break_their_tie_alike_on_two_replicas() -> Result<()> {
+    let mut replicas = Replica::open_many(&["here", "there"], STATUS).await?;
+    let (Some(mut there), Some(mut here)) = (replicas.pop(), replicas.pop()) else {
+        bail!("two replicas");
+    };
+    here.write(r#"(assert (t:1 :todo/status "todo" :in memory:a))"#)
+        .await?;
+    here.write(r#"(assert (t:1 :todo/status "done" :in memory:b))"#)
+        .await?;
+    there.pull(&here).await?;
+    let on_here = here.rows("(select (?t :todo/status ?s))").await?;
+    let on_there = there.rows("(select (?t :todo/status ?s))").await?;
+    assert_eq!(on_here.len(), 1, "one value a subject: {on_here:?}");
+    assert_eq!(on_here, on_there, "one winner on both replicas");
+    Ok(())
+}
+
+/// No implicit winner applies to a deduction's head, which is read; an
+/// `induce`'s head writes, once a match, and is not refused for a value
+/// its body leaves several of: two matches writing one unstarred cell in
+/// one commit are settled by that commit's election, so the cell holds
+/// one value, the same on every replica that holds the commit.
+#[dialog_common::test]
+async fn an_induce_head_writing_several_values_of_one_cell_lands_one() -> Result<()> {
+    let mut here = Replica::open(
+        r#"
+(claim (:board/score* integer) :app.board/score)
+(claim (:board/best integer) :app.board/best)
+(command (:board/pick {:board entity}) :app.board/pick)
+(induce {:when   #{(_ :board/pick {:board ?b}) (?b :board/score* ?x)}
+         :assert #{(?b :board/best ?x)}})
+(assert (b:1 :board/score* 1))
+(assert (b:1 :board/score* 3))"#,
+    )
+    .await?;
+    here.write("(:board/pick {:board b:1})").await?;
+    let rows = here.rows("(select (b:1 :board/best ?x))").await?;
+    assert_eq!(rows.len(), 1, "one value: {rows:?}");
     Ok(())
 }

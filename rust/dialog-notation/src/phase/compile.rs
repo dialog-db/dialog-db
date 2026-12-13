@@ -184,7 +184,10 @@ fn one_layer(
 /// [`ShapeError::Undetermined`](crate::view::shape::ShapeError), as it is
 /// for a view, which is such a rule. Its candidates would be several
 /// winners of one definition, where the author meant one: an election or
-/// an aggregate in the head says which.
+/// an aggregate in the head says which. An `induce`'s head is not asked
+/// this: it writes, once a match, and two writes of one cell in one
+/// commit are settled by that commit's election, the same on every
+/// replica.
 fn singular(
     definition: &Definition,
     functional: &std::collections::BTreeSet<String>,
@@ -299,6 +302,12 @@ fn shaped(
     let The::Attribute(relation) = &fact.the else {
         return Ok(None);
     };
+    // A starred head holds many values a subject, each a match: with no
+    // repeat inside it, its value is the record each match derives, read
+    // as any starred concept's is, and no shape is kept for it.
+    if fact.selector != Selector::One && repeated(&fact.is).is_none() {
+        return Ok(None);
+    }
     let mut keys = Keys::default();
     let mut premises = Vec::new();
     for premise in &definition.when {

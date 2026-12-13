@@ -169,8 +169,9 @@ What this changes for you:
   :many` on a record they meant as one a subject (a view's markup, a
   concept's record) drop it, and a view's head then writes through
   `claim/one`.
-- Breaking: a rule head of a relation holding one value a subject, a
-  concept's or a plain rule's as much as a view's, that shows a value
+- Breaking: a deduction's head of a relation holding one value a
+  subject, a concept's or a plain rule's as much as a view's, that shows
+  a value
   its body leaves several of for one subject, a starred or `:many`
   relation's, a formula's over such a value, or a blank subject's, is
   refused at check as `ShapeError::Undetermined`, naming the remedies
@@ -178,9 +179,21 @@ What this changes for you:
   place; a read of a relation holding one value a subject; or a repeat,
   `(... ?x)`, a row of each. `(min ?x)`, `(distinct ?x)`, `(count ?x)`
   and `(list ?x by: ?k)` are not accepted in a concept's, a rule's or a
-  view's head, and the message does not name them. Before, the prelude
+  view's head, and the message does not name them. An `induce`'s head
+  is not refused for it: it writes, and two writes of one cell in one
+  commit are settled by the commit's election, the same on every
+  replica. Before, the prelude
   declared a concept's claim `:many`, so a read returned every
   candidate, and a view over it failed at poll.
+- New: `Error::Unbuilt`, refusing at check a spelling the design records
+  and this release does not build, in place of the generic refusal it
+  met before: a ranked sentinel in a concept's head, `([:draft
+  :published] ?state)` (A2), and a layer elected by a variant of its
+  own, `:in (max ?layer)`.
+- A starred concept whose head holds a tree, `(concept (?b :board/chips*
+  {:tag ?g :html [:span ?g]}) …)`, with no repeat inside, is a tree a
+  match, read by `select`. Before, it was refused as `Undetermined`. No
+  shape is kept for it, so it is not subscribed.
 - Breaking: a read of a relation holding one value a subject `:in
   ?layer` with nothing else binding the layer is refused at check,
   `Error::EveryLayer`, whatever order the premises are in: a read

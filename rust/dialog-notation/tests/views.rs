@@ -205,7 +205,7 @@ fn it_compiles_the_primitive_row_view_to_the_shape_of_the_written_one() -> Resul
              {:when   #{(_ claim/one
                           {:the :demo.grocery/item :of ?item
                            :is {:name (text ?name) :done (boolean ?done) ... _}})}
-              :assert #{(_ claim/many
+              :assert #{(_ claim/one 
                           {:the :demo.grocery/row :of ?item
                            :is {:html [:li
                                        [:input {:type "checkbox" :checked ?done
@@ -546,7 +546,7 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
                                                                   :is {:item ?item}})}]
                                             ?name])])
                     ({:relation :demo.grocery/toggle :payload {:item ?item}} entity/from ?invocation)}
-          :assert #{(_ claim/many {:the :demo.grocery/listing :of ?item :is {:html ?view}})}})"#;
+          :assert #{(_ claim/one {:the :demo.grocery/listing :of ?item :is {:html ?view}})}})"#;
     let refused = refusals(&format!("{MORE}\n{primitive}"))?;
     assert!(
         matches!(refused.as_slice(), [(_, Error::Unsupported(message))]

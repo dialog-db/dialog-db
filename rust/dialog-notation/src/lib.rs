@@ -349,6 +349,7 @@ impl Error {
             Error::Unfilled(a, b, c, d) => Error::Unfilled(a, b, c, d),
             Error::EveryLayer(relation, layer) => Error::EveryLayer(relation, layer),
             Error::StarredView(relation) => Error::StarredView(relation),
+            Error::Unbuilt(form, what) => Error::Unbuilt(say(&form), what),
             // A reserved name is what the document or the tree wrote,
             // and is shown as it wrote it.
             Error::Reserved(a) => Error::Reserved(a),
@@ -548,6 +549,14 @@ pub enum Error {
          star, or write a concept or a rule whose head holds the tree, which holds every one"
     )]
     StarredView(String),
+    /// A spelling the design records and this release does not build,
+    /// refused where it is written rather than read as something else:
+    /// the form, and what it is. A ranked sentinel in a concept's head,
+    /// `([:draft :published] ?state)` (A2 of
+    /// `design/notation-integration.md` §3), and a layer elected by a
+    /// variant of its own, `:in (max ?layer)`.
+    #[error("{0} is {1}, which is not built")]
+    Unbuilt(String, String),
     /// A read of a relation holding one value a subject `:in` a layer
     /// variable nothing else binds: the relation and the variable. A read
     /// without a star is single-valued, elected across layers or read in

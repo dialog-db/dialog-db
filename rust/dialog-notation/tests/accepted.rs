@@ -110,12 +110,16 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
             "election table: a ranked sentinel in a concept head (A2, not built)",
             r#"(concept (?d :app/card {:state ([:draft :published] ?state) :title ?t})
                  (?d :app/local-card {:state ?state :title ?t}))"#,
-            Then::Refused(|error| matches!(error, Error::Refused(_))),
+            Then::Refused(
+                |error| matches!(error, Error::Unbuilt(_, what) if what.contains("ranked")),
+            ),
         ),
         (
             "election table: `:in (max ?layer)` (not built)",
             r#"(rule (?p :app/page {:html [:p ?t]}) (?p :app/title ?t :in (max ?layer)))"#,
-            Then::Refused(|error| matches!(error, Error::Refused(_))),
+            Then::Refused(
+                |error| matches!(error, Error::Unbuilt(_, what) if what.contains("layer")),
+            ),
         ),
         (
             "a root whose holes its subject determines runs",

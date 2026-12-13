@@ -982,6 +982,7 @@ mod tests {
             Error::Unfilled(..) => "unfilled",
             Error::EveryLayer(..) => "every-layer",
             Error::StarredView(_) => "starred-view",
+            Error::Unbuilt(..) => "unbuilt",
         }
     }
 

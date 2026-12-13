@@ -389,7 +389,10 @@ fn it_refuses_a_ranked_sentinel_it_does_not_elect_by() -> Result<()> {
 (concept (?d :doc/card {:state ([:draft :published] ?state) :title ?t})
   (?d :doc/local-card {:state ?state :title ?t}))",
     )?;
-    assert!(matches!(&refused, Some(Error::Refused(_))), "{refused:?}");
+    assert!(
+        matches!(&refused, Some(Error::Unbuilt(_, what)) if what.contains("ranked")),
+        "{refused:?}"
+    );
     assert_eq!(steps, 0, "nothing is kept");
     Ok(())
 }

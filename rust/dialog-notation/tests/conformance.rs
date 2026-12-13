@@ -1520,7 +1520,7 @@ const KEYED_LEVELS: &[Level] = &[
 
 /// Each change to the keyed rows, the value the rule means after it, and
 /// its edits.
-const KEYED_STEPS: [(&str, &str, &str, &[&str]); 7] = [
+const KEYED_STEPS: [(&str, &str, &str, &[&str]); 8] = [
     (
         "two rows, the later entity at the earlier key",
         r#"(assert (app:main :app/name "main"))
@@ -1565,9 +1565,15 @@ const KEYED_STEPS: [(&str, &str, &str, &[&str]); 7] = [
         &["(move [:items (... i:2)] :after i:3)"],
     ),
     (
+        "a member put under a key below its least: it moves there, and nothing in it is set",
+        r#"(assert (app:main :app/items {"b" i:2}))"#,
+        r#"{:items [{:title "z"} {:title "a"} {:title "c"}]}"#,
+        &["(move [:items (... i:2)] :after nil)"],
+    ),
+    (
         "a row's entry taken back: the row goes",
         r#"(retract (app:main :app/items {"m" i:1}))"#,
-        r#"{:items [{:title "c"} {:title "z"}]}"#,
+        r#"{:items [{:title "z"} {:title "c"}]}"#,
         &["(remove [:items (... i:1)])"],
     ),
 ];
