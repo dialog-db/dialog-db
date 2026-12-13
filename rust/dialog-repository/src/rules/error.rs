@@ -19,9 +19,9 @@ use std::sync::LazyLock;
 use dialog_corpus::{Change, Changes, Entity, Relation, Selector, Value};
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
 use dialog_query::session::Quarantine;
-use dialog_query::{DeductiveRule, InductiveRule};
+use dialog_query::{DeductiveRule, InductiveRule, Term};
 
-use crate::placement::{declaration, refuse_layered_declarations};
+use crate::placement::{declaration, is_discovery, refuse_layered_declarations};
 use crate::placement::{is_channel, is_layer, is_session};
 use crate::rules::layer_names::{Head, Naming, each_layer_named};
 use crate::rules::source_attr;
@@ -263,6 +263,27 @@ fn refuse_layered_declaring(
         // ([`set_aside_derived`]).
         let into = match write.attribute.constant_layer() {
             Some(layer) if layer == primary => continue,
+            // A stack's own layer takes a discovery record, which opens
+            // the session layer or channel it names: refused here only
+            // where the rule alone says it is none, a constant entity
+            // with a constant type that is no discovery record. A firing
+            // writing anything else there is set aside.
+            Some(layer) if layer == crate::session_layer() => {
+                let recorded = match (&write.of, write.is.as_term()) {
+                    (Term::Constant(Value::Entity(of)), Some(Term::Constant(value))) => {
+                        Some(is_discovery(of, value))
+                    }
+                    (Term::Constant(Value::Entity(of)), _) => {
+                        Some(is_session(of) || is_channel(of))
+                    }
+                    (Term::Constant(_), _) => Some(false),
+                    _ => None,
+                };
+                if recorded != Some(false) {
+                    continue;
+                }
+                layer.to_string()
+            }
             Some(layer) => layer.to_string(),
             None => continue,
         };
@@ -369,7 +390,9 @@ pub(crate) fn set_aside_derived(
                  firing was set aside",
                 attribute()
             ));
-        } else if let Err(error) = refuse_layered_declarations(&[(layer.clone(), share.clone())]) {
+        } else if let Err(error) =
+            refuse_layered_declarations(&[(layer.clone(), share.clone())], held.is_some())
+        {
             reasons.push(format!(
                 "rule {rule} derived a declaration into {layer}, and its firing was set aside: \
                  {error}"

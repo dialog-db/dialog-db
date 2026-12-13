@@ -304,9 +304,10 @@ impl Stack {
     /// [module docs](self)). Restore it with [`OpenStack::restore`].
     ///
     /// A session layer holding nothing, no fact and no tombstone, is left
-    /// out, and so is its revision row in `session:`: a layer written and
-    /// emptied again reads as one never written, and a restore does not
-    /// create it until a dispatch writes into it again.
+    /// out, and so are its revision row and its record in `session:`: a
+    /// layer written and emptied again, or opened and never written,
+    /// reads as one never written, and a restore does not create it
+    /// until a dispatch writes into it or the host opens it again.
     pub fn backup(&self) -> Backup {
         let own = self.own();
         let revision = revision_attr();
@@ -322,8 +323,11 @@ impl Stack {
         }
         let mut own_backup = LayerBackup::of(session_layer(), own, own.settled().as_bytes());
         if !empty.is_empty() {
+            // The layer's record goes with it: it lives as long as the
+            // layer does.
+            let declared = layer_type_attr();
             own_backup.rows = without(&own_backup.rows, |of, the| {
-                empty.contains(of) && *the == revision
+                empty.contains(of) && (*the == revision || *the == declared)
             });
         }
         let mut layers = vec![own_backup];

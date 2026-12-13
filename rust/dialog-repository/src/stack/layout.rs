@@ -154,7 +154,7 @@ impl Layout {
         Self {
             primary: primary.clone(),
             profile: profile.clone(),
-            registry: Registry::new(own),
+            registry: Registry::new(own, scheduled.clone()),
             state: RwLock::new(State {
                 held,
                 ..State::default()

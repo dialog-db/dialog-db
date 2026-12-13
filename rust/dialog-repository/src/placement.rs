@@ -18,7 +18,10 @@
 //! a write with no layer named lands in the primary, a read with none
 //! reads every layer. A session layer and a channel exist by name: the
 //! first write into one creates it, and before that it reads as empty,
-//! so a name can never dangle. A name with any other scheme is no
+//! so a name can never dangle. Creating one, by a write or an open from
+//! Rust, records it in the stack's own layer in the same step,
+//! `(session:<name> dialog.layer/type session:)` or `channel:`
+//! ([`is_discovery`]), so a query can list the layers that exist. A name with any other scheme is no
 //! layer: a rule naming one is refused when it is installed
 //! ([`CommitError::UnknownLayer`]), and one bound at run time, a layer a
 //! rule's body binds, reads nothing and takes no write.
@@ -52,8 +55,11 @@
 //! made while a stack is live builds the layer at once (see
 //! [`layout`](crate::stack::layout)). A `dialog.layer/type` fact naming
 //! `session:` or `channel:`, which earlier releases wrote to declare
-//! those layers, is read as nothing: the name says what such a layer is
-//! ([`LegacyLayer`]). One a stack cannot build (a type this release does
+//! those layers, declares nothing: the name says what such a layer is.
+//! Of a layer named under that scheme it is a discovery record, which a
+//! stack keeps in its own layer and which found here creates nothing and
+//! is set aside ([`SetAsideLayer`]); of a layer named under another
+//! scheme it is listed ([`LegacyLayer`]). One a stack cannot build (a type this release does
 //! not know, a durable layer outside `memory:<name>`) is set aside and
 //! reported ([`SetAsideLayer`]). The `dialog.layer/store` declarations of
 //! earlier builds are not read either.
@@ -168,6 +174,37 @@ pub(crate) fn is_channel(layer: &Entity) -> bool {
 /// `session:<name>`.
 pub(crate) fn is_session(layer: &Entity) -> bool {
     Scheme::of(layer) == Some(Scheme::Session)
+}
+
+/// Whether a `dialog.layer/type` of `layer` with `value` is a discovery
+/// record: of a session layer, `session:`, of a channel, `channel:`, the
+/// type its name's scheme says. A stack writes one into its own layer,
+/// [`SESSION`], when it creates such a layer (see
+/// [`registry`](crate::stack::registry)); one a commit or a rule through
+/// a stack writes there opens the layer it names. It is the stack's
+/// own: it is never a declaration, and found anywhere but in a stack's
+/// own layer it declares nothing and is set aside ([`declared`]).
+pub(crate) fn is_discovery(layer: &Entity, value: &Value) -> bool {
+    match (Scheme::of(layer), value) {
+        (Some(Scheme::Session), Value::Entity(kind)) => *kind == *SESSION_LAYER,
+        (Some(Scheme::Channel), Value::Entity(kind)) => *kind == *CHANNEL_LAYER,
+        _ => false,
+    }
+}
+
+/// The layers the discovery records `share`, a write into a stack's own
+/// layer, asserts name (see [`is_discovery`]): what writing it opens.
+pub(crate) fn discovered(share: &Changes) -> Vec<Entity> {
+    let declares = layer_type_attr();
+    share
+        .iter()
+        .filter_map(|(of, the, change)| match change {
+            Change::Assert(value, _) if *the == declares && is_discovery(of, value) => {
+                Some(of.clone())
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// The `dialog.layer/type` declaration attribute: of a durable layer's
@@ -733,27 +770,53 @@ pub(crate) fn refuse_unbuildable_layers<'a>(
 /// with [`CommitError::InvalidPlacement`] before anything is settled.
 /// A retraction is not refused: a declaration already in a layer, which
 /// a rule a peer wrote may have put there, can always be taken back.
-pub(crate) fn refuse_layered_declarations(shares: &[(Entity, Changes)]) -> Result<(), CommitError> {
+///
+/// Through a stack, `stack`, a discovery record ([`is_discovery`])
+/// asserted into the stack's own layer, [`SESSION`], is not a
+/// declaration: it opens the session layer or channel it names, as
+/// creating that layer writes it. Its retraction is refused: the record
+/// lives as long as its layer, and nothing removes a layer from a live
+/// stack.
+pub(crate) fn refuse_layered_declarations(
+    shares: &[(Entity, Changes)],
+    stack: bool,
+) -> Result<(), CommitError> {
     let declares = layer_type_attr();
     let primary = memory_layer();
+    let own = session_layer();
     for (layer, share) in shares.iter().filter(|(layer, _)| *layer != primary) {
-        let declared = share
-            .iter()
-            .chain(
-                share
-                    .iter_in()
-                    .map(|(_, of, the, change)| (of, the, change)),
-            )
-            .filter(|(_, _, change)| matches!(change, Change::Assert(..)))
-            .map(|(of, the, _)| (of, the))
-            .find(|(_, the)| **the == declares);
-        if let Some((of, _)) = declared {
-            return Err(CommitError::InvalidPlacement {
-                attribute: format!("dialog.layer/type of {of}"),
-                value: format!(
-                    "written into {layer}: a layer is declared in the primary, which a stack reads"
-                ),
-            });
+        let writes = share.iter().chain(
+            share
+                .iter_in()
+                .map(|(_, of, the, change)| (of, the, change)),
+        );
+        for (of, the, change) in writes {
+            if *the != declares {
+                continue;
+            }
+            let recorded = |value: &Value| stack && *layer == own && is_discovery(of, value);
+            match change {
+                Change::Assert(value, _) if recorded(value) => {}
+                Change::Assert(..) => {
+                    return Err(CommitError::InvalidPlacement {
+                        attribute: format!("dialog.layer/type of {of}"),
+                        value: format!(
+                            "written into {layer}: a layer is declared in the primary, which a \
+                             stack reads"
+                        ),
+                    });
+                }
+                Change::Retract(value) if recorded(value) => {
+                    return Err(CommitError::InvalidPlacement {
+                        attribute: format!("dialog.layer/type of {of}"),
+                        value: format!(
+                            "retracted from {layer}: a session layer or a channel is held as long \
+                             as the stack is, and its record with it"
+                        ),
+                    });
+                }
+                Change::Retract(_) => {}
+            }
         }
     }
     Ok(())
@@ -835,8 +898,29 @@ pub(crate) fn declared(layer: &Entity, value: &Value) -> Declared {
             Ok(()) => Declared::Layer(kind),
             Err(error) => set_aside(error),
         },
-        Ok(None) => Declared::Legacy(LegacyLayer::declared(layer, value)),
+        Ok(None) => match LegacyLayer::declared(layer, value) {
+            Some(legacy) => Declared::Legacy(Some(legacy)),
+            None => Declared::Aside(recorded_aside(layer, value)),
+        },
         Err(error) => set_aside(error),
+    }
+}
+
+/// A session layer's or a channel's `dialog.layer/type`, named under
+/// the scheme its type says, read where a stack reads declarations: the
+/// discovery record a stack keeps in its own layer ([`is_discovery`]), or
+/// a declaration an earlier release stored. Found in durable data it
+/// creates nothing: the layer is the stack's own, made by a write or an
+/// open. It is set aside and reported, and is no error.
+fn recorded_aside(layer: &Entity, value: &Value) -> SetAsideLayer {
+    SetAsideLayer {
+        layer: layer.clone(),
+        declared: value.clone(),
+        reason: format!(
+            "dialog.layer/type of {layer} records a session layer or a channel, which a stack \
+             creates by a write or an open and records in its own session:, never in durable \
+             data: it creates nothing here"
+        ),
     }
 }
 
@@ -862,10 +946,15 @@ pub(crate) fn declarations(types: impl IntoIterator<Item = Fact>) -> Declaration
     let mut by_layer: Vec<(Entity, Vec<Value>)> = Vec::new();
     for fact in types {
         if let Ok(None) = scheme(&fact.of, &fact.is) {
-            if let Some(layer) = LegacyLayer::declared(&fact.of, &fact.is)
-                && !found.legacy.contains(&layer)
-            {
-                found.legacy.push(layer);
+            match LegacyLayer::declared(&fact.of, &fact.is) {
+                Some(layer) if !found.legacy.contains(&layer) => found.legacy.push(layer),
+                Some(_) => {}
+                None => {
+                    let aside = recorded_aside(&fact.of, &fact.is);
+                    if !found.aside.contains(&aside) {
+                        found.aside.push(aside);
+                    }
+                }
             }
             continue;
         }
@@ -1087,8 +1176,9 @@ mod tests {
             })
         };
         // A session layer and a channel declared under their own scheme
-        // are what their name says; one declared under another name is a
-        // legacy layer, reported with what it was declared.
+        // are what their name says, and their declaration is set aside;
+        // one declared under another name is a legacy layer, reported
+        // with what it was declared.
         let legacy_facts = [
             typed(state.as_str(), "session:")?,
             typed("channel:x", "channel:")?,
@@ -1102,7 +1192,14 @@ mod tests {
             found.built.keys().cloned().collect::<Vec<_>>(),
             vec![notes.clone()]
         );
-        assert!(found.aside.is_empty(), "{:?}", found.aside);
+        // One under its own scheme, a discovery record or what an
+        // earlier release stored, creates nothing and is set aside.
+        let aside: Vec<String> = found
+            .aside
+            .iter()
+            .map(|aside| aside.layer.to_string())
+            .collect();
+        assert_eq!(aside, vec![state.to_string(), "channel:x".to_string()]);
         let reported: Vec<(String, LegacyType)> = found
             .legacy
             .iter()
