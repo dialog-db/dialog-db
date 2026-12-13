@@ -1460,6 +1460,7 @@ fn it_refuses_a_handler_in_a_concepts_markup() -> Result<()> {
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// A user's rule about syntax that expands a premise of `unless` to
 /// nothing, `(all)`, is refused, not a panic.
 #[dialog_common::test]
