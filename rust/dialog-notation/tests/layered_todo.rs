@@ -1364,7 +1364,7 @@ async fn moved_to_two_places(there_first: bool) -> Result<Vec<(String, String)>>
         );
         assert_eq!(
             session.titles()?,
-            [wins.clone()],
+            std::slice::from_ref(&wins),
             "{name}: the layer shown higher wins"
         );
     }
@@ -1372,7 +1372,7 @@ async fn moved_to_two_places(there_first: bool) -> Result<Vec<(String, String)>>
         let branch = repo.branch(name).open().perform(&env).await?;
         let reopened = Session::open(branch, false, &env).await?;
         assert_eq!(reopened.labels()?, shown, "{name} opened again");
-        assert_eq!(reopened.titles()?, [wins.clone()]);
+        assert_eq!(reopened.titles()?, std::slice::from_ref(&wins));
     }
     let order = shown_of(&here)?;
     // Down here and Up there, each from where review is shown, each to
@@ -1675,12 +1675,12 @@ impl Replicates for Native {
 enum AtOnce {
     /// Both drag the last todo, here onto the first, there onto the
     /// second.
-    MoveOne,
+    SameTodo,
     /// Here drags the last onto the first, there the second onto the
     /// first.
-    MoveTwo,
+    TwoTodos,
     /// Here drags the last onto the first, there removes it.
-    MoveAndRemove,
+    MovedAndRemoved,
 }
 
 /// The todos A, B and C added here and pulled there, then changed on
@@ -1701,15 +1701,15 @@ async fn todos_at_once<E: Replicates>(
     here.drop_todo(&c, &a).await?;
     assert_eq!(here.todo_order()?, [c.clone(), a.clone(), b.clone()]);
     match change {
-        AtOnce::MoveOne => {
+        AtOnce::SameTodo => {
             there.drop_todo(&c, &b).await?;
             assert_eq!(there.todo_order()?, [a.clone(), c.clone(), b.clone()]);
         }
-        AtOnce::MoveTwo => {
+        AtOnce::TwoTodos => {
             there.drop_todo(&b, &a).await?;
             assert_eq!(there.todo_order()?, [b.clone(), a.clone(), c.clone()]);
         }
-        AtOnce::MoveAndRemove => {
+        AtOnce::MovedAndRemoved => {
             there.on_todo(&c, "remove", &Typed::default()).await?;
             assert_eq!(there.todo_order()?, [a.clone(), b.clone()]);
         }
@@ -1737,17 +1737,17 @@ async fn todos_at_once<E: Replicates>(
     };
     let titles: Vec<String> = order.iter().map(|item| title(item).to_string()).collect();
     match change {
-        AtOnce::MoveOne => assert!(
+        AtOnce::SameTodo => assert!(
             titles == ["C", "A", "B"] || titles == ["A", "C", "B"],
             "C once, where one of the drops put it: {titles:?}"
         ),
-        AtOnce::MoveTwo => {
+        AtOnce::TwoTodos => {
             assert_eq!(titles.last().map(String::as_str), Some("A"), "{titles:?}");
             let mut sorted = titles.clone();
             sorted.sort();
             assert_eq!(sorted, ["A", "B", "C"], "each once: {titles:?}");
         }
-        AtOnce::MoveAndRemove => {
+        AtOnce::MovedAndRemoved => {
             assert_eq!(titles, ["A", "B"], "C removed, its move shows nothing");
         }
     }
@@ -1777,8 +1777,8 @@ async fn todos_at_once_volatile(change: AtOnce, there_first: bool) -> Result<Vec
 #[dialog_common::test]
 async fn it_shows_a_todo_two_replicas_move_at_once_once() -> Result<()> {
     assert_eq!(
-        todos_at_once_volatile(AtOnce::MoveOne, false).await?,
-        todos_at_once_volatile(AtOnce::MoveOne, true).await?,
+        todos_at_once_volatile(AtOnce::SameTodo, false).await?,
+        todos_at_once_volatile(AtOnce::SameTodo, true).await?,
         "the order is the delivery's in neither"
     );
     Ok(())
@@ -1789,8 +1789,8 @@ async fn it_shows_a_todo_two_replicas_move_at_once_once() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_both_moves_of_two_todos_two_replicas_move_at_once() -> Result<()> {
     assert_eq!(
-        todos_at_once_volatile(AtOnce::MoveTwo, false).await?,
-        todos_at_once_volatile(AtOnce::MoveTwo, true).await?,
+        todos_at_once_volatile(AtOnce::TwoTodos, false).await?,
+        todos_at_once_volatile(AtOnce::TwoTodos, true).await?,
         "the order is the delivery's in neither"
     );
     Ok(())
@@ -1802,8 +1802,8 @@ async fn it_keeps_both_moves_of_two_todos_two_replicas_move_at_once() -> Result<
 #[dialog_common::test]
 async fn it_removes_a_todo_one_replica_moves_while_another_removes_it() -> Result<()> {
     assert_eq!(
-        todos_at_once_volatile(AtOnce::MoveAndRemove, false).await?,
-        todos_at_once_volatile(AtOnce::MoveAndRemove, true).await?,
+        todos_at_once_volatile(AtOnce::MovedAndRemoved, false).await?,
+        todos_at_once_volatile(AtOnce::MovedAndRemoved, true).await?,
     );
     Ok(())
 }
@@ -1817,7 +1817,7 @@ async fn it_removes_a_todo_one_replica_moves_while_another_removes_it() -> Resul
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 async fn it_converges_todos_two_replicas_change_at_once_on_a_filesystem_stack() -> Result<()> {
-    for change in [AtOnce::MoveOne, AtOnce::MoveTwo, AtOnce::MoveAndRemove] {
+    for change in [AtOnce::SameTodo, AtOnce::TwoTodos, AtOnce::MovedAndRemoved] {
         let mut shown = Vec::new();
         for there_first in [false, true] {
             let root = tempfile::tempdir()?;

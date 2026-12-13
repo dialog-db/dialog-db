@@ -2203,13 +2203,7 @@ fn assign(
             Some(key) if keyed.as_slice() == [key.to_string()] => keyed.clone(),
             Some(key)
                 if keyed.is_empty()
-                    && attributed(
-                        &key.to_string(),
-                        &parts[at].premises,
-                        &fixed,
-                        &own,
-                        functional,
-                    ) =>
+                    && attributed(key, &parts[at].premises, &fixed, &own, functional) =>
             {
                 vec![key.to_string()]
             }
