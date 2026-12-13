@@ -31,5 +31,8 @@ input[type=checkbox] { width: 1.1rem; height: 1.1rem; accent-color: #315740; cur
 .layer button { padding: .2rem .5rem; font-size: .85rem }
 .layer .edit[aria-pressed=true] { background: #315740; color: white }
 .layer[data-visible=false] .label { color: #8a948a; text-decoration: line-through }
+.layer[draggable=true] { cursor: grab }
+.layer[data-dragging=true] { opacity: .5 }
+.layer[data-over=true] { box-shadow: 0 -2px 0 #315740 }
 #refused { color: #96441d }
 @media(max-width: 700px) { .notebook > main { grid-template-columns: 1fr; gap: 1rem } .notebook > main, .notebook > header { padding: 1rem } .todo { flex-wrap: wrap } }

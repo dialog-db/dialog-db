@@ -201,7 +201,9 @@ mod native {
         tokio::spawn(async move { axum::serve(listener, routes).await.expect("serve notebook") });
         while let Some((asked, reply)) = inbox.recv().await {
             let (at, done) = match asked {
-                Ask::Since(at) => (at, Ok(Vec::new())),
+                // A page sent the stream from `Begin` has its state of
+                // the moment cleared first (`Host::begin`).
+                Ask::Since(at) => (at, host.begin(at, &env).await),
                 Ask::Fired(at, fired) => (at, host.fire(at, &fired, &env).await),
                 Ask::Notation(at, source) => (at, host.send(&source, &env).await),
             };

@@ -14,6 +14,22 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a handler may post nothing, `{:prevent-default true}`; the layered todo's layers are dragged
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (Milestone 1.5; calls table, 2026-12-13).
+
+A handler's options may leave out `:assert` where they say what the page does with the event: `:ondragover {:prevent-default true}` lets a drop land without posting a command each time the pointer moves. The layered todo's sidebar rows are dragged and dropped through six such bindings, and the drag's state, kept in `session:`, is cleared when it ends, when it lands, and when the host sends a page its stream from `Begin`.
+
+What this changes for you:
+
+- `dialog_notation::view::Event::command` is `Option<String>`: `None` for a handler that posts nothing.
+- `dialog_html::Binding` has a new field, `posts`; the applier and `browser.rs` send a `Fired` only where it is `true`. A page built against an earlier applier must take the new one.
+- New: `dialog_html::Refused::Silent`, for a `Fired` of a binding that posts nothing.
+- Options that post nothing and set no flag, `{}` or `{:prevent-default false}`, are refused at check.
+- The layered todo example's host posts `(:page/begun! {})`, where the notebook declares it, before it sends a page the stream from `Begin` (`Host::begin`).
+
+Why: a native drag needs `preventDefault` on `dragover`, which fires many times a second; posting a command each time would commit each time. Nothing a replica stores changes.
+
 ### The layered todo orders its layers and todos on positional relations
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (Milestone 1.5, item 7; calls table, 2026-12-13).

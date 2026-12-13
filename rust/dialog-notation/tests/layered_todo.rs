@@ -208,6 +208,18 @@ impl Page {
             .with_context(|| format!("no {class} with {attribute}={value}"))
     }
 
+    /// The event of `kind` that `id` binds.
+    fn bound(&self, id: u32, kind: &str) -> Result<Binding> {
+        match self.nodes.get(&id) {
+            Some(HtmlNode::Element { events, .. }) => events
+                .iter()
+                .find(|event| event.kind == kind)
+                .cloned()
+                .with_context(|| format!("{id} binds no {kind}: {events:?}")),
+            other => bail!("{id} is no element: {other:?}"),
+        }
+    }
+
     /// The one event `id` binds.
     fn binding(&self, id: u32) -> Result<Binding> {
         match self.nodes.get(&id) {
@@ -359,6 +371,19 @@ impl<'a, E: Writer> Session<'a, E> {
     /// with no `Begin`.
     async fn fire(&mut self, step: &str, id: u32, typed: &Typed) -> Result<Vec<WireOp>> {
         let binding = self.page.binding(id)?;
+        self.fire_bound(step, id, binding, typed).await
+    }
+
+    /// Fire `binding` of the element `id`, read as `typed`: what
+    /// [`fire`](Self::fire) does for an element of one event.
+    async fn fire_bound(
+        &mut self,
+        step: &str,
+        id: u32,
+        binding: Binding,
+        typed: &Typed,
+    ) -> Result<Vec<WireOp>> {
+        ensure!(binding.posts, "{step}: the page sends {binding:?} back");
         let fired = Fired {
             binding: binding.binding,
             data: binding.reads.iter().map(|read| typed.read(read)).collect(),
@@ -384,6 +409,41 @@ impl<'a, E: Writer> Session<'a, E> {
         let control = self.page.find(Some(row), class)?;
         self.fire(&format!("{class} {layer}"), control, &Typed::default())
             .await
+    }
+
+    /// Fire the event of `kind` the sidebar row of `layer` binds, as a
+    /// drag does.
+    async fn drag(&mut self, layer: &str, kind: &str) -> Result<Vec<WireOp>> {
+        let row = self.page.row("layer", "data-layer", layer)?;
+        let binding = self.page.bound(row, kind)?;
+        self.fire_bound(&format!("{kind} {layer}"), row, binding, &Typed::default())
+            .await
+    }
+
+    /// The layers the sidebar marks as dragged, and as under the pointer.
+    fn dragging(&self) -> (Vec<String>, Vec<String>) {
+        let marked = |attribute: &str| {
+            self.page
+                .all("layer")
+                .into_iter()
+                .filter(|row| self.page.attribute(*row, attribute) == Some("true"))
+                .filter_map(|row| self.page.attribute(row, "data-layer").map(String::from))
+                .collect()
+        };
+        (marked("data-dragging"), marked("data-over"))
+    }
+
+    /// What `session:` holds of a drag: the layer dragged and the one
+    /// under the pointer.
+    async fn drag_state(&mut self) -> Result<Vec<String>> {
+        let mut held = self
+            .rows("(select (cfg:sidebar :sidebar/dragging ?layer))")
+            .await?;
+        held.extend(
+            self.rows("(select (cfg:sidebar :sidebar/over ?layer))")
+                .await?,
+        );
+        Ok(held)
     }
 
     /// Fire the control of `class` in the row of the todo `item`.
@@ -1087,6 +1147,159 @@ async fn it_shows_a_layer_moved_to_two_places_at_once_once_at_the_lesser() -> Re
         .count();
     assert_eq!(at, 1, "the next move takes review off both positions");
     assert_eq!(here.labels()?, ["Base", "draft", "review", "final"]);
+    Ok(())
+}
+
+/// Base, draft and review, in that order, in a session of its own.
+async fn three_layers<'a, E: Writer>(at: &mut Session<'a, E>) -> Result<()> {
+    at.create("draft", 1.0).await?;
+    at.create("review", 2.0).await?;
+    assert_eq!(at.labels()?, ["Base", "draft", "review"]);
+    Ok(())
+}
+
+/// A drag of review onto Base, through the events a browser fires: the
+/// rows mark the layer dragged and the one under the pointer, `dragover`
+/// only prevents the default, which lets the drop land, and posts
+/// nothing, and the drop sends one command that moves review to just
+/// above Base: one `Place` of its row, which keeps its nodes, no row made
+/// or removed. The drag's state is gone from `session:` and the page.
+#[dialog_common::test]
+async fn it_moves_a_layer_dropped_on_another_in_one_place() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    three_layers(&mut at).await?;
+    let review = at.layer_nodes("memory:review")?;
+    at.drag("memory:review", "dragstart").await?;
+    at.drag("memory", "dragenter").await?;
+    assert_eq!(
+        at.dragging(),
+        (
+            vec!["memory:review".to_string()],
+            vec!["memory".to_string()]
+        )
+    );
+    let base = at.page.row("layer", "data-layer", "memory")?;
+    let over = at.page.bound(base, "dragover")?;
+    ensure!(
+        !over.posts && over.prevent_default && over.reads.is_empty(),
+        "dragover prevents the default and posts nothing: {over:?}"
+    );
+    let ops = at.drag("memory", "drop").await?;
+    let counted = count(&ops);
+    ensure!(
+        counted.place == 1 && counted.create == 0 && counted.remove == 0,
+        "the drop places one row: {counted}"
+    );
+    assert_eq!(at.labels()?, ["Base", "review", "draft"]);
+    assert_eq!(at.layer_nodes("memory:review")?, review, "the row it was");
+    let ranks = at.ranks().await?;
+    assert_eq!(ranks.len(), 3, "each layer at one position: {ranks:?}");
+    assert_eq!(at.dragging(), (Vec::new(), Vec::new()));
+    assert!(at.drag_state().await?.is_empty(), "session: holds no drag");
+    Ok(())
+}
+
+/// A drop on the dragged layer itself, or on the layer just below it,
+/// is where the layer would go: no row moves and no position is
+/// written, and the drag's state is cleared as for any drop. A drag
+/// ended with no drop, a cancel, moves nothing and clears it too.
+#[dialog_common::test]
+async fn it_moves_nothing_for_a_drop_where_the_layer_stands_or_a_cancel() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    three_layers(&mut at).await?;
+    let ranks = at.ranks().await?;
+    for onto in ["memory:review", "memory:draft"] {
+        at.drag("memory:review", "dragstart").await?;
+        let ops = at.drag(onto, "drop").await?;
+        let counted = count(&ops);
+        ensure!(
+            counted.place == 0 && counted.create == 0 && counted.remove == 0,
+            "dropped on {onto}, nothing moves: {counted}"
+        );
+        assert_eq!(at.ranks().await?, ranks, "dropped on {onto}");
+        assert_eq!(at.dragging(), (Vec::new(), Vec::new()));
+        assert!(at.drag_state().await?.is_empty());
+    }
+    at.drag("memory:draft", "dragstart").await?;
+    at.drag("memory", "dragenter").await?;
+    let ops = at.drag("memory:draft", "dragend").await?;
+    ensure!(count(&ops).place == 0, "a cancel moves nothing");
+    assert_eq!(at.ranks().await?, ranks);
+    assert_eq!(at.dragging(), (Vec::new(), Vec::new()));
+    assert!(at.drag_state().await?.is_empty(), "session: holds no drag");
+    Ok(())
+}
+
+/// A page loaded again in the middle of a drag fires no `dragend`. The
+/// host sends it the stream from `Begin`, and posts `:page/begun!` first
+/// (`Host::begin`), whose rules clear the drag's state: `session:` holds
+/// none and the page shows no row dragged. A page on the stream asking
+/// for its ops posts nothing.
+#[dialog_common::test]
+async fn it_clears_a_drag_when_a_page_is_sent_its_stream_from_begin() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    three_layers(&mut at).await?;
+    at.drag("memory:review", "dragstart").await?;
+    at.drag("memory:draft", "dragenter").await?;
+    let revision = at.host.branch().revision();
+    ensure!(
+        at.host.begin(at.page.at(), &env).await?.is_empty(),
+        "a page on the stream posts nothing"
+    );
+    assert_eq!(at.host.branch().revision(), revision, "nothing written");
+    assert_eq!(at.drag_state().await?.len(), 2, "the drag is under way");
+    let mut loaded = Page::default();
+    at.host.begin(loaded.at(), &env).await?;
+    let ops = loaded.sync(&at.host)?;
+    ensure!(
+        matches!(ops.first(), Some(WireOp::Begin { .. })),
+        "the page loaded again is sent the stream from its Begin"
+    );
+    assert!(at.drag_state().await?.is_empty(), "session: holds no drag");
+    at.page = loaded;
+    assert_eq!(at.dragging(), (Vec::new(), Vec::new()));
+    assert_eq!(at.labels()?, ["Base", "draft", "review"]);
+    Ok(())
+}
+
+/// Two replicas drag one layer to two places at once: here review is
+/// dropped on Base, there on draft. Once they sync, both show one order,
+/// review once, at the lesser of its two positions.
+#[dialog_common::test]
+async fn it_converges_when_two_replicas_drag_one_layer_at_once() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let (mut here, mut there) = replicas(&repo, &env).await?;
+    here.create("draft", 1.0).await?;
+    here.create("final", 2.0).await?;
+    here.create("review", 3.0).await?;
+    pull(&mut there, &here).await?;
+    here.drag("memory:review", "dragstart").await?;
+    here.drag("memory", "drop").await?;
+    there.drag("memory:review", "dragstart").await?;
+    there.drag("memory:draft", "drop").await?;
+    assert_eq!(here.labels()?, ["Base", "review", "draft", "final"]);
+    assert_eq!(there.labels()?, ["Base", "draft", "review", "final"]);
+    pull(&mut here, &there).await?;
+    pull(&mut there, &here).await?;
+    assert_eq!(shown(&here)?, shown(&there)?, "one order on both");
+    assert_eq!(here.labels()?, ["Base", "review", "draft", "final"]);
+    let review = here
+        .ranks()
+        .await?
+        .into_iter()
+        .filter(|(_, layer)| layer == "memory:review")
+        .count();
+    assert_eq!(review, 2, "review stands at both positions, shown once");
     Ok(())
 }
 

@@ -132,6 +132,99 @@
 (assert (cfg:sidebar :sidebar/destination ?layer)
   (_ :todo/select-layer! {:layer ?layer}))
 
+; Dragging a layer onto another moves it to just above the one it is
+; dropped on. What is dragged and the row under the pointer are this
+; person's own, in `session:`, and go when the drag ends, when it
+; lands, and when the host sends the page its stream from `Begin`, as
+; it does a page loaded again (`:page/begun!`), which no `dragend`
+; follows.
+(claim (:sidebar/dragging entity :in :session) :app.sidebar/dragging)
+(claim (:sidebar/over entity :in :session) :app.sidebar/over)
+(command (:todo/drag-layer! {:layer entity}) :app.todo/drag-layer)
+(command (:todo/drag-enter! {:layer entity}) :app.todo/drag-enter)
+(command (:todo/drag-leave! {:layer entity}) :app.todo/drag-leave)
+(command (:todo/drop-layer! {:onto entity}) :app.todo/drop-layer)
+(command (:todo/drag-end! {:layer entity}) :app.todo/drag-end)
+(command (:page/begun! {}) :app.page/begun)
+
+(assert (cfg:sidebar :sidebar/dragging ?layer)
+  (_ :todo/drag-layer! {:layer ?layer}))
+(assert (cfg:sidebar :sidebar/over ?layer)
+  (_ :todo/drag-enter! {:layer ?layer}))
+(retract (cfg:sidebar :sidebar/over ?layer)
+  (_ :todo/drag-leave! {:layer ?layer})
+  (cfg:sidebar :sidebar/over ?layer))
+
+; Dropped on a layer with one above it other than the one dragged: the
+; dragged one goes between the two. Dropped on the top layer: above it.
+; Dropped on itself, or on the layer just below it, it is where it would
+; go, and nothing moves.
+(assert (cfg:sidebar :sidebar/layer* {?at ?layer})
+  (_ :todo/drop-layer! {:onto ?onto})
+  (cfg:sidebar :sidebar/dragging ?layer)
+  (?layer != ?onto)
+  (?over :layer/below {:layer ?onto})
+  (?over != ?layer)
+  (?onto :layer/rank {:at ?lo})
+  (?over :layer/rank {:at ?hi})
+  ({:member ?layer :after ?lo :before ?hi} dialog/position ?at))
+(retract (cfg:sidebar :sidebar/layer* {?was ?layer})
+  (_ :todo/drop-layer! {:onto ?onto})
+  (cfg:sidebar :sidebar/dragging ?layer)
+  (?layer != ?onto)
+  (?over :layer/below {:layer ?onto})
+  (?over != ?layer)
+  (cfg:sidebar :sidebar/layer* {?was ?layer}))
+(assert (cfg:sidebar :sidebar/layer* {?at ?layer})
+  (_ :todo/drop-layer! {:onto ?onto})
+  (cfg:sidebar :sidebar/dragging ?layer)
+  (?layer != ?onto)
+  (unless (?onto :layer/covered _))
+  (?onto :layer/rank {:at ?lo})
+  ({:member ?layer :after ?lo :before ""} dialog/position ?at))
+(retract (cfg:sidebar :sidebar/layer* {?was ?layer})
+  (_ :todo/drop-layer! {:onto ?onto})
+  (cfg:sidebar :sidebar/dragging ?layer)
+  (?layer != ?onto)
+  (unless (?onto :layer/covered _))
+  (cfg:sidebar :sidebar/layer* {?was ?layer}))
+
+; The drag's state goes when it ends, lands, or the page begins again.
+(retract (cfg:sidebar :sidebar/dragging ?layer)
+  (_ :todo/drag-end! _)
+  (cfg:sidebar :sidebar/dragging ?layer))
+(retract (cfg:sidebar :sidebar/over ?layer)
+  (_ :todo/drag-end! _)
+  (cfg:sidebar :sidebar/over ?layer))
+(retract (cfg:sidebar :sidebar/dragging ?layer)
+  (_ :todo/drop-layer! _)
+  (cfg:sidebar :sidebar/dragging ?layer))
+(retract (cfg:sidebar :sidebar/over ?layer)
+  (_ :todo/drop-layer! _)
+  (cfg:sidebar :sidebar/over ?layer))
+(retract (cfg:sidebar :sidebar/dragging ?layer)
+  (_ :page/begun! _)
+  (cfg:sidebar :sidebar/dragging ?layer))
+(retract (cfg:sidebar :sidebar/over ?layer)
+  (_ :page/begun! _)
+  (cfg:sidebar :sidebar/over ?layer))
+
+; Whether a layer is the one dragged, and whether the pointer is over it.
+(concept (?layer :layer/dragged {:on ?on})
+  (cfg:sidebar :sidebar/dragging ?layer)
+  (?on = true))
+(concept (?layer :layer/dragged {:on ?on})
+  (?layer :layer/rank _)
+  (unless (cfg:sidebar :sidebar/dragging ?layer))
+  (?on = false))
+(concept (?layer :layer/hovered {:on ?on})
+  (cfg:sidebar :sidebar/over ?layer)
+  (?on = true))
+(concept (?layer :layer/hovered {:on ?on})
+  (?layer :layer/rank _)
+  (unless (cfg:sidebar :sidebar/over ?layer))
+  (?on = false))
+
 ; Edits go to the selected layer, Base until one is selected, and
 ; nowhere else. Selecting changes what is written next, and nothing that
 ; is shown.
@@ -216,13 +309,24 @@
   (cfg:sidebar :sidebar/layer* {?at ?layer})
   (?layer :layer/label ?label
           :layer/visibility {:visible ?visible}
-          :layer/editing {:on ?editing})
+          :layer/editing {:on ?editing}
+          :layer/dragged {:on ?dragged}
+          :layer/hovered {:on ?hovered})
   (?html = [:aside {:class "layers"}
              [:h2 "Layers"]
              [:p {:class "caption"} "Tick a layer to show it; edits go to the one marked. Higher layers win."]
              [:ol {:class "layer-list"}
                ... {?at [:li {:class "layer" :data-layer ?layer :data-at ?at
-                          :data-visible ?visible :data-editing ?editing}
+                          :data-visible ?visible :data-editing ?editing
+                          :data-dragging ?dragged :data-over ?hovered
+                          :draggable "true"
+                          :ondragstart (:todo/drag-layer! {:layer ?layer})
+                          :ondragenter (:todo/drag-enter! {:layer ?layer})
+                          :ondragleave (:todo/drag-leave! {:layer ?layer})
+                          :ondragover {:prevent-default true}
+                          :ondrop {:assert (:todo/drop-layer! {:onto ?layer})
+                                   :prevent-default true}
+                          :ondragend (:todo/drag-end! {:layer ?layer})}
                       [:input {:type "checkbox" :class "visible" :aria-label "Shown"
                                :checked ?visible
                                :onchange (:todo/hide-layer! {:layer ?layer :hidden ?visible})}]

@@ -248,7 +248,8 @@ const SIDEBAR_LEVELS: &[Level] = &[
     ordered(
         "(cfg:sidebar :sidebar/layer* {?at ?layer})
          (?layer :layer/label ?label
-                 :layer/visibility {:visible ?visible} :layer/editing {:on ?editing})",
+                 :layer/visibility {:visible ?visible} :layer/editing {:on ?editing}
+                 :layer/dragged {:on ?dragged} :layer/hovered {:on ?hovered})",
         &["layer"],
         &["at"],
     ),
@@ -285,7 +286,8 @@ const PAGE_LEVELS: &[Level] = &[
     ordered(
         "(cfg:sidebar :sidebar/layer* {?at ?layer})
          (?layer :layer/label ?label
-                 :layer/visibility {:visible ?visible} :layer/editing {:on ?editing})",
+                 :layer/visibility {:visible ?visible} :layer/editing {:on ?editing}
+                 :layer/dragged {:on ?dragged} :layer/hovered {:on ?hovered})",
         &["layer"],
         &["at"],
     ),
