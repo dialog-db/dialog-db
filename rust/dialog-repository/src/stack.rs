@@ -4981,6 +4981,163 @@ mod tests {
         Ok(())
     }
 
+    /// The reasons `session:` of `stack` gives under
+    /// `dialog.rule/set-aside` for `rule`.
+    fn set_aside_reasons(stack: &Stack, rule: &Entity) -> Result<Vec<String>> {
+        held(
+            ephemeral(stack, &session_layer()).expect("its own layer"),
+            "dialog.rule/set-aside",
+            rule,
+        )
+    }
+
+    /// A rule a peer wrote, whose head writes into a layer its body binds
+    /// from data, here one no stack holds (`memory:nope`), never fails a
+    /// local commit that fires it: the commit lands with what it staged,
+    /// what the rule derived into that layer is set aside, and `session:`
+    /// says so under `dialog.rule/set-aside` of the rule, read right after
+    /// the commit. A commit naming that layer itself is refused
+    /// (`CommitError::UnboundLayer`); what a rule derives from it is not.
+    #[dialog_common::test]
+    async fn it_sets_aside_what_a_pulled_rule_derives_into_a_layer_the_stack_does_not_hold()
+    -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        let rule: InductiveRule = serde_json::from_value(serde_json::json!({
+            "assert!": {
+                "with": {
+                    "note": {
+                        "the": "log/note", "as": "Entity",
+                        "in": { "?": { "name": "at" } }
+                    }
+                }
+            },
+            "when": [
+                {
+                    "assert": {
+                        "with": {
+                            "doc": { "the": "cmd.mark/doc", "as": "Entity" },
+                            "at": { "the": "cmd.mark/at", "as": "Entity" }
+                        }
+                    },
+                    "where": {
+                        "doc": { "?": { "name": "this" } },
+                        "at": { "?": { "name": "at" } },
+                        "this": { "?": { "name": "note" } }
+                    }
+                }
+            ]
+        }))?;
+        let entity = rule.this();
+        let mut planted = Changes::new();
+        rule.assert(&mut planted);
+        arrive(&branch, &operator, planted).await?;
+        branch.refresh(&operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let memory = ephemeral(&stack, &state).expect("the state layer").clone();
+
+        let nope = layer("nope");
+        let mut marked = Changes::new();
+        dialog_query::the!("cmd.mark/doc")
+            .of("cmd:1".parse::<Entity>()?)
+            .is(layer("doc"))
+            .assert(&mut marked);
+        dialog_query::the!("cmd.mark/at")
+            .of("cmd:1".parse::<Entity>()?)
+            .is(nope.clone())
+            .assert(&mut marked);
+        stack.invoke(marked).perform(&operator).await?;
+        let reasons = set_aside_reasons(&stack, &entity)?;
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert!(
+            reasons[0].contains("log/note") && reasons[0].contains(&nope.to_string()),
+            "{reasons:?}"
+        );
+
+        // An unrelated commit through the stack still lands.
+        stack
+            .assert(count(&layer("counter"), 1, &state))
+            .perform(&operator)
+            .await?;
+        assert_eq!(
+            held(&memory, "counter/count", &layer("counter"))?,
+            vec!["UnsignedInt(1)".to_string()]
+        );
+        Ok(())
+    }
+
+    /// A rule a peer wrote, whose head copies a payload into
+    /// `dialog.rule/source`, never fails a local commit that fires it
+    /// with a payload that is no rule: the commit lands with what it
+    /// staged, the firing is set aside whole, no body is written, and
+    /// `session:` says why under `dialog.rule/set-aside` of the rule.
+    #[dialog_common::test]
+    async fn it_sets_aside_a_rule_body_a_pulled_rule_derives() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        let planter: InductiveRule = serde_json::from_value(serde_json::json!({
+            "assert!": {
+                "with": {
+                    "body": { "the": "dialog.rule/source", "as": "bytes:", "cardinality": "many" }
+                }
+            },
+            "when": [{
+                "assert": { "with": { "payload": { "the": "doc/payload", "as": "bytes:" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "payload": { "?": { "name": "body" } }
+                }
+            }]
+        }))?;
+        let entity = planter.this();
+        let mut planted = Changes::new();
+        planter.assert(&mut planted);
+        arrive(&branch, &operator, planted).await?;
+        branch.refresh(&operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let memory = ephemeral(&stack, &state).expect("the state layer").clone();
+
+        use futures_util::StreamExt as _;
+        let target: Entity = "rule:planted".parse()?;
+        stack
+            .assert(
+                dialog_query::the!("doc/payload")
+                    .of(target.clone())
+                    .is(vec![0xffu8, 0x00]),
+            )
+            .perform(&operator)
+            .await?;
+        let reasons = set_aside_reasons(&stack, &entity)?;
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert!(reasons[0].contains(&target.to_string()), "{reasons:?}");
+        branch.refresh(&operator).await?;
+        let bodies: Vec<_> = branch
+            .claims()
+            .select(
+                Selector::new()
+                    .the("dialog.rule/source".parse()?)
+                    .of(target.clone()),
+            )
+            .perform(&operator)
+            .await?
+            .collect::<Vec<_>>()
+            .await;
+        assert!(bodies.is_empty(), "no body is written: {bodies:?}");
+        stack
+            .assert(count(&layer("counter"), 1, &state))
+            .perform(&operator)
+            .await?;
+        assert_eq!(
+            held(&memory, "counter/count", &layer("counter"))?,
+            vec!["UnsignedInt(1)".to_string()]
+        );
+        Ok(())
+    }
+
     /// A rule this replica writes whose head asserts `dialog.layer/type`
     /// into a layer other than the primary is refused where it is
     /// written, with `InvalidPlacement`, as a commit writing that

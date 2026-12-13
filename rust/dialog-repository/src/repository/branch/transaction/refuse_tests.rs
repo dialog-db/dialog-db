@@ -353,12 +353,16 @@ async fn it_refuses_other_bytes_under_an_entity_a_rule_was_installed_under() -> 
     Ok(())
 }
 
-/// What the rules a commit fires write is judged as what it stages is:
-/// an inductive rule copying a payload into `dialog.rule/source`, fired by
-/// a transaction that stages only the payload, would otherwise plant a
-/// body that is no rule. The commit is refused, and writes nothing.
+/// What the rules a commit fires write is judged as what it stages is,
+/// and set aside rather than refused: an inductive rule copying a payload
+/// into `dialog.rule/source`, fired by a transaction that stages only the
+/// payload, would otherwise plant a body that is no rule. Whether the
+/// body is a rule is the payload's, not the rule's, so the commit lands
+/// with what it staged, the firing is set aside whole, no body is
+/// written, and the branch's `session:` says why under
+/// `dialog.rule/set-aside` of the rule.
 #[dialog_common::test]
-async fn it_refuses_a_rule_body_an_inductive_rule_derives() -> Result<()> {
+async fn it_sets_aside_a_rule_body_an_inductive_rule_derives() -> Result<()> {
     let (operator, branch) = branch().await?;
     let planter: dialog_query::InductiveRule = serde_json::from_value(json!({
         "assert!": {
@@ -369,6 +373,7 @@ async fn it_refuses_a_rule_body_an_inductive_rule_derives() -> Result<()> {
             "where": { "this": { "?": { "name": "this" } }, "payload": { "?": { "name": "body" } } }
         }]
     }))?;
+    let rule = planter.this();
     branch
         .transaction()
         .assert(planter)
@@ -386,21 +391,13 @@ async fn it_refuses_a_rule_body_an_inductive_rule_derives() -> Result<()> {
         Value::Bytes(vec![0xff, 0x00]),
         Cardinality::Many,
     );
-    let refused = branch
+    branch
         .transaction()
         .assert(changes)
         .commit()
         .publish()
         .perform(&operator)
-        .await;
-    assert!(
-        matches!(
-            &refused,
-            Err(CommitError::InvalidRule { rule, reason: RuleError::Undecodable { .. } })
-                if *rule == planted
-        ),
-        "{refused:?}"
-    );
+        .await?;
     branch.refresh(&operator).await?;
     let payloads: Vec<_> = branch
         .claims()
@@ -409,7 +406,25 @@ async fn it_refuses_a_rule_body_an_inductive_rule_derives() -> Result<()> {
         .await?
         .collect()
         .await;
-    assert!(payloads.is_empty(), "nothing of the commit is written");
-    assert_eq!(written(&branch, &operator).await?, (1, false));
+    assert_eq!(
+        payloads.len(),
+        1,
+        "the payload the commit staged is written"
+    );
+    assert_eq!(
+        written(&branch, &operator).await?,
+        (1, false),
+        "no body is written"
+    );
+    let reasons = branch.overlay().scan(
+        &Selector::new()
+            .the("dialog.rule/set-aside".parse()?)
+            .of(rule.clone()),
+    );
+    assert_eq!(reasons.len(), 1, "{reasons:?}");
+    assert!(
+        matches!(&reasons[0].is, Value::String(why) if why.contains(&planted.to_string())),
+        "{reasons:?}"
+    );
     Ok(())
 }

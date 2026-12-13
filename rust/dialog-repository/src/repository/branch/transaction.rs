@@ -497,7 +497,18 @@ impl TransactionCommit<&Snapshot> {
         // A snapshot commit reports only its revision: the transients
         // induction emitted surface on a staged
         // [`TransactionBatch::induced`] alone.
-        induce::induce(&view, &composite, &mut changes, self.transients, None, env).await?;
+        // A snapshot holds no `session:` to report in: what a rule derived
+        // that a commit would refuse is set aside, and not reported here.
+        induce::induce(
+            &view,
+            &composite,
+            &mut changes,
+            self.transients,
+            None,
+            None,
+            env,
+        )
+        .await?;
         // A rule body a rule's firing retracted is withdrawn as one the
         // commit retracts itself, and the index facts are settled under
         // every entity a body is retracted from, once every write is in.

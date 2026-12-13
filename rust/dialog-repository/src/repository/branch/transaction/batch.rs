@@ -36,7 +36,7 @@ use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
 use crate::repository::source::{Caches, Live, View};
-use crate::rules::error::refuse_invalid_rules;
+use crate::rules::error::{refuse_invalid_rules, set_aside_attr};
 use crate::stack::durable::{Durables, Pinned};
 use crate::stack::layout::{Declared, Layout, declared_in};
 use crate::{
@@ -1429,12 +1429,13 @@ where
         }
         changes.merge(share.clone().into_layer(layer.clone()));
     }
-    let (induced, rounds, ran) = induce(
+    let (induced, rounds, ran, aside) = induce(
         &view,
         &composite,
         &mut changes,
         transients,
         selection.as_ref(),
+        Some(&held),
         env,
     )
     .await?;
@@ -1451,14 +1452,31 @@ where
     for round in rounds {
         // What a rule derived is not refused as the link's own writes are:
         // the rule may be one a peer wrote, and data this replica did not
-        // write never makes its commits fail. A declaration it writes into
-        // a layer lands there, read by nothing, and one no stack can build
-        // is set aside by the stack that opens it ([`crate::SetAsideLayer`]).
+        // write never makes its commits fail. A write into a layer the
+        // stack does not hold was set aside as the rule fired, so every
+        // round routes; a declaration it writes into a layer lands there,
+        // and one no stack can build is set aside by the stack that opens
+        // it ([`crate::SetAsideLayer`]).
         let (derived, primary) = route_shares(round, &held)?;
         changes.merge(primary);
         if !derived.is_empty() {
             ticks.push(derived);
         }
+    }
+    // What a rule derived and was set aside is reported in `session:`,
+    // `dialog.rule/set-aside` of the rule, why: a query sees it once the
+    // commit lands, and it is read by no rule of this commit.
+    if !aside.is_empty() {
+        let mut report = Changes::new();
+        for (rule, reason) in aside {
+            report.associate(
+                set_aside_attr(),
+                rule,
+                Value::String(reason),
+                dialog_corpus::Cardinality::Many,
+            );
+        }
+        ticks.push(vec![(session_layer(), report)]);
     }
     // A rule body a rule's firing retracted is withdrawn as one the
     // link retracts itself, and the index facts are settled under every

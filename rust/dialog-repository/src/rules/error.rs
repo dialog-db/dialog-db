@@ -232,7 +232,7 @@ pub(crate) fn refuse_invalid_rules(written: &Staged, cache: &RuleCache) -> Resul
 /// head naming no layer, or the primary, lands in the primary and is
 /// kept. Only a rule this replica writes is refused here: one that
 /// arrives already written is not refused, and what it derives lands
-/// where it puts it ([`refuse_derived_invalid_rules`] does not ask).
+/// where it puts it, or is set aside ([`set_aside_derived`]).
 fn refuse_layered_declaring(
     rule: Entity,
     body: &Value,
@@ -271,29 +271,78 @@ fn refuse_layered_declaring(
     Ok(())
 }
 
-/// [`refuse_invalid_rules`] over writes a commit derived rather than
-/// staged: what the rules it fires write, round by round. An inductive
-/// rule whose head writes `dialog.rule/source` would otherwise plant a
-/// body that is no rule through a transaction that stages only innocent
-/// facts. A round that writes no rule body is walked once and builds
-/// nothing.
-pub(crate) fn refuse_derived_invalid_rules(
-    derived: &Changes,
+/// The attribute a stack's `session:` answers, of a rule, why what its
+/// firing derived was set aside rather than written
+/// ([`set_aside_derived`]).
+pub fn set_aside_attr() -> Relation {
+    "dialog.rule/set-aside"
+        .parse()
+        .expect("dialog.rule/set-aside is a relation")
+}
+
+/// Set aside what one firing of `rule` derived, `derived`, that a commit
+/// would refuse were it staged, and say why, one reason a thing set
+/// aside, and whether the whole firing was. What a rule derives never fails the commit that fires it: the
+/// rule may be one a peer wrote, and data this replica did not write
+/// never makes its commits fail (`.claude/rules/design-principles.md`).
+///
+/// - A rule body under `dialog.rule/source` that is no rule here, or that
+///   declares a layer into a layer ([`refuse_layered_declaring`]): the
+///   firing is set aside whole, so no part of what it derived lands
+///   without the rest. An inductive rule whose head writes
+///   `dialog.rule/source` would otherwise plant a body that is no rule,
+///   or a rule a commit would refuse, through a transaction that stages
+///   only innocent facts.
+/// - A write into a layer `held` does not name (the primary always
+///   held): that layer's share is set aside, and the rest lands. `None`
+///   holds every layer, as a commit on no stack routes none.
+pub(crate) fn set_aside_derived(
+    rule: &Entity,
+    derived: &mut Changes,
+    held: Option<&[Entity]>,
     cache: &RuleCache,
-) -> Result<(), CommitError> {
+) -> (Vec<String>, bool) {
     let source = source();
     let primary = derived.iter();
     let layered = derived
         .iter_in()
         .map(|(_, of, the, change)| (of, the, change));
+    let mut reasons = Vec::new();
     for (of, the, change) in primary.chain(layered) {
         if let Change::Assert(is, _) = change
             && the == source
+            && let Err(error) = refuse_body(of.clone(), is, cache)
+                .and_then(|()| refuse_layered_declaring(of.clone(), is, cache))
         {
-            refuse_body(of.clone(), is, cache)?;
+            reasons.push(format!(
+                "rule {rule} derived the rule body of {of}, and its firing was set aside: {error}"
+            ));
         }
     }
-    Ok(())
+    if !reasons.is_empty() {
+        *derived = Changes::new();
+        return (reasons, true);
+    }
+    let Some(held) = held else {
+        return (reasons, false);
+    };
+    let primary = crate::memory_layer();
+    for (layer, share) in derived.take_shares() {
+        if layer == primary || held.contains(&layer) {
+            derived.merge(share.into_layer(layer));
+            continue;
+        }
+        let attribute = share
+            .iter()
+            .next()
+            .map(|(_, the, _)| the.to_string())
+            .unwrap_or_default();
+        reasons.push(format!(
+            "rule {rule} derived {attribute} into {layer}, which this stack does not hold, and \
+             it was set aside"
+        ));
+    }
+    (reasons, false)
 }
 
 /// The relation a rule body is stored under, built once.

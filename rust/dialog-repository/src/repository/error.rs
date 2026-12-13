@@ -679,8 +679,9 @@ pub enum CommitError {
     /// An inductive rule fired with the layer one of its head fields is
     /// written in (`in: ?layer`) bound to no entity: text naming a
     /// layer, a number, or nothing. A layer is an entity, so there is
-    /// no layer to write the field into, and the commit is refused
-    /// before anything is written.
+    /// no layer to write the field into. What a rule derives never fails
+    /// a commit: the firing is set aside and reported under
+    /// `dialog.rule/set-aside`, and this is the reason it gives.
     #[error(
         "Rule {rule} writes {attribute} into the layer its body bound to {value}, which is no entity"
     )]
@@ -690,6 +691,21 @@ pub enum CommitError {
         /// The attribute its head writes.
         attribute: String,
         /// What the body bound the layer to.
+        value: String,
+    },
+
+    /// An inductive rule fired with the key of a keyed head entry bound to
+    /// a value of no text type: a key is the name half of the attribute
+    /// the entry is written under, and a number names none. What a rule
+    /// derives never fails a commit: the firing is set aside and reported
+    /// under `dialog.rule/set-aside`, and this is the reason it gives.
+    #[error("Rule {rule} writes an entry of {attribute} keyed by {value}, and a key is text")]
+    HeadKeyNotText {
+        /// The rule that fired.
+        rule: Entity,
+        /// The collection its head writes.
+        attribute: String,
+        /// What the body bound the key to.
         value: String,
     },
 

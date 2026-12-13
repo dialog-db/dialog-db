@@ -102,11 +102,22 @@ use crate::repository::archive::erased;
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
 use crate::rules::error::Hydrated;
-use crate::rules::error::refuse_derived_invalid_rules;
+use crate::rules::error::set_aside_derived;
 use crate::rules::{TriggerFootprint, on_attr, reads_attr, source_attr, transient_attr};
 use crate::stack::effect::invoked;
 use crate::{CommitError, RemoteSite, Revision, Staged};
 use std::slice::from_ref;
+
+/// What [`induce`] gives back: the transients the rules emitted, each
+/// round's writes into layers (its tick), how many rounds ran, and what
+/// a rule derived that was set aside rather than written, each the rule
+/// and why ([`set_aside_derived`]).
+pub(crate) type Induced = (
+    Changes,
+    Vec<Vec<(Entity, Changes)>>,
+    u32,
+    Vec<(Entity, String)>,
+);
 
 /// Round bound for the induction loop: a cascade still emitting
 /// transients or novelty after this many rounds fails the commit
@@ -144,8 +155,9 @@ pub(crate) async fn induce<Env>(
     changes: &mut Changes,
     mut transients: Changes,
     selected: Option<&Entity>,
+    layers: Option<&[Entity]>,
     env: &Env,
-) -> Result<(Changes, Vec<Vec<(Entity, Changes)>>, u32), CommitError>
+) -> Result<Induced, CommitError>
 where
     Env: Provider<BlobRead>
         + Provider<Get>
@@ -200,8 +212,9 @@ where
     stimulus.extend(lag_delta(view, env).await?);
     let mut induced = Changes::new();
     let mut ticks = Vec::new();
+    let mut aside: Vec<(Entity, String)> = Vec::new();
     if stimulus.is_empty() {
-        return Ok((induced, ticks, 0));
+        return Ok((induced, ticks, 0, aside));
     }
 
     // Committed trigger structures, resolved once per induction: the
@@ -427,29 +440,59 @@ where
             {
                 continue;
             }
-            if full {
-                fire(
-                    &rule,
-                    transient_head,
-                    selected,
-                    &view,
-                    &mut novelty,
-                    &mut held_claims,
-                    &mut emitted_transients,
-                )
-                .await?;
-            } else {
-                fire_seeded(
-                    &rule,
-                    transient_head,
-                    selected,
-                    &assert_rows,
-                    &view,
-                    &mut novelty,
-                    &mut held_claims,
-                    &mut emitted_transients,
-                )
-                .await?;
+            // Each firing derives apart, so what it derived that a
+            // commit would refuse is set aside with the rule named, and
+            // the rest of the round lands.
+            let mut derived = Changes::new();
+            let mut held = Changes::new();
+            let mut emitted = Changes::new();
+            let fired = match full {
+                true => {
+                    fire(
+                        &rule,
+                        transient_head,
+                        selected,
+                        &view,
+                        &mut derived,
+                        &mut held,
+                        &mut emitted,
+                    )
+                    .await
+                }
+                false => {
+                    fire_seeded(
+                        &rule,
+                        transient_head,
+                        selected,
+                        &assert_rows,
+                        &view,
+                        &mut derived,
+                        &mut held,
+                        &mut emitted,
+                    )
+                    .await
+                }
+            };
+            // A head the data binds to no layer, or to a key that names
+            // no attribute, is the data's: the firing is set aside whole,
+            // and the commit lands.
+            let (reasons, whole) = match fired {
+                Ok(()) => set_aside_derived(&entity, &mut derived, layers, &rule_cache),
+                Err(
+                    error @ (CommitError::HeadLayerNotEntity { .. }
+                    | CommitError::HeadKeyNotText { .. }
+                    | CommitError::Key { .. }),
+                ) => (
+                    vec![format!("rule {entity}'s firing was set aside: {error}")],
+                    true,
+                ),
+                Err(error) => return Err(error),
+            };
+            aside.extend(reasons.into_iter().map(|reason| (entity.clone(), reason)));
+            if !whole {
+                novelty.merge(derived);
+                held_claims.merge(held);
+                emitted_transients.merge(emitted);
             }
         }
 
@@ -476,9 +519,6 @@ where
         // The round's writes into layers are its tick: kept apart, so
         // each layer takes them as one instant, and folded into
         // `changes` too, so the next round's view reads them.
-        // What the round derived is judged as staged writes are: a rule
-        // head under `dialog.rule/source` writes a body like any other.
-        refuse_derived_invalid_rules(&novelty, &rule_cache)?;
         stimulus = layered_instructions(&novelty);
         stimulus.extend(novelty.clone().into_instructions());
         stimulus.extend(emitted_transients.clone().into_instructions());
@@ -500,7 +540,7 @@ where
         transient_overlay = emitted_transients;
     }
 
-    Ok((induced, ticks, round))
+    Ok((induced, ticks, round, aside))
 }
 
 /// The committed side of trigger dispatch for one induction run: the
@@ -2003,10 +2043,11 @@ fn written_heads(
                         // A key of no text type names no attribute: the
                         // entry is refused, never dropped unsaid.
                         Ok(Binding::Present(other)) => {
-                            return Err(CommitError::Induction(format!(
-                                "write of {relation}: its key is {other:?}, and a key is text, \
-                                 the name half of the attribute the entry is written under"
-                            )));
+                            return Err(CommitError::HeadKeyNotText {
+                                rule: rule.this(),
+                                attribute: relation.to_string(),
+                                value: format!("{other:?}"),
+                            });
                         }
                         // A write that leaves the key unbound concludes no
                         // entry, as an unbound field concludes no value.
@@ -4590,6 +4631,7 @@ mod tests {
             &mut changes,
             transients,
             None,
+            None,
             &operator,
         )
         .await?;
@@ -5275,21 +5317,34 @@ mod tests {
         }))?)
     }
 
-    /// A head entry whose key has the wrong shape for its collection
-    /// fails the commit with `CommitError::Key` rather than landing in
-    /// the other half of the domain, and the commit writes nothing: a
-    /// dictionary keyed by an uppercase name would be a sequence member,
-    /// and a sequence keyed by a lowercase name, or by text that is no
-    /// base62 position, would be a dictionary entry or no attribute.
-    #[dialog_common::test]
-    async fn it_refuses_a_key_of_the_wrong_shape() -> Result<()> {
-        use dialog_query::attribute::Keyed;
-        use dialog_query::error::FieldTypeError;
+    /// The reasons the branch's `session:` gives under
+    /// `dialog.rule/set-aside` for `rule`.
+    fn set_aside(branch: &Branch, rule: &Entity) -> Result<Vec<String>> {
+        Ok(branch
+            .overlay()
+            .scan(
+                &dialog_corpus::Selector::new()
+                    .the("dialog.rule/set-aside".parse()?)
+                    .of(rule.clone()),
+            )
+            .into_iter()
+            .map(|fact| format!("{:?}", fact.is))
+            .collect())
+    }
 
-        for (domain, keyed_as, name, shape) in [
-            ("todo.named", "dictionary", "Milk", Keyed::Dictionary),
-            ("todo.ordered", "sequence", "milk", Keyed::Sequence),
-            ("todo.ordered", "sequence", "N!", Keyed::Sequence),
+    /// A head entry whose key has the wrong shape for its collection
+    /// never lands in the other half of the domain: a dictionary keyed by
+    /// an uppercase name would be a sequence member, and a sequence keyed
+    /// by a lowercase name, or by text that is no base62 position, would
+    /// be a dictionary entry or no attribute. The key is the data's, so
+    /// the firing is set aside, `CommitError::Key` its reason under
+    /// `dialog.rule/set-aside`, and the commit lands with what it staged.
+    #[dialog_common::test]
+    async fn it_sets_aside_a_key_of_the_wrong_shape() -> Result<()> {
+        for (domain, keyed_as, name) in [
+            ("todo.named", "dictionary", "Milk"),
+            ("todo.ordered", "sequence", "milk"),
+            ("todo.ordered", "sequence", "N!"),
         ] {
             let (operator, profile) = test_session_with_peer().await;
             let repo = test_repo(&operator, &profile).await;
@@ -5302,11 +5357,10 @@ mod tests {
                 .perform(&operator)
                 .await?;
             branch.refresh(&operator).await?;
-            let before = branch.revision();
 
             let list: Entity = "list:1".parse()?;
             let item: Entity = "item:1".parse()?;
-            let result = branch
+            branch
                 .transaction()
                 .assert(
                     dialog_query::the!("todo.item/list")
@@ -5321,23 +5375,8 @@ mod tests {
                 .commit()
                 .publish()
                 .perform(&operator)
-                .await;
-            assert!(
-                matches!(
-                    &result,
-                    Err(CommitError::Key {
-                        rule,
-                        error: FieldTypeError::KeyShape { domain: refused, key, keyed },
-                    }) if *rule == filing(domain, keyed_as)?.this()
-                        && refused == domain
-                        && key == name
-                        && *keyed == shape
-                ),
-                "{name:?} is no {keyed_as} key: {result:?}"
-            );
-
+                .await?;
             branch.refresh(&operator).await?;
-            assert_eq!(branch.revision(), before, "{name:?}: nothing committed");
             let written = branch
                 .claims()
                 .select(dialog_corpus::Selector::new().of(item.clone()))
@@ -5345,18 +5384,30 @@ mod tests {
                 .await?
                 .collect::<Vec<_>>()
                 .await;
-            assert!(written.is_empty(), "{name:?}: nothing written for the item");
+            assert_eq!(written.len(), 2, "{name:?}: what the commit staged lands");
+            let filed = branch
+                .claims()
+                .select(dialog_corpus::Selector::new().of(list.clone()))
+                .perform(&operator)
+                .await?
+                .collect::<Vec<_>>()
+                .await;
+            assert!(filed.is_empty(), "{name:?}: no entry is filed");
+            let reasons = set_aside(&branch, &filing(domain, keyed_as)?.this())?;
+            assert_eq!(reasons.len(), 1, "{name:?}: {reasons:?}");
+            assert!(reasons[0].contains(domain), "{name:?}: {reasons:?}");
         }
         Ok(())
     }
 
     /// A head entry whose key a fact gives as a value of no text type,
-    /// which the rule's types left open, fails the commit naming the
-    /// value, and writes nothing: a key is the name half of the
-    /// attribute the entry is written under, and a number names none.
-    /// Before, the entry was skipped and the commit said nothing.
+    /// which the rule's types left open, is set aside naming the value,
+    /// `CommitError::HeadKeyNotText` its reason under
+    /// `dialog.rule/set-aside`, and the commit lands with what it staged:
+    /// a key is the name half of the attribute the entry is written
+    /// under, and a number names none.
     #[dialog_common::test]
-    async fn it_refuses_a_key_that_is_not_text() -> Result<()> {
+    async fn it_sets_aside_a_key_that_is_not_text() -> Result<()> {
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
@@ -5388,6 +5439,7 @@ mod tests {
                 }
             ]
         }))?;
+        let rule_entity = rule.this();
         let list: Entity = "list:1".parse()?;
         let item: Entity = "item:1".parse()?;
         branch
@@ -5399,7 +5451,8 @@ mod tests {
             .await?;
         branch.refresh(&operator).await?;
 
-        let result = branch
+        let entry_rule = rule_entity;
+        branch
             .transaction()
             .assert(
                 dialog_query::the!("todo.item/list")
@@ -5414,17 +5467,18 @@ mod tests {
             .commit()
             .publish()
             .perform(&operator)
-            .await;
-        assert!(
-            matches!(result, Err(CommitError::Induction(ref message))
-                if message.contains("entry") && message.contains('7') && message.contains("text")),
-            "a number is no key: {result:?}"
-        );
+            .await?;
         branch.refresh(&operator).await?;
         assert_eq!(
             values(&branch, &operator, "todo.item/list", &item).await?,
-            Vec::<Value>::new(),
-            "the refused commit wrote nothing"
+            vec![Value::Entity(list.clone())],
+            "what the commit staged lands"
+        );
+        let reasons = set_aside(&branch, &entry_rule)?;
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert!(
+            reasons[0].contains("todo.indexed") && reasons[0].contains('7'),
+            "a number is no key: {reasons:?}"
         );
         Ok(())
     }
