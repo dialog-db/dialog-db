@@ -84,9 +84,12 @@ pub(crate) fn shaped(tree: &Syntax) -> Result<Option<Syntax>, Refusal> {
     while from + 1 < items.len() && !matches!(items[from], Syntax::Application(..)) {
         from += 2;
     }
-    let Some((head, premises)) = inlined(head, &items[from..])
-        .map_err(|(at, error)| (vec![Segment::Item(from + at)], error))?
-    else {
+    let inlined = match literal(head).map_err(|error| (vec![Segment::Item(0)], error))? {
+        Some(head) => Some((head, items[from..].to_vec())),
+        None => inlined(head, &items[from..])
+            .map_err(|(at, error)| (vec![Segment::Item(from + at)], error))?,
+    };
+    let Some((head, premises)) = inlined else {
         return Ok(None);
     };
     let mut rewritten = vec![head];
@@ -97,6 +100,39 @@ pub(crate) fn shaped(tree: &Syntax) -> Result<Option<Syntax>, Refusal> {
         Parameters {
             items: rewritten,
             terms: operand.terms.clone(),
+        },
+    )))
+}
+
+/// A view's `head` whose markup is written in it, `(app:main :app/page
+/// {:html [:h1 "Hi"]})`, with each handler in the markup the event a page
+/// posts ([`events`]); `None` for any other head. Asked of a view as its
+/// author wrote it, once: what it gives is lowered.
+fn literal(head: &Syntax) -> Result<Option<Syntax>, Error> {
+    let Syntax::Application(subject, parts) = head else {
+        return Ok(None);
+    };
+    let [relation, Syntax::Map(entries)] = parts.items.as_slice() else {
+        return Ok(None);
+    };
+    let markup = |key: &Syntax, entry: &Syntax| {
+        member(key) == Some("html") && matches!(entry, Syntax::Tuple(_))
+    };
+    if !parts.terms.is_empty() || !entries.iter().any(|(key, entry)| markup(key, entry)) {
+        return Ok(None);
+    }
+    let value = entries
+        .iter()
+        .map(|(key, entry)| match markup(key, entry) {
+            true => Ok((key.clone(), events(entry)?)),
+            false => Ok((key.clone(), entry.clone())),
+        })
+        .collect::<Result<_, Error>>()?;
+    Ok(Some(Syntax::Application(
+        subject.clone(),
+        Parameters {
+            items: vec![relation.clone(), Syntax::Map(value)],
+            terms: Default::default(),
         },
     )))
 }
@@ -216,6 +252,43 @@ pub(crate) fn commands(
         }),
         None => Ok(()),
     }
+}
+
+/// Whether every event the markup a primitive `deduce` writes in its
+/// head binds, `{:html [:li … {:on/change (grocery/toggle item: ?item)}
+/// …]}`, the core form a view expands to, posts a command of
+/// `relations` with every field of it and no other, as a view's are
+/// ([`commands`]). A primitive form reads no field under `(option …)`,
+/// so every field it sends has a value.
+pub(crate) fn primitive_commands(tree: &Syntax, relations: &Relations) -> Result<(), Refusal> {
+    fn markups<'a>(tree: &'a Syntax, into: &mut Vec<&'a Syntax>) {
+        match tree {
+            Syntax::Map(entries) => {
+                for (key, value) in entries {
+                    match (member(key), value) {
+                        (Some("html"), Syntax::Tuple(_)) => into.push(value),
+                        _ => markups(value, into),
+                    }
+                }
+            }
+            Syntax::Tuple(items) => items.iter().for_each(|item| markups(item, into)),
+            Syntax::Application(operator, operand) => {
+                markups(operator, into);
+                operand
+                    .items
+                    .iter()
+                    .chain(operand.terms.values())
+                    .for_each(|item| markups(item, into));
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    markups(tree, &mut found);
+    for markup in found {
+        posted(markup, relations, &BTreeSet::new())?;
+    }
+    Ok(())
 }
 
 /// The variables of `tree` read under `(option …)`, which a row may hold

@@ -1155,16 +1155,70 @@ pub(crate) fn unheld_handler(premise: &Syntax) -> Option<Error> {
             _ => return None,
         },
     };
-    unheld(markup).map(|handler| {
-        Error::Handler(
-            handler,
-            "a handler binds an event only in a view's markup, `(view (?t :todo/row {:html \
-             ?row}) (?t :todo/title ?title) (?row = [:li {:onclick (:todo/pick! {:item ?t})} \
-             ?title]))`: markup a rule or a query computes as a value is drawn by nothing, so \
-             its handler would never fire"
-                .into(),
-        )
-    })
+    unheld(markup).map(held_by_no_view)
+}
+
+/// The refusal of a handler, as written, that no view holds.
+fn held_by_no_view(handler: String) -> Error {
+    Error::Handler(
+        handler,
+        "a handler binds an event only in a view's markup, `(view (?t :todo/row {:html ?row}) \
+         (?t :todo/title ?title) (?row = [:li {:onclick (:todo/pick! {:item ?t})} ?title]))`: \
+         markup a rule or a query computes as a value is drawn by nothing, so its handler \
+         would never fire"
+            .into(),
+    )
+}
+
+/// The refusal of `form`, any form but a `view`, where anything it
+/// writes, its head as much as its premises, holds a handler: under an
+/// element's `on…` attribute, a send or an options map, or anything
+/// under a key spelled `:on/<kind>` or `:on-<kind>`. Only a view's
+/// markup is drawn by a page, so a handler anywhere else would never
+/// fire ([`held_by_no_view`]).
+pub(crate) fn stray_handler(form: &Syntax) -> Option<Error> {
+    stray(form).map(held_by_no_view)
+}
+
+/// The first handler anywhere in `tree` ([`stray_handler`]).
+fn stray(tree: &Syntax) -> Option<String> {
+    match tree {
+        Syntax::Tuple(items) => {
+            // A name as a tag or an attribute writes it, `:button`.
+            let named = |key: &Syntax| match key {
+                Syntax::Reference(name) => Some(name.clone()),
+                other => other.as_label().map(str::to_string),
+            };
+            let attributes = match (items.first().and_then(named), items.get(1)) {
+                (Some(_), Some(Syntax::Map(entries))) => Some(entries),
+                _ => None,
+            };
+            attributes
+                .and_then(|entries| {
+                    entries.iter().find_map(|(key, entry)| match named(key) {
+                        Some(name)
+                            if name.len() > 2
+                                && name.starts_with("on")
+                                && (name.starts_with("on/")
+                                    || name.starts_with("on-")
+                                    || matches!(
+                                        entry,
+                                        Syntax::Application(..) | Syntax::Map(_)
+                                    )) =>
+                        {
+                            Some(format!(":{name} {entry}"))
+                        }
+                        _ => None,
+                    })
+                })
+                .or_else(|| items.iter().find_map(stray))
+        }
+        Syntax::Map(entries) => entries.iter().find_map(|(_, entry)| stray(entry)),
+        Syntax::Application(operator, operand) => stray(operator)
+            .or_else(|| operand.items.iter().find_map(stray))
+            .or_else(|| operand.terms.values().find_map(stray)),
+        _ => None,
+    }
 }
 
 /// The first handler `markup` holds, `:onclick (:todo/pick! {…})` as
