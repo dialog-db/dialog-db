@@ -3703,62 +3703,17 @@ async fn it_refuses_a_partial_write_and_a_formula_in_unless_in_the_older_spellin
     Ok(())
 }
 
-/// The table's own forms in the agreed spelling, its views left out,
-/// with the facts `table.clj` starts from: what is run on a branch is
-/// the rules, and nothing of a view is written. Concepts read a cell, a
-/// sheet and a column whole.
-fn the_table_without_its_views() -> Result<String> {
-    let forms = dialog_notation::read(include_str!("fixtures/table-views.clj"))?;
-    let rules = forms
-        .iter()
-        .filter(|form| form.head() != Some("view"))
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("\n");
-    let mut cells = String::new();
-    for (at, content) in [
-        ("A1", "Item"),
-        ("B1", "Qty"),
-        ("C1", "Price"),
-        ("D1", "Total"),
-        ("A2", "Widget"),
-        ("B2", "2"),
-        ("C2", "3.5"),
-        ("D2", "=B2*C2"),
-        ("A3", "Gadget"),
-        ("B3", "1"),
-        ("C3", "12"),
-        ("D3", "=B3*C3"),
-        ("C4", "Sum"),
-        ("D4", "=SUM(D2:D3)"),
-    ] {
-        cells.push_str(&format!(
-            "(assert (id:table/book/s1!{at} :cell/sheet id:table/book/sheet1 :cell/at \"{at}\" :cell/content \"{content}\"))\n"
-        ));
-    }
-    Ok(format!(
-        r#"{rules}
-(assert (id:table/book :table/name "Demo"))
-(assert (id:table/book/sheet1 :sheet/table id:table/book :sheet/name "Sheet1" :sheet/order "m"))
-{cells}
-(concept (?c :table/cell {{:sheet ?s :at ?at :content ?x}})
-  (?c :cell/sheet ?s) (?c :cell/at ?at) (?c :cell/content ?x))
-(concept (?s :table/sheet {{:table ?t :name ?n :order ?o}})
-  (?s :sheet/table ?t) (?s :sheet/name ?n) (?s :sheet/order ?o))
-(concept (?k :table/column {{:sheet ?s :at ?at :width ?w}})
-  (?k :column/sheet ?s) (?k :column/at ?at) (?k :column/width ?w))"#
-    ))
-}
-
 /// The table's rules, run on a branch, do what table.yaml's rules do: an
 /// edit replaces a cell's content, a clear retracts the content so the
 /// cell is no `:table/cell` while its address stays, a create makes the
 /// cell, sheet or column at the command's own entity, and a rename or a
-/// resize upserts the one field.
+/// resize upserts the one field. What is run is `table.clj`, its views
+/// left out (they are `table-views.clj`'s), with the facts it starts
+/// from: the rules, and nothing of a view, are written.
 #[dialog_common::test]
 async fn it_runs_the_table_on_a_branch() -> Result<()> {
     let mut notebook = Notebook::open().await?;
-    let (_, diagnostics) = notebook.submit(&the_table_without_its_views()?).await?;
+    let (_, diagnostics) = notebook.submit(include_str!("fixtures/table.clj")).await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let cells = "(select (?c :table/cell {:sheet id:table/book/sheet1 :at ?at :content ?x}))";
     assert_eq!(report(&mut notebook, cells).await?.len(), 14);

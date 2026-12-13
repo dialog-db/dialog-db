@@ -24,6 +24,11 @@
 //! agreed spelling: claims and commands for its concept and commands,
 //! `assert` and `concept` for its rules; a rule's identity is of the
 //! relations it reads and writes, which the claims and commands name.
+//! The table fixture's were recorded again when it was written in the
+//! agreed spelling: its nine rules over its commands are the nine
+//! `table-views.clj` restated, which keep their identities and are now
+//! table.clj's alone, and its concepts of a sheet, a cell, a column and a
+//! row read whole are four deductions.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -191,15 +196,10 @@ const BEFORE: &[(&str, &[&str])] = &[
     (
         "table",
         &[
-            "induce rule:BDDQo2NB1ZVW6BZPeXjC2Ag5478kPw2BnM28Zns5e7GT",
-            "induce rule:FDQoVbNcs8WpwFc3TDY9mNXHznvoDTT5xnQnwZvQkZXo",
-            "induce rule:HHpbbXadRz2LLnXU7mvxiuvcbxAeLGRZiH9ZsWbrtRJu",
-            "induce rule:HLwAe4LHsGqZivc652BDzXU2oXFu8n52Aa2sK53Z3Gva",
-            "induce rule:88uWPpD4kwTfgMPBwMtcjXAuYcNVADBcv3KrnPcwwHE8",
-            "induce rule:BdSuQem2ymBYYL3AsVTp8vCSkqPA4sCyCnV7HpLcUrr6",
-            "induce rule:BAdhKdAnRiJ1if85wJ5gENYGYaQcAsTQMSbWdrYmHNy3",
-            "induce rule:81ae2gcA5RS2gNpKYCtLhY1d8yk22cNydADqdnSUuhdY",
-            "induce rule:AsYd5QWuxi8NXFBTJ4rVwk63SN4R11KiqxEZkqTWJc2H",
+            "deduce rule:5nvkHrJNtuiZFfGZAPr8m7wLnBDvCzMLzKorykq67GUc",
+            "deduce rule:DJgecahwrKDpZX7erMz3ZUa3bUsJRB9Z6fXm45pphQD5",
+            "deduce rule:6UXDFit3nR8KSv1dj8JqrbrrFwSnT9PPyhQB7vAudQWJ",
+            "deduce rule:9gM3m424QDZg9rsGZ8s2BFFsq3SvCJDKrWNLU64HxwBk",
             "induce rule:GhkpzoSYwmMFxwDGRh3hSuB1V25Q1H3e3JR9BNecPshi",
             "induce rule:3PQFbjrja4Wz13PpR2ypT2TxuEcWz8KKia5NTuQMtrt4",
             "induce rule:G6iJmPPo4XvxUbXU2UV2piCjdh98sLByzheMVi4aAcmt",

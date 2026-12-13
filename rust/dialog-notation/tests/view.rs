@@ -102,22 +102,32 @@ async fn write(notebook: &mut Notebook, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// The forms of `text` whose head is one of `heads`.
-fn forms(text: &str, heads: &[&str]) -> Result<String> {
+/// Whether `form` writes data: an `assert` or a `retract` of facts alone,
+/// with no premise. One with premises is a rule, which a sketch's
+/// definitions keep.
+fn writes(form: &dialog_notation::Form) -> bool {
+    matches!(form.head(), Some("assert" | "retract"))
+        && form
+            .as_application()
+            .is_some_and(|(_, parts)| parts.len() == 1)
+}
+
+/// The writes of `text`, each an `assert` or a `retract` with no premise.
+fn written(text: &str) -> Result<String> {
     Ok(dialog_notation::read(text)?
         .iter()
-        .filter(|form| form.head().is_some_and(|head| heads.contains(&head)))
+        .filter(|form| writes(form))
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n"))
 }
 
 /// The forms of a document, its writes kept or not.
-fn forms_of(text: &str, writes: bool) -> Result<String> {
+fn forms_of(text: &str, keep: bool) -> Result<String> {
     let forms = dialog_notation::read(text)?;
     Ok(forms
         .iter()
-        .filter(|form| writes || !matches!(form.head(), Some("assert" | "retract")))
+        .filter(|form| keep || !writes(form))
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n"))
@@ -1143,7 +1153,7 @@ async fn it_renders_the_tables_page_and_directory() -> Result<()> {
     )?;
     all.step(&notebook).await?;
     assert_eq!(all.html(), r#"<div class="table-directory"></div>"#);
-    write(&mut notebook, &forms(TABLE, &["assert", "retract"])?).await?;
+    write(&mut notebook, &written(TABLE)?).await?;
     all.step(&notebook).await?;
     let mut one = Page::new(
         &notebook,
@@ -1187,7 +1197,7 @@ async fn it_renders_the_tables_page_and_directory() -> Result<()> {
 async fn it_renames_a_sheet_through_the_tables_page() -> Result<()> {
     let mut notebook = sketched(TABLE, TABLE_VIEWS).await?;
     let sketch = forms_of(TABLE, false)?;
-    write(&mut notebook, &forms(TABLE, &["assert", "retract"])?).await?;
+    write(&mut notebook, &written(TABLE)?).await?;
     let mut one = Page::new(
         &notebook,
         &[CORE, &sketch, TABLE_VIEWS],
@@ -1396,7 +1406,10 @@ async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
 /// declares (two routes, an intent and a followed command) are what
 /// nothing gives a meaning;
 /// with core in front, as tonk reads a component, nothing is refused. A
-/// change that moves these numbers moves them here on purpose.
+/// change that moves these numbers moves them here on purpose. The
+/// table's moved from (92, 0, 40) when table.clj was written in the
+/// agreed spelling: its facet concepts and the older copies of the rules
+/// `table-views.clj` restated went, the rules standing once.
 #[test]
 fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
     let measure = |documents: &[&str]| -> Result<(usize, usize, usize)> {
@@ -1412,7 +1425,7 @@ fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
     };
     assert_eq!(measure(&[NOTEBOOK, NOTEBOOK_VIEWS])?, (81, 4, 45));
     assert_eq!(measure(&[CORE, NOTEBOOK, NOTEBOOK_VIEWS])?, (86, 0, 49));
-    assert_eq!(measure(&[CORE, TABLE, TABLE_VIEWS])?, (92, 0, 40));
+    assert_eq!(measure(&[CORE, TABLE, TABLE_VIEWS])?, (69, 0, 35));
     Ok(())
 }
 
