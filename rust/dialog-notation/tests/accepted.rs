@@ -21,7 +21,7 @@ const CLAIMS: &str = r#"
 (claim (:app/title text) :demo.app/title)
 (claim (:app/tag* text) :demo.app/tag)
 (claim (:app/source text) :demo.app/source)
-(claim (:app/label {:name text}) {:the :demo.app/label :cardinality :many})
+(claim (:app/label* {:name text}) :demo.app/label)
 (claim (:app/score integer) :demo.app/score)
 (claim (:app/local-card {:state [:draft :published] :title text}) :demo.app/local-card)
 (claim (:app/page {:html any}) :demo.app/page)"#;
@@ -84,8 +84,8 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Template(_)))),
         ),
         (
-            "election table: a root showing a `:cardinality :many` value without a star",
-            r#"(rule (?p :app/page {:html [:p ?l]}) (?p :app/label {:name ?l}))"#,
+            "election table: a root showing a starred record's value",
+            r#"(rule (?p :app/page {:html [:p ?l]}) (?p :app/label* {:name ?l}))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Undetermined(_)))),
         ),
         (

@@ -119,9 +119,9 @@ What this changes for you:
   told apart by its natural identity: the variables of its repeat that
   nothing above it determines by what the engine enforces at read time.
   A read of a claim of cardinality one determines its value from its
-  subject; a concept's claim is cardinality one unless its name is
-  starred, and a claim declared `:cardinality :many` is many, star or
-  not. A formula determines its output once every input is determined,
+  subject; a claim, a concept's included, is cardinality one unless its
+  name is starred (a command's claim alone is many with no star). A
+  formula determines its output once every input is determined,
   a record formula's fields and `coalesce` included, and an equality
   either side from the other. A read of a blank subject, a read `:in
   ?layer` over a layer nothing determines, an order or an inequality,
@@ -159,6 +159,16 @@ What this changes for you:
   `ShapeError::Malformed`. Order a repeat by keeping its rows in a keyed
   collection, as the layered todo sidebar keeps its layers in
   `:sidebar/at {text entity}`.
+- Breaking: a claim a document writes says many with the star alone,
+  for a record as for a scalar: `(claim (:board/label {:name text})
+  {:the :app.board/label :cardinality :many})` is refused at check,
+  `Error::Cardinality`, naming `:board/label*`. Before, a claim of a
+  record was exempt and many with no star. A command's claim, which the
+  notation writes many with no star, is not refused, nor one written
+  out in full in the `control` layer. Fixtures that said `:cardinality
+  :many` on a record they meant as one a subject (a view's markup, a
+  concept's record) drop it, and a view's head then writes through
+  `claim/one`.
 - Breaking: a rule head of a relation holding one value a subject, a
   concept's or a plain rule's as much as a view's, that shows a value
   its body leaves several of for one subject, a starred or `:many`

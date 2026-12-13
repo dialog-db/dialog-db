@@ -439,7 +439,16 @@ impl Claim {
     /// boolean)`, is refused: a claim names a short relation, and keeps
     /// its facts under the attribute `:the` says.
     pub fn read(tree: &Syntax) -> Result<Claim, Refusal> {
-        let (claim, name_at) = Claim::declared(tree)?;
+        Claim::read_as(tree, false)
+    }
+
+    /// [`Claim::read`], of a claim the prelude's `command` wrote where
+    /// `command` says so: a command's claim is many with no star, each
+    /// invocation a fact, and is not refused for it
+    /// ([`Claim::unstarred_many`]).
+    pub(crate) fn read_as(tree: &Syntax, command: bool) -> Result<Claim, Refusal> {
+        let (mut claim, name_at) = Claim::declared(tree)?;
+        claim.command = command;
         if let Some((domain, name)) = claim
             .name
             .split_once('/')
@@ -482,9 +491,9 @@ impl Claim {
     /// one ([`Claim::starred`]); `:cardinality` need not be said, and a
     /// name ending in `*` that says `:one` is refused
     /// ([`Error::Cardinality`]). A name with no star that says `:many`
-    /// is a command's or a concept's, whose claims the notation writes;
-    /// a claim a document writes so is refused where the document is
-    /// declared ([`Claim::unstarred_many`]).
+    /// is a command's, whose claim the notation writes; a claim a
+    /// document writes so, of a record or a scalar, is refused where the
+    /// document is declared ([`Claim::unstarred_many`]).
     fn declared(tree: &Syntax) -> Result<(Claim, Path), Refusal> {
         let refused = |path: Path, message: String| (path, Error::Refused(message));
         let shape = || {
@@ -766,13 +775,14 @@ impl Claim {
 
     /// The refusal of a claim whose name has no star and which says
     /// `:cardinality :many`: a relation of many values a subject is named
-    /// with a `*`. A claim of a record is not asked this: a command's,
-    /// whose payload is a record, and the claim a concept or a view
-    /// derives into, a record of its head's members, are many with no
-    /// star, a fact an invocation or a match.
+    /// with a `*`, a claim of a record as much as one of a scalar. A
+    /// command's claim alone is not asked this: the notation writes it
+    /// many with no star, each invocation a fact, and one written out in
+    /// full, kept in the `control` layer a command's facts are kept in,
+    /// is the same claim.
     pub fn unstarred_many(&self) -> Option<Error> {
-        let record = matches!(self.value, Type::Record(_));
-        (!self.starred() && !record && self.cardinality == Cardinality::Many).then(|| {
+        let command = self.command || self.layer.as_deref() == Some("control");
+        (!self.starred() && !command && self.cardinality == Cardinality::Many).then(|| {
             Error::Cardinality(
                 self.form.to_string(),
                 ":many".into(),

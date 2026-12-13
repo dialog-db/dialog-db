@@ -633,7 +633,7 @@ const HAND_WRITTEN: &str = r#"(claim (:list/rows any) {:the :app.list/rows :card
                    (?row = [:li [:span ?status] ?title
                             [:button {:onclick (:todo/complete {:todo ?todo})} "Done"]])}
          :assert #{(?list :list/rows (list ?row by: ?position))}})
-(claim (:list/view {:html any}) {:the :app.list/view :cardinality :many})
+(claim (:list/view {:html any}) {:the :app.list/view})
 (view (?list :list/view {:html ?view})
   (?list :list/name ?name)
   (?list :list/rows ?rows)
@@ -647,7 +647,7 @@ const HAND_WRITTEN: &str = r#"(claim (:list/rows any) {:the :app.list/rows :card
 #[dialog_common::test]
 fn it_stores_no_rule_of_a_view_that_repeats() -> Result<()> {
     let view = view()?.to_string();
-    let claim = "(claim (:list/view {:html any}) {:the :app.list/view :cardinality :many})";
+    let claim = "(claim (:list/view {:html any}) {:the :app.list/view})";
     assert_eq!(
         identities(&format!("{claim}\n{view}"))?,
         Vec::<Entity>::new()
@@ -688,7 +688,7 @@ async fn it_keeps_a_variable_written_apart_from_one_a_call_makes() -> Result<()>
         &mut analyzer,
         &branch,
         &operator,
-        "(claim (:list/screen {:html any}) {:the :app.list/screen :cardinality :many})
+        "(claim (:list/screen {:html any}) {:the :app.list/screen})
          (view (?list :list/screen {:html ?html})
            (?list :list/view {:html ?shown})
            (?list :list/name ?title-call1)
@@ -732,7 +732,7 @@ fn refusals(text: &str) -> Result<Vec<Error>> {
 /// two repeats side by side over the same premises, each the same rows.
 #[dialog_common::test]
 async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
-    let claim = "(claim (:list/view {:html any}) {:the :app.list/view :cardinality :many})";
+    let claim = "(claim (:list/view {:html any}) {:the :app.list/view})";
     let two = "(view (?list :list/view {:html ?view})
                  (?list :list/name ?name)
                  (?list :list/item {?position ?todo})

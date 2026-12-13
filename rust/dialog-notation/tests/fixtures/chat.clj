@@ -76,14 +76,14 @@
 
 ; A channel, as one record.
 (claim (:chat/channel {:name text :head natural :last text})
-  {:the :xyz.chat/channel :cardinality :many})
+  {:the :xyz.chat/channel})
 
 (concept (?c :chat/channel {:name ?name :head ?head :last ?last})
   (?c :channel/name ?name :channel/head ?head :channel/last ?last))
 
 ; A message, as one record.
 (claim (:chat/message {:channel entity :author entity :time natural :text text})
-  {:the :xyz.chat/message :cardinality :many})
+  {:the :xyz.chat/message})
 
 (concept (?m :chat/message {:channel ?c :author ?a :time ?t :text ?x})
   (?m :message/channel ?c :message/author ?a :message/time ?t :message/text ?x))
@@ -192,7 +192,7 @@
 
 ; One message as a line, 20px high, as sapling draws it.
 (claim (:chat/line {:html any})
-  {:the :xyz.chat/line :cardinality :many})
+  {:the :xyz.chat/line})
 
 (view (?m :chat/line {:html ?view})
   (?m :message/author ?a :message/text ?x)

@@ -137,7 +137,7 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
                  {:when   #{(_ claim/one
                               {:the :demo.grocery/item :of ?item
                                :is {:name (text ?name) :done (boolean ?done) ... _}})}
-                  :assert #{(_ claim/many
+                  :assert #{(_ claim/one 
                               {:the :demo.grocery/row :of ?item
                                :is {:html [:li
                                            [:input {:type "checkbox" :checked ?done
@@ -463,8 +463,8 @@ fn it_resolves_a_handler_of_a_renamed_command_to_the_same_attribute() -> Result<
 /// Claims a view of the grocery list may conclude into, and a note an
 /// item may have.
 const MORE: &str = r#"(claim (:grocery/note text) {:the :demo.grocery/note :cardinality :one})
-(claim (:grocery/card {:html any}) {:the :demo.grocery/card :cardinality :many})
-(claim (:grocery/listing {:html any}) {:the :demo.grocery/listing :cardinality :many})"#;
+(claim (:grocery/card {:html any}) {:the :demo.grocery/card})
+(claim (:grocery/listing {:html any}) {:the :demo.grocery/listing})"#;
 
 /// `text`'s one form expanded, then resolved through the grocery list's
 /// claims and `MORE`'s.
@@ -583,8 +583,8 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
     let primitive = r#"(deduce
          {:when   #{(_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})
                     (_ claim/one {:the :demo.grocery/note :of ?item :is (option (text ?note))})}
-          :assert #{(_ claim/many {:the :demo.grocery/card :of ?item
-                                   :is {:html [:li ?name [:small ?note]]}})}})"#;
+          :assert #{(_ claim/one {:the :demo.grocery/card :of ?item
+                                  :is {:html [:li ?name [:small ?note]]}})}})"#;
     assert_eq!(
         resolved,
         core_form(&primitive.replace("]}})}})", "]}})}\n :name :grocery/card})"))
@@ -791,7 +791,7 @@ fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
            (?view = [:li ?name]))";
     assert!(refusals(line)?.is_empty());
     let refused = refusals(&format!(
-        "(claim (:grocery/line {{:text text}}) {{:the :demo.grocery/line :cardinality :many}})
+        "(claim (:grocery/line {{:text text}}) {{:the :demo.grocery/line}})
          {line}"
     ))?;
     assert!(

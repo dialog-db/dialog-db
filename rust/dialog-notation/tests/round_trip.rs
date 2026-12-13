@@ -102,7 +102,7 @@ const RECORDS: &str = r#"(induce {:when   #{(_ claim/many {:the :demo.grocery/it
 const PING: &str = r#"(command (:demo/ping {:n text}) {:the :demo.test/ping})
 (claim (:demo/heard* text) {:the :demo.test/heard :cardinality :many})
 (claim (:demo/go text) {:the :demo.test/go})
-(claim (:demo/button {:html any}) {:the :demo.test/button :cardinality :many})
+(claim (:demo/button {:html any}) {:the :demo.test/button})
 (assert (?task :demo/heard* ?n) (?task :demo/ping {:n ?n}))
 (assert (:demo/ping {:n ?n}) (?x :demo/go ?n))
 (view (?x :demo/button {:html ?view})

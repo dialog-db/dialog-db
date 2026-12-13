@@ -25,7 +25,7 @@ const HAND_WRITTEN: &str = r#"(claim (:list/rows any) {:the :app.list/rows :card
                    (?todo :todo/title ?title :todo/status ?status)
                    (?row = [:li [:span ?status] ?title])}
          :assert #{(?list :list/rows (list ?row by: ?position))}})
-(claim (:list/view {:html any}) {:the :app.list/view :cardinality :many})
+(claim (:list/view {:html any}) {:the :app.list/view})
 (view (?list :list/view {:html ?view})
   (?list :list/rows ?rows)
   (?view = [:ul ?rows]))

@@ -820,10 +820,10 @@ fn named_as(word: &str) -> String {
   :name :doc/said
   (_ :doc/say {{:{word} ?t}})
   ({{:{word} ?t}} entity/from ?d))
-(claim (:doc/card {{:{word} text}}) {{:the :demo.doc/card :cardinality :many}})
+(claim (:doc/card {{:{word} text}}) {{:the :demo.doc/card}})
 (concept (?d :doc/card {{:{word} ?t}})
   (?d :doc/meta {{:{word} ?t}}))
-(claim (:doc/row {{:{word} text :html any}}) {{:the :demo.doc/row :cardinality :many}})
+(claim (:doc/row {{:{word} text :html any}}) {{:the :demo.doc/row}})
 (view (?d :doc/row {{:{word} ?t :html ?view}})
   (?d :doc/meta {{:{word} ?t}})
   (?view = [:button {{:onclick (:doc/say {{:{word} ?t}})}} ?t]))

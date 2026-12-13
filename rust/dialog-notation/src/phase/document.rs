@@ -258,11 +258,8 @@ fn declare_with(
         let Some((tree, command)) = written_claim(tree, rules) else {
             continue;
         };
-        match Claim::read(&tree) {
-            Ok(mut claim) => {
-                claim.command = command;
-                relations.declare(claim);
-            }
+        match Claim::read_as(&tree, command) {
+            Ok(claim) => relations.declare(claim),
             Err(refusal) => refused.push((at, refusal)),
         }
     }

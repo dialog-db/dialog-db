@@ -559,44 +559,48 @@ async fn a_starred_claim_is_a_collection_of_every_value() -> Result<()> {
     Ok(())
 }
 
-/// A claim of a record declared `:cardinality :many` without a star
-/// holds many values a subject, as declared: every value is answered,
-/// and the value tells rows apart (`determined.rs`,
-/// `it_honours_a_claim_of_cardinality_many_without_a_star`, refuses its
-/// root). A claim of a scalar says many with a star alone: `:cardinality
-/// :many` on an unstarred one is refused, `Error::Cardinality`.
+/// A starred claim of a record holds many values a subject: every value
+/// is answered, and the value tells rows apart (`determined.rs`,
+/// `it_refuses_a_root_showing_a_starred_record`, refuses its root). Many
+/// is said with the star alone, for a record as for a scalar:
+/// `:cardinality :many` on an unstarred claim of either is refused,
+/// `Error::Cardinality`.
 #[dialog_common::test]
-async fn a_claim_of_cardinality_many_without_a_star_keeps_every_value() -> Result<()> {
+async fn a_starred_claim_of_a_record_keeps_every_value() -> Result<()> {
     let mut replica = Replica::open(
         r#"
 (claim (:board/name text) :app.board/name)
-(claim (:board/label {:name text}) {:the :app.board/label :cardinality :many})
+(claim (:board/label* {:name text}) :app.board/label)
 (claim (:board/view any) :app.board/view)
 (rule (?b :board/view {:name ?n :labels (... {:label ?g})})
   (?b :board/name ?n)
-  (?b :board/label {:name ?g}))
+  (?b :board/label* {:name ?g}))
 (assert (b:1 :board/name "Home"))"#,
     )
     .await?;
     replica
         .write(
-            r#"(assert (b:1 :board/label {:name "x"}))
-               (assert (b:1 :board/label {:name "y"}))"#,
+            r#"(assert (b:1 :board/label* {:name "x"}))
+               (assert (b:1 :board/label* {:name "y"}))"#,
         )
         .await?;
     assert_eq!(
         replica
-            .rows("(select (?b :board/label {:name ?g}))")
+            .rows("(select (?b :board/label* {:name ?g}))")
             .await?
             .len(),
         2
     );
-    let refused =
-        refusal("(claim (:board/label text) {:the :app.board/label :cardinality :many})")?;
-    assert!(
-        matches!(&refused, Some(Error::Cardinality(..))),
-        "{refused:?}"
-    );
+    for unstarred in [
+        "(claim (:board/label text) {:the :app.board/label :cardinality :many})",
+        "(claim (:board/label {:name text}) {:the :app.board/label :cardinality :many})",
+    ] {
+        let refused = refusal(unstarred)?;
+        assert!(
+            matches!(&refused, Some(Error::Cardinality(..))),
+            "{unstarred}: {refused:?}"
+        );
+    }
     let watched = replica.watch("(select (b:1 :board/view ?v))")?;
     assert_eq!(watched.identity(), ["g"]);
     Ok(())

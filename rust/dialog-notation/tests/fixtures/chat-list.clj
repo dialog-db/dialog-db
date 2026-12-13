@@ -16,7 +16,7 @@
 ; channels stand in the order of their entities: an order of its own is a
 ; keyed collection the list would read.
 (claim (:chat/channels {:html any})
-  {:the :xyz.chat/channels :cardinality :many})
+  {:the :xyz.chat/channels})
 
 (view (?p :chat/channels {:html ?view})
   (?p :page/channel _)
@@ -43,7 +43,7 @@
 ; A page: its list of channels, and the open channel's name, its lines,
 ; in the order of its log's keys, in a 1000px box, and a form to post.
 (claim (:chat/ui {:html any})
-  {:the :xyz.chat/ui :cardinality :many})
+  {:the :xyz.chat/ui})
 
 (view (?p :chat/ui {:html ?view})
   (?p :page/channel ?c :chat/channels {:html ?channels})

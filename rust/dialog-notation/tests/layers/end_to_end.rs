@@ -625,7 +625,7 @@ on_both!(
 /// what the command says into `session:a`.
 const STAMPED: &str = r#"
 (command (:note/stamp {:note entity}) {:the :xyz.note/stamp})
-(claim (:note/row {:html any}) {:the :xyz.note/row :cardinality :many})
+(claim (:note/row {:html any}) {:the :xyz.note/row})
 (deduce {:when   #{(session:a claim/one {:the :xyz.note/text :of ?n :is (text ?t)})
                    (?view = [:li [:button {:onclick (:control claim/many
                                                       {:the :xyz.note/stamp :of ?invocation

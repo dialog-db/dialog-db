@@ -197,18 +197,18 @@ fn it_determines_one_side_of_an_equality_from_the_other() -> Result<()> {
     Ok(())
 }
 
-/// A claim of a record that says `:cardinality :many`, with no star,
-/// holds many values a subject, as it says: a root that shows its value
-/// is refused.
+/// A starred claim of a record holds many values a subject: a root that
+/// shows its value is refused. The same claim written `:cardinality
+/// :many` with no star is refused where it is declared (`star.rs`).
 #[dialog_common::test]
-fn it_honours_a_claim_of_cardinality_many_without_a_star() -> Result<()> {
+fn it_refuses_a_root_showing_a_starred_record() -> Result<()> {
     let (refused, steps) = refusal(
-        "(claim (:chat/channels {:name text}) {:the :app.chat/channels :cardinality :many})
+        "(claim (:chat/channels* {:name text}) :app.chat/channels)
 (claim (:chat/view {:html any}) :app.chat/view)
 (claim (:chat/title text) :app.chat/title)
 (rule (?c :chat/view {:html [:p ?t ?n]})
   (?c :chat/title ?t)
-  (?c :chat/channels {:name ?n}))",
+  (?c :chat/channels* {:name ?n}))",
     )?;
     assert!(
         matches!(&refused, Some(Error::Shape(ShapeError::Undetermined(hole))) if hole == "n"),

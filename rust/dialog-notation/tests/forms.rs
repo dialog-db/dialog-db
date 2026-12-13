@@ -333,7 +333,7 @@ async fn it_reads_a_concept_named_in_the_spelling_of_a_fact() -> Result<()> {
     notebook
         .submit(
             r#"(claim (:grocery/item {:name text :done boolean})
-                 {:the :demo.grocery/item :cardinality :many})
+                 {:the :demo.grocery/item})
                (concept (?item :grocery/item {:name ?name :done ?done})
                  (?item :grocery/name ?name :grocery/done ?done))
                (assert (item:1 :grocery/name "milk" :grocery/done false))
@@ -368,7 +368,7 @@ async fn it_reads_a_concept_named_in_the_spelling_of_a_fact() -> Result<()> {
     // name, and a use whose terms fit both is refused, naming both.
     let refused = refusals(
         "(claim (:grocery/name {:done boolean})
-           {:the :demo.grocery/name-done :cardinality :many})
+           {:the :demo.grocery/name-done})
          (concept (?item :grocery/name {:done ?d}) (?item :grocery/done ?d))
          (select (?item :grocery/name ?n))",
     )?;

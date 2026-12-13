@@ -1096,13 +1096,13 @@ async fn it_takes_a_concepts_relation_from_a_claim_or_from_its_head() -> Result<
     assert!(refusals(concept)?.is_empty());
     assert!(
         refusals(&format!(
-            "(claim (:grocery/entry {{:name text}}) {{:the :demo.grocery/entry :cardinality :many}})
+            "(claim (:grocery/entry {{:name text}}) {{:the :demo.grocery/entry}})
              {concept}"
         ))?
         .is_empty()
     );
     let refused = refusals(&format!(
-        "(claim (:grocery/entry {{:label text}}) {{:the :demo.grocery/entry :cardinality :many}})
+        "(claim (:grocery/entry {{:label text}}) {{:the :demo.grocery/entry}})
          {concept}"
     ))?;
     assert!(
@@ -1346,7 +1346,7 @@ fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> R
     }
     // A view that repeats a part still claims and writes the rows itself.
     let view = refusals(
-        "(claim (:list/view {:html any}) {:the :app.list/view :cardinality :many})
+        "(claim (:list/view {:html any}) {:the :app.list/view})
          (claim (:list/name text) {:the :app.list/name :cardinality :one})
          (claim (:list/item {text entity}) {:the :app.list/item :cardinality :one})
          (claim (:todo/title text) {:the :app.todo/title :cardinality :one})

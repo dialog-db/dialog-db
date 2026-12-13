@@ -95,7 +95,7 @@ fn it_infers_a_concepts_claim_from_its_premises() -> Result<()> {
     let declared = the_claim(
         &format!(
             "{MODEL}\n(claim (:todo/model {{:title text :status [:done :todo]}}) \
-             {{:the :app.todo/model :cardinality :many}})"
+             {{:the :app.todo/model}})"
         ),
         "todo/model",
     )?;

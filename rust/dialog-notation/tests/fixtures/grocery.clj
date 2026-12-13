@@ -21,14 +21,13 @@
 (command (:grocery/toggle {:item entity})
   {:the :demo.grocery/toggle})
 
-; An item of the list, as one record: one of each item, so a view
-; that reads it shows the item's name and whether it is done.
+; An item of the list, as one record.
 (claim (:grocery/item {:name text :done boolean})
-  {:the :demo.grocery/item :cardinality :one})
+  {:the :demo.grocery/item})
 
 ; An item as a line of the list: its markup.
 (claim (:grocery/row {:html any})
-  {:the :demo.grocery/row :cardinality :many})
+  {:the :demo.grocery/row})
 
 ; Something on the list.
 (concept (?item :grocery/item {:name ?name :done ?done})

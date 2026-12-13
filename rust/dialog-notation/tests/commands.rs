@@ -440,7 +440,7 @@ const PING: &str = r#"
 (command (:demo/ping {:n text}) {:the :demo.test/ping})
 (claim (:demo/heard* text) {:the :demo.test/heard :cardinality :many})
 (claim (:demo/go text) {:the :demo.test/go})
-(claim (:demo/button {:html any}) {:the :demo.test/button :cardinality :many})
+(claim (:demo/button {:html any}) {:the :demo.test/button})
 (assert (?task :demo/heard* ?n) (?task :demo/ping {:n ?n}))
 (view (?x :demo/button {:html ?view})
   (?x :demo/go ?n)

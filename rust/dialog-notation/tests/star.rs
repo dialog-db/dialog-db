@@ -205,12 +205,26 @@ fn it_reads_how_many_values_a_relation_holds_from_its_star() -> Result<()> {
             if said == ":many" && fix.contains("`:todo/tag*`")),
         "{refused:?}"
     );
-    // A claim of a record may be many with no star.
+    // A claim of a record follows the star as a scalar's does: many with
+    // no star is refused, and the star is how it says many.
+    let refused =
+        refusals("(claim (:todo/card {:title text}) {:the :app.todo/card :cardinality :many})")?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Cardinality(_, said, fix)]
+            if said == ":many" && fix.contains("`:todo/card*`")),
+        "{refused:?}"
+    );
     let card = the_claim(
-        "(claim (:todo/card {:title text}) {:the :app.todo/card :cardinality :many})",
-        "todo/card",
+        "(claim (:todo/card* {:title text}) :app.todo/card)",
+        "todo/card*",
     )?;
     assert_eq!(card.selector(), phase::Selector::Many);
+    // A command's claim, which the notation writes many with no star, is
+    // not refused: each invocation is a fact.
+    assert!(
+        refusals("(command (:todo/create {:title text}) :app.todo/create)")?.is_empty(),
+        "a command is declared"
+    );
     Ok(())
 }
 
