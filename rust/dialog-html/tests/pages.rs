@@ -35,16 +35,16 @@ const NOTEBOOK: &str = r#"
   (app:main :app/name _)
   (?item :item/title ?title)
   (?html = [:ul {:class "items"}
-             (... [:li {:data-item ?item}
+             ... #{[:li {:data-item ?item}
                     [:span {:class "title"} ?title]
-                    [:input {:onchange (:item/rename! {:item ?item :title .target.value})}]])]))
+                    [:input {:onchange (:item/rename! {:item ?item :title .target.value})}]]}]))
 
 (view (app:main :app/done {:html ?html})
   (app:main :app/name _)
   (?item :item/done true)
   (?item :item/title ?title)
   (?html = [:ol {:class "done"}
-             (... [:li {:data-item ?item} ?title])]))
+             ... #{[:li {:data-item ?item} ?title]}]))
 
 (view (app:main :app/page {:html ?html})
   (app:main :app/list {:html ?list})
@@ -78,11 +78,17 @@ impl Drawn {
     /// The notebook applied to a fresh branch, `writes` written, and the
     /// page drawn: its first frame's ops are taken.
     async fn new(writes: &[&str]) -> Result<Self> {
+        Self::of(NOTEBOOK, writes).await
+    }
+
+    /// `notebook` applied to a fresh branch, `writes` written, and its
+    /// `:app/page` drawn: its first frame's ops are taken.
+    async fn of(notebook: &str, writes: &[&str]) -> Result<Self> {
         let (operator, peer) = dialog_peer::helpers::test_session_with_peer().await;
         let repository = dialog_peer::helpers::test_repo(&operator, &peer).await;
         let branch = repository.branch("main").open().perform(&operator).await?;
         let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let notebook = checked(&mut analyzer, NOTEBOOK)?;
+        let notebook = checked(&mut analyzer, notebook)?;
         dialog_notation::apply(&branch, &notebook, &operator).await?;
         let select = checked(&mut analyzer, "(select (?page :app/page {:html ?html}))")?;
         let subscription: Subscription = select
@@ -283,6 +289,112 @@ async fn a_fired_change_builds_the_send_from_the_read_and_the_row() -> Result<()
         ),
         "{ops:?}"
     );
+    Ok(())
+}
+
+/// A list whose rows can be dragged over and dropped on: `dragover`
+/// only prevents the default, which a drop needs, and posts nothing;
+/// `drop` posts a rename, prevents the default and stops the event.
+const DROPPABLE: &str = r#"
+(claim (:app/name text) :app.app/name)
+(claim (:item/title text) :app.item/title)
+(command (:item/rename! {:item entity :title text}) :app.item/rename)
+(assert (?item :item/title ?title) (_ :item/rename! {:item ?item :title ?title}))
+(assert (app:main :app/name "Items"))
+
+(view (app:main :app/page {:html ?html})
+  (app:main :app/name _)
+  (?item :item/title ?title)
+  (?html = [:ul
+             ... #{[:li {:data-item ?item
+                         :ondragover {:prevent-default true}
+                         :ondrop {:assert (:item/rename! {:item ?item :title "dropped"})
+                                  :prevent-default true
+                                  :stop-propagation true}}
+                    ?title]}]))
+"#;
+
+/// The bindings of each `<li>` the ops create.
+fn rows_bound(ops: &[WireOp]) -> Vec<dialog_html::Binding> {
+    ops.iter()
+        .filter_map(|op| match op {
+            WireOp::Create {
+                node: HtmlNode::Element { tag, events, .. },
+                ..
+            } if tag == "li" => Some(events.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// An event's options reach the page's binding as written in the
+/// notation: `{:prevent-default true}` with no `:assert` binds an event
+/// the page prevents and never sends back, and a fired one is refused,
+/// `Refused::Silent`, building nothing; `:prevent-default` and
+/// `:stop-propagation` beside an `:assert` bind an event the page
+/// prevents, stops and sends, whose command builds.
+#[dialog_common::test]
+async fn an_events_options_reach_its_binding_from_the_notation() -> Result<()> {
+    let mut drawn = Drawn::of(DROPPABLE, &[]).await?;
+    let ops = drawn.change(&rename("a", "Milk")).await?;
+    let bound = rows_bound(&ops);
+    let over = bound
+        .iter()
+        .find(|binding| binding.kind == "dragover")
+        .ok_or_else(|| anyhow::anyhow!("dragover bound: {bound:?}"))?;
+    assert!(!over.posts, "dragover posts nothing: {over:?}");
+    assert!(over.prevent_default && !over.stop_propagation, "{over:?}");
+    assert!(over.reads.is_empty(), "{over:?}");
+    let refused = drawn.html.fired(&Fired {
+        binding: over.binding,
+        data: Vec::new(),
+    });
+    assert!(
+        matches!(refused, Err(Refused::Silent(binding)) if binding == over.binding),
+        "{refused:?}"
+    );
+    let drop = bound
+        .iter()
+        .find(|binding| binding.kind == "drop")
+        .ok_or_else(|| anyhow::anyhow!("drop bound: {bound:?}"))?;
+    assert!(drop.posts, "{drop:?}");
+    assert!(drop.prevent_default && drop.stop_propagation, "{drop:?}");
+    let command = drawn.html.fired(&Fired {
+        binding: drop.binding,
+        data: Vec::new(),
+    })?;
+    assert_eq!(
+        command.text()?,
+        r#"(:item/rename! {:item item:a :title "dropped"})"#
+    );
+    Ok(())
+}
+
+/// An event's options that post nothing and say nothing the page does
+/// with it bind nothing, and are refused at the check as inert
+/// (`Error::Inert`), nothing kept: `{}` and `{:prevent-default false}`.
+#[dialog_common::test]
+fn an_event_that_posts_and_does_nothing_is_refused() -> Result<()> {
+    for options in [
+        "{}",
+        "{:prevent-default false}",
+        "{:stop-propagation false}",
+    ] {
+        let text = DROPPABLE.replace("{:prevent-default true}\n", &format!("{options}\n"));
+        assert_ne!(text, DROPPABLE, "{options} put in");
+        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let checked = check(&mut analyzer, &text);
+        let refusal = checked
+            .refusals()
+            .find_map(|diagnostic| diagnostic.refusal.clone());
+        assert!(
+            matches!(&refusal, Some(dialog_notation::Error::Inert(handler))
+                if handler.contains(options)),
+            "{options}: {refusal:?}"
+        );
+        assert!(checked.steps().is_empty(), "{options}: nothing is kept");
+    }
     Ok(())
 }
 

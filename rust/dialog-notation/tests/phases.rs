@@ -343,6 +343,7 @@ fn it_has_a_rule_for_each_written_form_and_no_other() {
             "deduce*",
             "deduce*",
             "max-field",
+            "min-field",
             "concept",
             "concept",
             "concept",
@@ -1354,7 +1355,7 @@ fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> R
            (?list :list/name ?name)
            (?list :list/item {?position ?todo})
            (?todo :todo/title ?title)
-           (?view = [:section [:h1 ?name] [:ul (... [:li ?title])]]))",
+           (?view = [:section [:h1 ?name] [:ul ... #{[:li ?title]}]]))",
     )?;
     assert!(view.is_empty(), "{view:?}");
     Ok(())

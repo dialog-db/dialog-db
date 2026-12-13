@@ -122,6 +122,7 @@ impl<H: HtmlHost> Markup<H> {
                     kind: kind.to_string(),
                     binding: id,
                     reads: Vec::new(),
+                    posts: true,
                     prevent_default: false,
                     stop_propagation: false,
                 });

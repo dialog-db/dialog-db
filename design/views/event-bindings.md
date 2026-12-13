@@ -106,6 +106,9 @@ spelling:
 - **The value** is a send of a declared command, `(:todo/rename! {…})`,
   or an options map whose command is under `:assert`, with
   `:prevent-default` and `:stop-propagation`, each `false` unless said.
+  Options with no `:assert` post nothing and say at least one flag
+  `true`, `:ondragover {:prevent-default true}` (Milestone 1.5 of
+  `design/notation-integration.md`, built 2026-12-13); `{}` is refused.
 - **A field's value** is one of:
   - a row variable, `?todo`, the row's value as it is when the event
     fires;
@@ -239,6 +242,10 @@ holds, and problems 1 to 3 come back.
   on it, against the weight of a plain JS applier of the same rules.
 - **Wire version 3**, with a CHANGELOG entry and its compatibility
   bullet. A v2 applier refuses a v3 stream whole, by the version check.
+- **Wire version 4** (2026-12-13): a binding says whether the page sends
+  its event back, `posts`. A v3 applier refuses a v4 stream whole, and a
+  v4 applier a v3 one (`browser.rs`,
+  `it_refuses_a_stream_of_another_version_and_begins_with_an_empty_root`).
 
 ### What it does not close
 
@@ -300,7 +307,10 @@ The mapping's form is decided (§1): the inline handler.
    refused, naming the field.
 9. Built: event options, `:prevent-default` and `:stop-propagation`,
    reach the binding from the handler, and the applier calls each only
-   where the binding says
+   where the binding says; a handler that posts nothing binds with
+   `posts: false`, and the page sends nothing back
+   (`an_events_options_reach_its_binding_from_the_notation`,
+   `it_prevents_the_default_and_sends_nothing_for_a_binding_that_posts_nothing`)
    (`it_stops_an_event_going_further_where_the_binding_says`,
    `it_sends_back_what_a_bound_event_reads_as_datums`).
 10. Built: a handler that leaves out a field its command declares, or

@@ -69,8 +69,10 @@ pub enum Piece {
 pub struct Event {
     /// The event's type: `change` for `:on/change`.
     pub kind: String,
-    /// The command it posts, by its name.
-    pub command: String,
+    /// The command it posts, by its name; none where it only prevents
+    /// the event's default action or stops it going further,
+    /// `{:prevent-default true}`.
+    pub command: Option<String>,
     /// Each field of the command and what fills it.
     pub fields: Vec<(String, Input)>,
     /// Whether the page stops the event's default action:
@@ -217,6 +219,16 @@ fn node(tree: &Syntax, policy: Option<&dyn Policy>) -> Result<Node, Error> {
                     "{tree}: a view nested by reference is a query collected, `(todo/row _ is: \
                      (distinct ?rows))`, its variable put where it stands"
                 )));
+            }
+            // `...` among an element's children before what is no spread
+            // of rows, `[:ul ... ?rows]`: a spread of rows is read before
+            // the template is, so one left here spreads nothing a page
+            // can place.
+            let rest = |child: &Syntax| matches!(child, Syntax::Reference(name) if name == crate::pattern::REST);
+            if let Some(at) = children.iter().position(rest) {
+                let next = children.get(at + 1).map(ToString::to_string);
+                let spread = next.map_or_else(|| "...".into(), |next| format!("... {next}"));
+                return Err(crate::view::shape::ShapeError::Malformed(spread).into());
             }
             let mut element = Element {
                 tag,
@@ -381,7 +393,9 @@ fn readable(kind: &str, label: &str, path: &str, steps: &[String]) -> Result<(),
 /// `:on/<kind> (command field: term …)`, or the command beside what the
 /// page does with the event, `:on/<kind> {:assert (command field: term
 /// …) :prevent-default true :stop-propagation true}`, each flag false
-/// where it is not said.
+/// where it is not said. Options with no `:assert` post nothing, and say
+/// at least one flag `true`: `{:prevent-default true}` on `dragover` lets
+/// a drop land without a command each time the pointer moves.
 fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
     // A kind is free-form, as a custom DOM event's is, but says one.
     if kind.is_empty() {
@@ -417,12 +431,18 @@ fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
                 }
             }
         }
-        let send = send.ok_or_else(|| {
-            refused(format!(
-                ":on/{kind} {value}: an event's options hold the command it posts under \
-                 `:assert`, `{{:assert (todo/add title: .target.value) :prevent-default true}}`"
-            ))
-        })?;
+        let Some(send) = send else {
+            if !(prevent_default || stop_propagation) {
+                return Err(Error::Inert(format!(":on/{kind} {value}")));
+            }
+            return Ok(Event {
+                kind: kind.to_string(),
+                command: None,
+                fields: Vec::new(),
+                prevent_default,
+                stop_propagation,
+            });
+        };
         return Ok(Event {
             prevent_default,
             stop_propagation,
@@ -470,7 +490,7 @@ fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
         .collect::<Result<_, Error>>()?;
     Ok(Event {
         kind: kind.to_string(),
-        command: command.to_string(),
+        command: Some(command.to_string()),
         fields,
         prevent_default: false,
         stop_propagation: false,

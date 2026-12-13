@@ -17,8 +17,9 @@
 //! | `(assert* [head…] …)`, `(retract* [head…] …)` | the same with every head | `assert*`, `retract*` |
 //! | `(deduce head attribute… premise…)`, `(deduce* [head…] …)` | `(deduce {:when #{premise…} :assert #{head…} …})` | `deduce`, `deduce*` |
 //! | `(concept (?s :rel {:rank (max ?rank) …}) premise…)`, one field of the head's record `(max ?var)` | `(deduce* …)` keeping every candidate record of each subject and its rank, many-valued, and the concept reading the candidate of the greatest rank (`claim/max`) as the whole record: design A3 | `max-field` |
+//! | `(concept (?s :rel {:at (min ?at) …}) premise…)`, one field of the head's record `(min ?var)` | as `max-field`, the concept reading the candidate of the least rank (`claim/min`) as the whole record: design A3, extended 2026-12-13 | `min-field` |
 //! | `(concept head attribute… premise…)` | `(deduce {… :name relation})`, and the claim of a relation written in full | `concept` |
-//! | `(view head attribute… premise…)`, its markup repeating `(... X)` | the view whose head holds its markup, each handler in it the event a page posts: one rule, kept as the shape of its value (`view/shape.rs`) | `repeat` |
+//! | `(view head attribute… premise…)`, its markup spreading rows, `... {?k X}` or `... #{X}` | the view whose head holds its markup, each handler in it the event a page posts: one rule, kept as the shape of its value (`view/shape.rs`) | `repeat` |
 //! | `(view head attribute… premise…)` | the same as `concept`, the markup an `=` constraint | `view` |
 //! | `(rule fact premise…)`, `(rule (assert fact) …)`, `(rule (retract fact) …)` | `(deduce …)`, `(induce …)` | `rule` |
 //! | a send, `(:todo/create {…})`, among the heads | the fact of its invocation, `(?invocation :todo/create {…})`, and `({:relation :todo/create :payload {…}} entity/from ?invocation)` among the premises | `send` |
@@ -90,7 +91,8 @@
 //!    `it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup`
 //!    (`tests/lists.rs`). `syntax/max-field` likewise finds the one
 //!    `(max ?var)` field of a concept head's record for `max-field`, and
-//!    refuses a second; pinned by `it_refuses_a_record_elected_by_two_fields`
+//!    `syntax/min-field` the one `(min ?var)` field for `min-field`; each
+//!    refuses a second electing field, of either kind; pinned by `it_refuses_a_record_elected_by_two_fields`
 //!    (`tests/star.rs`).
 //! 6. **A handler only a page keeps**, one whose fields read the event,
 //!    `(:item/rename! {:item ?item :title .target.value})`, or one given
@@ -1001,10 +1003,8 @@ impl Rules {
     /// `form` expanded until no rule applies: each core form it stands
     /// for, in the order the rules gave them, each member with where it
     /// was written in `form`, and the claims declared beside them. One
-    /// form may stand for several rules: a `view` whose markup repeats a
-    /// part, `(... X)`, is the rule that folds the rows into a list and
-    /// the rule that draws the markup reading it (`prelude.clj`,
-    /// `repeat`). `None` where `form` is no form of the agreed spelling.
+    /// form may stand for several rules. `None` where `form` is no form
+    /// of the agreed spelling.
     pub fn expanded_all(&self, form: &Syntax) -> Result<Option<Expanded>, Refusal> {
         if Rule::is(form) {
             return Ok(None);
@@ -1145,8 +1145,8 @@ fn handlers(core: &mut Core) {
 /// `(?invocation :grocery/toggle {:item ?item})`, and the derivation of
 /// that entity, `({:relation :grocery/toggle :payload {:item ?item}}
 /// entity/from ?invocation)`, put in `derivations`, each entity named by
-/// `names`. What is held in a list, a map or a repeat, `(... X)`, is
-/// looked through.
+/// `names`. What is held in a list, a map or a spread of rows is looked
+/// through.
 pub(crate) fn sends(
     value: &Syntax,
     names: &mut Invocations,
@@ -1162,9 +1162,12 @@ pub(crate) fn sends(
                 .map(|(key, entry)| (key.clone(), sent(entry, names, derivations)))
                 .collect(),
         ),
+        // A query's `:html/render` still writes its repeat `(... X)`,
+        // until the query goes.
         Syntax::Application(operator, operand)
-            if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST)
-                && operand.terms.is_empty() =>
+            if crate::view::shape::spread::is_rows(value)
+                || matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST)
+                    && operand.terms.is_empty() =>
         {
             Syntax::Application(
                 operator.clone(),

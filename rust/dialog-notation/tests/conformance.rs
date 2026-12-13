@@ -75,7 +75,7 @@ const ITEMS: &str = r#"
   (app:main :app/name _)
   (?item :item/title ?title)
   (?html = [:ul {:class "items"}
-             (... [:li {:data-item ?item} [:span {:class "title"} ?title]])]))
+             ... #{[:li {:data-item ?item} [:span {:class "title"} ?title]]}]))
 "#;
 
 /// [`ITEMS`] as the test means it: an item's row is told apart by the
@@ -147,7 +147,7 @@ const SIDE_BY_SIDE: &str = r#"
   (app:main :app/name _)
   (app:main :app/as {?ka ?x}) (?x :a/text ?a)
   (app:main :app/bs {?kb ?y}) (?y :b/text ?b)
-  (?html = [:div (... [:p ?a]) (... [:i ?b])]))
+  (?html = [:div ... {?ka [:p ?a]} ... {?kb [:i ?b]}]))
 "#;
 
 /// [`SIDE_BY_SIDE`] as the test means it: each repeat's rows told apart
@@ -200,6 +200,90 @@ async fn it_stands_a_row_at_a_repeats_end_before_the_next_repeats_first_shown() 
     .await
 }
 
+/// A positional relation read by a spread, an ordered bag: several
+/// members may stand at one position, each its own row.
+const BAG: &str = r#"
+(claim (:app/name text) :app.app/name)
+(claim (:app/entry* {position entity}) :app.app.entry)
+(claim (:item/title text) :app.item/title)
+(assert (app:main :app/name "main"))
+(view (app:main :app/bag {:html ?html})
+  (app:main :app/name _)
+  (app:main :app/entry* {?at ?item}) (?item :item/title ?title)
+  (?html = [:ul ... {?at [:li {:data-item ?item} ?title]}]))
+"#;
+
+/// [`BAG`] as the test means it: a row told apart by its member, in the
+/// order of its position, members at one position in the order of their
+/// identity.
+const BAG_LEVELS: &[Level] = &[
+    root("(app:main :app/name _)"),
+    ordered(
+        "(app:main :app/entry* {?at ?item}) (?item :item/title ?title)",
+        &["item"],
+        &["at"],
+    ),
+];
+
+/// Three distinct members written at one position, in an order that is
+/// not theirs; one at a position after it; one of the three taken off,
+/// and the one after moved to the shared position.
+const BAG_STEPS: [(&str, &str); 5] = [
+    (
+        "titles",
+        r#"(assert (item:a :item/title "A")) (assert (item:b :item/title "B"))
+           (assert (item:c :item/title "C")) (assert (item:d :item/title "D"))"#,
+    ),
+    (
+        "two at one position",
+        r#"(assert (app:main :app/entry* {"N" item:c})) (assert (app:main :app/entry* {"N" item:a}))"#,
+    ),
+    (
+        "a third there, and one after",
+        r#"(assert (app:main :app/entry* {"N" item:b})) (assert (app:main :app/entry* {"O" item:d}))"#,
+    ),
+    (
+        "one of the three taken off",
+        r#"(retract (app:main :app/entry* {"N" item:a}))"#,
+    ),
+    (
+        "the one after moved among them",
+        r#"(retract (app:main :app/entry* {"O" item:d})) (assert (app:main :app/entry* {"N" item:d}))"#,
+    ),
+];
+
+/// Several distinct rows at one position of a positional relation, read
+/// by a spread, all stand, in the order of their member, and the value
+/// the edits fold to after each change is the one the select answers and
+/// the oracle puts together.
+#[dialog_common::test]
+async fn it_keeps_several_rows_at_one_position_as_its_rule_means_it() -> Result<()> {
+    conforms(BAG, ":app/bag", "app:main", BAG_LEVELS, &BAG_STEPS).await?;
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let main = repo.branch("main").open().perform(&env).await?;
+    let stack = main.stack().perform(&env).await?;
+    let select = "(select (app:main :app/bag {:html ?html}))";
+    let mut kept = Kept::open(stack, BAG, select, BAG_LEVELS, &env)
+        .await?
+        .drawn()?;
+    kept.poll().await?;
+    for (_, text) in &BAG_STEPS[..3] {
+        kept.change(text).await?;
+    }
+    kept.conforms("three at one position").await?;
+    let page = kept.page()?;
+    let at = |title: &str| {
+        page.find(&format!(">{title}<"))
+            .with_context(|| format!("{title} in {page}"))
+    };
+    assert!(
+        at("A")? < at("B")? && at("B")? < at("C")? && at("C")? < at("D")?,
+        "by member at one position, then by position: {page}"
+    );
+    Ok(())
+}
+
 const LAYERED: &str = include_str!("fixtures/layered-todo.clj");
 
 /// The steps of the layered todo notebook every one of its views is kept
@@ -241,53 +325,60 @@ const LAYERED_STEPS: [(&str, &str); 11] = [
 ];
 
 /// The sidebar as the test means it: a layer's row is told apart by the
-/// layer, and stands in the order of its key in the sidebar's keyed
-/// collection.
+/// layer, and stands at its position in the sidebar's positional
+/// relation.
 const SIDEBAR_LEVELS: &[Level] = &[
     root("(cfg:sidebar :sidebar/top _)"),
     ordered(
-        "(cfg:sidebar :sidebar/at {?key ?layer})
-         (?layer :layer/label ?label :layer/rank ?rank
-                 :layer/visibility {:visible ?visible} :layer/editing {:on ?editing})",
+        "(cfg:sidebar :sidebar/layer* {?at ?layer})
+         (?layer :layer/label ?label
+                 :layer/visibility {:visible ?visible} :layer/editing {:on ?editing}
+                 :layer/dragged {:on ?dragged} :layer/hovered {:on ?hovered})",
         &["layer"],
-        &["key"],
+        &["at"],
     ),
 ];
 
 /// The todos as the test means it: a todo's row is told apart by the
-/// todo, whose title, status and label are each one value of it.
+/// todo, whose title, status and label are each one value of it, and
+/// stands at its position in the list.
 const LIST_LEVELS: &[Level] = &[
     root("(cfg:sidebar :sidebar/top _)"),
-    rows(
-        "(?todo :todo/visible-title {:layer ?layer :title ?title})
+    ordered(
+        "(cfg:sidebar :todo/item* {?at ?todo})
+         (?todo :todo/visible-title {:layer ?layer :title ?title})
          (?todo :todo/status {:done ?done})
          (?done boolean/not ?undone)
          (?layer :layer/label ?label)",
         &["todo"],
+        &["at"],
     ),
 ];
 
 /// The page as the test means it: the todos and the sidebar it calls.
 const PAGE_LEVELS: &[Level] = &[
     root("(cfg:sidebar :sidebar/top _)"),
-    rows(
-        "(?todo :todo/visible-title {:layer ?layer :title ?title})
+    ordered(
+        "(cfg:sidebar :todo/item* {?at ?todo})
+         (?todo :todo/visible-title {:layer ?layer :title ?title})
          (?todo :todo/status {:done ?done})
          (?done boolean/not ?undone)
          (?layer :layer/label ?label)",
         &["todo"],
+        &["at"],
     ),
     ordered(
-        "(cfg:sidebar :sidebar/at {?key ?layer})
-         (?layer :layer/label ?label :layer/rank ?rank
-                 :layer/visibility {:visible ?visible} :layer/editing {:on ?editing})",
+        "(cfg:sidebar :sidebar/layer* {?at ?layer})
+         (?layer :layer/label ?label
+                 :layer/visibility {:visible ?visible} :layer/editing {:on ?editing}
+                 :layer/dragged {:on ?dragged} :layer/hovered {:on ?hovered})",
         &["layer"],
-        &["key"],
+        &["at"],
     ),
 ];
 
-/// The sidebar's rows are told apart by their layer and stand in the
-/// order of its key: a reorder moves a row, on the page as in the value.
+/// The sidebar's rows are told apart by their layer and stand at its
+/// position: a reorder moves a row, on the page as in the value.
 #[dialog_common::test]
 async fn it_keeps_the_layered_sidebar_as_its_rule_derives_it() -> Result<()> {
     conforms(
@@ -298,6 +389,51 @@ async fn it_keeps_the_layered_sidebar_as_its_rule_derives_it() -> Result<()> {
         &LAYERED_STEPS,
     )
     .await
+}
+
+/// A reorder of the sidebar, a layer lowered below the one under it, is
+/// one `move` of that layer's row: its entry in the positional relation
+/// takes a new position, which is the row's order and not its identity,
+/// so the row stays the row it was. Its position, shown as `data-at`, is
+/// set in place; no row is inserted or removed, and no other row moves.
+#[dialog_common::test]
+async fn it_moves_one_row_when_a_layer_is_lowered() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let main = repo.branch("main").open().perform(&env).await?;
+    let stack = main.stack().perform(&env).await?;
+    let select = "(select (cfg:sidebar :todo/sidebar {:html ?html}))";
+    let mut kept = Kept::open(stack, LAYERED, select, SIDEBAR_LEVELS, &env)
+        .await?
+        .drawn()?;
+    kept.poll().await?;
+    kept.change(r#"(:todo/create-layer! {:name "draft"})"#)
+        .await?;
+    kept.change(r#"(:todo/create-layer! {:name "review"})"#)
+        .await?;
+    kept.conforms("two layers created").await?;
+    let edits = kept
+        .change("(:todo/lower-layer! {:layer memory:review})")
+        .await?;
+    kept.conforms("review lowered").await?;
+    let moves = edits
+        .iter()
+        .filter(|edit| matches!(edit, Edit::Move { .. }))
+        .count();
+    assert_eq!(moves, 1, "one row moves: {edits:?}");
+    assert!(
+        edits
+            .iter()
+            .all(|edit| matches!(edit, Edit::Move { .. } | Edit::Set { .. })),
+        "nothing is inserted or removed: {edits:?}"
+    );
+    let page = kept.page()?;
+    let (review, draft) = (
+        page.find("memory:review").context("review shown")?,
+        page.find("memory:draft").context("draft shown")?,
+    );
+    assert!(review < draft, "review stands below draft: {page}");
+    Ok(())
 }
 
 /// A todo's title is elected across the shown layers (`:todo/visible-title`,
@@ -415,10 +551,10 @@ const BOARDS: &str = r#"
 (claim (:tag/text text) :app.tag/text)
 (claim (:board/view any) :app.board/view)
 (rule (?b :board/view {:name  ?bn
-                           :lists (... {:name  ?ln
-                                        :cards (... {:title ?ct
-                                                     :items (... {:text ?it :done ?id})
-                                                     :tags  (... {:tag ?gt})})})})
+                           :lists [... #{{:name  ?ln
+                                        :cards [... #{{:title ?ct
+                                                     :items [... {?k {:text ?it :done ?id}}]
+                                                     :tags  [... #{{:tag ?gt}}]}}]}}]})
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln)
   (?c :card/list ?l)  (?c :card/title ?ct)
@@ -686,7 +822,7 @@ impl Oracle {
                 .collect();
             rules.push_str(&format!(
                 "(claim (:oracle/p{at}* any) :app.oracle/p{at})\n\
-                 (rule ({subject} :oracle/p{at}* {{:at true {}}})\n  {reads})\n",
+                 (rule ({subject} :oracle/p{at}* {{:oracle true {}}})\n  {reads})\n",
                 head.join(" "),
             ));
             fields.push(names);
@@ -1138,11 +1274,11 @@ const DEEP: &str = r#"
 (claim (:n/parent entity) :app.n/parent)
 (claim (:root/deep any) :app.root/deep)
 (rule (?r :root/deep {:name ?rn
-                      :kids (... {:name ?an
-                                  :kids (... {:name ?bn
-                                              :kids (... {:name ?cn
-                                                          :kids (... {:name ?dn
-                                                                      :kids (... {:name ?en})})})})})})
+                      :kids [... #{{:name ?an
+                                  :kids [... #{{:name ?bn
+                                              :kids [... #{{:name ?cn
+                                                          :kids [... #{{:name ?dn
+                                                                      :kids [... #{{:name ?en}}]}}]}}]}}]}}]})
   (?r :n/name ?rn)
   (?a :n/parent ?r) (?a :n/name ?an)
   (?b :n/parent ?a) (?b :n/name ?bn)
@@ -1250,7 +1386,7 @@ const CALLED: &str = r#"
 (claim (:list/name text) :app.list/name)
 (claim (:board/lists any) :app.board/lists)
 (claim (:board/page any) :app.board/page)
-(rule (?b :board/lists {:lists (... {:name ?ln})})
+(rule (?b :board/lists {:lists [... #{{:name ?ln}}]})
   (?b :board/open true)
   (?l :list/board ?b) (?l :list/name ?ln))
 (rule (?b :board/page {:title ?bn :lists ?lists})
@@ -1334,10 +1470,10 @@ const RECORDS: &str = r#"
 (claim (:tag/text text) :app.tag/text)
 (claim (:board/view any) :app.board/view)
 (rule (?b :board/view {:name  ?bn
-                       :lists (... {:name  ?ln
-                                    :cards (... {:title ?ct
-                                                 :items (... {:text ?it})
-                                                 :tags  (... {:tag ?gt})})})})
+                       :lists [... #{{:name  ?ln
+                                    :cards [... #{{:title ?ct
+                                                 :items [... #{{:text ?it}}]
+                                                 :tags  [... #{{:tag ?gt}}]}}]}}]})
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln)
   (?c :card/list ?l)  (?c :card/title ?ct)
@@ -1356,7 +1492,7 @@ const RECORD_LEVELS: &[Level] = &[
 
 /// Each change to the boards of records, and the value the rule means after:
 /// two items of one card and two tags are each two rows, never their
-/// product. A row written as a record, `(... {:name ?ln :cards …})`,
+/// product. A row written as a record, `[... #{{:name ?ln :cards …}}]`,
 /// keeps its fields in the order written.
 const RECORDS_STEPS: [(&str, &str, &str); 5] = [
     (
@@ -1411,7 +1547,7 @@ const OWNED: &str = r#"
 (claim (:item/owner entity) :app.item/owner)
 (claim (:item/text text) :app.item/text)
 (claim (:board/mine any) :app.board/mine)
-(rule (?b :board/mine {:owner ?n :items (... {:text ?it})})
+(rule (?b :board/mine {:owner ?n :items [... #{{:text ?it}}]})
   (?b :board/owner ?o) (?o :user/name ?n)
   (?i :item/owner ?o) (?i :item/text ?it))
 "#;
@@ -1503,7 +1639,7 @@ const KEYED: &str = r#"
 (claim (:app/items {text entity}) :app.app.items)
 (claim (:item/title text) :app.item/title)
 (claim (:app/ranked any) :app.app/ranked)
-(rule (?a :app/ranked {:items (... {:title ?t})})
+(rule (?a :app/ranked {:items [... {?k {:title ?t}}]})
   (?a :app/name _)
   (?a :app/items {?k ?i}) (?i :item/title ?t))
 "#;

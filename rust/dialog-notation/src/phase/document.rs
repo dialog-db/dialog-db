@@ -468,6 +468,29 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     refused.extend(undefined);
     let (mut trees, held) = hold(&trees, |tree| agreed(tree, rules));
     refused.extend(held);
+    // Each spread of rows a definition's value holds is read as the
+    // repeat its shape reads, and a repeat written `(... ROW)` is
+    // refused (`crate::view::shape::spread`). A rule about syntax is a
+    // template, and a query keeps its own spelling.
+    for (at, tree) in trees.iter_mut().enumerate() {
+        let about_syntax = tree
+            .operand()
+            .and_then(|operand| operand.items.first())
+            .and_then(Syntax::applies)
+            .is_some_and(|word| matches!(word, "syntax" | "warning"));
+        let defines = matches!(
+            tree.applies(),
+            Some("view" | "concept" | "deduce" | "induce" | "rule")
+        ) && !Rule::is(tree)
+            && !about_syntax;
+        if !defines || refused.iter().any(|(held, _)| *held == at) {
+            continue;
+        }
+        match crate::view::shape::spread::collapsed(tree) {
+            Ok(read) => *tree = read,
+            Err(error) => refused.push((at, (Vec::new(), error.into()))),
+        }
+    }
     // Every view is kept as a shape, its markup in its head.
     let mut kept = Vec::new();
     for (at, tree) in trees.iter_mut().enumerate() {

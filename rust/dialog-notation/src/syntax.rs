@@ -1223,6 +1223,11 @@ impl Syntax {
     /// then the named parts by parameter name.
     pub fn form(&self) -> Form {
         match self {
+            // A spread of rows as the check reads it is written as the
+            // spread it was, `[... {?at ROW}]` where it stands alone.
+            Syntax::Application(..) if crate::view::shape::spread::is_rows(self) => {
+                Form::Vector(spread_forms(self))
+            }
             Syntax::Application(operator, operand) => {
                 let mut parts: Vec<Part> = operand
                     .items
@@ -1267,9 +1272,33 @@ impl Syntax {
                     .map(|(key, value)| (key.form(), value.form()))
                     .collect(),
             ),
-            Syntax::Tuple(items) => Form::Vector(items.iter().map(Syntax::form).collect()),
+            Syntax::Tuple(items) => Form::Vector(
+                items
+                    .iter()
+                    .flat_map(|item| match crate::view::shape::spread::is_rows(item) {
+                        true => spread_forms(item),
+                        false => vec![item.form()],
+                    })
+                    .collect(),
+            ),
         }
     }
+}
+
+/// The forms a spread of rows the check read is written as: `...` and
+/// `{?at ROW}`, or `...` and `#{ROW}`.
+fn spread_forms(tree: &Syntax) -> Vec<Form> {
+    let Some((row, key)) = crate::view::shape::spread::parts(tree) else {
+        return vec![Form::Symbol(crate::pattern::REST.into())];
+    };
+    let entry = match key {
+        Some(key) => (Form::Variable(key.to_string()), row.form()),
+        None => (Form::symbol(""), row.form()),
+    };
+    vec![
+        Form::Symbol(crate::pattern::REST.into()),
+        Form::Map(vec![entry]),
+    ]
 }
 
 /// What bytes are shown as where a tree that holds them is shown: a

@@ -300,6 +300,17 @@ fn it_draws_through_the_wire_the_page_it_draws_directly() -> Result<()> {
     Ok(())
 }
 
+/// The contract is in version 4: a binding says whether the page sends
+/// its event back (`Binding::posts`), which a version 3 applier would
+/// not read, and would send back every event.
+#[dialog_common::test]
+fn it_keeps_version_four_where_a_binding_says_whether_it_posts() -> Result<()> {
+    assert_eq!(VERSION, 4);
+    let mut host = WireHost::new();
+    assert_eq!(host.take(), [WireOp::Begin { version: 4 }]);
+    Ok(())
+}
+
 /// A stream in a version the applier does not keep is refused whole.
 #[dialog_common::test]
 fn it_refuses_a_stream_of_another_version() -> Result<()> {

@@ -47,14 +47,18 @@ when the same key leaves one parent and arrives under another in one
 frame. So a reorder is a `Place` of the same node only where what moves
 is the key's parent, never where the order itself changes.
 
-The layered todo notebook shows it (`tests/layered_todo.rs`). Its
-sidebar lists layers under the key of `:sidebar/at`, a rank written as
-text. Raising a layer trades two layers' keys, so the mount sees the
+The layered todo notebook showed it (`tests/layered_todo.rs`). Its
+sidebar listed layers under the key of `:sidebar/at`, a rank written as
+text. Raising a layer traded two layers' keys, so the mount saw the
 same two keys with other contents: 15 `Set`s on the two rows, no
-`Place`. Nothing is drawn again and nothing outside the two rows is
-touched, but the DOM nodes stay where they were and take the other
-layer's text, so focus or a selection inside a moved row stays with the
-position, not with the layer.
+`Place`. Nothing was drawn again and nothing outside the two rows was
+touched, but the DOM nodes stayed where they were and took the other
+layer's text, so focus or a selection inside a moved row stayed with
+the position, not with the layer. Since 2026-12-13 the gap is closed:
+a row is known by its identity and ordered apart from it, and the
+sidebar lists layers on a positional relation, `:sidebar/layer*`, so
+lowering a layer is one `move` of its row
+(`conformance.rs`, `it_moves_one_row_when_a_layer_is_lowered`).
 
 For a reorder to be a `Place` of the same node, the mount would need:
 
@@ -69,9 +73,11 @@ For a reorder to be a `Place` of the same node, the mount would need:
    rows ordered by sort value then identity, and turns a changed sort
    value into `Edit::Move` within the same parent, which `HtmlMount`
    already applies as a `Place` of the same node.
-4. **A spelling for it.** The agreed `(... X)` lists rows by the first
-   keyed read's key or the first read's entity (`phase/ask/view.rs`);
-   the view would say the order separately, for example `(... X by ?rank)`.
+4. **A spelling for it.** Since written as a spread of rows,
+   `... {?k X}` ordered by the key of the entry that introduces the row
+   or `... #{X}` by identity (`differential-subscriptions.md`, §3.11);
+   the retired `(... X)` listed rows by the first keyed read's key or the
+   first read's entity.
 
 None of this is built.
 
