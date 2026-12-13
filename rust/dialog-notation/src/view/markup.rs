@@ -263,6 +263,18 @@ fn node(tree: &Syntax, policy: Option<&dyn Policy>) -> Result<Node, Error> {
                  variable put where it stands"
             )));
         }
+        Syntax::Application(..)
+            if matches!(
+                tree.applies(),
+                Some("count" | "count-distinct" | "sum" | "avg" | "min" | "max")
+            ) =>
+        {
+            return Err(Error::Unsupported(format!(
+                "{tree} in a template: a view's markup shows the values its rows hold, and an \
+                 aggregate of them is no level of the engine's nested fold; count it in a query \
+                 of its own and select that beside the view"
+            )));
+        }
         Syntax::Variable(name) => Node::Variable(name.clone()),
         Syntax::Constant(Value::String(text)) => Node::Text(text.clone()),
         Syntax::Constant(Value::Boolean(_)) => {

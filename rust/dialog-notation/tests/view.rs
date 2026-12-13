@@ -699,13 +699,15 @@ const SUMMARY: &str = r#"
                  [:p (count ?t) " open"]]))"#;
 
 /// A view that shows a count is refused where it is defined: a count is
-/// no value a view's markup holds, and a view is kept by its levels
-/// alone. The refusal names the count.
+/// no level of the engine's nested fold, and a view is kept by its
+/// levels alone. The refusal names the count and says what to do
+/// instead.
 #[dialog_common::test]
 fn it_refuses_a_view_that_shows_a_count() {
     let refused = refusal(&[CONCEPTS], SUMMARY);
     assert!(
-        matches!(&refused, Error::Refused(why) if why.contains("(count ?t)")),
+        matches!(&refused, Error::Unsupported(why)
+            if why.contains("(count ?t)") && why.contains("count it in a query of its own")),
         "{refused:?}"
     );
 }

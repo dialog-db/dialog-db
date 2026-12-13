@@ -113,6 +113,10 @@ What this changes for you:
   markup value, and `HtmlError::Unchecked`, which no view could reach:
   every view is read under the `ui` policy where it is defined. Removed
   from `dialog-notation`: `Places::displays`.
+- An aggregate in a view's markup, `[:p (count ?t) " open"]`, is
+  refused as `Error::Unsupported`, saying to count it in a query of its
+  own and select that beside the view (it was `Error::Refused`, saying
+  only what a template holds).
 - A view whose root shows what one entry of a keyed collection with no
   star reaches, its key a constant, `(?s :site/param {:list ?l}) (?l
   :item/title ?t)`, is accepted: the entry holds one member a subject.
