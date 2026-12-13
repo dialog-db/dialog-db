@@ -106,6 +106,9 @@ spelling:
 - **The value** is a send of a declared command, `(:todo/rename! {…})`,
   or an options map whose command is under `:assert`, with
   `:prevent-default` and `:stop-propagation`, each `false` unless said.
+  Options with no `:assert` post nothing and say at least one flag
+  `true`, `:ondragover {:prevent-default true}` (Milestone 1.5 of
+  `design/notation-integration.md`, built 2026-12-13); `{}` is refused.
 - **A field's value** is one of:
   - a row variable, `?todo`, the row's value as it is when the event
     fires;
@@ -300,7 +303,10 @@ The mapping's form is decided (§1): the inline handler.
    refused, naming the field.
 9. Built: event options, `:prevent-default` and `:stop-propagation`,
    reach the binding from the handler, and the applier calls each only
-   where the binding says
+   where the binding says; a handler that posts nothing binds with
+   `posts: false`, and the page sends nothing back
+   (`an_events_options_reach_its_binding_from_the_notation`,
+   `it_prevents_the_default_and_sends_nothing_for_a_binding_that_posts_nothing`)
    (`it_stops_an_event_going_further_where_the_binding_says`,
    `it_sends_back_what_a_bound_event_reads_as_datums`).
 10. Built: a handler that leaves out a field its command declares, or

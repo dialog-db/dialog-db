@@ -362,6 +362,7 @@ fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<HtmlNode, Html
                     kind: event.kind.clone(),
                     binding: *id,
                     reads,
+                    posts: event.command.is_some(),
                     prevent_default: event.prevent_default,
                     stop_propagation: event.stop_propagation,
                 })
@@ -593,8 +594,10 @@ impl<H: HtmlHost> HtmlMount<H> {
     /// binding's reads. A field whose row value is absent is left out.
     ///
     /// A binding whose element is gone is refused as
-    /// [`Refused::Stale`], and one never issued as [`Refused::Unknown`]:
-    /// neither builds anything, for that element or another.
+    /// [`Refused::Stale`], one never issued as [`Refused::Unknown`], and
+    /// one that posts nothing, `{:prevent-default true}`, as
+    /// [`Refused::Silent`], since a page never sends it: none builds
+    /// anything, for that element or another.
     pub fn fired(&self, fired: &Fired) -> Result<Command, Refused> {
         let stale = Refused::Stale(fired.binding);
         let Some((path, at, index)) = self.bound.get(&fired.binding) else {
@@ -608,6 +611,9 @@ impl<H: HtmlHost> HtmlMount<H> {
         let event = element_at(&repeat.markup, at)
             .and_then(|element| element.events.get(*index))
             .ok_or_else(|| stale.clone())?;
+        let Some(name) = &event.command else {
+            return Err(Refused::Silent(fired.binding));
+        };
         let reads = event
             .fields
             .iter()
@@ -637,7 +643,7 @@ impl<H: HtmlHost> HtmlMount<H> {
             })
             .collect();
         Ok(Command {
-            name: event.command.clone(),
+            name: name.clone(),
             fields,
         })
     }

@@ -137,6 +137,9 @@ impl BrowserHost {
                 if binding.stop_propagation {
                     event.stop_propagation();
                 }
+                if !binding.posts {
+                    return;
+                }
                 let data = binding
                     .reads
                     .iter()

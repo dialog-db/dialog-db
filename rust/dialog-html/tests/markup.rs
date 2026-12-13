@@ -57,6 +57,7 @@ fn it_draws_markup_and_gives_a_handler_back_by_its_id() -> Result<()> {
         kind: "click".into(),
         binding: 0,
         reads: Vec::new(),
+        posts: true,
         prevent_default: false,
         stop_propagation: false,
     };

@@ -951,16 +951,20 @@ impl Expander {
     /// field of it and no other.
     fn events(&self, node: &crate::view::Node) -> Result<(), Error> {
         for event in crate::view::events(node) {
+            // An event that posts nothing has no command to check.
+            let Some(command) = &event.command else {
+                continue;
+            };
             let commands: Vec<&Signature> = self
                 .commands
                 .keys()
-                .filter(|signature| signature.name == event.command)
+                .filter(|signature| &signature.name == command)
                 .collect();
             // A command of the agreed spelling, `(command (:todo/rename!
             // {:item entity :title text}) …)`: its payload's fields.
             let claimed: Vec<BTreeSet<String>> = self
                 .relations
-                .claims(&event.command)
+                .claims(command)
                 .iter()
                 .filter(|claim| claim.command)
                 .map(|claim| match &claim.value {
@@ -1002,7 +1006,7 @@ impl Expander {
                         ":on{} sends :{}: a handler gives every field its command declares and \
                          no other, {}; {why}",
                         event.kind,
-                        event.command,
+                        command,
                         said(&declared.iter().collect::<Vec<_>>())
                     )));
                 }
@@ -1011,7 +1015,7 @@ impl Expander {
             if commands.is_empty() {
                 return Err(Error::Refused(format!(
                     ":on/{} posts {}, which is no command declared",
-                    event.kind, event.command
+                    event.kind, command
                 )));
             }
             let given: BTreeSet<String> = event
@@ -1028,7 +1032,7 @@ impl Expander {
                     ":on/{} posts {} with {}: an event gives every field of its command and no \
                      other, {}",
                     event.kind,
-                    event.command,
+                    command,
                     given.iter().cloned().collect::<Vec<_>>().join(" "),
                     declared
                         .parameters

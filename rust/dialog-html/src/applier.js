@@ -93,6 +93,8 @@ export function mount(root, fire) {
       const listener = (event) => {
         if (binding.prevent_default) event.preventDefault();
         if (binding.stop_propagation) event.stopPropagation();
+        // A binding that posts nothing only prevents or stops the event.
+        if (!binding.posts) return;
         const entry = { sent: held(element) };
         answering.set(element, entry);
         const answered = fire({

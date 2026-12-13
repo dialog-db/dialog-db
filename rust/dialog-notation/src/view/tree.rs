@@ -531,12 +531,14 @@ impl Maintainer {
                         (name.clone(), value)
                     })
                     .collect(),
+                // An event that posts nothing is no posted command.
                 events: node
                     .events
                     .iter()
-                    .map(|event| Posted {
+                    .filter_map(|event| Some((event, event.command.clone()?)))
+                    .map(|(event, command)| Posted {
                         kind: event.kind.clone(),
-                        command: event.command.clone(),
+                        command,
                         fields: event
                             .fields
                             .iter()

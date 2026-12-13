@@ -274,8 +274,13 @@ fn posted(
 ) -> Result<(), Error> {
     let node = crate::view::shape(&crate::view::shape::unrepeated(markup))?;
     for event in crate::view::events(&node) {
+        // An event that posts nothing, `{:prevent-default true}`, has no
+        // command to check.
+        let Some(command) = &event.command else {
+            continue;
+        };
         let claimed: Vec<BTreeSet<String>> = relations
-            .claims(&event.command)
+            .claims(command)
             .iter()
             .filter(|claim| claim.command)
             .map(|claim| match &claim.value {
@@ -286,7 +291,7 @@ fn posted(
         if claimed.is_empty() {
             return Err(Error::Refused(format!(
                 ":on/{} posts {}, which is no command declared",
-                event.kind, event.command
+                event.kind, command
             )));
         }
         let given: BTreeSet<String> = event
@@ -295,7 +300,7 @@ fn posted(
             .map(|(label, _)| label.clone())
             .collect();
         if let Some(claim) = relations
-            .claims(&event.command)
+            .claims(command)
             .iter()
             .filter(|claim| claim.command)
             .find_map(|claim| match &claim.value {
@@ -318,7 +323,7 @@ fn posted(
             if let Some((label, name)) = empty {
                 return Err(Error::Unfilled(
                     event.kind.clone(),
-                    event.command.clone(),
+                    command.clone(),
                     label.clone(),
                     name.clone(),
                 ));
@@ -351,7 +356,7 @@ fn posted(
             ":on{} sends :{}: a handler gives every field its command declares and no other, \
              {}; {why}",
             event.kind,
-            event.command,
+            command,
             said(&declared.iter().collect::<Vec<_>>())
         )));
     }
@@ -369,7 +374,8 @@ pub(crate) const EVENT_READS: &str = "`.target.value`, `.currentTarget.value`, \
 /// `markup` with each handler in it, an attribute `:on<kind>` holding a
 /// send, `(:todo/rename! {:item ?todo :title .target.value})`, or the
 /// send beside what the page does with the event, `{:assert SEND
-/// :prevent-default true :stop-propagation true}`, written as the event
+/// :prevent-default true :stop-propagation true}`, or what the page does
+/// alone, posting nothing, `{:prevent-default true}`, written as the event
 /// of a template, `:on/<kind> (todo/rename! item: ?todo title:
 /// .target.value)`. A field is a variable of the row, a value, or a path
 /// into the event of [`EVENT_READS`]. Anything else under an `on…`
@@ -429,7 +435,7 @@ fn handler(name: &str, value: &Syntax) -> Result<Syntax, Error> {
     };
     if let Syntax::Map(entries) = value {
         let mut lowered = Vec::new();
-        let mut sent = false;
+        let (mut sent, mut does) = (false, false);
         for (key, entry) in entries {
             match (member(key), entry) {
                 (Some("assert"), send) if !sent => {
@@ -438,13 +444,22 @@ fn handler(name: &str, value: &Syntax) -> Result<Syntax, Error> {
                 }
                 (
                     Some("prevent-default" | "stop-propagation"),
-                    Syntax::Constant(dialog_corpus::Value::Boolean(_)),
-                ) => lowered.push((key.clone(), entry.clone())),
+                    Syntax::Constant(dialog_corpus::Value::Boolean(flag)),
+                ) => {
+                    does |= *flag;
+                    lowered.push((key.clone(), entry.clone()));
+                }
                 _ => return Err(refused()),
             }
         }
-        if !sent {
-            return Err(refused());
+        // Posting nothing, a handler says what the page does with the
+        // event: `{:prevent-default true}` on `dragover` lets a drop land.
+        if !sent && !does {
+            return Err(Error::Refused(format!(
+                ":{name} {value}: a handler posting nothing says what the page does with the \
+                 event, `:{name} {{:prevent-default true}}`; one that posts holds its send \
+                 under `:assert`"
+            )));
         }
         return Ok(Syntax::Map(lowered));
     }

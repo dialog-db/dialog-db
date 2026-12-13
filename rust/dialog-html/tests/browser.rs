@@ -1079,6 +1079,7 @@ fn bound(tag: &str, attributes: serde_json::Value, binding: u32, read: &str) -> 
             "kind": "change",
             "binding": binding,
             "reads": [{ "Target": read }],
+            "posts": true,
             "prevent_default": false,
             "stop_propagation": false
         }]
@@ -1530,6 +1531,7 @@ fn it_stops_an_event_going_further_where_the_binding_says() -> Result<(), JsValu
             "kind": "click",
             "binding": binding,
             "reads": [],
+            "posts": true,
             "prevent_default": false,
             "stop_propagation": stop
         })
@@ -1569,6 +1571,39 @@ fn it_stops_an_event_going_further_where_the_binding_says() -> Result<(), JsValu
     Ok(())
 }
 
+/// A binding that posts nothing, `{:prevent-default true}` on
+/// `dragover`, prevents the event's default and sends nothing back.
+#[wasm_bindgen_test]
+fn it_prevents_the_default_and_sends_nothing_for_a_binding_that_posts_nothing()
+-> Result<(), JsValue> {
+    let page = Applied::new()?;
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 3 } },
+        { "Create": { "id": 0, "node": { "Element": {
+            "tag": "li",
+            "attributes": [],
+            "events": [{
+                "kind": "dragover",
+                "binding": 4,
+                "reads": [],
+                "posts": false,
+                "prevent_default": true,
+                "stop_propagation": false
+            }]
+        } } } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+    ]))?;
+    let event = plain("dragover");
+    page.at("li")?.dispatch_event(&event)?;
+    assert!(
+        event.default_prevented(),
+        "the binding prevents the default"
+    );
+    let fired = page.take_fired();
+    assert!(fired.is_empty(), "nothing is sent back: {fired:?}");
+    Ok(())
+}
+
 /// A bound event sends back `{binding, data}`, each read as a `Datum`: a
 /// string, a number or a boolean as it is, nothing there as `Absent`.
 /// `preventDefault` is called where the binding says.
@@ -1585,6 +1620,7 @@ fn it_sends_back_what_a_bound_event_reads_as_datums() -> Result<(), JsValue> {
                 "binding": 7,
                 "reads": [{ "Target": "Value" }, { "Current": "Checked" }, "Key", "Time",
                           "Submitter", { "Detail": ["n"] }],
+                "posts": true,
                 "prevent_default": true,
                 "stop_propagation": false
             }]
@@ -1651,6 +1687,7 @@ fn it_sends_a_number_json_cannot_spell_as_unreadable() -> Result<(), JsValue> {
                 "reads": [{ "Detail": ["nan"] }, { "Detail": ["infinite"] },
                           { "Detail": ["below"] }, { "Detail": ["object"] },
                           { "Detail": ["finite"] }, { "Detail": ["missing", "deeper"] }],
+                "posts": true,
                 "prevent_default": false,
                 "stop_propagation": false
             }]

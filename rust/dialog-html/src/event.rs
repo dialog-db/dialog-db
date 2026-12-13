@@ -87,6 +87,10 @@ pub struct Binding {
     pub binding: u32,
     /// What to read off the event, in order.
     pub reads: Vec<Read>,
+    /// Whether the page sends the event back, as a [`Fired`]. One that
+    /// posts nothing, `{:prevent-default true}` on `dragover`, is not
+    /// sent: the page only does what the flags below say.
+    pub posts: bool,
     /// Whether the page stops the event's default action.
     pub prevent_default: bool,
     /// Whether the page stops the event going further.
@@ -264,6 +268,10 @@ pub enum Refused {
     /// The binding was never issued: a bug, or a message no mount sent.
     #[error("no binding {0} was issued")]
     Unknown(u32),
+    /// The binding posts nothing, `{:prevent-default true}`, so no page
+    /// sends it: a message no mount asked for.
+    #[error("binding {0} posts nothing")]
+    Silent(u32),
     /// The page read a different number of things than the binding asks.
     #[error("binding {binding} reads {reads} things, and {sent} were sent")]
     Shape {

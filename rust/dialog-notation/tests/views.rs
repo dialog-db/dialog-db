@@ -264,6 +264,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
         kind: "change".into(),
         binding: 0,
         reads: Vec::new(),
+        posts: true,
         prevent_default: false,
         stop_propagation: false,
     };
@@ -348,6 +349,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
                     kind: "change".into(),
                     binding: 0,
                     reads: Vec::new(),
+                    posts: true,
                     prevent_default: false,
                     stop_propagation: false,
                 }],
