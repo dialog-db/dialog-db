@@ -629,6 +629,14 @@ impl<'a, E: Writer> Session<'a, E> {
         Ok(ranked)
     }
 
+    /// The rank each layer is elected, `:layer/rank`, the least of its
+    /// positions: what the sidebar and title precedence order by.
+    async fn rank(&mut self) -> Result<Vec<String>> {
+        let mut held = self.rows("(select (?layer :layer/rank {:at ?at}))").await?;
+        held.sort();
+        Ok(held)
+    }
+
     /// The layers in the order of their positions.
     async fn ranked(&mut self) -> Result<Vec<String>> {
         Ok(self.ranks().await?.into_iter().map(|(_, l)| l).collect())
@@ -1025,6 +1033,43 @@ async fn replicas<'a>(
     ))
 }
 
+/// `here` and `there` sync, `there` pulling first where `there_first`
+/// says, and converge: one order shown on both, one set of positions and
+/// one elected rank, and the same again on each branch of `repo` opened
+/// anew, cold. The order shown.
+async fn converged(
+    repo: &dialog_repository::Repository,
+    env: &Replica,
+    here: &mut Session<'_, Replica>,
+    there: &mut Session<'_, Replica>,
+    there_first: bool,
+) -> Result<Vec<(String, String)>> {
+    match there_first {
+        true => {
+            pull(there, here).await?;
+            pull(here, there).await?;
+        }
+        false => {
+            pull(here, there).await?;
+            pull(there, here).await?;
+        }
+    }
+    let order = shown(here)?;
+    assert_eq!(shown(there)?, order, "one order on both");
+    let ranks = here.ranks().await?;
+    assert_eq!(there.ranks().await?, ranks, "one set of positions on both");
+    let rank = here.rank().await?;
+    assert_eq!(there.rank().await?, rank, "one rank elected on both");
+    for name in ["here", "there"] {
+        let branch = repo.branch(name).open().perform(env).await?;
+        let mut reopened = Session::open(branch, false, env).await?;
+        assert_eq!(shown(&reopened)?, order, "{name} opened again");
+        assert_eq!(reopened.ranks().await?, ranks, "{name} opened again");
+        assert_eq!(reopened.rank().await?, rank, "{name} opened again");
+    }
+    Ok(order)
+}
+
 /// The labels a session shows, each with the layer of its row: what the
 /// sidebar shows, in the order shown.
 fn shown_of<E: Writer>(at: &Session<'_, E>) -> Result<Vec<(String, String)>> {
@@ -1093,10 +1138,9 @@ async fn it_shows_layers_two_replicas_create_at_once_in_one_order() -> Result<()
 }
 
 /// Two replicas that reorder the sidebar at once, each moving another
-/// layer, converge once they sync: one order on both, each layer at one
-/// position.
-#[dialog_common::test]
-async fn it_converges_when_two_replicas_reorder_at_once() -> Result<()> {
+/// layer, delivered in the order `there_first` says, converge once they
+/// sync ([`converged`]): each layer at one position. The order shown.
+async fn reordered_at_once(there_first: bool) -> Result<Vec<(String, String)>> {
     let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
     let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
     let (mut here, mut there) = replicas(&repo, &env).await?;
@@ -1108,13 +1152,116 @@ async fn it_converges_when_two_replicas_reorder_at_once() -> Result<()> {
     there.on_layer("memory:draft", "lower").await?;
     assert_eq!(here.labels()?, ["Base", "review", "draft"]);
     assert_eq!(there.labels()?, ["draft", "Base", "review"]);
-    pull(&mut here, &there).await?;
-    pull(&mut there, &here).await?;
-    assert_eq!(shown(&here)?, shown(&there)?, "one order on both");
+    let order = converged(&repo, &env, &mut here, &mut there, there_first).await?;
     assert_eq!(here.labels()?, ["draft", "Base", "review"]);
     let ranks = here.ranks().await?;
-    assert_eq!(ranks, there.ranks().await?);
     assert_eq!(ranks.len(), 3, "each layer at one position: {ranks:?}");
+    Ok(order)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "integration-tests"))]
+#[path = "support/s3.rs"]
+mod s3;
+
+/// `at` pushes its branch to the repository on the S3 server.
+#[cfg(all(not(target_arch = "wasm32"), feature = "integration-tests"))]
+async fn pushed(at: &Session<'_, Replica>) -> Result<()> {
+    at.host.branch().push().perform(at.env).await?;
+    Ok(())
+}
+
+/// `at` pulls the repository on the S3 server, and its page is sent what
+/// changed.
+#[cfg(all(not(target_arch = "wasm32"), feature = "integration-tests"))]
+async fn fetched(at: &mut Session<'_, Replica>) -> Result<()> {
+    let branch = at.host.branch();
+    branch
+        .pull(dialog_repository::Download::MinimalRanges)
+        .perform(at.env)
+        .await?;
+    branch.refresh(at.env).await?;
+    at.host.step(at.env).await?;
+    at.page.sync(&at.host)?;
+    Ok(())
+}
+
+/// [`reordered_at_once`] between two peers, each with a repository and a
+/// store of its own, syncing through an S3 server rather than as two
+/// branches of one repository, delivered in the order `there_first` says:
+/// one order shown on both, one set of positions and one rank, and the
+/// same again on each peer's notebook opened anew. The order shown.
+#[cfg(all(not(target_arch = "wasm32"), feature = "integration-tests"))]
+async fn reordered_by_two_peers(
+    s3: &dialog_remote_s3::helpers::S3Address,
+    there_first: bool,
+) -> Result<Vec<(String, String)>> {
+    let (writer, mine, subject) = s3::joined(s3, None).await?;
+    let (reader, theirs, _) = s3::joined(s3, Some(subject)).await?;
+    let mut here = Session::open(mine.clone(), true, &writer).await?;
+    let mut there = Session::open(theirs.clone(), true, &reader).await?;
+    here.create("draft", 1.0).await?;
+    here.create("review", 2.0).await?;
+    pushed(&here).await?;
+    fetched(&mut there).await?;
+    assert_eq!(there.labels()?, ["Base", "draft", "review"]);
+    here.on_layer("memory:review", "lower").await?;
+    there.on_layer("memory:draft", "lower").await?;
+    let (first, second) = match there_first {
+        true => (&mut there, &mut here),
+        false => (&mut here, &mut there),
+    };
+    pushed(first).await?;
+    fetched(second).await?;
+    pushed(second).await?;
+    fetched(first).await?;
+    let order = shown(&here)?;
+    assert_eq!(shown(&there)?, order, "one order on both");
+    assert_eq!(here.labels()?, ["draft", "Base", "review"]);
+    let ranks = here.ranks().await?;
+    assert_eq!(ranks.len(), 3, "each layer at one position: {ranks:?}");
+    assert_eq!(there.ranks().await?, ranks, "one set of positions on both");
+    let rank = here.rank().await?;
+    assert_eq!(there.rank().await?, rank, "one rank elected on both");
+    for (name, branch, env) in [("here", &mine, &writer), ("there", &theirs, &reader)] {
+        let mut reopened = Session::open(branch.clone(), false, env).await?;
+        assert_eq!(shown(&reopened)?, order, "{name} opened again");
+        assert_eq!(reopened.ranks().await?, ranks, "{name} opened again");
+        assert_eq!(reopened.rank().await?, rank, "{name} opened again");
+    }
+    Ok(order)
+}
+
+/// [`reordered_by_two_peers`] in both delivery orders, which show one
+/// order, the one two branches of one repository show.
+///
+/// Native and behind `integration-tests` only: the S3 server is
+/// provisioned natively, and this crate declares no
+/// `web-integration-tests`, so no web run covers two peers.
+/// `it_converges_when_two_replicas_reorder_at_once` covers the same
+/// reorder on the web, between two branches of one repository.
+#[cfg(all(not(target_arch = "wasm32"), feature = "integration-tests"))]
+#[dialog_common::test]
+async fn it_converges_when_two_peers_reorder_at_once(
+    s3: dialog_remote_s3::helpers::S3Address,
+) -> Result<()> {
+    let here_first = reordered_by_two_peers(&s3, false).await?;
+    assert_eq!(
+        reordered_by_two_peers(&s3, true).await?,
+        here_first,
+        "the order is the delivery's in neither"
+    );
+    assert_eq!(here_first, reordered_at_once(false).await?);
+    Ok(())
+}
+
+/// [`reordered_at_once`] in both delivery orders, which show one order.
+#[dialog_common::test]
+async fn it_converges_when_two_replicas_reorder_at_once() -> Result<()> {
+    assert_eq!(
+        reordered_at_once(false).await?,
+        reordered_at_once(true).await?,
+        "the order is the delivery's in neither"
+    );
     Ok(())
 }
 
@@ -1145,18 +1292,8 @@ async fn moved_to_two_places(there_first: bool) -> Result<Vec<(String, String)>>
     assert_eq!(there.labels()?, ["Base", "draft", "final", "review"]);
     here.on_layer("memory:review", "lower").await?;
     assert_eq!(here.labels()?, ["Base", "review", "draft"]);
-    match there_first {
-        true => {
-            pull(&mut there, &here).await?;
-            pull(&mut here, &there).await?;
-        }
-        false => {
-            pull(&mut here, &there).await?;
-            pull(&mut there, &here).await?;
-        }
-    }
+    converged(&repo, &env, &mut here, &mut there, there_first).await?;
     let ranks = here.ranks().await?;
-    assert_eq!(ranks, there.ranks().await?, "one set of positions on both");
     let at: Vec<String> = ranks
         .iter()
         .filter(|(_, layer)| layer == "memory:review")
@@ -1348,10 +1485,10 @@ async fn it_clears_a_drag_when_a_page_is_sent_its_stream_from_begin() -> Result<
 }
 
 /// Two replicas drag one layer to two places at once: here review is
-/// dropped on Base, there on draft. Once they sync, both show one order,
-/// review once, at the lesser of its two positions.
-#[dialog_common::test]
-async fn it_converges_when_two_replicas_drag_one_layer_at_once() -> Result<()> {
+/// dropped on Base, there on draft, delivered in the order `there_first`
+/// says. Once they sync ([`converged`]), both show one order, review
+/// once, at the lesser of its two positions. The order shown.
+async fn dragged_at_once(there_first: bool) -> Result<Vec<(String, String)>> {
     let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
     let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
     let (mut here, mut there) = replicas(&repo, &env).await?;
@@ -1365,9 +1502,7 @@ async fn it_converges_when_two_replicas_drag_one_layer_at_once() -> Result<()> {
     there.drag("memory:draft", "drop").await?;
     assert_eq!(here.labels()?, ["Base", "review", "draft", "final"]);
     assert_eq!(there.labels()?, ["Base", "draft", "review", "final"]);
-    pull(&mut here, &there).await?;
-    pull(&mut there, &here).await?;
-    assert_eq!(shown(&here)?, shown(&there)?, "one order on both");
+    let order = converged(&repo, &env, &mut here, &mut there, there_first).await?;
     assert_eq!(here.labels()?, ["Base", "review", "draft", "final"]);
     let review = here
         .ranks()
@@ -1376,6 +1511,17 @@ async fn it_converges_when_two_replicas_drag_one_layer_at_once() -> Result<()> {
         .filter(|(_, layer)| layer == "memory:review")
         .count();
     assert_eq!(review, 2, "review stands at both positions, shown once");
+    Ok(order)
+}
+
+/// [`dragged_at_once`] in both delivery orders, which show one order.
+#[dialog_common::test]
+async fn it_converges_when_two_replicas_drag_one_layer_at_once() -> Result<()> {
+    assert_eq!(
+        dragged_at_once(false).await?,
+        dragged_at_once(true).await?,
+        "the order is the delivery's in neither"
+    );
     Ok(())
 }
 
@@ -1401,7 +1547,9 @@ async fn it_creates_a_layer_once() -> Result<()> {
 
 /// An event the host cannot build a command from is refused, typed, and
 /// nothing is written: one whose element is gone, one from a page of
-/// another stream, and one read other than its binding asks.
+/// another stream, one read other than its binding asks, and one of a
+/// binding that posts nothing, `dragover` (`Refused::Silent`), which
+/// writes neither the primary nor any memory layer nor `session:`.
 #[dialog_common::test]
 async fn it_refuses_an_event_it_builds_nothing_from_and_writes_nothing() -> Result<()> {
     let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
@@ -1483,6 +1631,34 @@ async fn it_refuses_an_event_it_builds_nothing_from_and_writes_nothing() -> Resu
         ),
         "{error}"
     );
+
+    // A `Fired` of a binding that posts nothing, the row's `dragover`,
+    // which a page never sends: refused as silent, nothing built from it.
+    let over = at.page.bound(
+        at.page.row("layer", "data-layer", "memory:draft")?,
+        "dragover",
+    )?;
+    ensure!(!over.posts, "dragover posts nothing: {over:?}");
+    let durable = at.durable();
+    let drag = at.drag_state().await?;
+    let silent = Fired {
+        binding: over.binding,
+        data: Vec::new(),
+    };
+    let error = at
+        .host
+        .fire(at.page.at(), &silent, &env)
+        .await
+        .expect_err("an event of a binding that posts nothing");
+    ensure!(
+        matches!(
+            error.downcast_ref::<HostError>(),
+            Some(HostError::Event(Refused::Silent(id))) if *id == over.binding
+        ),
+        "{error}"
+    );
+    assert_eq!(at.durable(), durable, "no durable layer written");
+    assert_eq!(at.drag_state().await?, drag, "session: holds no drag");
 
     assert_eq!(at.host.branch().revision(), revision, "nothing committed");
     assert_eq!(at.session().await?, session, "session: holds the same");
