@@ -14,6 +14,31 @@ says how to cut a release.
 
 ## Unreleased
 
+### PLACEHOLDER (layer track): the entry retiring `active:` and the selected layer goes here
+
+The layer track of milestone 1 writes this entry when it retires
+`active:`. Until then the code on this branch still has `active:` and
+`Stack::select` (#987, #994), and the bullets below, about what an
+older replica or backup holds, stay true whatever replaces them.
+
+#### Compatibility and migration
+
+- A backup (`Stack::backup`) taken by a release before #994 holds its
+  selection as `dialog.session/layer`, which this release does not
+  read: a stack restored from it stands `active:` at the primary until
+  `select` is run again. A backup taken by this release holds the alias
+  rows (`active: dialog.layer/alias …`); an earlier release restoring it
+  reads no selection from them.
+- `active:` and its rows live in `session:`, the stack's own in-memory
+  layer, which is never written to a tree, a branch or a remote; a write
+  naming `active:` is stored under the layer it lands in. Nothing stored
+  or synced is rewritten.
+- A rule whose head the notation filled in with `memory:` before #987
+  is another entity than the one it compiles to now: a document applied
+  again installs the new rule beside the old, which keeps writing into
+  the primary until it is retracted. A build without #994 declares no
+  layer `active:`, so it cannot place what such a rule writes.
+
 ### Breaking: a handler is written under the key HTML gives its event, and only in a view
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025),
@@ -31,20 +56,31 @@ What this changes for you:
 
 - `:on/click`, `:on-click` and `:onClick` are refused at check with the
   new `Error::EventKey`, naming the key to write, `:onclick`. A select
-  of a view answers each handler as an author writes it, `:onclick
-  (:todo/pick! {:item t:1})`, not as the `on/<kind>` event the view is
-  kept as.
+  of a view answers each handler as it prints a send, `:onclick
+  (:todo/pick! item: t:1)`, not as the `on/<kind>` event the view is
+  kept as. A field the row holds no value of is left out of it.
 - An element of a view that mentions an optional field read `(option
   ?x)` is drawn once where the field has a value and not at all where
   it has none, on the page and in what a select answers alike (the
   maintainer's rule of 2026-12-03). It was drawn empty, `<small></small>`.
+  Nothing else is left out: where a handler of the same row sends the
+  field too, the row stays and the handler sends the command without
+  the field, which the command must declare optional (else
+  `Error::Unfilled` at check); where the row's own element shows it,
+  `[:li ?t [:small ?t]]`, that row is the element and is left out.
 - A refusal of a handler whose command is undeclared, or whose fields
   differ from the command's, is said at the handler as written, not at
   the whole markup.
-- A handler in markup a rule or a query computes as a value, outside a
-  `view`, is refused at check with the new `Error::Handler`, and nothing
-  is installed. Nothing draws such markup, so the handler was accepted
-  and never fired. Move the markup into a `view`.
+- A handler anywhere but a view's markup, in any spelling, in a rule's
+  or a concept's premises or head (`{:html [...]}` written in it), is
+  refused at check with the new `Error::Handler`, and nothing is
+  installed. Nothing binds such a handler, so it was accepted and never
+  fired. Move the markup into a `view`. A view may write its markup in
+  its head, `(view (app:main :app/page {:html [:button {:onclick …}
+  "x"]}))`, and its handlers are checked and bound as any view's. The
+  primitive `deduce` a view expands to holds its handlers as events,
+  `:on/click (todo/pick! item: ?t)`, and they are checked as a view's:
+  a command no document declares is refused.
 - A field that reads past what a page gives of an event, `.clientX`, a
   bare `.`, `.target.files`, is refused with the new `Error::EventRead`,
   which names the set. A `dataset` read is told to write the row's
@@ -100,6 +136,17 @@ What this changes for you:
   feature.
 - Removed from `dialog-html`: `markup::Markup`, which drew a whole
   markup value.
+- A view whose repeat stands where no element of its markup does, a
+  repeat of text, `[:ul (... ?t)]`, or the whole of a read put there,
+  `[:ul ?all]`, is refused at check with the new `ShapeError::Unplaced`,
+  naming the repeat: the check lays the page's places out as a page
+  does. It was accepted and failed when the page was drawn
+  (`PlaceError::Unplaced`). `ShapeError::Hanging` is the check's guard
+  for `PlaceError::Hanging`, which no document is known to reach.
+- A level of a view selected for one subject, `(select (list:home
+  :list/card {:html ?card}))`, is kept from the change, as one selected
+  for every subject is: a change of the subject's own facts no longer
+  evaluates the level again whole.
 
 Why: the maintainer's rule is one rendering path. Two paths drew one
 view two ways, could disagree, and took every fix twice. The general
@@ -164,7 +211,7 @@ A commit of this release refuses a layer declaration no stack can build
 already written, by a pull from a peer, from another release, or from
 another session into the primary's session store, no longer fails the
 stack. Examples are a type this release does not know, an alias, a
-channel under `memory:`, and a durable layer
+layer under `active:`, a channel under `memory:`, and a durable layer
 outside `memory:<name>`. The stack builds every other layer, and
 `Stack::set_aside` reports the ones it skipped as `SetAsideLayer` (the
 layer, the declared type and the reason). Before, the open failed with
@@ -178,6 +225,8 @@ What this changes for you:
 - A write naming a set-aside layer is refused with
   `CommitError::UnboundLayer`, and nothing is written, as for any
   layer the stack does not hold.
+- The session store outranks the tree for a layer both declare, even
+  when the stack sets its declaration aside: that layer is not built.
 - A session store that declares one layer two ways declares it no way:
   the layer is set aside and not built.
 - A declaration the stack makes itself (`Stack::declare`) that it
@@ -378,8 +427,10 @@ What this changes for you:
   view's handler is the event a page posts, which `HtmlMount` turns into
   the command when it fires; a fact written as a handler, `:onchange
   (?item :grocery/toggle {:item ?item})`, is refused. A refused
-  handler's command is said at the view's markup.
-- An optional read a view shows leaves its hole empty, `[:small _]`.
+  handler's command is said at the handler as written.
+- An element of a view that shows an optional read with no value in
+  the row is left out, on the page and in what a select answers; only
+  that element, never the row around it.
 - A repeat's row is a value: `(... {:text ?it :done ?id})` keeps its
   record's fields in the order written. A repeat holds its row alone;
   one written with terms, `(... text: ?it)`, is refused as `Malformed`.
@@ -476,8 +527,8 @@ view gains nothing a rule lacks.
 
 A write of `dialog.layer/type` that no stack can build is refused at
 the commit with `CommitError::InvalidPlacement`. That covers a type this
-release does not know, an alias, a channel under `memory:` or
-`session:`, and a durable layer
+release does not know, an alias, a layer named `active:` or under it, a
+channel under `memory:`, `session:` or `active:`, and a durable layer
 whose name is not `memory:<name>` with `<name>` a branch name. Before,
 it committed. Then every later open of a stack on that branch failed on
 it, so one bad declaration bricked the branch. The check is the one the
@@ -1310,8 +1361,9 @@ so that what a replica stores reads back as what was written.
 Pull request: the draft joining the notation and the engine, stacked on
 `feat/notation-macros`. A primitive form compiles to one Dialog-DB rule
 in body format 6: every fact it asserts and retracts is a write of that
-rule, each about its own entity, over the form's premises. A write lands in the layer its fact names, `:control` for a
-command.
+rule, each about its own entity, over the form's premises. A write lands in the layer its fact names: `:active`, the
+layer the stack has selected, for a claim with no `:in`, `:control` for
+a command.
 
 What this changes for you:
 
@@ -1319,9 +1371,10 @@ What this changes for you:
   one stored rule (one `dialog.rule/source`), and a rule that writes two
   entities from one match is one rule. The todo list installs three
   engine rules, and the grocery list three.
-- A rule of the older spelling, which ties a constant in its head with
-  an equality among its premises, is not the same entity as its agreed
-  spelling.
+- A rule's entity differs from the one the split made, and a rule that
+  writes a claim of no layer names `in: active:`; a rule of the older
+  spelling, which ties a constant in its head with an equality among its
+  premises, is not the same entity as its agreed spelling.
 - A head written `(option ?x)` is an optional write: the rule's other
   writes are made where `?x` has no value. A retraction of a value no
   premise binds retracts whatever the cell holds, so the rule's other
@@ -1908,7 +1961,7 @@ reaches what that person's page holds.
 
 ### A query keeps the row an optional field is absent from
 
-A variable only optional fields bind is a column a row may have absent. A query's head may say one: the row is answered with that term left out, as a select of the concept leaves an absent field out. A view shows such a field as an empty hole (the entry on shapes above).
+A variable only optional fields bind is a column a row may have absent. A query's head may say one: the row is answered with that term left out, as a select of the concept leaves an absent field out. A view leaves out the element that shows such a field where it is absent (the entry on shapes above).
 
 What this changes for you:
 
