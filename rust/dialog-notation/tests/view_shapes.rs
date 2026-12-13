@@ -145,6 +145,88 @@ fn a_handler_reading_an_unknown_path_is_refused() -> Result<()> {
     Ok(())
 }
 
+/// What the page reads off an event, text, a number or a boolean, fills
+/// only a field whose type holds it: a read into a field that holds none
+/// of it is refused at check, `Error::EventType`, naming the handler,
+/// the field and the read, and nothing of the document is kept. Text
+/// into an entity (`.detail.item`, `.target.value`), text into a
+/// boolean, and `.checked` into text are refused; `.checked` into a
+/// boolean, text into text, and a `.detail` read into text, a number or
+/// a boolean are accepted.
+#[dialog_common::test]
+fn an_event_read_its_field_cannot_hold_is_refused() -> Result<()> {
+    for (send, field, read, what, declared) in [
+        (
+            "(:item/rename! {:item .detail.item :title .target.value})",
+            ":item",
+            ".detail.item",
+            "text, a number or a boolean",
+            "entity",
+        ),
+        (
+            "(:item/rename! {:item .target.value :title .target.value})",
+            ":item",
+            ".target.value",
+            "text",
+            "entity",
+        ),
+        (
+            "(:item/check! {:item ?item :done .target.value})",
+            ":done",
+            ".target.value",
+            "text",
+            "boolean",
+        ),
+        (
+            "(:item/rename! {:item ?item :title .target.checked})",
+            ":title",
+            ".target.checked",
+            "a boolean",
+            "text",
+        ),
+    ] {
+        let notebook = NOTEBOOK.replace("(:item/rename! {:item ?item :title .target.value})", send);
+        let mut analyzer = analyzer()?;
+        let checked = check(&mut analyzer, &notebook);
+        let refused: Vec<Error> = checked
+            .refusals()
+            .filter_map(|refused| refused.refusal.clone())
+            .collect();
+        assert!(
+            refused.iter().any(
+                |error| matches!(error, Error::EventType(handler, read_as, takes)
+                if handler.contains(field) && handler.contains(read)
+                    && read_as == what && takes == declared)
+            ),
+            "{send}: {refused:?}"
+        );
+        assert!(
+            check(&mut analyzer, "(select (app:main :app/list {:html ?html}))")
+                .refusals()
+                .next()
+                .is_some(),
+            "{send}: nothing kept"
+        );
+    }
+    for send in [
+        "(:item/check! {:item ?item :done .target.checked})",
+        "(:item/check! {:item ?item :done .detail.done})",
+        "(:item/rename! {:item ?item :title .detail.title})",
+    ] {
+        refused_none(
+            &NOTEBOOK.replace("(:item/rename! {:item ?item :title .target.value})", send),
+        )?;
+    }
+    Ok(())
+}
+
+/// `notebook` is accepted whole.
+fn refused_none(notebook: &str) -> Result<()> {
+    let refused = refusals(notebook)?;
+    assert!(refused.is_empty(), "{refused:?}");
+    Ok(())
+}
+
 /// A handler gives every field its command declares.
 #[dialog_common::test]
 fn a_handler_missing_a_field_is_refused() -> Result<()> {

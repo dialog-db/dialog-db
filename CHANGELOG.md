@@ -14,6 +14,29 @@ says how to cut a release.
 
 ## Unreleased
 
+### A handler's event read must fit the field it fills
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025),
+`design/notation-integration.md` (calls table, 2026-12-13).
+
+What a page reads off an event is text, a number or a boolean, and the
+check now types each read against the command field it fills. A read
+the field's type holds none of, `:sheet .detail.sheet` where `:sheet`
+is an entity, is refused at check with the new
+`dialog_notation::Error::EventType`, naming the handler, the field and
+the read. Before, it was accepted and the send was refused when the
+event fired.
+
+What this changes for you:
+
+- New: `dialog_notation::Error::EventType`.
+- A handler that needs an entity sends one from the view's premises,
+  `:item ?todo`, never from page text.
+- `table-views.clj`'s handlers that act on a sheet, a cell, a column or
+  a row now stand on that entity's row and send its subject.
+
+Why: what the check accepts must run.
+
 ### A rule may not write a value its claim's type holds none of
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025).

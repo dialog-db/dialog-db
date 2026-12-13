@@ -968,6 +968,7 @@ mod tests {
             Error::Cardinality(..) => "cardinality",
             Error::Uncardinal(..) => "uncardinal",
             Error::Mistyped(..) => "mistyped",
+            Error::EventType(..) => "event-type",
             Error::Starred(_) => "starred",
             Error::CollectionAttribute(..) => "collection-attribute",
             Error::AttributeDomain(..) => "attribute-domain",

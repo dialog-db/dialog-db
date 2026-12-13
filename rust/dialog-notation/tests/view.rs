@@ -1169,17 +1169,14 @@ async fn it_renders_the_tables_page_and_directory() -> Result<()> {
     Ok(())
 }
 
-/// A handler of the table's page posts what table.clj reads: the
-/// element's `renamesheet`, fired with the sheet and the new name in its
-/// `detail`, builds `(:table/rename-sheet! …)`, and the command, sent,
-/// renames the sheet, whose row on the page shows the new name.
-///
-/// GAP (spec question of 2026-12-13): a page reads `.detail` as text, and
-/// the command's `:sheet` is an entity, so the send as the page builds
-/// it, its sheet the text `"id:table/book/sheet1"`, is refused at check
-/// naming the field (EB §5's typing). Nothing converts a text read to an
-/// entity; until something does, the sheet is sent as the entity it
-/// names.
+/// A handler of the table's page posts what table.clj reads: the sheet
+/// row's `renamesheet`, fired with the new name in its `detail`, builds
+/// `(:table/rename-sheet! …)` with the row's sheet, the entity a premise
+/// of the view reads, and the command, sent as the page built it,
+/// renames the sheet, whose row on the page shows the new name. (A page
+/// reads no entity: a handler reading the sheet off `.detail` is refused
+/// at check, `Error::EventType`, `view_shapes.rs`
+/// `an_event_read_its_field_cannot_hold_is_refused`.)
 #[dialog_common::test]
 async fn it_renames_a_sheet_through_the_tables_page() -> Result<()> {
     let mut notebook = sketched(TABLE, TABLE_VIEWS).await?;
@@ -1205,10 +1202,7 @@ async fn it_renames_a_sheet_through_the_tables_page() -> Result<()> {
         .reads
         .iter()
         .map(|read| match read {
-            dialog_html::Read::Detail(path) if path == &["renameSheet"] => {
-                Ok(dialog_html::Datum::Text("id:table/book/sheet1".into()))
-            }
-            dialog_html::Read::Detail(path) if path == &["renameName"] => {
+            dialog_html::Read::Detail(path) if path == &["name"] => {
                 Ok(dialog_html::Datum::Text("Totals".into()))
             }
             other => Err(anyhow::anyhow!("an unexpected read {other:?}")),
@@ -1220,21 +1214,9 @@ async fn it_renames_a_sheet_through_the_tables_page() -> Result<()> {
     })?;
     assert_eq!(
         command.text()?,
-        r#"(:table/rename-sheet! {:name "Totals" :sheet "id:table/book/sheet1"})"#
+        r#"(:table/rename-sheet! {:name "Totals" :sheet id:table/book/sheet1})"#
     );
-    let refused = notebook
-        .submit(&command.text()?)
-        .await
-        .map_err(|error| format!("{error:#}"));
-    assert!(
-        matches!(&refused, Err(said) if said.contains("is no entity")),
-        "{refused:?}"
-    );
-    write(
-        &mut notebook,
-        r#"(:table/rename-sheet! {:name "Totals" :sheet id:table/book/sheet1})"#,
-    )
-    .await?;
+    write(&mut notebook, &command.text()?).await?;
     let renamed = one.step(&notebook).await?;
     assert_eq!(renamed.edits.len(), 1, "{renamed:?}");
     assert!(

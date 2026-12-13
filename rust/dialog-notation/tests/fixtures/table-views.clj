@@ -12,6 +12,15 @@
 ; markup reads it and repeats it, `... #{?sheets}`. A handler is written
 ; `:on<type>`, `:oncreatesheet`, where it was `:on/createsheet`.
 
+; CHANGED: the nine handlers were all on `tonk-table`, each reading the
+; entity it acts on from the event's `.detail` as text. A page reads
+; text, numbers and booleans, never an entity, so a handler that takes
+; an entity stands on the row of that entity and sends the row's
+; subject: `:onrenamesheet` on the sheet's row sends `:sheet ?s`, the
+; cell's handlers stand on the cell's row, and so on; the custom element
+; dispatches each on the row it acts on. Only creating a sheet stays on
+; the table, which it sends as `?t`.
+
 ; CHANGED: a view reads no concept written in the old spelling,
 ; `(?s :sheet/table ?table :sheet/name ?name :sheet/order ?order)`, so each
 ; attribute table.clj's concepts read is declared here as a claim of its
@@ -90,7 +99,20 @@
                  :subject ?s
                  :data-table ?table
                  :data-name ?name
-                 :data-order ?order}]))
+                 :data-order ?order
+                 :onrenamesheet (:table/rename-sheet! {:sheet ?s :name .detail.name})
+                 :oncreatecell (:table/create-cell! {:sheet ?s
+                                                     :at .detail.at
+                                                     :content .detail.content
+                                                     :time .detail.time})
+                 :oncreatecolumn (:table/create-column! {:sheet ?s
+                                                         :at .detail.at
+                                                         :width .detail.width
+                                                         :time .detail.time})
+                 :oncreaterow (:table/create-row! {:sheet ?s
+                                                   :at .detail.at
+                                                   :height .detail.height
+                                                   :time .detail.time})}]))
 
 ; GAP: an optional field, `data-style={style}`, as in table.clj. YAML 493.
 
@@ -103,7 +125,9 @@
                  :subject ?c
                  :data-sheet ?sheet
                  :data-at ?at
-                 :data-content ?content}]))
+                 :data-content ?content
+                 :oneditcell (:table/edit-cell! {:cell ?c :content .detail.content})
+                 :onclearcell (:table/clear-cell! {:cell ?c})}]))
 
 ; One sized column's row.
 (claim (:table/column-row {:html any}) :xyz.tonk.table.view/column-row)
@@ -114,7 +138,8 @@
                  :subject ?k
                  :data-sheet ?sheet
                  :data-at ?at
-                 :data-width ?width}]))
+                 :data-width ?width
+                 :onresizecolumn (:table/resize-column! {:column ?k :width .detail.width})}]))
 
 ; One sized row's row.
 (claim (:table/rowsize-row {:html any}) :xyz.tonk.table.view/rowsize-row)
@@ -125,7 +150,8 @@
                  :subject ?r
                  :data-sheet ?sheet
                  :data-at ?at
-                 :data-height ?height}]))
+                 :data-height ?height
+                 :onresizerow (:table/resize-row! {:row ?r :height .detail.height})}]))
 
 ; Each set is every row of its kind, read with a subject of its own for
 ; each, as the YAML's displays are. YAML 512-540.
@@ -140,31 +166,10 @@
   (?k :table/column-row {:html ?columns})
   (?r :table/rowsize-row {:html ?sizes})
   (?ui = [:tonk-table {:subject ?t
-                       :oncreatesheet (:table/create-sheet! {:table .detail.sheetTable
-                                                             :name .detail.sheetName
-                                                             :order .detail.sheetOrder
-                                                             :time .detail.time})
-                       :onrenamesheet (:table/rename-sheet! {:sheet .detail.renameSheet
-                                                             :name .detail.renameName})
-                       :oncreatecell (:table/create-cell! {:sheet .detail.cellSheet
-                                                           :at .detail.cellAt
-                                                           :content .detail.cellContent
-                                                           :time .detail.time})
-                       :oneditcell (:table/edit-cell! {:cell .detail.editCell
-                                                       :content .detail.editContent})
-                       :onclearcell (:table/clear-cell! {:cell .detail.clearCell})
-                       :oncreatecolumn (:table/create-column! {:sheet .detail.columnSheet
-                                                               :at .detail.columnAt
-                                                               :width .detail.columnWidth
-                                                               :time .detail.time})
-                       :onresizecolumn (:table/resize-column! {:column .detail.resizeColumn
-                                                               :width .detail.resizeWidth})
-                       :oncreaterow (:table/create-row! {:sheet .detail.rowSheet
-                                                         :at .detail.rowAt
-                                                         :height .detail.rowHeight
-                                                         :time .detail.time})
-                       :onresizerow (:table/resize-row! {:row .detail.resizeRow
-                                                         :height .detail.resizeHeight})}
+                       :oncreatesheet (:table/create-sheet! {:table ?t
+                                                             :name .detail.name
+                                                             :order .detail.order
+                                                             :time .detail.time})}
            [:div {:hidden true}
              [:div {:class "table-sheet-rows"} ... #{?sheets}]
              [:div {:class "table-cell-rows"} ... #{?cells}]

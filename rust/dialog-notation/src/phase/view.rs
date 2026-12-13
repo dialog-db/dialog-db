@@ -397,6 +397,30 @@ fn posted(
                 _ => None,
             })
         {
+            // What the page reads off the event is text, a number or a
+            // boolean, and the send is checked against the command's
+            // claim: a read the field's type holds none of is refused
+            // here, not when the event fires.
+            for (label, input) in &event.fields {
+                let crate::view::Input::Path(steps) = input else {
+                    continue;
+                };
+                let Some((_, field)) = claim.iter().find(|(field, _)| field == label) else {
+                    continue;
+                };
+                let read = event_read_type(steps);
+                if !read_fits(read, &field.kind) {
+                    return Err(at(Error::EventType(
+                        format!(
+                            ":on{} fills :{label} of {command} with `.{}`",
+                            event.kind,
+                            steps.join(".")
+                        ),
+                        read.to_string(),
+                        field.kind.form().to_string(),
+                    )));
+                }
+            }
             let empty = event.fields.iter().find_map(|(label, input)| match input {
                 crate::view::Input::Variable(name) if optional.contains(name) => claim
                     .iter()
@@ -445,6 +469,37 @@ fn posted(
         ))));
     }
     Ok(())
+}
+
+/// What the page reads at the event path `steps`: `.checked` a boolean,
+/// `.timeStamp` a number, a custom element's `.detail…` whatever JSON
+/// scalar it holds, and every other read text.
+fn event_read_type(steps: &[String]) -> &'static str {
+    let steps: Vec<&str> = steps.iter().map(String::as_str).collect();
+    match steps.as_slice() {
+        [_, "checked"] => "a boolean",
+        ["timeStamp"] => "a number",
+        ["detail", ..] => "text, a number or a boolean",
+        _ => "text",
+    }
+}
+
+/// Whether a field of type `kind` holds a value the page reads as `read`
+/// ([`event_read_type`]). A page reads no entity, keyword, record or
+/// bytes.
+fn read_fits(read: &str, kind: &Type) -> bool {
+    let word = match kind {
+        Type::Any => return true,
+        Type::Word(word) => crate::primitive::sized(word).0,
+        _ => return false,
+    };
+    let number = matches!(word, "natural" | "integer" | "float");
+    match read {
+        "text" => word == "text",
+        "a boolean" => word == "boolean",
+        "a number" => number,
+        _ => word == "text" || word == "boolean" || number,
+    }
 }
 
 /// The way inside `markup` to the handler of the event `kind` that

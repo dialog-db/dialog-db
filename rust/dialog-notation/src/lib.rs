@@ -375,6 +375,7 @@ impl Error {
                 write: say(&mistyped.write),
                 ..*mistyped
             })),
+            Error::EventType(a, b, c) => Error::EventType(a, b, c),
             // A claim and the names a document wrote are shown as written.
             Error::Cardinality(a, b, c) => Error::Cardinality(a, b, c),
             Error::Uncardinal(a, b) => Error::Uncardinal(a, b),
@@ -578,6 +579,17 @@ pub enum Error {
         .0.declared
     )]
     Mistyped(Box<Mistyped>),
+    /// A handler that fills a command's field with what the page reads
+    /// off the event, where the field's type holds no such value: the
+    /// handler, its field and the read; what the page reads; the field's
+    /// type.
+    #[error(
+        "{0}, which the page reads as {1}, where the command takes {2}: a page reads text, \
+         numbers and booleans off an event, never an entity; give an entity from the view's \
+         premises, `:item ?todo` with `?todo` read in the view, as the layered todo's handlers \
+         do, or declare the field a type the page reads"
+    )]
+    EventType(String, String, String),
     /// A claim that keeps its facts under an attribute ending in `*`, the
     /// one given: the star is the short name's, and says how many values
     /// a subject holds; the attribute is kept without it.
