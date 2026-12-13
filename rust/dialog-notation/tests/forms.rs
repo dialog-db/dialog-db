@@ -292,6 +292,41 @@ async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()
     Ok(())
 }
 
+/// A select's first fact is read as well as reported, beside the facts
+/// after it: two reads of one subject answer the rows both hold, and
+/// writing the report again as a premise answers the same. Before, the
+/// report was no premise, so `(select (?i :grocery/name ?n) (?i
+/// :grocery/count ?c))` was refused at check, "the report holds ?n,
+/// which no premise binds".
+#[dialog_common::test]
+async fn it_reads_the_fact_a_select_reports_beside_its_other_facts() -> Result<()> {
+    let mut notebook = notebook().await?;
+    notebook
+        .submit(
+            r#"(assert (item:1 :grocery/name "milk" :grocery/count 2))
+               (assert (item:2 :grocery/name "eggs"))"#,
+        )
+        .await?;
+    let expected = [r#"(demo.grocery item:1 name: "milk")"#];
+    assert_eq!(
+        rows(
+            &mut notebook,
+            "(select (?i :grocery/name ?n) (?i :grocery/count ?c))"
+        )
+        .await?,
+        expected
+    );
+    assert_eq!(
+        rows(
+            &mut notebook,
+            "(select (?i :grocery/name ?n) (?i :grocery/name ?n) (?i :grocery/count ?c))"
+        )
+        .await?,
+        expected
+    );
+    Ok(())
+}
+
 /// What a formula of the agreed spelling cannot say is refused, each
 /// for its reason.
 #[dialog_common::test]

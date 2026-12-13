@@ -66,8 +66,12 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
             asking.uncounted("a select")?;
             // A select reports its first part. A fact of several
             // relations asked on its own reports its first relation and
-            // reads them all.
-            if operand.items.len() == 1
+            // reads them all. A fact reported beside other premises is
+            // read too, as every other fact of a select is: `(select (?b
+            // :board/name ?n) (?b :board/score* ?x))` reads both and
+            // reports the name, and writing the report again as a
+            // premise reads it once more, which answers the same.
+            if (operand.items.len() == 1 || operand.items.first().is_some_and(is_fact))
                 && read.len() > 1
                 && let Some(first) = read.first().cloned()
             {
