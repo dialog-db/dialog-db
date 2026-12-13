@@ -890,7 +890,7 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
-    use crate::helpers::test_repo;
+    use crate::helpers::{arrive, test_repo};
     use crate::placement::{revision_entity, tree_value};
     use crate::{LayerDeclaration, LayerType, PublishError};
     use anyhow::Result;
@@ -4934,13 +4934,12 @@ mod tests {
                 }
             ]
         }))?;
-        branch
-            .transact(|transaction| {
-                let declare = declare.clone();
-                async move { Ok::<_, CommitError>(transaction.assert(declare)) }
-            })
-            .perform(&operator)
-            .await?;
+        // Planted as a peer's sync lands it: this replica's commit refuses
+        // such a rule where it is written
+        // (`it_refuses_a_rule_declaring_a_layer_into_a_layer`).
+        let mut planted = Changes::new();
+        declare.assert(&mut planted);
+        arrive(&branch, &operator, planted).await?;
         branch.refresh(&operator).await?;
         let stack = branch.stack().perform(&operator).await?;
         let memory = ephemeral(&stack, &state).expect("the state layer").clone();
@@ -4979,6 +4978,100 @@ mod tests {
             held(&memory, "dialog.layer/type", &other)?.is_empty(),
             "retracted by an ordinary commit"
         );
+        Ok(())
+    }
+
+    /// A rule this replica writes whose head asserts `dialog.layer/type`
+    /// into a layer other than the primary is refused where it is
+    /// written, with `InvalidPlacement`, as a commit writing that
+    /// declaration into a layer itself is: a stack reads declarations
+    /// from the primary alone, so what the rule wrote would take no
+    /// effect. A layer named by a variable or by `active:` may be any
+    /// layer and is refused too. Nothing is written. The same rule
+    /// arriving from a peer is not refused
+    /// (`it_commits_what_fires_a_pulled_rule_declaring_a_layer_into_a_layer`),
+    /// and one whose head names no layer, writing into the primary, is
+    /// accepted (`it_sets_aside_a_durable_layer_a_rule_declares_that_it_cannot_open`).
+    #[dialog_common::test]
+    async fn it_refuses_a_rule_declaring_a_layer_into_a_layer() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        declare_state(&branch, &operator).await?;
+        branch.refresh(&operator).await?;
+        let into = |layer: serde_json::Value| -> Result<InductiveRule> {
+            Ok(serde_json::from_value(serde_json::json!({
+                "assert!": {
+                    "with": {
+                        "kind": {
+                            "the": "dialog.layer/type", "as": "Entity", "pick": "last",
+                            "in": layer
+                        }
+                    }
+                },
+                "when": [
+                    {
+                        "assert": {
+                            "with": {
+                                "doc": { "the": "cmd.mark/doc", "as": "Entity" },
+                                "kind": { "the": "cmd.mark/kind", "as": "Entity" },
+                                "layer": { "the": "cmd.mark/layer", "as": "Entity" }
+                            }
+                        },
+                        "where": {
+                            "doc": { "?": { "name": "this" } },
+                            "kind": { "?": { "name": "kind" } },
+                            "layer": { "?": { "name": "layer" } }
+                        }
+                    }
+                ]
+            }))?)
+        };
+        let rules = [
+            ("session:state", into(serde_json::json!("session:state"))?),
+            ("session:", into(serde_json::json!("session:"))?),
+            ("active:", into(serde_json::json!("active:"))?),
+            (
+                "?layer",
+                into(serde_json::json!({ "?": { "name": "layer" } }))?,
+            ),
+        ];
+        let before = branch.revision();
+        for (name, rule) in rules {
+            let refused = branch
+                .transaction()
+                .assert(rule.clone())
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await;
+            assert!(
+                matches!(&refused, Err(CommitError::InvalidPlacement { .. })),
+                "{name}: {:?}",
+                refused.err()
+            );
+            branch.refresh(&operator).await?;
+            assert_eq!(branch.revision(), before, "{name}: nothing written");
+            let stack = branch.stack().perform(&operator).await?;
+            let refused = stack
+                .transaction()
+                .assert(rule)
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await;
+            assert!(
+                matches!(&refused, Err(CommitError::InvalidPlacement { .. })),
+                "{name} through a stack: {:?}",
+                refused.err()
+            );
+            branch.refresh(&operator).await?;
+            assert_eq!(
+                branch.revision(),
+                before,
+                "{name} through a stack: nothing written"
+            );
+        }
         Ok(())
     }
 

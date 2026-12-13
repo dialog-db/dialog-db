@@ -216,7 +216,57 @@ pub(crate) fn refuse_invalid_rules(written: &Staged, cache: &RuleCache) -> Resul
         })
     });
     for (rule, body) in primary.chain(shares.collect::<Vec<_>>()) {
-        refuse_body(rule, &body, cache)?;
+        refuse_body(rule.clone(), &body, cache)?;
+        refuse_layered_declaring(rule, &body, cache)?;
+    }
+    Ok(())
+}
+
+/// Refuse a rule written by this commit whose head asserts
+/// `dialog.layer/type` into a layer other than the primary: a stack reads
+/// declarations from the primary and its session store alone, so what
+/// the rule would write there takes no effect, as a commit that writes
+/// the declaration into a layer itself is refused for
+/// ([`CommitError::InvalidPlacement`]). A head that names its layer by a
+/// variable, or `active:`, may land in any layer, and is refused too; a
+/// head naming no layer, or the primary, lands in the primary and is
+/// kept. Only a rule this replica writes is refused here: one that
+/// arrives already written is not refused, and what it derives lands
+/// where it puts it ([`refuse_derived_invalid_rules`] does not ask).
+fn refuse_layered_declaring(
+    rule: Entity,
+    body: &Value,
+    cache: &RuleCache,
+) -> Result<(), CommitError> {
+    let Value::Bytes(bytes) = body else {
+        return Ok(());
+    };
+    let Ok(Hydrated::Inductive(inductive)) = cache.judged(&rule, bytes) else {
+        return Ok(());
+    };
+    let declares = crate::layer_type_attr();
+    let primary = crate::memory_layer();
+    for write in &inductive.writes().assert {
+        let the = write.attribute.the();
+        let declaring = the.domain() == declares.domain()
+            && the.name().is_none_or(|name| name == declares.name());
+        if !declaring {
+            continue;
+        }
+        let into = match write.attribute.layer() {
+            None => continue,
+            Some(_) => match write.attribute.constant_layer() {
+                Some(layer) if layer == primary => continue,
+                Some(layer) => layer.to_string(),
+                None => "a layer the rule binds when it fires".to_string(),
+            },
+        };
+        return Err(CommitError::InvalidPlacement {
+            attribute: format!("dialog.layer/type written by rule {rule}"),
+            value: format!(
+                "into {into}: a stack reads declarations from the primary alone, so a declaration written into a layer would take no effect"
+            ),
+        });
     }
     Ok(())
 }

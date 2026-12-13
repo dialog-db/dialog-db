@@ -287,6 +287,13 @@ What this changes for you:
   its session store alone, so one in a layer would take no effect. Its
   retraction is not refused, so one already there can be taken back.
   Nothing released stored this.
+- So is a rule the commit installs whose head asserts
+  `dialog.layer/type` into such a layer, with `InvalidPlacement`, and
+  nothing is written: what it would derive would take no effect. A head
+  that names its layer by a variable or by `active:` may land in any
+  layer and is refused too; one that names no layer, or `memory:`,
+  writes into the primary and is installed. The same rule arriving from
+  a peer is not refused, and what it derives lands as above.
 
 Why: the commit is where the mistake can be refused without leaving
 anything behind. What arrives already written is set aside instead
