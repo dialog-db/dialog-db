@@ -428,19 +428,20 @@ impl Kept {
     }
 
     /// The one value a hole's distinct values are: none for none, and of
-    /// several the least, as the mount orders values. A hole the rows are
-    /// `ordered` by may hold several: a member under two keys of one
-    /// collection stands at its least key, on every replica alike.
+    /// several the one [`chosen`] gives. A hole the rows are `ordered` by
+    /// may hold several: a member under two keys of one collection stands
+    /// at its least key, on every replica alike.
     ///
     /// Under a shape the check determines every other hole from the row's
     /// identity by what the engine elects (a cardinality-one read, a
     /// formula of determined inputs, an equality), so the fold holds one
     /// value, the one a select reads: what two replicas wrote to a cardinality-one claim is elected before it is
-    /// folded. Several there would show a value a select may not, so a
-    /// debug build fails on it, and a release build shows the least, the
-    /// same on every replica, rather than fail a subscription on data. A
-    /// plan's chains (`Live::watch_plan`) are not determined, and show
-    /// the least by design.
+    /// folded. Several there would be a determination the engine did not
+    /// keep, so a debug build fails on it, and a release build shows the
+    /// one the engine's election at equal standing elects, the same on
+    /// every replica, rather than fail a subscription on data. A plan's
+    /// chains (`Live::watch_plan`) are not determined, and show the least
+    /// by design.
     fn one(
         &self,
         hole: &str,
@@ -459,9 +460,7 @@ impl Kept {
             "?{hole} holds {} values under a shape the check determined: {items:?}",
             items.len()
         );
-        Ok(items
-            .into_iter()
-            .min_by_key(|value| RowKey::new([(hole, Some(value.clone()))])))
+        Ok(chosen(hole, items, self.determined && !ordered))
     }
 
     /// A row of the level at `depth` under `parents`, with the rows below
@@ -575,5 +574,49 @@ impl Kept {
                 self.retracted(depth + 1, &path, child, said);
             }
         }
+    }
+}
+
+/// The one value of `items`, the distinct values a hole holds. For a hole
+/// the check `determined`, the engine's election at equal standing: the
+/// greatest [`Value::tiebreak`], as a cardinality-one read elects between
+/// two claims no version separates. The fold carries no standing, so this
+/// is that election's tie-break, the same on every replica; several values
+/// there are a determination the engine did not keep, which a debug build
+/// fails on. For any other hole, the least, as the mount orders values: a
+/// member under two keys of one collection stands at its least key.
+fn chosen(hole: &str, items: Vec<Value>, determined: bool) -> Option<Value> {
+    if determined {
+        return items.into_iter().max_by_key(Value::tiebreak);
+    }
+    items
+        .into_iter()
+        .min_by_key(|value| RowKey::new([(hole, Some(value.clone()))]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::chosen;
+    use dialog_corpus::Value;
+
+    /// A determined hole that holds several values shows the one the
+    /// engine's election at equal standing elects, the greatest tie-break,
+    /// whatever order they come in; any other shows the least.
+    #[test]
+    fn it_shows_what_the_election_elects_in_a_determined_hole() {
+        let values = vec![
+            Value::String("Milk".into()),
+            Value::String("Tea".into()),
+            Value::String("Coffee".into()),
+        ];
+        let elected = values.iter().max_by_key(|value| value.tiebreak()).cloned();
+        let mut reversed = values.clone();
+        reversed.reverse();
+        assert_eq!(chosen("t", values.clone(), true), elected);
+        assert_eq!(chosen("t", reversed, true), elected);
+        assert_eq!(
+            chosen("t", values, false),
+            Some(Value::String("Coffee".into()))
+        );
     }
 }

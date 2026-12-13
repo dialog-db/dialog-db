@@ -209,7 +209,11 @@ const STATUS: &str = r#"
 /// `"todo"` in `memory:a` and `"done"` in `memory:b`, each at its layer's
 /// first edition, are one row by the tie-break, whichever was written
 /// first; a status written again in the winner's layer is newer there,
-/// and wins, and the row's status is `set` in place.
+/// and wins, and the row's status is `set` in place. The view's value is
+/// the select's answer: a shape reads the bare claim through the engine's
+/// cross-layer election, not a scan of each layer, which would fold two
+/// statuses into the row's hole (a debug build fails on that,
+/// `Leveled::one`).
 #[dialog_common::test]
 async fn an_unstarred_claim_read_bare_elects_one_value_across_layers() -> Result<()> {
     let mut replica = Replica::open(&format!(
