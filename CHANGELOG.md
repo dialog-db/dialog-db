@@ -272,15 +272,18 @@ What this changes for you:
 - A transaction that declares such a layer fails at the commit, and
   nothing is written. Through a stack or a bare branch, the result is
   the same.
-- So does a commit whose rules write such a declaration, a command's
-  rule asserting `(?layer :layer/type :branch)` from its payload: the
-  check runs again on what the rules derived, before anything is
-  minted.
-- A `dialog.layer/type` written into a layer other than the primary,
-  through a stack or by a rule, is refused with `InvalidPlacement`: a
-  stack reads declarations from the primary and its session store
-  alone, so one in a layer would take no effect. Nothing released
-  stored this.
+- What a rule derives is not refused: the rule may be one a peer wrote,
+  and data a replica did not write never makes its commits fail. A
+  rule's declaration of a layer no stack can build lands, and the stack
+  opened after it sets it aside and reports it (`Stack::set_aside`), as
+  it does a pulled one; a rule's declaration written into a layer lands
+  there, read by nothing.
+- A `dialog.layer/type` asserted into a layer other than the primary by
+  the commit itself, through a stack, is refused with
+  `InvalidPlacement`: a stack reads declarations from the primary and
+  its session store alone, so one in a layer would take no effect. Its
+  retraction is not refused, so one already there can be taken back.
+  Nothing released stored this.
 
 Why: the commit is where the mistake can be refused without leaving
 anything behind. What arrives already written is set aside instead

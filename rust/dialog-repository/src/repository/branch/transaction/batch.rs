@@ -1449,27 +1449,17 @@ where
         ticks.push(shares);
     }
     for round in rounds {
+        // What a rule derived is not refused as the link's own writes are:
+        // the rule may be one a peer wrote, and data this replica did not
+        // write never makes its commits fail. A declaration it writes into
+        // a layer lands there, read by nothing, and one no stack can build
+        // is set aside by the stack that opens it ([`crate::SetAsideLayer`]).
         let (derived, primary) = route_shares(round, &held)?;
-        // A rule that writes a declaration into a layer is refused as a
-        // link that does.
-        refuse_layered_declarations(&derived)?;
         changes.merge(primary);
         if !derived.is_empty() {
             ticks.push(derived);
         }
     }
-    // A declaration a rule wrote is refused as one the link wrote: the
-    // check above saw the link's own writes alone, and a layer no stack
-    // can open must not land either way.
-    refuse_unbuildable_layers(changes.iter().chain(ticks.iter().flatten().flat_map(
-        |(_, share)| {
-            share.iter().chain(
-                share
-                    .iter_in()
-                    .map(|(_, of, the, change)| (of, the, change)),
-            )
-        },
-    )))?;
     // A rule body a rule's firing retracted is withdrawn as one the
     // link retracts itself, and the index facts are settled under every
     // entity a body is retracted from, once every write is in.

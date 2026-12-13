@@ -806,14 +806,21 @@ pub(crate) fn refuse_unbuildable_layers<'a>(
 /// builds from the primary's tree and its session store alone, so a
 /// declaration written into a layer would be read by nothing. Refused
 /// with [`CommitError::InvalidPlacement`] before anything is settled.
+/// A retraction is not refused: a declaration already in a layer, which
+/// a rule a peer wrote may have put there, can always be taken back.
 pub(crate) fn refuse_layered_declarations(shares: &[(Entity, Changes)]) -> Result<(), CommitError> {
     let declares = layer_type_attr();
     let primary = memory_layer();
     for (layer, share) in shares.iter().filter(|(layer, _)| *layer != primary) {
         let declared = share
             .iter()
+            .chain(
+                share
+                    .iter_in()
+                    .map(|(_, of, the, change)| (of, the, change)),
+            )
+            .filter(|(_, _, change)| matches!(change, Change::Assert(..)))
             .map(|(of, the, _)| (of, the))
-            .chain(share.iter_in().map(|(_, of, the, _)| (of, the)))
             .find(|(_, the)| **the == declares);
         if let Some((of, _)) = declared {
             return Err(CommitError::InvalidPlacement {
