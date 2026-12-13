@@ -14,6 +14,28 @@ says how to cut a release.
 
 ## Unreleased
 
+### A read elects one value where it is read, `(?t :todo/label* (min ?label))`
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025),
+`design/notation-integration.md` §3 ("What a read elects, and what it
+determines").
+
+A read whose value is `(min ?x)` or `(max ?x)` reads the least or the
+greatest of the relation's values of its subject: one value a subject,
+whatever the claim holds. A view, a rule or a concept may show it bare.
+
+What this changes for you:
+
+- `(?t :todo/label* (min ?label))` in a view's premises was refused as
+  `ShapeError::Undetermined`: the read kept the election as a fold
+  inside its term instead of electing. It now elects, and a subscription keeps the
+  elected value as the facts change.
+- The `ShapeError::Undetermined` message names this remedy first.
+
+Why: an election in a read term is how an author conforms a relation
+of many values to one value a subject, and what the check accepts must
+run.
+
 ### Breaking: a handler is written under the key HTML gives its event, and only in a view
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025),

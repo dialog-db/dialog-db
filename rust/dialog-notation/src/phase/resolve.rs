@@ -84,7 +84,7 @@ use crate::written::Segment;
 
 use super::claim::{Claim, Field, Relations, Type};
 use super::core::{Core, Kind, Member};
-use super::primitive::{CONSTRAINTS, Definition, Fact, Premise, The};
+use super::primitive::{CONSTRAINTS, Definition, Fact, Premise, Selector, The};
 use super::{Refusal, fact_parts, formula_parts, is_fact, keyword, member, option, typed};
 
 /// A use of a short name: the name written, what it referred to, its
@@ -650,6 +650,20 @@ fn resolved(
             (None, _) => Syntax::Blank,
         }
     };
+    // A read that elects, `(?t :todo/label* (min ?label))`, reads the
+    // relation's least or greatest value of its subject: one value a
+    // subject, whatever the claim holds.
+    let elected = match role {
+        Role::Read => [("min", Selector::Min), ("max", Selector::Max)]
+            .into_iter()
+            .find_map(|(word, selector)| {
+                super::wrapped(value, word)
+                    .filter(|inner| matches!(inner, Syntax::Variable(_)))
+                    .map(|inner| (inner, selector))
+            }),
+        _ => None,
+    };
+    let value = elected.map_or(value, |(inner, _)| inner);
     let (the, is) = match &claim.value {
         Type::Keyed { value: kind, .. } => {
             let Syntax::Map(entries) = value else {
@@ -722,7 +736,7 @@ fn resolved(
     };
     let fact = Fact {
         layer,
-        selector: claim.selector(),
+        selector: elected.map_or(claim.selector(), |(_, selector)| selector),
         the,
         of: subject.clone(),
         is,

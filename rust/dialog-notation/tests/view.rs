@@ -1508,21 +1508,24 @@ async fn it_shows_one_value_of_a_field_read_by_max() -> Result<()> {
     Ok(())
 }
 
-/// The least label, elected in a concept's head.
-const LEAST: &str = r#"
-    (concept (?t :todo/least-label {:label (min ?label)})
-      (?t :todo/title _)
-      (?t :todo/label* ?label))
+/// The least and the greatest label, each elected in the view's own
+/// read: `(min ?label)` and `(max ?label)` in a read term elect one value
+/// a subject, so the label is determined by the todo and shown once.
+const ELECTED: &str = r#"
     (claim (:todo/least {:html any}) :app.todo/least)
     (view (?t :todo/least {:html ?line})
       (?t :todo/title ?title)
-      (?t :todo/least-label {:label ?label})
+      (?t :todo/label* (min ?label))
+      (?line = [:li ?title [:em ?label]]))
+    (claim (:todo/greatest {:html any}) :app.todo/greatest)
+    (view (?t :todo/greatest {:html ?line})
+      (?t :todo/title ?title)
+      (?t :todo/label* (max ?label))
       (?line = [:li ?title [:em ?label]]))"#;
 
-#[dialog_common::test]
-#[ignore = "a concept's head elects by `(max ?x)` alone: `(min ?x)` is not accepted there yet \
-            (see the report of the legacy port)"]
-async fn it_shows_one_value_of_a_field_read_by_min() -> Result<()> {
+/// Three labels, and the view `asked` drawn over them; then a fourth,
+/// "apple", the least, and the view as its subscription keeps it.
+async fn elected_read(asked: &str) -> Result<(String, String)> {
     let mut notebook = people(
         r#"(assert (todo todo:1 title: "Buy milk"))
            (assert (todo/label todo:1 label: "soon"))
@@ -1530,14 +1533,32 @@ async fn it_shows_one_value_of_a_field_read_by_min() -> Result<()> {
            (assert (todo/label todo:1 label: "work"))"#,
     )
     .await?;
-    write(&mut notebook, LEAST).await?;
-    let mut view = Page::new(
-        &notebook,
-        &[PEOPLE, LEAST],
-        "(select (?t :todo/least {:html ?line}))",
-    )?;
+    write(&mut notebook, ELECTED).await?;
+    let mut view = Page::new(&notebook, &[PEOPLE, ELECTED], asked)?;
     view.step(&notebook).await?;
-    assert_eq!(view.html(), "<li>Buy milk<em>home</em></li>");
+    let first = view.html();
+    write(
+        &mut notebook,
+        r#"(assert (todo/label todo:1 label: "apple"))"#,
+    )
+    .await?;
+    view.step(&notebook).await?;
+    Ok((first, view.html()))
+}
+
+#[dialog_common::test]
+async fn it_shows_one_value_of_a_field_read_by_min() -> Result<()> {
+    let (first, then) = elected_read("(select (?t :todo/least {:html ?line}))").await?;
+    assert_eq!(first, "<li>Buy milk<em>home</em></li>");
+    assert_eq!(then, "<li>Buy milk<em>apple</em></li>");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_shows_one_value_of_a_field_read_in_the_view_by_max() -> Result<()> {
+    let (first, then) = elected_read("(select (?t :todo/greatest {:html ?line}))").await?;
+    assert_eq!(first, "<li>Buy milk<em>work</em></li>");
+    assert_eq!(then, "<li>Buy milk<em>work</em></li>");
     Ok(())
 }
 
