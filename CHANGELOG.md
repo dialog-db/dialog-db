@@ -14,6 +14,40 @@ says how to cut a release.
 
 ## Unreleased
 
+### A cycle of rules through a fact read is set aside whatever order its rules arrive in; reads nested too deep fail instead of aborting
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025) (branch `feat/m1-keyed-read`).
+
+A branch analyses the rules a read can reach before it evaluates them,
+and sets a rule aside where a cycle runs through a negation, an optional
+read or an election. The walk followed a rule's concept premises only,
+so a cycle running through a premise read as a fact, `(?l :list/next* ?t)`
+or a keyed read `(?l :list/item* {?k ?t})`, was seen from one end alone.
+Installed in one order the cycle was set aside; in the other, or synced
+from a peer, nothing was, and a select of either relation read the two
+rules into each other until the stack overflowed and the process
+aborted. The walk now follows every premise the evaluation follows, so
+the same rule is set aside from every end, in every install order, local
+or synced. Concept reads nested inside one another more deeply than
+`dialog_query::concept::query::nesting::MAX_NESTING` (48) fail with
+`EvaluationError::NestingTooDeep`, so a cycle the analysis ever missed
+ends in an error, not a crash.
+
+What this changes for you:
+
+- A cycle through a negation closed by a rule reading a relation as a
+  fact (named or keyed) is reported in `dialog.rule/quarantined` and left
+  out of reads; a select of it aborted the process.
+- New: `EvaluationError::NestingTooDeep`, `Polarity::Opaque` and
+  `Absence::Opaque` (a keyed read left an attribute read, which the
+  fixpoint cannot follow inside its own cycle, so its cycle sets a rule
+  aside), `ProgramAnalysis::reads`, and `Relation::as_str`.
+- A chain of more than 48 rules each reading the next fails with
+  `NestingTooDeep`.
+
+Why: data a peer writes must never break a working replica, and what
+the checker accepts must run.
+
 ### A rule reading a keyed collection sees the entries another rule concludes into it
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025) (branch `feat/m1-keyed-read`).

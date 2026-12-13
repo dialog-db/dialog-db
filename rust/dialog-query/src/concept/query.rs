@@ -6,6 +6,8 @@ pub mod affected;
 pub mod fixpoint;
 #[cfg(test)]
 mod invariants;
+/// The bound on how deeply concept reads nest.
+pub mod nesting;
 /// Shared, branch-owned plan cache keyed by (rule identity, adornment).
 mod plan_cache;
 /// Per-concept rule management with adornment-keyed plan caching.
@@ -41,6 +43,7 @@ use crate::{
 use dialog_capability::Provider;
 use dialog_corpus::{Entity, LayerId, encode_value_owned, memory_layer};
 use futures_util::{StreamExt, TryStreamExt, stream};
+use nesting::Nested;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Display;
@@ -657,7 +660,9 @@ impl ConceptQuery {
         // holds what it held, and nothing for the patterns.
         let mut app = Some(app);
 
-        try_stream! {
+        // Guarded: a read nested inside more reads than a program's
+        // rules chain fails rather than overflowing the stack.
+        Nested::new(try_stream! {
             let mut selection = selection;
             if let Some(asked) = asked {
                 match Box::pin(asked.picked(selection, env)).await? {
@@ -774,7 +779,7 @@ impl ConceptQuery {
                     yield row?;
                 }
             }
-        }
+        })
     }
 
     /// [`evaluate`](Self::evaluate) with the rules already resolved,
@@ -1477,7 +1482,7 @@ impl ConceptQuery {
             }
             return Box::pin(self.evaluate_application(selection, env));
         }
-        Box::pin(try_stream! {
+        Box::pin(Nested::new(try_stream! {
             let mut reduced: Vec<fixpoint::Answer> = Vec::new();
             for rule in rules.reducing() {
                 reduced.extend(reduce_rows(rule, &self.terms, env).await?);
@@ -1485,7 +1490,7 @@ impl ConceptQuery {
             for await row in Box::pin(self.relation(rules, reduced, ranking, selection, env)) {
                 yield row?;
             }
-        })
+        }))
     }
 
     /// The terms that seed a rule's body, and so the terms its plan is

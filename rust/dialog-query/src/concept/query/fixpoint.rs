@@ -513,6 +513,26 @@ fn in_component(
     analysis: &ProgramAnalysis,
     root: &Entity,
 ) -> Result<Option<ConceptQuery>, EvaluationError> {
+    // An attribute read of a keyed collection's entries reads the
+    // collection top-down: inside its own cycle it would read it anew at
+    // every step. The analysis sets a rule of such a cycle aside
+    // (`Polarity::Opaque`); one left is refused here, as an absence test
+    // is, rather than recursing without end.
+    let read = match premise {
+        Premise::Assert(Proposition::Attribute(read))
+        | Premise::Unless(Negation(Proposition::Attribute(read))) => Some(&**read),
+        Premise::Assert(Proposition::OptionalAttribute(read)) => Some(read.query()),
+        _ => None,
+    };
+    if let Some((collection, _, _)) = read.and_then(|read| read.collection_read()) {
+        let target = ProgramAnalysis::node(&collection.predicate);
+        if analysis.in_same_cycle(root, &target) {
+            return Err(EvaluationError::AbsenceThroughRecursion {
+                concept: root.to_string(),
+                target: target.to_string(),
+            });
+        }
+    }
     let (query, absence, plain) = match premise {
         Premise::Assert(Proposition::Concept(query)) => (query.clone(), query.widens(), true),
         Premise::Unless(Negation(Proposition::Concept(query))) => (query.clone(), true, true),

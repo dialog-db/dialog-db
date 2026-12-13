@@ -20,6 +20,7 @@ use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
 use dialog_effects::archive::{ArchiveError, Get, Put};
 use dialog_effects::authority::{Identify, Operator, OperatorExt as _};
 use dialog_effects::memory::Resolve;
+use dialog_query::DeductiveRule;
 use dialog_query::attribute::The;
 use dialog_query::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use dialog_query::concept::query::fixpoint::Continuation;
@@ -30,7 +31,6 @@ use dialog_query::recall::{BodyMemo, Memo};
 use dialog_query::rule::statement::{Reach, on_entity};
 use dialog_query::session::{ProgramAnalysis, Quarantine};
 use dialog_query::source::{DerivesRelation, SelectRules};
-use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
 use futures_util::future::try_join_all;
@@ -2627,6 +2627,15 @@ fn collected(relation: &CorpusRelation) -> &str {
     &name[..(relation.domain().len() + 1).min(name.len())]
 }
 
+/// Whether `derivations` holds a rule deriving `the`: a relation by its
+/// name, a keyed collection by the half of its domain.
+fn derives(derivations: &HashSet<String>, the: &The) -> bool {
+    match the {
+        The::Relation(relation) => derivations.contains(relation.as_str()),
+        The::Collection { .. } => derives_entries(derivations, &Reach::of(the)),
+    }
+}
+
 /// Whether `derivations` holds a rule concluding entries of the keyed
 /// collection `reach` is in: the half of the domain it is in.
 fn derives_entries(derivations: &HashSet<String>, reach: &Reach) -> bool {
@@ -3284,10 +3293,7 @@ impl<'a> QueryEnv<'a> {
                 // concept, so a recursion through the collection is one
                 // the analysis sees and a subscription follows.
                 let derivations = self.derivations().await?;
-                let derived = |the: &The| match the {
-                    The::Relation(relation) => derivations.contains(relation.to_string().as_str()),
-                    The::Collection { .. } => derives_entries(&derivations, &Reach::of(the)),
-                };
+                let derived = |the: &The| derives(&derivations, the);
                 for (rule, installed) in self.resolve_rules(Index::Deriving, &on, skipped).await? {
                     for head in self.head_for(&rule, &on)?.iter() {
                         let head = head
@@ -3454,19 +3460,23 @@ impl<'a> QueryEnv<'a> {
         root: &ConceptDescriptor,
         root_bundle: &ConceptRules,
     ) -> Result<Arc<ProgramAnalysis>, EvaluationError> {
-        fn referenced(bundle: &ConceptRules, queue: &mut Vec<ConceptDescriptor>) {
+        // What each rule's body reads, as the analysis draws its edges
+        // (`ProgramAnalysis::reads`): a concept premise's concept, and an
+        // attribute premise's relation and the keyed collection it reads
+        // an entry of, each where some rule derives it, since evaluation
+        // reads what no rule derives as the facts written and reaches no
+        // rule through it. Following only concept premises would leave a
+        // cycle through an attribute premise seen from one end alone, and
+        // the end that does not see it would evaluate it top-down.
+        let derivations = self.derivations().await?;
+        let referenced = |bundle: &ConceptRules, queue: &mut Vec<ConceptDescriptor>| {
             for rule in bundle.rules() {
-                for premise in rule.analysis().premises() {
-                    match premise {
-                        Premise::Assert(Proposition::Concept(query))
-                        | Premise::Unless(Negation(Proposition::Concept(query))) => {
-                            queue.push(query.predicate.clone());
-                        }
-                        _ => {}
-                    }
-                }
+                queue.extend(ProgramAnalysis::reads(rule).filter(|read| {
+                    read.attribute_field()
+                        .is_none_or(|(_, field)| derives(&derivations, field.the()))
+                }));
             }
-        }
+        };
 
         let mut entries: Vec<(Entity, ConceptDescriptor, ConceptRules)> = Vec::new();
         let mut seen = HashSet::new();

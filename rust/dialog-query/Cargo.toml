@@ -38,6 +38,7 @@ dialog-search-tree = { workspace = true }
 # Async utilities
 futures-util = { workspace = true }
 futures-core = { workspace = true }
+pin-project-lite = { workspace = true }
 async-stream = { workspace = true }
 async-trait = { workspace = true }
 auto_enums = { workspace = true }

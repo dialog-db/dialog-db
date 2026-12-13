@@ -1857,6 +1857,7 @@ dependencies = [
  "futures-util",
  "ipld-core",
  "merkle-reference",
+ "pin-project-lite",
  "serde",
  "serde_ignored",
  "serde_ipld_dagcbor",

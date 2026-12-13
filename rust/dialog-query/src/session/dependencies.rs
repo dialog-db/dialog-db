@@ -107,6 +107,12 @@ pub enum Polarity {
         /// Whether the rule decides on the value the read returns.
         decides: bool,
     },
+    /// The body reads the entries of a keyed collection through an
+    /// attribute read no rewrite turned into a read of the collection's
+    /// attribute concept (see [`attribute_edges`]): evaluated top-down
+    /// whatever cycle it is on, so inside the collection's own cycle it
+    /// would read the collection anew at every step, without end.
+    Opaque,
 }
 
 impl Polarity {
@@ -125,6 +131,7 @@ impl Polarity {
                 | Polarity::Optional
                 | Polarity::Aggregating
                 | Polarity::Electing { decides: true }
+                | Polarity::Opaque
         )
     }
 
@@ -135,6 +142,7 @@ impl Polarity {
             Polarity::Optional => Some(Absence::Optional),
             Polarity::Electing { decides: true } => Some(Absence::Decided),
             Polarity::Aggregating => Some(Absence::Folded),
+            Polarity::Opaque => Some(Absence::Opaque),
             Polarity::Electing { .. } | Polarity::Positive => None,
         }
     }
@@ -162,6 +170,9 @@ pub enum Absence {
     Decided,
     /// A read a `reduce` clause folds over.
     Folded,
+    /// An attribute read of a keyed collection's entries, which reads
+    /// the collection top-down (see [`Polarity::Opaque`]).
+    Opaque,
 }
 
 /// The absence test a quarantined rule's cycle ran through: what made
@@ -241,7 +252,7 @@ fn rule_edges(rule: &DeductiveRule) -> Vec<(ConceptDescriptor, Polarity)> {
         .enumerate()
         .filter_map(|(index, premise)| match premise {
             Premise::Assert(Proposition::Concept(query)) if query.widens() => {
-                Some((query.predicate.clone(), Polarity::Optional))
+                Some(vec![(query.predicate.clone(), Polarity::Optional)])
             }
             Premise::Assert(Proposition::Concept(query)) => {
                 let one = query
@@ -264,17 +275,16 @@ fn rule_edges(rule: &DeductiveRule) -> Vec<(ConceptDescriptor, Polarity)> {
                 } else {
                     positive
                 };
-                Some((query.predicate.clone(), polarity))
+                Some(vec![(query.predicate.clone(), polarity)])
             }
             Premise::Unless(Negation(Proposition::Concept(query))) => {
-                Some((query.predicate.clone(), Polarity::Negative))
+                Some(vec![(query.predicate.clone(), Polarity::Negative)])
             }
             // An attribute premise reads what rules deduce into its
             // relation as the relation's attribute concept does, so it
             // depends on that concept as a premise over it would. A read
             // under one decides on the value it elects.
             Premise::Assert(Proposition::Attribute(read)) => {
-                let (query, _) = read.relation_read()?;
                 let polarity = if positive != Polarity::Positive {
                     positive
                 } else if read.cardinality() == Cardinality::One {
@@ -282,19 +292,52 @@ fn rule_edges(rule: &DeductiveRule) -> Vec<(ConceptDescriptor, Polarity)> {
                 } else {
                     positive
                 };
-                Some((query.predicate, polarity))
+                Some(attribute_edges(read, polarity))
             }
             Premise::Assert(Proposition::OptionalAttribute(read)) => {
-                let (query, _) = read.query().relation_read()?;
-                Some((query.predicate, Polarity::Optional))
+                Some(attribute_edges(read.query(), Polarity::Optional))
             }
             Premise::Unless(Negation(Proposition::Attribute(read))) => {
-                let (query, _) = read.relation_read()?;
-                Some((query.predicate, Polarity::Negative))
+                Some(attribute_edges(read, Polarity::Negative))
             }
             _ => None,
         })
+        .flatten()
         .collect()
+}
+
+/// The edges of an attribute premise, read under `polarity`: one to its
+/// relation's attribute concept where it names a relation, which the
+/// read gathers derived candidates of as that concept does, and one to
+/// the attribute concept of the keyed collection it reads an entry of,
+/// which it reads where some rule concludes entries of the collection
+/// ([`AttributeQuery::evaluate`](crate::AttributeQuery)).
+///
+/// A read of a collection is evaluated top-down, whatever cycle it is
+/// on: the fixpoint joins a recursive occurrence from its answer table
+/// only where the premise reads a concept, which a rule reading the
+/// collection is rewritten to wherever it can be
+/// ([`DeductiveRule::reading_derived`]). One left an attribute read
+/// would read the collection anew at every step of its own cycle, so
+/// its edge is [`Polarity::Opaque`], an absence test a rule of that
+/// cycle is set aside over, unless it already tests absence.
+fn attribute_edges(
+    read: &crate::AttributeQuery,
+    polarity: Polarity,
+) -> Vec<(ConceptDescriptor, Polarity)> {
+    let mut edges = Vec::new();
+    if let Some((query, _)) = read.relation_read() {
+        edges.push((query.predicate, polarity));
+    }
+    if let Some((query, _, _)) = read.collection_read() {
+        let polarity = if polarity.tests_absence() {
+            polarity
+        } else {
+            Polarity::Opaque
+        };
+        edges.push((query.predicate, polarity));
+    }
+    edges
 }
 
 /// Whether `rule` decides on the value its premise `index`, a read of
@@ -960,6 +1003,18 @@ impl ProgramAnalysis {
                 .unwrap_or_else(|| concept.this()),
             _ => concept.this(),
         }
+    }
+
+    /// The concepts `rule`'s body reads, each once per premise reading
+    /// it: the targets of the edges the analysis draws from the rule,
+    /// concept premises and attribute premises alike (an attribute
+    /// premise reads its relation's attribute concept and the attribute
+    /// concept of the keyed collection it reads an entry of). A walk of
+    /// the program that resolves these reaches every rule an evaluation
+    /// of `rule` can reach, so an analysis rooted anywhere on a cycle
+    /// sees the whole cycle.
+    pub fn reads(rule: &DeductiveRule) -> impl Iterator<Item = ConceptDescriptor> {
+        rule_edges(rule).into_iter().map(|(target, _)| target)
     }
 
     /// The node a question about `concept` is asked of: the concept's
