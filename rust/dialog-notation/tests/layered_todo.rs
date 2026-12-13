@@ -433,6 +433,25 @@ impl<'a, E: Writer> Session<'a, E> {
         (marked("data-dragging"), marked("data-over"))
     }
 
+    /// The revision of the primary and of every durable layer the stack
+    /// holds, by layer: what a write to any of them moves.
+    fn durable(&self) -> Vec<(String, Option<String>)> {
+        let stack = self.host.stack();
+        let mut held = vec![(
+            "primary".to_string(),
+            self.host.branch().revision().map(|r| format!("{r:?}")),
+        )];
+        for layer in stack.layers() {
+            if let Some(dialog_repository::Layer::Durable(durable)) = stack.layer(&layer) {
+                held.push((
+                    layer.to_string(),
+                    durable.revision().map(|r| format!("{r:?}")),
+                ));
+            }
+        }
+        held
+    }
+
     /// What `session:` holds of a drag: the layer dragged and the one
     /// under the pointer.
     async fn drag_state(&mut self) -> Result<Vec<String>> {
@@ -1248,9 +1267,11 @@ async fn it_moves_a_layer_dropped_on_another_in_one_place() -> Result<()> {
 }
 
 /// A drop on the dragged layer itself, or on the layer just below it,
-/// is where the layer would go: no row moves and no position is
-/// written, and the drag's state is cleared as for any drop. A drag
-/// ended with no drop, a cancel, moves nothing and clears it too.
+/// is where the layer would go: no row moves, and nothing is written to
+/// any durable layer, the primary's revision and every memory layer's
+/// as they were; only the drag's marks in `session:` are cleared, as for
+/// any drop. A drag ended with no drop, a cancel, moves nothing and
+/// clears them too.
 #[dialog_common::test]
 async fn it_moves_nothing_for_a_drop_where_the_layer_stands_or_a_cancel() -> Result<()> {
     let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
@@ -1261,7 +1282,17 @@ async fn it_moves_nothing_for_a_drop_where_the_layer_stands_or_a_cancel() -> Res
     let ranks = at.ranks().await?;
     for onto in ["memory:review", "memory:draft"] {
         at.drag("memory:review", "dragstart").await?;
+        let durable = at.durable();
+        ensure!(
+            durable.len() >= 3,
+            "the primary and two memory layers: {durable:?}"
+        );
         let ops = at.drag(onto, "drop").await?;
+        assert_eq!(
+            at.durable(),
+            durable,
+            "dropped on {onto}, nothing durable written"
+        );
         let counted = count(&ops);
         ensure!(
             counted.place == 0 && counted.create == 0 && counted.remove == 0,

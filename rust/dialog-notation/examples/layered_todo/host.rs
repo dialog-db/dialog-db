@@ -348,6 +348,11 @@ impl Host {
         &self.branch
     }
 
+    /// The stack the notebook is kept on.
+    pub fn stack(&self) -> &Stack {
+        &self.stack
+    }
+
     /// The stream's nonce.
     pub fn nonce(&self) -> u64 {
         self.nonce
