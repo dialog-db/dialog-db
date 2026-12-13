@@ -915,6 +915,9 @@ mod staged_retraction_tests;
 mod write_pair_tests;
 
 #[cfg(test)]
+mod convergence_tests;
+
+#[cfg(test)]
 mod variable_layer_tests;
 
 #[cfg(test)]
@@ -6560,10 +6563,12 @@ mod tests {
     /// same single-valued cell with different values, then each syncs
     /// through one upstream, the first and then the second, and the first
     /// again. The second's pull merges two primaries that each moved the
-    /// layer: its changes are replayed onto the first's tree rather than
-    /// `last` picking one tree. Both then read the union, with the
-    /// second-synced replica's value in the shared cell, and each primary
-    /// points at one tree, the same one, which both load.
+    /// layer: the two layer revisions are merged as a branch pull merges
+    /// two heads, rather than `last` picking one tree. Both then read the
+    /// union, with the value the cardinality-one election picks of the two
+    /// claims as they were written (their editions tie, so the tie-break
+    /// decides), not the value of whichever replica synced second, and
+    /// each primary points at one tree, the same one, which both load.
     #[dialog_common::test]
     async fn it_merges_a_durable_layer_two_replicas_moved() -> Result<()> {
         let (operator, peer) = test_session_with_peer().await;
@@ -6592,6 +6597,25 @@ mod tests {
             .assert(headline(&shared, "b", &notes))
             .perform(&operator)
             .await?;
+        let mut written = Vec::new();
+        for stack in [&a, &b] {
+            let tree = stack.pointed(&notes).expect("the layer moved").tree;
+            written.extend(
+                durable::claims(
+                    &first.archive(),
+                    &tree,
+                    &"doc/headline".parse()?,
+                    Some(&shared),
+                    crate::erased(&operator),
+                )
+                .await?,
+            );
+        }
+        let elected = written
+            .iter()
+            .max_by_key(|(_, _, versions)| durable::standing(versions))
+            .map(|(_, value, _)| format!("{value:?}"))
+            .expect("both wrote");
         for stack in [&a, &b, &a] {
             stack
                 .sync(crate::Download::QueriedRanges)
@@ -6610,8 +6634,8 @@ mod tests {
             );
             assert_eq!(
                 headline_read(stack, &operator, &shared, &notes).await?,
-                vec!["String(\"b\")".to_string()],
-                "the {replica} replica reads the second-synced value"
+                vec![elected.clone()],
+                "the {replica} replica reads the value the claims elect"
             );
         }
         let merged = b.pointed(&notes).expect("the layer is pointed at");

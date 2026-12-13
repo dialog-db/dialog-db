@@ -29,6 +29,25 @@ What this changes for you:
 
 Why: keeping a select standing is a kept capability, and `Selection` goes with `query`; a refusal names what to write.
 
+### Replicas that write a durable layer apart converge on it as they converge on the primary
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` §2 L0 ("Two replicas that write one memory layer apart").
+
+When a sync's pull leaves the primary pointing a durable layer, `memory:<name>`, at two revisions (two replicas each wrote it before either saw the other), the two are now merged as a branch pull merges two heads: through the same integrate and the same two-parent merge record (`pull.rs` `integrate`, `record_merge`), from the empty tree, since a layer keeps no sync base. Before, this replica's writes since the two met were replayed onto the other's tree as new writes. Every claim now keeps the version that wrote it, so a contested single-valued cell elects what the cardinality-one election picks of the claims written, by edition and then the tie-break, on every replica and whatever the sync order; and the merged revision descends from both sides, so a later round leaves it as it is.
+
+What this changes for you:
+
+- The value a layer's single-valued cell holds after two replicas wrote it apart is the one `last` elects of the two claims, not the one of the replica that synced second. `it_merges_a_durable_layer_two_replicas_moved` now expects the elected value.
+- Two or three replicas that sync in any order, one at a time or all pulling each other at once round after round, end with the layer at one revision (one revision entity, one tree) reading the same values, and stay there. Before, replicas that pulled each other at once each replayed their own writes and ended on different trees electing different values each round, and three replicas syncing in turn could lose a replica's writes (a note `a` wrote was gone from every replica after `a, b, c, a, b`).
+- A pull that leaves the pointer naming one revision through two claims (two replicas that both moved it there) writes nothing. Before, it retracted both and wrote the pointer again, which made each round of a mutual sync commit to the primary.
+- Revisions that are rival merges of one history (every revision one holds that another has not seen is a merge) are not merged again: the greatest version stands, which every replica chooses alike. This is the branch pull's rival-merge rule for any number of sides and merges.
+
+Why: a layer the maintainer declares durable is synced data, and data two replicas wrote must converge as the primary's does: "layers should converge or we have a problem that declaration doesn't solve".
+
+#### Compatibility and migration
+
+- Nothing new is stored. A merged layer revision is the shape the primary's merges have always had: a revision record naming two parents, in the layer's tree, with the context region beside it. This release and v0.5.0 read a pointer to one with the same read (`durable.rs` `revision_of`, which takes any verified record whatever its parents). A layer an older release merged by replay holds ordinary single-parent revisions and is read and merged as before; its earlier replayed claims keep the versions the replay gave them. A v0.5.0 replica that meets a merged revision merges by replay as it did, so a replica of each release syncing one layer agree on the facts but may elect another value in a cell both wrote until the older one upgrades. Nothing has to be run.
+
 ### A reorderable set keeps each member's place as an attribute of the member; a keyed spread orders by it
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (§3, "Lists and reorderable sets"; calls table, 2026-12-13, maintainer).

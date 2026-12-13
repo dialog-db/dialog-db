@@ -303,12 +303,44 @@ where
         + ConditionalSync
         + 'static,
 {
+    aligned_in(&branch.rewrites(), tree, store, env).await
+}
+
+/// [`aligned`], memoized in `rewrites`: for a tree that is not a
+/// branch's head, the tree of a durable layer, say.
+pub(crate) async fn aligned_in<Env>(
+    rewrites: &dialog_search_tree::Cache<NodeHash, NodeHash>,
+    tree: Index,
+    store: &dyn TreeEnv,
+    env: &Env,
+) -> Result<Index, DialogCorpusError>
+where
+    Env: Provider<Get>
+        + Provider<Put>
+        + Provider<Import>
+        + Provider<nodes::Write<CorpusNode>>
+        + ConditionalSync
+        + Provider<BlobImport>
+        + Provider<BlobRead>
+        + Provider<Resolve>
+        + Provider<ArchiveLoad>
+        + Provider<nodes::Write<CorpusNode>>
+        + ConditionalSync
+        + Provider<nodes::Read<CorpusNode>>
+        + Provider<nodes::Preload<CorpusNode>>
+        + ConditionalSync
+        + Provider<BlobLoad>
+        + Provider<Fork<RemoteSite, Resolve>>
+        + dialog_common::Holds
+        + ConditionalSync
+        + 'static,
+{
     let manifest = tree.manifest(&store).await?;
     if manifest.value_encoding == NUMBER_BAND {
         return Ok(tree);
     }
     let root = tree.root().clone();
-    if let Some(rewritten) = branch.rewrites().get_cached(&root) {
+    if let Some(rewritten) = rewrites.get_cached(&root) {
         return Ok(tree.with_root(rewritten));
     }
     let target = Manifest {
@@ -318,7 +350,7 @@ where
     let mut delta = ArchiveDelta::zero();
     let rewritten = rekey_tree(&tree, &store, &mut delta, target).await?;
     persist(tree.subject(), &mut delta, env).await?;
-    branch.rewrites().insert(root, rewritten.root().clone());
+    rewrites.insert(root, rewritten.root().clone());
     Ok(rewritten)
 }
 

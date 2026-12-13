@@ -19,10 +19,12 @@
 //! needs no signature.
 //!
 //! When two replicas each moved a layer, a pull leaves the primary's
-//! pointer cells holding both claims. [`merge`] then replays this
-//! replica's changes onto the other's tree, as a branch pull rebases
-//! local commits over pulled ones: our writes win on the cells they
-//! touch, theirs stand elsewhere.
+//! pointer cells holding both claims. [`merge`] then merges the two
+//! revisions as a branch pull merges two heads, through the same
+//! integrate and the same merge record: every claim keeps the version
+//! that wrote it, a contested single-valued cell elects by edition and
+//! then the tie-break whoever merges, and the merged revision descends
+//! from both, so a second round changes nothing.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -32,23 +34,23 @@ use dialog_capability::{Did, Provider, Subject};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::ConditionalSync;
 use dialog_corpus::history::{
-    CausalityCache, Claim, ContextCache, Edition, History, REVISION_ATTRIBUTE, Record,
-    RevisionRecord, TreeHistory, Version, common_ancestor, novelty,
+    CausalityCache, Context, ContextCache, Edition, History as _, REVISION_ATTRIBUTE,
+    RevisionRecord, TreeHistory, Version, novelty,
 };
+use dialog_corpus::merge::unacquainted;
 use dialog_corpus::tree::{CorpusNode, WriteScope, fetch_spilled};
 use dialog_corpus::{
-    AttributeKey, AttributeKeyPart, Cardinality, Changes, DialogCorpusError, Entity, EntityKeyPart,
-    Fact, Index, Key, KeyViewMut as _, Relation, State, Statement as _, Update as _, Value,
-    make_reference,
+    AttributeKey, AttributeKeyPart, Changes, DialogCorpusError, Entity, EntityKeyPart, Fact, Index,
+    Key, KeyViewMut as _, Relation, State, Statement as _, Update as _, Value, make_reference,
 };
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::archive::{Get, Import, Put};
-use dialog_effects::authority::{Attest, Identify};
+use dialog_effects::authority::{Attest, Identify, OperatorExt as _};
 use dialog_effects::blob::{Import as BlobImport, Load as BlobLoad, Read as BlobRead};
 use dialog_effects::memory::Resolve;
 use dialog_search_tree::{NoveltyOp, nodes};
-use futures_util::{StreamExt as _, TryStreamExt as _};
+use futures_util::StreamExt as _;
 use parking_lot::RwLock;
 
 use dialog_capability::Fork;
@@ -56,9 +58,10 @@ use dialog_capability::Fork;
 use crate::placement::{
     Pointer, SetAsideLayer, branch_revision_attr, branch_tree_attr, layer_type_attr, tree_value,
 };
-use crate::repository::branch::transaction::induction_ignores;
+use crate::repository::branch::context::{full_context, held};
 use crate::repository::source::{Caches, Live, Source, View};
 use crate::{Branch, CommitError, RemoteSite, Revision, Snapshot, TreeReference, origin_of};
+use crate::{Integrated, aligned_in, integrate, persist, record_merge};
 use crate::{Mint, Outcome};
 use crate::{TreeEnv, erased};
 
@@ -529,22 +532,6 @@ impl Durables {
             .collect()
     }
 
-    /// The layer named `layer` as a dispatch reads and writes it, at
-    /// `revision`.
-    pub(crate) fn line_of(
-        &self,
-        layer: &Entity,
-        revision: Option<Revision>,
-    ) -> Option<DurableLayer> {
-        let index = self.layers.iter().position(|held| held == layer)?;
-        Some(DurableLayer {
-            layer: layer.clone(),
-            lineage: self.lineages[index].clone(),
-            revision,
-            line: self.line(index),
-        })
-    }
-
     /// Each layer as a read sees it now, with its name.
     pub(crate) fn sources(&self) -> Vec<(Entity, Source)> {
         self.lines(&self.pinned())
@@ -747,150 +734,128 @@ impl DurableLayer {
     }
 }
 
-/// Two histories read as one: a version's record is looked for in the
-/// first, then the second. Two trees of one durable layer each hold the
-/// records of their own ancestry, and a walk over both finds where they
-/// meet.
-struct Both<'a, A, B>(&'a A, &'a B);
+/// One side of a durable layer's merge: a revision and its full causal
+/// context.
+type Side = (Revision, Arc<Context>);
 
-impl<A: History, B: History> History for Both<'_, A, B> {
-    async fn claims_at(
-        &self,
-        version: &Version,
-        of: &Entity,
-        the: &Relation,
-    ) -> Result<Vec<Claim>, DialogCorpusError> {
-        let claims = self.0.claims_at(version, of, the).await?;
-        if !claims.is_empty() {
-            return Ok(claims);
-        }
-        self.1.claims_at(version, of, the).await
-    }
-
-    async fn revision_record(
-        &self,
-        version: &Version,
-    ) -> Result<Option<RevisionRecord>, DialogCorpusError> {
-        match self.0.revision_record(version).await? {
-            Some(record) => Ok(Some(record)),
-            None => self.1.revision_record(version).await,
-        }
-    }
-}
-
-/// Whether `ancestor` is `of` or a revision `of` descends from.
-async fn descends<Env: TreeEnv>(
-    archive: &ArchiveScope,
-    ancestor: &Revision,
-    of: &Revision,
-    env: &Env,
+/// Whether `sides` are rival merges of one history: every revision one
+/// of them holds that another has not seen is a merge. A merge makes no
+/// claim of its own, so every side holds the claims of the same commits,
+/// merged under the same screens: the same data, told apart only by the
+/// merges' own records. This is the branch pull's rival merges (two
+/// replicas that pulled each other at the same moment), for any number
+/// of sides and any number of merges apart: three replicas that each
+/// merge the other two at once mint two merges each.
+async fn rivals(
+    sides: &[Side],
+    subject: &Subject,
+    store: &dyn TreeEnv,
 ) -> Result<bool, CommitError> {
-    let store = erased(env);
-    let subject = Subject::from(archive.subject().clone());
-    let left = TreeHistory::from_root(subject.clone(), ancestor.tree.hash(), store);
-    let right = TreeHistory::from_root(subject, of.tree.hash(), store);
-    let met = common_ancestor(&ancestor.version(), &of.version(), &Both(&right, &left)).await?;
-    Ok(met == Some(ancestor.version()))
-}
-
-/// What the revisions a replay carries did to one cell: the values
-/// they asserted and retracted, and whether a write of theirs succeeded
-/// the cell's claims.
-#[derive(Default)]
-struct Touched {
-    asserted: Vec<Value>,
-    retracted: Vec<Value>,
-    succeeds: bool,
-}
-
-/// The changes that, applied to `onto`'s tree, carry into it what
-/// `ours` changed since the two met: every revision in `ours`'s history
-/// that `onto`'s does not hold is replayed by its effect on the cells
-/// it wrote, read from where `ours` left each cell. A value we asserted
-/// that `ours` still holds is asserted; one we retracted that `ours`
-/// no longer holds is retracted; and a cell one of our writes succeeded
-/// (a write of cardinality one) is ours alone, so every claim `onto`
-/// holds in it that `ours` does not is retracted. The other cells keep
-/// what `onto` holds. The machinery under `dialog.` is never replayed.
-async fn replay<Env: TreeEnv>(
-    archive: &ArchiveScope,
-    ours: &Revision,
-    onto: &Revision,
-    env: &Env,
-) -> Result<Changes, CommitError> {
-    let store = erased(env);
-    let subject = Subject::from(archive.subject().clone());
-    let mine = TreeHistory::from_root(subject.clone(), ours.tree.hash(), store);
-    let theirs = TreeHistory::from_root(subject, onto.tree.hash(), store);
-    let novel = novelty(&ours.version(), &mine, &theirs).await?;
-    // What our revisions did to each cell: the values asserted and
-    // retracted, and whether a write succeeded the cell's claims.
-    let mut cells: HashMap<(Entity, Relation), Touched> = HashMap::new();
-    for (version, _) in &novel {
-        let records: Vec<(Version, Record)> = mine.select(*version).try_collect().await?;
-        for (_, record) in records {
-            let succeeds = record.is_assertion() && !record.claim().cause.versions().is_empty();
-            let claim = record.claim();
-            if induction_ignores(claim.the.as_str()) {
+    for (index, (ours, ours_context)) in sides.iter().enumerate() {
+        for (other, (theirs, theirs_context)) in sides.iter().enumerate() {
+            if other == index || ours_context.divergence(theirs_context) == 0 {
                 continue;
             }
-            let entry = cells
-                .entry((claim.of.clone(), claim.the.clone()))
-                .or_default();
-            match &record {
-                Record::Assert(_) => entry.asserted.push(claim.is.clone()),
-                Record::Retract(_) => entry.retracted.push(claim.is.clone()),
-            }
-            entry.succeeds |= succeeds;
-        }
-    }
-    let mut changes = Changes::new();
-    for (
-        (of, the),
-        Touched {
-            asserted,
-            retracted,
-            succeeds,
-        },
-    ) in cells
-    {
-        let held: Vec<Value> = cell(archive, &ours.tree, &the, &of, store)
-            .await?
-            .into_iter()
-            .map(|(value, _)| value)
-            .collect();
-        for value in asserted {
-            if held.contains(&value) {
-                changes.associate(the.clone(), of.clone(), value, Cardinality::Many);
-            }
-        }
-        for value in retracted {
-            if !held.contains(&value) {
-                changes.dissociate(the.clone(), of.clone(), value);
-            }
-        }
-        if succeeds {
-            for (value, _) in cell(archive, &onto.tree, &the, &of, store).await? {
-                if !held.contains(&value) {
-                    changes.dissociate(the.clone(), of.clone(), value);
+            let mine = TreeHistory::from_root(subject.clone(), ours.tree.hash(), store);
+            let held = TreeHistory::from_root(subject.clone(), theirs.tree.hash(), store);
+            for (version, _) in novelty(&ours.version(), &mine, &held).await? {
+                let record = mine.revision_record(&version).await?;
+                if record.is_none_or(|record| record.parents.len() <= 1) {
+                    return Ok(false);
                 }
             }
         }
     }
-    Ok(changes)
+    Ok(true)
+}
+
+/// Merge `theirs` into `ours`, two revisions of one durable layer, as a
+/// branch pull merges an upstream head into its own: the side that has
+/// seen the other stands; otherwise every claim and record `theirs`
+/// holds is integrated onto `ours`'s tree, screened by what `ours` has
+/// seen, from the empty tree, since a layer keeps no sync base
+/// ([`integrate`]), and a merge revision is minted on `line` naming both
+/// as parents ([`record_merge`]). A merge that leaves either tree as it
+/// was takes that side instead, so mutual merges quiesce.
+async fn merge_two<Env: MintEnv + TreeEnv>(
+    durables: &Durables,
+    lineage: &Entity,
+    (ours, ours_context): Side,
+    (theirs, theirs_context): Side,
+    contexts: &ContextCache,
+    env: &Env,
+) -> Result<Side, CommitError> {
+    if ours_context.observes(&theirs.version()) {
+        return Ok((ours, ours_context));
+    }
+    if theirs_context.observes(&ours.version()) {
+        return Ok((theirs, theirs_context));
+    }
+    let store = erased(env);
+    let subject = durables.subject.clone();
+    let rewrites = &durables.caches.rewrites;
+    let at =
+        |revision: &Revision| Index::at(subject.clone(), NodeHash::from(*revision.tree.hash()));
+    let base = Index::empty_in(subject.clone());
+    let upstream = aligned_in(rewrites, at(&theirs), store, env).await?;
+    let local = aligned_in(rewrites, at(&ours), store, env).await?;
+    let strangers = unacquainted(&ours_context, &theirs_context);
+    let Integrated {
+        mut merged,
+        mut delta,
+        context,
+    } = integrate::<CommitError>(
+        (&base, &upstream, local),
+        ours_context.clone(),
+        strangers,
+        durables.archive(),
+        store,
+    )
+    .await?;
+    let tree = TreeReference::from(*merged.root().as_bytes());
+    if tree == theirs.tree {
+        return Ok((theirs, theirs_context));
+    }
+    if tree == ours.tree {
+        return Ok((ours, ours_context));
+    }
+    let authority = Identify.perform(env).await?;
+    let revision = ours.merge(&theirs, tree, lineage.clone(), authority.did());
+    let mut context = context;
+    context.record(revision.version());
+    let revision = record_merge::<_, CommitError>(
+        revision,
+        (authority.profile(), vec![ours.version(), theirs.version()]),
+        &context,
+        &[held(&ours, &ours_context)],
+        (&mut merged, &mut delta),
+        store,
+        env,
+    )
+    .await?;
+    persist(&subject, &mut delta, env).await?;
+    let context = Arc::new(context);
+    contexts.insert(revision.version(), context.clone());
+    Ok((revision, context))
 }
 
 /// Settle where `layer` stands after a pull: `claims` are the pointer
 /// claims the pulled primary holds of it, and `ours` the revision the
 /// primary pointed it at before the pull. When the claims name more than
 /// one revision, the pull merged two primaries that each moved the
-/// layer, and `last` would pick one of them; instead, every revision a
-/// claim names that another descends from is dropped, the ones that
-/// remain are folded into one, and ours, if it remains, is replayed onto
-/// that (see [`replay`]), minted on this replica's line of the layer.
+/// layer, and `last` would pick one of them; instead the revisions are
+/// merged as a branch pull merges two heads. Every revision another
+/// named one has seen is dropped. When the rest are rival merges of one
+/// history ([`rivals`]), the greatest version stands, which every
+/// replica chooses alike. Otherwise they are merged one into the next
+/// ([`merge_two`]), ours first: each claim keeps the version that wrote
+/// it, so a contested single-valued cell elects what the
+/// cardinality-one election picks of the claims, by edition and then
+/// the tie-break, whichever replica merges, in whatever order.
+///
 /// Answers the pointer facts that leave the primary naming the one
 /// revision: the retraction of every claim and the pointer to it. Empty
-/// when the primary already names one revision alone.
+/// when the claims name one revision, under one name or both.
 pub(crate) async fn merge<Env: MintEnv + TreeEnv>(
     durables: &Arc<Durables>,
     layer: &Entity,
@@ -912,63 +877,58 @@ pub(crate) async fn merge<Env: MintEnv + TreeEnv>(
             named.push(revision_of(&archive, claim, store).await?);
         }
     }
-    if named.len() <= 1 && claims.len() <= 1 {
+    if named.len() <= 1 {
         return Ok(Changes::new());
     }
-    // Ours is replayed only if no named revision holds it already.
-    let mut ours = ours.cloned();
-    let mut theirs: Vec<Revision> = Vec::new();
-    for revision in named {
-        if ours.as_ref().map(Revision::entity) == Some(revision.entity()) {
-            continue;
-        }
-        if let Some(held) = &ours {
-            if descends(&archive, &revision, held, env).await? {
-                continue;
-            }
-            if descends(&archive, held, &revision, env).await? {
-                ours = None;
-            }
-        }
-        theirs.push(revision);
-    }
-    let mut kept: Vec<Revision> = Vec::new();
-    for (index, revision) in theirs.iter().enumerate() {
-        let mut subsumed = false;
-        for (other, candidate) in theirs.iter().enumerate() {
-            if other != index && descends(&archive, revision, candidate, env).await? {
-                subsumed = true;
-                break;
-            }
-        }
-        if !subsumed {
-            kept.push(revision.clone());
-        }
-    }
-    kept.sort_by_key(|revision| revision.entity().to_string());
-    let line = durables
-        .line_of(layer, None)
+    let index = durables
+        .layers
+        .iter()
+        .position(|held| held == layer)
         .ok_or_else(|| CommitError::UnboundLayer {
             attribute: "dialog.branch/revision".into(),
             layer: layer.to_string(),
         })?;
-    let mut rest = kept.into_iter();
-    let mut merged = match rest.next() {
-        Some(first) => first,
-        None => match ours.take() {
-            Some(ours) => ours,
-            None => return Ok(Changes::new()),
-        },
-    };
-    // Theirs fold first, ours last: our writes win where they touch.
-    let mut replayed = rest.collect::<Vec<_>>();
-    replayed.extend(ours);
-    for next in replayed {
-        let changes = replay(&archive, &next, &merged, env).await?;
-        if let Some(minted) = line.mint(Some(&merged), changes, env).await? {
-            merged = minted;
+    let lineage = &durables.lineages[index];
+    // A memo of this merge's own: a revision minted here and not pointed
+    // at is never read again, so nothing keyed by its version may reach
+    // the layer's or the primary's memos.
+    let contexts = ContextCache::with_capacity(durables.caches.limits.entry_capacity());
+    let subject = Subject::from(archive.subject().clone());
+    let mut sides: Vec<Side> = Vec::new();
+    for revision in named {
+        let history = TreeHistory::from_root(subject.clone(), revision.tree.hash(), store);
+        let context = full_context(&revision, &contexts, &subject, &store, &history).await?;
+        sides.push((revision, context));
+    }
+    let mut kept: Vec<Side> = Vec::new();
+    for (index, (revision, _)) in sides.iter().enumerate() {
+        let seen = sides
+            .iter()
+            .enumerate()
+            .any(|(other, (_, context))| other != index && context.observes(&revision.version()));
+        if !seen {
+            kept.push(sides[index].clone());
         }
     }
+    kept.sort_by_key(|(revision, _)| revision.entity().to_string());
+    let merged = if kept.len() > 1 && rivals(&kept, &subject, store).await? {
+        kept.into_iter()
+            .map(|(revision, _)| revision)
+            .max_by_key(Revision::version)
+            .expect("more than one side")
+    } else {
+        // Ours first, so the merge integrates onto the tree this replica
+        // holds.
+        let first = kept
+            .iter()
+            .position(|(revision, _)| Some(revision.entity()) == ours.map(Revision::entity))
+            .unwrap_or(0);
+        let mut acc = kept.remove(first);
+        for next in kept {
+            acc = Box::pin(merge_two(durables, lineage, acc, next, &contexts, env)).await?;
+        }
+        acc.0
+    };
     let mut changes = Changes::new();
     let mut retracted: Vec<(&Entity, &TreeReference)> = Vec::new();
     for claim in claims {
