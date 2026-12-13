@@ -802,7 +802,10 @@ What this changes for you:
 - What would fail when a shape is selected or subscribed to is refused
   at the check instead: its levels are laid out there
   (`ShapeError::Unlowered`, `Unbound`), and a view's markup is read
-  under the page's renderer (`ShapeError::Template`).
+  under the page's renderer: markup that would let a row's values reach
+  script (`[:script …]`, `{:href ?x}`, `{:style ?x}`) is `Error::Unsafe`,
+  as it was before views were kept as shapes, and any other markup the
+  renderer does not take is `ShapeError::Template`.
 - An analyzer given no renderer for the page refuses every view's markup
   as `Error::Unchecked`, as it refuses any template read under no
   policy: accepting a view requires the renderer's policy,

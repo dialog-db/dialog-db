@@ -52,7 +52,7 @@ fn checked(text: &str) -> Result<(Option<Error>, usize)> {
 /// nothing kept, or a document that runs.
 #[dialog_common::test]
 async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
-    let rows: [(&str, &str, Then); 17] = [
+    let rows: [(&str, &str, Then); 18] = [
         (
             "a notation formula in a shape's premises (was `Error::Unsupported` at watch): \
              a rule's premise asks only the engine's formulas, so the check refuses it \
@@ -83,8 +83,14 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Undetermined(_)))),
         ),
         (
-            "an element the renderer refuses (was `PlaceError::Template` when drawn)",
+            "an element the renderer refuses as a way to script (was `PlaceError::Template` \
+             when drawn)",
             r#"(view (app:main :app/page {:html [:script ?t]}) (app:main :app/title ?t))"#,
+            Then::Refused(|error| matches!(error, Error::Unsafe(_))),
+        ),
+        (
+            "an element the renderer does not make (was `PlaceError::Template` when drawn)",
+            r#"(view (app:main :app/page {:html [:line ?t]}) (app:main :app/title ?t))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Template(_)))),
         ),
         (
@@ -217,7 +223,8 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
 /// is checked, never skipped: checked with no renderer, a view is refused
 /// as unchecked, `Error::Unchecked`, so no document is accepted without a
 /// renderer that one is refused by. With the HTML renderer, markup it
-/// refuses is `ShapeError::Template`, and markup it accepts runs.
+/// refuses as a way to script is `Error::Unsafe`, and markup it accepts
+/// runs.
 #[dialog_common::test]
 fn it_reads_a_views_markup_under_a_renderer_or_refuses_it() -> Result<()> {
     for markup in ["[:h1 ?t]", "[:script ?t]"] {
@@ -236,10 +243,7 @@ fn it_reads_a_views_markup_under_a_renderer_or_refuses_it() -> Result<()> {
     let (refused, steps) = checked(&format!(
         "{CLAIMS}\n(view (app:main :app/page {{:html [:script ?t]}}) (app:main :app/title ?t))"
     ))?;
-    assert!(
-        matches!(&refused, Some(Error::Shape(ShapeError::Template(_)))),
-        "{refused:?}"
-    );
+    assert!(matches!(&refused, Some(Error::Unsafe(_))), "{refused:?}");
     assert_eq!(steps, 0, "nothing is kept");
     Ok(())
 }

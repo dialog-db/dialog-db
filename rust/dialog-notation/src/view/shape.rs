@@ -1122,7 +1122,8 @@ impl Shaped {
     /// Read this shape's markup, `{:html …}`, under `policies`' renderer
     /// for the page, as a page drawing it does: an element or an
     /// attribute the renderer refuses is refused here, at check, as
-    /// `Template`, never when the page is drawn. Where `policies` know no
+    /// `Error::Unsafe` where it is a way to script and as `Template`
+    /// otherwise, never when the page is drawn. Where `policies` know no
     /// renderer for the page, as an analyzer made with no renderer, the
     /// markup is refused as unchecked, `Error::Unchecked`, as any template
     /// read under no policy is: no document is accepted with no renderer
@@ -1142,8 +1143,15 @@ impl Shaped {
                     return Err(refused.into());
                 }
                 policies.of(super::policy::UI)?;
-                super::template(&unrepeated(markup), super::policy::UI, policies)
-                    .map_err(|error| ShapeError::Template(error.to_string()))?;
+                // A way to script is said by its own variant, whatever
+                // renderer refuses it; any other refusal of the renderer's
+                // is markup it does not take.
+                super::template(&unrepeated(markup), super::policy::UI, policies).map_err(
+                    |error| match error {
+                        error @ Error::Unsafe(_) => error,
+                        other => ShapeError::Template(other.to_string()).into(),
+                    },
+                )?;
             }
         }
         // Lay the places out as a page does, so a repeat it could not
