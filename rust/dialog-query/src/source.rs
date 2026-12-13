@@ -3,6 +3,7 @@ use dialog_capability::Command;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptRules;
 use crate::error::EvaluationError;
+use crate::rule::statement::Reach;
 
 /// Command for acquiring deductive rules for a concept.
 ///
@@ -15,19 +16,26 @@ impl Command for SelectRules {
     type Output = Result<ConceptRules, EvaluationError>;
 }
 
-/// Command asking whether some rule may derive a relation: `false` only
-/// when no rule the environment holds derives it, so a read of the
-/// relation is the facts written under it and asks for no rules.
+/// Command asking whether some rule may derive a fact inside a
+/// [`Reach`]: `false` only when no rule the environment holds derives
+/// one, so a read of it is the facts written there and asks for no
+/// rules.
+///
+/// A relation is reached by a rule deriving it and by one concluding
+/// entries of the keyed collection it is an entry of (the half of its
+/// domain its name's shape is in); a domain half, the entries of a
+/// collection, by a rule concluding entries of it.
 ///
 /// An environment answers from what it keeps beside its rules: the
-/// relations its rules derive, gathered when its rule set is and kept
-/// as long as that set stands, so asking touches no storage while the
-/// rules are unchanged. `true` sends the read to [`SelectRules`], which
-/// may still find no rule (one that does not compile, say).
+/// relations and collections its rules derive, gathered when its rule
+/// set is and kept as long as that set stands, so asking touches no
+/// storage while the rules are unchanged. `true` sends the read to
+/// [`SelectRules`], which may still find no rule (one that does not
+/// compile, say).
 pub struct DerivesRelation;
 
 impl Command for DerivesRelation {
-    type Input = dialog_corpus::Relation;
+    type Input = Reach;
     type Output = Result<bool, EvaluationError>;
 }
 
@@ -162,7 +170,7 @@ pub(crate) mod test {
 
     #[dialog_capability::provider]
     impl Provider<DerivesRelation> for TestEnv<'_> {
-        async fn execute(&self, input: dialog_corpus::Relation) -> Result<bool, EvaluationError> {
+        async fn execute(&self, input: Reach) -> Result<bool, EvaluationError> {
             self.rules.derives_relation(&input)
         }
     }

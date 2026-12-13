@@ -20,13 +20,14 @@ use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
 use dialog_effects::archive::{ArchiveError, Get, Put};
 use dialog_effects::authority::{Identify, Operator, OperatorExt as _};
 use dialog_effects::memory::Resolve;
+use dialog_query::attribute::The;
 use dialog_query::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use dialog_query::concept::query::fixpoint::Continuation;
 use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
-use dialog_query::rule::statement::on_entity;
+use dialog_query::rule::statement::{Reach, on_entity};
 use dialog_query::session::{ProgramAnalysis, Quarantine};
 use dialog_query::source::{DerivesRelation, SelectRules};
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
@@ -2585,21 +2586,54 @@ impl Provider<DerivesRelation> for QueryEnv<'_> {
     /// no storage to learn so while the layers' rule facts are
     /// unchanged, and asks for no rules.
     ///
-    /// A subscription records the one `derives` key it would have looked
-    /// up, as rule demand, so a rule later installed for the relation
-    /// re-evaluates it.
+    /// A relation is derived where a rule derives it or concludes entries
+    /// of the keyed collection it is an entry of. The second is asked
+    /// only where some rule concludes entries of a collection over the
+    /// relation's domain, which the set says by the domain alone, so a
+    /// read of a relation no rule reaches costs one more lookup of the
+    /// set and builds nothing.
+    ///
+    /// A subscription records the `derives` keys it would have looked
+    /// up, as rule demand, so a rule later installed for the relation,
+    /// or for the collection it is an entry of, re-evaluates it.
     ///
     /// [`derivations`]: QueryEnv::derivations
-    async fn execute(&self, input: CorpusRelation) -> Result<bool, EvaluationError> {
-        let derived = self.derivations().await?.contains(input.as_str());
-        if let Some(demand) = &self.demand
-            && let Some(on) = on_entity(&input)
-        {
+    async fn execute(&self, input: Reach) -> Result<bool, EvaluationError> {
+        let derivations = self.derivations().await?;
+        let derived = match &input {
+            Reach::Relation(relation) => {
+                derivations.contains(relation.as_str())
+                    || (derivations.contains(collected(relation))
+                        && derives_entries(&derivations, &input))
+            }
+            Reach::Domain { .. } => derives_entries(&derivations, &input),
+        };
+        if let Some(demand) = &self.demand {
             let manifest = &self.format().await?.manifest;
-            demand.record_rules(&derives_selector(&on), manifest);
+            for on in input.probes() {
+                demand.record_rules(&derives_selector(&on), manifest);
+            }
         }
         Ok(derived)
     }
+}
+
+/// The mark [`gather_derivations`](QueryEnv::gather_derivations) keeps
+/// in a set of derived relations for a domain some rule concludes entries
+/// of a collection over: the relation's domain and its `/`, which names
+/// no relation, as a slice of the relation's own name.
+fn collected(relation: &CorpusRelation) -> &str {
+    let name = relation.as_str();
+    &name[..(relation.domain().len() + 1).min(name.len())]
+}
+
+/// Whether `derivations` holds a rule concluding entries of the keyed
+/// collection `reach` is in: the half of the domain it is in.
+fn derives_entries(derivations: &HashSet<String>, reach: &Reach) -> bool {
+    reach
+        .half()
+        .and_then(|half| half.on_entity())
+        .is_some_and(|on| derived_relation(&on).is_some_and(|half| derivations.contains(half)))
 }
 
 impl QueryEnv<'_> {
@@ -2648,6 +2682,13 @@ impl QueryEnv<'_> {
                 if let Value::Entity(on) = &fact.is
                     && let Some(relation) = derived_relation(on)
                 {
+                    // A collection's half of a domain, `domain/_symbol`,
+                    // is marked by its domain too (see `collected`).
+                    if let Some((domain, half)) = relation.split_once('/')
+                        && half.starts_with('_')
+                    {
+                        relations.insert(format!("{domain}/"));
+                    }
                     relations.insert(relation.to_string());
                 }
             }
@@ -3238,8 +3279,21 @@ impl<'a> QueryEnv<'a> {
                 field.descriptor().clone().plain(),
             ));
             if let Some(on) = derives_keys(&single).into_iter().next() {
+                // A rule reading a keyed collection some rule concludes
+                // entries of reads it through the collection's attribute
+                // concept, so a recursion through the collection is one
+                // the analysis sees and a subscription follows.
+                let derivations = self.derivations().await?;
+                let derived = |the: &The| match the {
+                    The::Relation(relation) => derivations.contains(relation.to_string().as_str()),
+                    The::Collection { .. } => derives_entries(&derivations, &Reach::of(the)),
+                };
                 for (rule, installed) in self.resolve_rules(Index::Deriving, &on, skipped).await? {
-                    for head in self.head_for(&rule, &on)?.iter().cloned() {
+                    for head in self.head_for(&rule, &on)?.iter() {
+                        let head = head
+                            .reading_collections(&derived)
+                            .map_err(|error| EvaluationError::Store(error.to_string()))?
+                            .unwrap_or_else(|| head.clone());
                         note(&head);
                         bundle.install_at(head, installed.clone());
                     }

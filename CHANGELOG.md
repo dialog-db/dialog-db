@@ -14,6 +14,38 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule reading a keyed collection sees the entries another rule concludes into it
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025) (branch `feat/m1-keyed-read`).
+
+A stored concept or `deduce` whose premise reads a keyed collection,
+`(?l :list/item* {?k ?r})` or `(?l :list/item* {"b" ?r})`, read only the
+entries written there: the entries a `deduce` concludes into the
+collection were not seen, though a select and a view read them. Such a
+read now reads the collection's attribute concept wherever some rule
+concludes entries of it, by a variable key, a text key or a range of
+keys, starred or unstarred, through a recursion over the collection,
+and under a subscription.
+
+What this changes for you:
+
+- A concept, `deduce` or view reading a collection a rule concludes
+  into answers the concluded entries beside the written ones; it
+  answered the written ones alone.
+- `dialog_query::source::DerivesRelation` takes a
+  `dialog_query::rule::statement::Reach` (a relation, or a domain half
+  of entries) instead of a `Relation`, and answers `true` for an entry
+  of a collection some rule concludes entries of;
+  `RuleRegistry::derives_relation` takes a `&Reach`. New:
+  `DeductiveRule::reading_collections`, `Reach::half`, and
+  `From<NameShape> for Keyed`.
+- A read of a relation no rule reaches still asks for no rules and
+  builds nothing: the branch marks the domains a rule concludes entries
+  of in the set of derived relations it keeps.
+
+Why: what the checker accepts must run; a keyed read in a rule was
+accepted and answered less than the same read in a select.
+
 ### `Live` keeps a select of facts or a concept standing; a fold no field takes is `Error::Unfolded`
 
 Pull request: https://github.com/dialog-db/dialog-db/pull/1025 (branch `feat/m1-legacy-removal`).

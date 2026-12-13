@@ -17,6 +17,7 @@ use crate::constraint::{Constraint, Equality};
 use crate::corpus::Entity;
 use crate::error::TypeError;
 use crate::formula::attribute::AttributeParts;
+use crate::formula::query::FormulaQuery;
 use crate::identity;
 use crate::memo::Memo;
 use crate::negation::Negation;
@@ -216,16 +217,47 @@ impl DeductiveRule {
     /// premise sees stored and derived candidates alike: under `last`
     /// where the premise read one value, under `all` where it read
     /// them all. A negated premise negates the concept, an optional one
-    /// reads it set-widened. A premise whose attribute is a variable
-    /// reads stored facts only. A head split from a source rewrites the
-    /// source and is split from it again, so its heads keep sharing
-    /// one body. `None` when the body reads no derived relation.
+    /// reads it set-widened. A read of an entry of a keyed collection
+    /// `derived` holds, at the key its attribute names or at any key,
+    /// reads the collection's attribute concept at that key, so it sees
+    /// the entries rules conclude as it sees written ones. Any other
+    /// premise whose attribute is a variable reads stored facts only. A
+    /// head split from a source rewrites the source and is split from it
+    /// again, so its heads keep sharing one body. `None` when the body
+    /// reads no derived relation.
     pub fn reading_derived(
         &self,
         derived: &dyn Fn(&The) -> bool,
     ) -> Result<Option<Self>, TypeError> {
+        self.reading(derived, false)
+    }
+
+    /// This rule reading every keyed collection `derived` holds through
+    /// the collection's attribute concept, as
+    /// [`reading_derived`](Self::reading_derived) reads it, and every
+    /// other premise as it is: an environment that reads a derived
+    /// relation through its attribute concept as the read is evaluated
+    /// (`AttributeQuery::evaluate`) reads a collection so too, but a
+    /// recursion through the collection, and a change to it a
+    /// subscription follows, are known by its rules' concept premises.
+    /// A read at a text key of a relation `derived` holds itself is left
+    /// as it is. `None` when the body reads no derived collection.
+    pub fn reading_collections(
+        &self,
+        derived: &dyn Fn(&The) -> bool,
+    ) -> Result<Option<Self>, TypeError> {
+        self.reading(derived, true)
+    }
+
+    /// [`reading_derived`](Self::reading_derived), of keyed collections
+    /// alone where `collections`.
+    fn reading(
+        &self,
+        derived: &dyn Fn(&The) -> bool,
+        collections: bool,
+    ) -> Result<Option<Self>, TypeError> {
         if let Some(origin) = self.origin() {
-            let Some(source) = origin.rule.reading_derived(derived)? else {
+            let Some(source) = origin.rule.reading(derived, collections)? else {
                 return Ok(None);
             };
             return Ok(source
@@ -234,80 +266,112 @@ impl DeductiveRule {
                 .find(|head| head.rule.origin().is_some_and(|it| it.at == origin.at))
                 .map(|head| head.rule));
         }
-        let read = |query: &AttributeQuery, optional: bool| -> Option<Proposition> {
-            // A read of written facts alone is the scan it is. A read
-            // asking for a fact's cause, layer or whether it was deduced
-            // stays an attribute read, which reads the deduced facts
-            // beside the written ones as it is evaluated and binds what
-            // it asks of each (see `AttributeQuery::evaluate`).
-            if query.written_only()
-                || !query.cause().is_blank()
-                || !query.layer().is_blank()
-                || !query.deduced().is_blank()
-            {
-                return None;
-            }
-            let Term::Constant(the) = query.the() else {
-                return None;
-            };
-            let relation = The::from(Relation::try_from(the.clone()).ok()?);
-            if !derived(&relation) {
-                return None;
-            }
-            let value = if optional {
-                let kind = query
-                    .is()
-                    .kind()
-                    .unwrap_or_else(|| Kind::from(Primitive::ALL))
-                    .optional();
-                match query.is().name() {
-                    Some(name) => Term::<Any>::typed_var(name, kind),
-                    None => Term::blank(),
+        let body = &self.analysis.premises;
+        // The premises that split a keyed read's attribute into its key,
+        // which the read of the collection binds instead.
+        let mut splits: BTreeSet<usize> = BTreeSet::new();
+        let mut read =
+            |query: &AttributeQuery, optional: bool, at: Option<usize>| -> Option<Proposition> {
+                // A read of written facts alone is the scan it is. A read
+                // asking for a fact's cause, layer or whether it was deduced
+                // stays an attribute read, which reads the deduced facts
+                // beside the written ones as it is evaluated and binds what
+                // it asks of each (see `AttributeQuery::evaluate`).
+                if query.written_only()
+                    || !query.cause().is_blank()
+                    || !query.layer().is_blank()
+                    || !query.deduced().is_blank()
+                {
+                    return None;
                 }
-            } else {
-                query.is().clone()
-            };
-            let mut terms = Parameters::new();
-            terms.insert("this".to_string(), query.of().clone().into());
-            terms.insert(ConceptDescriptor::VALUE.to_string(), value);
-            let field = ConceptFieldDescriptor::required(AttributeDescriptor::over(
-                relation,
-                "",
-                query.cardinality(),
-                None,
-            ));
-            Some(Proposition::Concept(ConceptQuery {
-                terms,
-                predicate: ConceptDescriptor::of_attribute(&field),
-            }))
-        };
-        let mut rewritten = false;
-        let premises: Vec<Premise> = self
-            .analysis
-            .premises
-            .iter()
-            .map(|premise| {
-                let replacement = match premise {
-                    Premise::Assert(Proposition::Attribute(query)) => {
-                        read(query, false).map(Premise::Assert)
+                // A read of a relation some rule derives reads its attribute
+                // concept. A read of an entry of a keyed collection some rule
+                // concludes entries of reads the collection's, at the key the
+                // entry's attribute names, or at each key where a variable
+                // attribute reads any entry: the key the premise splitting it
+                // off binds, which the collection's read binds instead.
+                let (relation, key) = match query.the() {
+                    Term::Constant(the) => {
+                        let relation = The::from(Relation::try_from(the.clone()).ok()?);
+                        if derived(&relation) {
+                            if collections {
+                                return None;
+                            }
+                            (relation, None)
+                        } else {
+                            let (collection, key) = query.collection()?;
+                            if !derived(&collection) {
+                                return None;
+                            }
+                            (collection, Some(Term::Constant(Value::String(key?))))
+                        }
                     }
-                    Premise::Assert(Proposition::OptionalAttribute(query)) => {
-                        read(query.query(), true).map(Premise::Assert)
+                    Term::Variable {
+                        name: Some(name), ..
+                    } => {
+                        let at = at?;
+                        let (collection, _) = query.collection()?;
+                        if !derived(&collection) {
+                            return None;
+                        }
+                        let (split, key) = key_split(body, self.conclusion(), at, name)?;
+                        splits.extend(split);
+                        (collection, Some(key))
                     }
-                    Premise::Unless(Negation(Proposition::Attribute(query))) => {
-                        read(query, false).map(|concept| Premise::Unless(Negation(concept)))
-                    }
-                    _ => None,
+                    _ => return None,
                 };
-                match replacement {
-                    Some(replacement) => {
-                        rewritten = true;
-                        replacement
+                let value = if optional {
+                    let kind = query
+                        .is()
+                        .kind()
+                        .unwrap_or_else(|| Kind::from(Primitive::ALL))
+                        .optional();
+                    match query.is().name() {
+                        Some(name) => Term::<Any>::typed_var(name, kind),
+                        None => Term::blank(),
                     }
-                    None => premise.clone(),
+                } else {
+                    query.is().clone()
+                };
+                let mut terms = Parameters::new();
+                terms.insert("this".to_string(), query.of().clone().into());
+                terms.insert(ConceptDescriptor::VALUE.to_string(), value);
+                if let Some(key) = key {
+                    terms.insert(The::key_operand(ConceptDescriptor::VALUE), key);
                 }
-            })
-            .collect();
+                let field = ConceptFieldDescriptor::required(AttributeDescriptor::over(
+                    relation,
+                    "",
+                    query.cardinality(),
+                    None,
+                ));
+                Some(Proposition::Concept(ConceptQuery {
+                    terms,
+                    predicate: ConceptDescriptor::of_attribute(&field),
+                }))
+            };
+        let mut rewritten = false;
+        let mut premises: Vec<Option<Premise>> = Vec::with_capacity(body.len());
+        for (at, premise) in body.iter().enumerate() {
+            let replacement = match premise {
+                Premise::Assert(Proposition::Attribute(query)) => {
+                    read(query, false, Some(at)).map(Premise::Assert)
+                }
+                Premise::Assert(Proposition::OptionalAttribute(query)) => {
+                    read(query.query(), true, None).map(Premise::Assert)
+                }
+                Premise::Unless(Negation(Proposition::Attribute(query))) => {
+                    read(query, false, None).map(|concept| Premise::Unless(Negation(concept)))
+                }
+                _ => None,
+            };
+            rewritten |= replacement.is_some();
+            premises.push(Some(replacement.unwrap_or_else(|| premise.clone())));
+        }
+        for split in splits {
+            premises[split] = None;
+        }
+        let premises: Vec<Premise> = premises.into_iter().flatten().collect();
         if !rewritten {
             return Ok(None);
         }
@@ -835,6 +899,43 @@ impl Display for DeductiveRule {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         fmt_rule_schema(self.conclusion(), f)
     }
+}
+
+/// How the keyed read at `at` in `body`, whose attribute is the variable
+/// `name`, binds the key it reads at: the premise splitting the attribute
+/// into its domain and its key, by its place in `body`, and the key's
+/// term; no premise and a blank key where nothing splits it. `None` where
+/// anything else reads the attribute, so that a read of the collection,
+/// which binds the key and not the attribute, would leave it unbound.
+fn key_split(
+    body: &[Premise],
+    conclusion: &ConceptDescriptor,
+    at: usize,
+    name: &str,
+) -> Option<(Option<usize>, Term<Any>)> {
+    if conclusion.operands().any(|operand| operand == name) {
+        return None;
+    }
+    let mut split = None;
+    for (index, premise) in body.iter().enumerate() {
+        let parameters = premise.parameters();
+        if index == at || !parameters.iter().any(|(_, term)| term.name() == Some(name)) {
+            continue;
+        }
+        let Premise::Assert(Proposition::Formula(FormulaQuery::AttributeParts(_))) = premise else {
+            return None;
+        };
+        let splits = parameters.get("of").and_then(Term::name) == Some(name)
+            && parameters.get("domain").is_none_or(Term::is_blank);
+        if split.is_some() || !splits {
+            return None;
+        }
+        split = Some((index, parameters.get("name")?.clone()));
+    }
+    Some(match split {
+        Some((index, key)) => (Some(index), key),
+        None => (None, Term::blank()),
+    })
 }
 
 /// Lower a concept's fields into the body premises of its implicit

@@ -151,6 +151,11 @@ mod mixed_arithmetic_tests;
 #[cfg(test)]
 mod value_pattern_tests;
 
+/// A rule's read of a keyed collection by key, over entries another rule
+/// concludes, pinned as tests.
+#[cfg(test)]
+mod keyed_read_tests;
+
 /// Equality and joins over numbers of several types, pinned as tests.
 #[cfg(test)]
 mod equality_number_tests;

@@ -561,7 +561,10 @@ impl<Env: ConditionalSync> Provider<SelectRules> for JoinEnv<'_, Env> {
 
 #[dialog_capability::provider]
 impl<Env: ConditionalSync> Provider<DerivesRelation> for JoinEnv<'_, Env> {
-    async fn execute(&self, input: dialog_corpus::Relation) -> Result<bool, EvaluationError> {
+    async fn execute(
+        &self,
+        input: ::dialog_query::rule::statement::Reach,
+    ) -> Result<bool, EvaluationError> {
         self.rules.derives_relation(&input)
     }
 }

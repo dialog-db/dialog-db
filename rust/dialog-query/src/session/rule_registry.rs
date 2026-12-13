@@ -134,17 +134,23 @@ impl RuleRegistry {
         Ok(index.contains_key(&relation_key(field)))
     }
 
-    /// Whether some registered rule derives `relation`: the relations
-    /// rules derive are the keys the registry indexes its rules by, so
-    /// asking reads the index and assembles nothing.
-    pub fn derives_relation(
-        &self,
-        relation: &dialog_corpus::Relation,
-    ) -> Result<bool, EvaluationError> {
-        let Some(on) = on_entity(relation) else {
-            return Ok(false);
-        };
-        Ok(self.heads.read().map_err(poisoned)?.contains_key(&on))
+    /// Whether some registered rule may derive a fact inside `reach`
+    /// (see [`DerivesRelation`]): the relations and collections rules
+    /// derive are the keys the registry indexes its rules by, so asking
+    /// reads the index and assembles nothing. A relation's own key is
+    /// asked first, and the key of the collection it is an entry of only
+    /// where that finds none.
+    pub fn derives_relation(&self, reach: &Reach) -> Result<bool, EvaluationError> {
+        let index = self.heads.read().map_err(poisoned)?;
+        if let Reach::Relation(relation) = reach
+            && on_entity(relation).is_some_and(|on| index.contains_key(&on))
+        {
+            return Ok(true);
+        }
+        Ok(reach
+            .half()
+            .and_then(|half| half.on_entity())
+            .is_some_and(|on| index.contains_key(&on)))
     }
 
     /// The relations some registered rule derives into, by `on:` entity.
@@ -387,7 +393,7 @@ impl Provider<SelectRules> for RuleRegistry {
 
 #[dialog_capability::provider]
 impl Provider<DerivesRelation> for RuleRegistry {
-    async fn execute(&self, input: dialog_corpus::Relation) -> Result<bool, EvaluationError> {
+    async fn execute(&self, input: Reach) -> Result<bool, EvaluationError> {
         self.derives_relation(&input)
     }
 }
