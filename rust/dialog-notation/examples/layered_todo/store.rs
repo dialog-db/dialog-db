@@ -22,6 +22,16 @@ const REPOSITORY: &str = "notebook";
 /// A session on the peer kept under `root`, and the `main` branch of its
 /// notebook repository: made the first time, opened again after.
 pub async fn open(root: &Path) -> anyhow::Result<(Peer<NativeSpace, Session>, Branch)> {
+    let (session, repo) = repository(root).await?;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    Ok((session, branch))
+}
+
+/// A session on the peer kept under `root`, and its notebook repository:
+/// made the first time, opened again after.
+pub async fn repository(
+    root: &Path,
+) -> anyhow::Result<(Peer<NativeSpace, Session>, dialog_repository::Repository)> {
     let base = Directory::At(root.to_string_lossy().into_owned());
     let storage = Storage::<NativeSpace>::default().owned_by(test_system().await.did());
     let credential = dialog_peer::OpenCredential::open(PEER)
@@ -42,6 +52,5 @@ pub async fn open(root: &Path) -> anyhow::Result<(Peer<NativeSpace, Session>, Br
         .allow(Subject::any())
         .await?;
     let repo = peer.space(REPOSITORY).open().perform(&session).await?;
-    let branch = repo.branch("main").open().perform(&session).await?;
-    Ok((session, branch))
+    Ok((session, repo))
 }

@@ -56,8 +56,9 @@ touched, but the DOM nodes stayed where they were and took the other
 layer's text, so focus or a selection inside a moved row stayed with
 the position, not with the layer. Since 2026-12-13 the gap is closed:
 a row is known by its identity and ordered apart from it, and the
-sidebar lists layers on a positional relation, `:sidebar/layer*`, so
-lowering a layer is one `move` of its row
+sidebar lists layers as a reorderable set, each layer holding its
+position as `:layer/position`, so lowering a layer is one `move` of its
+row
 (`conformance.rs`, `it_moves_one_row_when_a_layer_is_lowered`).
 
 For a reorder to be a `Place` of the same node, the mount would need:

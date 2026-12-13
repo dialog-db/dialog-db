@@ -12,11 +12,12 @@
 //! lifts once a rule of the cycle is retracted
 //! ([`RuleError::depends_on_other_rules`]).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::sync::LazyLock;
 
-use dialog_corpus::{Change, Changes, Entity, Relation, Selector, Value};
+use dialog_corpus::{Cardinality, Change, Changes, Entity, Relation, Selector, Update as _, Value};
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
 use dialog_query::session::Quarantine;
 use dialog_query::{DeductiveRule, InductiveRule, Term};
@@ -25,7 +26,7 @@ use crate::placement::{declaration, is_discovery, refuse_layered_declarations};
 use crate::placement::{is_channel, is_layer, is_session};
 use crate::rules::layer_names::{Head, Naming, each_layer_named};
 use crate::rules::source_attr;
-use crate::{CommitError, RuleCache, Staged};
+use crate::{CommitError, Ephemeral, RuleCache, Staged};
 
 /// Why a rule a branch holds is not evaluated there.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -313,6 +314,49 @@ pub fn set_aside_attr() -> Relation {
         .expect("dialog.rule/set-aside is a relation")
 }
 
+/// The report of `aside`, what a commit's rules derived that was set
+/// aside, each the rule and why, to land in `session`, the session store
+/// the commit reports into (a stack's own layer, a branch's or a
+/// snapshot's overlay, each read as `session:`): `dialog.rule/set-aside`
+/// of each rule, one row per reason. A rule the commit set aside has its
+/// earlier reports replaced by this commit's, so the same bad rule firing
+/// over many commits leaves one row per reason, not one a commit, and the
+/// store holds no more of a rule's reports than one commit gave. A rule
+/// the commit did not set aside keeps what it had. Built only when
+/// something was set aside: a commit that set nothing aside reads no
+/// report.
+pub(crate) fn set_aside_report(aside: Vec<(Entity, String)>, session: &Ephemeral) -> Changes {
+    let attribute = set_aside_attr();
+    let mut said: BTreeMap<Entity, BTreeSet<String>> = BTreeMap::new();
+    for (rule, reason) in aside {
+        said.entry(rule).or_default().insert(reason);
+    }
+    let mut report = Changes::new();
+    for (rule, reasons) in said {
+        let selector = Selector::new().the(attribute.clone()).of(rule.clone());
+        let mut kept = BTreeSet::new();
+        for fact in session.scan(&selector) {
+            match fact.is {
+                Value::String(reason) if reasons.contains(&reason) => {
+                    kept.insert(reason);
+                }
+                is => report.dissociate(attribute.clone(), rule.clone(), is),
+            }
+        }
+        for reason in reasons {
+            if !kept.contains(&reason) {
+                report.associate(
+                    attribute.clone(),
+                    rule.clone(),
+                    Value::String(reason),
+                    Cardinality::Many,
+                );
+            }
+        }
+    }
+    report
+}
+
 /// Set aside what one firing of `rule` derived, `derived`, where a commit
 /// would refuse it were it staged, and say why, one reason a thing a
 /// commit would refuse; and whether it was set aside. What a rule derives
@@ -330,13 +374,17 @@ pub fn set_aside_attr() -> Relation {
 /// - a `dialog.layer/type` in the primary of a layer no stack can build
 ///   ([`crate::placement::declaration`]), or one in any other layer,
 ///   which no stack reads ([`crate::placement::refuse_layered_declarations`]);
-/// - a write into a durable layer `held` does not name (the primary
-///   always held; a session layer or a channel is created by the write).
-///   `None` holds every layer, as a commit on no stack routes none.
+/// - a write into a layer `held` does not hold (the primary always
+///   held). Through a stack a session layer or a channel is created by
+///   the write, so only a durable layer it does not name is set aside; a
+///   branch alone creates none, and holds only the primary, its overlay
+///   as `session:` and the loopback `channel:`, so a write into any other
+///   layer is set aside. `None` holds every layer, as a snapshot commit
+///   routes none.
 pub(crate) fn set_aside_derived(
     rule: &Entity,
     derived: &mut Changes,
-    held: Option<&[Entity]>,
+    held: Option<Held<'_>>,
     cache: &RuleCache,
 ) -> (Vec<String>, bool) {
     let source = source();
@@ -388,15 +436,20 @@ pub(crate) fn set_aside_derived(
                 .map(|(_, the, _)| the.to_string())
                 .unwrap_or_default()
         };
-        // A session layer or a channel is created by the write that
-        // lands in it: only a durable layer the stack does not hold
-        // takes no write.
-        if !is_session(layer)
-            && !is_channel(layer)
-            && held.is_some_and(|held| !held.contains(layer))
+        // Through a stack a session layer or a channel is created by
+        // the write that lands in it: only a durable layer the stack
+        // does not hold takes no write. A branch alone creates none.
+        if let Some(held) = held
+            && !held.layers.contains(layer)
+            && !(held.creates && (is_session(layer) || is_channel(layer)))
         {
+            let holder = if held.creates {
+                "this stack"
+            } else {
+                "a branch with no stack"
+            };
             reasons.push(format!(
-                "rule {rule} derived {} into {layer}, which this stack does not hold, and its \
+                "rule {rule} derived {} into {layer}, which {holder} does not hold, and its \
                  firing was set aside",
                 attribute()
             ));
@@ -417,6 +470,21 @@ pub(crate) fn set_aside_derived(
         derived.merge(share.into_layer(layer));
     }
     (reasons, false)
+}
+
+/// The layers a commit's own writes land in, which what its rules derive
+/// is held to ([`set_aside_derived`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Held<'a> {
+    /// The layers a write named for them lands in: through a stack, its
+    /// memory layers, durable layers and its own `session:`; on a branch
+    /// alone, `session:`, its overlay. The primary and the loopback are
+    /// held always and need not be named.
+    pub(crate) layers: &'a [Entity],
+    /// Whether a write into a session layer or a channel the commit does
+    /// not hold yet creates it: through a stack it does, and on a branch
+    /// alone nothing does.
+    pub(crate) creates: bool,
 }
 
 /// The relation a rule body is stored under, built once.

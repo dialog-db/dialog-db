@@ -280,7 +280,8 @@ level whose premises read `:item/done`.
 ```clojure
 (view (cfg:sidebar :todo/list {:html ?html})
   (cfg:sidebar :sidebar/top _)
-  (cfg:sidebar :todo/item* {?at ?todo})
+  (cfg:sidebar :todo/item* ?todo)
+  (?todo :todo/position ?at)
   (?todo :todo/visible-title {:layer ?layer :title ?title})
   (?todo :todo/status {:done ?done})
   (?done boolean/not ?undone)
@@ -478,6 +479,12 @@ the row's first identity variable, decides:
   fractional positions, `dialog_corpus::position`): rows stand in
   position order, and a write of a new position is a `move`; positions
   converge across replicas;
+- a keyed spread, `... {?at ROW}`, over rows no entry introduces, whose
+  key is a value one a subject the row's entity holds, `(?l :todo/item*
+  ?t) (?t :todo/position ?at)`: rows stand in the order of that value,
+  and a write of it alone is a `move` (a reorderable set,
+  `design/notation-integration.md` §3, "Lists and reorderable sets",
+  the maintainer, 2026-12-13);
 - anything else: rows stand in the order of their identity's values,
   deterministically.
 
@@ -488,12 +495,15 @@ order key (the same key in two collections' entries is impossible in
 one collection; a positional tie is possible) stand in the order of
 their identity.
 
-Ordering by a value that is no collection's key, todos by title, is
-written as a derived keyed collection, `(concept (?l :list/by-title
-{?title ?t}) …)`, read by the view. A derived keyed collection read in
-another rule's body is today an engine gap (`tests/gaps.rs`). Stage 5
-does not need it: the todo list orders by its position in
-`:todo/item*`. It is closed only if a fixture needs a derived order.
+Ordering by a value the row's entity holds, one a subject, todos by
+title or by a position attribute, is written as a keyed spread over that
+value, `... {?title ROW}` over `(?t :todo/title ?title)` (the
+maintainer, 2026-12-13; calls table, worker call of the same day on its
+reach). An order by anything else, a value of a row above or one the
+entity holds several of, is written as a derived keyed collection,
+`(concept (?l :list/by-title {?title ?t}) …)`, read by the view. A
+derived keyed collection read in another rule's body is today an engine
+gap (`tests/gaps.rs`). It is closed only if a fixture needs it.
 
 What exists for the two collections today:
 
@@ -531,15 +541,18 @@ position) orders it, and a change of the key alone is a move. The
 analyzed form already reads both as `(:entry X by: KIND key: ?k)`, so
 the shape takes the entry's `key:` as its order whatever `KIND` is.
 
-The todo sidebar orders its layers through a positional relation,
-`(cfg:sidebar :sidebar/layer* {?at ?layer})`, and its todo list through
-another, `:todo/item*` (`tests/fixtures/layered-todo.clj`); creating,
-raising and lowering a layer place it with `dialog/position` and take it
-off every position it was at. Two replicas that create or reorder
-layers at once converge to one order (`tests/layered_todo.rs`; the
-maintainer asked that order lean on positional relations, since they
-converge), and a lowering is one `move` (`tests/conformance.rs`,
-`it_moves_one_row_when_a_layer_is_lowered`).
+The todo sidebar and the todo list are reorderable sets, not positional
+relations (the maintainer, 2026-12-13): `(cfg:sidebar :sidebar/layer*
+?layer)` with `(?layer :layer/position ?at)`, and `:todo/item*` with
+`:todo/position` (`tests/fixtures/layered-todo.clj`); creating, raising,
+lowering and dropping a layer, and dropping a todo, write the member's
+position, made with `dialog/position`. Two replicas that create or
+reorder layers at once converge to one order, and one member moved on
+both stands once, at the position the election keeps
+(`tests/layered_todo.rs`); a lowering is one `move`
+(`tests/conformance.rs`, `it_moves_one_row_when_a_layer_is_lowered`). A
+positional relation stays the shape of a list, an ordered bag paged in
+position order, such as a chat's messages.
 
 **The spelling of a positional relation in a claim (the maintainer's,
 2026-12-13).** A claim of a keyed collection writes its key type where
@@ -744,7 +757,7 @@ rows.
 
 | Spelling | Rows | Order | A key or position change alone |
 |---|---|---|---|
-| `[:ul ... {?at [:li ?name]}]` | one per match of the row's part | the key `?at` of the entry of the keyed collection or positional relation that introduces the row (§3.1), then identity | a `move` of the same row |
+| `[:ul ... {?at [:li ?name]}]` | one per match of the row's part | the key `?at` of the entry of the keyed collection or positional relation that introduces the row, or where none does, a value one a subject the row's entity holds (§3.1), then identity | a `move` of the same row |
 | `[:ul ... #{[:li ?name]}]` | one per match, a set | the rows' identity: a set has no order its author gives | nothing: the key is no part of the row |
 | `{:items [... {?k {:text ?t}}]}`, `{:items [... #{{:text ?t}}]}` | a field whose value is a spread alone holds its rows as a vector | as above | as above |
 
@@ -758,11 +771,15 @@ The semantics every spelling holds:
   all stand, in the order of their identity; none overrides another. A
   member under two keys of one collection stands once, at its least key
   (§3.1, "data never makes a subscription fail").
-- **The key is the entry's.** `?at` must be the key of the entry that
-  introduces the row's identity. A spread keyed by anything else, a
-  derived rank or the row's own entity, is refused at check,
-  `ShapeError::Unkeyed`; an order by a value that is no collection's key
-  is a derived keyed collection (§3.1). Two entries that could each
+- **The key is the entry's, or a value of the row's entity.** `?at` must
+  be the key of the entry that introduces the row's identity; where no
+  entry introduces it, `?at` may be a value one a subject a read gives
+  of the row's own entity, `(?t :todo/position ?at)`, the order of a
+  reorderable set (the maintainer, 2026-12-13). A spread keyed by
+  anything else, the row's own entity, a value of a row above, or one
+  the entity holds several of, is refused at check,
+  `ShapeError::Unkeyed`; such an order is a derived keyed collection
+  (§3.1). Two entries that could each
   order the rows are refused, `ShapeError::Ordered`, for a set as for a
   keyed spread.
 - **Paths.** A row's step in a change path is still `(... KEY)` after the
