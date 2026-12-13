@@ -35,6 +35,7 @@ use futures_util::TryStreamExt as _;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
+use crate::rules::error::set_aside_attr;
 use crate::rules::source_attr;
 use crate::{
     Branch, CommitError, Ephemeral, LegacyType, OrderedLayer, QueryLayer, Revision, Stack,
@@ -2135,7 +2136,7 @@ async fn set_aside_on<S: PeerSpace>(
     rule: &Entity,
 ) -> Result<Vec<String>> {
     let query = AttributeQuery::from(
-        Term::<QueryRelation>::from(QueryRelation::from(crate::rules::error::set_aside_attr()))
+        Term::<QueryRelation>::from(QueryRelation::from(set_aside_attr()))
             .of(Term::from(rule.clone()))
             .is(Term::<String>::var("why")),
     )
@@ -2251,6 +2252,238 @@ async fn no_stack_rule_head_scenario<S: PeerSpace>(
                 "{name}: the head lands in the overlay"
             );
         }
+    }
+    Ok(())
+}
+
+/// An inductive rule over `cmd.ping/target` whose head writes `log/seen`
+/// into the layer the command's `cmd.ping/at` names.
+fn ping_at_rule() -> Result<InductiveRule> {
+    Ok(serde_json::from_value(serde_json::json!({
+        "assert!": { "with": { "seen": {
+            "the": "log/seen", "as": "Entity", "in": { "?": { "name": "at" } }
+        } } },
+        "when": [{
+            "assert": {
+                "with": {
+                    "target": { "the": "cmd.ping/target", "as": "Entity" },
+                    "at": { "the": "cmd.ping/at", "as": "Entity" }
+                }
+            },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "target": { "?": { "name": "seen" } },
+                "at": { "?": { "name": "at" } }
+            }
+        }]
+    }))?)
+}
+
+/// Where [`set_aside_report_scenario`] commits: through a branch with no
+/// stack, through a stack, or through a snapshot of the branch.
+#[derive(Debug, Clone, Copy)]
+enum Through {
+    Branch,
+    Stack,
+    Snapshot,
+}
+
+/// `dialog.rule/set-aside` of `rule`, read in `session:`.
+fn set_aside_query(rule: &Entity) -> AttributeQuery {
+    AttributeQuery::from(
+        Term::<QueryRelation>::from(QueryRelation::from(set_aside_attr()))
+            .of(Term::from(rule.clone()))
+            .is(Term::<String>::var("why")),
+    )
+    .with_layer(Term::from(session_layer()))
+}
+
+/// The reasons `claims` give, sorted.
+fn reasons_of(claims: &[dialog_query::Claim]) -> Vec<String> {
+    let mut reasons: Vec<String> = claims
+        .iter()
+        .map(|claim| match &claim.is {
+            Value::String(reason) => reason.clone(),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    reasons.sort();
+    reasons
+}
+
+/// What [`set_aside_report_scenario`] commits through.
+struct On<'a> {
+    through: Through,
+    branch: &'a Branch,
+    stack: Option<&'a Stack>,
+    snapshot: Option<&'a crate::Snapshot>,
+}
+
+impl On<'_> {
+    /// Commit a ping of `doc:<n>` by `cmd:<n>`, its head bound into `at`.
+    async fn ping<S: PeerSpace>(
+        &self,
+        operator: &Peer<S, Session>,
+        n: u32,
+        at: &str,
+    ) -> Result<()> {
+        let command: Entity = format!("cmd:{n}").parse()?;
+        let target = the!("cmd.ping/target")
+            .of(command.clone())
+            .is(format!("doc:{n}").parse::<Entity>()?);
+        let at = the!("cmd.ping/at").of(command).is(at.parse::<Entity>()?);
+        match self.through {
+            Through::Branch => {
+                self.branch
+                    .transaction()
+                    .assert(target)
+                    .assert(at)
+                    .commit()
+                    .publish()
+                    .perform(operator)
+                    .await?;
+                self.branch.refresh(operator).await?;
+            }
+            Through::Stack => {
+                self.stack
+                    .expect("a stack")
+                    .assert(target)
+                    .assert(at)
+                    .perform(operator)
+                    .await?;
+            }
+            Through::Snapshot => {
+                self.snapshot
+                    .expect("a snapshot")
+                    .transaction()
+                    .assert(target)
+                    .assert(at)
+                    .commit()
+                    .perform(operator)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The reasons a query of what is committed through gives under
+    /// `dialog.rule/set-aside` of `rule` in `session:`, sorted.
+    async fn reported<S: PeerSpace>(
+        &self,
+        operator: &Peer<S, Session>,
+        rule: &Entity,
+    ) -> Result<Vec<String>> {
+        let query = set_aside_query(rule);
+        let claims: Vec<dialog_query::Claim> = match self.through {
+            Through::Branch => {
+                self.branch
+                    .query()
+                    .select(query)
+                    .perform(operator)
+                    .try_vec()
+                    .await?
+            }
+            Through::Stack => {
+                self.stack
+                    .expect("a stack")
+                    .query()
+                    .select(query)
+                    .perform(operator)
+                    .try_vec()
+                    .await?
+            }
+            Through::Snapshot => {
+                self.snapshot
+                    .expect("a snapshot")
+                    .query()
+                    .select(query)
+                    .perform(operator)
+                    .try_vec()
+                    .await?
+            }
+        };
+        Ok(reasons_of(&claims))
+    }
+}
+
+/// L0 and the calls table, where a set-aside is read (L-f): whatever a
+/// commit sets aside is readable by a query of what the commit went
+/// through, right after it lands: a branch with no stack in its overlay,
+/// a stack in its own layer, a snapshot in its own overlay, each read as
+/// `session:`. A rule keeps one report per reason: the same bad rule
+/// firing over many commits leaves one row, not one a commit, and a
+/// commit that sets the rule aside again replaces what the last one
+/// said. A later commit in which the rule fires and lands leaves the
+/// report as it was. The commits land with what they staged, and an
+/// unrelated read answers as before.
+async fn set_aside_report_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    for through in [Through::Branch, Through::Stack, Through::Snapshot] {
+        let repo = test_repo(operator, peer).await;
+        let branch = repo.branch("main").open().perform(operator).await?;
+        let unrelated: Entity = "doc:0".parse()?;
+        branch
+            .transaction()
+            .assert(the!("doc/title").of(unrelated.clone()).is("U".to_string()))
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+        let rule = ping_at_rule()?;
+        let id = rule.this();
+        let mut planted = Changes::new();
+        rule.assert(&mut planted);
+        arrive(&branch, operator, planted).await?;
+        branch.refresh(operator).await?;
+        let stack = match through {
+            Through::Stack => Some(branch.stack().perform(operator).await?),
+            _ => None,
+        };
+        let snapshot = match through {
+            Through::Snapshot => Some(branch.snapshot().expect("a snapshot")),
+            _ => None,
+        };
+        let on = On {
+            through,
+            branch: &branch,
+            stack: stack.as_ref(),
+            snapshot: snapshot.as_ref(),
+        };
+        for n in 1..=5 {
+            on.ping(operator, n, "memory:a").await?;
+        }
+        let said = on.reported(operator, &id).await?;
+        assert_eq!(
+            said.len(),
+            1,
+            "{through:?}: one report, not one a commit: {said:?}"
+        );
+        assert!(said[0].contains("memory:a"), "{through:?}: {said:?}");
+
+        on.ping(operator, 6, "memory:b").await?;
+        let said = on.reported(operator, &id).await?;
+        assert_eq!(
+            said.len(),
+            1,
+            "{through:?}: replaced, not appended: {said:?}"
+        );
+        assert!(said[0].contains("memory:b"), "{through:?}: {said:?}");
+
+        on.ping(operator, 7, "memory:").await?;
+        assert_eq!(
+            on.reported(operator, &id).await?,
+            said,
+            "{through:?}: a later commit the rule lands in leaves the report"
+        );
+        assert_eq!(
+            committed(&branch, operator, "doc/title", &unrelated)
+                .await?
+                .len(),
+            1,
+            "{through:?}: an unrelated read answers as before"
+        );
     }
     Ok(())
 }
@@ -2650,6 +2883,14 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 no_stack_rule_head_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_reports_what_it_sets_aside_once_per_rule_and_reason_where_a_query_reads_it()
+            -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                set_aside_report_scenario(&session, &peer).await
             }
 
             #[dialog_common::test]

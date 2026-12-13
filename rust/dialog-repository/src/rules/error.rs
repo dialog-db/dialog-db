@@ -12,11 +12,12 @@
 //! lifts once a rule of the cycle is retracted
 //! ([`RuleError::depends_on_other_rules`]).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::sync::LazyLock;
 
-use dialog_corpus::{Change, Changes, Entity, Relation, Selector, Value};
+use dialog_corpus::{Cardinality, Change, Changes, Entity, Relation, Selector, Update as _, Value};
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
 use dialog_query::session::Quarantine;
 use dialog_query::{DeductiveRule, InductiveRule, Term};
@@ -25,7 +26,7 @@ use crate::placement::{declaration, is_discovery, refuse_layered_declarations};
 use crate::placement::{is_channel, is_layer, is_session};
 use crate::rules::layer_names::{Head, Naming, each_layer_named};
 use crate::rules::source_attr;
-use crate::{CommitError, RuleCache, Staged};
+use crate::{CommitError, Ephemeral, RuleCache, Staged};
 
 /// Why a rule a branch holds is not evaluated there.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -311,6 +312,49 @@ pub fn set_aside_attr() -> Relation {
     "dialog.rule/set-aside"
         .parse()
         .expect("dialog.rule/set-aside is a relation")
+}
+
+/// The report of `aside`, what a commit's rules derived that was set
+/// aside, each the rule and why, to land in `session`, the session store
+/// the commit reports into (a stack's own layer, a branch's or a
+/// snapshot's overlay, each read as `session:`): `dialog.rule/set-aside`
+/// of each rule, one row per reason. A rule the commit set aside has its
+/// earlier reports replaced by this commit's, so the same bad rule firing
+/// over many commits leaves one row per reason, not one a commit, and the
+/// store holds no more of a rule's reports than one commit gave. A rule
+/// the commit did not set aside keeps what it had. Built only when
+/// something was set aside: a commit that set nothing aside reads no
+/// report.
+pub(crate) fn set_aside_report(aside: Vec<(Entity, String)>, session: &Ephemeral) -> Changes {
+    let attribute = set_aside_attr();
+    let mut said: BTreeMap<Entity, BTreeSet<String>> = BTreeMap::new();
+    for (rule, reason) in aside {
+        said.entry(rule).or_default().insert(reason);
+    }
+    let mut report = Changes::new();
+    for (rule, reasons) in said {
+        let selector = Selector::new().the(attribute.clone()).of(rule.clone());
+        let mut kept = BTreeSet::new();
+        for fact in session.scan(&selector) {
+            match fact.is {
+                Value::String(reason) if reasons.contains(&reason) => {
+                    kept.insert(reason);
+                }
+                is => report.dissociate(attribute.clone(), rule.clone(), is),
+            }
+        }
+        for reason in reasons {
+            if !kept.contains(&reason) {
+                report.associate(
+                    attribute.clone(),
+                    rule.clone(),
+                    Value::String(reason),
+                    Cardinality::Many,
+                );
+            }
+        }
+    }
+    report
 }
 
 /// Set aside what one firing of `rule` derived, `derived`, where a commit

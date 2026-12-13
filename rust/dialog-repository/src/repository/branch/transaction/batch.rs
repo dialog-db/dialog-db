@@ -36,7 +36,7 @@ use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
 use crate::repository::source::{Caches, Live, View};
-use crate::rules::error::{Held, refuse_invalid_rules, set_aside_attr};
+use crate::rules::error::{Held, refuse_invalid_rules, set_aside_report};
 use crate::stack::durable::{Durables, Pinned};
 use crate::stack::layout::{Layout, Written, declared_in};
 use crate::stack::registry::Registry;
@@ -1491,19 +1491,20 @@ where
         }
     }
     // What a rule derived and was set aside is reported in `session:`,
-    // `dialog.rule/set-aside` of the rule, why: a query sees it once the
-    // commit lands, and it is read by no rule of this commit.
+    // `dialog.rule/set-aside` of the rule, why, replacing what an earlier
+    // commit said of the rule: the stack's own layer, or a branch alone's
+    // overlay. It lands with the commit, a query sees it once the commit
+    // lands, and it is read by no rule of this commit.
     if !aside.is_empty() {
-        let mut report = Changes::new();
-        for (rule, reason) in aside {
-            report.associate(
-                set_aside_attr(),
-                rule,
-                Value::String(reason),
-                dialog_corpus::Cardinality::Many,
-            );
+        let source = view.to_source();
+        let session = match &stack {
+            Some(stack) => &stack.own,
+            None => source.overlay(),
+        };
+        let report = set_aside_report(aside, session);
+        if !report.is_empty() {
+            ticks.push(vec![(session_layer(), report)]);
         }
-        ticks.push(vec![(session_layer(), report)]);
     }
     // A rule body a rule's firing retracted is withdrawn as one the
     // link retracts itself, and the index facts are settled under every
