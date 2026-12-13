@@ -25,7 +25,7 @@ use dialog_corpus::Value;
 use crate::Error;
 use crate::compile::Written;
 use crate::compile::{ENGINE_FORMULAS, Step};
-use crate::primitive;
+use crate::primitive::{self, Keyed};
 use crate::syntax::{self, Parameters, Syntax};
 
 use super::core::Kind;
@@ -397,7 +397,7 @@ impl Keys {
     /// `fact` with its key, where it is any key, `_`, a variable of its
     /// own after the first read of its domain.
     pub(crate) fn apart(&mut self, fact: &Fact) -> Fact {
-        let The::Entry { domain, key } = &fact.the else {
+        let The::Entry { domain, key, by } = &fact.the else {
             return fact.clone();
         };
         if *key != Syntax::Blank {
@@ -415,6 +415,7 @@ impl Keys {
                     &format!("{domain}-key"),
                     &(*read - 1).to_string(),
                 )),
+                by: *by,
             },
             ..fact.clone()
         }
@@ -582,6 +583,21 @@ fn key_name(key: &Syntax) -> Result<Option<String>, Error> {
     Ok(Some(name.to_string()))
 }
 
+/// A position written where a positional relation's key goes: text that
+/// is a fractional position (`dialog_corpus::position`), as the
+/// `dialog/position` formula makes one. Anything else is refused where it
+/// is written, so no write stores a member at a key no read orders.
+fn position(key: &Syntax) -> Option<String> {
+    match key {
+        Syntax::Constant(Value::String(text))
+            if dialog_corpus::position::Position::try_from(text.as_str()).is_ok() =>
+        {
+            Some(text.clone())
+        }
+        _ => None,
+    }
+}
+
 /// The fact `fact`, a read or a write, as the engine
 /// reads one: `(demo.grocery ?item done: (:one (:boolean ?done)))`.
 pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
@@ -599,15 +615,22 @@ pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
             }
             (domain.to_string(), name.to_string(), None)
         }
-        The::Entry { domain, key } => {
-            let key = match key {
-                Syntax::Variable(_) => key.clone(),
-                Syntax::Blank => Syntax::Variable(format!("{domain}-key")),
-                other => Syntax::Constant(Value::String(key_name(other)?.ok_or_else(|| {
-                    Error::Refused(format!("{other} keys an entry: a key is text or a keyword"))
-                })?)),
+        The::Entry { domain, key, by } => {
+            let key = match (key, by) {
+                (Syntax::Variable(_), _) => key.clone(),
+                (Syntax::Blank, _) => Syntax::Variable(format!("{domain}-key")),
+                (other, Keyed::Position) => {
+                    Syntax::Constant(Value::String(position(other).ok_or_else(|| {
+                        Error::Unpositioned(fact.form().to_string(), other.to_string())
+                    })?))
+                }
+                (other, Keyed::Name) => {
+                    Syntax::Constant(Value::String(key_name(other)?.ok_or_else(|| {
+                        Error::Refused(format!("{other} keys an entry: a key is text or a keyword"))
+                    })?))
+                }
             };
-            (domain.clone(), "entry".to_string(), Some(key))
+            (domain.clone(), "entry".to_string(), Some((key, *by)))
         }
         The::Variable(name) => {
             return Err(Error::Unsupported(format!(
@@ -682,12 +705,16 @@ pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
             },
         ),
     };
-    if let Some(key) = key {
+    if let Some((key, by)) = key {
+        let by = match by {
+            Keyed::Name => "name",
+            Keyed::Position => "position",
+        };
         held = Syntax::Application(
             Box::new(Syntax::Constant(syntax::entity("entry:")?)),
             Parameters {
                 items: vec![held],
-                terms: BTreeMap::from([("key".into(), key), ("by".into(), keyword("name"))]),
+                terms: BTreeMap::from([("key".into(), key), ("by".into(), keyword(by))]),
             },
         );
     }

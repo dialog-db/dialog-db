@@ -342,6 +342,7 @@ impl Error {
             Error::AliasRead(a) => Error::AliasRead(say(&a)),
             // The parameter name is the head's, as written.
             Error::Unkeyed(a, label) => Error::Unkeyed(say(&a), label),
+            Error::Unpositioned(a, key) => Error::Unpositioned(say(&a), say(&key)),
             Error::Unsupported(a) => Error::Unsupported(say(&a)),
             Error::Shape(refused) => Error::Shape(refused.said(say)),
             // The command, its field and the variable are shown as written.
@@ -474,6 +475,15 @@ pub enum Error {
     /// parameter name of the head field that holds the key.
     #[error("{0} writes no key: a keyed collection is written at its key, `{1}:`")]
     Unkeyed(String, String),
+    /// A member of a positional relation keyed by what is no position:
+    /// a keyword, or text that is no fractional position. The form, and
+    /// the key it was given.
+    #[error(
+        "{0} keys a member of a positional relation by {1}: a position is the text \
+         `dialog/position` makes, `({{:member ?x :after \"\" :before \"\"}} dialog/position ?at)`, \
+         or a variable bound to one"
+    )]
+    Unpositioned(String, String),
     /// A primitive form has no counterpart in Dialog-DB yet.
     #[error("not supported yet: {0}")]
     Unsupported(String),

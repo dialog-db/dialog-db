@@ -680,6 +680,18 @@ fn resolved(
                     )),
                 ));
             };
+            // A position is text or a variable: a keyword is no position.
+            if claim.value.positional()
+                && !matches!(
+                    key,
+                    Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(Value::String(_))
+                )
+            {
+                return Err((
+                    at_value(),
+                    Error::Unpositioned(form.to_string(), key.to_string()),
+                ));
+            }
             // A keyword written as a map's key reads as a name,
             // `{:todo/create …}`.
             if !matches!(
@@ -705,6 +717,10 @@ fn resolved(
                     key: match key {
                         Syntax::Reference(name) => keyword(name),
                         other => other.clone(),
+                    },
+                    by: match claim.value.positional() {
+                        true => crate::primitive::Keyed::Position,
+                        false => crate::primitive::Keyed::Name,
                     },
                 },
                 annotate(entry, kind, role),

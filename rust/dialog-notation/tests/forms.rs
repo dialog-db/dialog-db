@@ -404,7 +404,7 @@ async fn it_keeps_a_keyed_collection_an_entry_a_key() -> Result<()> {
         "(claim (:list/by-item {entity text}) {:the :demo.list/by-item :cardinality :one})",
     )?;
     assert!(
-        matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("a key is `text` or `keyword`")),
+        matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("a key is `text`, `keyword` or `position`")),
         "{refused:?}"
     );
     Ok(())

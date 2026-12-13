@@ -309,6 +309,7 @@ fn word(error: &Error) -> &'static str {
         Error::Unplaced(_) => "unplaced",
         Error::AliasRead(_) => "aliased",
         Error::Unkeyed(..) => "unkeyed",
+        Error::Unpositioned(..) => "unpositioned",
         Error::Unsupported(_) => "unsupported",
         Error::Reserved(_) => "reserved",
         Error::Clash(..) => "clash",

@@ -492,10 +492,11 @@ What exists for the two collections today:
   legacy spellings: `(:entry X key: ?p by: :position)`, the
   `dialog/position` formula that derives a position between two
   (`tests/notation.rs`, `it_places_an_entry_between_two_with_dialog_position`).
-  **Missing in the agreed spelling:** a claim cannot declare one (a
-  collection's key type is `text` or `keyword`, `phase/claim.rs`
-  `Type::read`), and a fractional position is no name, so it cannot be
-  the key of a `{text entity}` collection.
+  **Built in the agreed spelling, 2026-12-13** (`tests/positional.rs`):
+  `(claim (:list/item* {position entity}) :app.list/item)`, read
+  `(?l :list/item* {?at ?t})`, written at `({:member ?t :after ?lo
+  :before ?hi} dialog/position ?at)`. The star says how many a position
+  holds: starred an ordered bag, unstarred one, elected.
 
 The review's R3 was that the key was "the first read's own subject",
 which depends on premise order. Natural identity comes from the rule's
@@ -520,11 +521,12 @@ stage 5, with a fixture that reorders through one and a test that two
 replicas reordering concurrently converge to one order (the maintainer
 asked that order lean on positional relations, since they converge).
 
-**Proposed spelling of a positional relation in a claim.** A claim of a
-keyed collection writes its key type where a record would be,
-`(claim (:channel/log {text entity}))`. A positional relation is the
-same with the key type `position`: `(claim (:sidebar/order {position
-entity}))`, read `(cfg:sidebar :sidebar/order {?p ?layer})`, its key a
+**The spelling of a positional relation in a claim (the maintainer's,
+2026-12-13).** A claim of a keyed collection writes its key type where
+a record would be, `(claim (:channel/log {text entity}))`. A positional
+relation is the same with the key type `position`, starred so a position
+holds every member written at it: `(claim (:sidebar/order* {position
+entity}))`, read `(cfg:sidebar :sidebar/order* {?p ?layer})`, its key a
 fractional position (`dialog_corpus::position`), and a new position
 between two derived by the `dialog/position` formula that exists. It
 adds one key type to a form that exists, and reads exactly as a keyed

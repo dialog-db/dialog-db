@@ -248,6 +248,7 @@ fn read(
                     Some(Json::String(domain)) => The::Entry {
                         domain: domain.clone(),
                         key: bare(cell("key")?),
+                        by: keyed(collection),
                     },
                     _ => return Err(Error::Refused(format!("a read of {collection:?}"))),
                 }
@@ -272,6 +273,15 @@ fn read(
     }))])
 }
 
+/// What a stored collection's entries are keyed by: a name, a
+/// dictionary's, unless the engine says a position, a sequence's.
+fn keyed(collection: &Map<String, Json>) -> crate::primitive::Keyed {
+    match collection.get("keyed").and_then(Json::as_str) {
+        Some("sequence") => crate::primitive::Keyed::Position,
+        _ => crate::primitive::Keyed::Name,
+    }
+}
+
 /// The fact a rule's write `write` writes, as the primitive forms say
 /// it: `(layer claim/one {:the … :of … :is …})`, its value `(option …)`
 /// where the write is made only where the body binds it. A write into a
@@ -286,6 +296,7 @@ pub fn written(write: &dialog_query::rule::Write) -> Result<Fact, Error> {
             Some(Json::String(domain)) => The::Entry {
                 domain: domain.clone(),
                 key: term(key)?,
+                by: keyed(collection),
             },
             _ => return Err(Error::Refused(format!("a write of {spelled}"))),
         },
@@ -608,9 +619,9 @@ fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
         Pattern::Term(term) => leaf(term),
         Pattern::Map(map) => {
             let mut entries = Vec::new();
-            for (key, value) in map.entries() {
-                let key = match key {
-                    dialog_query::Value::String(name) => Syntax::Reference(name.clone()),
+            for (named, value) in map.entries() {
+                let key = match named {
+                    dialog_query::Value::String(name) => key(name),
                     other => Syntax::Constant(other.clone()),
                 };
                 entries.push((key, shape(value)?));

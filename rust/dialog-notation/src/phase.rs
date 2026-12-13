@@ -76,9 +76,15 @@ use crate::written::{Path, Segment};
 /// A refusal of a phase, at the way into the form as written.
 pub type Refusal = (Path, Error);
 
-/// Whether `word` types a value: a type, `keyword` or `any`.
+/// Whether `word` types a value or a collection's key: a type,
+/// `keyword` or `any`, or `position`, the key of a positional relation,
+/// `{position entity}`. Written bare as a map's key it is a key type,
+/// never a member.
 pub fn is_type_word(word: &str) -> bool {
-    word == "keyword" || word == "any" || crate::primitive::TYPES.contains(&word)
+    word == "keyword"
+        || word == "any"
+        || word == claim::POSITION
+        || crate::primitive::TYPES.contains(&word)
 }
 
 /// Whether `tree` is written as a fact, `(subject :relation value …)`:

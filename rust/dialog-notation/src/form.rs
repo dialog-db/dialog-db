@@ -494,9 +494,10 @@ fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
 }
 
 /// Whether `name` is a word a claim types a value by: a type, `keyword`
-/// or `any`.
+/// or `any`, or `position`, the key type of a positional relation,
+/// `{position entity}`.
 fn is_type_word(name: &str) -> bool {
-    name == "keyword" || name == "any" || crate::primitive::TYPES.contains(&name)
+    crate::phase::is_type_word(name)
 }
 
 /// What a struct's key spelled as a parameter name, `list:`, or as a bare name,

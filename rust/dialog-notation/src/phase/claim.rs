@@ -75,7 +75,13 @@ pub enum Type {
     /// (option text)}`.
     Record(Vec<(String, Field)>),
     /// A keyed collection, an entry a key: `{text entity}`. The key is
-    /// `text` or `keyword`.
+    /// `text` or `keyword`, a dictionary, or `position`, a positional
+    /// relation whose members stand at fractional positions
+    /// (`dialog_corpus::position`, [`Type::positional`]). The star
+    /// decides how many a key holds, as for any relation: unstarred, one
+    /// member a key, elected; starred, `(:todo/item* {position entity})`,
+    /// every member written at it, an ordered bag in which none overrides
+    /// another.
     Keyed {
         /// The key's type word.
         key: String,
@@ -125,6 +131,12 @@ impl Type {
         }
     }
 
+    /// Whether it is a positional relation, `{position entity}`: a
+    /// collection whose key is a position.
+    pub fn positional(&self) -> bool {
+        matches!(self, Type::Keyed { key, .. } if key == POSITION)
+    }
+
     /// The type word a variable of this type is annotated with,
     /// `(boolean ?done)`: none for `any`, a record or a collection. A
     /// keyword, and a case of an enum, is an entity.
@@ -150,9 +162,10 @@ impl Type {
                         )));
                     }
                 };
-                if word != "text" && word != "keyword" {
+                if word != "text" && word != "keyword" && word != POSITION {
                     return Err(Error::Unsupported(format!(
-                        "the keyed collection {written}: a key is `text` or `keyword`"
+                        "the keyed collection {written}: a key is `text`, `keyword` or \
+                         `position`"
                     )));
                 }
                 let value = Type::read(value).map_err(|_| {
@@ -314,6 +327,9 @@ impl Type {
         }
     }
 }
+
+/// The key type of a positional relation, `{position entity}`.
+pub const POSITION: &str = "position";
 
 /// Whether `word` is a number type, sized or not.
 fn number(word: &str) -> bool {
