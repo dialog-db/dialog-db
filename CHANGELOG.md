@@ -38,8 +38,9 @@ The layered todo fixture (`tests/fixtures/layered-todo.clj`) keeps the sidebar's
 
 What this changes for you:
 
-- `:layer/rank` is now a concept, `{:at (max ?at)}`, the layer's greatest position; the claims `:layer/rank` and `:sidebar/at` are gone from the fixture.
-- Two replicas that create or reorder layers at once converge to one order once they sync, whichever pulls first; a layer two replicas moved to two places shows once, at the lesser, until its next move.
+- `:layer/rank` is now a concept, `{:at (min ?at)}`, the layer's least position, where the sidebar shows it; the claims `:layer/rank` and `:sidebar/at` are gone from the fixture.
+- New: a concept's head field may elect its record by `(min ?x)`, as by `(max ?x)` (A3 extended); a record electing by two fields is refused, and `ShapeError::Undetermined` names both remedies.
+- Two replicas that create or reorder layers at once converge to one order once they sync, whichever pulls first; a layer two replicas moved to two places shows once, at the lesser, and ranks there, so the title that wins and Up/Down follow the order shown, until its next move.
 - Lowering or raising a layer is one `move` of its row: the page gets one `Place`, and the row keeps its nodes.
 
 Why: positions converge across replicas where integer ranks collide, and order through an entry's position makes a reorder a move rather than a trade of two rows' contents. Nothing a replica stores elsewhere changes; this is a fixture and its tests.
