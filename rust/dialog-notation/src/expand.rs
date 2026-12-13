@@ -48,7 +48,7 @@ use crate::syntax::{self, Parameters, Signature, Syntax};
 use crate::written::{Path, Segment};
 
 pub(crate) mod closure;
-pub(crate) mod query;
+pub(crate) mod gather;
 
 /// The core forms, written in the primitive forms.
 pub const PRELUDE: &str = include_str!("prelude.clj");
@@ -2547,7 +2547,7 @@ impl Expander {
             let (part, error) = *refused;
             return self.about(&part, |_| Err(error));
         }
-        if let Some(rules) = self.query_forms(tree)? {
+        if let Some(rules) = self.gather_refusals(tree)? {
             primitive.extend(rules);
             return Ok(());
         }
@@ -3317,7 +3317,7 @@ impl Expander {
                     // Written `(distinct ?x)`; by the time a query's read is
                     // expanded, the variable the lowering collects into.
                     operand.terms.values().any(|term| {
-                        term.applies() == Some(query::DISTINCT_WORD)
+                        term.applies() == Some(gather::DISTINCT_WORD)
                             || matches!(term, Syntax::Variable(name) if name.starts_with("[collect-"))
                     })
                 });
@@ -5644,7 +5644,7 @@ mod tests {
             ("diagnostic.rs", include_str!("diagnostic.rs")),
             ("expand.rs", include_str!("expand.rs")),
             ("expand/closure.rs", include_str!("expand/closure.rs")),
-            ("expand/query.rs", include_str!("expand/query.rs")),
+            ("expand/gather.rs", include_str!("expand/gather.rs")),
             ("form.rs", include_str!("form.rs")),
             ("primitive.rs", include_str!("primitive.rs")),
             ("lib.rs", include_str!("lib.rs")),

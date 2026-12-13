@@ -58,7 +58,7 @@ pub(crate) fn retired_view(tree: &Syntax) -> Error {
 impl Expander {
     /// The refusals of a `(distinct …)` where nothing gathers it and of
     /// the retired `(view …)`. `None` for any other tree.
-    pub(super) fn query_forms(&mut self, tree: &Syntax) -> Result<Option<Vec<Syntax>>, Error> {
+    pub(super) fn gather_refusals(&mut self, tree: &Syntax) -> Result<Option<Vec<Syntax>>, Error> {
         match tree.applies() {
             Some("select") => {
                 if let Some(found) = collects_in(tree).first() {
