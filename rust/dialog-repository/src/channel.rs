@@ -35,7 +35,8 @@
 //! [`Stack::arrivals`](crate::Stack::arrivals)). Its inbound rows are read
 //! inside alone: only `channel:` hands back what is sent into it. A
 //! channel never contributes rules: a rule body written into one is a
-//! row for one tick, and no read derives through it.
+//! row for one tick, not checked as a rule, no read derives through it
+//! and no dispatch fires it.
 //!
 //! ```no_run
 //! # use dialog_repository::{Stack, StackEnv};

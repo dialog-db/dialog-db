@@ -194,7 +194,8 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
 
 /// Refuse a commit writing a rule body that is no rule here: every
 /// `dialog.rule/source` the commit's writes `written` assert, bound for
-/// the primary or into a layer, is judged under the entity it is written
+/// the primary or into a session or durable layer (never a channel, which
+/// runs no rule), is judged under the entity it is written
 /// under, and the first that is no rule is refused with its error. A
 /// rule installed through the API compiles before it is written, so this
 /// refuses only what is written as a plain fact. A body that arrives from
@@ -212,12 +213,18 @@ pub(crate) fn refuse_invalid_rules(written: &Staged, cache: &RuleCache) -> Resul
     }
     .into_iter()
     .map(|fact| (fact.of, fact.is));
-    let shares = written.shares().iter().flat_map(|(_, share)| {
-        share.iter().filter_map(|(of, the, change)| match change {
-            Change::Assert(is, _) if the == source => Some((of.clone(), is.clone())),
-            _ => None,
-        })
-    });
+    // A channel runs no rule: a body written into one is the channel's
+    // data for its tick, and is neither checked nor run.
+    let shares = written
+        .shares()
+        .iter()
+        .filter(|(layer, _)| !is_channel(layer))
+        .flat_map(|(_, share)| {
+            share.iter().filter_map(|(of, the, change)| match change {
+                Change::Assert(is, _) if the == source => Some((of.clone(), is.clone())),
+                _ => None,
+            })
+        });
     for (rule, body) in primary.chain(shares.collect::<Vec<_>>()) {
         refuse_body(rule.clone(), &body, cache)?;
         refuse_layered_declaring(rule, &body, cache)?;
@@ -355,8 +362,11 @@ pub(crate) fn set_aside_derived(
         }
     }
     for (layer, of, the, change) in derived.iter_in() {
+        // A body derived into a channel is the channel's data, as one
+        // written there is: no rule runs from it, so none is judged.
         if let Change::Assert(is, _) = change
             && the == source
+            && !is_channel(layer)
             && let Err(error) = refuse_body(of.clone(), is, cache)
                 .and_then(|()| refuse_layered_declaring(of.clone(), is, cache))
         {

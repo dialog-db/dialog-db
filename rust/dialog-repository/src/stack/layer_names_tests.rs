@@ -6,7 +6,8 @@
 //! layer scheme is refused when a rule naming it is installed, and,
 //! named at run time, is read as empty and takes no write. A write that
 //! names no layer lands in the primary. A rule body is read from the
-//! primary and the session layers, never from a channel. Run on the
+//! primary, the durable layers and the session layers, never from a
+//! channel. Run on the
 //! volatile and the filesystem providers.
 
 #[cfg(target_arch = "wasm32")]
@@ -865,10 +866,12 @@ async fn legacy_declarations_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// An inductive rule is read from the primary alone: one written into a
-/// session layer is held there and never fires, while the same rule
-/// written into the primary fires on the same dispatch. A deductive
-/// rule in a session layer does run (see [`channel_rules_scenario`]).
+/// An inductive rule runs from a session layer as from the primary
+/// (maintainer, 2026-12-13): one written into a session layer is held
+/// there and fires on a later dispatch, as the same rule written into the
+/// primary does. A deductive rule in a session layer runs too (see
+/// [`channel_rules_scenario`]); every layer is pinned in
+/// `rule_layers_tests.rs`.
 async fn inductive_in_session_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -937,9 +940,10 @@ async fn inductive_in_session_scenario<S: PeerSpace>(
         vec![Value::Entity(target)],
         "the rule in the primary fired"
     );
-    assert!(
-        fired("log/in-session")?.is_empty(),
-        "the rule in the session layer did not"
+    assert_eq!(
+        fired("log/in-session")?,
+        vec![Value::Entity("doc:t".parse()?)],
+        "and so did the rule in the session layer"
     );
     Ok(())
 }
@@ -1010,10 +1014,13 @@ async fn staged_channel_rule_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// A rule body written into a session layer or a channel is judged as
-/// one written into the primary is: bytes that are no rule are refused
-/// with [`CommitError::InvalidRule`], and nothing is written: no layer
-/// is created, `session:` takes no instant, the primary does not move.
+/// A rule body written into a session layer is judged as one written
+/// into the primary is: bytes that are no rule are refused with
+/// [`CommitError::InvalidRule`], and nothing is written: no layer is
+/// created, `session:` takes no instant, the primary does not move. A
+/// channel runs no rule, so a body written into one is not judged: it is
+/// the channel's data for its tick, and the write lands
+/// (`rule_layers_tests.rs` pins that nothing runs or reports it).
 async fn invalid_body_in_layers_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1022,16 +1029,19 @@ async fn invalid_body_in_layers_scenario<S: PeerSpace>(
     let branch = repo.branch("main").open().perform(operator).await?;
     let stack = branch.stack().perform(operator).await?;
     let junk: Entity = "rule:junk".parse()?;
-    for name in ["session:tab", "channel:mail", "session:"] {
-        let layer: Entity = name.parse()?;
+    let written = |name: &str| -> Result<Changes> {
         let mut changes = Changes::new();
         changes.associate_in(
-            layer.clone(),
+            name.parse()?,
             source_attr(),
             junk.clone(),
             Value::Bytes(vec![1, 2, 3]),
             Cardinality::One,
         );
+        Ok(changes)
+    };
+    for name in ["session:tab", "session:", "memory:"] {
+        let changes = written(name)?;
         let (head, layers, own) = (branch.revision(), stack.layers(), own(&stack));
         let (rows, sequence) = (own.export(), own.revision().sequence);
         let refused = stack.invocation().assert(changes).perform(operator).await;
@@ -1050,6 +1060,20 @@ async fn invalid_body_in_layers_scenario<S: PeerSpace>(
             "{name}: nor took an instant"
         );
     }
+    let mail: Entity = "channel:mail".parse()?;
+    let mut arrived = stack.arrivals_rows(&mail).expect("a channel");
+    stack
+        .invocation()
+        .assert(written("channel:mail")?)
+        .perform(operator)
+        .await?;
+    assert!(
+        arrived
+            .rows()
+            .iter()
+            .any(|fact| fact.of == junk && fact.the == source_attr()),
+        "channel:mail took the body as data"
+    );
     Ok(())
 }
 
@@ -2450,7 +2474,7 @@ macro_rules! cases {
             }
 
             #[dialog_common::test]
-            async fn it_fires_no_inductive_rule_written_into_a_session_layer() -> Result<()> {
+            async fn it_fires_an_inductive_rule_written_into_a_session_layer() -> Result<()> {
                 let $root = $make;
                 let (session, peer) = $session;
                 inductive_in_session_scenario(&session, &peer).await

@@ -71,7 +71,9 @@
 //! stimulus, read as a row of the channel, and is gone after that tick;
 //! once the dispatch has published, it lands on the channel's outside
 //! end. A channel never contributes rules: a rule body written into one
-//! is a row for one tick, and no read derives through it.
+//! is a row for one tick, not checked as a rule, no read derives through
+//! it and no dispatch fires it. Rules run from the session layers and the
+//! memory layers alone.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};

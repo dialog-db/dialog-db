@@ -79,8 +79,8 @@ use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
-    Change, Changes, DialogCorpusError, Entity, Fact, Instruction, Relation, Select, Selector,
-    Statement, Value,
+    Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, Instruction, Relation, Select,
+    Selector, Statement, Value,
 };
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::authority::Identify;
@@ -95,7 +95,9 @@ use dialog_query::{
 use futures_util::{StreamExt as _, TryStreamExt};
 
 use crate::Ephemeral;
-use crate::placement::{channel_layer, is_layer, memory_layer, session_layer, take_dispatched};
+use crate::placement::{
+    channel_layer, is_channel, is_layer, memory_layer, session_layer, take_dispatched,
+};
 use crate::repository::archive::erased;
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
@@ -106,6 +108,7 @@ use crate::stack::effect::invoked;
 use crate::{CommitError, RemoteSite, Revision, Staged};
 use std::mem::take;
 use std::slice::from_ref;
+use std::sync::LazyLock;
 
 /// What [`induce`] gives back: the transients the rules emitted, each
 /// round's writes into layers (its tick), how many rounds ran, and what
@@ -201,11 +204,17 @@ where
     // inducing instant (a pull, a raw commit, a crash between publish
     // and induce). Every head advance is an instant; the lag is how a
     // missed one is caught up.
+    //
+    // The stimulus written into the primary or a session or memory layer
+    // comes first, and what a channel carries after it: a rule body among
+    // the first installs its rule, one among the rest is a channel's
+    // data, which runs no rule (`installable` counts the first).
     let mut stimulus: Vec<Instruction> = changes.clone().into_instructions();
     stimulus.extend(layered_instructions(changes));
+    stimulus.extend(lag_delta(view, env).await?);
+    let mut installable = stimulus.len();
     stimulus.extend(transients.clone().into_instructions());
     stimulus.extend(layered_instructions(&transients));
-    stimulus.extend(lag_delta(view, env).await?);
     let mut induced = Changes::new();
     let mut ticks = Vec::new();
     let mut aside: Vec<(Entity, String)> = Vec::new();
@@ -216,6 +225,7 @@ where
     // own writes, its transients and the first round's stimulus.
     let staged = changes.clone();
     let first_stimulus = stimulus.clone();
+    let first_installable = installable;
     let first_transients = transients.clone();
     // The rules this commit installs itself, its writer's: one of them
     // that does not settle is refused, where its author can act.
@@ -231,7 +241,11 @@ where
     // cache lookup below. The overlay slice is never head-cached; it
     // is re-scanned each round (cheap, in-memory) so rules installed
     // by this very commit — or by a rule during induction — fire.
-    let dispatch = Dispatch::resolve(view.clone(), env).await?;
+    // Rules run from the primary, the durable layers and the session
+    // layers, and from no channel: each durable layer's committed tree
+    // is dispatched as the primary's is, and what the session layers
+    // hold is scanned once here.
+    let dispatch = Dispatch::over(view.clone(), composite, env).await?;
 
     // The identity is resolved once: it only feeds the schema-metadata
     // overlay of the round view, which does not change across rounds.
@@ -274,6 +288,7 @@ where
             }
             *changes = staged.clone();
             stimulus = first_stimulus.clone();
+            installable = first_installable;
             transient_overlay = first_transients.clone();
             induced = Changes::new();
             ticks = Vec::new();
@@ -338,7 +353,7 @@ where
         let reads = reads_attr();
         let mut installed: BTreeSet<Entity> = BTreeSet::new();
         let mut installed_deductive: BTreeSet<Entity> = BTreeSet::new();
-        for instruction in &stimulus {
+        for instruction in &stimulus[..installable] {
             if let Instruction::Assert(a, _) = instruction {
                 if a.the == on {
                     installed.insert(a.of.clone());
@@ -565,6 +580,7 @@ where
         // `changes` too, so the next round's view reads them.
         stimulus = layered_instructions(&novelty);
         stimulus.extend(novelty.clone().into_instructions());
+        installable = stimulus.len();
         stimulus.extend(emitted_transients.clone().into_instructions());
         stimulus.extend(layered_instructions(&emitted_transients));
         let shares = novelty.take_shares();
@@ -606,119 +622,271 @@ fn installed_rules(changes: &Changes) -> BTreeSet<Entity> {
     rules
 }
 
-/// The committed side of trigger dispatch for one induction run: the
-/// line (branch or snapshot), the head every cache entry is keyed by,
-/// and the trigger footprint (the O(1) gate). All committed lookups
-/// flow through the line's shared [`RuleCache`](crate::RuleCache) under
-/// the established disciplines — discovery head-keyed, hydrated bodies
-/// content-addressed, the overlay never head-cached.
+/// What a dispatch reads rules with: every capability a committed probe
+/// of a line needs.
+trait RuleEnv:
+    Provider<BlobRead>
+    + Provider<Get>
+    + Provider<Put>
+    + Provider<Resolve>
+    + Provider<ArchiveLoad>
+    + Provider<nodes::Write<CorpusNode>>
+    + Provider<nodes::Read<CorpusNode>>
+    + Provider<nodes::Preload<CorpusNode>>
+    + Provider<BlobLoad>
+    + Provider<dialog_corpus::Preload>
+    + Provider<dialog_corpus::Speculation>
+    + Provider<Fork<RemoteSite, Resolve>>
+    + Holds
+    + ConditionalSync
+    + 'static
+{
+}
+
+impl<Env> RuleEnv for Env where
+    Env: Provider<BlobRead>
+        + Provider<Get>
+        + Provider<Put>
+        + Provider<Resolve>
+        + Provider<ArchiveLoad>
+        + Provider<nodes::Write<CorpusNode>>
+        + Provider<nodes::Read<CorpusNode>>
+        + Provider<nodes::Preload<CorpusNode>>
+        + Provider<BlobLoad>
+        + Provider<dialog_corpus::Preload>
+        + Provider<dialog_corpus::Speculation>
+        + Provider<Fork<RemoteSite, Resolve>>
+        + Holds
+        + ConditionalSync
+        + 'static
+{
+}
+
+/// Where a rule fact is held: `None` for the primary, `memory:`, else
+/// the session or durable layer it is written into.
+type Holder = Option<Entity>;
+
+/// The holder of what is written into `layer`, or `None` for a channel,
+/// which holds no rule: its rows are stimulus and data, never a rule
+/// body that runs (`design/notation-integration.md` §2 L0).
+fn holder(layer: &Entity) -> Option<Holder> {
+    if is_channel(layer) {
+        None
+    } else if *layer == memory_layer() {
+        Some(None)
+    } else {
+        Some(Some(layer.clone()))
+    }
+}
+
+/// The trigger dispatch of one induction run over the layers rules run
+/// from: the primary, each durable layer and each session layer, never a
+/// channel.
+///
+/// The primary's committed side and each durable layer's are a line
+/// (branch or snapshot), the head every cache entry is keyed by, and the
+/// trigger footprint (the O(1) gate). All committed lookups flow through
+/// the line's shared [`RuleCache`](crate::RuleCache) under the
+/// established disciplines — discovery head-keyed, hydrated bodies
+/// content-addressed, the overlay never head-cached. What the session
+/// layers and the lines' session overlays hold is scanned once per run,
+/// in memory, as [`held`](Self::held).
 struct Dispatch<'a> {
     view: View<'a>,
     head: Option<Revision>,
     footprint: TriggerFootprint,
+    /// Each durable layer's committed tree, by the layer's name,
+    /// dispatched as the primary's is.
+    layers: Vec<(Entity, Dispatch<'a>)>,
+    /// The rule facts the session layers and the lines' session overlays
+    /// hold, each by its holder.
+    held: OverlayTriggers,
 }
 
-/// The transaction overlay's trigger slice, re-scanned each round:
-/// rules, support edges, transience markers, and their retractions
-/// staged (or derived) in this very commit.
+/// A slice of rule facts by holder: the transaction's, rules, markers
+/// and support edges staged (or derived) in this very commit and their
+/// retractions, re-scanned each round, or what the session layers hold.
+/// What a channel carries is in neither.
 #[derive(Default)]
 struct OverlayTriggers {
-    /// `on:` entity → inductive-rule entities asserted in the overlay.
-    on: HashMap<Entity, Vec<Entity>>,
-    /// `on:` entity → deductive-rule entities asserted in the overlay.
-    reads: HashMap<Entity, Vec<Entity>>,
-    /// Rule entity → staged `dialog.rule/source` bytes.
+    /// `on:` entity → inductive-rule entities asserted, by holder.
+    on: HashMap<Entity, Vec<(Holder, Entity)>>,
+    /// `on:` entity → deductive-rule entities asserted, by holder.
+    reads: HashMap<Entity, Vec<(Holder, Entity)>>,
+    /// Rule entity → its `dialog.rule/source` bytes.
     sources: HashMap<Entity, Vec<u8>>,
-    /// Concepts marked transient in the overlay.
+    /// Concepts marked transient.
     transient: BTreeSet<Entity>,
-    /// Concepts whose transient marker is retracted in the overlay.
+    /// Concepts whose transient marker the primary's writes retract.
     unmarked: BTreeSet<Entity>,
-    /// Rule entities whose `dialog.rule/source` is retracted in the
-    /// overlay — excluded from dispatch even if the committed slice
-    /// still lists them.
-    removed: BTreeSet<Entity>,
+    /// Rule entities whose `dialog.rule/source` is retracted, each from
+    /// its holder: excluded from dispatch there, even if the committed
+    /// slice still lists them.
+    removed: BTreeSet<(Holder, Entity)>,
 }
 
 impl OverlayTriggers {
+    /// The rule facts `changes` writes into the primary and into every
+    /// session or durable layer, and none it writes into a channel.
     fn scan(changes: &Changes) -> Self {
-        let on = on_attr();
-        let reads = reads_attr();
-        let source = source_attr();
-        let transient = transient_attr();
-
         let mut slice = OverlayTriggers::default();
         for (entity, attribute, change) in changes.iter() {
-            if *attribute == on {
-                if let Change::Assert(Value::Entity(key), _) = change {
-                    slice
-                        .on
-                        .entry(key.clone())
-                        .or_default()
-                        .push(entity.clone());
-                }
-            } else if *attribute == reads {
-                if let Change::Assert(Value::Entity(key), _) = change {
-                    slice
-                        .reads
-                        .entry(key.clone())
-                        .or_default()
-                        .push(entity.clone());
-                }
-            } else if *attribute == source {
-                match change {
-                    Change::Assert(Value::Bytes(bytes), _) => {
-                        slice.sources.insert(entity.clone(), bytes.clone());
-                    }
-                    Change::Retract(_) => {
-                        slice.removed.insert(entity.clone());
-                    }
-                    _ => {}
-                }
-            } else if *attribute == transient {
-                match change {
-                    Change::Assert(_, _) => {
-                        slice.transient.insert(entity.clone());
-                    }
-                    Change::Retract(_) => {
-                        slice.unmarked.insert(entity.clone());
-                    }
-                }
+            slice.note(&None, entity, attribute, change);
+        }
+        for (layer, entity, attribute, change) in changes.iter_in() {
+            if let Some(holder) = holder(layer) {
+                slice.note(&holder, entity, attribute, change);
             }
         }
         slice
     }
+
+    /// The rule facts the lines' session overlays and the session layers
+    /// of `composite` hold: what rules run from beside the committed
+    /// trees. Through a stack, the primary's session overlay is a part of
+    /// the primary, `memory:`, and the stack's own layer is `session:`;
+    /// on a line alone, the overlay is `session:`.
+    fn held(composite: &Composite) -> Self {
+        let mut slice = OverlayTriggers::default();
+        let own = composite
+            .memories
+            .iter()
+            .any(|(layer, _)| *layer == session_layer());
+        for (index, source) in composite.sources.iter().enumerate() {
+            let overlay = match (&composite.session, index) {
+                (Some(session), 0) => session,
+                _ => source.overlay(),
+            };
+            let holder = match (index, own) {
+                (0, true) => None,
+                (0, false) => Some(session_layer()),
+                _ => match composite.names.get(index) {
+                    Some(Some(name)) => Some(name.clone()),
+                    _ => continue,
+                },
+            };
+            slice.hold(&holder, overlay);
+        }
+        for (layer, memory) in &composite.memories {
+            if let Some(holder) = holder(layer) {
+                slice.hold(&holder, memory);
+            }
+        }
+        slice
+    }
+
+    /// Take the rule facts `memory` holds as held by `holder`.
+    fn hold(&mut self, holder: &Holder, memory: &Ephemeral) {
+        // A layer of plain facts answers at once.
+        if memory.rules().is_none() {
+            return;
+        }
+        for the in [on_attr(), reads_attr(), source_attr(), transient_attr()] {
+            for fact in memory.scan(&Selector::new().the(the)) {
+                let change = Change::Assert(fact.is, Cardinality::Many);
+                self.note(holder, &fact.of, &fact.the, &change);
+            }
+        }
+    }
+
+    fn note(&mut self, holder: &Holder, entity: &Entity, attribute: &Relation, change: &Change) {
+        if *attribute == *ON {
+            if let Change::Assert(Value::Entity(key), _) = change {
+                self.on
+                    .entry(key.clone())
+                    .or_default()
+                    .push((holder.clone(), entity.clone()));
+            }
+        } else if *attribute == *READS {
+            if let Change::Assert(Value::Entity(key), _) = change {
+                self.reads
+                    .entry(key.clone())
+                    .or_default()
+                    .push((holder.clone(), entity.clone()));
+            }
+        } else if *attribute == *SOURCE {
+            match change {
+                Change::Assert(Value::Bytes(bytes), _) => {
+                    self.sources.insert(entity.clone(), bytes.clone());
+                }
+                Change::Retract(_) => {
+                    self.removed.insert((holder.clone(), entity.clone()));
+                }
+                _ => {}
+            }
+        } else if *attribute == *TRANSIENT {
+            match change {
+                Change::Assert(_, _) => {
+                    self.transient.insert(entity.clone());
+                }
+                Change::Retract(_) if holder.is_none() => {
+                    self.unmarked.insert(entity.clone());
+                }
+                Change::Retract(_) => {}
+            }
+        }
+    }
+
+    /// Whether `entity`'s body is retracted from `holder`.
+    fn removes(&self, holder: &Holder, entity: &Entity) -> bool {
+        self.removed.contains(&(holder.clone(), entity.clone()))
+    }
+
+    /// The rules this slice holds under `key` of `index` (`on` or
+    /// `reads`), less those `overlay` retracts from where they are held.
+    fn under<'s>(
+        index: &'s HashMap<Entity, Vec<(Holder, Entity)>>,
+        key: &Entity,
+        overlay: &'s OverlayTriggers,
+    ) -> impl Iterator<Item = Entity> + 's {
+        index
+            .get(key)
+            .into_iter()
+            .flatten()
+            .filter(|(holder, entity)| !overlay.removes(holder, entity))
+            .map(|(_, entity)| entity.clone())
+    }
 }
 
+/// The trigger-index attributes, built once.
+static ON: LazyLock<Relation> = LazyLock::new(on_attr);
+static READS: LazyLock<Relation> = LazyLock::new(reads_attr);
+static SOURCE: LazyLock<Relation> = LazyLock::new(source_attr);
+static TRANSIENT: LazyLock<Relation> = LazyLock::new(transient_attr);
+
 impl<'a> Dispatch<'a> {
-    /// Resolve the committed dispatch state: the branch head and the
-    /// trigger footprint at it (cached per head; one range scan over
+    /// Resolve the dispatch of an induction over `composite` with the
+    /// primary at `view`: the primary's committed slice, each durable
+    /// layer's, and what the session layers hold.
+    async fn over<Env: RuleEnv>(
+        view: View<'a>,
+        composite: &'a Composite,
+        env: &Env,
+    ) -> Result<Dispatch<'a>, CommitError> {
+        let mut dispatch = Self::resolve(view, env).await?;
+        for (index, source) in composite.sources.iter().enumerate().skip(1) {
+            let Some(Some(layer)) = composite.names.get(index) else {
+                continue;
+            };
+            let line = Self::resolve(source.as_view(), env).await?;
+            dispatch.layers.push((layer.clone(), line));
+        }
+        dispatch.held = OverlayTriggers::held(composite);
+        Ok(dispatch)
+    }
+
+    /// Resolve the committed dispatch state of one line: its head and
+    /// the trigger footprint at it (cached per head; one range scan over
     /// each of `dialog.rule/on` and `dialog.rule/reads` on a miss).
-    async fn resolve<Env>(view: View<'a>, env: &Env) -> Result<Dispatch<'a>, CommitError>
-    where
-        Env: Provider<BlobRead>
-            + Provider<Get>
-            + Provider<Put>
-            + Provider<Resolve>
-            + Provider<ArchiveLoad>
-            + Provider<nodes::Write<CorpusNode>>
-            + ConditionalSync
-            + Provider<nodes::Read<CorpusNode>>
-            + Provider<nodes::Preload<CorpusNode>>
-            + ConditionalSync
-            + Provider<BlobLoad>
-            + Provider<dialog_corpus::Preload>
-            + Provider<dialog_corpus::Speculation>
-            + Provider<Fork<RemoteSite, Resolve>>
-            + dialog_common::Holds
-            + ConditionalSync
-            + 'static,
-    {
+    async fn resolve<Env: RuleEnv>(view: View<'a>, env: &Env) -> Result<Dispatch<'a>, CommitError> {
         let Some(head) = view.revision().cloned() else {
-            // A branch with no commits has no committed rules.
+            // A line with no commits has no committed rules.
             return Ok(Dispatch {
                 view,
                 head: None,
                 footprint: TriggerFootprint::default(),
+                layers: Vec::new(),
+                held: OverlayTriggers::default(),
             });
         };
 
@@ -745,61 +913,94 @@ impl<'a> Dispatch<'a> {
             view,
             head: Some(head),
             footprint,
+            layers: Vec::new(),
+            held: OverlayTriggers::default(),
         })
     }
 
-    /// The inductive-rule entities watching `on`: the committed slice
-    /// (footprint-gated, head-cached) unioned with the overlay's,
-    /// minus rules the overlay retracts.
-    async fn triggers<Env>(
+    /// The inductive-rule entities watching `on`: each committed slice
+    /// (footprint-gated, head-cached), what the session layers hold, and
+    /// the overlay's, minus rules the overlay retracts from where they
+    /// are held.
+    async fn triggers<Env: RuleEnv>(
         &self,
         on: &Entity,
         overlay: &OverlayTriggers,
         env: &Env,
-    ) -> Result<Vec<Entity>, CommitError>
-    where
-        Env: Provider<BlobRead>
-            + Provider<Get>
-            + Provider<Put>
-            + Provider<Resolve>
-            + Provider<ArchiveLoad>
-            + Provider<nodes::Write<CorpusNode>>
-            + ConditionalSync
-            + Provider<nodes::Read<CorpusNode>>
-            + Provider<nodes::Preload<CorpusNode>>
-            + ConditionalSync
-            + Provider<BlobLoad>
-            + Provider<dialog_corpus::Preload>
-            + Provider<dialog_corpus::Speculation>
-            + Provider<Fork<RemoteSite, Resolve>>
-            + dialog_common::Holds
-            + ConditionalSync
-            + 'static,
-    {
-        let mut entities: Vec<Entity> = Vec::new();
-        if let Some(head) = &self.head
-            && self.footprint.on.contains(on)
-        {
-            let cache = self.view.rule_cache();
-            let committed_entities = match cache.triggers(on, head) {
-                Some(entities) => entities,
-                None => {
-                    let selector = Selector::new().the(on_attr()).is(Value::Entity(on.clone()));
-                    let entities: Vec<Entity> = committed(&self.view, selector, env)
-                        .await?
-                        .into_iter()
-                        .map(|claim| claim.of)
-                        .collect();
-                    cache.record_triggers(on.clone(), head.clone(), entities.clone());
-                    entities
-                }
-            };
-            entities.extend(committed_entities);
+    ) -> Result<Vec<Entity>, CommitError> {
+        let mut entities: Vec<Entity> = self
+            .committed_triggers(on, env)
+            .await?
+            .into_iter()
+            .filter(|entity| !overlay.removes(&None, entity))
+            .collect();
+        for (layer, line) in &self.layers {
+            let holder = Some(layer.clone());
+            entities.extend(
+                line.committed_triggers(on, env)
+                    .await?
+                    .into_iter()
+                    .filter(|entity| !overlay.removes(&holder, entity)),
+            );
         }
-        if let Some(staged) = overlay.on.get(on) {
-            entities.extend(staged.iter().cloned());
+        entities.extend(OverlayTriggers::under(&self.held.on, on, overlay));
+        entities.extend(OverlayTriggers::under(&overlay.on, on, overlay));
+        Ok(entities)
+    }
+
+    /// The inductive-rule entities watching `on` in this line's
+    /// committed tree (footprint-gated, head-cached).
+    async fn committed_triggers<Env: RuleEnv>(
+        &self,
+        on: &Entity,
+        env: &Env,
+    ) -> Result<Vec<Entity>, CommitError> {
+        let Some(head) = &self.head else {
+            return Ok(Vec::new());
+        };
+        if !self.footprint.on.contains(on) {
+            return Ok(Vec::new());
         }
-        entities.retain(|entity| !overlay.removed.contains(entity));
+        let cache = self.view.rule_cache();
+        if let Some(entities) = cache.triggers(on, head) {
+            return Ok(entities);
+        }
+        let selector = Selector::new().the(on_attr()).is(Value::Entity(on.clone()));
+        let entities: Vec<Entity> = committed(&self.view, selector, env)
+            .await?
+            .into_iter()
+            .map(|claim| claim.of)
+            .collect();
+        cache.record_triggers(on.clone(), head.clone(), entities.clone());
+        Ok(entities)
+    }
+
+    /// The deductive-rule entities whose bodies read `on` in this line's
+    /// committed tree (footprint-gated, head-cached).
+    async fn committed_readers<Env: RuleEnv>(
+        &self,
+        on: &Entity,
+        env: &Env,
+    ) -> Result<Vec<Entity>, CommitError> {
+        let Some(head) = &self.head else {
+            return Ok(Vec::new());
+        };
+        if !self.footprint.reads.contains(on) {
+            return Ok(Vec::new());
+        }
+        let cache = self.view.rule_cache();
+        if let Some(entities) = cache.reads(on, head) {
+            return Ok(entities);
+        }
+        let selector = Selector::new()
+            .the(reads_attr())
+            .is(Value::Entity(on.clone()));
+        let entities: Vec<Entity> = committed(&self.view, selector, env)
+            .await?
+            .into_iter()
+            .map(|claim| claim.of)
+            .collect();
+        cache.record_reads(on.clone(), head.clone(), entities.clone());
         Ok(entities)
     }
 
@@ -813,62 +1014,35 @@ impl<'a> Dispatch<'a> {
     /// late-installed deductive rules are picked up automatically.
     /// Polarity is deliberately ignored across derived edges: through
     /// negation, an assertion of a base fact can retract a derived one.
-    async fn expand_through_deduction<Env>(
+    async fn expand_through_deduction<Env: RuleEnv>(
         &self,
         touched: &mut BTreeSet<Reach>,
         derived: &mut BTreeSet<Reach>,
         overlay: &OverlayTriggers,
         env: &Env,
-    ) -> Result<(), CommitError>
-    where
-        Env: Provider<BlobRead>
-            + Provider<Get>
-            + Provider<Put>
-            + Provider<Resolve>
-            + Provider<ArchiveLoad>
-            + Provider<nodes::Write<CorpusNode>>
-            + ConditionalSync
-            + Provider<nodes::Read<CorpusNode>>
-            + Provider<nodes::Preload<CorpusNode>>
-            + ConditionalSync
-            + Provider<BlobLoad>
-            + Provider<dialog_corpus::Preload>
-            + Provider<dialog_corpus::Speculation>
-            + Provider<Fork<RemoteSite, Resolve>>
-            + dialog_common::Holds
-            + ConditionalSync
-            + 'static,
-    {
-        let cache = self.view.rule_cache();
+    ) -> Result<(), CommitError> {
         let mut frontier: Vec<Reach> = touched.iter().cloned().collect();
         while let Some(reach) = frontier.pop() {
             let mut readers: Vec<Entity> = Vec::new();
             for on in reach.probes() {
-                if let Some(head) = &self.head
-                    && self.footprint.reads.contains(&on)
-                {
-                    let committed_readers = match cache.reads(&on, head) {
-                        Some(entities) => entities,
-                        None => {
-                            let selector = Selector::new()
-                                .the(reads_attr())
-                                .is(Value::Entity(on.clone()));
-                            let entities: Vec<Entity> = committed(&self.view, selector, env)
-                                .await?
-                                .into_iter()
-                                .map(|claim| claim.of)
-                                .collect();
-                            cache.record_reads(on.clone(), head.clone(), entities.clone());
-                            entities
-                        }
-                    };
-                    readers.extend(committed_readers);
+                readers.extend(
+                    self.committed_readers(&on, env)
+                        .await?
+                        .into_iter()
+                        .filter(|entity| !overlay.removes(&None, entity)),
+                );
+                for (layer, line) in &self.layers {
+                    let holder = Some(layer.clone());
+                    readers.extend(
+                        line.committed_readers(&on, env)
+                            .await?
+                            .into_iter()
+                            .filter(|entity| !overlay.removes(&holder, entity)),
+                    );
                 }
-                if let Some(staged) = overlay.reads.get(&on) {
-                    readers.extend(staged.iter().cloned());
-                }
+                readers.extend(OverlayTriggers::under(&self.held.reads, &on, overlay));
+                readers.extend(OverlayTriggers::under(&overlay.reads, &on, overlay));
             }
-            readers.retain(|entity| !overlay.removed.contains(entity));
 
             for reader in readers {
                 let Some(body) = self.deductive(&reader, overlay, env).await? else {
@@ -887,86 +1061,38 @@ impl<'a> Dispatch<'a> {
     }
 
     /// Hydrate a deductive body: content-addressed cache, then overlay
-    /// bytes, then the committed source claim. A dangling or
-    /// undecodable entry yields `None`, skipped like any dangling
-    /// index entry.
-    async fn deductive<Env>(
+    /// bytes, then the bytes a session layer or a committed tree holds.
+    /// A dangling or undecodable entry yields `None`, skipped like any
+    /// dangling index entry.
+    async fn deductive<Env: RuleEnv>(
         &self,
         entity: &Entity,
         overlay: &OverlayTriggers,
         env: &Env,
-    ) -> Result<Option<dialog_query::DeductiveRule>, CommitError>
-    where
-        Env: Provider<BlobRead>
-            + Provider<Get>
-            + Provider<Put>
-            + Provider<Resolve>
-            + Provider<ArchiveLoad>
-            + Provider<nodes::Write<CorpusNode>>
-            + ConditionalSync
-            + Provider<nodes::Read<CorpusNode>>
-            + Provider<nodes::Preload<CorpusNode>>
-            + ConditionalSync
-            + Provider<BlobLoad>
-            + Provider<dialog_corpus::Preload>
-            + Provider<dialog_corpus::Speculation>
-            + Provider<Fork<RemoteSite, Resolve>>
-            + dialog_common::Holds
-            + ConditionalSync
-            + 'static,
-    {
-        let cache = self.view.rule_cache();
-        let bytes = match overlay.sources.get(entity) {
-            Some(bytes) => Some(bytes.clone()),
-            None => self.source_bytes(entity, env).await?,
-        };
-        let Some(bytes) = bytes else {
+    ) -> Result<Option<dialog_query::DeductiveRule>, CommitError> {
+        let Some(bytes) = self.body(entity, overlay, env).await? else {
             return Ok(None);
         };
         // Judged once and remembered either way: forged bytes stored
         // under a mismatching entity, and bytes that are no rule here,
         // are inert.
-        Ok(match cache.judged(entity, &bytes) {
+        Ok(match self.view.rule_cache().judged(entity, &bytes) {
             Ok(Hydrated::Deductive(body)) => Some(body),
             _ => None,
         })
     }
 
     /// Hydrate the inductive rule stored at `entity`:
-    /// content-addressed cache, then overlay bytes, then the committed
-    /// source claim. A dangling trigger-index entry is skipped rather
-    /// than failing the commit.
-    async fn load<Env>(
+    /// content-addressed cache, then overlay bytes, then the bytes a
+    /// session layer or a committed tree holds. A dangling trigger-index
+    /// entry is skipped rather than failing the commit.
+    async fn load<Env: RuleEnv>(
         &self,
         entity: &Entity,
         overlay: &OverlayTriggers,
         env: &Env,
-    ) -> Result<Option<InductiveRule>, CommitError>
-    where
-        Env: Provider<BlobRead>
-            + Provider<Get>
-            + Provider<Put>
-            + Provider<Resolve>
-            + Provider<ArchiveLoad>
-            + Provider<nodes::Write<CorpusNode>>
-            + ConditionalSync
-            + Provider<nodes::Read<CorpusNode>>
-            + Provider<nodes::Preload<CorpusNode>>
-            + ConditionalSync
-            + Provider<BlobLoad>
-            + Provider<dialog_corpus::Preload>
-            + Provider<dialog_corpus::Speculation>
-            + Provider<Fork<RemoteSite, Resolve>>
-            + dialog_common::Holds
-            + ConditionalSync
-            + 'static,
-    {
-        let cache = self.view.rule_cache();
-        let bytes = match overlay.sources.get(entity) {
-            Some(bytes) => Some(bytes.clone()),
-            None => self.source_bytes(entity, env).await?,
-        };
-        let Some(bytes) = bytes else {
+    ) -> Result<Option<InductiveRule>, CommitError> {
+        let Some(bytes) = self.body(entity, overlay, env).await? else {
             return Ok(None);
         };
         // Undecodable bytes, or bytes whose content address is not the
@@ -975,47 +1101,69 @@ impl<'a> Dispatch<'a> {
         // entry. This check is what makes the `dialog.rule/*`
         // reserved-namespace carve-out safe. Judged once and remembered
         // either way.
-        Ok(match cache.judged(entity, &bytes) {
+        Ok(match self.view.rule_cache().judged(entity, &bytes) {
             Ok(Hydrated::Inductive(rule)) => Some(rule),
             _ => None,
         })
     }
 
+    /// The `dialog.rule/source` bytes of `entity`: staged in the
+    /// overlay, held in a session layer, or committed to the primary or
+    /// a durable layer, the first found. A rule is named by its content,
+    /// so any of them is the same rule.
+    async fn body<Env: RuleEnv>(
+        &self,
+        entity: &Entity,
+        overlay: &OverlayTriggers,
+        env: &Env,
+    ) -> Result<Option<Vec<u8>>, CommitError> {
+        if let Some(bytes) = overlay.sources.get(entity) {
+            return Ok(Some(bytes.clone()));
+        }
+        if let Some(bytes) = self.held.sources.get(entity) {
+            return Ok(Some(bytes.clone()));
+        }
+        if let Some(bytes) = self.source_bytes(entity, env).await? {
+            return Ok(Some(bytes));
+        }
+        for (_, line) in &self.layers {
+            if let Some(bytes) = line.source_bytes(entity, env).await? {
+                return Ok(Some(bytes));
+            }
+        }
+        Ok(None)
+    }
+
     /// Whether the concept at `entity` carries the
     /// `dialog.concept/transient` marker: the overlay's verdict wins
-    /// (marked or unmarked in this very commit), else the committed
-    /// slice, head-cached.
-    async fn is_transient<Env>(
+    /// (marked or unmarked in this very commit), then a session layer's,
+    /// else a committed slice's, head-cached.
+    async fn is_transient<Env: RuleEnv>(
         &self,
         concept: &Entity,
         overlay: &OverlayTriggers,
         env: &Env,
-    ) -> Result<bool, CommitError>
-    where
-        Env: Provider<BlobRead>
-            + Provider<Get>
-            + Provider<Put>
-            + Provider<Resolve>
-            + Provider<ArchiveLoad>
-            + Provider<nodes::Write<CorpusNode>>
-            + ConditionalSync
-            + Provider<nodes::Read<CorpusNode>>
-            + Provider<nodes::Preload<CorpusNode>>
-            + ConditionalSync
-            + Provider<BlobLoad>
-            + Provider<dialog_corpus::Preload>
-            + Provider<dialog_corpus::Speculation>
-            + Provider<Fork<RemoteSite, Resolve>>
-            + dialog_common::Holds
-            + ConditionalSync
-            + 'static,
-    {
+    ) -> Result<bool, CommitError> {
         if overlay.transient.contains(concept) {
             return Ok(true);
         }
         if overlay.unmarked.contains(concept) {
             return Ok(false);
         }
+        if self.held.transient.contains(concept) || self.marked(concept, env).await? {
+            return Ok(true);
+        }
+        for (_, line) in &self.layers {
+            if line.marked(concept, env).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether this line's committed tree marks `concept` transient,
+    /// head-cached.
+    async fn marked<Env: RuleEnv>(&self, concept: &Entity, env: &Env) -> Result<bool, CommitError> {
         let Some(head) = &self.head else {
             return Ok(false);
         };

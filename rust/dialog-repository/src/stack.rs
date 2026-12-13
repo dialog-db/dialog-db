@@ -76,6 +76,15 @@
 //! channel, `channel:<name>`, which a dispatch writing into it, or
 //! [`Stack::channel`], creates. A channel never contributes rules.
 //!
+//! Rules, deductive and inductive, run from the session layers,
+//! [`SESSION`] and `session:<name>`, and the memory layers, the primary
+//! and each durable layer, `memory:<name>`, and from nowhere else: a
+//! query derives through every rule body they hold, and a dispatch fires
+//! every inductive rule they hold, the ones it writes into them itself
+//! among them. A rule body written into a channel is that channel's data
+//! for one tick: it is neither checked as a rule nor run, and is no
+//! error.
+//!
 //! A **subscription** ([`Stack::subscribe`]) is one evaluation of a
 //! query over the stack, shared by every reader of it ([`Subscriber`]).
 //! A dispatch that published or wrote into a memory layer schedules a
@@ -895,6 +904,9 @@ mod layer_names_tests;
 
 #[cfg(test)]
 mod existence_tests;
+
+#[cfg(test)]
+mod rule_layers_tests;
 
 #[cfg(test)]
 mod staged_retraction_tests;

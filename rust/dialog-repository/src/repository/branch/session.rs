@@ -3018,7 +3018,8 @@ impl<'a> QueryEnv<'a> {
 
     /// Every stored rule body the layers hold, by the entity it is
     /// stored under: each line's committed rules and session overlay,
-    /// the staged layers and the per-query changes. An entity a later
+    /// the session layers, the staged layers but a channel's, and the
+    /// per-query changes. An entity a later
     /// layer also holds appears once per layer, the line's first.
     async fn rule_bodies(&self) -> Result<Vec<(Entity, Vec<u8>)>, EvaluationError> {
         let attribute = source_attr();
@@ -3040,6 +3041,11 @@ impl<'a> QueryEnv<'a> {
             );
             self.read_rules(&selector, manifest);
             take(self.line_overlay(index).scan(&selector));
+        }
+        // The session layers, which rules run from as they do from the
+        // lines ([`resolve_rules`](Self::resolve_rules)).
+        for (_, memory) in self.memories() {
+            take(memory.scan(&selector));
         }
         for layer in self.rule_layers() {
             take(layer.scan(&selector));
