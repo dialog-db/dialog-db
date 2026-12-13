@@ -830,13 +830,12 @@ impl Claim {
     /// The refusal of a claim whose name has no star and which says
     /// `:cardinality :many`: a relation of many values a subject is named
     /// with a `*`, a claim of a record as much as one of a scalar. A
-    /// command's claim alone is not asked this: the notation writes it
-    /// many with no star, each invocation a fact, and one written out in
-    /// full, kept in the `control` layer a command's facts are kept in,
-    /// is the same claim.
+    /// command's claim alone is not asked this, and only as the
+    /// notation's expansion of `command` writes it: many with no star,
+    /// each invocation a fact. A document writing that claim out in full,
+    /// `:in :control` or not, is refused like any other.
     pub fn unstarred_many(&self) -> Option<Error> {
-        let command = self.command || self.layer.as_deref() == Some("control");
-        (!self.starred() && !command && self.cardinality == Cardinality::Many).then(|| {
+        (!self.starred() && !self.command && self.cardinality == Cardinality::Many).then(|| {
             Error::Cardinality(
                 self.form.to_string(),
                 ":many".into(),

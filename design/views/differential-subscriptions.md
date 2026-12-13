@@ -391,7 +391,7 @@ at check with a variant of its own. The inventory, from the code
 | `LowerError::Projection`, `LowerError::Fold` | `lower::nest` | the projection of a level | refused at check by building it there |
 | `LowerError::Mismatched`, `LowerError::Held`, `MountError::Hanging` | `lower`, `leveled`, `Mount::new` | the crate's own bugs, never an author's input | stay errors; the check builds `Mount::new` so a bug shows at check |
 | `LowerError::Counted` | `Leveled::new` | a plan that shows a count | goes with `Plan` (stage 5); counts beside rows are built as levels |
-| `PlaceError::Template` | `Places::shaped`, when a page is drawn | an element or attribute the renderer's policy refuses | refused at check, `ShapeError::Template`, where the analyzer has the page's renderer |
+| `PlaceError::Template` | `Places::shaped`, when a page is drawn | an element or attribute the renderer's policy refuses | refused at check, `ShapeError::Template`. Accepting a view requires the renderer's policy: an analyzer given none refuses every view's markup, `Error::Unchecked`, so no document is accepted that the renderer would refuse |
 | `dialog-html` "the host cannot …" | `HtmlMount` | a host asked to make an element text or change a tag | a hole holds a scalar and an event's read is checked against the closed set `dialog-html` reads (`view/markup.rs`), so no author's input reaches these; they stay errors, the crate's own bugs |
 
 One test walks a table of such inputs and asserts each is refused at

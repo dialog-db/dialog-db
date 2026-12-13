@@ -119,9 +119,12 @@ async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
 
 /// `command` is a written form of the prelude, a rule about syntax: it
 /// expands to an ordinary claim, of any entity, its facts many and kept
-/// in the control layer, and declares what that claim written in full
-/// declares. A command whose payload is no record, or that says more
-/// than its attribute, is refused as no command.
+/// in the control layer. That claim is many with no star, which only the
+/// notation's own expansion of `command` may declare: a document writing
+/// it out in full is refused, `Error::Cardinality`, as any claim of many
+/// values without a star is, `control` layer or not. A command whose
+/// payload is no record, or that says more than its attribute, is
+/// refused as no command.
 #[dialog_common::test]
 fn it_declares_a_command_as_an_ordinary_claim() -> Result<()> {
     let command = one("(command (:grocery/toggle {:item entity}) {:the :demo.grocery/toggle})");
@@ -138,9 +141,13 @@ fn it_declares_a_command_as_an_ordinary_claim() -> Result<()> {
             .map(|claim| (claim.signature(), claim.the.clone(), claim.layer.clone()))
             .collect())
     };
-    assert_eq!(declared(&command.to_string())?, declared(claim)?);
+    let refused = refusals("", claim)?;
+    assert!(
+        matches!(refused.as_slice(), [(_, Error::Cardinality(..))]),
+        "a document cannot write the command's claim in full: {refused:?}"
+    );
     assert_eq!(
-        declared(claim)?,
+        declared(&command.to_string())?,
         [(
             "(:grocery/toggle {:item entity})".to_string(),
             "demo.grocery/toggle".to_string(),

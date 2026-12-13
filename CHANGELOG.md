@@ -164,12 +164,17 @@ What this changes for you:
 - What would fail when a shape is selected or subscribed to is refused
   at the check instead: its levels are laid out there
   (`ShapeError::Unlowered`, `Unbound`), and a view's markup is read
-  under the page's renderer (`ShapeError::Template`). An analyzer with
-  no renderer for the page refuses a view's markup as `Error::Unchecked`,
-  as it refuses any template read under no policy: no document is
-  accepted with no renderer that one would refuse. `ShapeError::Asked`
-  is gone: a rule's premise asking a formula of the notation's is
-  refused before a shape is laid out, as `Error::Unsupported`. A view that reads nothing,
+  under the page's renderer (`ShapeError::Template`).
+- Breaking: an analyzer given no renderer for the page refuses every
+  view's markup as `Error::Unchecked`, as it refuses any template read
+  under no policy: accepting a view requires the renderer's policy,
+  `Analyzer::new()?.with_policies(dialog_html::policies())`. No document
+  is accepted with no renderer that one would refuse. Before,
+  `Analyzer::new()` accepted a view's markup unchecked.
+- Breaking: `ShapeError::Asked` is removed: a rule's premise asking a
+  formula of the notation's is refused before a shape is laid out, as
+  `Error::Unsupported`.
+- A view that reads nothing,
   `(view (app:main :app/page {:html [:h1 "Hi"]}))`, is its constant root,
   where it failed with `LowerError::Empty`.
 - Breaking: an unstarred concept's claim is cardinality one, `Claim::inferred`
