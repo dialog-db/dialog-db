@@ -226,6 +226,10 @@ What this changes for you:
   the field, which the command must declare optional (else
   `Error::Unfilled` at check); where the row's own element shows it,
   `[:li ?t [:small ?t]]`, that row is the element and is left out.
+  The same holds for an optional member of a record read, `(?t
+  :todo/dated {:title ?title :due (option ?due)})`: the row stands
+  where the member is absent, and only the element showing `?due` is
+  left out. Before, that row was lost.
 - A refusal of a handler whose command is undeclared, or whose fields
   differ from the command's, is said at the handler as written, not at
   the whole markup.

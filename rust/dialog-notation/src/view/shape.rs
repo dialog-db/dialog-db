@@ -455,6 +455,40 @@ pub fn unrepeated(tree: &Syntax) -> Syntax {
 pub(crate) fn elided(value: &Syntax, mut premises: Vec<Syntax>) -> (Syntax, Vec<Syntax>) {
     let mut value = value.clone();
     for at in 0..premises.len() {
+        if let Some((label, key, variable)) = optional_member(&premises[at]) {
+            let elsewhere = premises
+                .iter()
+                .enumerate()
+                .any(|(other, premise)| other != at && names(premise).contains(&variable));
+            if elsewhere || !mentions(&value, &variable) {
+                continue;
+            }
+            // The record is read for its other members too, so the read
+            // stays as written, the member optional, and the layer keeps
+            // its row where the member is absent. The element that shows
+            // the member reads the record again, the member required and
+            // under a name of its own, so it alone is left out.
+            let renamed = BTreeMap::from([(
+                variable.clone(),
+                Syntax::Variable(crate::syntax::tagged(&variable, "shown")),
+            )]);
+            if let (shown, Some(Touched::Repeated)) = lifted(&value, &variable, true, &renamed) {
+                value = shown;
+                let read = with_member(&premises[at], &label, &key, |member| {
+                    filled(member, &renamed)
+                });
+                premises.push(read);
+                continue;
+            }
+            // The layer's own element shows it: it has no row without it.
+            let (shown, touched) = lifted(&value, &variable, true, &BTreeMap::new());
+            if touched.is_none() {
+                continue;
+            }
+            value = shown;
+            premises[at] = with_member(&premises[at], &label, &key, Syntax::clone);
+            continue;
+        }
         let Some((label, variable)) = optional_read(&premises[at]) else {
             continue;
         };
@@ -521,6 +555,85 @@ fn optional_read(premise: &Syntax) -> Option<(String, String)> {
         }
         _ => None,
     })
+}
+
+/// The field, the member and the variable of `premise` where it reads a
+/// record whose member is optional, `(r ?x card: (:one {:title (:text
+/// ?t) :due (option (:text ?d)) ... _}))`.
+fn optional_member(premise: &Syntax) -> Option<(String, Syntax, String)> {
+    let Syntax::Application(_, operand) = premise else {
+        return None;
+    };
+    operand.terms.iter().find_map(|(label, term)| {
+        let record = record_of(term)?;
+        let Syntax::Map(entries) = record else {
+            return None;
+        };
+        entries.iter().find_map(|(key, member)| {
+            let inner = crate::phase::option(member)?;
+            match names(inner).as_slice() {
+                [variable] => Some((label.clone(), key.clone(), variable.clone())),
+                _ => None,
+            }
+        })
+    })
+}
+
+/// The record a field's term reads, under the wrappers a read puts
+/// around it, `(:one {…})`.
+fn record_of(term: &Syntax) -> Option<&Syntax> {
+    match term {
+        Syntax::Map(_) => Some(term),
+        Syntax::Application(_, wrapper) if wrapper.items.len() == 1 && wrapper.terms.is_empty() => {
+            record_of(&wrapper.items[0])
+        }
+        _ => None,
+    }
+}
+
+/// `premise` with the member `key` of the record its field `label` reads
+/// made required: its value `(option X)` given to `member`, which gives
+/// what stands there instead. The other members are read as written.
+fn with_member(
+    premise: &Syntax,
+    label: &str,
+    key: &Syntax,
+    member: impl Fn(&Syntax) -> Syntax,
+) -> Syntax {
+    fn rewrite(term: &Syntax, key: &Syntax, member: &dyn Fn(&Syntax) -> Syntax) -> Syntax {
+        match term {
+            Syntax::Map(entries) => Syntax::Map(
+                entries
+                    .iter()
+                    .map(
+                        |(at, value)| match (at == key, crate::phase::option(value)) {
+                            (true, Some(inner)) => (at.clone(), member(inner)),
+                            _ => (at.clone(), value.clone()),
+                        },
+                    )
+                    .collect(),
+            ),
+            Syntax::Application(operator, wrapper) => {
+                let mut wrapper = wrapper.clone();
+                wrapper.items = wrapper
+                    .items
+                    .iter()
+                    .map(|item| rewrite(item, key, member))
+                    .collect();
+                Syntax::Application(operator.clone(), wrapper)
+            }
+            other => other.clone(),
+        }
+    }
+    let mut read = premise.clone();
+    if let Syntax::Application(_, operand) = &mut read
+        && let Some(term) = operand.terms.get(label).cloned()
+    {
+        operand
+            .terms
+            .insert(label.to_string(), rewrite(&term, key, &member));
+    }
+    read
 }
 
 /// Whether `tree` shows `variable`, a handler's fields left out: what a

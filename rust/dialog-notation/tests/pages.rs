@@ -471,9 +471,29 @@ async fn it_leaves_out_an_element_whose_optional_variable_has_no_value() -> Resu
                (view (?site :site/due-page {{:html ?view}})
                  (?site :site/param {{:todo ?todo}})
                  (?todo :todo/title ?title :todo/due (option ?due))
+                 (?view = [:article [:h1 ?title] [:p "Due " ?due]]))
+               (claim (:todo/dated {{:title text :due (option text)}}) :app.todo/dated)
+               ({MILK} :todo/dated {{:title "Buy milk" :due "monday"}})
+               ({PLUMBER} :todo/dated {{:title "Call the plumber"}})
+               (claim (:site/card-due-page {{:html any}}) {{:the :app.site/card-due-page}})
+               (view (?site :site/card-due-page {{:html ?view}})
+                 (?site :site/param {{:todo ?todo}})
+                 (?todo :todo/dated {{:title ?title :due (option ?due)}})
                  (?view = [:article [:h1 ?title] [:p "Due " ?due]]))"#
         ))
         .await?;
+    assert_eq!(
+        rows(
+            &mut notebook,
+            "(select (?s :site/card-due-page {:html ?v}))"
+        )
+        .await?,
+        [
+            r#"(app.site site:1 card-due-page: {:html [:article [:h1 "Buy milk"] [:p "Due " "monday"]]})"#,
+            r#"(app.site site:2 card-due-page: {:html [:article [:h1 "Call the plumber"]]})"#,
+        ],
+        "read through the concept's record"
+    );
     assert_eq!(
         rows(&mut notebook, "(select (?s :site/due-page {:html ?v}))").await?,
         [
