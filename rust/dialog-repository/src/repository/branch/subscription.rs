@@ -80,7 +80,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::placement::{branch_revision_attr, branch_tree_attr, layer_type_attr};
+use crate::placement::{branch_revision_attr, branch_tree_attr, is_discovery, layer_type_attr};
 use crate::repository::fetch::Driven;
 use dialog_capability::{Fork, Provider};
 use dialog_common::Blake3Hash as NodeHash;
@@ -726,6 +726,7 @@ fn touched_by(demand: &Demand, instants: Vec<crate::Instant>) -> Touched {
     let mut asserted = Vec::new();
     let mut retracted = Vec::new();
     let mut seen = BTreeSet::new();
+    let declares = layer_type_attr();
     for instant in instants {
         for (arriving, facts) in [(true, instant.asserted), (false, instant.retracted)] {
             for fact in facts {
@@ -734,7 +735,12 @@ fn touched_by(demand: &Demand, instants: Vec<crate::Instant>) -> Touched {
                     AttributeKey::from_fact(&fact, &manifest).into_key(),
                     ValueKey::from_fact(&fact, &manifest).into_key(),
                 ];
-                if keys.iter().any(|key| demand.covers_decided(key)) {
+                // A session layer's or a channel's discovery record
+                // declares nothing: the layer reads as empty before it
+                // exists, so its coming to exist changes no read's
+                // meaning, and the record is a fact like any other.
+                let recorded = fact.the == declares && is_discovery(&fact.of, &fact.is);
+                if !recorded && keys.iter().any(|key| demand.covers_decided(key)) {
                     return Touched::Decided;
                 }
                 // A key outside the ranges of what decided the read is a

@@ -7,7 +7,10 @@
 //! layer and `session:<name>` a session layer, both in memory,
 //! [`CHANNEL`] the loopback a command lands in and `channel:<name>` a
 //! channel. Nothing declares a session layer or a channel: the first
-//! write into one creates it, and before that it reads as empty. A
+//! write into one creates it ([`Stack::session`] and [`Stack::channel`]
+//! open one from Rust), and before that it reads as empty. Creating one
+//! records it in `session:` in the same step, `(session:<name>
+//! dialog.layer/type session:)` or `channel:`. A
 //! durable layer declared later, by a dispatch, in the primary's session
 //! store, or by a move of the primary the stack did not make, is built
 //! then, and one undeclared is no longer held (see [`layout`]): a write
@@ -192,7 +195,8 @@ use dialog_search_tree::nodes;
 use parking_lot::RwLock;
 
 use crate::placement::{
-    LegacyLayer, Observed, Recorded, Scheme, channel_layer, is_channel, memory_layer, session_layer,
+    LegacyLayer, Observed, Recorded, Scheme, channel_layer, is_channel, is_session, memory_layer,
+    session_layer,
 };
 use crate::repository::branch::session::Composite;
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
@@ -547,12 +551,36 @@ impl Stack {
         }
     }
 
+    /// The session layer named `name`, creating it if the stack holds
+    /// none of that name: [`SESSION`](crate::SESSION) is the stack's own,
+    /// any other `session:<name>` a session layer the stack created, now
+    /// or when a dispatch first wrote into it, listed by
+    /// [`layers`](Self::layers) from then on. Creating one records it in
+    /// `session:` in the same step, `(session:<name> dialog.layer/type
+    /// session:)`, and schedules a poll, so a subscription reading the
+    /// records reacts; a second call returns the same layer and writes
+    /// nothing.
+    ///
+    /// A name that is not under [`SESSION`](crate::SESSION) names no
+    /// session layer: it is refused with [`CommitError::InvalidPlacement`],
+    /// and nothing is created.
+    pub fn session(&self, name: &Entity) -> Result<Ephemeral, CommitError> {
+        if !is_session(name) {
+            return Err(CommitError::InvalidPlacement {
+                attribute: format!("session layer {name}"),
+                value: "a session layer is named session:<name>".into(),
+            });
+        }
+        Ok(self.inner.layout.registry().bind_session(name))
+    }
+
     /// The channel named `name`, creating it if the stack holds none of
     /// that name: [`channel_layer`] is the loopback, any other
     /// `channel:<name>` a channel the stack created, now or when a
     /// dispatch first wrote into it, listed by [`layers`](Self::layers)
-    /// from then on. Creating one writes nothing: a second call returns
-    /// the same channel.
+    /// from then on. Creating one records it in `session:` in the same
+    /// step, `(channel:<name> dialog.layer/type channel:)`, and schedules
+    /// a poll; a second call returns the same channel and writes nothing.
     ///
     /// A name that is not under [`CHANNEL`](crate::CHANNEL) names no
     /// channel: it is refused with [`CommitError::InvalidPlacement`], and
@@ -592,8 +620,12 @@ impl Stack {
     /// durable layer's tree holds as data, which a peer's pointer may
     /// bring: a stack declares its layers in the primary alone, so these
     /// are read by nothing, and each is reported with the layer it was
-    /// found in. The `session:` and `channel:` declarations of an earlier
-    /// release are not among them ([`legacy_layers`](Self::legacy_layers)).
+    /// found in. A session layer's or channel's `dialog.layer/type` found
+    /// there, such as an earlier release stored for a declared session
+    /// layer or channel, is among them: the layer is the stack's own,
+    /// made by a write or an open, and the record creates nothing. One
+    /// declaring a layer under another scheme's name is listed by
+    /// [`legacy_layers`](Self::legacy_layers) instead.
     pub fn set_aside(&self) -> Vec<crate::SetAsideLayer> {
         self.inner.layout.set_aside()
     }
@@ -860,6 +892,9 @@ mod session_rules_tests;
 
 #[cfg(test)]
 mod layer_names_tests;
+
+#[cfg(test)]
+mod existence_tests;
 
 #[cfg(test)]
 mod staged_retraction_tests;
@@ -1758,12 +1793,22 @@ mod tests {
 
         let own = ephemeral(&stack, &session_layer()).expect("its own layer");
         let primary = branch_entity(&branch, &operator, "main").await?;
-        for layer in [channel_layer(), session_layer(), memory_layer(), tab, mail] {
+        for layer in [channel_layer(), session_layer(), memory_layer()] {
             assert!(
                 held(own, "dialog.layer/type", &layer)?.is_empty(),
-                "{layer} has no type"
+                "{layer} has no type: every stack has it"
             );
         }
+        assert_eq!(
+            held(own, "dialog.layer/type", &tab)?,
+            vec!["Entity(session:)".to_string()],
+            "a created session layer is recorded"
+        );
+        assert_eq!(
+            held(own, "dialog.layer/type", &mail)?,
+            vec!["Entity(channel:)".to_string()],
+            "a created channel is recorded"
+        );
         assert_eq!(
             held(own, "dialog.layer/branch", &memory_layer())?,
             vec![format!("Entity({primary})")]
@@ -3916,8 +3961,9 @@ mod tests {
     }
 
     /// `stack.channel` creates a channel the stack does not hold by its
-    /// name, writing nothing into `session:`, and lists it; a second call
-    /// hands out the same channel. The loopback is
+    /// name, writing its record into `session:` and nothing else, and
+    /// lists it; a second call hands out the same channel and writes
+    /// nothing. The loopback is
     /// the channel of `channel:`: what is sent into it is read back on
     /// its outside end once a dispatch has taken it. The channel is the
     /// stack's alone: a stack opened later on the branch does not hold it.
@@ -3935,8 +3981,12 @@ mod tests {
 
         let channel = stack.channel(&mailbox)?;
         assert_eq!(channel.entity(), &mailbox);
-        assert_eq!(own.revision().sequence, sequence, "nothing written");
-        assert!(held(&own, "dialog.layer/type", &mailbox)?.is_empty());
+        assert_eq!(own.revision().sequence, sequence + 1, "its record written");
+        assert_eq!(
+            held(&own, "dialog.layer/type", &mailbox)?,
+            vec!["Entity(channel:)".to_string()]
+        );
+        let sequence = own.revision().sequence;
         assert_eq!(stack.layers(), implied_and([mailbox.clone()]));
         assert!(matches!(stack.layer(&mailbox), Some(Layer::Channel(_))));
         let again = stack.channel(&mailbox)?;
@@ -4770,10 +4820,10 @@ mod tests {
                 ]
             }))?)
         };
-        let rules = [
-            ("session:state", into(serde_json::json!("session:state"))?),
-            ("session:", into(serde_json::json!("session:"))?),
-        ];
+        // `session:` takes a discovery record, which opens the layer it
+        // names: a head into it whose subject the body binds is accepted
+        // (`existence_tests.rs`, `it_opens_a_layer_whose_record_is_written_by_hand`).
+        let rules = [("session:state", into(serde_json::json!("session:state"))?)];
         let before = branch.revision();
         for (name, rule) in rules {
             let refused = branch

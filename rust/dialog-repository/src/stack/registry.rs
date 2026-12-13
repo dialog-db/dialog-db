@@ -14,15 +14,37 @@
 //! A created layer is the stack's own: two stacks over one primary that
 //! each write a layer of one name hold two layers, and neither reads
 //! what the other's holds.
+//!
+//! Creating a layer records it in the stack's own layer, `session:`, in
+//! the same step: `(session:<name> dialog.layer/type session:)`, and
+//! likewise `channel:` for a channel (see [`record`]), so a query can
+//! enumerate the layers that exist and a subscription reacts when one
+//! comes to exist. Asking for a layer the stack holds writes nothing.
+//! The two every stack has, `session:` and `channel:`, are not recorded,
+//! as the primary, `memory:`, is not.
 
 use std::iter::{from_fn, once};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use dialog_corpus::Entity;
+use dialog_corpus::{Cardinality, Changes, Entity, Update as _, Value};
 use parking_lot::{Mutex, RwLock};
 
-use crate::placement::{channel_layer, session_layer};
+use crate::placement::{channel_layer, layer_type_attr, session_layer};
 use crate::{Channel, Ephemeral};
+
+/// The discovery record of `layer`, a session layer or a channel: its
+/// `dialog.layer/type`, the bare scheme `kind` it is named under.
+pub(crate) fn record(layer: &Entity, kind: Entity) -> Changes {
+    let mut changes = Changes::new();
+    changes.associate(
+        layer_type_attr(),
+        layer.clone(),
+        Value::Entity(kind),
+        Cardinality::One,
+    );
+    changes
+}
 
 /// One created session layer, and the slot of the one created after it.
 struct Node {
@@ -65,18 +87,32 @@ pub(crate) struct Registry {
     sessions: Arc<Sessions>,
     loopback: Channel,
     channels: Arc<RwLock<Vec<Channel>>>,
+    /// The stack's mark that a poll of its subscriptions is scheduled:
+    /// set when a layer is created, since its record moved `session:`.
+    scheduled: Arc<AtomicBool>,
 }
 
 impl Registry {
     /// The layers of a stack just opened: `own`, its own layer, and the
-    /// loopback, nothing else.
-    pub(crate) fn new(own: Ephemeral) -> Self {
+    /// loopback, nothing else. `scheduled` is the stack's mark that a
+    /// poll of its subscriptions is scheduled.
+    pub(crate) fn new(own: Ephemeral, scheduled: Arc<AtomicBool>) -> Self {
         Self {
             own,
             sessions: Arc::default(),
             loopback: Channel::new(channel_layer()),
             channels: Arc::default(),
+            scheduled,
         }
+    }
+
+    /// Record `layer`, just created, in the stack's own layer as a `kind`
+    /// layer (see [`record`]), and schedule a poll.
+    fn recorded(&self, layer: &Entity, kind: Entity) {
+        // The own layer is a line of facts that refuses only an asset
+        // change, and a record is one fact.
+        let _ = self.own.apply(record(layer, kind));
+        self.scheduled.store(true, Ordering::Release);
     }
 
     /// The stack's own layer, `session:`.
@@ -96,7 +132,8 @@ impl Registry {
     }
 
     /// The session layer `name`, created empty if the stack holds none of
-    /// that name. The caller names a session layer.
+    /// that name, and recorded in `session:` in the same step. The caller
+    /// names a session layer.
     pub(crate) fn bind_session(&self, name: &Entity) -> Ephemeral {
         if let Some(memory) = self.session(name) {
             return memory.clone();
@@ -117,6 +154,7 @@ impl Registry {
             memory: memory.clone(),
             next: OnceLock::new(),
         }));
+        self.recorded(name, session_layer());
         memory
     }
 
@@ -151,8 +189,9 @@ impl Registry {
             .cloned()
     }
 
-    /// The channel `name`, created if the stack holds none of that name.
-    /// The caller names a channel.
+    /// The channel `name`, created if the stack holds none of that name,
+    /// and recorded in `session:` in the same step. The caller names a
+    /// channel.
     pub(crate) fn bind_channel(&self, name: &Entity) -> Channel {
         if let Some(channel) = self.channel(name) {
             return channel;
@@ -163,6 +202,9 @@ impl Registry {
         }
         let channel = Channel::new(name.clone());
         channels.push(channel.clone());
+        // Recorded while `channels` is held, so a second creation of the
+        // name finds the channel only once its record is written.
+        self.recorded(name, channel_layer());
         channel
     }
 
@@ -187,7 +229,7 @@ mod tests {
     /// stack's own layer and the loopback are held from the start.
     #[dialog_common::test]
     fn it_creates_each_layer_once_by_name() -> anyhow::Result<()> {
-        let registry = Registry::new(Ephemeral::new());
+        let registry = Registry::new(Ephemeral::new(), Arc::default());
         let state: Entity = "session:state".parse()?;
         let tab: Entity = "session:tab".parse()?;
         let mail: Entity = "channel:mail".parse()?;
@@ -228,7 +270,7 @@ mod tests {
     fn it_creates_one_store_per_name_across_threads() -> anyhow::Result<()> {
         const THREADS: usize = 16;
         const ROUNDS: usize = 200;
-        let registry = Registry::new(Ephemeral::new());
+        let registry = Registry::new(Ephemeral::new(), Arc::default());
         let names: Vec<Entity> = (0..8)
             .map(|i| format!("session:n{i}").parse())
             .collect::<Result<_, _>>()?;
@@ -256,8 +298,17 @@ mod tests {
             1 + names.len(),
             "session: and each name once"
         );
-        let held: usize = memories.iter().map(|(_, memory)| memory.len()).sum();
+        let held: usize = memories
+            .iter()
+            .skip(1)
+            .map(|(_, memory)| memory.len())
+            .sum();
         assert_eq!(held, THREADS * ROUNDS, "no write went to a lost store");
+        assert_eq!(
+            registry.own().len(),
+            names.len(),
+            "session: holds one record a name"
+        );
         Ok(())
     }
 }

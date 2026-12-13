@@ -13,3 +13,4 @@ do_not_track
  .envrc
 webdriver.json
 guide/book
+/scratch/

@@ -65,6 +65,64 @@ What this changes for you:
 
 Why: `...` keeps one meaning, spreading what follows it (the maintainer's leaning, 2026-12-13, to confirm). Nothing a replica stores changes: a value kept as a shape stores no rule.
 
+### A stack records each session layer and channel it creates in its own `session:`
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), as
+`design/notation-integration.md` §2 L0 says ("Discovery").
+
+When a session layer or a channel comes to exist, by its first write
+(a retraction included) or when the host opens it from Rust, the stack
+writes its record into its own layer in the same step:
+`(session:<name> dialog.layer/type session:)`, and likewise `channel:`.
+A query can then enumerate the layers that exist, and a subscription on
+the records reacts when one comes to exist. Opening a layer the stack
+holds writes nothing. The record lives as long as the layer: closing
+the stack discards both, a backup that keeps a session layer keeps its
+record, and one that leaves an empty layer out leaves its record out.
+The three every stack has, `memory:`, `session:` and `channel:`, are not
+recorded.
+
+What this changes for you:
+
+- New `Stack::session(name)`, the session-layer twin of
+  `Stack::channel`: it creates `session:<name>` if the stack holds none
+  of that name and returns its store, and refuses any other name with
+  `CommitError::InvalidPlacement`, creating nothing.
+- `Stack::channel`, `Stack::arrivals` and `Stack::arrivals_rows` creating
+  a channel now write its record into `session:` and schedule a poll;
+  before, creating one wrote nothing.
+- A commit through a stack may assert a session layer's or a channel's
+  record into `session:` itself: it opens that layer, as a write into it
+  would. So may a rule, including one whose head names `session:` and
+  whose body binds the subject. Still refused with
+  `CommitError::InvalidPlacement`, nothing written: the record of a
+  durable name in `session:`, a record of the wrong type, one written
+  into the primary or another layer, and the retraction of a record
+  (nothing removes a layer from a live stack). A firing deriving one of
+  these is set aside and reported under `dialog.rule/set-aside`.
+- A session layer's or a channel's `dialog.layer/type` found in durable
+  data (the primary's tree or overlay, or a durable layer's tree), such
+  as v0.5.0 stored for a declared session layer, creates nothing and is
+  now reported by `Stack::set_aside`; before, one named under its own
+  scheme was ignored without a report.
+- A subscription no longer re-evaluates when a session layer or a
+  channel is created: a record is a fact like any other, not a
+  declaration, so the read is maintained.
+
+Why: the maintainer, 2026-12-13: "Opening channel or session from rust
+side also creates (if it doesn't exist already) writing layer record so
+subscription engine can react." Without a record, nothing could list the
+layers a stack holds or react to one appearing.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes: the records live in a stack's own
+  `session:`, which is in memory and never synced. An older release
+  never reads them. A v0.5.0 replica's stored `dialog.layer/type
+  session:` and `channel:` declarations are now listed by
+  `Stack::set_aside` (see the entry below); nothing is rewritten and
+  nothing needs running.
+
 ### A layer is what its name says, and session layers and channels need no declaration
 
 [#1012](https://github.com/dialog-db/dialog-db/pull/1012).
@@ -129,8 +187,8 @@ What this changes for you:
   (`Error::AliasRead` is gone).
 - `LayerType::Session` and `LayerType::Channel` are gone; `LayerType`
   has `Branch` alone. A stack no longer writes `dialog.layer/type` rows
-  for `memory:`, `session:`, `channel:` or a channel it creates into
-  `session:`.
+  for `memory:`, `session:` or `channel:` into `session:`; it records a
+  session layer or a channel it creates (see the entry above).
 - `Stack::select`, `Stack::selected` and `selection_attr()`
   (`dialog.session/layer`) are gone. A write or rule head that names no
   layer always lands in the primary. To write into a session layer, name
@@ -242,7 +300,7 @@ the layer itself.
   does not fail on them. One whose name says the type it declares
   (`session:tab` declared `session:`, `channel:mail` declared
   `channel:`) declares nothing now: the layer is made by name on its
-  first write. One whose name does not (`mail:box` declared `channel:`,
+  first write, and the declaration is reported by `Stack::set_aside`. One whose name does not (`mail:box` declared `channel:`,
   `tab:1` declared `session:`) names no layer now: nothing is made for
   it, a write naming it lands nowhere, and a rule naming it is refused
   when installed. The stack reports each of these in
