@@ -80,7 +80,7 @@ use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
     Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, Instruction, Relation, Select,
-    Selector, Statement, Value,
+    Selector, Statement, Undo, Value,
 };
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::authority::Identify;
@@ -221,15 +221,15 @@ where
     if stimulus.is_empty() {
         return Ok((induced, ticks, 0, aside));
     }
-    // What a run that does not settle starts again from: the commit's
-    // own writes, its transients and the first round's stimulus.
-    let staged = changes.clone();
-    let first_stimulus = stimulus.clone();
-    let first_installable = installable;
-    let first_transients = transients.clone();
-    // The rules this commit installs itself, its writer's: one of them
-    // that does not settle is refused, where its author can act.
-    let installing = installed_rules(&staged);
+    // What a run that does not settle starts again from: the first
+    // round's stimulus and transients, kept once a first round derived
+    // something and so before a second round runs (a run of one round
+    // settled, and most commits fire no rule), and the commit's own
+    // writes, which every round's fold notes what it replaced of, so a
+    // start again undoes the folds instead of the commit's writes being
+    // copied up front.
+    let mut first: Option<FirstRound> = None;
+    let mut folded = Undo::default();
     // Rules whose firings did not settle within `MAX_ROUNDS`: they fire
     // no more in this commit, and each is reported once.
     let mut unsettled: BTreeSet<Entity> = BTreeSet::new();
@@ -273,6 +273,14 @@ where
             // derived in any round does. Each start again sets aside at
             // least one more rule, so it ends. A rule this commit installs
             // itself is its writer's, and is refused instead.
+            let Some(start) = &first else {
+                return Err(CommitError::InductionDivergence(MAX_ROUNDS));
+            };
+            changes.undo(take(&mut folded));
+            // The rules this commit installs itself, its writer's: one of
+            // them that does not settle is refused, where its author can
+            // act.
+            let installing = installed_rules(changes);
             if contributed.is_empty() || contributed.iter().any(|rule| installing.contains(rule)) {
                 return Err(CommitError::InductionDivergence(MAX_ROUNDS));
             }
@@ -286,10 +294,9 @@ where
                 ));
                 unsettled.insert(rule);
             }
-            *changes = staged.clone();
-            stimulus = first_stimulus.clone();
-            installable = first_installable;
-            transient_overlay = first_transients.clone();
+            stimulus = start.stimulus.clone();
+            installable = start.installable;
+            transient_overlay = start.transients.clone();
             induced = Changes::new();
             ticks = Vec::new();
             aside = Vec::new();
@@ -578,19 +585,30 @@ where
         // The round's writes into layers are its tick: kept apart, so
         // each layer takes them as one instant, and folded into
         // `changes` too, so the next round's view reads them.
-        stimulus = layered_instructions(&novelty);
-        stimulus.extend(novelty.clone().into_instructions());
-        installable = stimulus.len();
-        stimulus.extend(emitted_transients.clone().into_instructions());
-        stimulus.extend(layered_instructions(&emitted_transients));
+        let mut next = layered_instructions(&novelty);
+        next.extend(novelty.clone().into_instructions());
+        let next_installable = next.len();
+        next.extend(emitted_transients.clone().into_instructions());
+        next.extend(layered_instructions(&emitted_transients));
+        // Another round runs: keep what this first one started from, as
+        // nothing below has moved it yet.
+        if first.is_none() && !next.is_empty() {
+            first = Some(FirstRound {
+                stimulus: take(&mut stimulus),
+                installable,
+                transients: take(&mut transient_overlay),
+            });
+        }
+        stimulus = next;
+        installable = next_installable;
         let shares = novelty.take_shares();
         for (layer, share) in &shares {
-            share.clone().into_layer(layer.clone()).assert(changes);
+            changes.merge_noting(share.clone().into_layer(layer.clone()), &mut folded);
         }
         if !shares.is_empty() {
             ticks.push(shares);
         }
-        novelty.assert(changes);
+        changes.merge_noting(novelty, &mut folded);
         emitted_transients.clone().assert(&mut induced);
         if marks {
             let marked = invoked(&emitted_transients, round + 1);
@@ -602,6 +620,17 @@ where
 
     aside.extend(unsettled_reasons);
     Ok((induced, ticks, round, aside))
+}
+
+/// What an induction run's first round read besides the commit's own
+/// writes, kept to start the run again when its rounds do not settle.
+struct FirstRound {
+    /// The first round's stimulus.
+    stimulus: Vec<Instruction>,
+    /// How many of `stimulus`'s rows can install a rule.
+    installable: usize,
+    /// The transients the first round read.
+    transients: Changes,
 }
 
 /// The rules `changes` installs: each entity it asserts a

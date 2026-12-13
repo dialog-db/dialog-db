@@ -14,6 +14,29 @@ says how to cut a release.
 
 ## Unreleased
 
+### A batch can undo the merges it noted, and a commit no longer copies its writes for a round-bound restart
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025).
+
+A commit whose rules do not settle within the round bound runs its
+rules again from its own writes. It used to copy those writes, the first
+round's stimulus and its transients at the start of every commit that
+had any, which cost every commit, rules or none, a copy of its batch.
+Now the first round's stimulus and transients are kept only once a
+second round is about to run, and each round's fold into the batch
+notes what it replaced, so a restart undoes the folds instead.
+
+What this changes for you:
+
+- New: `dialog_corpus::Changes::merge_noting`, a `merge` that notes in
+  a `dialog_corpus::Undo` what it replaced, and `Changes::undo`, which
+  puts the batch back as it was before the noted merges.
+- Nothing a commit writes or derives changes.
+
+Why: the copies added about 4% of the allocator calls to a commit of a
+large batch (`commit-batch`) and 1 to 2% to the other commit scenarios
+of the perf gate, for a restart that most commits can never reach.
+
 ### Rules run from the session and memory layers, and from no channel
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), as
