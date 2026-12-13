@@ -1633,6 +1633,228 @@ async fn it_moves_a_todo_dropped_on_another_in_one_place() -> Result<()> {
     Ok(())
 }
 
+/// A way two sessions of the notebook, each on a branch of one
+/// repository, sync: `at` pulls `from`, and its page is sent what
+/// changed.
+trait Replicates: Writer + Sized {
+    async fn pull_from(at: &mut Session<'_, Self>, from: &Session<'_, Self>) -> Result<()>;
+}
+
+impl Replicates for Replica {
+    async fn pull_from(at: &mut Session<'_, Self>, from: &Session<'_, Self>) -> Result<()> {
+        pull(at, from).await
+    }
+}
+
+/// The environment of a notebook kept on the filesystem.
+#[cfg(not(target_arch = "wasm32"))]
+type Native =
+    dialog_peer::Peer<dialog_storage::provider::storage::NativeSpace, dialog_peer::Session>;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Replicates for Native {
+    async fn pull_from(at: &mut Session<'_, Self>, from: &Session<'_, Self>) -> Result<()> {
+        let branch = at.host.branch();
+        branch
+            .set_upstream(from.host.branch())
+            .perform(at.env)
+            .await?;
+        branch
+            .pull(dialog_repository::Download::MinimalRanges)
+            .perform(at.env)
+            .await?;
+        branch.refresh(at.env).await?;
+        at.host.step(at.env).await?;
+        at.page.sync(&at.host)?;
+        Ok(())
+    }
+}
+
+/// How two replicas change the todo list at once.
+#[derive(Clone, Copy, Debug)]
+enum AtOnce {
+    /// Both drag the last todo, here onto the first, there onto the
+    /// second.
+    MoveOne,
+    /// Here drags the last onto the first, there the second onto the
+    /// first.
+    MoveTwo,
+    /// Here drags the last onto the first, there removes it.
+    MoveAndRemove,
+}
+
+/// The todos A, B and C added here and pulled there, then changed on
+/// both at once as `change` says, and synced, `there` pulling first where
+/// `there_first` says. Both show one order, each todo in it once, and
+/// hold one position for each todo; the order shown, by title.
+async fn todos_at_once<E: Replicates>(
+    here: &mut Session<'_, E>,
+    there: &mut Session<'_, E>,
+    change: AtOnce,
+    there_first: bool,
+) -> Result<Vec<String>> {
+    let a = here.add("A", 1.0).await?;
+    let b = here.add("B", 2.0).await?;
+    let c = here.add("C", 3.0).await?;
+    E::pull_from(there, here).await?;
+    assert_eq!(there.todo_order()?, [a.clone(), b.clone(), c.clone()]);
+    here.drop_todo(&c, &a).await?;
+    assert_eq!(here.todo_order()?, [c.clone(), a.clone(), b.clone()]);
+    match change {
+        AtOnce::MoveOne => {
+            there.drop_todo(&c, &b).await?;
+            assert_eq!(there.todo_order()?, [a.clone(), c.clone(), b.clone()]);
+        }
+        AtOnce::MoveTwo => {
+            there.drop_todo(&b, &a).await?;
+            assert_eq!(there.todo_order()?, [b.clone(), a.clone(), c.clone()]);
+        }
+        AtOnce::MoveAndRemove => {
+            there.on_todo(&c, "remove", &Typed::default()).await?;
+            assert_eq!(there.todo_order()?, [a.clone(), b.clone()]);
+        }
+    }
+    match there_first {
+        true => {
+            E::pull_from(there, here).await?;
+            E::pull_from(here, there).await?;
+        }
+        false => {
+            E::pull_from(here, there).await?;
+            E::pull_from(there, here).await?;
+        }
+    }
+    let order = here.todo_order()?;
+    assert_eq!(there.todo_order()?, order, "one order on both");
+    let places = here.places().await?;
+    assert_eq!(there.places().await?, places, "one position each on both");
+    assert_eq!(places.len(), 3, "each todo at one position: {places:?}");
+    let title = |item: &String| match item {
+        item if *item == a => "A",
+        item if *item == b => "B",
+        item if *item == c => "C",
+        _ => "?",
+    };
+    let titles: Vec<String> = order.iter().map(|item| title(item).to_string()).collect();
+    match change {
+        AtOnce::MoveOne => assert!(
+            titles == ["C", "A", "B"] || titles == ["A", "C", "B"],
+            "C once, where one of the drops put it: {titles:?}"
+        ),
+        AtOnce::MoveTwo => {
+            assert_eq!(titles.last().map(String::as_str), Some("A"), "{titles:?}");
+            let mut sorted = titles.clone();
+            sorted.sort();
+            assert_eq!(sorted, ["A", "B", "C"], "each once: {titles:?}");
+        }
+        AtOnce::MoveAndRemove => {
+            assert_eq!(titles, ["A", "B"], "C removed, its move shows nothing");
+        }
+    }
+    Ok(titles)
+}
+
+/// [`todos_at_once`] between two branches of one repository on the
+/// volatile provider, in the order `there_first` says; each branch opened
+/// anew shows the same. The order shown, by title.
+async fn todos_at_once_volatile(change: AtOnce, there_first: bool) -> Result<Vec<String>> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let (mut here, mut there) = replicas(&repo, &env).await?;
+    let titles = todos_at_once(&mut here, &mut there, change, there_first).await?;
+    let order = here.todo_order()?;
+    for name in ["here", "there"] {
+        let branch = repo.branch(name).open().perform(&env).await?;
+        let reopened = Session::open(branch, false, &env).await?;
+        assert_eq!(reopened.todo_order()?, order, "{name} opened again");
+    }
+    Ok(titles)
+}
+
+/// Two replicas drag one todo to two places at once. Each drop writes
+/// its position and nothing else, so after sync both show it once, at
+/// the position the ordinary election keeps, whichever pulls first.
+#[dialog_common::test]
+async fn it_shows_a_todo_two_replicas_move_at_once_once() -> Result<()> {
+    assert_eq!(
+        todos_at_once_volatile(AtOnce::MoveOne, false).await?,
+        todos_at_once_volatile(AtOnce::MoveOne, true).await?,
+        "the order is the delivery's in neither"
+    );
+    Ok(())
+}
+
+/// Two replicas each drag another todo at once: both moves stand, each
+/// todo once, in one order whichever pulls first.
+#[dialog_common::test]
+async fn it_keeps_both_moves_of_two_todos_two_replicas_move_at_once() -> Result<()> {
+    assert_eq!(
+        todos_at_once_volatile(AtOnce::MoveTwo, false).await?,
+        todos_at_once_volatile(AtOnce::MoveTwo, true).await?,
+        "the order is the delivery's in neither"
+    );
+    Ok(())
+}
+
+/// A todo one replica moves while another removes it is gone from both
+/// after sync: the move writes its position only, not its place in the
+/// list.
+#[dialog_common::test]
+async fn it_removes_a_todo_one_replica_moves_while_another_removes_it() -> Result<()> {
+    assert_eq!(
+        todos_at_once_volatile(AtOnce::MoveAndRemove, false).await?,
+        todos_at_once_volatile(AtOnce::MoveAndRemove, true).await?,
+    );
+    Ok(())
+}
+
+/// [`todos_at_once`] between two branches of one repository kept on the
+/// filesystem, each change and delivery order, and each branch opened
+/// again from the directory shows the same: the orders shown, which are
+/// the volatile provider's. Native only: the filesystem provider is the
+/// native one; the volatile tests above run the same changes in the
+/// browser too.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_converges_todos_two_replicas_change_at_once_on_a_filesystem_stack() -> Result<()> {
+    for change in [AtOnce::MoveOne, AtOnce::MoveTwo, AtOnce::MoveAndRemove] {
+        let mut shown = Vec::new();
+        for there_first in [false, true] {
+            let root = tempfile::tempdir()?;
+            let (env, repo) = store::repository(root.path()).await?;
+            let here = repo.branch("here").open().perform(&env).await?;
+            let there = repo.branch("there").open().perform(&env).await?;
+            let mut here = Session::open(here, true, &env).await?;
+            let mut there = Session::open(there, true, &env).await?;
+            let titles = todos_at_once(&mut here, &mut there, change, there_first).await?;
+            let order = here.todo_order()?;
+            drop((here, there, repo));
+            drop(env);
+            let (env, repo) = store::repository(root.path()).await?;
+            for name in ["here", "there"] {
+                let branch = repo.branch(name).open().perform(&env).await?;
+                let reopened = Session::open(branch, false, &env).await?;
+                assert_eq!(
+                    reopened.todo_order()?,
+                    order,
+                    "{change:?}: {name} opened again"
+                );
+            }
+            shown.push(titles);
+        }
+        assert_eq!(
+            shown[0], shown[1],
+            "{change:?}: the delivery's order in neither"
+        );
+        assert_eq!(
+            shown[0],
+            todos_at_once_volatile(change, false).await?,
+            "{change:?}: the volatile provider's order"
+        );
+    }
+    Ok(())
+}
+
 /// Creating a layer that is one already creates nothing, sent twice or
 /// named for Base, whose name is empty: no second position, no move in the
 /// sidebar.
