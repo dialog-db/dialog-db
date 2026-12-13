@@ -994,6 +994,18 @@ fn claimed(written: &[Member], relations: &Relations) -> Vec<(String, Type, bool
                     }
                 }
             }
+            // An entry of a keyed collection, `{?k ?b}`: its key is of the
+            // collection's key type, a position a text.
+            (Syntax::Map(entries), Type::Keyed { key, value: kind }) => {
+                if let [(at, value)] = entries.as_slice() {
+                    let word = match key.as_str() {
+                        super::claim::POSITION => "text",
+                        word => word,
+                    };
+                    bind(at, &Type::Word(word.into()), optional, known);
+                    bind(value, kind, optional, known);
+                }
+            }
             _ => {}
         }
     }

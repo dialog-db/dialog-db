@@ -1367,7 +1367,8 @@ fn title_where_typed(domain: &str, kind: Option<&str>) -> Json {
 /// command binding it to text naming the state layer, or to a number,
 /// lands: the firing is the data's, so it is set aside, with
 /// `HeadLayerNotEntity` its reason under `dialog.rule/set-aside`, and
-/// the state layer and the primary hold no title.
+/// the state layer and the primary hold no title. Each commit's report
+/// of the rule replaces the one before.
 async fn title_in_a_layer_no_entity_names<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1413,7 +1414,12 @@ async fn title_in_a_layer_no_entity_names<S: PeerSpace>(
         .await?;
     branch.refresh(session).await?;
     let stack = branch.stack().perform(session).await?;
-    for (at, count) in [(text("session:state"), 1), (Value::UnsignedInt(7), 2)] {
+    // Each commit's report replaces the last one's: the rule keeps one
+    // report per reason, the latest commit's.
+    for (at, said) in [
+        (text("session:state"), "session:state"),
+        (Value::UnsignedInt(7), "UnsignedInt(7)"),
+    ] {
         stack
             .invoke(command(
                 domain,
@@ -1426,11 +1432,11 @@ async fn title_in_a_layer_no_entity_names<S: PeerSpace>(
             .perform(session)
             .await?;
         let reasons = set_aside(&stack, &entity)?;
-        assert_eq!(reasons.len(), count, "{at:?}: {reasons:?}");
+        assert_eq!(reasons.len(), 1, "{at:?}: {reasons:?}");
         assert!(
-            reasons.iter().all(
-                |reason| reason.contains("task/title") && reason.contains("which is no entity")
-            ),
+            reasons.iter().all(|reason| reason.contains("task/title")
+                && reason.contains(said)
+                && reason.contains("which is no entity")),
             "{at:?}: {reasons:?}"
         );
         assert_eq!(

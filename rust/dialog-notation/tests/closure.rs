@@ -198,42 +198,17 @@ fn it_refuses_a_constant_of_another_type_than_its_variable() -> Result<()> {
     Ok(())
 }
 
-/// The identity of the rule a select of `query` installs, the query
-/// defined as `definition` beside `SIZES`.
-fn query_identity(definition: &str) -> Result<String> {
-    let checked = check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
-        &format!("{SIZES}\n{definition}\n(select (thing/small ?x is: ?n display: :tui))"),
-    );
-    anyhow::ensure!(
-        checked.refusals().next().is_none(),
-        "{:?}",
-        checked.diagnostics()
-    );
-    let rules: Vec<String> = checked
-        .steps()
-        .iter()
-        .flat_map(|step| match step {
-            Step::Select(selection) => selection
-                .queries
-                .iter()
-                .filter_map(|query| query.rule.as_ref().map(|rule| rule.this().to_string()))
-                .collect(),
-            Step::Query(query) => query
-                .rule
-                .iter()
-                .map(|rule| rule.this().to_string())
-                .collect(),
-            _ => Vec::new(),
-        })
-        .collect();
-    anyhow::ensure!(rules.len() == 1, "one rule: {rules:?}");
-    Ok(rules[0].clone())
+/// The identity of the rule the concept `definition` compiles to, beside
+/// `SIZES` and the claim of a thing's size.
+fn concept_identity(definition: &str) -> Result<String> {
+    identity(&format!(
+        "(claim (:thing/size integer) :xyz.thing/size)\n{definition}"
+    ))
 }
 
 /// Two definitions that differ only by a redundant chain lower to the
 /// same engine rule: its entity, `this`, is one, for a rule and for a
-/// query a select installs.
+/// concept.
 #[dialog_common::test]
 fn it_installs_one_rule_of_definitions_apart_only_by_a_redundant_chain() -> Result<()> {
     assert_eq!(
@@ -243,29 +218,29 @@ fn it_installs_one_rule_of_definitions_apart_only_by_a_redundant_chain() -> Resu
             "(== ?d is: ?e) (== ?e is: ?f) (== :tui is: ?f)"
         ))?
     );
-    let query = |head: &str, body: &str| {
+    let concept = |display: &str, body: &str| {
         format!(
-            "(query (thing/small ?x is: ?n {head})
-               (xyz.thing/size of: ?x is: ?n as: :integer cardinality: :one)
-               (< ?n : 10)
+            "(concept (?x :thing/small {{:display {display} :size ?n}})
+               (?x :thing/size ?n)
+               (?n < 10)
                {body})"
         )
     };
-    let plain = query_identity(&query("display: :tui", ""))?;
-    for (head, body) in [
-        ("display: ?d", "(== ?d is: :tui)"),
-        ("display: ?d", "(== ?d is: ?e) (== :tui is: ?e)"),
-        ("display: :tui", "(== ?m is: ?n) (< ?m : 20)"),
+    let plain = concept_identity(&concept(":tui", ""))?;
+    for (display, body) in [
+        ("?d", "(?d = :tui)"),
+        ("?d", "(?d = ?e) (:tui = ?e)"),
+        (":tui", "(?m = ?n) (?m < 20)"),
     ] {
-        let chained = query_identity(&query(head, body))?;
+        let chained = concept_identity(&concept(display, body))?;
         if body.contains("?m") {
             assert_eq!(
                 chained,
-                query_identity(&query("display: :tui", "(< ?n : 20)"))?,
+                concept_identity(&concept(":tui", "(?n < 20)"))?,
                 "{body}"
             );
         } else {
-            assert_eq!(chained, plain, "{head} {body}");
+            assert_eq!(chained, plain, "{display} {body}");
         }
     }
     Ok(())

@@ -691,11 +691,12 @@ pub enum Error {
     #[error("{0} is a relation no claim declares; {1} is declared: write {1}")]
     Misnamed(String, String),
     /// Two definitions of a concept that infers its claim whose heads
-    /// give different members: the first head, the second, and the
-    /// concept's name.
+    /// give different members, or one member two types, in one document
+    /// or the second in a later one: the first head (or the claim the
+    /// earlier document inferred), the second, and the concept's name.
     #[error(
         "{0} and {1} define {2} with different members: every definition of a concept gives the \
-         record of its head the same members"
+         record of its head the same members, each of one type"
     )]
     Unlike(String, String, String),
     /// A handler that sends a command's required field from a variable

@@ -61,6 +61,89 @@ What this changes for you:
 
 Why: keeping a select standing is a kept capability, and `Selection` goes with `query`; a refusal names what to write.
 
+### Replicas that write a durable layer apart converge on it as they converge on the primary
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` §2 L0 ("Two replicas that write one memory layer apart").
+
+When a sync's pull leaves the primary pointing a durable layer, `memory:<name>`, at two revisions (two replicas each wrote it before either saw the other), the two are now merged as a branch pull merges two heads: through the same integrate and the same two-parent merge record (`pull.rs` `integrate`, `record_merge`), from the empty tree, since a layer keeps no sync base. Before, this replica's writes since the two met were replayed onto the other's tree as new writes. Every claim now keeps the version that wrote it, so a contested single-valued cell elects what the cardinality-one election picks of the claims written, by edition and then the tie-break, on every replica and whatever the sync order; and the merged revision descends from both sides, so a later round leaves it as it is.
+
+What this changes for you:
+
+- The value a layer's single-valued cell holds after two replicas wrote it apart is the one `last` elects of the two claims, not the one of the replica that synced second. `it_merges_a_durable_layer_two_replicas_moved` now expects the elected value.
+- Two or three replicas that sync in any order, one at a time or all pulling each other at once round after round, end with the layer at one revision (one revision entity, one tree) reading the same values, and stay there. Before, replicas that pulled each other at once each replayed their own writes and ended on different trees electing different values each round, and three replicas syncing in turn could lose a replica's writes (a note `a` wrote was gone from every replica after `a, b, c, a, b`).
+- A pull that leaves the pointer naming one revision through two claims (two replicas that both moved it there) writes nothing. Before, it retracted both and wrote the pointer again, which made each round of a mutual sync commit to the primary.
+- Revisions that are rival merges of one history (every revision one holds that another has not seen is a merge) are not merged again: the greatest version stands, which every replica chooses alike. This is the branch pull's rival-merge rule for any number of sides and merges.
+
+Why: a layer the maintainer declares durable is synced data, and data two replicas wrote must converge as the primary's does: "layers should converge or we have a problem that declaration doesn't solve".
+
+#### Compatibility and migration
+
+- Nothing new is stored. A merged layer revision is the shape the primary's merges have always had: a revision record naming two parents, in the layer's tree, with the context region beside it. This release and v0.5.0 read a pointer to one with the same read (`durable.rs` `revision_of`, which takes any verified record whatever its parents). A layer an older release merged by replay holds ordinary single-parent revisions and is read and merged as before; its earlier replayed claims keep the versions the replay gave them. A v0.5.0 replica that meets a merged revision merges by replay as it did, so a replica of each release syncing one layer agree on the facts but may elect another value in a cell both wrote until the older one upgrades. Nothing has to be run.
+
+### A reorderable set keeps each member's place as an attribute of the member; a keyed spread orders by it
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (§3, "Lists and reorderable sets"; calls table, 2026-12-13, maintainer).
+
+A positional relation, `:rel* {position entity}`, is an ordered list: a member may stand at several positions and nothing dedupes. A small set a person reorders is an ordinary starred relation of its members, each holding its position as an unstarred attribute, so a move is one write of that attribute and two replicas that move one member at once leave it at one position, the one the ordinary election keeps. A view orders such a set with the keyed spread: `[:ul ... {?at ROW}]` over `(?l :todo/item* ?t) (?t :todo/position ?at)`.
+
+What this changes for you:
+
+- A keyed spread whose rows no entry introduces may be keyed by a value one a subject the row's entity holds, an unstarred claim's value or a concept's one record; its rows stand in that value's order, and a write of it alone is a `move`. Where an entry introduces the rows its key is still the only one accepted. `ShapeError::Unkeyed` is raised for the rest (the row's entity itself, a value of a row above, a value the entity holds several of), and its message names the new remedy. Ordering by a title, `... {?title ROW}` over `(?t :todo/title ?title)`, was refused and is now accepted.
+- The layered todo fixture keeps its layers as `(claim (:sidebar/layer* entity :in :memory) :app.sidebar/layer)` with `:layer/position`, and its todos as `:todo/item*` with `:todo/position`, in place of the positional relations `:app.sidebar.layer` and `:app.todo.item`. Raising, lowering and a drop write the layer's position only; the `{:at (min ?at)}` rank and the rules that retracted every old position are gone, and `:layer/rank` is the position the layer holds. `(min ?x)` and `(max ?x)` stay, with their own tests.
+- A layer or a todo moved on two replicas at once shows once after sync, at the elected position, on both, whichever pulls first; it no longer stands at two positions shown at the lesser.
+- The todo list gains a drag to reorder (a todo dropped on another goes just above it; `:todo/drag-todo!`, `:todo/drop-todo!`, `:todo/drag-todo-end!`) and a Remove button (`:todo/remove!`, which takes the todo off the list and leaves what each layer holds of it).
+
+Why: a move that leaves a set's member at two positions is a defect of the set, and the election every read already applies gives one position without special handling in the engine.
+
+#### Compatibility and migration
+
+- Nothing dialog stores changes: this is a notation check that accepts more, and a fixture. A layered todo notebook kept by an earlier run of the example holds its layers' and todos' places in the old positional relations, which the fixture no longer reads, so its sidebar shows Base alone and its list is empty; start it with `TODO_FRESH=1`. No release shipped the example.
+
+### A rule on a branch with no stack never fails the commit; a rule keeps one set-aside report per reason, readable where the commit went
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` §2 L0 ("Where a set-aside is read") and §6 (calls table, 2026-12-13).
+
+On a branch with no stack, and through a snapshot, a rule whose head
+writes into `session:<name>`, `channel:<name>` or an undeclared
+`memory:<name>` no longer fails the commit that fires it. A bare branch
+holds the primary, its overlay as `session:` and the loopback
+`channel:`, and creates no other layer, so the firing is set aside whole
+and reported, as it is through a stack, and the commit lands. Every
+set-aside report is now read by a query of what the commit went through
+(a stack, a branch or a snapshot) in `session:`, and a rule keeps one
+report per reason instead of gaining one a commit.
+
+What this changes for you:
+
+- `CommitError::UnboundLayer` is no longer raised on a branch with no
+  stack for a rule's head into `session:<name>` or `channel:<name>`. The
+  commit lands, and `Branch::overlay()` (read as `session:` by
+  `Branch::query`) holds `dialog.rule/set-aside` of the rule. A write the
+  commit stages itself into such a layer, or into an undeclared
+  `memory:<name>`, is still refused with `UnboundLayer`.
+- A snapshot commit's rule head into any layer but the primary and
+  `session:` is set aside and reported in `Snapshot::overlay()`. Before,
+  it was dropped with no report.
+- A commit that sets a rule aside replaces that rule's earlier reports
+  with its own: the same bad rule firing over many commits leaves one
+  row per reason, not one a commit. A later commit in which the rule
+  lands leaves the report as it was. A report lives as long as the
+  session store holding it and is never synced.
+- A snapshot commit no longer returns an error after it landed because
+  its report could not be applied: the report is applied once the
+  commit has landed, and a failure (none is possible today) is logged.
+
+Why: what a rule derives never fails the commit that fires it, and a
+rule a peer wrote must not stop a bare branch committing
+(`.claude/rules/design-principles.md`). Setting data aside is visible
+only if the report can be read, and a report that grows with every
+commit is a leak.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes: the report lives in a session store
+  only, as before, and nothing is rewritten on upgrade.
+
 ### A batch can undo the merges it noted, and a commit no longer copies its writes for a round-bound restart
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025).
@@ -279,6 +362,8 @@ Why: a native drag needs `preventDefault` on `dragover`, which fires many times 
 - Wire version 3 to 4: nothing a replica stores changes. A page must load the applier served with this release (`dialog_html::wire::APPLIER`); one that kept the version 3 applier refuses the stream at its `Begin` and draws nothing until it loads the new one.
 
 ### The layered todo orders its layers and todos on positional relations
+
+Superseded by "A reorderable set keeps each member's place as an attribute of the member" above: the fixture now keeps both as reorderable sets.
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (Milestone 1.5, item 7; calls table, 2026-12-13).
 
@@ -605,11 +690,12 @@ What this changes for you:
   no schema declared, which now makes the layer when it goes through a
   stack.
 - Still refused with `UnboundLayer`, and nothing of the commit written:
-  a `memory:<name>` the schema does not declare, and, through a branch
-  with no stack, a write into `session:<name>` or `channel:<name>`,
-  whether staged with `.at(..)` or written by a rule's head as the
-  commit fires it. A branch alone holds `session:`, its overlay, and the
-  loopback `channel:`, and no other session layer or channel.
+  a write the commit stages with `.at(..)` into a `memory:<name>` the
+  schema does not declare, and, through a branch with no stack, into
+  `session:<name>` or `channel:<name>`. A branch alone holds `session:`,
+  its overlay, and the loopback `channel:`, and no other session layer
+  or channel. A rule's head into one of these is set aside and
+  reported instead, and the commit lands.
 - A rule body written into a session layer or a channel is now judged as
   one written into the primary is: a body that is no rule is refused
   with `CommitError::InvalidRule`, and one naming a layer under no scheme
@@ -789,7 +875,7 @@ What this changes for you:
 - New: `CommitError::HeadKeyNotText`, the reason given for an entry keyed by a value of no text type. It replaces a `CommitError::Induction` message.
 - A commit whose rules do not settle within the round bound no longer fails with `CommitError::InductionDivergence` when the rules were installed by an earlier commit, this replica's or a peer's. The rules still deriving in the last round are set aside, their firings whole in every round, and the commit runs its rules again without them, so it lands with what it staged and what the other rules derived. A commit that installs a rule itself, and that rule does not settle, is still refused with `CommitError::InductionDivergence`.
 - A `dialog.layer/type` a durable layer's tree holds as data, which a peer's pointer can bring, is now reported by `Stack::set_aside`, naming the layer it was found in. Before, nothing read or reported it. It is still read by nothing: a stack declares its layers in the primary alone.
-- New: the attribute `dialog.rule/set-aside`, written into `session:` (the stack's own layer, or a bare branch's `Branch::overlay()`), of the rule, valued with why. It is not synced and does not outlive the session. A snapshot commit reports into the snapshot's own session overlay, `Snapshot::overlay()`.
+- New: the attribute `dialog.rule/set-aside`, written into `session:` (the stack's own layer, or a bare branch's `Branch::overlay()`), of the rule, valued with why. It is not synced and does not outlive the session. A snapshot commit reports into the snapshot's own session overlay, `Snapshot::overlay()`. A rule keeps one report per reason, replaced by the next commit that sets it aside.
 
 Why: data a replica did not write never makes its commits fail (`.claude/rules/design-principles.md`). Whether a derivation can be placed is the data's, not the rule's, so it cannot be refused where the rule is written. It is set aside and reported, following the rule-quarantine model.
 

@@ -1,9 +1,8 @@
-//! Queries and pages of the todo list in the agreed spelling
+//! Concepts and pages of the todo list in the agreed spelling
 //! (`design/relations/haiku/guide.md`, "Queries", "Pages"): a count of
-//! the rows a query's premises match, a field gathered into a set, a
+//! what a concept's premises match, a field gathered into a set, a
 //! member that may be missing, and a page, a view of a subject whose
-//! markup holds a handler. A query has no primitive form: it is asked by
-//! the analyzer's query machinery. A page is kept as the shape of its
+//! markup holds a handler. A page is kept as the shape of its
 //! value: a select of it answers the fold of its subscription, and its
 //! handler, drawn by `dialog-html` and fired, gives back the command it
 //! sends.
@@ -65,21 +64,21 @@ async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
     Ok(found)
 }
 
-/// `(?count count ?todo)`: how many todos of a list are still to do,
-/// folded by Dialog-DB, before and after one is completed.
+/// `{:count (count ?todo)}`: how many todos of a list are still to do,
+/// before and after one is completed.
 #[dialog_common::test]
 async fn it_counts_the_todos_of_a_list_still_to_do() -> Result<()> {
     let mut notebook = todos().await?;
     assert_eq!(
         rows(&mut notebook, "(select (?l :list/remaining ?n))").await?,
-        ["(list/remaining list:home is: 2)"]
+        ["(concept.list list:home remaining: {:count 2})"]
     );
     notebook
         .submit(&format!("(:todo/complete {{:todo {MILK}}})"))
         .await?;
     assert_eq!(
         rows(&mut notebook, "(select (?l :list/remaining ?n))").await?,
-        ["(list/remaining list:home is: 1)"]
+        ["(concept.list list:home remaining: {:count 1})"]
     );
     notebook
         .submit(&format!("(:todo/complete {{:todo {PLUMBER}}})"))
@@ -87,7 +86,7 @@ async fn it_counts_the_todos_of_a_list_still_to_do() -> Result<()> {
     // A list with nothing left to do still has its count.
     assert_eq!(
         rows(&mut notebook, "(select (?l :list/remaining ?n))").await?,
-        ["(list/remaining list:home is: 0)"]
+        ["(concept.list list:home remaining: {:count 0})"]
     );
     Ok(())
 }
@@ -99,16 +98,21 @@ async fn it_gathers_the_tags_of_a_todo_into_a_set() -> Result<()> {
     let mut notebook = todos().await?;
     notebook
         .submit(&format!(
-            r#"(query (?todo :todo/tagged {{:title ?title :tags (distinct ?tags)}})
-                 (?todo :todo/title ?title :todo/tag* (distinct ?tags)))
+            r#"(concept (?todo :todo/tagged {{:title ?title :tags (distinct ?tags)}})
+                 (?todo :todo/title ?title)
+                 (?todo :todo/tag* ?tags))
                ({MILK} :todo/tag* "dairy" :todo/tag* "cold")"#
         ))
         .await?;
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/tagged ?c))").await?,
         [
-            format!(r#"(todo/tagged {MILK} is: {{:title "Buy milk" :tags #{{"cold" "dairy"}}}})"#),
-            format!(r#"(todo/tagged {PLUMBER} is: {{:title "Call the plumber" :tags #{{}}}})"#),
+            format!(
+                r#"(concept.todo {MILK} tagged: {{:title "Buy milk" :tags #{{"cold" "dairy"}}}})"#
+            ),
+            format!(
+                r#"(concept.todo {PLUMBER} tagged: {{:title "Call the plumber" :tags #{{}}}})"#
+            ),
         ]
     );
     Ok(())
@@ -122,7 +126,7 @@ async fn it_answers_a_record_whose_member_may_be_missing() -> Result<()> {
     let mut notebook = todos().await?;
     notebook
         .submit(&format!(
-            r#"(query (?todo :todo/dated {{:title ?title :due (option ?due)}})
+            r#"(concept (?todo :todo/dated {{:title ?title :due (option ?due)}})
                  (?todo :todo/title ?title :todo/due (option ?due)))
                ({MILK} :todo/due "monday")"#
         ))
@@ -130,8 +134,8 @@ async fn it_answers_a_record_whose_member_may_be_missing() -> Result<()> {
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/dated ?c))").await?,
         [
-            format!(r#"(todo/dated {MILK} is: {{:title "Buy milk" :due "monday"}})"#),
-            format!(r#"(todo/dated {PLUMBER} is: {{:title "Call the plumber"}})"#),
+            format!(r#"(concept.todo {MILK} dated: {{:due "monday" :title "Buy milk"}})"#),
+            format!(r#"(concept.todo {PLUMBER} dated: {{:title "Call the plumber"}})"#),
         ]
     );
     Ok(())
@@ -154,22 +158,23 @@ async fn it_answers_the_card_with_and_without_a_due_date() -> Result<()> {
         rows(&mut notebook, "(select (?t :todo/card ?c))").await?,
         [
             format!(
-                r#"(todo/card {MILK} is: {{:title "Buy milk" :status :todo :due "monday" :tags #{{"dairy"}}}})"#
+                r#"(concept.todo {MILK} card: {{:title "Buy milk" :status :todo :due "monday" :tags #{{"dairy"}}}})"#
             ),
             format!(
-                r#"(todo/card {PLUMBER} is: {{:title "Call the plumber" :status :todo :tags #{{}}}})"#
+                r#"(concept.todo {PLUMBER} card: {{:title "Call the plumber" :status :todo :tags #{{}}}})"#
             ),
         ]
     );
     Ok(())
 }
 
-/// A use of a query names the members it wants and the record holds the
-/// others: asked by fewer members than its answer has, a query answers
-/// every row, each with the members asked. A member asked that a row
-/// leaves out, the due date of a todo with none, has no row.
+/// A read of a concept names the members it wants and the record holds
+/// the others: asked by fewer members than its answer has, a concept
+/// answers every subject, each with the members asked. A member asked
+/// that an answer leaves out, the due date of a todo with none, has no
+/// answer.
 #[dialog_common::test]
-async fn it_answers_a_query_asked_by_fewer_members_than_its_record_holds() -> Result<()> {
+async fn it_answers_a_concept_asked_by_fewer_members_than_its_record_holds() -> Result<()> {
     let mut notebook = todos().await?;
     notebook
         .submit(&format!(r#"({MILK} :todo/due "monday")"#))
@@ -177,37 +182,41 @@ async fn it_answers_a_query_asked_by_fewer_members_than_its_record_holds() -> Re
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/card {:title ?x}))").await?,
         [
-            format!(r#"(todo/card {MILK} is: {{:title "Buy milk"}})"#),
-            format!(r#"(todo/card {PLUMBER} is: {{:title "Call the plumber"}})"#),
+            format!(r#"(concept.todo {MILK} card: {{:title "Buy milk"}})"#),
+            format!(r#"(concept.todo {PLUMBER} card: {{:title "Call the plumber"}})"#),
         ]
     );
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/card {:due ?d}))").await?,
-        [format!(r#"(todo/card {MILK} is: {{:due "monday"}})"#)]
+        [format!(r#"(concept.todo {MILK} card: {{:due "monday"}})"#)]
     );
     assert_eq!(
         rows(
             &mut notebook,
-            "(select (?l :list/entry {:todo ?t :title ?x}))"
+            "(select (?l :list/entry* {:todo ?t :title ?x}))"
         )
         .await?,
         [
-            format!(r#"(list/entry list:home is: {{:todo {MILK} :title "Buy milk"}})"#),
-            format!(r#"(list/entry list:home is: {{:todo {PLUMBER} :title "Call the plumber"}})"#),
+            format!(
+                r#"(concept.list list:home entry: {{:position "a" :title "Buy milk" :todo {MILK}}})"#
+            ),
+            format!(
+                r#"(concept.list list:home entry: {{:position "b" :title "Call the plumber" :todo {PLUMBER}}})"#
+            ),
         ]
     );
-    // A query reading another by fewer members.
+    // A concept reading another by fewer members.
     notebook
         .submit(
-            "(query (?todo :todo/heading ?title)
+            "(concept (?todo :todo/heading ?title)
                (?todo :todo/card {:title ?title}))",
         )
         .await?;
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/heading ?x))").await?,
         [
-            format!(r#"(todo/heading {MILK} is: "Buy milk")"#),
-            format!(r#"(todo/heading {PLUMBER} is: "Call the plumber")"#),
+            format!(r#"(concept.todo {MILK} heading: "Buy milk")"#),
+            format!(r#"(concept.todo {PLUMBER} heading: "Call the plumber")"#),
         ]
     );
     Ok(())
@@ -286,7 +295,7 @@ async fn it_renders_a_page_and_completes_its_todo_through_the_handler() -> Resul
     );
     assert_eq!(
         rows(&mut notebook, "(select (?l :list/remaining ?n))").await?,
-        ["(list/remaining list:home is: 1)"]
+        ["(concept.list list:home remaining: {:count 1})"]
     );
     Ok(())
 }
@@ -331,8 +340,7 @@ fn list_page(list: &str, name: &str, todos: &[(&str, &str)]) -> String {
 /// by position. A todo put at a position between the others is shown
 /// between them, though its title sorts after both; one row per todo.
 /// How many are still to do, which the page shows no count of (a view
-/// reads no query, and a rule counts nothing yet), is the list's
-/// `:list/remaining`.
+/// reads no concept's count), is the list's `:list/remaining`.
 #[dialog_common::test]
 async fn it_asks_the_list_page_its_rows_in_position_order() -> Result<()> {
     let mut notebook = todos().await?;
@@ -346,7 +354,7 @@ async fn it_asks_the_list_page_its_rows_in_position_order() -> Result<()> {
     );
     assert_eq!(
         rows(&mut notebook, "(select (?l :list/remaining ?n))").await?,
-        ["(list/remaining list:home is: 2)"]
+        ["(concept.list list:home remaining: {:count 2})"]
     );
     notebook
         .submit(r#"(:todo/create {:list list:home :title "Water the plants" :position "aa"})"#)
@@ -372,7 +380,7 @@ async fn it_asks_the_list_page_its_rows_in_position_order() -> Result<()> {
     );
     assert_eq!(
         rows(&mut notebook, "(select (?l :list/remaining ?n))").await?,
-        ["(list/remaining list:home is: 3)"]
+        ["(concept.list list:home remaining: {:count 3})"]
     );
     Ok(())
 }
@@ -392,7 +400,7 @@ async fn it_omits_a_repeat_with_no_row() -> Result<()> {
     );
     assert_eq!(
         rows(&mut notebook, "(select (?l :list/remaining ?n))").await?,
-        ["(list/remaining list:home is: 2)"]
+        ["(concept.list list:home remaining: {:count 2})"]
     );
     let mut analyzer = analyzer()?;
     let checked = check(

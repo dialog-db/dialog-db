@@ -26,11 +26,13 @@ pub use transact::Transact;
 
 use crate::Channel;
 use crate::Commit;
-use crate::placement::{Observed, channel_layer, is_layer, layer_type_attr, session_layer};
+use crate::placement::{
+    Observed, channel_layer, is_layer, layer_type_attr, own_layer_only, session_layer,
+};
 use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::session::{Composite, shared_metadata};
 use crate::repository::source::{Live, View};
-use crate::rules::error::{refuse_invalid_rules, set_aside_attr};
+use crate::rules::error::{Held, refuse_invalid_rules, set_aside_report};
 use crate::rules::{SharedRuleCache, TriggerFootprint, is_rule_attribute, on_attr, reads_attr};
 pub(crate) use crate::stack::durable::DurableLayer;
 use crate::stack::durable::{Durables, Pinned};
@@ -40,7 +42,7 @@ use crate::{Branch, CommitError, Ephemeral, PublishError, RemoteSite, Revision, 
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::{Cardinality, Changes, Entity, Statement, Update, Value};
+use dialog_corpus::{Changes, Entity, Statement};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import, Put};
 use dialog_effects::authority::{Attest, Identify};
@@ -509,9 +511,22 @@ impl TransactionCommit<&Snapshot> {
         // [`TransactionBatch::induced`] alone.
         // What a rule derived that a commit would refuse is set aside, and
         // reported in the snapshot's session overlay, its `session:`, once
-        // the commit lands: `dialog.rule/set-aside` of the rule, why.
-        let (_, _, _, aside) =
-            induce::induce(&view, &composite, &mut changes, self.transients, None, env).await?;
+        // the commit lands: `dialog.rule/set-aside` of the rule, why. A
+        // snapshot holds what a branch alone does, the primary and its
+        // overlay as `session:`: a head into any other layer is set aside.
+        let held = Held {
+            layers: own_layer_only(),
+            creates: false,
+        };
+        let (_, _, _, aside) = induce::induce(
+            &view,
+            &composite,
+            &mut changes,
+            self.transients,
+            Some(held),
+            env,
+        )
+        .await?;
         // A rule body a rule's firing retracted is withdrawn as one the
         // commit retracts itself, and the index facts are settled under
         // every entity a body is retracted from, once every write is in.
@@ -556,17 +571,15 @@ impl TransactionCommit<&Snapshot> {
         if !touches_rule_facts {
             rule_cache.carry_rules_root(Some(*previous.tree.hash()), Some(*revision.tree.hash()));
         }
+        // The commit has landed: its report never fails it. Applying a
+        // report, which writes no asset and no layer declaration, cannot
+        // fail today; were it to, the failure is logged and the revision
+        // returned.
         if !aside.is_empty() {
-            let mut report = Changes::new();
-            for (rule, reason) in aside {
-                report.associate(
-                    set_aside_attr(),
-                    rule,
-                    Value::String(reason),
-                    Cardinality::Many,
-                );
+            let report = set_aside_report(aside, snapshot.overlay());
+            if let Err(error) = snapshot.overlay().apply(report) {
+                tracing::warn!(%error, "a snapshot commit's set-aside report was not applied");
             }
-            snapshot.overlay().apply(report)?;
         }
         Ok(revision)
     }

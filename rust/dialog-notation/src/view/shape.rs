@@ -181,12 +181,14 @@ pub enum ShapeError {
     Ordered(String),
     /// A keyed spread, `... {?at ROW}`, whose key is not the key of the
     /// entry of the keyed collection or positional relation that
-    /// introduces its rows.
+    /// introduces its rows, nor, where no entry introduces them, a value
+    /// one a subject the row reads of its own entity.
     #[error(
         "{0}: its rows stand in the order of the key of the keyed collection or positional \
-         relation whose entry introduces them, and ?{1} is not that key: write the entry's key, \
-         as in `(?l :list/item* {{?at ?t}})` read by `... {{?at ROW}}`, or a set, `... #{{ROW}}`, \
-         where no entry orders the rows"
+         relation whose entry introduces them, or where none does, of a value one a subject the \
+         row reads of its own entity, and ?{1} is neither: write the entry's key, as in \
+         `(?l :list/item* {{?at ?t}})` read by `... {{?at ROW}}`, a value of the row's entity, as \
+         in `(?t :todo/position ?at)`, or a set, `... #{{ROW}}`"
     )]
     Unkeyed(String, String),
     /// A repeat no premise but its row names.
@@ -1004,6 +1006,29 @@ impl Shaped {
             && self.premises == other.premises
     }
 
+    /// The premises of the parts it gathers whose holes `asked` does
+    /// not take, and of every part below one: what a read that leaves
+    /// a gathered field out does not read.
+    fn unasked(&self, asked: &dyn Fn(&str) -> bool) -> Vec<Syntax> {
+        let mut left: Vec<usize> = self
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| {
+                part.gather.is_some()
+                    && !part.holes.iter().any(|hole| asked(hole))
+                    && !matches!(&part.row, Shape::Hole(of) if asked(of))
+            })
+            .map(|(at, _)| at)
+            .collect();
+        let mut premises = Vec::new();
+        while let Some(at) = left.pop() {
+            premises.extend(self.parts[at].premises.iter().cloned());
+            left.extend(self.parts[at].children.iter().copied());
+        }
+        premises
+    }
+
     /// The rule `name` of `subject` whose value is `value`, over
     /// `premises`, each as the engine reads one. `functional` says of a
     /// relation read `(:many …)`, a concept or a claim of a record,
@@ -1616,17 +1641,29 @@ pub(crate) fn called(
             .enumerate()
             .any(|(other, premise)| other != at && names(premise).contains(name))
     };
+    // A variable another premise reads, that no other read of a shaped
+    // rule reads: a call binding it to one of the callee's variables
+    // may stand for it there too, `(?title != "x")` beside the call.
+    let filtered_elsewhere = |at: usize, name: &String| {
+        premises.iter().enumerate().all(|(other, premise)| {
+            other == at || !names(premise).contains(name) || reads(premise, shapes).is_none()
+        })
+    };
     let mut value = value.clone();
     let mut kept = Vec::new();
+    let mut plain: BTreeMap<String, Syntax> = BTreeMap::new();
     let mut calls = 0;
     for (at, premise) in premises.iter().enumerate() {
         let call = read_of(premise).and_then(|(relation, subject, term)| {
             let callee = shapes.get(&relation)?;
             let placed = names(term);
-            let whole = !placed.is_empty()
-                && placed
-                    .iter()
-                    .all(|name| shown.contains(name) && !read_elsewhere(at, name));
+            // A record asked by constants alone, `{:name "Home"}`, is a
+            // call too: its subject or nothing.
+            let whole = (!placed.is_empty() || matches!(term, Syntax::Map(_)))
+                && placed.iter().all(|name| {
+                    (shown.contains(name) && !read_elsewhere(at, name))
+                        || (read_elsewhere(at, name) && filtered_elsewhere(at, name))
+                });
             whole.then_some((callee, subject, term))
         });
         let Some((callee, subject, term)) = call else {
@@ -1656,22 +1693,68 @@ pub(crate) fn called(
             constant if constant == subject => {}
             _ => return Err(refused()),
         }
+        // A field the read gives as a constant, `{:status :todo}`, where
+        // the callee holds a variable of its own: that variable is the
+        // constant throughout the call.
+        if let (Syntax::Map(asked), Syntax::Map(held)) = (term, &callee.value) {
+            for (key, asked) in asked {
+                let asked = crate::phase::typed(asked).map_or(asked, |(_, inner)| inner);
+                if let (Syntax::Constant(_), Some((_, Syntax::Variable(name)))) =
+                    (asked, held.iter().find(|(held, _)| held == key))
+                {
+                    renamed.insert(name.clone(), asked.clone());
+                }
+            }
+        }
         let given = filled(&callee.value, &renamed);
         let mut bound = BTreeMap::new();
         if !bind(term, &given, &mut bound) {
             return Err(refused());
         }
+        // A variable another premise reads stands there for what the
+        // callee binds it to, which must be one value of its row: a
+        // gathered field read so filters by the shape, and the read is
+        // no call.
+        let elsewhere: Vec<(&String, &Syntax)> = bound
+            .iter()
+            .filter(|(name, _)| read_elsewhere(at, name))
+            .collect();
+        if elsewhere
+            .iter()
+            .any(|(_, held)| !matches!(held, Syntax::Variable(_) | Syntax::Constant(_)))
+        {
+            calls -= 1;
+            kept.push(premise.clone());
+            continue;
+        }
+        plain.extend(
+            elsewhere
+                .into_iter()
+                .map(|(name, held)| (name.clone(), held.clone())),
+        );
         value = filled(&value, &bound);
+        // A field the callee gathers, `{:tags (distinct ?t)}`, that the
+        // read does not ask is no condition on its subject: it holds
+        // zero rows or more. Its premises stay out, or the caller would
+        // answer only the subjects having one.
+        let asked: BTreeSet<String> = bound.values().flat_map(names).collect();
+        let unasked = callee.unasked(&|name| {
+            renamed
+                .get(name)
+                .is_some_and(|variable| names(variable).iter().any(|name| asked.contains(name)))
+        });
         kept.extend(
             callee
                 .premises
                 .iter()
+                .filter(|premise| !unasked.contains(premise))
                 .map(|premise| filled(premise, &renamed)),
         );
     }
     if calls == 0 && !repeats(&value) && !is_view(&value) {
         return Ok(None);
     }
+    let kept: Vec<Syntax> = kept.iter().map(|premise| filled(premise, &plain)).collect();
     // What is left of a read of a shaped rule filters by it, and nothing
     // of a shaped rule is stored to read.
     for premise in &kept {
@@ -2001,6 +2084,33 @@ fn free_layers(premises: &[Syntax], known: &BTreeSet<String>) -> BTreeSet<String
     layers
 }
 
+/// Whether `key` is the one value a read among `premises` gives of a
+/// subject that is a row's own and nothing above it fixes, the row's
+/// entity: `(?t :todo/position ?at)`, where `?t` tells the rows apart.
+/// Such a key orders the rows and tells none apart, since the row
+/// determines it.
+fn attributed(
+    key: &str,
+    premises: &[Syntax],
+    fixed: &BTreeSet<String>,
+    own: &dyn Fn(&String) -> bool,
+    functional: &dyn Fn(&str) -> bool,
+) -> bool {
+    premises.iter().any(|premise| {
+        let Some((_, Syntax::Variable(subject), term)) = read_parts(premise) else {
+            return false;
+        };
+        if !own(subject) || fixed.contains(subject) || names(term) != [key.to_string()] {
+            return false;
+        }
+        let mut known = fixed.clone();
+        known.insert(subject.clone());
+        fixes(premise, &known, functional)
+            .iter()
+            .any(|name| name == key)
+    })
+}
+
 /// The entry of a keyed collection or positional relation `premise`
 /// reads, `(?l :list/item {?k ?t})`: the variables of what it holds, `?t`,
 /// and of its key, `?k`.
@@ -2215,10 +2325,20 @@ fn assign(
         // of the entry that introduces its rows, and names that key; a
         // set, `... #{ROW}`, in the order of its rows' identity. Either
         // way the entry's key is no part of a row's identity: a member
-        // under two keys is one row.
+        // under two keys is one row. Where no entry introduces the rows,
+        // a keyed spread may stand in the order of a value the row reads
+        // of its own entity, one a subject, `(?t :todo/position ?at)`: a
+        // member of a reorderable set at the position it holds, which a
+        // write of that value alone moves.
         let order = match spread::parts(&written[at]).and_then(|(_, key)| key) {
             None => Vec::new(),
             Some(key) if keyed.as_slice() == [key.to_string()] => keyed.clone(),
+            Some(key)
+                if keyed.is_empty()
+                    && attributed(key, &parts[at].premises, &fixed, &own, functional) =>
+            {
+                vec![key.to_string()]
+            }
             Some(key) => {
                 return Err(ShapeError::Unkeyed(
                     spread::said(&written[at]),
@@ -3014,7 +3134,8 @@ mod tests {
 
     /// A keyed spread names the key of the entry that introduces its rows;
     /// any other variable is refused, and so is a key where no entry
-    /// introduces them.
+    /// introduces them that is no value the row reads of its own entity
+    /// (the row's entity itself here).
     #[test]
     fn it_refuses_a_keyed_spread_whose_key_is_no_entrys() {
         let premises = [
@@ -3038,6 +3159,62 @@ mod tests {
         .unwrap_err();
         assert!(
             matches!(&refused, ShapeError::Unkeyed(_, key) if key == "t"),
+            "{refused}"
+        );
+    }
+
+    /// Where no entry introduces the rows, a keyed spread stands in the
+    /// order of a value the row reads of its own entity, one a subject,
+    /// `(?t :todo/position ?p)`: a member of a reorderable set at the
+    /// position it holds. The key orders the rows and tells none apart.
+    #[test]
+    fn it_orders_rows_by_a_value_one_a_subject_their_entity_reads() {
+        let shaped = shaped_with(
+            "{:items [... {?p ?title}]}",
+            &[
+                "(board ?b name: (:one _))",
+                "(board ?b todo: (:many (:entity ?t)))",
+                "(todo ?t position: (:one ?p))",
+                "(todo ?t title: (:one ?title))",
+            ],
+            &|relation| relation == "todo/position" || relation == "todo/title",
+        )
+        .unwrap();
+        assert_eq!(shaped.parts[1].identity, ["t"]);
+        assert_eq!(shaped.parts[1].order, ["p"]);
+    }
+
+    /// A value the row's entity holds several of orders no rows: a
+    /// member would stand at each, so the key is refused as no entry's.
+    /// So is one read of an entity the row does not tell apart by.
+    #[test]
+    fn it_refuses_a_keyed_spread_by_a_value_its_row_holds_several_of() {
+        let refused = shaped(
+            "{:items [... {?p ?title}]}",
+            &[
+                "(board ?b name: (:one _))",
+                "(board ?b todo: (:many (:entity ?t)))",
+                "(todo ?t tag: (:many ?p))",
+                "(todo ?t title: (:one ?title))",
+            ],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&refused, ShapeError::Unkeyed(_, key) if key == "p"),
+            "{refused}"
+        );
+        let refused = shaped(
+            "{:items [... {?p ?title}]}",
+            &[
+                "(board ?b name: (:one _))",
+                "(board ?b position: (:one ?p))",
+                "(board ?b todo: (:many (:entity ?t)))",
+                "(todo ?t title: (:one ?title))",
+            ],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&refused, ShapeError::Unkeyed(_, key) if key == "p"),
             "{refused}"
         );
     }

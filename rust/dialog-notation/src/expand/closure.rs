@@ -17,7 +17,8 @@ use crate::syntax::{Parameters, Syntax};
 
 use super::{optional_fields, optional_only};
 
-/// The equality the notation writes, `(== ?a is: b)` or `(== ?a b)`.
+/// The equality the older spelling writes, `(== ?a is: b)` or `(== ?a
+/// b)`; the agreed spelling writes `(?a = b)`.
 const EQUAL: &str = "==";
 
 /// `head` and `body` closed over the body's equalities: each class of
@@ -191,13 +192,17 @@ fn typed(tree: &Syntax, variable: &str, declared: &mut Vec<String>) {
 /// The two sides of `premise` where it is an equality of the body's own,
 /// each a variable or a constant.
 fn equated(premise: &Syntax) -> Option<(&Syntax, &Syntax)> {
-    if premise.applies() != Some(EQUAL) {
-        return None;
-    }
-    let operand = premise.operand()?;
-    let (this, is) = match (operand.items.as_slice(), operand.terms.len()) {
-        ([this], 1) => (this, operand.terms.get("is")?),
-        ([this, is], 0) => (this, is),
+    let (this, is) = match crate::phase::formula_parts(premise) {
+        // The agreed spelling's equality, `(?a = b)`.
+        Some((this, "=", is)) => (this, is),
+        _ if premise.applies() == Some(EQUAL) => {
+            let operand = premise.operand()?;
+            match (operand.items.as_slice(), operand.terms.len()) {
+                ([this], 1) => (this, operand.terms.get("is")?),
+                ([this, is], 0) => (this, is),
+                _ => return None,
+            }
+        }
         _ => return None,
     };
     let simple = |side: &Syntax| matches!(side, Syntax::Variable(_) | Syntax::Constant(_));

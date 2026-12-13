@@ -1,9 +1,10 @@
 //! The forms over facts in the agreed spelling
 //! (`design/relations/haiku/guide.md`): `assert*` and `retract*`,
-//! attributes after a head, formulas and constraints, `concept` and
-//! `query` named in the spelling of a fact, keyed collections, and a
-//! relation named by a variable refused. And the whole of
-//! `tests/fixtures/haiku-todo.clj` run, as far as it is accepted.
+//! attributes after a head, formulas and constraints, `concept` named
+//! in the spelling of a fact, a concept reading another, keyed
+//! collections, and a relation named by a variable refused. And the
+//! whole of `tests/fixtures/haiku-todo.clj` run, as far as it is
+//! accepted.
 
 #![allow(deprecated)]
 
@@ -361,7 +362,8 @@ fn it_refuses_the_formulas_it_does_not_know() -> Result<()> {
 /// A concept named in the spelling of a fact derives into the claim
 /// declared for it, whose value is the record of its members, one value
 /// (the maintainer, 2026-12-06); a use of it names some of the members,
-/// and is answered the record.
+/// and is answered the record. Another concept reads it, a member
+/// given as a constant.
 #[dialog_common::test]
 async fn it_reads_a_concept_named_in_the_spelling_of_a_fact() -> Result<()> {
     let mut notebook = notebook().await?;
@@ -373,7 +375,7 @@ async fn it_reads_a_concept_named_in_the_spelling_of_a_fact() -> Result<()> {
                  (?item :grocery/name ?name :grocery/done ?done))
                (assert (item:1 :grocery/name "milk" :grocery/done false))
                (assert (item:2 :grocery/name "eggs" :grocery/done true))
-               (query (?item :grocery/open ?name)
+               (concept (?item :grocery/open ?name)
                  (?item :grocery/item {:name ?name :done false}))"#,
         )
         .await?;
@@ -387,16 +389,7 @@ async fn it_reads_a_concept_named_in_the_spelling_of_a_fact() -> Result<()> {
     );
     assert_eq!(
         rows(&mut notebook, "(select (?item :grocery/open ?name))").await?,
-        [r#"(grocery/open item:1 is: "milk")"#]
-    );
-    // A query computes its answer, and is not written.
-    let refused = refusals(
-        "(query (?item :grocery/open ?name) (?item :grocery/name ?name))
-         (assert (item:3 :grocery/open \"x\"))",
-    )?;
-    assert!(
-        matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("a query's answer is not written")),
-        "{refused:?}"
+        [r#"(concept.grocery item:1 open: "milk")"#]
     );
     // A claim is its name and its signature: a concept of a name a claim
     // has, with another value type, declares a second claim of that
@@ -491,7 +484,7 @@ fn accepted_forms() -> Result<String> {
 
 /// The todo list run on its own data: `:todo/add` makes a todo of each
 /// `:todo/create` invocation, under it, and puts it on the list, its
-/// queries answer, and its commands to mark a todo done and to rename
+/// concepts answer, and its commands to mark a todo done and to rename
 /// one take effect (`tests/commands.rs` follows each invocation).
 #[dialog_common::test]
 async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
@@ -523,22 +516,22 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/open {:title ?x}))").await?,
         [
-            format!(r#"(todo/open {MILK} is: {{:title "Buy milk"}})"#),
-            format!(r#"(todo/open {PLUMBER} is: {{:title "Call the plumber"}})"#),
+            format!(r#"(concept.todo {MILK} open: {{:title "Buy milk"}})"#),
+            format!(r#"(concept.todo {PLUMBER} open: {{:title "Call the plumber"}})"#),
         ]
     );
     assert_eq!(
         rows(
             &mut notebook,
-            "(select (?l :list/entry {:position ?p :todo ?t :title ?x}))"
+            "(select (?l :list/entry* {:position ?p :todo ?t :title ?x}))"
         )
         .await?,
         [
             format!(
-                r#"(list/entry list:home is: {{:position "a" :todo {MILK} :title "Buy milk"}})"#
+                r#"(concept.list list:home entry: {{:position "a" :title "Buy milk" :todo {MILK}}})"#
             ),
             format!(
-                r#"(list/entry list:home is: {{:position "b" :todo {PLUMBER} :title "Call the plumber"}})"#
+                r#"(concept.list list:home entry: {{:position "b" :title "Call the plumber" :todo {PLUMBER}}})"#
             ),
         ]
     );
@@ -551,8 +544,10 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
         )
         .await?,
         [
-            format!(r#"(todo/card {MILK} is: {{:title "Buy milk" :status :todo}})"#),
-            format!(r#"(todo/card {PLUMBER} is: {{:title "Call the plumber" :status :todo}})"#),
+            format!(r#"(concept.todo {MILK} card: {{:title "Buy milk" :status :todo}})"#),
+            format!(
+                r#"(concept.todo {PLUMBER} card: {{:title "Call the plumber" :status :todo}})"#
+            ),
         ]
     );
     // Marking the milk done takes it off what is open.
@@ -569,7 +564,7 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/open {:title ?x}))").await?,
         [format!(
-            r#"(todo/open {PLUMBER} is: {{:title "Call the plumber"}})"#
+            r#"(concept.todo {PLUMBER} open: {{:title "Call the plumber"}})"#
         )]
     );
     // Renaming is made under its invocation, as adding is.

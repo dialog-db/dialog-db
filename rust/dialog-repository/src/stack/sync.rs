@@ -80,12 +80,12 @@ impl Stack {
     /// moves, so a replica that goes offline after it reads every layer.
     /// When the pull merged two primaries that each moved a durable
     /// layer, the primary's pointer cells hold a claim of each, and
-    /// `last` would pick one: instead this replica's changes to the layer
-    /// since the two met are replayed onto the other's tree, as a branch
-    /// pull rebases local commits over pulled ones, our writes winning on
-    /// the cells they touch and theirs standing elsewhere, and the
-    /// primary is pointed at the merged tree alone, as a dispatch through
-    /// the stack. The push uploads the pointed trees before the primary's
+    /// `last` would pick one: instead the revisions they name are merged
+    /// as a branch pull merges two heads (see `durable::merge`), so every
+    /// replica, whatever order it syncs in, ends with the layer at one
+    /// revision electing in each cell what the cardinality-one election
+    /// picks of the claims written, and the primary is pointed at the
+    /// merged revision alone, as a dispatch through the stack. The push uploads the pointed trees before the primary's
     /// head, so a replica that pulls the head finds every tree it points
     /// at upstream.
     ///
@@ -121,8 +121,8 @@ impl SyncStack<'_> {
         let durables = stack.durables();
         let layers = durables.layers().to_vec();
         resolve(primary, env).await?;
-        // Where the primary pointed the layers before the pull: the
-        // changes of ours a merge replays are the ones since there.
+        // Where the primary pointed the layers before the pull: a merge
+        // integrates onto the tree this replica held there.
         let before = durables.resolve(primary.revision().as_ref(), env).await?;
         let head = primary.revision();
         if !primary.pulls().is_empty() {
