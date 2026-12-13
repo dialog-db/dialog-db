@@ -1586,6 +1586,18 @@ fn one(
     let mut term = term;
     while let Some((label, held, inner)) = wrapper(term) {
         match label {
+            // One entry, its key a constant and named: the entry is the
+            // attribute `<domain>/<key>`, read as its claim says, so a
+            // claim with no star holds one member a key.
+            "entry"
+                if inner.terms.get("by").and_then(Syntax::as_label) == Some("name")
+                    && inner
+                        .terms
+                        .get("key")
+                        .is_some_and(|key| matches!(key, Syntax::Constant(_))) =>
+            {
+                term = held;
+            }
             "entry" => return false,
             "one" | "max" | "min" => return true,
             "many" => return functional(relation),
