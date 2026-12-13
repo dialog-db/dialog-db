@@ -34,5 +34,10 @@ input[type=checkbox] { width: 1.1rem; height: 1.1rem; accent-color: #315740; cur
 .layer[draggable=true] { cursor: grab }
 .layer[data-dragging=true] { opacity: .5 }
 .layer[data-over=true] { box-shadow: 0 -2px 0 #315740 }
+/* While a layer is dragged, a row's children take no pointer, so the
+   pointer over any part of a row is over the row: `dragenter` and
+   `dragleave` fire once a row crossed, not for each child, and the mark
+   of the row under the pointer stays while it moves inside it. */
+.layer-list:has(.layer[data-dragging=true]) .layer > * { pointer-events: none }
 #refused { color: #96441d }
 @media(max-width: 700px) { .notebook > main { grid-template-columns: 1fr; gap: 1rem } .notebook > main, .notebook > header { padding: 1rem } .todo { flex-wrap: wrap } }
