@@ -14,6 +14,23 @@ says how to cut a release.
 
 ## Unreleased
 
+### A read does not bind its own layer, and an optional value binds none
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` §3 (a single-valued read `:in` a variable).
+
+A single-valued read `:in ?layer` must have its layer produced by another premise. A read is now checked against what the other premises produce, so it no longer counts as binding its own layer, and a value read as `(option ?r)`, which may be absent, produces nothing.
+
+What this changes for you:
+
+- `(?t :todo/route ?layer :in ?layer)` and `(?t :todo/route ?r :in ?layer) (?r = ?layer)` are refused at the check with `Error::EveryLayer`, as a free layer is. Both were accepted and read the route in every layer.
+- `(?t :todo/route (option ?r)) (?t :todo/status ?s :in ?r)` is refused with `Error::EveryLayer`; with a required read of `?r` beside it, it is accepted as before.
+
+Why: the layer is free until the read has run in it, so each of these ranged over every layer, one row a layer, the reading of an unstarred claim the check refuses.
+
+#### Compatibility and migration
+
+- Nothing stored changes. A document holding one of these reads is refused at its next check and has to bind the layer by another premise.
+
 ### Replicas that write a durable layer apart converge on it as they converge on the primary
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` §2 L0 ("Two replicas that write one memory layer apart").
