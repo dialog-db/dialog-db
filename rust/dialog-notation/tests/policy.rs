@@ -5,6 +5,7 @@
 //! accepted, whatever the display (`design/views/facets.md`).
 
 use anyhow::Result;
+use dialog_notation::view::shape::ShapeError;
 use dialog_notation::{Analyzer, Error, compile, compile_with, parse};
 
 #[cfg(target_arch = "wasm32")]
@@ -156,5 +157,58 @@ fn it_reads_a_view_under_its_display_where_it_is_laid_out() -> Result<()> {
         "{unchecked:?}"
     );
     assert!(compile_with(asked, &dialog_html::policies()).is_ok());
+    Ok(())
+}
+
+/// Markup a view binds through an equality premise, `(?h = [...])`, rather
+/// than writing it in its head, is read under the policy at the check,
+/// as markup in the head is: what the HTML renderer refuses as a way to
+/// script is refused with the same `ShapeError::Template` either way; an
+/// `:onclick` that holds a value rather than a send is refused as no
+/// handler; safe markup is accepted, and refused as unchecked where no
+/// policy is supplied.
+#[dialog_common::test]
+fn it_checks_markup_an_equality_binds_under_the_policy() -> Result<()> {
+    let document = |view: String| {
+        format!(
+            "(claim (:board/name text) :app.board/name)
+(claim (:board/page {{:html any}}) :app.board/page)
+{view}"
+        )
+    };
+    let bound = |template: &str| {
+        document(format!(
+            "(view (?b :board/page {{:html ?h}}) (?b :board/name ?n) (?h = {template}))"
+        ))
+    };
+    let inline = |template: &str| {
+        document(format!(
+            "(view (?b :board/page {{:html {template}}}) (?b :board/name ?n))"
+        ))
+    };
+    let checked = |mut analyzer: Analyzer, text: &str| {
+        dialog_notation::check(&mut analyzer, text)
+            .refusals()
+            .find_map(|diagnostic| diagnostic.refusal.clone())
+    };
+    for template in ["[:script ?n]", "[:a {:href ?n}]", "[:div {:style ?n}]"] {
+        let refused = checked(html()?, &bound(template));
+        assert!(
+            matches!(&refused, Some(Error::Shape(ShapeError::Template(_)))),
+            "{template}: {refused:?}"
+        );
+        assert_eq!(refused, checked(html()?, &inline(template)), "{template}");
+    }
+    let refused = checked(html()?, &bound("[:a {:onclick ?n}]"));
+    assert!(
+        matches!(&refused, Some(Error::Refused(said)) if said.contains("a handler is a send")),
+        "{refused:?}"
+    );
+    assert_eq!(checked(html()?, &bound("[:p ?n]")), None);
+    let unchecked = checked(Analyzer::new()?, &bound("[:p ?n]"));
+    assert!(
+        matches!(&unchecked, Some(Error::Unchecked(display)) if display == "ui"),
+        "{unchecked:?}"
+    );
     Ok(())
 }
