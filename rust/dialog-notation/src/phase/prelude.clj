@@ -213,46 +213,12 @@
          :assert #{(refusal ?head "is no head of a concept: it is one relation of one subject, `(?t :todo/card {:title ?x})`")}
          :name   :concept})
 
-; A view is the view whose head holds its markup (`syntax/view`), each
-; handler in it the event a page posts: one rule, whose value is kept as
-; its shape (`view/shape.rs`), whether it spreads rows, `... {?k X}` or
-; `... #{X}`, or not, and expanded by the rules below.
-(deduce {:when   #{(expand (view (?subject ?relation ?value)
-                             ... {?key ?attribute} ... ?premise))
-                   ({:head (?subject ?relation ?value) :body [... ?premise]}
-                    syntax/view
-                    {:head ?head :body [... ?rest]})}
-         :assert #{(syntax (view ?head ... {?key ?attribute} ... ?rest))}
-         :name   :markup})
+; A view is written with a display macro, `(view/html head premise…)`,
+; built into the analyzer: it checks the markup and the handlers of its
+; display and expands to a `concept` (`phase/view.rs`).
 
-; A view expands as a concept does: its markup is an `=` constraint
-; among its premises. What would set it apart, how a later view
-; succeeds an earlier one, is not built.
-(deduce {:when   #{(expand (view (?subject ?relation ?value)
-                             ... {?key ?attribute} ... ?premise))
-                   (:relation ?relation)}
-         :assert #{(syntax (all (claim (?relation ?value)
-                                  {:the ?relation :cardinality :many})
-                                (deduce {:when   #{... ?premise}
-                                         :assert #{(?subject ?relation ?value)}
-                                         :name   ?relation
-                                         ... {?key ?attribute}})))}
-         :name   :view})
-(deduce {:when   #{(expand (view (?subject ?relation ?value)
-                             ... {?key ?attribute} ... ?premise))
-                   (:keyword ?relation)}
-         :unless #{(:relation ?relation)}
-         :assert #{(syntax (deduce {:when   #{... ?premise}
-                                    :assert #{(?subject ?relation ?value)}
-                                    :name   ?relation
-                                    ... {?key ?attribute}}))}
-         :name   :view})
-(deduce {:when   #{(expand (view ?head ... _)) (:fact ?head)}
-         :assert #{(refusal ?head "is no head of a view: it is one relation of one subject, `(?item :grocery/row {:html ?view})`")}
-         :name   :view})
-
-; A concept's or a view's relation is a claim declared for it, or
-; written in full in its head: a `deduce` says no `:the`. (A key a form
+; A concept's relation is a claim declared for it, or written in full
+; in its head: a `deduce` says no `:the`. (A key a form
 ; leaves out matches a variable, so the test says it is there.)
 (deduce {:when   #{(expand (deduce {:the ?the ... _})) (:keyword ?the)}
          :assert #{(refusal ?the "follows `:the`, and a concept or a view says `:the` nowhere: its relation is a claim declared for it, or written in full in its head, `(?item :demo.grocery/item {…})`")}

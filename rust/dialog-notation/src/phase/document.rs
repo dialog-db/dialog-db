@@ -211,15 +211,46 @@ pub fn declare(trees: &[Syntax], relations: &mut Relations) -> Vec<(usize, Refus
     refused
 }
 
-/// Whether `tree` expands, by `rules`, through the rule of a concept or
-/// a view: what declares the claim it derives into, or is refused for
-/// having none.
+/// Whether `tree` expands, by `rules`, through the rule of a concept:
+/// what declares the claim it derives into, or is refused for having
+/// none. A display macro's view is one, once it is expanded.
 fn derives(tree: &Syntax, rules: &Rules) -> bool {
     // The steps up to a refusal, bounded as any expansion is.
     let (steps, _) = rules.walk(tree);
-    steps
-        .iter()
-        .any(|step| matches!(step.rule.as_str(), "concept" | "view"))
+    steps.iter().any(|step| step.rule == "concept")
+}
+
+/// A form a built-in macro expanded on the way from a tree: the macro,
+/// the form as it took it, and the way to that form in the tree as
+/// written, where it was written there and not made by a step before.
+type Macroed<'r> = (&'r dyn super::Macro, Syntax, Option<Path>);
+
+/// The forms of `tree` a built-in macro of `rules` expanded on its way
+/// ([`Macroed`]), and the refusal of a step on a way that goes through a
+/// macro.
+fn macroed<'r>(tree: &Syntax, rules: &'r Rules) -> (Vec<Macroed<'r>>, Option<Refusal>) {
+    let (steps, refused) = rules.walk(tree);
+    let mut found = Vec::new();
+    let mut before = tree.clone();
+    for (index, step) in steps.iter().enumerate() {
+        if let Some(expander) = rules.builtin(&step.rule) {
+            let site = node_at(&before, &step.path)
+                .cloned()
+                .unwrap_or_else(|| before.clone());
+            let written = (index == 0).then(|| step.path.clone());
+            found.push((expander, site, written));
+        }
+        before = step.form.clone();
+    }
+    // A macro that refused at the first step took the tree.
+    let refused_by_macro = steps.is_empty()
+        && tree
+            .applies()
+            .is_some_and(|word| rules.builtin(word).is_some());
+    match (refused, refused_by_macro || !found.is_empty()) {
+        (Some(refusal), true) => (found, Some(refusal)),
+        _ => (found, None),
+    }
 }
 
 /// The claim `tree` is, or expands to by `rules`: a `command` is one
@@ -483,7 +514,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             .is_some_and(|word| matches!(word, "syntax" | "warning"));
         let defines = matches!(
             tree.applies(),
-            Some("view" | "concept" | "deduce" | "induce" | "rule")
+            Some("concept" | "deduce" | "induce" | "rule")
         ) && !Rule::is(tree)
             && !about_syntax;
         if !defines || refused.iter().any(|(held, _)| *held == at) {
@@ -517,7 +548,8 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             }
         }
     }
-    // Every view is kept as a shape, its markup in its head.
+    // A form a display macro expands has its markup and handlers checked
+    // by the macro ([`super::Macro`]).
     let mut kept = Vec::new();
     let mut primitives = Vec::new();
     let primitive = |tree: &Syntax| {
@@ -537,35 +569,22 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                 .and_then(|operand| operand.items.first())
                 .and_then(Syntax::applies)
                 .is_some_and(|word| matches!(word, "syntax" | "warning"));
-        match super::view::shaped(tree) {
-            Ok(Some(shaped)) => {
-                // The view's markup is in its head, each handler lowered;
-                // one anywhere in its premises is drawn by nothing.
-                let premises = shaped
-                    .operand()
-                    .map(|operand| operand.items[1..].to_vec())
-                    .unwrap_or_default();
-                if let Some(error) = premises.iter().find_map(super::expand::stray_handler) {
-                    refused.push((at, (Vec::new(), error)));
-                    continue;
-                }
-                *tree = shaped;
-                kept.push(at);
-            }
+        let (macros, refusal) = macroed(tree, rules);
+        if let Some(refusal) = refusal {
+            refused.push((at, refusal));
+            continue;
+        }
+        if !macros.is_empty() {
+            kept.push(at);
+        } else if primitive(tree) {
             // A primitive `deduce` is the core form a view expands to:
-            // the events in the markup of its head are a view's, and are
-            // checked as a view's are, below.
-            Ok(None) if primitive(tree) => {
-                primitives.push(at);
+            // the events in the markup of its head are checked below.
+            primitives.push(at);
+        } else if !template {
+            // A handler is held only in the markup of a display macro.
+            if let Some(error) = super::expand::stray_handler(tree) {
+                refused.push((at, (Vec::new(), error)));
             }
-            Ok(None) if !template => {
-                // A handler is held only in a view's markup.
-                if let Some(error) = super::expand::stray_handler(tree) {
-                    refused.push((at, (Vec::new(), error)));
-                }
-            }
-            Ok(None) => {}
-            Err(refusal) => refused.push((at, refusal)),
         }
     }
     for (at, tree) in trees.iter().enumerate() {
@@ -580,12 +599,22 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     for (at, refusal) in declare_with(&trees, relations, rules) {
         phased.refuse(at, &written[at], refusal);
     }
-    // Its handlers post commands the document declares.
+    // What each display macro checks once the claims are declared: the
+    // commands its handlers post.
     for at in kept {
         if phased.refused.contains_key(&at) {
             continue;
         }
-        if let Err(refusal) = super::view::commands(&trees[at], &written[at], relations) {
+        let (macros, _) = macroed(&trees[at], rules);
+        let checked = macros.iter().try_for_each(|(expander, site, path)| {
+            expander
+                .check(site, relations)
+                .map_err(|(inside, error)| match path {
+                    Some(path) => ([path.as_slice(), &inside].concat(), error),
+                    None => (Path::new(), error),
+                })
+        });
+        if let Err(refusal) = checked {
             phased.refuse(at, &written[at], refusal);
         }
     }

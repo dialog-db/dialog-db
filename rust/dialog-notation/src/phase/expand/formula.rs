@@ -9,13 +9,12 @@
 //!
 //! | formula | gives |
 //! |---|---|
-//! | `syntax/view` | a view as the view whose head holds its markup ([`view`]) |
 //! | `syntax/min-field` | as `syntax/max-field`, a field `(min ?rank)` ([`min_field`]) |
 //! | `syntax/max-field` | a concept's head record that elects by a field, `{:rank (max ?rank) …}`: the rank variable, the record, and the attributes the election keeps its candidates under ([`max_field`]) |
 //!
 //! A pattern takes a form apart where its shape says where each part
-//! is. Which premise binds a view's markup, and what each handler in it
-//! posts, no shape says, so it is worked out here.
+//! is. Which field of a head record elects, no shape says, so it is
+//! worked out here.
 
 use crate::Error;
 use crate::syntax::Syntax;
@@ -23,10 +22,7 @@ use crate::syntax::Syntax;
 use super::super::member;
 
 /// The formulas a rule about syntax may name.
-pub(crate) const FORMULAS: [&str; 3] = [VIEW, MAX_FIELD, MIN_FIELD];
-
-/// The formula that puts the markup of a view in its head.
-const VIEW: &str = "syntax/view";
+pub(crate) const FORMULAS: [&str; 2] = [MAX_FIELD, MIN_FIELD];
 
 /// The formula that splits a head record electing by a field
 /// (`prelude.clj`, `:max-field`).
@@ -40,7 +36,6 @@ const MIN_FIELD: &str = "syntax/min-field";
 /// where it gives nothing.
 pub(crate) fn evaluate(name: &str, input: &Syntax) -> Result<Option<Syntax>, Error> {
     match name {
-        VIEW => view(input),
         MAX_FIELD => max_field(input),
         MIN_FIELD => min_field(input),
         other => Err(Error::Refused(format!(
@@ -156,35 +151,5 @@ fn elected_field(input: &Syntax, elector: &str) -> Result<Option<Syntax>, Error>
         Syntax::Map(record),
         super::super::keyword(&format!("{domain}/rank")),
         super::super::keyword(&format!("{domain}/record")),
-    ])))
-}
-
-/// `syntax/view`: a view, its markup `(?view = [:ul ... {?k X}])` or
-/// `(?view = [:h1 ?name])`, as the view whose head holds its markup, each handler in
-/// it the event a page posts (`super::super::view`, `inlined`).
-///
-/// ```clj
-/// ({:head (?list :list/view {:html ?view})
-///   :body [(?list :list/item {?position ?todo})
-///          (?todo :todo/title ?title)
-///          (?view = [:ul ... {?position [:li ?title]}])]}
-///  syntax/view
-///  {:head (?list :list/view {:html [:ul ... {?position [:li ?title]}]})
-///   :body [(?list :list/item {?position ?todo}) (?todo :todo/title ?title)]})
-/// ```
-///
-/// A view whose markup repeats nothing has its markup in its head too.
-fn view(input: &Syntax) -> Result<Option<Syntax>, Error> {
-    let (Some(head), Some(Syntax::Tuple(body))) = (part(input, "head"), part(input, "body")) else {
-        return Ok(None);
-    };
-    let Some((head, rest)) = super::super::view::inlined(head, body).map_err(|(_, error)| error)?
-    else {
-        return Ok(None);
-    };
-    let named = |name: &str| Syntax::Reference(name.to_string());
-    Ok(Some(Syntax::Map(vec![
-        (named("head"), head),
-        (named("body"), Syntax::Tuple(rest)),
     ])))
 }

@@ -95,6 +95,17 @@ impl Analyzer {
         self
     }
 
+    /// This analyzer, expanding the forms of `expander`'s word by it: a
+    /// display macro a host supplies, `view/tui`, beside the `view/html`
+    /// every analyzer knows ([`crate::phase::Macro`]). A form of that
+    /// word is checked by it and expanded to what it gives, a `concept`
+    /// for a display macro; nothing after expansion asks which macro it
+    /// was.
+    pub fn with_macro(mut self, expander: impl crate::phase::Macro + 'static) -> Self {
+        self.expander.agreed = self.expander.agreed.clone().with_macro(expander);
+        self
+    }
+
     /// The policies it reads views under.
     pub(crate) fn policies(&self) -> &crate::view::policy::Policies {
         &self.expander.policies

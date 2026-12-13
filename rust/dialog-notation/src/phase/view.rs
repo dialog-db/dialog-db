@@ -1,25 +1,36 @@
-//! A view is sugar for a rule whose head holds its markup, whether the
-//! markup repeats a part, places the markup of another view, or neither
+//! The display macro of HTML, `view/html`: a page's view, its markup
+//! and the handlers in it checked against what a page does, expanded to
+//! a `concept` whose head holds its markup
 //! (`design/views/differential-subscriptions.md`, §6 stages 4 and 5):
 //!
 //! ```clj
-//! (view (cfg:list :todo/list {:html ?html})
+//! (view/html (cfg:list :todo/list {:html ?html})
 //!   (?todo :todo/title ?title)
 //!   (?html = [:ul ... #{[:li {:onclick (:todo/pick! {:item ?todo})} ?title]}]))
 //! ```
 //!
-//! expands, as any `view` does, to one rule whose head holds the markup
-//! with each handler lowered to the event of a template,
-//! `{:html [:ul ... #{[:li {:on/click (todo/pick! item: ?todo)} ?title]}]}`,
-//! and is kept as the shape of its value ([`crate::view::shape`]): a
-//! select of it answers the fold of its subscription, and a view that
-//! places its markup calls it. The lowered `on/<kind>` is internal: an
-//! author writes the key HTML gives the event, `:onclick`, and
-//! `:on/click`, `:on-click` and `:onClick` are refused
-//! (`Error::EventKey`). The command is built where the event fires, from
-//! the row as it is then ([`events`]). Each command a handler sends is a
-//! command the document declares, given every field it declares and no
-//! other.
+//! expands to the concept whose head holds the markup with each handler
+//! lowered to the event of a template,
+//! `(concept (cfg:list :todo/list {:html [:ul ... #{[:li {:on/click
+//! (todo/pick! item: ?todo)} ?title]}]}) (?todo :todo/title ?title))`,
+//! and from there on it is a concept like any other: its claim is of
+//! cardinality one, and its value is kept as a shape
+//! ([`crate::view::shape`]) because it holds markup, not because a view
+//! wrote it. A starred head is refused, `Error::StarredView`: a page is
+//! one value of a subject.
+//!
+//! The lowered `on/<kind>` is internal: an author writes the key HTML
+//! gives the event, `:onclick`, and `:on/click`, `:on-click` and
+//! `:onClick` are refused (`Error::EventKey`). The command is built where
+//! the event fires, from the row as it is then ([`events`]). Each command
+//! a handler sends is a command the document declares, given every field
+//! it declares and no other, each read off the event of a type the field
+//! holds ([`Macro::check`]).
+//!
+//! It is a built-in macro ([`super::expand::builtin`]) and not a rule
+//! about syntax: which premise binds the markup, what each handler in it
+//! posts, and the types of a command's fields are nothing a pattern says,
+//! and the last needs the claims the document declares.
 
 use std::collections::BTreeSet;
 
@@ -28,7 +39,95 @@ use crate::syntax::{Parameters, Syntax};
 use crate::written::Segment;
 
 use super::claim::{Relations, Type};
+use super::expand::Macro;
 use super::{Refusal, fact_parts, formula_parts, member};
+
+/// The word of the HTML display macro.
+pub(crate) const HTML: &str = "view/html";
+
+/// The display macro of HTML, `(view/html head attribute… premise…)`:
+/// the markup checked as a page reads it, and the form a `concept`.
+#[derive(Clone, Copy, Debug)]
+pub struct Html {
+    word: &'static str,
+}
+
+impl Default for Html {
+    fn default() -> Self {
+        Html { word: HTML }
+    }
+}
+
+impl Html {
+    /// The macro under the word `view`, the spelling every document
+    /// writes until it is ported to `view/html`.
+    pub(crate) fn plain() -> Self {
+        Html { word: "view" }
+    }
+}
+
+impl Macro for Html {
+    fn word(&self) -> &str {
+        self.word
+    }
+
+    fn expand(&self, form: &Syntax) -> Result<Syntax, Refusal> {
+        let read = spread(form)?;
+        let head = read.operand().and_then(|operand| operand.items.first());
+        if head.and_then(fact_parts).is_none() {
+            let head = head.cloned().unwrap_or(Syntax::Blank);
+            return Err((
+                vec![Segment::Item(0)],
+                Error::Refused(format!(
+                    "{head} is no head of a view: it is one relation of one subject, `(?item \
+                     :grocery/row {{:html ?view}})`"
+                )),
+            ));
+        }
+        let view = match inline(&read)? {
+            // The view's markup is in its head, each handler lowered; one
+            // anywhere in its premises is drawn by nothing.
+            Some(view) => {
+                let premises = view
+                    .operand()
+                    .map(|operand| operand.items[1..].to_vec())
+                    .unwrap_or_default();
+                if let Some(error) = premises.iter().find_map(super::expand::stray_handler) {
+                    return Err((Vec::new(), error));
+                }
+                view
+            }
+            None => {
+                if let Some(error) = super::expand::stray_handler(&read) {
+                    return Err((Vec::new(), error));
+                }
+                read
+            }
+        };
+        let Syntax::Application(_, operand) = view else {
+            unreachable!("a form of a word is an application")
+        };
+        Ok(Syntax::Application(
+            Box::new(Syntax::Reference("concept".into())),
+            operand,
+        ))
+    }
+
+    fn check(&self, form: &Syntax, relations: &Relations) -> Result<(), Refusal> {
+        let read = spread(form)?;
+        match inline(&read)? {
+            Some(view) => commands(&view, &read, relations),
+            None => Ok(()),
+        }
+    }
+}
+
+/// `form` with each spread of rows its markup holds read as the repeat a
+/// shape reads, and a repeat written `(... ROW)` refused
+/// (`crate::view::shape::spread`).
+fn spread(form: &Syntax) -> Result<Syntax, Refusal> {
+    crate::view::shape::spread::collapsed(form).map_err(|error| (Vec::new(), error.into()))
+}
 
 /// The variable a view's head's record binds its markup to: the term
 /// under `:html`.
@@ -58,12 +157,10 @@ fn markup_at(premises: &[Syntax], html: &str) -> Option<usize> {
     }
 }
 
-/// `tree`, a `view`, as the view whose head holds its markup
-/// ([`inlined`]); `None` for any other form, which expands as it is.
-pub(crate) fn shaped(tree: &Syntax) -> Result<Option<Syntax>, Refusal> {
-    if tree.applies() != Some("view") {
-        return Ok(None);
-    }
+/// `tree`, a view, as the view whose head holds its markup
+/// ([`inlined`]); `None` for one whose markup is nowhere it is looked
+/// for, which expands as it is. A starred head is refused.
+fn inline(tree: &Syntax) -> Result<Option<Syntax>, Refusal> {
     let Syntax::Application(word, operand) = tree else {
         return Ok(None);
     };
@@ -79,9 +176,11 @@ pub(crate) fn shaped(tree: &Syntax) -> Result<Option<Syntax>, Refusal> {
             Error::StarredView(relation.to_string()),
         ));
     }
-    // The attributes written after the head, each a key and its value.
+    // The attributes written after the head, each a keyword and its
+    // value; a premise is no keyword, a fact of several relations read
+    // as the set of its facts among them.
     let mut from = 1;
-    while from + 1 < items.len() && !matches!(items[from], Syntax::Application(..)) {
+    while from + 1 < items.len() && items[from].as_label().is_some() {
         from += 2;
     }
     let inlined = match literal(head).map_err(|error| (vec![Segment::Item(0)], error))? {

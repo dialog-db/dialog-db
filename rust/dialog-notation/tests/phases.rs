@@ -217,7 +217,7 @@ fn step(rule: &str, path: Vec<Segment>, text: &str) -> (String, Vec<Segment>, St
 /// (listing E2).
 #[dialog_common::test]
 fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
-    let prelude = phase::Rules::prelude();
+    let prelude = &phase::Rules::prelude();
     assert_eq!(
         chain(prelude, &one("(:grocery/toggle {:item item:1})"))?,
         [
@@ -317,10 +317,13 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
 /// The prelude has a rule about syntax for each written form of the
 /// agreed spelling, in this order, and no other: a written form given a
 /// rule here, or a rule taken away, is a change to the table in
-/// `src/phase/expand.rs` and to what is done in Rust beside it.
+/// `src/phase/expand.rs` and to what is done in Rust beside it. A view
+/// is no rule about syntax: `view/html` is a built-in macro.
 #[dialog_common::test]
 fn it_has_a_rule_for_each_written_form_and_no_other() {
-    let names: Vec<&str> = phase::Rules::prelude()
+    let prelude = phase::Rules::prelude();
+    assert!(prelude.builtin("view/html").is_some());
+    let names: Vec<&str> = prelude
         .rules()
         .iter()
         .map(|rule| rule.name.as_str())
@@ -347,10 +350,6 @@ fn it_has_a_rule_for_each_written_form_and_no_other() {
             "concept",
             "concept",
             "concept",
-            "markup",
-            "view",
-            "view",
-            "view",
             "the",
             "rule",
             "rule",
@@ -378,7 +377,7 @@ fn it_reads_a_fact_of_several_relations_before_any_rule_applies() -> Result<()> 
         one(r#"#{(item:1 :grocery/name "milk") (item:1 :grocery/done false)}"#)
     );
     assert_eq!(
-        chain(phase::Rules::prelude(), &written)?,
+        chain(&phase::Rules::prelude(), &written)?,
         [
             step(
                 "fact",
@@ -484,7 +483,7 @@ async fn it_expands_a_written_form_a_document_defines() -> Result<()> {
                              (?was boolean/not ?flipped)))}
          :name   :grocery/toggle})"#;
     const USE: &str = "(toggle :grocery/done :grocery/toggle)";
-    let mut rules = phase::Rules::prelude().clone();
+    let mut rules = phase::Rules::prelude();
     rules.define(&one(TOGGLE)).map_err(|(_, error)| error)?;
     let steps = chain(&rules, &one(USE))?;
     assert_eq!(
@@ -1148,7 +1147,7 @@ async fn it_takes_a_concepts_relation_from_a_claim_or_from_its_head() -> Result<
 /// at each step is refused past the depth the expander takes.
 #[dialog_common::test]
 fn it_refuses_a_rule_about_syntax_that_grows_a_form_without_bound() -> Result<()> {
-    let mut rules = phase::Rules::prelude().clone();
+    let mut rules = phase::Rules::prelude();
     rules
         .define(&one(
             "(deduce {:when #{(expand (grow ?x))} :assert #{(syntax (grow [?x ?x]))} :name :grow})",
@@ -1161,7 +1160,7 @@ fn it_refuses_a_rule_about_syntax_that_grows_a_form_without_bound() -> Result<()
                 && endless.through.iter().all(|rule| rule == "grow")),
         "{grown:?}"
     );
-    let mut rules = phase::Rules::prelude().clone();
+    let mut rules = phase::Rules::prelude();
     rules
         .define(&one(
             "(deduce {:when #{(expand (nest ?x))} :assert #{(syntax (nest [[[[[[[[?x]]]]]]]]))} \
@@ -1613,7 +1612,7 @@ fn it_keeps_no_declaration_of_a_form_check_forms_refuses() -> Result<()> {
 /// new rule alone.
 #[dialog_common::test]
 fn it_replaces_a_rule_about_syntax_defined_again_by_name() -> Result<()> {
-    let mut rules = phase::Rules::prelude().clone();
+    let mut rules = phase::Rules::prelude();
     rules
         .define(&one(
             "(deduce {:when #{(expand (mark ?x))} :assert #{(syntax (assert (?x :grocery/done true)))} :name :mark})",

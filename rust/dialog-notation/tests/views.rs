@@ -90,9 +90,9 @@ fn refusals(text: &str) -> Result<Vec<(Vec<Segment>, Error)>> {
         .collect())
 }
 
-/// The row view expands first to the view whose head holds its markup,
-/// the handler in it the event a page posts, `:on/change`, and then to a
-/// `deduce` in short names; resolved, its reads and its head are in the
+/// The row view expands first, by its display macro, to the concept
+/// whose head holds its markup, the handler in it the event a page
+/// posts, `:on/change`, and then to a `deduce` in short names; resolved, its reads and its head are in the
 /// primitive spelling and the handler stays the event it is.
 #[dialog_common::test]
 fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
@@ -100,11 +100,11 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
     let step = phase::expand_once(&view)
         .map_err(|(_, error)| error)?
         .expect("a step");
-    assert_eq!(step.rule, "markup");
+    assert_eq!(step.rule, "view");
     let [inlined] = step.forms().try_into().expect("one form");
     assert_eq!(
         inlined,
-        one(r#"(view (?item :grocery/row
+        one(r#"(concept (?item :grocery/row
                        {:html [:li
                                [:input {:type "checkbox" :checked ?done
                                         :on/change (grocery/toggle item: ?item)}]
