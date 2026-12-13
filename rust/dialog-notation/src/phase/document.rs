@@ -311,9 +311,12 @@ fn declare_with(
         .filter(|at| derives(&trees[*at], rules))
         .collect();
     let mut said = Vec::new();
+    // The concepts an earlier document inferred the claims of, which a
+    // definition of one of them here must give the same record.
+    let prior = relations.clone();
     for _ in 0..=deriving.len() + 1 {
         let before = relations.clone();
-        said = infer(trees, &deriving, relations, rules);
+        said = infer(trees, &deriving, relations, &prior, rules);
         if *relations == before {
             break;
         }
@@ -330,6 +333,7 @@ fn infer(
     trees: &[Syntax],
     deriving: &[usize],
     relations: &mut Relations,
+    prior: &Relations,
     rules: &Rules,
 ) -> Vec<(usize, Refusal)> {
     let mut refused = Vec::new();
@@ -373,9 +377,29 @@ fn infer(
                         }
                         _ => Vec::new(),
                     };
-                    let unlike = heads.iter().find(|(name, _, value)| {
-                        *name == claim.name && members(value) != members(&claim.value)
-                    });
+                    // One of an earlier document is the same record,
+                    // its members typed alike: a definition giving
+                    // another is refused here, where its author can act,
+                    // rather than replacing the record the earlier
+                    // definition's rows are read by.
+                    let alike = |value: &Type| {
+                        super::claim::refines(value, &claim.value)
+                            || super::claim::refines(&claim.value, value)
+                    };
+                    let earlier = prior
+                        .claims(&claim.name)
+                        .iter()
+                        .filter(|known| known.concept && known.the == claim.the)
+                        .find(|known| !alike(&known.value))
+                        .map(|known| (known.name.clone(), known.form.clone(), known.value.clone()));
+                    let unlike = heads
+                        .iter()
+                        .find(|(name, _, value)| {
+                            *name == claim.name
+                                && (members(value) != members(&claim.value) || !alike(value))
+                        })
+                        .cloned()
+                        .or(earlier);
                     match (unlike, head) {
                         (Some((name, first, _)), Some(head)) => refused.push((
                             at,

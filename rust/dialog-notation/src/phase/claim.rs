@@ -894,7 +894,7 @@ impl Claim {
 
 /// Whether `typed` is `other`, or says more of it: a member, an entry's
 /// value or the value itself of a type where `other` has `any`.
-fn refines(typed: &Type, other: &Type) -> bool {
+pub(crate) fn refines(typed: &Type, other: &Type) -> bool {
     match (typed, other) {
         (_, Type::Any) => true,
         (Type::Record(members), Type::Record(others)) => {
