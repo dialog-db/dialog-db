@@ -263,42 +263,56 @@ Example: `(effect (?todo :todo/status! {:done ?done}) …)` beside
 
 ## Q12. If F: how a retraction is written
 
-**Decided by the maintainer, 2026-12-13, conditional on the `!` surface
-(Q10) being adopted:** the wrapper shape with the word `void`,
-`(s :r! (void v))`, `(void _)` for whatever is there, and the language
-changes with it: "We can update language to call it voiding a claim
-instead of retracting a claim." What that renames is in
-[read and write](read-and-write.md#voiding-replaces-retracting).
+The shape is recommended, the word is open. The maintainer's wrapper,
+`(s :r! (WORD v))`, `(WORD _)` for whatever is there, remains the
+recommended spelling of removal in a `!` write. For its word he proposed
+`void`, with the language changing to "voiding a claim instead of
+retracting a claim", then said he is not yet convinced of changing the
+language (2026-12-13). What `void` would rename is in
+[read and write](read-and-write.md#what-choosing-void-would-rename).
 
 The spellings weighed, on removing a todo from the list (one value of a
 starred relation) and clearing the drag (whatever value is there):
 
 ```clj
-(cfg:sidebar :todo/item*! (void ?todo))       (cfg:sidebar :sidebar/dragging! (void _))      ; decided
-(cfg:sidebar :todo/item*! (not ?todo))        (cfg:sidebar :sidebar/dragging! (not _))       ; his first word
-(cfg:sidebar :todo/item*! (retract ?todo))    (cfg:sidebar :sidebar/dragging! (retract _))   ; the coordinator's word
-(cfg:sidebar :todo/item*~ ?todo)              (cfg:sidebar :sidebar/dragging~ _)             ; a separate suffix, not chosen
+(cfg:sidebar :todo/item*! (retract ?todo))    (cfg:sidebar :sidebar/dragging! (retract _))   ; the existing word
+(cfg:sidebar :todo/item*! (void ?todo))       (cfg:sidebar :sidebar/dragging! (void _))      ; the maintainer's proposal
+(cfg:sidebar :todo/item*! (not ?todo))        (cfg:sidebar :sidebar/dragging! (not _))       ; his first word, rejected
+(cfg:sidebar :todo/item*~ ?todo)              (cfg:sidebar :sidebar/dragging~ _)             ; a separate suffix, rejected
 (retract (cfg:sidebar :todo/item* ?todo))     (retract (cfg:sidebar :sidebar/dragging _))    ; nested, the first recommendation
 ```
 
 - *The wrapper.* Every write is one notation, `(s :r! v)`; it carries
   the value, so one value of a starred relation, a keyed entry and a
   record are said; `_` covers whatever is there; an effect interpreting
-  a voiding has the same head shape. It is a term wrapper, as `(max ?x)`
+  a retraction has the same head shape. It is a term wrapper, as `(max ?x)`
   and `(option ?x)` are, not a stored value, so NI's "No sentinel"
   objection does not apply.
-- *Its word.* `not` reads on a boolean as the toggle, `(?todo
-  :todo/done! (not ?done))`. `void` and `retract` cannot be read as a
-  value; `void` is one word for the act everywhere, once the top-level
-  form is renamed too.
-- *A separate suffix* (his other candidate), considered and not chosen:
-  one punctuation character is all that tells asserting from voiding,
-  and a typo writes the opposite, accepted; it is a third suffix to
-  combine with `*`; "whatever is there" still needs `_`.
+- *Its word, the candidates.*
+  - `retract`: the existing word, the top-level form's. One word for one
+    concept with no rename; it cannot be read as a value.
+  - `void`: the maintainer's proposal. It cannot be read as a value or a
+    negation; choosing it means one word for the act everywhere, so the
+    top-level form, the core form's key, the messages and the docs are
+    renamed too, at the cost counted in
+    [read and write](read-and-write.md#what-choosing-void-would-rename).
+    A consideration if it is chosen: "voiding a claim" collides with the
+    `claim` declaration form (Q17).
+- *Rejected words.* `not` reads on a boolean as the toggle, `(?todo
+  :todo/done! (not ?done))`; `no` reads nearly as `not`; `none` reads as
+  a value, the sentinel reading; `drop` is clear, but a new word for an
+  act the notation already names.
+- *A separate suffix* (his other candidate), rejected: one punctuation
+  character is all that tells asserting from retracting, and a typo
+  writes the opposite, accepted; it is a third suffix to combine with
+  `*`; "whatever is there" still needs `_`.
 - *Nested `(retract …)`*: two notations for a write.
 
 The layered todo's counts do not change with the spelling (44 forms,
 131 lines).
+
+**Recommendation:** the wrapper shape. The word is open: `retract` or
+`void`, the maintainer's to choose.
 
 ## Q13. If F: an effect on a claim reacts in addition to storing
 
@@ -388,10 +402,12 @@ a claim derives the identities it writes from its inputs. This is
 already so for every synced standing reaction; F makes such effects
 common.
 
-## Q17. If voiding replaces retracting: voiding a claim, or a fact?
+## Q17. A consideration under `void` (Q12): voiding a claim, or a fact?
 
-New. The maintainer: "call it voiding a claim instead of retracting a
-claim". In the notation, "claim" already names a declaration,
+Not a decision to make now: it arises only if `void` is chosen for
+Q12's word, and weighs on that choice. The maintainer's proposal: "call
+it voiding a claim instead of retracting a claim". In the notation,
+"claim" already names a declaration,
 `(claim (:todo/title text) :app.todo/title)`, so "voiding a claim" can
 be read as retracting the declaration, which is Q9's revoking of a cause,
 a different act. The engine calls an asserted fact a claim
@@ -401,5 +417,4 @@ a different act. The engine calls an asserted fact a claim
   declaration. One word for each thing.
 - *"Claim" for both*, with the glossary saying which is meant where.
 
-**Recommendation:** "voiding a fact"; the declaration stays a claim.
-
+**If `void` is chosen:** "voiding a fact"; the declaration stays a claim.

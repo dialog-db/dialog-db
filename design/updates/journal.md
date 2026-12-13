@@ -168,9 +168,9 @@ shape with the word `retract`; Q13, recorded as the engine's rule with
 nothing to decide; Q14, a cycle refused at the check, self-writes
 included, with `MAX_ROUNDS` as the guard for peers' effects.
 
-## 2026-12-13, Directing: the maintainer decides `void`
+## 2026-12-13, Directing: the maintainer proposes `void`
 
-**Asked.** Nothing was put to him. His decision, relayed: the wrapper's
+**Asked.** Nothing was put to him. His proposal, relayed: the wrapper's
 word is `void`, and "We can update language to call it voiding a claim
 instead of retracting a claim." He also named a separate suffix as a
 candidate.
@@ -183,18 +183,31 @@ candidate.
   `retract` and `retract*`, the core form's `:retract`, 4 prelude rules,
   47 messages, 5 public Rust names of `dialog-notation`, 22 fixture
   lines, 119 occurrences in notation test strings, and the notation's
-  docs. Counted in [read and write](read-and-write.md#voiding-replaces-retracting).
+  docs. Counted in [read and write](read-and-write.md#what-choosing-void-would-rename).
 - The engine's "retract" is a different thing: a fact removed from a
   tree, used for blobs, delegations and cells too, and `retract!` is a
   key of stored rule descriptors, so renaming it is a storage change.
 - "Voiding a claim" collides with "claim" as the declaration's word
   (Q17).
 
-**Decided.** By the maintainer, conditional on the `!` surface being
-adopted (Q10): the wrapper `(s :r! (void v))`, `(void _)`, and voiding in
-place of retracting across the notation. Recommended, not decided: the
-rename stops at the notation's surface, its Rust names and its docs; the
-engine keeps `retract`; `retract` becomes a former word refused with
-`Error::Retired`; "voiding a fact" in the docs (Q17). Nothing outside
-this note was renamed.
+**Decided.** Not decided; see the next entry. The note had first
+recorded `void` as his decision and was corrected.
+
+## 2026-12-13, Directing: the word is open again
+
+**Asked.** Nothing was put to him. He said, relayed: "Ok I'm not fully
+convinced on changing language to voiding yet."
+
+**Learned.** The wrapper shape is not in question, only its word and
+the rename that `void` brings with it.
+
+**Decided.** Nothing. Q12 is open again on the word: `void` (his
+proposal, with the rename in
+[read and write](read-and-write.md#what-choosing-void-would-rename)) or
+`retract` (the existing word, no rename). The worked examples went back
+to `retract`, the language today. The rename inventory stays as the cost
+of choosing `void`, without a special refusal for the old word: a
+removed form fails as any unknown form does (his rule of 2026-12-13, on
+removing `query`). Q17 is a consideration under `void`, not a decision
+to make now.
 

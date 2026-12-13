@@ -36,9 +36,10 @@ Spelling used in the examples: the defining form is written `effect`
 (the word is [(i)](#i-the-word-for-the-defining-form), open), `!` is a
 mode on a mention, meaning "this is a write" (reading 2 of
 [(j)](#j-the--suffix-part-of-the-name-or-a-mode-on-a-mention)), and a
-retraction, called voiding, is a `!` write whose value is wrapped,
-`(?t :todo/tag*! (void "x"))`, with `(void _)` for whatever is there
-([(h)](#h-retraction), the word decided by the maintainer). The
+retraction is a `!` write whose value is wrapped, `(?t :todo/tag*!
+(retract "x"))`, with `(retract _)` for whatever is there
+([(h)](#h-retraction); the wrapper's word is open, `retract` or `void`,
+and the examples write `retract`, the language today). The
 maintainer wrote `assert` and no `!` on the head; the examples follow
 the recommendations, and each section says what the other spellings
 would read like.
@@ -53,8 +54,8 @@ A relation has two sides.
    declaring it.
 2. **How a write to it is interpreted.** An `effect` whose head is the
    fact being written, and whose body reads state (premises without `!`)
-   and writes (premises whose relation carries `!`; a voiding wraps
-   its value, `(void ?v)`). A claimed relation is stored when
+   and writes (premises whose relation carries `!`; a retraction wraps
+   its value, `(retract ?v)`). A claimed relation is stored when
    written, always: the engine persists every fact asserted to it after
    its round, whatever effects it has. That is the other default
    a claim gets without declaring it.
@@ -100,7 +101,7 @@ So:
 An effect is an inductive rule, compiled as today's are: an `induce`
 whose `:when` holds the head as a premise and the body's reads, whose
 `:assert` holds the body's `!` writes (the `!` dropped) and whose
-`:retract` holds those whose value is wrapped in `(void …)`. For a command this is
+`:retract` holds those whose value is wrapped in `(retract …)`. For a command this is
 exactly what runs today: the head reads the command's row of `channel:`
 in the round it arrives, and the writes fold into the commit or, when
 they are writes to another command, route to the next round
@@ -136,7 +137,7 @@ F is compatible with E's storage work and reuses all of it:
 | effects found from their cause over `dialog.rule/on` | the same: an effect's trigger is its head's relation |
 | a retracted cause's effects dormant, woken when reasserted (Q9) | the same, for any relation whose declaration is retracted |
 | refusals at the check: undeclared cause, subject mismatch (F1(b)), cycle among causes | the same, the cycle graph taken over every relation with effects ([(b)](#b-chaining-a--write-to-a-relation-that-has-effects)) |
-| retraction by pattern, `(retract (s :a _))` | the same, spelled `(s :a! (void _))` in an effect's body ([(h)](#h-retraction)) |
+| retraction by pattern, `(retract (s :a _))` | the same, spelled `(s :a! (retract _))` in an effect's body ([(h)](#h-retraction)) |
 
 What F adds is a surface and one capability. The surface: a form whose
 head is the trigger and whose body marks its writes with `!`. The
@@ -436,8 +437,8 @@ and against "retract whatever value is there":
 | nested `(retract …)` | `(retract (?todo :todo/status ?s))` | `(retract (?todo :todo/status _))` | `(retract (?t :todo/tag* "x"))` | `(retract (?t :todo/tag* _))` | `(retract (?l :list/item {?k ?t}))`, `{_ ?t}` for every key | `(retract (?c :doc/card {:title ?x}))` |
 | a wrapper in the value, `(not …)` (the maintainer) | `(?todo :todo/status! (not ?s))` | `(?todo :todo/status! (not _))` | `(?t :todo/tag*! (not "x"))` | `(?t :todo/tag*! (not _))` | `(?l :list/item! (not {?k ?t}))`, `(not {_ ?t})` for every key | `(?c :doc/card! (not {:title ?x}))` |
 | the same wrapper, `(retract …)` | `(?todo :todo/status! (retract ?s))` | `(?todo :todo/status! (retract _))` | `(?t :todo/tag*! (retract "x"))` | `(?t :todo/tag*! (retract _))` | `(?l :list/item! (retract {?k ?t}))`, `(retract {_ ?t})` for every key | `(?c :doc/card! (retract {:title ?x}))` |
-| the same wrapper, `(void …)` (decided, if `!` is adopted) | `(?todo :todo/status! (void ?s))` | `(?todo :todo/status! (void _))` | `(?t :todo/tag*! (void "x"))` | `(?t :todo/tag*! (void _))` | `(?l :list/item! (void {?k ?t}))`, `(void {_ ?t})` for every key | `(?c :doc/card! (void {:title ?x}))` |
-| a separate suffix, `~` here (the maintainer, not chosen) | `(?todo :todo/status~ ?s)` | `(?todo :todo/status~ _)` | `(?t :todo/tag*~ "x")` | `(?t :todo/tag*~ _)` | `(?l :list/item~ {?k ?t})`, `{_ ?t}` for every key | `(?c :doc/card~ {:title ?x})` |
+| the same wrapper, `(void …)` (the maintainer's proposal) | `(?todo :todo/status! (void ?s))` | `(?todo :todo/status! (void _))` | `(?t :todo/tag*! (void "x"))` | `(?t :todo/tag*! (void _))` | `(?l :list/item! (void {?k ?t}))`, `(void {_ ?t})` for every key | `(?c :doc/card! (void {:title ?x}))` |
+| a separate suffix, `~` here (the maintainer, rejected) | `(?todo :todo/status~ ?s)` | `(?todo :todo/status~ _)` | `(?t :todo/tag*~ "x")` | `(?t :todo/tag*~ _)` | `(?l :list/item~ {?k ?t})`, `{_ ?t}` for every key | `(?c :doc/card~ {:title ?x})` |
 
 - **No value.** It covers only "whatever is there". It cannot retract
   one value of a starred relation, which the layered todo does
@@ -476,25 +477,34 @@ and against "retract whatever value is there":
   notation has a formula for negation, `boolean/not`, that an author
   reaches for there. On other types it reads as "not this value", which
   is closer, but a boolean is where a misreading writes the opposite of
-  what was meant. Other words for the same shape:
-  - `(void ?s)`, `(void _)`: the maintainer's word. It names an act on
-    what was claimed, cannot be read as a value or a negation, and is a
-    word the notation does not use yet. (HTML's "void element", which
-    `dialog-html` names `policy::void`, is a tag's property, never
-    written in the notation, so the two do not meet.)
-  - `(retract ?s)`, `(retract _)`: the top-level form's word, so it
-    reads as a retraction and cannot be read as a value. The same word
-    in two positions (a form at top level, a term in a value) is told
-    apart by where it stands, as `max` is.
+  what was meant. Other words for the same shape, two of them the
+  candidates:
+  - `(retract ?s)`, `(retract _)` (a candidate): the top-level form's
+    word, so it reads as a retraction and cannot be read as a value, and
+    one word stays one concept with nothing renamed. The same word in two
+    positions (a form at top level, a term in a value) is told apart by
+    where it stands, as `max` is.
+  - `(void ?s)`, `(void _)` (a candidate, the maintainer's proposal). It
+    names an act on what was claimed, cannot be read as a value or a
+    negation, and is a word the notation does not use yet. (HTML's "void
+    element", which `dialog-html` names `policy::void`, is a tag's
+    property, never written in the notation, so the two do not meet.)
+    Chosen, it brings the vocabulary with it: "voiding" for what is
+    called "retracting", the top-level form included, at the cost in
+    [What choosing `void` would rename](#what-choosing-void-would-rename);
+    and "voiding a claim" collides with the `claim` declaration (Q17).
   - `(no ?s)`: short; reads as an English negation, nearly as `not`.
+    Rejected.
   - `(none ?s)`: reads as a value, "none", which is the sentinel reading.
+    Rejected.
   - `(drop ?s)`: clear, and a new word the notation does not use.
+    Rejected: a second word for an act the notation already names.
 
 - **A separate suffix** (the maintainer's other candidate): a second
-  mark beside `!`, so a write that voids is `(?todo :todo/status~ ?s)`
+  mark beside `!`, so a write that retracts is `(?todo :todo/status~ ?s)`
   (`~` stands for whichever character would be chosen). Considered and
-  not chosen:
-  - One punctuation character is all that tells asserting from voiding,
+  rejected:
+  - One punctuation character is all that tells asserting from retracting,
     `:todo/status! ?s` against `:todo/status~ ?s`: a misread or a typo
     writes the opposite, and both are accepted, since both are writes of
     a declared relation.
@@ -507,22 +517,23 @@ and against "retract whatever value is there":
     `(effect (?t :todo/status~ _) …)`, where the wrapper keeps the head
     of every effect a `!` write.
 
-**Decided by the maintainer (2026-12-13), conditional on the `!` surface
-being adopted: the wrapper shape, with the word `void`**:
-`(?todo :todo/status! (void ?s))`, `(void _)` for whatever is there,
-`(?t :todo/tag*! (void "x"))` for one value of a starred relation, and
-"voiding" for what was called "retracting" (below,
-[Voiding replaces retracting](#voiding-replaces-retracting)). Every
-write is then one notation, the head of an effect interpreting a voiding
-is the same notation, and the word cannot be read as a value. If the `!`
-surface is not adopted, nothing here is decided and the top-level
-`retract` stays.
+**Recommendation: the wrapper shape, `(?todo :todo/status! (WORD ?s))`**,
+`(WORD _)` for whatever is there, `(?t :todo/tag*! (WORD "x"))` for one
+value of a starred relation. Every write is then one notation, the head
+of an effect interpreting a retraction is the same notation, and the
+word cannot be read as a value. **The word is open**, the maintainer's
+to choose: `retract`, the existing word, with nothing renamed; or
+`void`, his proposal, with the language changing from retracting to
+voiding. He proposed `void` on 2026-12-13, then said he is not yet
+convinced of changing the language. Not `not`, `no`, `none`, `drop` or
+a separate suffix, for the reasons above. If the `!` surface is not
+adopted, the top-level `retract` stays.
 
-A voiding of a relation with effects is interpreted only by an effect
-whose head is a voiding, `(effect (?t :todo/status! (void _)) …)`. A
-voiding of a concept with no such effect is refused at the check, as a
-write of a concept with no effect is. A voiding of a command is refused:
-nothing is stored.
+A retraction of a relation with effects is interpreted only by an effect
+whose head is a retraction, `(effect (?t :todo/status! (retract _)) …)`.
+A retraction of a concept with no such effect is refused at the check,
+as a write of a concept with no effect is. A retraction of a command is
+refused: nothing is stored.
 
 ### (i) The word for the defining form
 
@@ -734,14 +745,17 @@ cost is E's dormancy test (H10).
   relation with no storage whose effects take none (f). Not checked, by
   design: whether the read side gives back the write (e).
 
-## Voiding replaces retracting
+## What choosing `void` would rename
 
-The maintainer, 2026-12-13: "We can update language to call it voiding
-a claim instead of retracting a claim." The point is one word for one
+This applies only if `void` is chosen as the wrapper's word ([(h)](#h-retraction),
+open). It is the cost of that choice. The maintainer, 2026-12-13: "We
+can update language to call it voiding a claim instead of retracting a
+claim", then "Ok I'm not fully convinced on changing language to
+voiding yet." The point of the change would be one word for one
 concept: if the wrapper is `(void …)`, the top-level form, the core
 form's key and every message say `void` too, so an author never meets
-two words for one act. Like the wrapper, this is conditional on the `!`
-surface being adopted. Nothing outside this note is renamed now.
+two words for one act. Like the wrapper, it is conditional on the `!`
+surface being adopted. Nothing outside this note is renamed.
 
 What would be renamed, counted with `rg` over the tree at this note's
 base (`b94aaccc3`), case-insensitive where it says "mentions":
@@ -754,7 +768,7 @@ base (`b94aaccc3`), case-insensitive where it says "mentions":
 | the core form's key, `induce {:retract …}` | `rust/dialog-notation` | 29 occurrences, 6 of them in the prelude |
 | prelude rules | `phase/prelude.clj` | 4 rules whose pattern is a retraction: `:retract` (line 84), `:retract*` (lines 102, 107), and the older word's `(rule (retract …))`; 14 mentions in all, comments included |
 | error and diagnostic messages | string literals in `rust/dialog-notation/src` | 47 literals in 12 files (`compile.rs` 13, `expand.rs` 12, `primitive.rs` 7, `pattern.rs` 4, `expand/query.rs` 3, `phase/core.rs` 2, and one each in 6 more) |
-| a former word | `expand.rs` line 472, `FORMER_WORDS` | `retract!` is refused as the former spelling of `retract`; `retract` would join it, refused as the former spelling of `void` (`Error::Retired`) |
+| a former word | `expand.rs` line 472, `FORMER_WORDS` | `retract!` is refused as the former spelling of `retract` today; `retract` would not join it: a removed form gets no special refusal and fails as any unknown form does (the maintainer, 2026-12-13, on removing `query`) |
 | Rust API of `dialog-notation` | `primitive.rs` `Head::Retract`; `compile.rs` `Step::Retract`, `retracted` (crate-private); `apply.rs` `Did::Retracted`, `Stage::retract` | 5 names; `Head`, `Step`, `Did` and `Stage` are public, so renaming them is a breaking Rust API change (a minor bump while 0.x) |
 | all mentions in `dialog-notation` | `src` / `tests` | 255 / 415 (38 test files) |
 | docs | `design/notation-integration.md` (NI) 41; `design/views/differential-subscriptions.md` (DS) 3; `design/views/event-bindings.md` (EB) 0; `notes/notation.md` 3; `design/macros/` 133 in 12 files; `notes/inductive-rules.md` 56; `guide/src` 20 in 5 files (`facts.md`, `sync.md`, `history.md`, `file.md`, `storage.md`) | mentions |
@@ -769,16 +783,16 @@ What says "retract" and is not the notation's word:
 | removals of other things: `RetractDelegation`, `RetractBlob`, `memory::Retract` (a cell) | | stays: not claims |
 | a view's row that stopped holding: `view::mount::LevelChange::Retracted`, `leveled.rs` `Changed::Retracted` (in `dialog-notation`) | 2 names | stays: it is a row of a view's diff, not a voided fact; a rename there, if any, is a separate change |
 
-**Recommendation on scope (agent's opinion).**
+**Recommendation on scope, if `void` is chosen (agent's opinion).**
 
 - **The notation's surface and its docs: rename, if the surface is
   adopted.** The forms `retract` and `retract*` become `void` and
   `void*`; the core form's key `:retract` becomes `:void`; the prelude
   rules, every message, the fixtures and tests, the notation's docs (NI,
   DS, `notes/notation.md`, `design/macros/`), and Unreleased CHANGELOG
-  text about the surface. `retract` is then a former word, refused with
-  `Error::Retired` naming `void`, as `retract!` is today, so a document
-  written before is refused at the check, not run with another meaning.
+  text about the surface. `retract` is then removed with no special
+  refusal: a document written before fails at the check as any unknown
+  form does, not run with another meaning.
   The notation's own Rust names follow (`Head::Void`, `Step::Void`,
   `Did::Voided`), since they name the forms; that is a breaking change of
   `dialog-notation`'s API, recorded as one.
@@ -791,7 +805,7 @@ What says "retract" and is not the notation's word:
   `void` into the engine's retraction (line 1172 today), and the guide's
   storage, sync and history chapters, which describe the engine, keep
   "retract".
-- **One wording to settle (Q17).** In the notation, "claim" already
+- **A consideration for that choice (Q17).** In the notation, "claim" already
   names a declaration, `(claim (:todo/title text) :app.todo/title)`.
   "Voiding a claim" could then be read as retracting that declaration,
   which is Q9's revoking of a cause, a different act. The engine calls

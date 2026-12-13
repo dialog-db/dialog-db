@@ -168,10 +168,10 @@ B's size (131 lines; E's is 123). So:
    The next common step is storing an effect's name (step 2).
 2. **Decide F's surface on Q10 first** (`!` part of the name, or a mode
    on a mention; recommended: a mode), then Q11 (the word; recommended:
-   `effect`) and Q12 (retraction; decided by the maintainer if the surface is
-   adopted: the wrapper `(s :r! (void v))`, `(void _)` for whatever is
-   there, and "voiding" in place of "retracting" across the notation,
-   [read and write](updates/read-and-write.md#voiding-replaces-retracting)). If F is taken, its surface is migration step 8, in place
+   `effect`) and Q12 (retraction; recommended: the maintainer's wrapper
+   shape, `(s :r! (WORD v))`, `(WORD _)` for whatever is there, with the
+   word open: `retract`, or `void` with the rename it implies,
+   [read and write](updates/read-and-write.md#what-choosing-void-would-rename)). If F is taken, its surface is migration step 8, in place
    of the optional `update`.
 
 Writing through a concept is part of F, and a later step otherwise

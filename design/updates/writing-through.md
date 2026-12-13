@@ -25,9 +25,9 @@ into the layer edits go to:
 ```
 
 A toggle, a check, a top-level form or a handler may then write
-`(?todo :todo/status! {:done true})`. A voiding of the status is
-interpreted only by an effect whose head is a voiding, `(effect
-(?todo :todo/status! (void _)) …)`, since voiding a derived record
+`(?todo :todo/status! {:done true})`. A retraction of the status is
+interpreted only by an effect whose head is a retraction, `(effect
+(?todo :todo/status! (retract _)) …)`, since retracting a derived record
 can mean several things: retract `:todo/done` in the editing layer, or
 in every shown layer.
 
