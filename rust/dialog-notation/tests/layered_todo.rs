@@ -517,6 +517,42 @@ impl<'a, E: Writer> Session<'a, E> {
         Ok(todo.item.clone())
     }
 
+    /// The todos the page shows, in the order shown.
+    fn todo_order(&self) -> Result<Vec<String>> {
+        self.page
+            .all("todo")
+            .into_iter()
+            .map(|row| {
+                Ok(self
+                    .page
+                    .attribute(row, "data-item")
+                    .context("data-item")?
+                    .to_string())
+            })
+            .collect()
+    }
+
+    /// Drag the todo `item` onto the todo `onto`, through the events a
+    /// browser fires: the drag's start on its row, the drop on the other.
+    async fn drop_todo(&mut self, item: &str, onto: &str) -> Result<Vec<WireOp>> {
+        let row = self.page.row("todo", "data-item", item)?;
+        let start = self.page.bound(row, "dragstart")?;
+        self.fire_bound(&format!("dragstart {item}"), row, start, &Typed::default())
+            .await?;
+        let row = self.page.row("todo", "data-item", onto)?;
+        let drop = self.page.bound(row, "drop")?;
+        self.fire_bound(&format!("drop {onto}"), row, drop, &Typed::default())
+            .await
+    }
+
+    /// The position each todo holds, by todo: read from the data, not the
+    /// page. A todo's position is one value a todo.
+    async fn places(&mut self) -> Result<Vec<String>> {
+        let mut held = self.rows("(select (?todo :todo/position ?at))").await?;
+        held.sort();
+        Ok(held)
+    }
+
     /// Type `title` into the title of `item`.
     async fn rename(&mut self, item: &str, title: &str) -> Result<Vec<WireOp>> {
         self.on_todo(item, "title", &Typed::value(title)).await
@@ -606,31 +642,27 @@ impl<'a, E: Writer> Session<'a, E> {
         self.host.rows(text, self.env).await
     }
 
-    /// The layers the sidebar's positional relation holds, each with its
-    /// position, in the order of their positions: read from the data,
-    /// not the page.
+    /// The layers the sidebar holds, each with the position it holds, in
+    /// the order of their positions: read from the data, not the page.
+    /// A layer's position is one value a layer, so each stands once.
     async fn ranks(&mut self) -> Result<Vec<(String, String)>> {
-        let held = self
-            .rows("(select (cfg:sidebar :sidebar/layer* {?at ?layer}))")
-            .await?;
+        let held = self.rows("(select (?layer :layer/position ?at))").await?;
         let mut ranked = Vec::new();
         for row in held {
-            // `(app.sidebar.layer cfg:sidebar N1: memory:review)`
-            let entry = row
-                .strip_prefix("(app.sidebar.layer cfg:sidebar ")
-                .and_then(|entry| entry.strip_suffix(')'))
-                .with_context(|| format!("an entry of the sidebar in {row}"))?;
-            let (at, layer) = entry
-                .split_once(": ")
-                .with_context(|| format!("a position and a layer in {row}"))?;
+            // `(app.layer memory:review position: "N1")`
+            let (layer, at) = row
+                .strip_prefix("(app.layer ")
+                .and_then(|row| row.strip_suffix("\")"))
+                .and_then(|row| row.split_once(" position: \""))
+                .with_context(|| format!("a layer and its position in {row}"))?;
             ranked.push((at.to_string(), layer.to_string()));
         }
         ranked.sort();
         Ok(ranked)
     }
 
-    /// The rank each layer is elected, `:layer/rank`, the least of its
-    /// positions: what the sidebar and title precedence order by.
+    /// The rank each layer is elected, `:layer/rank`, the position it
+    /// holds: what the sidebar and title precedence order by.
     async fn rank(&mut self) -> Result<Vec<String>> {
         let mut held = self.rows("(select (?layer :layer/rank {:at ?at}))").await?;
         held.sort();
@@ -1265,13 +1297,25 @@ async fn it_converges_when_two_replicas_reorder_at_once() -> Result<()> {
     Ok(())
 }
 
+/// The layer `layer` stands at in what `at` holds: the one position it
+/// holds, read from the data.
+async fn place_of<E: Writer>(at: &mut Session<'_, E>, layer: &str) -> Result<Vec<String>> {
+    Ok(at
+        .ranks()
+        .await?
+        .into_iter()
+        .filter(|(_, held)| held == layer)
+        .map(|(at, _)| at)
+        .collect())
+}
+
 /// A layer two replicas move at once to two places, lowered here and
-/// raised there, delivered in the order `there_first` says. Once they
-/// sync it stands at both positions, and on both replicas, and on each
-/// branch opened again, the sidebar shows it once, at the lesser; the
-/// title that wins follows that order (draft, shown above review, wins);
-/// and Down and Up move it from where it is shown, taking it off both
-/// positions.
+/// raised there, delivered in the order `there_first` says. A move
+/// writes the layer's position and nothing else, so once they sync it
+/// holds one position, the one the ordinary election keeps, on both
+/// replicas and on each branch opened again: the sidebar shows it once,
+/// where it stands on both; the title that wins follows that order; and
+/// Down and Up move it from where it is shown, to one position again.
 async fn moved_to_two_places(there_first: bool) -> Result<Vec<(String, String)>> {
     let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
     let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
@@ -1292,58 +1336,66 @@ async fn moved_to_two_places(there_first: bool) -> Result<Vec<(String, String)>>
     assert_eq!(there.labels()?, ["Base", "draft", "final", "review"]);
     here.on_layer("memory:review", "lower").await?;
     assert_eq!(here.labels()?, ["Base", "review", "draft"]);
+    let lowered = place_of(&mut here, "memory:review").await?;
+    let raised = place_of(&mut there, "memory:review").await?;
     converged(&repo, &env, &mut here, &mut there, there_first).await?;
-    let ranks = here.ranks().await?;
-    let at: Vec<String> = ranks
-        .iter()
-        .filter(|(_, layer)| layer == "memory:review")
-        .map(|(at, _)| at.clone())
-        .collect();
-    assert_eq!(at.len(), 2, "review stands at two positions: {at:?}");
-    let shown = ["Base", "review", "draft", "final"];
+    let at = place_of(&mut here, "memory:review").await?;
+    assert_eq!(at.len(), 1, "review holds one position: {at:?}");
+    assert!(
+        at == lowered || at == raised,
+        "review stands where one of the moves put it: {at:?}"
+    );
+    let shown = match at == lowered {
+        true => ["Base", "review", "draft", "final"],
+        false => ["Base", "draft", "final", "review"],
+    };
+    // Of draft and review, the one shown higher wins the title.
+    let wins = match at == lowered {
+        true => pair("Draft", "draft"),
+        false => pair("Review", "review"),
+    };
     for (name, session) in [("here", &here), ("there", &there)] {
         assert_eq!(session.labels()?, shown, "{name} shows review once");
         let row = session.page.row("layer", "data-layer", "memory:review")?;
         assert_eq!(
             session.page.attribute(row, "data-at"),
             Some(at[0].as_str()),
-            "{name} shows review at its lesser position"
+            "{name} shows review at the position it holds"
         );
         assert_eq!(
             session.titles()?,
-            [pair("Draft", "draft")],
-            "{name}: draft, shown above review, wins"
+            [wins.clone()],
+            "{name}: the layer shown higher wins"
         );
     }
     for name in ["here", "there"] {
         let branch = repo.branch(name).open().perform(&env).await?;
         let reopened = Session::open(branch, false, &env).await?;
         assert_eq!(reopened.labels()?, shown, "{name} opened again");
-        assert_eq!(reopened.titles()?, [pair("Draft", "draft")]);
+        assert_eq!(reopened.titles()?, [wins.clone()]);
     }
     let order = shown_of(&here)?;
-    // Down here and Up there, each from where review is shown, and each
-    // takes it off both positions.
+    // Down here and Up there, each from where review is shown, each to
+    // one position.
+    let index = |labels: Vec<String>| labels.iter().position(|label| label == "review");
+    let before = index(here.labels()?);
     here.on_layer("memory:review", "lower").await?;
-    assert_eq!(here.labels()?, ["review", "Base", "draft", "final"]);
+    assert_eq!(
+        index(here.labels()?),
+        before.map(|at| at - 1),
+        "Down moves review one place down from where it is shown"
+    );
     there.on_layer("memory:review", "raise").await?;
-    assert_eq!(there.labels()?, ["Base", "draft", "review", "final"]);
-    assert_eq!(there.titles()?, [pair("Review", "review")]);
     for session in [&mut here, &mut there] {
-        let at = session
-            .ranks()
-            .await?
-            .into_iter()
-            .filter(|(_, layer)| layer == "memory:review")
-            .count();
-        assert_eq!(at, 1, "the move takes review off both positions");
+        let at = place_of(session, "memory:review").await?;
+        assert_eq!(at.len(), 1, "the move leaves review at one position");
     }
     Ok(order)
 }
 
 /// [`moved_to_two_places`] in both delivery orders, which show one order.
 #[dialog_common::test]
-async fn it_shows_a_layer_moved_to_two_places_at_once_once_at_the_lesser() -> Result<()> {
+async fn it_shows_a_layer_moved_to_two_places_at_once_once_at_the_elected_position() -> Result<()> {
     assert_eq!(
         moved_to_two_places(false).await?,
         moved_to_two_places(true).await?
@@ -1486,8 +1538,10 @@ async fn it_clears_a_drag_when_a_page_is_sent_its_stream_from_begin() -> Result<
 
 /// Two replicas drag one layer to two places at once: here review is
 /// dropped on Base, there on draft, delivered in the order `there_first`
-/// says. Once they sync ([`converged`]), both show one order, review
-/// once, at the lesser of its two positions. The order shown.
+/// says. Each drop writes review's position and nothing else, so once
+/// they sync ([`converged`]) review holds one position, the one the
+/// ordinary election keeps, and both show it once, there. The order
+/// shown.
 async fn dragged_at_once(there_first: bool) -> Result<Vec<(String, String)>> {
     let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
     let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
@@ -1503,14 +1557,14 @@ async fn dragged_at_once(there_first: bool) -> Result<Vec<(String, String)>> {
     assert_eq!(here.labels()?, ["Base", "review", "draft", "final"]);
     assert_eq!(there.labels()?, ["Base", "draft", "review", "final"]);
     let order = converged(&repo, &env, &mut here, &mut there, there_first).await?;
-    assert_eq!(here.labels()?, ["Base", "review", "draft", "final"]);
-    let review = here
-        .ranks()
-        .await?
-        .into_iter()
-        .filter(|(_, layer)| layer == "memory:review")
-        .count();
-    assert_eq!(review, 2, "review stands at both positions, shown once");
+    let labels = here.labels()?;
+    assert!(
+        labels == ["Base", "review", "draft", "final"]
+            || labels == ["Base", "draft", "review", "final"],
+        "review once, where one of the drops put it: {labels:?}"
+    );
+    let review = place_of(&mut here, "memory:review").await?;
+    assert_eq!(review.len(), 1, "review holds one position: {review:?}");
     Ok(order)
 }
 
@@ -1522,6 +1576,60 @@ async fn it_converges_when_two_replicas_drag_one_layer_at_once() -> Result<()> {
         dragged_at_once(true).await?,
         "the order is the delivery's in neither"
     );
+    Ok(())
+}
+
+/// A todo dragged onto another moves to just above it: the drop writes
+/// its position and nothing else, the page gets one `Place` of its row,
+/// which keeps its nodes, and `session:` holds no drag after. Dropped on
+/// itself, or on the todo just below it, it is where it would go: nothing
+/// moves and nothing durable is written. A remove takes a todo off the
+/// list.
+#[dialog_common::test]
+async fn it_moves_a_todo_dropped_on_another_in_one_place() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    let a = at.add("A", 1.0).await?;
+    let b = at.add("B", 2.0).await?;
+    let c = at.add("C", 3.0).await?;
+    let places = at.places().await?;
+    for (item, onto) in [(&c, &c), (&b, &c)] {
+        let row = at.page.row("todo", "data-item", item)?;
+        let start = at.page.bound(row, "dragstart")?;
+        at.fire_bound("dragstart", row, start, &Typed::default())
+            .await?;
+        let durable = at.durable();
+        let row = at.page.row("todo", "data-item", onto)?;
+        let drop = at.page.bound(row, "drop")?;
+        let ops = at.fire_bound("drop", row, drop, &Typed::default()).await?;
+        assert_eq!(at.durable(), durable, "dropped on {onto}, nothing written");
+        let counted = count(&ops);
+        ensure!(
+            counted.place == 0 && counted.create == 0 && counted.remove == 0,
+            "dropped on {onto}, nothing moves: {counted}"
+        );
+        assert_eq!(at.places().await?, places);
+    }
+    let nodes = at.todo_nodes(&c)?;
+    let ops = at.drop_todo(&c, &a).await?;
+    let counted = count(&ops);
+    ensure!(
+        counted.place == 1 && counted.create == 0 && counted.remove == 0,
+        "the drop places one row: {counted}"
+    );
+    assert_eq!(at.todo_order()?, [c.clone(), a.clone(), b.clone()]);
+    assert_eq!(at.todo_nodes(&c)?, nodes, "the row it was");
+    assert_eq!(at.places().await?.len(), 3, "each todo at one position");
+    assert!(
+        at.rows("(select (cfg:sidebar :list/dragging ?todo))")
+            .await?
+            .is_empty(),
+        "session: holds no drag"
+    );
+    at.on_todo(&a, "remove", &Typed::default()).await?;
+    assert_eq!(at.todo_order()?, [c.clone(), b.clone()]);
     Ok(())
 }
 
@@ -1798,22 +1906,16 @@ async fn it_takes_typed_text_as_a_value_and_never_as_notation() -> Result<()> {
     // renamed through the page all the same: the entity is a value of the
     // tree the host sends. A host that wrote the send as text and read it
     // again would be refused here (`Command::text`, `Unwritable`). It
-    // is put in the list at the origin, `N`, as a member at a position
-    // of `:todo/item*`, beside its title.
+    // is put in the list as a member of `:todo/item*` at the origin, `N`,
+    // its `:todo/position`, beside its title.
     let odd = "x:a;";
     let entity = odd.parse::<dialog_query::Entity>()?;
     let sidebar = "cfg:sidebar".parse::<dialog_query::Entity>()?;
-    // A member's relation is named by its position, which `the!` does not
-    // take (a name it checks starts lowercase).
-    let member = dialog_query::attribute::Relation::from(
-        "app.todo.item/N".parse::<dialog_query::attribute::CorpusRelation>()?,
-    );
     at.host
         .branch()
         .transact(|transaction| {
             let entity = entity.clone();
             let sidebar = sidebar.clone();
-            let member = member.clone();
             async move {
                 Ok::<_, dialog_repository::CommitError>(
                     transaction
@@ -1822,7 +1924,12 @@ async fn it_takes_typed_text_as_a_value_and_never_as_notation() -> Result<()> {
                                 .of(entity.clone())
                                 .is("Odd".to_string()),
                         )
-                        .assert(member.of(sidebar).is(entity)),
+                        .assert(
+                            dialog_query::the!("app.todo/position")
+                                .of(entity.clone())
+                                .is("N".to_string()),
+                        )
+                        .assert(dialog_query::the!("app.todo/item").of(sidebar).is(entity)),
                 )
             }
         })

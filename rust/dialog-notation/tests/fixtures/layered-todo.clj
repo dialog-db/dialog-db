@@ -19,18 +19,24 @@
 (claim (:todo/title text) :app.todo/title)
 (claim (:todo/done boolean) :app.todo/done)
 
-; Where the sidebar lists each layer, and where the todo list lists each
-; todo: positional relations. A layer or a todo is placed between its
-; neighbours at a position `dialog/position` makes from the member, so
-; two replicas that create or move different members at once place them
-; apart, and both converge to one order once they sync. Base starts at
-; the origin, `N`, the position the first member of an empty relation
-; takes.
-(claim (:sidebar/layer* {position entity} :in :memory) :app.sidebar.layer)
-(claim (:todo/item* {position entity} :in :memory) :app.todo.item)
+; The layers of the sidebar and the todos of the list: two reorderable
+; sets (`design/notation-integration.md`, "Lists and reorderable sets").
+; Each is an ordinary starred relation of its members, and each member
+; holds its place as an attribute of its own, one value a member. A layer
+; or a todo is placed between its neighbours at a position
+; `dialog/position` makes from the member, so two replicas that create or
+; move different members at once place them apart. A move writes the
+; member's position and nothing else, so two replicas that move one
+; member at once leave it at one position, the one the ordinary election
+; keeps, and it never stands twice. Base starts at the origin, `N`, the
+; position the first member of an empty list takes.
+(claim (:sidebar/layer* entity :in :memory) :app.sidebar/layer)
+(claim (:layer/position text :in :memory) :app.layer/position)
+(claim (:todo/item* entity :in :memory) :app.todo/item)
+(claim (:todo/position text :in :memory) :app.todo/position)
 
-(assert (memory: :layer/label "Base"))
-(assert (cfg:sidebar :sidebar/layer* {"N" :memory}))
+(assert (memory: :layer/label "Base" :layer/position "N"))
+(assert (cfg:sidebar :sidebar/layer* :memory))
 
 ; What the page's controls send. Each names the layer or the todo it is
 ; about, and nothing of where it is written: the rules below route it.
@@ -42,18 +48,18 @@
 (command (:todo/add! {:title text :at float}) :app.todo/add)
 (command (:todo/rename! {:item entity :title text}) :app.todo/rename)
 (command (:todo/check! {:item entity :done boolean}) :app.todo/check)
+(command (:todo/remove! {:item entity}) :app.todo/remove)
 
-; A layer's rank: its position in the sidebar. A higher position ranks
-; higher. Where moves made at once on two replicas left a layer at two
-; positions, it ranks by the lesser, where the sidebar shows it, once, so
-; which title wins and what Up and Down do follow the order shown; its
-; next move takes it off both.
-(concept (?layer :layer/rank {:at (min ?at)})
-  (cfg:sidebar :sidebar/layer* {?at ?layer}))
+; A layer's rank: its position in the sidebar, one a layer. A higher
+; position ranks higher, so which title wins and what Up and Down do
+; follow the order shown.
+(concept (?layer :layer/rank {:at ?at})
+  (cfg:sidebar :sidebar/layer* ?layer)
+  (?layer :layer/position ?at))
 
 ; The highest position any layer has.
 (concept (cfg:sidebar :sidebar/top {:at (max ?at)})
-  (cfg:sidebar :sidebar/layer* {?at _}))
+  (?layer :layer/rank {:at ?at}))
 
 ; The layer just below another: of the lower ranks, the highest.
 (concept (?layer :layer/below {:at (max ?at) :layer ?other})
@@ -71,8 +77,8 @@
 ; A name that is a layer already creates nothing, and neither does one no
 ; layer can have (`layer/memory`): empty, which is Base's, with a space,
 ; or shaped like a path.
-(assert* [(?layer :layer/type :branch :layer/label ?name)
-          (cfg:sidebar :sidebar/layer* {?at ?layer})]
+(assert* [(?layer :layer/type :branch :layer/label ?name :layer/position ?at)
+          (cfg:sidebar :sidebar/layer* ?layer)]
   (_ :todo/create-layer! {:name ?name})
   ({:name ?name} layer/memory ?layer)
   (unless (?layer :layer/rank _))
@@ -81,40 +87,32 @@
 
 ; Lowering a layer moves it below the one just below it, between that
 ; one and the one below that; raising it moves it above the one just
-; above it. The move takes the layer off every position it was at and
-; places it once. The bottom layer is lowered, and the top one raised,
-; by nothing.
-(assert (cfg:sidebar :sidebar/layer* {?at ?layer})
+; above it. The move writes the layer's position, which takes the place
+; of the one it had. The bottom layer is lowered, and the top one
+; raised, by nothing.
+(assert (?layer :layer/position ?at)
   (_ :todo/lower-layer! {:layer ?layer})
   (?layer :layer/below {:layer ?next :at ?hi})
   (?next :layer/below {:at ?lo})
   ({:member ?layer :after ?lo :before ?hi} dialog/position ?at))
-(assert (cfg:sidebar :sidebar/layer* {?at ?layer})
+(assert (?layer :layer/position ?at)
   (_ :todo/lower-layer! {:layer ?layer})
   (?layer :layer/below {:layer ?next :at ?hi})
   (unless (?next :layer/below _))
   ({:member ?layer :after "" :before ?hi} dialog/position ?at))
-(retract (cfg:sidebar :sidebar/layer* {?was ?layer})
-  (_ :todo/lower-layer! {:layer ?layer})
-  (?layer :layer/below _)
-  (cfg:sidebar :sidebar/layer* {?was ?layer}))
-(assert (cfg:sidebar :sidebar/layer* {?at ?layer})
+(assert (?layer :layer/position ?at)
   (_ :todo/raise-layer! {:layer ?layer})
   (?next :layer/below {:layer ?layer})
   (?next :layer/rank {:at ?lo})
   (?over :layer/below {:layer ?next})
   (?over :layer/rank {:at ?hi})
   ({:member ?layer :after ?lo :before ?hi} dialog/position ?at))
-(assert (cfg:sidebar :sidebar/layer* {?at ?layer})
+(assert (?layer :layer/position ?at)
   (_ :todo/raise-layer! {:layer ?layer})
   (?next :layer/below {:layer ?layer})
   (?next :layer/rank {:at ?lo})
   (unless (?next :layer/covered _))
   ({:member ?layer :after ?lo :before ""} dialog/position ?at))
-(retract (cfg:sidebar :sidebar/layer* {?was ?layer})
-  (_ :todo/raise-layer! {:layer ?layer})
-  (?layer :layer/covered _)
-  (cfg:sidebar :sidebar/layer* {?was ?layer}))
 
 (assert (?layer :layer/hidden ?hidden)
   (_ :todo/hide-layer! {:layer ?layer :hidden ?hidden}))
@@ -158,8 +156,9 @@
 ; Dropped on a layer with one above it other than the one dragged: the
 ; dragged one goes between the two. Dropped on the top layer: above it.
 ; Dropped on itself, or on the layer just below it, it is where it would
-; go, and nothing moves.
-(assert (cfg:sidebar :sidebar/layer* {?at ?layer})
+; go, and nothing moves. A drop writes the dragged layer's position and
+; nothing else.
+(assert (?layer :layer/position ?at)
   (_ :todo/drop-layer! {:onto ?onto})
   (cfg:sidebar :sidebar/dragging ?layer)
   (?layer != ?onto)
@@ -168,26 +167,13 @@
   (?onto :layer/rank {:at ?lo})
   (?over :layer/rank {:at ?hi})
   ({:member ?layer :after ?lo :before ?hi} dialog/position ?at))
-(retract (cfg:sidebar :sidebar/layer* {?was ?layer})
-  (_ :todo/drop-layer! {:onto ?onto})
-  (cfg:sidebar :sidebar/dragging ?layer)
-  (?layer != ?onto)
-  (?over :layer/below {:layer ?onto})
-  (?over != ?layer)
-  (cfg:sidebar :sidebar/layer* {?was ?layer}))
-(assert (cfg:sidebar :sidebar/layer* {?at ?layer})
+(assert (?layer :layer/position ?at)
   (_ :todo/drop-layer! {:onto ?onto})
   (cfg:sidebar :sidebar/dragging ?layer)
   (?layer != ?onto)
   (unless (?onto :layer/covered _))
   (?onto :layer/rank {:at ?lo})
   ({:member ?layer :after ?lo :before ""} dialog/position ?at))
-(retract (cfg:sidebar :sidebar/layer* {?was ?layer})
-  (_ :todo/drop-layer! {:onto ?onto})
-  (cfg:sidebar :sidebar/dragging ?layer)
-  (?layer != ?onto)
-  (unless (?onto :layer/covered _))
-  (cfg:sidebar :sidebar/layer* {?was ?layer}))
 
 ; The drag's state goes when it ends, lands, or the page begins again.
 (retract (cfg:sidebar :sidebar/dragging ?layer)
@@ -255,18 +241,72 @@
 
 ; The greatest position of the todo list.
 (concept (cfg:sidebar :todo/last {:at (max ?at)})
-  (cfg:sidebar :todo/item* {?at _}))
+  (cfg:sidebar :todo/item* ?todo)
+  (?todo :todo/position ?at))
 
-(assert (cfg:sidebar :todo/item* {?place ?todo})
+(assert* [(cfg:sidebar :todo/item* ?todo) (?todo :todo/position ?place)]
   (_ :todo/add! {:title ?title :at ?at})
   ({:title ?title :at ?at} entity/from ?todo)
   (cfg:sidebar :todo/last {:at ?last})
   ({:member ?todo :after ?last :before ""} dialog/position ?place))
-(assert (cfg:sidebar :todo/item* {?place ?todo})
+(assert* [(cfg:sidebar :todo/item* ?todo) (?todo :todo/position ?place)]
   (_ :todo/add! {:title ?title :at ?at})
   ({:title ?title :at ?at} entity/from ?todo)
   (unless (cfg:sidebar :todo/last _))
   ({:member ?todo :after "" :before ""} dialog/position ?place))
+
+; Removing a todo takes it off the list. What any layer holds of it
+; stays.
+(retract (cfg:sidebar :todo/item* ?todo)
+  (_ :todo/remove! {:item ?todo})
+  (cfg:sidebar :todo/item* ?todo))
+
+; The todo just above another in the list: of the lesser positions, the
+; greatest.
+(concept (?todo :todo/previous {:at (max ?at) :item ?other})
+  (cfg:sidebar :todo/item* ?todo)
+  (?todo :todo/position ?mine)
+  (cfg:sidebar :todo/item* ?other)
+  (?other :todo/position ?at)
+  (?at < ?mine))
+
+; Dragging a todo onto another moves it to just above the one it is
+; dropped on, as a layer is dragged: what is dragged is this person's
+; own, in `session:`, and goes when the drag ends, when it lands, and
+; when the page begins again. Dropped on itself, or on the todo just
+; below it, it is where it would go, and nothing moves. A drop writes
+; the dragged todo's position and nothing else.
+(claim (:list/dragging entity :in :session) :app.list/dragging)
+(command (:todo/drag-todo! {:item entity}) :app.todo/drag-todo)
+(command (:todo/drop-todo! {:onto entity}) :app.todo/drop-todo)
+(command (:todo/drag-todo-end! {:item entity}) :app.todo/drag-todo-end)
+
+(assert (cfg:sidebar :list/dragging ?todo)
+  (_ :todo/drag-todo! {:item ?todo}))
+(assert (?todo :todo/position ?at)
+  (_ :todo/drop-todo! {:onto ?onto})
+  (cfg:sidebar :list/dragging ?todo)
+  (?todo != ?onto)
+  (?onto :todo/previous {:item ?above :at ?lo})
+  (?above != ?todo)
+  (?onto :todo/position ?hi)
+  ({:member ?todo :after ?lo :before ?hi} dialog/position ?at))
+(assert (?todo :todo/position ?at)
+  (_ :todo/drop-todo! {:onto ?onto})
+  (cfg:sidebar :list/dragging ?todo)
+  (?todo != ?onto)
+  (unless (?onto :todo/previous _))
+  (?onto :todo/position ?hi)
+  ({:member ?todo :after "" :before ?hi} dialog/position ?at))
+(retract (cfg:sidebar :list/dragging ?todo)
+  (_ :todo/drag-todo-end! _)
+  (cfg:sidebar :list/dragging ?todo))
+(retract (cfg:sidebar :list/dragging ?todo)
+  (_ :todo/drop-todo! _)
+  (cfg:sidebar :list/dragging ?todo))
+(retract (cfg:sidebar :list/dragging ?todo)
+  (_ :page/begun! _)
+  (cfg:sidebar :list/dragging ?todo))
 
 ; Renaming a todo writes its title into the layer edits go to; a todo
 ; no layer has a title for yet is added so. Checking one writes its
@@ -301,12 +341,13 @@
 
 ; The sidebar: every layer, hidden ones too, by position. Each says
 ; whether it is shown, which one edits go to, and moves up or down: a
-; layer is told apart by itself, and stands at its position in the
-; sidebar's positional relation, so raising or lowering it moves its
-; row, which stays the row it was. Below them, a form names a new layer.
+; layer is told apart by itself, and stands at the position it holds,
+; so raising or lowering it moves its row, which stays the row it was.
+; Below them, a form names a new layer.
 (view (cfg:sidebar :todo/sidebar {:html ?html})
   (cfg:sidebar :sidebar/top _)
-  (cfg:sidebar :sidebar/layer* {?at ?layer})
+  (cfg:sidebar :sidebar/layer* ?layer)
+  (?layer :layer/position ?at)
   (?layer :layer/label ?label
           :layer/visibility {:visible ?visible}
           :layer/editing {:on ?editing}
@@ -350,11 +391,13 @@
 ; The todos: each title, typed over to rename it, with the label of the
 ; layer it came from, and whether it is done, which may come from another
 ; layer. A todo is told apart by itself, so a title typed over, or taken
-; from another layer, changes its row in place; the todos stand at
-; their positions in the list. Above them, a form adds one.
+; from another layer, changes its row in place; the todos stand at the
+; positions they hold, and one dragged onto another moves its row. Each
+; can be removed from the list. Above them, a form adds one.
 (view (cfg:sidebar :todo/list {:html ?html})
   (cfg:sidebar :sidebar/top _)
-  (cfg:sidebar :todo/item* {?at ?todo})
+  (cfg:sidebar :todo/item* ?todo)
+  (?todo :todo/position ?at)
   (?todo :todo/visible-title {:layer ?layer :title ?title})
   (?todo :todo/status {:done ?done})
   (?done boolean/not ?undone)
@@ -369,7 +412,13 @@
                [:input {:name "title" :aria-label "New todo" :placeholder "Add a todo"}]
                [:button {:type "submit"} "Add"]]
              [:ul {:class "todo-list"}
-               ... {?at [:li {:class "todo" :data-item ?todo :data-done ?done}
+               ... {?at [:li {:class "todo" :data-item ?todo :data-done ?done
+                          :draggable "true"
+                          :ondragstart (:todo/drag-todo! {:item ?todo})
+                          :ondragover {:prevent-default true}
+                          :ondrop {:assert (:todo/drop-todo! {:onto ?todo})
+                                   :prevent-default true}
+                          :ondragend (:todo/drag-todo-end! {:item ?todo})}
                       [:input {:type "checkbox" :class "done" :aria-label "Done"
                                :checked ?done
                                :onchange (:todo/check! {:item ?todo :done ?undone})}]
@@ -377,7 +426,10 @@
                                :onchange (:todo/rename! {:item ?todo :title .target.value})}]
                       [:code {:class "item"} ?todo]
                       [:span {:class "source" :data-layer ?layer :title "The layer the title is from"}
-                        ?label]]}]]))
+                        ?label]
+                      [:button {:class "remove" :aria-label "Remove"
+                                :onclick (:todo/remove! {:item ?todo})}
+                        "Remove"]]}]]))
 
 ; The page: a header, and the todos beside the layers. How it looks is
 ; the notebook's stylesheet, `layered-todo.css`, over these classes.

@@ -379,12 +379,11 @@ const LAYERED_STEPS: [(&str, &str); 11] = [
 ];
 
 /// The sidebar as the test means it: a layer's row is told apart by the
-/// layer, and stands at its position in the sidebar's positional
-/// relation.
+/// layer, and stands at the position it holds.
 const SIDEBAR_LEVELS: &[Level] = &[
     root("(cfg:sidebar :sidebar/top _)"),
     ordered(
-        "(cfg:sidebar :sidebar/layer* {?at ?layer})
+        "(cfg:sidebar :sidebar/layer* ?layer) (?layer :layer/position ?at)
          (?layer :layer/label ?label
                  :layer/visibility {:visible ?visible} :layer/editing {:on ?editing}
                  :layer/dragged {:on ?dragged} :layer/hovered {:on ?hovered})",
@@ -399,7 +398,7 @@ const SIDEBAR_LEVELS: &[Level] = &[
 const LIST_LEVELS: &[Level] = &[
     root("(cfg:sidebar :sidebar/top _)"),
     ordered(
-        "(cfg:sidebar :todo/item* {?at ?todo})
+        "(cfg:sidebar :todo/item* ?todo) (?todo :todo/position ?at)
          (?todo :todo/visible-title {:layer ?layer :title ?title})
          (?todo :todo/status {:done ?done})
          (?done boolean/not ?undone)
@@ -413,7 +412,7 @@ const LIST_LEVELS: &[Level] = &[
 const PAGE_LEVELS: &[Level] = &[
     root("(cfg:sidebar :sidebar/top _)"),
     ordered(
-        "(cfg:sidebar :todo/item* {?at ?todo})
+        "(cfg:sidebar :todo/item* ?todo) (?todo :todo/position ?at)
          (?todo :todo/visible-title {:layer ?layer :title ?title})
          (?todo :todo/status {:done ?done})
          (?done boolean/not ?undone)
@@ -422,7 +421,7 @@ const PAGE_LEVELS: &[Level] = &[
         &["at"],
     ),
     ordered(
-        "(cfg:sidebar :sidebar/layer* {?at ?layer})
+        "(cfg:sidebar :sidebar/layer* ?layer) (?layer :layer/position ?at)
          (?layer :layer/label ?label
                  :layer/visibility {:visible ?visible} :layer/editing {:on ?editing}
                  :layer/dragged {:on ?dragged} :layer/hovered {:on ?hovered})",
@@ -446,8 +445,8 @@ async fn it_keeps_the_layered_sidebar_as_its_rule_derives_it() -> Result<()> {
 }
 
 /// A reorder of the sidebar, a layer lowered below the one under it, is
-/// one `move` of that layer's row: its entry in the positional relation
-/// takes a new position, which is the row's order and not its identity,
+/// one `move` of that layer's row: the layer's position attribute takes
+/// a new value, which is the row's order and not its identity,
 /// so the row stays the row it was. Its position, shown as `data-at`, is
 /// set in place; no row is inserted or removed, and no other row moves.
 #[dialog_common::test]
