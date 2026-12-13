@@ -788,19 +788,35 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
     );
     assert_eq!(add.descriptors.len(), 1);
 
-    // A line's description is the comment above it.
+    // A line's description is the comment above it. A query is declared
+    // beside the concepts, with whether its answer is markup: a query no
+    // longer holds a view, so none is.
     let checked = dialog_notation::check(
         &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         "; A note.
 (concept (note ?n text: ?x)
   ; What it says.
-  (xyz.note/text of: ?n is: ?x as: :text cardinality: :many))",
+  (xyz.note/text of: ?n is: ?x as: :text cardinality: :many))
+
+; What a note says.
+(query (note/said ?n is: ?x) (note ?n text: ?x))",
     );
-    let [dialog_notation::Declaration::Concept(note)] = checked.declarations() else {
-        panic!("a concept: {:?}", checked.declarations());
+    let [
+        dialog_notation::Declaration::Concept(note),
+        dialog_notation::Declaration::Query {
+            description,
+            name,
+            markup,
+        },
+    ] = checked.declarations()
+    else {
+        panic!("a concept and a query: {:?}", checked.declarations());
     };
     assert_eq!(note.lines[0].description.as_deref(), Some("What it says."));
+    // No cardinality written: the line reads every claim.
     assert_eq!(note.lines[0].cardinality.as_deref(), Some("many"));
+    assert_eq!(description.as_deref(), Some("What a note says."));
+    assert_eq!((name.as_str(), *markup), ("note/said", false));
     Ok(())
 }
 

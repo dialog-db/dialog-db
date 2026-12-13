@@ -51,14 +51,15 @@ fn it_refuses_a_terminal_element_under_ui() -> Result<()> {
 /// handler.
 #[dialog_common::test]
 fn it_refuses_an_unsafe_ui_view() -> Result<()> {
-    for template in [
-        "[:script ?title]",
-        "[:a {:href ?title}]",
-        "[:div {:style ?title}]",
+    for (template, named) in [
+        ("[:script ?title]", "script"),
+        ("[:a {:href ?title}]", "href"),
+        ("[:div {:style ?title}]", "style"),
     ] {
         let refused = refusal(html()?, &row(template));
         assert!(
-            matches!(&refused, Some(Error::Shape(ShapeError::Template(_)))),
+            matches!(&refused, Some(Error::Shape(ShapeError::Template(said)))
+                if said.contains(named) && said.contains("script")),
             "{template}: {refused:?}"
         );
     }

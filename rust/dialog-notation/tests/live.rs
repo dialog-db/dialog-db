@@ -722,15 +722,13 @@ async fn it_tells_an_evaluation_error_in_the_authors_terms() -> Result<()> {
     Ok(())
 }
 
-/// A selection kept standing follows writes through a concept: two
-/// claims of a `cardinality: :one` field answer the newest, and a retract
-/// of the entity alone, which retracts every claim, leaves it answering
-/// nothing of that entity, as a select asked once does.
 /// A watched view tells an evaluation error in the author's terms too,
 /// by the derived attributes its levels read: a view over one. A
 /// concept of the agreed spelling is named as written, `concept.list`
 /// with its field `label`, so nothing of a hash is left to say; the
-/// error is told naming it.
+/// error is told naming it. A view reads no relation of the older
+/// spelling, whose name is a hash (`(list/label ?l ?n)` in a view is
+/// refused as no fact), so no view's error names one.
 #[dialog_common::test]
 async fn it_tells_an_evaluation_error_of_a_view_in_the_authors_terms() -> Result<()> {
     let text = "(claim (:list/name text) :xyz.list/name)
@@ -764,6 +762,10 @@ async fn it_tells_an_evaluation_error_of_a_view_in_the_authors_terms() -> Result
     Ok(())
 }
 
+/// A selection kept standing follows writes through a concept: two
+/// claims of a `cardinality: :one` field answer the newest, and a retract
+/// of the entity alone, which retracts every claim, leaves it answering
+/// nothing of that entity, as a select asked once does.
 #[dialog_common::test]
 async fn it_keeps_a_selection_standing_through_a_retract_of_every_claim() -> Result<()> {
     let mut notebook = Notebook::open().await?;
