@@ -271,3 +271,75 @@ fn it_refuses_a_repeat_whose_row_is_a_repeat_before_laying_it_out() -> Result<()
     assert!(refusal.is_none(), "{refusal:?}");
     Ok(())
 }
+
+/// A rule writing a value its premises read as a type the claim's type
+/// holds no value of is refused at check, `Error::Mistyped`, naming the
+/// write and the variable, and nothing of the document is kept: before,
+/// it was accepted and concluded nothing. A plain field and a
+/// collection's key are refused; a field typed `any`, and a number read
+/// as another number's type, are accepted and run.
+#[dialog_common::test]
+async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()> {
+    const TYPES: &str = r#"
+(claim (:message/t text) :app.message/t)
+(claim (:message/n integer) :app.message/n)
+(claim (:message/k text) :app.message/k)
+(claim (:message/any any) :app.message/any)
+(claim (:message/at* {text text}) :app.message.at)
+(claim (:message/score float) :app.message/score)"#;
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(TYPES).await?;
+    for rule in [
+        "(assert (?m :message/t ?n) (?m :message/n ?n))",
+        "(rule (?m :message/t ?n) (?m :message/n ?n))",
+        "(assert (?m :message/at* {?n ?k}) (?m :message/n ?n) (?m :message/k ?k))",
+    ] {
+        let (refusal, _) = checked(&format!("{TYPES}\n{rule}"))?;
+        assert!(
+            matches!(&refusal, Some(Error::Mistyped(mistyped))
+                if rule.contains(mistyped.write.as_str()) && mistyped.variable == "?n"
+                    && mistyped.declared == "text" && mistyped.bound == "integer"),
+            "{rule}: {refusal:?}"
+        );
+        let refused = notebook
+            .submit(&format!("(m:9 :message/k \"kept?\")\n{rule}"))
+            .await;
+        assert!(
+            matches!(
+                refused
+                    .as_ref()
+                    .map_err(|error| error.downcast_ref::<Error>()),
+                Err(Some(Error::Mistyped(..)))
+            ),
+            "{rule}: {refused:?}"
+        );
+    }
+    notebook
+        .submit("(m:1 :message/n 7)\n(m:1 :message/k \"seven\")")
+        .await?;
+    let (rows, _) = notebook.submit("(select (?m :message/k ?k))").await?;
+    assert_eq!(
+        rows,
+        vec![r#"(app.message m:1 k: "seven")"#],
+        "nothing written"
+    );
+    let (rows, _) = notebook
+        .submit("(select (?m :message/t ?t))\n(select (?m :message/at* {?key ?value}))")
+        .await?;
+    assert!(rows.is_empty(), "no rule installed: {rows:?}");
+    notebook
+        .submit(
+            "(assert (?m :message/any ?n) (?m :message/n ?n))\n\
+             (assert (?m :message/score ?n) (?m :message/n ?n))",
+        )
+        .await?;
+    let (rows, _) = notebook
+        .submit("(select (?m :message/any ?a))\n(select (?m :message/score ?s))")
+        .await?;
+    assert_eq!(
+        rows,
+        vec!["(app.message m:1 any: 7)", "(app.message m:1 score: 7.0)"],
+        "any and a number of another kind run"
+    );
+    Ok(())
+}

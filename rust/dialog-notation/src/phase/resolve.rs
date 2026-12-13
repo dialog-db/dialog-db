@@ -207,6 +207,9 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
         Kind::Deduce => Role::Conclude,
         Kind::Induce => Role::Write,
     };
+    if let Some(refused) = mistyped(&core.assert, &primitive.when, relations) {
+        return Err(refused);
+    }
     for (set, members, into) in [
         ("assert", &core.assert, &mut primitive.assert),
         ("retract", &core.retract, &mut primitive.retract),
@@ -240,6 +243,112 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
         }
     }
     Ok(Resolved { primitive, uses })
+}
+
+/// The first write of `asserted` whose value, or a collection's key,
+/// is a variable the premises `when` bind to a type no value of which is
+/// of the type the write's claim gives it, `(?m :message/t ?n)` with `t`
+/// text and `?n` read `(?m :message/n ?n)`, an integer: the rule would
+/// conclude nothing, so it is refused at the check. A type that is
+/// `any`, or not known on either side, refuses nothing, and numbers of
+/// one kind can be of another.
+fn mistyped(asserted: &[Member], when: &[Premise], relations: &Relations) -> Option<Refusal> {
+    // The type words the premises read each variable as.
+    let mut known: Vec<(String, String)> = Vec::new();
+    fn learn(value: &Syntax, known: &mut Vec<(String, String)>) {
+        if let Some(inner) = option(value) {
+            return learn(inner, known);
+        }
+        if let Some((word, Syntax::Variable(name))) = typed(value) {
+            known.push((name.clone(), word.to_string()));
+        }
+        if let Syntax::Map(entries) = value {
+            for (_, member_value) in entries {
+                learn(member_value, known);
+            }
+        }
+    }
+    for premise in when {
+        if let Premise::Fact(fact) = premise {
+            learn(&fact.is, &mut known);
+        }
+    }
+    fn numeric(word: &str) -> bool {
+        matches!(word, "natural" | "integer" | "float")
+    }
+    // The variable of `value`, and the type words it is read as that
+    // `declared` holds no value of.
+    let clash = |value: &Syntax, declared: &str| -> Option<(String, String)> {
+        let value = option(value).unwrap_or(value);
+        let Syntax::Variable(name) = value else {
+            return None;
+        };
+        known
+            .iter()
+            .find(|(variable, word)| {
+                variable == name
+                    && word != "any"
+                    && word != declared
+                    && !(numeric(word) && numeric(declared))
+            })
+            .map(|(_, word)| (format!("?{name}"), word.clone()))
+    };
+    fn walk<'a>(value: &'a Syntax, kind: &'a Type, found: &mut Vec<(&'a Syntax, String)>) {
+        let value = option(value).unwrap_or(value);
+        match (value, kind) {
+            (Syntax::Map(entries), Type::Record(members)) => {
+                for (key, member_value) in entries {
+                    if let Some((_, field)) =
+                        member(key).and_then(|name| members.iter().find(|(known, _)| known == name))
+                    {
+                        walk(member_value, &field.kind, found);
+                    }
+                }
+            }
+            (Syntax::Map(entries), Type::Keyed { key, value: kind }) => {
+                for (entry_key, entry_value) in entries {
+                    // A key names the attribute an entry is kept under:
+                    // text, of a text or a positional collection.
+                    if key == "text" || key == super::claim::POSITION {
+                        found.push((entry_key, "text".into()));
+                    }
+                    walk(entry_value, kind, found);
+                }
+            }
+            (value, kind) => {
+                if let Some(word) = kind.word().filter(|word| *word != "any") {
+                    found.push((value, word.to_string()));
+                }
+            }
+        }
+    }
+    for member in asserted {
+        let Some((Some(subject), relation, value)) = fact_parts(&member.form) else {
+            continue;
+        };
+        let Some(claim) = relation
+            .as_label()
+            .and_then(|name| relations.fitting(name, subject, &value).ok())
+        else {
+            continue;
+        };
+        let mut found = Vec::new();
+        walk(&value, &claim.value, &mut found);
+        for (written, declared) in found {
+            if let Some((variable, bound)) = clash(written, &declared) {
+                return Some((
+                    member.written(&[]),
+                    Error::Mistyped(Box::new(crate::Mistyped {
+                        write: member.form.to_string(),
+                        variable,
+                        declared,
+                        bound,
+                    })),
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// `premise`, a premise of `:when` resolved, with each fact its value

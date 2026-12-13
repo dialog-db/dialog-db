@@ -371,6 +371,10 @@ impl Error {
                 past: say(&endless.past),
                 through: endless.through.iter().map(|part| say(part)).collect(),
             })),
+            Error::Mistyped(mistyped) => Error::Mistyped(Box::new(Mistyped {
+                write: say(&mistyped.write),
+                ..*mistyped
+            })),
             // A claim and the names a document wrote are shown as written.
             Error::Cardinality(a, b, c) => Error::Cardinality(a, b, c),
             Error::Uncardinal(a, b) => Error::Uncardinal(a, b),
@@ -383,6 +387,20 @@ impl Error {
             Error::Unlike(a, b, c) => Error::Unlike(a, b, c),
         }
     }
+}
+
+/// A write whose value cannot be of its claim's type, as the check
+/// refused it ([`Error::Mistyped`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mistyped {
+    /// The write, as written.
+    pub write: String,
+    /// The variable written, `?n`.
+    pub variable: String,
+    /// The type the claim gives the value, `text`.
+    pub declared: String,
+    /// The type the premises read the variable as, `integer`.
+    pub bound: String,
 }
 
 /// A form whose expansion does not end, as the expander refused it.
@@ -549,6 +567,17 @@ pub enum Error {
          many, and read it through that claim"
     )]
     Uncardinal(String, String),
+    /// A write whose value, or a collection's key, is a variable its
+    /// premises read as a type of which no value is of the type the
+    /// claim gives it: the write as written, the variable, the claim's
+    /// type and the type the premises read.
+    #[error(
+        "{} writes {}, which its premises read as {}, where its claim takes {}: no {} is a {}, \
+         so the rule would conclude nothing; bind {} from a {}, or declare the claim's type",
+        .0.write, .0.variable, .0.bound, .0.declared, .0.bound, .0.declared, .0.variable,
+        .0.declared
+    )]
+    Mistyped(Box<Mistyped>),
     /// A claim that keeps its facts under an attribute ending in `*`, the
     /// one given: the star is the short name's, and says how many values
     /// a subject holds; the attribute is kept without it.

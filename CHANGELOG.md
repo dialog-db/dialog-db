@@ -14,6 +14,31 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule may not write a value its claim's type holds none of
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025).
+
+A rule or `assert` whose head writes a variable its premises read as one
+type, where the claim's type holds no value of it, `(assert (?m
+:message/t ?n) (?m :message/n ?n))` with `:message/t` text and
+`:message/n` an integer, is refused at check with the new
+`dialog_notation::Error::Mistyped`, naming the write, the variable and
+both types. A collection's key read as anything but text is refused the
+same way. Nothing of the document is installed.
+
+What this changes for you:
+
+- New: `dialog_notation::Error::Mistyped` and `dialog_notation::Mistyped`.
+- Such a rule was accepted and concluded nothing; a collection's key
+  was refused as `Error::Refused` by the engine, and is now
+  `Error::Mistyped`.
+- A field typed `any`, a type the check does not know, and a number
+  read as another kind of number (`integer` into `float`) are accepted
+  as before.
+
+Why: what the check accepts must run. A rule that can never conclude
+anything was a silent mistake.
+
 ### Two claims of one attribute must agree on its cardinality
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025),

@@ -321,6 +321,7 @@ fn word(error: &Error) -> &'static str {
         Error::Endless(_) => "endless",
         Error::Cardinality(..) => "cardinality",
         Error::Uncardinal(..) => "uncardinal",
+        Error::Mistyped(..) => "mistyped",
         Error::Starred(_) => "starred",
         Error::CollectionAttribute(..) => "collection-attribute",
         Error::AttributeDomain(..) => "attribute-domain",
