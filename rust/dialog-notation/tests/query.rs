@@ -1639,3 +1639,60 @@ async fn it_compares_what_a_query_reads_from_another_as_dialog_db_does() -> Resu
     );
     Ok(())
 }
+
+/// A list's entries, and the claim of a page a view of them derives.
+const ENTRIES: &str = r#"
+    (claim (:list/entry* {:todo entity :title text}) :app.list/entry)
+    (claim (:list/name text) :app.list/name)
+    (claim (:list/page {:html any}) :app.list/page)
+    (assert (l:1 :list/name "Errands"))
+    (assert (l:1 :list/entry* {:todo t:1 :title "A"}))
+    (assert (l:1 :list/entry* {:todo t:2 :title "B"}))"#;
+
+/// Markup in a query's value that repeats as the retired repeat did,
+/// `[:ul (... [:li ?title])]`, bound by an equality or by `is`, is
+/// refused at the check, where it was accepted and its select refused
+/// (or rewritten into a read the select then asked): a query's value
+/// repeats nothing. The refusal names a view whose rows are a spread,
+/// and that view is accepted and draws a row an entry.
+#[dialog_common::test]
+async fn it_refuses_the_retired_repeat_in_a_query_naming_a_view() -> Result<()> {
+    for markup in [
+        "(?view = [:ul (... [:li ?title])])",
+        "(is ?view [:ul (... [:li ?title])])",
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(ENTRIES).await?;
+        let query = format!(
+            "(query (?l :list/card {{:view ?view}}) (?l :list/entry* {{:title ?title}}) {markup})"
+        );
+        let refused = refused(&mut notebook, &query).await;
+        assert!(
+            matches!(&refused, Error::Refused(said)
+                if said.contains("the retired repeat")
+                    && said.contains("(view (?l :list/page {:html [:ul ... #{[:li ?title]}]}) \
+                        (?l :list/name _) (?l :list/entry* {:title ?title}))")),
+            "{markup}: {refused:?}"
+        );
+        let (rows, diagnostics) = notebook
+            .submit("(select (l:1 :list/card {:view ?v}))")
+            .await
+            .unwrap_or_default();
+        assert!(rows.is_empty() && diagnostics.is_empty(), "nothing kept");
+    }
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(ENTRIES).await?;
+    let (_, diagnostics) = notebook
+        .submit(
+            "(view (?l :list/page {:html [:ul ... #{[:li ?title]}]}) (?l :list/name _) \
+             (?l :list/entry* {:title ?title}))",
+        )
+        .await?;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let page = report(&mut notebook, "(select (l:1 :list/page {:html ?h}))").await?;
+    assert_eq!(
+        page,
+        [r#"(app.list l:1 page: {:html [:ul [:li "A"] [:li "B"]]})"#]
+    );
+    Ok(())
+}
