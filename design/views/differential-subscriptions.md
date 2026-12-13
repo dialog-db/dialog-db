@@ -280,17 +280,19 @@ level whose premises read `:item/done`.
 ```clojure
 (view (cfg:sidebar :todo/list {:html ?html})
   (cfg:sidebar :sidebar/top _)
+  (cfg:sidebar :todo/item* {?at ?todo})
   (?todo :todo/visible-title {:layer ?layer :title ?title})
   (?todo :todo/status {:done ?done})
   (?done boolean/not ?undone)
   (?layer :layer/label ?label)
   (?html = [:section {:class "todos"} [:h2 "Todos"] FORM
              [:ul {:class "todo-list"}
-               ... #{[:li {:class "todo" :data-item ?todo :data-done ?done}
+               ... {?at [:li {:class "todo" :data-item ?todo :data-done ?done}
                       [:input {:type "checkbox" :checked ?done
                                :onchange (:todo/check! {:item ?todo :done ?undone})}]
                       [:input {:class "title" :value ?title
                                :onchange (:todo/rename! {:item ?todo :title .target.value})}]
+                      [:code {:class "item"} ?todo]
                       [:span {:class "source"} ?label]]}]]))
 ```
 
@@ -300,14 +302,16 @@ then one row per todo. A row's path is `[4 2 (... T)]`: the `ul` is
 position 4 of the `section` (`:section`, its attributes, `h2`, `FORM`,
 `ul`) and the repeat is position 2 of the `ul`. Inside a row, the title
 input is position 3 of the `li`, its attributes 1; the label is position
-2 of the `span`, which is position 4 of the `li`.
+2 of the `span`, which is position 5 of the `li`, after the `code` that
+shows the todo's entity. A row is told apart by `?todo` and stands at
+its position in the list, `?at`.
 
 | Change | Edits |
 |---|---|
 | add Bread | `(add [4 2 (... U)] [:li …] :after T)` |
-| rename T to Oat milk in draft | `(set [4 2 (... T) 3 1 :value] "Oat milk")`, `(set [4 2 (... T) 4 2] "draft")` |
+| rename T to Oat milk in draft | `(set [4 2 (... T) 3 1 :value] "Oat milk")`, `(set [4 2 (... T) 5 2] "draft")` |
 | hide draft, U leaves | `(remove [4 2 (... U)])`, plus `set`s of T's title and label |
-| rename T so its title sorts after U's | the `set`s alone: the todos stand in the order of their entities |
+| rename T so its title sorts after U's | the `set`s alone: the todos stand at their positions in the list |
 
 A handler is a value in the tree. `(:todo/check! {:item T :done true})` is
 set as the `:onchange` of the checkbox when `?undone` changes.
@@ -466,10 +470,10 @@ the row's first identity variable, decides:
 - a keyed collection, `(?l :list/item {?k ?t})`: rows stand in the order
   of the key `?k`, and a change of an entry's key alone is a `move` of
   the same row (its identity is `?t`, not `?k`);
-- a positional relation (the engine's fractional positions,
-  `dialog_corpus::position`, read in the analyzed form as `(:entry X
-  key: ?p by: :position)`): rows stand in position order, and a write of
-  a new position is a `move`; positions converge across replicas;
+- a positional relation, `(?l :list/item* {?at ?t})` (the engine's
+  fractional positions, `dialog_corpus::position`): rows stand in
+  position order, and a write of a new position is a `move`; positions
+  converge across replicas;
 - anything else: rows stand in the order of their identity's values,
   deterministically.
 
@@ -484,14 +488,15 @@ Ordering by a value that is no collection's key, todos by title, is
 written as a derived keyed collection, `(concept (?l :list/by-title
 {?title ?t}) …)`, read by the view. A derived keyed collection read in
 another rule's body is today an engine gap (`tests/gaps.rs`). Stage 5
-does not need it: the todo list orders by its natural identity, or by
-the `:at` it carries through a keyed collection. It is closed only if a
-fixture needs a derived order.
+does not need it: the todo list orders by its position in
+`:todo/item*`. It is closed only if a fixture needs a derived order.
 
 What exists for the two collections today:
 
-- **Keyed collection.** Built and spellable: a claim `(:channel/log {text
-  entity})` or `{keyword entity}`, read `(?c :channel/log {?k ?m})`, in
+- **Keyed collection.** Built and spellable: a claim `(claim
+  (:channel/log {text entity}) :app.channel.log)` or `{keyword entity}`,
+  naming the domain its entries are kept in, read `(?c :channel/log {?k
+  ?m})`, in
   the analyzed form `(:entry (:one (:entity ?m)) by: :name key: ?k)`. Its
   key is a name (a symbol predicate), so it orders by text.
 - **Positional relation.** Built in the engine and in the analyzed and
@@ -501,8 +506,10 @@ What exists for the two collections today:
   **Built in the agreed spelling, 2026-12-13** (`tests/positional.rs`):
   `(claim (:list/item* {position entity}) :app.list.item)`, read
   `(?l :list/item* {?at ?t})`, written at `({:member ?t :after ?lo
-  :before ?hi} dialog/position ?at)`. The star says how many a position
-  holds: starred an ordered bag, unstarred one, elected.
+  :before ?hi} dialog/position ?at)`. A positional relation is always
+  starred, an ordered bag in which a position holds every member written
+  at it; an unstarred one is refused at check, `Error::UnstarredPosition`
+  (`tests/positional.rs`).
 
 The review's R3 was that the key was "the first read's own subject",
 which depends on premise order. Natural identity comes from the rule's
@@ -520,19 +527,23 @@ position) orders it, and a change of the key alone is a move. The
 analyzed form already reads both as `(:entry X by: KIND key: ?k)`, so
 the shape takes the entry's `key:` as its order whatever `KIND` is.
 
-The todo sidebar orders its layers through the keyed collection, which
-the notation spells today (`:sidebar/at {"r1000" layer}`); raise and
-lower write the entry's key. A positional relation then replaces it in
-stage 5, with a fixture that reorders through one and a test that two
-replicas reordering concurrently converge to one order (the maintainer
-asked that order lean on positional relations, since they converge).
+The todo sidebar orders its layers through a positional relation,
+`(cfg:sidebar :sidebar/layer* {?at ?layer})`, and its todo list through
+another, `:todo/item*` (`tests/fixtures/layered-todo.clj`); creating,
+raising and lowering a layer place it with `dialog/position` and take it
+off every position it was at. Two replicas that create or reorder
+layers at once converge to one order (`tests/layered_todo.rs`; the
+maintainer asked that order lean on positional relations, since they
+converge), and a lowering is one `move` (`tests/conformance.rs`,
+`it_moves_one_row_when_a_layer_is_lowered`).
 
 **The spelling of a positional relation in a claim (the maintainer's,
 2026-12-13).** A claim of a keyed collection writes its key type where
-a record would be, `(claim (:channel/log {text entity}))`. A positional
-relation is the same with the key type `position`, starred so a position
-holds every member written at it: `(claim (:sidebar/order* {position
-entity}))`, read `(cfg:sidebar :sidebar/order* {?p ?layer})`, its key a
+a record would be, `(claim (:channel/log {text entity})
+:app.channel.log)`. A positional relation is the same with the key type
+`position`, starred so a position holds every member written at it:
+`(claim (:sidebar/layer* {position entity}) :app.sidebar.layer)`, read
+`(cfg:sidebar :sidebar/layer* {?p ?layer})`, its key a
 fractional position (`dialog_corpus::position`), and a new position
 between two derived by the `dialog/position` formula that exists. It
 adds one key type to a form that exists, and reads exactly as a keyed
@@ -544,10 +555,11 @@ the claim, which says the same in more words and leaves the key's type
 unwritten; and a keyword key `{:position entity}`, which reads as a
 record with one field.
 
-A move across parents (a card to another list) is a remove and an add
-while identity is scoped to the parent path. Making it a `move` needs
-identity global within a repeat. That is possible, since `?c` is global,
-but not needed for milestone 1. **Open.**
+A move across parents (a card to another list) is one `move`, from the
+old path to the new, the card's subtree going with it (§1, example (i);
+`tests/conformance.rs`, `BOARD_EDITS`): a row's identity is its own
+variables, `?c`, which no parent scopes, so the mount finds the row that
+left one parent arriving under another in the same frame.
 
 ### 3.2 A field of cardinality many inside a row
 
@@ -667,7 +679,8 @@ instance. It needs:
 
 - a dynamic chain in the engine: levels created and dropped as nodes come
   and go, where today a fold's depth is fixed when it is compiled
-  (`leveled::Standing` has one variant per depth, up to four);
+  (`leveled::Standing` is one level or a level over the levels below
+  it, whose depth the compiled fold fixes);
 - one subscription per node, each with its own generations, so a tree of
   a thousand nodes keeps a thousand standing queries;
 - a cycle check at run time, since data can make a node its own
@@ -771,7 +784,7 @@ revisit:
 |---|---|---|
 | (i) item ticked | the items level, one row's premises | 1 `set` |
 | (i) item added | the items level, one row | 1 `add` |
-| (i) card moved to another list | the cards level, one row; its items and tags levels for that card | 1 `remove` + 1 `add` of the subtree (a `move` once identity is global) |
+| (i) card moved to another list | the cards level, one row; its items and tags levels for that card | 1 `move` of the subtree |
 | (ii) rename | the list level, one row | 1–2 `set`s |
 | (ii) hide a layer | every row whose elected title or status the layer decided | `set`s per such row, a `remove` per row with no other support |
 | an entry's key changed alone | the row whose key changed | 1 `move` |
@@ -871,11 +884,12 @@ subscription's edits, after every change, every fixture) growing with it.
    posts. The grocery row, the chat line and the chat's channel list
    (now a repeat of the page, its hand folds gone) are drawn through
    their subscriptions. Built next: natural identity and the order of
-   an entry (§3.1), `key:` and `by:` refused, the sidebar ordered by its
+   an entry (§3.1), `key:` and `by:` refused, the sidebar ordered by a
    keyed collection, and a variable as near the root as a repeat given
    to the root, so the chat page no longer shows its channel to keep it
    there. Built then: the repeat written as a spread of rows (§3.11),
-   `(... ROW)` refused.
+   `(... ROW)` refused, and the sidebar and todo list moved onto
+   positional relations (§3.1).
 6. **Recursion** (§3.7): adjacency, or a recursive call per node, as the
    maintainer chooses.
 
