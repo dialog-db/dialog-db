@@ -106,6 +106,7 @@ use crate::rules::error::set_aside_derived;
 use crate::rules::{TriggerFootprint, on_attr, reads_attr, source_attr, transient_attr};
 use crate::stack::effect::invoked;
 use crate::{CommitError, RemoteSite, Revision, Staged};
+use std::mem::take;
 use std::slice::from_ref;
 
 /// What [`induce`] gives back: the transients the rules emitted, each
@@ -120,9 +121,11 @@ pub(crate) type Induced = (
 );
 
 /// Round bound for the induction loop: a cascade still emitting
-/// transients or novelty after this many rounds fails the commit
-/// rather than diverging (the same posture SQL databases take with
-/// recursive trigger depth).
+/// transients or novelty after this many rounds does not diverge. The
+/// rules still deriving are set aside and the rounds run again without
+/// them; a rule the commit installs itself fails the commit instead (the
+/// posture SQL databases take with recursive trigger depth, for the
+/// writer who can act on it).
 pub(crate) const MAX_ROUNDS: u32 = 16;
 
 /// Run commit-time induction over `changes` + `transients`, folding
@@ -216,6 +219,18 @@ where
     if stimulus.is_empty() {
         return Ok((induced, ticks, 0, aside));
     }
+    // What a run that does not settle starts again from: the commit's
+    // own writes, its transients and the first round's stimulus.
+    let staged = changes.clone();
+    let first_stimulus = stimulus.clone();
+    let first_transients = transients.clone();
+    // The rules this commit installs itself, its writer's: one of them
+    // that does not settle is refused, where its author can act.
+    let installing = installed_rules(&staged);
+    // Rules whose firings did not settle within `MAX_ROUNDS`: they fire
+    // no more in this commit, and each is reported once.
+    let mut unsettled: BTreeSet<Entity> = BTreeSet::new();
+    let mut unsettled_reasons: Vec<(Entity, String)> = Vec::new();
 
     // Committed trigger structures, resolved once per induction: the
     // footprint (which `on:` keys exist at all — the O(1) gate) and
@@ -237,11 +252,43 @@ where
     let mut transient_overlay = transients;
 
     let mut round: u32 = 0;
+    // The rules whose firing derived something in the round that ran
+    // last: what the next round's stimulus came from.
+    let mut contributed: BTreeSet<Entity> = BTreeSet::new();
     while !stimulus.is_empty() {
         round += 1;
         if round > MAX_ROUNDS {
-            return Err(CommitError::InductionDivergence(MAX_ROUNDS));
+            // What a rule derives never fails the commit that fires it
+            // (the rule may be one a peer wrote): a run that does not
+            // settle sets aside the rules that still derived in the last
+            // round, whole, and starts again without them, so what the
+            // other rules derive lands and nothing the set-aside rules
+            // derived in any round does. Each start again sets aside at
+            // least one more rule, so it ends. A rule this commit installs
+            // itself is its writer's, and is refused instead.
+            if contributed.is_empty() || contributed.iter().any(|rule| installing.contains(rule)) {
+                return Err(CommitError::InductionDivergence(MAX_ROUNDS));
+            }
+            for rule in take(&mut contributed) {
+                unsettled_reasons.push((
+                    rule.clone(),
+                    format!(
+                        "rule {rule}'s firings did not settle within {MAX_ROUNDS} rounds of \
+                         induction, and were set aside: it still derived in the last round"
+                    ),
+                ));
+                unsettled.insert(rule);
+            }
+            *changes = staged.clone();
+            stimulus = first_stimulus.clone();
+            transient_overlay = first_transients.clone();
+            induced = Changes::new();
+            ticks = Vec::new();
+            aside = Vec::new();
+            round = 0;
+            continue;
         }
+        contributed.clear();
 
         // Probe keys straight off the instructions — no schema lookup.
         // The rows are kept too: assert/replace rows seed
@@ -399,6 +446,9 @@ where
         let mut held_claims = Changes::new();
         let mut emitted_transients = Changes::new();
         for entity in candidates {
+            if unsettled.contains(&entity) {
+                continue;
+            }
             let Some(rule) = dispatch.load(&entity, &overlay, env).await? else {
                 continue;
             };
@@ -490,6 +540,9 @@ where
             };
             aside.extend(reasons.into_iter().map(|reason| (entity.clone(), reason)));
             if !whole {
+                if !derived.is_empty() || !emitted.is_empty() {
+                    contributed.insert(entity.clone());
+                }
                 novelty.merge(derived);
                 held_claims.merge(held);
                 emitted_transients.merge(emitted);
@@ -540,7 +593,26 @@ where
         transient_overlay = emitted_transients;
     }
 
+    aside.extend(unsettled_reasons);
     Ok((induced, ticks, round, aside))
+}
+
+/// The rules `changes` installs: each entity it asserts a
+/// `dialog.rule/source` of, in the primary or in a layer.
+fn installed_rules(changes: &Changes) -> BTreeSet<Entity> {
+    let source = source_attr();
+    let mut rules: BTreeSet<Entity> = changes
+        .iter()
+        .filter(|(_, the, change)| **the == source && matches!(change, Change::Assert(..)))
+        .map(|(of, _, _)| of.clone())
+        .collect();
+    rules.extend(
+        changes
+            .iter_in()
+            .filter(|(_, _, the, change)| **the == source && matches!(change, Change::Assert(..)))
+            .map(|(_, of, _, _)| of.clone()),
+    );
+    rules
 }
 
 /// The committed side of trigger dispatch for one induction run: the
@@ -3132,10 +3204,15 @@ mod tests {
         Ok(())
     }
 
-    /// Two transient-headed rules feeding each other exhaust the round
-    /// bound and fail the commit instead of diverging.
+    /// Two transient-headed rules an earlier commit installed, feeding
+    /// each other, exhaust the round bound: the commit does not diverge
+    /// and does not fail. The rule still deriving in the last round is set
+    /// aside, the cascade stops, the commit lands, and the branch's
+    /// `session:` says why under `dialog.rule/set-aside` of that rule.
+    /// (Before, the commit failed with `InductionDivergence`; a commit
+    /// installing such rules itself still does.)
     #[dialog_common::test]
-    async fn it_errors_on_a_runaway_cascade() -> Result<()> {
+    async fn it_sets_aside_a_runaway_cascade() -> Result<()> {
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
@@ -3176,6 +3253,7 @@ mod tests {
             }]
         }))?;
 
+        let (ping_rule, pong_rule) = (ping_to_pong.this(), pong_to_ping.this());
         branch
             .transaction()
             .assert(Transient(ping.this()))
@@ -3199,9 +3277,23 @@ mod tests {
             .publish()
             .perform(&operator)
             .await;
+        result?;
+        use crate::rules::error::set_aside_attr;
+        let reasons = |rule: &Entity| {
+            branch.overlay().scan(
+                &dialog_corpus::Selector::new()
+                    .the(set_aside_attr())
+                    .of(rule.clone()),
+            )
+        };
+        // Round 16 is pong's: ping fires in the odd rounds, pong in the
+        // even ones, and the last round to run sets its rule aside.
+        assert!(reasons(&ping_rule).is_empty());
+        let said = reasons(&pong_rule);
+        assert_eq!(said.len(), 1, "{said:?}");
         assert!(
-            matches!(result, Err(CommitError::InductionDivergence(_))),
-            "a transient ping-pong must exhaust the round bound: {result:?}"
+            matches!(&said[0].is, Value::String(reason) if reason.contains("did not settle")),
+            "{said:?}"
         );
         Ok(())
     }

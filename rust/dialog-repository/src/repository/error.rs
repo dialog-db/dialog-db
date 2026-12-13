@@ -599,7 +599,10 @@ pub enum CommitError {
     /// Commit-time induction still emitted novelty or transients after
     /// the round bound — a self-feeding cascade (e.g. a transient
     /// ping-pong between two rules, or an unguarded rule deriving from
-    /// its own durable output).
+    /// its own durable output) — through a rule the commit installs
+    /// itself. A rule an earlier commit installed, this replica's or a
+    /// peer's, is set aside instead and reported under
+    /// `dialog.rule/set-aside`, and the commit lands.
     #[error("Inductive rules did not settle within {0} rounds")]
     InductionDivergence(u32),
 

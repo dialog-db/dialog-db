@@ -5058,6 +5058,105 @@ mod tests {
         Ok(())
     }
 
+    /// A rule a peer wrote that feeds itself, counting a cell up by one a
+    /// round with no bound within the round limit, never fails a local
+    /// commit that stimulates it: the commit lands with what it staged,
+    /// the rule's firings are set aside whole (nothing it derived lands,
+    /// not even its earlier rounds'), an unrelated rule fired by the same
+    /// commit still derives, and `session:` says why under
+    /// `dialog.rule/set-aside` of the rule, read right after the commit.
+    #[dialog_common::test]
+    async fn it_sets_aside_a_pulled_rule_whose_firings_do_not_settle() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let v = serde_json::json!({ "the": "xyz.n/v", "as": "integer:", "cardinality": "one" });
+        let w = serde_json::json!({ "the": "xyz.n/w", "as": "integer:", "cardinality": "one" });
+        let copy =
+            serde_json::json!({ "the": "xyz.n/copy", "as": "integer:", "cardinality": "one" });
+        let looping: InductiveRule = serde_json::from_value(serde_json::json!({
+            "assert!": { "with": { "v": v } },
+            "when": [
+                {
+                    "assert": { "with": { "v": v } },
+                    "where": { "this": { "?": { "name": "this" } }, "v": { "?": { "name": "prev" } } }
+                },
+                {
+                    "assert": "math/sum",
+                    "where": { "of": { "?": { "name": "prev" } }, "with": 1, "is": { "?": { "name": "v" } } }
+                }
+            ]
+        }))?;
+        let copying: InductiveRule = serde_json::from_value(serde_json::json!({
+            "assert!": { "with": { "copy": copy } },
+            "when": [{
+                "assert": { "with": { "w": w } },
+                "where": { "this": { "?": { "name": "this" } }, "w": { "?": { "name": "copy" } } }
+            }]
+        }))?;
+        let rule = looping.this();
+        let mut planted = Changes::new();
+        looping.assert(&mut planted);
+        arrive(&branch, &operator, planted).await?;
+        branch
+            .transaction()
+            .assert(copying)
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+
+        let n: Entity = "n:1".parse()?;
+        let mut staged = Changes::new();
+        staged.associate(
+            "xyz.n/v".parse()?,
+            n.clone(),
+            dialog_corpus::Value::SignedInt(0),
+            dialog_corpus::Cardinality::One,
+        );
+        staged.associate(
+            "xyz.n/w".parse()?,
+            n.clone(),
+            dialog_corpus::Value::SignedInt(7),
+            dialog_corpus::Cardinality::One,
+        );
+        stack.assert(staged).perform(&operator).await?;
+
+        branch.refresh(&operator).await?;
+        let cell = |the: &'static str| {
+            let branch = branch.clone();
+            let n = n.clone();
+            let operator = operator.clone();
+            async move {
+                let selector = Selector::new()
+                    .the(the.parse::<dialog_corpus::Relation>()?)
+                    .of(n);
+                let stream = branch.claims().select(selector).perform(&operator).await?;
+                let facts: Vec<_> = futures_util::StreamExt::collect(stream).await;
+                facts
+                    .into_iter()
+                    .map(|item| Ok(format!("{:?}", item.and_then(|view| view.to_owned())?.is)))
+                    .collect::<Result<Vec<_>>>()
+            }
+        };
+        assert_eq!(
+            cell("xyz.n/v").await?,
+            ["UnsignedInt(0)"],
+            "the staged value lands alone"
+        );
+        assert_eq!(
+            cell("xyz.n/copy").await?,
+            ["UnsignedInt(7)"],
+            "the unrelated rule derives"
+        );
+        let reasons = set_aside_reasons(&stack, &rule)?;
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert!(reasons[0].contains("did not settle"), "{reasons:?}");
+        Ok(())
+    }
+
     /// A rule a peer wrote, whose head copies a payload into
     /// `dialog.rule/source`, never fails a local commit that fires it
     /// with a payload that is no rule: the commit lands with what it
