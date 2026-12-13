@@ -4900,12 +4900,12 @@ mod tests {
 
     /// A rule this replica did not write, here one a peer's sync brought
     /// that writes `dialog.layer/type` into the layer edits go to, breaks
-    /// no local commit that fires it: the declaration lands where the
-    /// rule put it, a fact in a layer that no stack reads as a
-    /// declaration, the stack's layers are as before, and a program can
-    /// retract it again by an ordinary commit naming that layer.
+    /// no local commit that fires it: a commit writing that declaration
+    /// itself is refused, so the firing is set aside, nothing lands in the
+    /// layer, the stack's layers are as before, and `session:` reports it
+    /// under `dialog.rule/set-aside` of the rule right after the commit.
     #[dialog_common::test]
-    async fn it_commits_what_fires_a_pulled_rule_declaring_a_layer_into_a_layer() -> Result<()> {
+    async fn it_sets_aside_what_a_pulled_rule_declares_into_a_layer() -> Result<()> {
         let (operator, peer) = test_session_with_peer().await;
         let repo = test_repo(&operator, &peer).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
@@ -4937,6 +4937,7 @@ mod tests {
         // Planted as a peer's sync lands it: this replica's commit refuses
         // such a rule where it is written
         // (`it_refuses_a_rule_declaring_a_layer_into_a_layer`).
+        let rule = declare.this();
         let mut planted = Changes::new();
         declare.assert(&mut planted);
         arrive(&branch, &operator, planted).await?;
@@ -4956,27 +4957,16 @@ mod tests {
             .is(session_layer())
             .assert(&mut marked);
         stack.invoke(marked).perform(&operator).await?;
-        assert_eq!(
-            held(&memory, "dialog.layer/type", &other)?.len(),
-            1,
-            "the declaration lands where the rule put it"
-        );
-        assert_eq!(stack.layers(), layers, "and declares nothing");
-        stack
-            .transaction()
-            .retract(
-                dialog_query::the!("dialog.layer/type")
-                    .of(other.clone())
-                    .is(session_layer())
-                    .at(state.clone()),
-            )
-            .commit()
-            .publish()
-            .perform(&operator)
-            .await?;
         assert!(
             held(&memory, "dialog.layer/type", &other)?.is_empty(),
-            "retracted by an ordinary commit"
+            "the declaration does not land"
+        );
+        assert_eq!(stack.layers(), layers, "and declares nothing");
+        let reasons = set_aside_reasons(&stack, &rule)?;
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert!(
+            reasons[0].contains("declaration") && reasons[0].contains("session:state"),
+            "{reasons:?}"
         );
         Ok(())
     }
@@ -5229,6 +5219,160 @@ mod tests {
                 "{name} through a stack: nothing written"
             );
         }
+        Ok(())
+    }
+
+    /// A rule body a commit writes into a layer through a stack is judged
+    /// as one written into the primary: a layer holds rule bodies and
+    /// fires them. Bytes that are no rule are refused, `InvalidRule`, and a
+    /// rule declaring a layer into a layer, `InvalidPlacement`; nothing is
+    /// written into the layer.
+    #[dialog_common::test]
+    async fn it_refuses_a_rule_body_written_into_a_layer() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        branch.refresh(&operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let memory = ephemeral(&stack, &state).expect("the state layer").clone();
+        let declaring: InductiveRule = serde_json::from_value(serde_json::json!({
+            "assert!": {
+                "with": {
+                    "kind": {
+                        "the": "dialog.layer/type", "as": "Entity", "pick": "last",
+                        "in": "session:state"
+                    }
+                }
+            },
+            "when": [{
+                "assert": {
+                    "with": {
+                        "doc": { "the": "cmd.mark/doc", "as": "Entity" },
+                        "kind": { "the": "cmd.mark/kind", "as": "Entity" }
+                    }
+                },
+                "where": {
+                    "doc": { "?": { "name": "this" } },
+                    "kind": { "?": { "name": "kind" } }
+                }
+            }]
+        }))?;
+        let forged: Entity = "rule:forged".parse()?;
+        for (rule, body) in [
+            (forged.clone(), vec![0xffu8, 0x00]),
+            (declaring.this(), declaring.encode()),
+        ] {
+            let refused = stack
+                .transaction()
+                .assert(
+                    dialog_query::the!("dialog.rule/source")
+                        .of(rule.clone())
+                        .is(body)
+                        .at(state.clone()),
+                )
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await;
+            assert!(
+                match rule == forged {
+                    true => matches!(&refused, Err(CommitError::InvalidRule { .. })),
+                    false => matches!(&refused, Err(CommitError::InvalidPlacement { .. })),
+                },
+                "{rule}: {:?}",
+                refused.err()
+            );
+            assert!(
+                held(&memory, "dialog.rule/source", &rule)?.is_empty(),
+                "{rule}: nothing written into the layer"
+            );
+        }
+        Ok(())
+    }
+
+    /// A rule this replica writes whose head copies a payload into
+    /// `dialog.rule/source` cannot install, through what it derives, a
+    /// rule a commit would refuse: a payload that is a rule declaring a
+    /// layer into a layer is set aside, no body is written, and `session:`
+    /// says why under `dialog.rule/set-aside` of the planting rule.
+    #[dialog_common::test]
+    async fn it_sets_aside_a_declaring_rule_a_local_rule_derives() -> Result<()> {
+        use futures_util::StreamExt as _;
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        declare_state(&branch, &operator).await?;
+        let planter: InductiveRule = serde_json::from_value(serde_json::json!({
+            "assert!": {
+                "with": {
+                    "body": { "the": "dialog.rule/source", "as": "bytes:", "cardinality": "many" }
+                }
+            },
+            "when": [{
+                "assert": { "with": { "payload": { "the": "doc/payload", "as": "bytes:" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "payload": { "?": { "name": "body" } }
+                }
+            }]
+        }))?;
+        let entity = planter.this();
+        branch
+            .transaction()
+            .assert(planter)
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        let declaring: InductiveRule = serde_json::from_value(serde_json::json!({
+            "assert!": {
+                "with": {
+                    "kind": {
+                        "the": "dialog.layer/type", "as": "Entity", "pick": "last",
+                        "in": "session:state"
+                    }
+                }
+            },
+            "when": [{
+                "assert": {
+                    "with": {
+                        "doc": { "the": "cmd.mark/doc", "as": "Entity" },
+                        "kind": { "the": "cmd.mark/kind", "as": "Entity" }
+                    }
+                },
+                "where": {
+                    "doc": { "?": { "name": "this" } },
+                    "kind": { "?": { "name": "kind" } }
+                }
+            }]
+        }))?;
+        let stack = branch.stack().perform(&operator).await?;
+        stack
+            .assert(
+                dialog_query::the!("doc/payload")
+                    .of(declaring.this())
+                    .is(declaring.encode()),
+            )
+            .perform(&operator)
+            .await?;
+        let reasons = set_aside_reasons(&stack, &entity)?;
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert!(reasons[0].contains("dialog.layer/type"), "{reasons:?}");
+        branch.refresh(&operator).await?;
+        let bodies = branch
+            .claims()
+            .select(
+                Selector::new()
+                    .the("dialog.rule/source".parse()?)
+                    .of(declaring.this()),
+            )
+            .perform(&operator)
+            .await?
+            .collect::<Vec<_>>()
+            .await;
+        assert!(bodies.is_empty(), "no body is written: {bodies:?}");
         Ok(())
     }
 
@@ -6265,9 +6409,10 @@ mod tests {
     /// A declaration a rule writes, from a command's payload, of a layer
     /// no stack can build, is not refused as one the link writes itself
     /// is: the rule may be one a peer wrote, and data this replica did
-    /// not write never makes its commits fail. The commit lands, and the
-    /// stack opened after it sets the declaration aside and reports it
-    /// ([`crate::SetAsideLayer`]), building every other layer.
+    /// not write never makes its commits fail. The commit lands, the
+    /// firing is set aside, and `session:` reports it under
+    /// `dialog.rule/set-aside` of the rule right after the commit; no layer
+    /// is built, then or on reopen.
     async fn misnamed_durable_by_rule_scenario<S: dialog_peer::PeerSpace>(
         session: &Peer<S, dialog_peer::Session>,
         peer: &Peer<S>,
@@ -6294,6 +6439,7 @@ mod tests {
                     }
                 ]
             }))?;
+            let rule = declare.this();
             branch
                 .transaction()
                 .assert(declare)
@@ -6321,21 +6467,21 @@ mod tests {
                 .await
                 .map_err(|error| anyhow::anyhow!("{name}: through a rule: {error}"))?;
             branch.refresh(session).await?;
-            assert_ne!(branch.revision(), head, "{name}: the commit landed");
+            assert_eq!(
+                branch.revision(),
+                head,
+                "{name}: the command lands, and no declaration is written"
+            );
+            let reasons = set_aside_reasons(&stack, &rule)?;
+            assert_eq!(reasons.len(), 1, "{name}: reported at once: {reasons:?}");
+            assert!(reasons[0].contains(name), "{name}: {reasons:?}");
+            assert_eq!(stack.layers(), layers, "{name}: no layer is built");
             let reopened = branch
                 .stack()
                 .perform(session)
                 .await
                 .map_err(|error| anyhow::anyhow!("{name}: the stack opens: {error}"))?;
-            assert_eq!(reopened.layers(), layers, "{name}: no layer is built");
-            assert!(
-                reopened
-                    .set_aside()
-                    .iter()
-                    .any(|aside| aside.layer == layer),
-                "{name}: set aside and reported: {:?}",
-                reopened.set_aside()
-            );
+            assert_eq!(reopened.layers(), layers, "{name}: none on reopen");
         }
         Ok(())
     }

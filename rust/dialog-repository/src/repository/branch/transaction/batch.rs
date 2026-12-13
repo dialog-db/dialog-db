@@ -1298,6 +1298,10 @@ where
         .collect();
     let mut changes = changes;
     let mut transients = transients;
+    // A rule body the link writes is judged wherever it is written: into
+    // the primary, or into a layer, which holds rule bodies and fires
+    // them as the primary does. Judged before the writes are routed.
+    refuse_invalid_rules(&changes, &view.rule_cache())?;
     let mut shares = changes.take_shares();
     // Through a stack, the layer its own layer selects takes the
     // writes named for no layer, but the machinery under `dialog.`,
@@ -1396,7 +1400,6 @@ where
         transients.merge(recorded.stimulus().into_layer(session_layer()));
         transients.merge(stack.received.clone());
     }
-    refuse_invalid_rules(&changes, &view.rule_cache())?;
     let mut changes = Box::pin(succession::settle(
         composite.clone(),
         shared_metadata(from_ref(&view), &operator),

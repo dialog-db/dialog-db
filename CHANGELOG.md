@@ -18,13 +18,15 @@ says how to cut a release.
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` §6 (calls table, 2026-12-13).
 
-What a commit writes directly is refused at the commit, as before. What an inductive rule derives from it is now judged firing by firing. A firing a commit would refuse is set aside, and the commit lands with what it staged and what every other firing derived. The cases are a head written into a layer the stack does not hold, a head layer bound to no entity, a keyed head whose key is not text or has the wrong shape for its collection, and a rule body under `dialog.rule/source` that is no rule here or that declares a layer into a layer. The rule and why are written into `session:` under `dialog.rule/set-aside`, readable by a query as soon as the commit lands. Before, any of these failed the commit, so a rule a peer wrote, premised on something every commit stimulates, could make every local commit fail.
+What a commit writes directly is refused at the commit, as before. What an inductive rule derives from it is now judged firing by firing. A firing a commit would refuse is set aside, and the commit lands with what it staged and what every other firing derived. The cases are a head written into a layer the stack does not hold, a head layer bound to no entity, a keyed head whose key is not text or has the wrong shape for its collection, a rule body under `dialog.rule/source` that is no rule here or that declares a layer into a layer, a `dialog.layer/type` of a layer no stack can build, and a `dialog.layer/type` written into a layer other than the primary. The firing is set aside whole, so no part of what it derived lands without the rest. The rule and why are written into `session:` under `dialog.rule/set-aside`, readable by a query as soon as the commit lands. Before, any of these failed the commit, so a rule a peer wrote, premised on something every commit stimulates, could make every local commit fail.
 
 What this changes for you:
 
 - A commit whose rules derive into a layer the stack does not hold no longer fails with `CommitError::UnboundLayer`. A commit naming such a layer itself still does.
 - A commit whose rule binds a head layer to no entity no longer fails with `CommitError::HeadLayerNotEntity`, and one whose rule writes an entry keyed by a key of the wrong shape no longer fails with `CommitError::Key`. Each is now the reason the set-aside report gives.
 - A rule whose firing derives a rule body that is no rule no longer fails the commit with `CommitError::InvalidRule`. That firing is set aside whole, so no body is written. A body the commit stages itself is still refused.
+- A rule's derived declaration of a layer no stack can build, or one written into a layer, is no longer written. Before, the first landed in the primary and was set aside only by the next stack to open (`Stack::set_aside`), and the second landed in the layer, where nothing read or reported it. Now both are reported under `dialog.rule/set-aside` as soon as the commit lands.
+- A rule body a commit writes into a layer through a stack (`.at(layer)`) is now judged as one written into the primary: one that is no rule is refused with `CommitError::InvalidRule`, and one declaring a layer into a layer with `CommitError::InvalidPlacement`. Before, it was routed before being judged, and so was never judged.
 - New: `CommitError::HeadKeyNotText`, the reason given for an entry keyed by a value of no text type. It replaces a `CommitError::Induction` message.
 - New: the attribute `dialog.rule/set-aside`, written into `session:` (the stack's own layer, or a bare branch's `Branch::overlay()`), of the rule, valued with why. It is not synced and does not outlive the session. A snapshot commit holds no `session:`, so it sets such a firing aside without reporting it.
 
@@ -343,10 +345,10 @@ What this changes for you:
   the same.
 - What a rule derives is not refused: the rule may be one a peer wrote,
   and data a replica did not write never makes its commits fail. A
-  rule's declaration of a layer no stack can build lands, and the stack
-  opened after it sets it aside and reports it (`Stack::set_aside`), as
-  it does a pulled one. A derivation that cannot be placed at all is set
-  aside and reported under `dialog.rule/set-aside` (the entry above).
+  rule's declaration of a layer no stack can build, or into a layer, is
+  set aside as the rule fires and reported under `dialog.rule/set-aside`
+  (the entry above). One that arrives already written is set aside by
+  the stack that opens it (`Stack::set_aside`).
 - A `dialog.layer/type` asserted into a layer other than the primary by
   the commit itself, through a stack, is refused with
   `InvalidPlacement`: a stack reads declarations from the primary and

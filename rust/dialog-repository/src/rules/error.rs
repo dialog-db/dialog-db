@@ -21,6 +21,7 @@ use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
 use dialog_query::session::Quarantine;
 use dialog_query::{DeductiveRule, InductiveRule};
 
+use crate::placement::{declaration, refuse_layered_declarations};
 use crate::rules::source_attr;
 use crate::{CommitError, RuleCache, Staged};
 
@@ -280,22 +281,26 @@ pub fn set_aside_attr() -> Relation {
         .expect("dialog.rule/set-aside is a relation")
 }
 
-/// Set aside what one firing of `rule` derived, `derived`, that a commit
-/// would refuse were it staged, and say why, one reason a thing set
-/// aside, and whether the whole firing was. What a rule derives never fails the commit that fires it: the
-/// rule may be one a peer wrote, and data this replica did not write
-/// never makes its commits fail (`.claude/rules/design-principles.md`).
+/// Set aside what one firing of `rule` derived, `derived`, where a commit
+/// would refuse it were it staged, and say why, one reason a thing a
+/// commit would refuse; and whether it was set aside. What a rule derives
+/// never fails the commit that fires it: the rule may be one a peer
+/// wrote, and data this replica did not write never makes its commits
+/// fail (`.claude/rules/design-principles.md`). A firing is set aside
+/// whole, so no part of what it derived lands without the rest, where it
+/// derives:
 ///
-/// - A rule body under `dialog.rule/source` that is no rule here, or that
-///   declares a layer into a layer ([`refuse_layered_declaring`]): the
-///   firing is set aside whole, so no part of what it derived lands
-///   without the rest. An inductive rule whose head writes
-///   `dialog.rule/source` would otherwise plant a body that is no rule,
-///   or a rule a commit would refuse, through a transaction that stages
-///   only innocent facts.
-/// - A write into a layer `held` does not name (the primary always
-///   held): that layer's share is set aside, and the rest lands. `None`
-///   holds every layer, as a commit on no stack routes none.
+/// - a rule body under `dialog.rule/source` that is no rule here, or that
+///   declares a layer into a layer ([`refuse_layered_declaring`]): an
+///   inductive rule whose head writes `dialog.rule/source` would
+///   otherwise plant through a transaction staging only innocent facts
+///   what that transaction could not stage itself;
+/// - a `dialog.layer/type` in the primary of a layer no stack can build
+///   ([`crate::placement::declaration`]), or one in any other layer,
+///   which no stack reads ([`crate::placement::refuse_layered_declarations`]);
+/// - a write into a layer `held` does not name (the primary always
+///   held). `None` holds every layer, as a commit on no stack routes
+///   none.
 pub(crate) fn set_aside_derived(
     rule: &Entity,
     derived: &mut Changes,
@@ -303,19 +308,61 @@ pub(crate) fn set_aside_derived(
     cache: &RuleCache,
 ) -> (Vec<String>, bool) {
     let source = source();
-    let primary = derived.iter();
-    let layered = derived
-        .iter_in()
-        .map(|(_, of, the, change)| (of, the, change));
+    let declares = crate::layer_type_attr();
+    let primary = crate::memory_layer();
     let mut reasons = Vec::new();
-    for (of, the, change) in primary.chain(layered) {
+    for (of, the, change) in derived.iter() {
+        let Change::Assert(is, _) = change else {
+            continue;
+        };
+        let refused = if the == source {
+            refuse_body(of.clone(), is, cache)
+                .and_then(|()| refuse_layered_declaring(of.clone(), is, cache))
+        } else if *the == declares {
+            declaration(of, is).map(|_| ())
+        } else {
+            Ok(())
+        };
+        if let Err(error) = refused {
+            reasons.push(format!(
+                "rule {rule} derived {the} of {of}, and its firing was set aside: {error}"
+            ));
+        }
+    }
+    for (layer, of, the, change) in derived.iter_in() {
         if let Change::Assert(is, _) = change
             && the == source
             && let Err(error) = refuse_body(of.clone(), is, cache)
                 .and_then(|()| refuse_layered_declaring(of.clone(), is, cache))
         {
             reasons.push(format!(
-                "rule {rule} derived the rule body of {of}, and its firing was set aside: {error}"
+                "rule {rule} derived the rule body of {of} into {layer}, and its firing was set \
+                 aside: {error}"
+            ));
+        }
+    }
+    let shares = derived.take_shares();
+    for (layer, share) in &shares {
+        if *layer == primary {
+            continue;
+        }
+        let attribute = || {
+            share
+                .iter()
+                .next()
+                .map(|(_, the, _)| the.to_string())
+                .unwrap_or_default()
+        };
+        if held.is_some_and(|held| !held.contains(layer)) {
+            reasons.push(format!(
+                "rule {rule} derived {} into {layer}, which this stack does not hold, and its \
+                 firing was set aside",
+                attribute()
+            ));
+        } else if let Err(error) = refuse_layered_declarations(&[(layer.clone(), share.clone())]) {
+            reasons.push(format!(
+                "rule {rule} derived a declaration into {layer}, and its firing was set aside: \
+                 {error}"
             ));
         }
     }
@@ -323,24 +370,8 @@ pub(crate) fn set_aside_derived(
         *derived = Changes::new();
         return (reasons, true);
     }
-    let Some(held) = held else {
-        return (reasons, false);
-    };
-    let primary = crate::memory_layer();
-    for (layer, share) in derived.take_shares() {
-        if layer == primary || held.contains(&layer) {
-            derived.merge(share.into_layer(layer));
-            continue;
-        }
-        let attribute = share
-            .iter()
-            .next()
-            .map(|(_, the, _)| the.to_string())
-            .unwrap_or_default();
-        reasons.push(format!(
-            "rule {rule} derived {attribute} into {layer}, which this stack does not hold, and \
-             it was set aside"
-        ));
+    for (layer, share) in shares {
+        derived.merge(share.into_layer(layer));
     }
     (reasons, false)
 }
