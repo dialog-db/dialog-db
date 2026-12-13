@@ -65,6 +65,14 @@ What this changes for you:
 Why: what the check accepts must run. A rule that can never conclude
 anything was a silent mistake.
 
+#### Compatibility and migration
+
+- Nothing a replica stores changes, and nothing is rewritten: the
+  refusal is made at the check of a document. A rule of this kind that
+  a replica already holds, installed by an earlier build or synced from
+  a peer, is not checked again by it, and concludes nothing, as before.
+  An embedder has nothing to run.
+
 ### Two claims of one attribute must agree on its cardinality
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025),
@@ -89,6 +97,13 @@ through the unstarred name elected among values written through the
 starred one, and a subscription met two values a subject it had been
 told were one (a debug build panicked there until the assertion was
 removed).
+
+#### Compatibility and migration
+
+- Nothing a replica stores changes, and nothing is rewritten: the
+  refusal is made at the check of a document, against the claims the
+  analyzer has read. Facts a replica holds under an attribute declared
+  both ways are read as before. An embedder has nothing to run.
 
 ### A read elects one value where it is read, `(?t :todo/label* (min ?label))`
 
@@ -121,6 +136,15 @@ What this changes for you:
 Why: an election in a read term is how an author conforms a relation
 of many values to one value a subject, and what the check accepts must
 run.
+
+#### Compatibility and migration
+
+- Nothing a replica holds is rewritten. A view electing in a read stores
+  nothing of itself. A rule or a concept whose premise elects in a read
+  is stored with the read selector a concept electing by `(max ?rank)`
+  uses, so an older release reading it is where that entry ("A concept
+  head may elect a whole record by the greatest value of one field")
+  says. An embedder has nothing to run.
 
 ### Breaking: a handler may post nothing, `{:prevent-default true}`; the layered todo's layers are dragged
 
@@ -169,6 +193,13 @@ What this changes for you:
 - New: `ShapeError::Unkeyed`, for a keyed spread whose key is not the key of the entry that introduces its rows.
 - New: `ShapeError::Unelemented`, for a spread in a view's markup whose row is no element, `[:p ... #{?title}]`: refused at check, where before it was accepted and a page of it failed to mount (`PlaceError::Unplaced`). Put the text in an element, `[:p ... #{[:span ?title]}]`. `...` among an element's children before what is no spread of rows, `[:ul ... ?rows]`, is `ShapeError::Malformed`, where it was a generic refusal.
 - A set, `... #{ROW}`, stands in the order of its rows' identity even where an entry introduces them; before, `(... ROW)` took the entry's order.
+- A `query` whose value repeats markup as the retired repeat did,
+  `(?view = [:ul (... [:li ?title])])` or `(is ?view [:ul (... [:li
+  ?title])])`, is refused at the check, `Error::Refused`, naming a view
+  whose rows are a spread. Before, the first was accepted and every
+  select of it refused, and the second was rewritten into a read the
+  select asked. A query's value repeats nothing; markup that repeats
+  is a view's.
 - The change notation's path steps, `[:items (... item:a)]`, are unchanged.
 
 Why: `...` keeps one meaning, spreading what follows it (the maintainer's leaning, 2026-12-13, to confirm). Nothing a replica stores changes: a value kept as a shape stores no rule.
@@ -864,11 +895,13 @@ What this changes for you:
   body leaves several of for one subject, a starred relation's, a
   formula's over such a value, or a blank subject's, is refused at check
   as `ShapeError::Undetermined`, naming the remedies these heads accept:
-  a concept electing by `(max ?x)`, read in its place; a read of a
-  relation holding one value a subject; or a repeat, `(... ?x)`, a row of
-  each. `(min ?x)`, `(distinct ?x)`, `(count ?x)` and `(list ?x by: ?k)`
-  are not accepted in a concept's, a rule's or a view's head, and the
-  message does not name them. An `induce`'s head is not refused for it:
+  a read electing by `(max ?x)` or `(min ?x)` where ?x is read; a
+  concept electing so in its head, read in its place; a read of a
+  relation holding one value a subject; or a row of a spread, in markup
+  an element a row, `[:ul ... #{[:li ?x]}]`, and elsewhere `[... #{?x}]`.
+  `(distinct ?x)`, `(count ?x)` and `(list ?x by: ?k)` are not accepted
+  in a concept's, a rule's or a view's head, and the message does not
+  name them. An `induce`'s head is not refused for it:
   it writes, and two writes of one cell in one commit are settled by the
   commit's election, the same on every replica.
 - New: `Error::Unbuilt`, refusing at check a spelling the design records

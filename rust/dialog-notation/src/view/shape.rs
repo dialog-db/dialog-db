@@ -129,12 +129,14 @@ pub enum ShapeError {
     /// subject would have several. The message names only what a head
     /// accepts and runs: a read electing by `(max ?x)` or `(min ?x)` where
     /// ?x is read, a concept electing so in its head, a read of a relation
-    /// holding one value, a row of a spread.
+    /// holding one value, a row of a spread: in markup an element a row,
+    /// since a page draws each row as an element, and elsewhere the value.
     #[error(
         "the relation holds one value a subject, and ?{0} can take several for one subject: \
          elect the greatest or the least where ?{0} is read, `(max ?{0})` or `(min ?{0})` in \
          its place, or in a concept's head, and read that concept; read ?{0} of a relation \
-         that holds one value a subject; or show each as a row of a spread, `[... #{{?{0}}}]`"
+         that holds one value a subject; or show each as a row of a spread, in markup an \
+         element a row, `[:ul ... #{{[:li ?{0}]}}]`, and elsewhere `[... #{{?{0}}}]`"
     )]
     Undetermined(String),
     /// A spread in a view's markup whose row is no element, the spread

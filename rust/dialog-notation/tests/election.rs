@@ -591,7 +591,11 @@ const SCORES: &str = r#"
 /// premises and a view's, and a repeat in a concept's, a rule's and a
 /// view's. `(min ?x)` is named beside `(max ?x)`; `(distinct ?x)`,
 /// `(count ?x)` and `(list ?x by: ?k)` are not accepted in any of these
-/// heads, so the message does not name them.
+/// heads, so the message does not name them. A spread is named as each
+/// place takes it, and each is accepted where the message is raised:
+/// in markup an element a row, `[:ul ... #{[:li ?x]}]` (a spread of the
+/// bare value there is refused, `ShapeError::Unelemented`), and
+/// elsewhere the value, `[... #{?x}]`.
 #[dialog_common::test]
 async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Result<()> {
     for head in [
@@ -606,8 +610,30 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
             "{head}: {refused:?}"
         );
         let message = refused.map(|error| error.to_string()).unwrap_or_default();
-        for named in ["(max ?x)", "(min ?x)", "[... #{?x}]"] {
+        for named in [
+            "(max ?x)",
+            "(min ?x)",
+            "[:ul ... #{[:li ?x]}]",
+            "[... #{?x}]",
+        ] {
             assert!(message.contains(named), "{head}: names {named}: {message}");
+        }
+        // The spread the message names for the place ?x stands in is
+        // accepted there.
+        let (spread, elsewhere) = match head.contains(":html") {
+            true => (
+                head.replace("[:p ?x]", "[:ul ... #{[:li ?x]}]"),
+                head.replace("[:p ?x]", "[:ul ... #{?x}]"),
+            ),
+            false => (head.replace("?x})", "[... #{?x}]})"), String::new()),
+        };
+        assert_eq!(refusal(&format!("{SCORES}\n{spread}"))?, None, "{spread}");
+        if !elsewhere.is_empty() {
+            let refused = refusal(&format!("{SCORES}\n{elsewhere}"))?;
+            assert!(
+                matches!(&refused, Some(Error::Shape(ShapeError::Unelemented(_)))),
+                "{elsewhere}: {refused:?}"
+            );
         }
         for unbuilt in ["(distinct ", "(count ", "(list "] {
             assert!(
