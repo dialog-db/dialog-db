@@ -249,12 +249,15 @@ async fn it_writes_into_session_through_a_bare_branch_on_a_filesystem_branch() -
 }
 
 /// The claims and the toggle of [`writes_back_into_the_layer_it_read`],
-/// in the generic form: the toggle reads the layer `?layer` the item's
-/// state is in and writes the flipped state into that same layer.
+/// in the generic form: the command names the layer `?layer`, and the
+/// toggle reads the item's state there and writes the flipped state into
+/// that same layer. The command binds the layer: a single-valued read
+/// whose layer only the head names is refused at check
+/// (`Error::EveryLayer`), since it would read every layer's value.
 const LAYERED_TOGGLE: &str = "
 (claim (:grocery/done boolean) {:the :demo.grocery/done :cardinality :one})
-(command (:grocery/toggle {:item entity}) {:the :demo.grocery/toggle})
-(induce {:when   #{(_ :grocery/toggle {:item ?item})
+(command (:grocery/toggle {:item entity :layer entity}) {:the :demo.grocery/toggle})
+(induce {:when   #{(_ :grocery/toggle {:item ?item :layer ?layer})
                    (?layer claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
                    (?done boolean/not ?flipped)}
          :assert #{(?layer claim/one {:the :demo.grocery/done :of ?item :is ?flipped})}})";
@@ -306,7 +309,7 @@ async fn writes_back_into_the_layer_it_read<E: Writer>(
         branch,
         &stack,
         operator,
-        "(:grocery/toggle {:item item:1})",
+        "(:grocery/toggle {:item item:1 :layer session:})",
     )
     .await?;
     assert_eq!(

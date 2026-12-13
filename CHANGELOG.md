@@ -170,7 +170,10 @@ What this changes for you:
 - Breaking: a read of a relation holding one value a subject `:in
   ?layer` with nothing else binding the layer is refused at check,
   `Error::EveryLayer`, whatever order the premises are in: a read
-  without a star is single-valued.
+  without a star is single-valued. Only a positive premise that is not
+  itself such a read in the layer binds it: two unstarred reads sharing
+  one free layer are refused, and so is a layer only an `unless` or
+  only the head names.
 - A `view` whose relation is starred is refused at check,
   `Error::StarredView`: a page is one tree a subject. A tree a subject
   holds several of is a concept or rule whose head holds it.
