@@ -1,0 +1,234 @@
+//! How a value says it holds rows: a spread
+//! (`design/views/differential-subscriptions.md`, §3.11).
+//!
+//! A tuple spreads the rows of a collection where `...` stands, as a
+//! map spreads its entries, `{... ?entries}`, and a read spreads the rest
+//! of a sequence, `?first ... ?more`:
+//!
+//! - `[:ul ... {?at [:li ?title]}]` holds a row for each entry of the
+//!   keyed collection or positional relation whose entry introduces it,
+//!   in the order of that entry's key `?at`; several rows at one
+//!   position all stand, none overrides another;
+//! - `[:ul ... #{[:li ?title]}]` holds a row for each match, a set with
+//!   no order its author gives: the rows stand in the order of their
+//!   identity.
+//!
+//! A row's identity is natural either way: the variables of its part
+//! that nothing above it determines. A field whose value is a spread
+//! alone, `{:items [... {?k {:text ?t}}]}`, holds its rows as a vector.
+//!
+//! The check reads each spread into one node, an application of
+//! [`ROWS`] to the row, and to the key where it is keyed, which the shape
+//! reads as a repeat. That node is the shape's own: no text reads as it,
+//! since its operator's name holds a space, and it prints as the spread
+//! it was. A repeat written `(... ROW)`, the retired spelling, is refused
+//! where a spread is read ([`collapsed`]).
+
+use crate::syntax::{Parameters, Syntax};
+
+use super::ShapeError;
+
+/// The operator of a repeat node: a name no text reads as.
+pub(crate) const ROWS: &str = "spread ...";
+
+/// Whether `tree` is `...`.
+fn dots(tree: &Syntax) -> bool {
+    matches!(tree, Syntax::Reference(name) if name == crate::pattern::REST)
+}
+
+/// Whether `tree` is the operator of a repeat node.
+fn rows(tree: &Syntax) -> bool {
+    matches!(tree, Syntax::Reference(name) if name == ROWS)
+}
+
+/// Whether `tree` is a repeat node.
+pub(crate) fn is_rows(tree: &Syntax) -> bool {
+    matches!(tree, Syntax::Application(operator, _) if rows(operator))
+}
+
+/// Whether `tree` is the retired repeat, `(... ROW)`.
+fn retired(tree: &Syntax) -> bool {
+    matches!(tree, Syntax::Application(operator, _) if dots(operator))
+}
+
+/// The row a repeat node holds, and the key it is ordered by where it
+/// is keyed.
+pub(crate) fn parts(tree: &Syntax) -> Option<(&Syntax, Option<&str>)> {
+    let Syntax::Application(operator, operand) = tree else {
+        return None;
+    };
+    if !rows(operator) || !operand.terms.is_empty() {
+        return None;
+    }
+    match operand.items.as_slice() {
+        [row] => Some((row, None)),
+        [row, Syntax::Variable(key)] => Some((row, Some(key.as_str()))),
+        _ => None,
+    }
+}
+
+/// The spread `next` says after `...`: a keyed one, `{?at ROW}`, or a set,
+/// `#{ROW}`, as the node the shape reads.
+fn node(next: &Syntax) -> Option<Syntax> {
+    let Syntax::Map(entries) = next else {
+        return None;
+    };
+    let [(key, row)] = entries.as_slice() else {
+        return None;
+    };
+    let items = match key {
+        Syntax::Variable(_) => vec![row.clone(), key.clone()],
+        // A set's member is under the empty name.
+        Syntax::Reference(name) if name.is_empty() && *row != Syntax::Blank => vec![row.clone()],
+        _ => return None,
+    };
+    Some(Syntax::Application(
+        Box::new(Syntax::Reference(ROWS.into())),
+        Parameters {
+            items,
+            terms: Default::default(),
+        },
+    ))
+}
+
+/// The spread a repeat node is, as an author writes it: `... {?at ROW}`
+/// or `... #{ROW}`.
+pub(crate) fn said(tree: &Syntax) -> String {
+    match parts(tree) {
+        Some((row, Some(key))) => format!("... {{?{key} {row}}}"),
+        Some((row, None)) => format!("... #{{{row}}}"),
+        None => tree.to_string(),
+    }
+}
+
+/// `tree` with each spread of rows in it, `... {?at ROW}` or `...
+/// #{ROW}`, read as the node the shape reads; a node already read stays
+/// as it is, so reading twice is reading once. A tuple keeps a spread in
+/// its place, as one of its parts; a field's tuple that is a spread
+/// alone is that spread's vector. A repeat written `(... ROW)`, the
+/// retired spelling, is refused here, `ShapeError::Malformed`, and so is
+/// `...` followed by a map that is no spread of rows: one of several
+/// entries, or of one under a key that is no variable.
+pub(crate) fn collapsed(tree: &Syntax) -> Result<Syntax, ShapeError> {
+    Ok(match tree {
+        _ if retired(tree) => return Err(ShapeError::Malformed(tree.to_string())),
+        _ if is_rows(tree) => collapsed_rows(tree)?,
+        Syntax::Tuple(items) => {
+            let mut kept = Vec::with_capacity(items.len());
+            let mut at = 0;
+            while at < items.len() {
+                let item = &items[at];
+                if dots(item)
+                    && let Some(next) = items.get(at + 1)
+                    && matches!(next, Syntax::Map(_))
+                {
+                    let Some(rows) = node(next) else {
+                        return Err(ShapeError::Malformed(format!("... {next}")));
+                    };
+                    kept.push(collapsed_rows(&rows)?);
+                    at += 2;
+                    continue;
+                }
+                kept.push(collapsed(item)?);
+                at += 1;
+            }
+            Syntax::Tuple(kept)
+        }
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| Ok((key.clone(), collapsed(value)?)))
+                .collect::<Result<_, ShapeError>>()?,
+        ),
+        Syntax::Application(operator, operand) => Syntax::Application(
+            Box::new(collapsed(operator)?),
+            Parameters {
+                items: operand
+                    .items
+                    .iter()
+                    .map(collapsed)
+                    .collect::<Result<_, _>>()?,
+                terms: operand
+                    .terms
+                    .iter()
+                    .map(|(name, term)| Ok((name.clone(), collapsed(term)?)))
+                    .collect::<Result<_, ShapeError>>()?,
+            },
+        ),
+        other => other.clone(),
+    })
+}
+
+/// A repeat node with the spreads in its row read too.
+fn collapsed_rows(rows: &Syntax) -> Result<Syntax, ShapeError> {
+    let Syntax::Application(operator, operand) = rows else {
+        return Ok(rows.clone());
+    };
+    let mut items = operand.items.clone();
+    if let Some(row) = items.first_mut() {
+        *row = collapsed(row)?;
+    }
+    Ok(Syntax::Application(
+        operator.clone(),
+        Parameters {
+            items,
+            terms: operand.terms.clone(),
+        },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one(text: &str) -> Syntax {
+        crate::parse(text)
+            .expect("reads")
+            .into_iter()
+            .next()
+            .expect("one form")
+    }
+
+    #[test]
+    fn it_reads_a_keyed_spread_and_a_set_as_repeats() {
+        let keyed = collapsed(&one("[:ul ... {?at [:li ?title]}]")).unwrap();
+        let Syntax::Tuple(items) = &keyed else {
+            panic!("{keyed}")
+        };
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            parts(&items[1]).map(|(row, key)| (row.to_string(), key.map(str::to_string))),
+            Some(("[:li ?title]".into(), Some("at".into())))
+        );
+        assert_eq!(said(&items[1]), "... {?at [:li ?title]}");
+        let set = collapsed(&one("[:ul ... #{[:li ?title]}]")).unwrap();
+        let Syntax::Tuple(items) = &set else {
+            panic!("{set}")
+        };
+        assert_eq!(
+            parts(&items[1]).map(|(row, key)| (row.to_string(), key.is_none())),
+            Some(("[:li ?title]".into(), true))
+        );
+        assert_eq!(said(&items[1]), "... #{[:li ?title]}");
+    }
+
+    #[test]
+    fn it_refuses_the_retired_repeat() {
+        for text in [
+            "[:ul (... [:li ?title])]",
+            "{:items (... {:text ?t})}",
+            "[:ul ... {?a [:li ?a] ?b [:li ?b]}]",
+        ] {
+            assert!(
+                matches!(collapsed(&one(text)), Err(ShapeError::Malformed(_))),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn it_leaves_a_spread_of_a_variable_alone() {
+        let tree = one("[?first ... ?more]");
+        assert_eq!(collapsed(&tree).unwrap(), tree);
+    }
+}

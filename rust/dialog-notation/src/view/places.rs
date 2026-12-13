@@ -241,8 +241,8 @@ impl Places {
         })
     }
 
-    /// The places of a shape whose value is markup, `{:html [:ul (...
-    /// [:li ?title] key: ?item)]}`: the root's markup is the element
+    /// The places of a shape whose value is markup, `{:html [:ul ...
+    /// #{[:li ?title]}]}`: the root's markup is the element
     /// under `:html`, and each repeat in it is the place its row's
     /// element stands at, read under the policy of [`UI`] in `policies`.
     pub fn shaped(shaped: &Shaped, policies: &Policies) -> Result<Self, PlaceError> {
@@ -364,8 +364,7 @@ fn locate(
     paths: &mut Vec<Option<Vec<usize>>>,
 ) {
     match tree {
-        Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST) =>
-        {
+        Syntax::Application(_, operand) if super::shape::spread::is_rows(tree) => {
             if let Some(path) = paths.get_mut(*count) {
                 *path = element.clone();
             }

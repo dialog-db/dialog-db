@@ -69,9 +69,11 @@ For a reorder to be a `Place` of the same node, the mount would need:
    rows ordered by sort value then identity, and turns a changed sort
    value into `Edit::Move` within the same parent, which `HtmlMount`
    already applies as a `Place` of the same node.
-4. **A spelling for it.** The agreed `(... X)` lists rows by the first
-   keyed read's key or the first read's entity (`phase/ask/view.rs`);
-   the view would say the order separately, for example `(... X by ?rank)`.
+4. **A spelling for it.** Since written as a spread of rows,
+   `... {?k X}` ordered by the key of the entry that introduces the row
+   or `... #{X}` by identity (`differential-subscriptions.md`, §3.11);
+   the retired `(... X)` listed rows by the first keyed read's key or the
+   first read's entity.
 
 None of this is built.
 

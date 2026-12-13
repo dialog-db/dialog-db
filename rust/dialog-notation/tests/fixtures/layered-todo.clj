@@ -176,7 +176,7 @@
              [:h2 "Layers"]
              [:p {:class "caption"} "Tick a layer to show it; edits go to the one marked. Higher layers win."]
              [:ol {:class "layer-list"}
-               (... [:li {:class "layer" :data-layer ?layer :data-rank ?rank
+               ... {?key [:li {:class "layer" :data-layer ?layer :data-rank ?rank
                           :data-visible ?visible :data-editing ?editing}
                       [:input {:type "checkbox" :class "visible" :aria-label "Shown"
                                :checked ?visible
@@ -190,7 +190,7 @@
                         "Up"]
                       [:button {:class "lower" :aria-label "Move down"
                                 :onclick (:todo/lower-layer! {:layer ?layer})}
-                        "Down"]])]
+                        "Down"]]}]
              [:form {:class "create-layer"
                      :onsubmit {:assert (:todo/create-layer!
                                           {:name .currentTarget.elements.name.value})
@@ -219,7 +219,7 @@
                [:input {:name "title" :aria-label "New todo" :placeholder "Add a todo"}]
                [:button {:type "submit"} "Add"]]
              [:ul {:class "todo-list"}
-               (... [:li {:class "todo" :data-item ?todo :data-done ?done}
+               ... #{[:li {:class "todo" :data-item ?todo :data-done ?done}
                       [:input {:type "checkbox" :class "done" :aria-label "Done"
                                :checked ?done
                                :onchange (:todo/check! {:item ?todo :done ?undone})}]
@@ -227,7 +227,7 @@
                                :onchange (:todo/rename! {:item ?todo :title .target.value})}]
                       [:code {:class "item"} ?todo]
                       [:span {:class "source" :data-layer ?layer :title "The layer the title is from"}
-                        ?label]])]]))
+                        ?label]]}]]))
 
 ; The page: a header, and the todos beside the layers. How it looks is
 ; the notebook's stylesheet, `layered-todo.css`, over these classes.

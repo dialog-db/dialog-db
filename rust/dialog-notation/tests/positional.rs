@@ -60,7 +60,7 @@ pub const LIST: &str = r#"
   (_ :list/move! {:list ?l :item ?t})
   (?l :list/item* {?was ?t}))
 
-(rule (?l :list/view {:name ?n :items (... {:title ?title})})
+(rule (?l :list/view {:name ?n :items [... {?at {:title ?title}}]})
   (?l :list/name ?n)
   (?l :list/item* {?at ?t})
   (?t :todo/title ?title))

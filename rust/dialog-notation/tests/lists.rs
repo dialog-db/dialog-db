@@ -1,5 +1,5 @@
 //! A view shows a list. The haiku todo list's view of a list repeats a
-//! row for each task, `(... [:li …])`, and that
+//! row for each task, `... {?position [:li …]}`, and that
 //! one form is one rule whose head holds its markup (`prelude.clj`,
 //! `repeat`), kept as the shape of its value
 //! (`design/views/differential-subscriptions.md`): a task's row is told
@@ -94,8 +94,8 @@ fn it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup() -> R
                             (?todo :todo/status ?status)}
                   :assert #{(?list :list/view
                               {:html [:section [:h1 ?name]
-                                       [:ul (... [:li [:span ?status] ?title
-                                                  [:button {:on/click (todo/complete todo: ?todo)} "Done"]])]]})}
+                                       [:ul ... {?position [:li [:span ?status] ?title
+                                                  [:button {:on/click (todo/complete todo: ?todo)} "Done"]]}]]})}
                   :name   :list/view})"#
         )
         .to_string()]
@@ -737,15 +737,15 @@ async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
                  (?list :list/name ?name)
                  (?list :list/item {?position ?todo})
                  (?todo :todo/title ?title)
-                 (?view = [:div [:ul (... [:li ?title])]
-                                [:ol (... [:li ?title])]]))";
+                 (?view = [:div [:ul ... #{[:li ?title]}]
+                                [:ol ... #{[:li ?title]}]]))";
     let inside = "(view (?list :list/view {:html ?view})
                     (?list :list/item {?position ?todo})
                     (?todo :todo/title ?title)
-                    (?view = [:ul (... [:li ?title])]))";
+                    (?view = [:ul ... #{[:li ?title]}]))";
     let primitive = r#"(deduce
          {:when   #{(_ claim/one {:the :app.list/name :of ?list :is (text ?name)})
-                    (?view = [:ul (... [:li ?name])])}
+                    (?view = [:ul ... #{[:li ?name]}])}
           :assert #{(_ claim/many {:the :app.list/view :of ?list :is {:html ?view}})}})"#;
     for text in [inside, primitive] {
         let refused = refusals(&format!("{claim}\n{text}"))?;
@@ -796,7 +796,7 @@ async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
                    (?list :list/name ?name)
                    (?list :list/item {?position ?todo})
                    (?todo :todo/title ?name)
-                   (?view = [:section [:h1 ?name] [:ul (... [:li ?todo])]]))";
+                   (?view = [:section [:h1 ?name] [:ul ... #{[:li ?todo]}]]))";
     for (text, parts) in [(other, 2), (two, 3)] {
         let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
         let checked = check(&mut analyzer, &format!("{TODO}\n{claim}\n{text}"));
@@ -825,7 +825,7 @@ const BOARD_LISTS: &str = r#"
 (claim (:list/name text) :app.list/name)
 (claim (:board/lists any) :app.board/lists)
 (claim (:board/page any) :app.board/page)
-(rule (?b :board/lists {:lists (... {:name ?ln})})
+(rule (?b :board/lists {:lists [... #{{:name ?ln}}]})
   (?b :board/open true) (?l :list/board ?b) (?l :list/name ?ln))
 "#;
 
@@ -843,14 +843,14 @@ const BOARD_LISTS: &str = r#"
 /// first and is warned of, and the same rule again is no other rule.
 #[dialog_common::test]
 async fn it_refuses_a_shaped_read_it_cannot_keep_and_writes_nothing() -> Result<()> {
-    let filtered = "(rule (?b :board/page {:title ?bn :lists (... {:name ?ln})})
+    let filtered = "(rule (?b :board/page {:title ?bn :lists [... #{{:name ?ln}}]})
                       (?b :board/name ?bn) (?l :list/board ?b) (?l :list/name ?ln)
                       (?b :board/lists ?any))";
-    let own = "(rule (?b :board/page {:title ?bn :seen (... {:title ?t})})
+    let own = "(rule (?b :board/page {:title ?bn :seen [... #{{:title ?t}}]})
                  (?b :board/name ?bn) (?b :board/page {:title ?t}))";
-    let page = "(rule (?b :board/page {:lists (... {:name ?ln})})
+    let page = "(rule (?b :board/page {:lists [... #{{:name ?ln}}]})
                   (?b :board/name _) (?l :list/board ?b) (?l :list/name ?ln))";
-    let other = "(rule (?b :board/page {:names (... ?ln)})
+    let other = "(rule (?b :board/page {:names [... #{?ln}]})
                    (?b :board/name _) (?l :list/board ?b) (?l :list/name ?ln))";
     let refused_as = |text: &str, refused: &[Error]| match text {
         _ if text == filtered => matches!(refused,

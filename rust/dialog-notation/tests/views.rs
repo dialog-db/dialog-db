@@ -492,8 +492,8 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
             r#"(view (?item :grocery/listing {{:html ?view}})
                  {outside}
                  (?item :grocery/name ?name)
-                 (?view = [:ul (... [:li [:button {{:onclick (:grocery/toggle {{:item ?item}})}}]
-                                         ?name])]))"#
+                 (?view = [:ul ... #{{[:li [:button {{:onclick (:grocery/toggle {{:item ?item}})}}]
+                                         ?name]}}]))"#
         )
     };
     let view = listing("(?item :grocery/done _)");
@@ -509,8 +509,8 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
                  {:when   #{(?item :grocery/done _)
                             (?item :grocery/name ?name)}
                   :assert #{(?item :grocery/listing
-                              {:html [:ul (... [:li [:button {:on/click (grocery/toggle item: ?item)}]
-                                                    ?name])]})}
+                              {:html [:ul ... #{[:li [:button {:on/click (grocery/toggle item: ?item)}]
+                                                    ?name]}]})}
                   :name   :grocery/listing})"#
         )
         .to_string()]
@@ -540,17 +540,17 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
     );
     let primitive = r#"(deduce
          {:when   #{(_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})
-                    (?view = [:ul (... [:li [:button {:onclick (:control claim/many
+                    (?view = [:ul ... #{[:li [:button {:onclick (:control claim/many
                                                                  {:the :demo.grocery/toggle
                                                                   :of ?invocation
                                                                   :is {:item ?item}})}]
-                                            ?name])])
+                                            ?name]}])
                     ({:relation :demo.grocery/toggle :payload {:item ?item}} entity/from ?invocation)}
           :assert #{(_ claim/one {:the :demo.grocery/listing :of ?item :is {:html ?view}})}})"#;
     let refused = refusals(&format!("{MORE}\n{primitive}"))?;
     assert!(
         matches!(refused.as_slice(), [(_, Error::Unsupported(message))]
-            if message.starts_with("(... [:li") && message.contains("in the rule's head")),
+            if message.starts_with("... #{[:li") && message.contains("in the rule's head")),
         "{primitive}: {refused:?}"
     );
     Ok(())

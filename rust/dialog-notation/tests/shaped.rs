@@ -17,7 +17,7 @@ const BOARDS: &str = r#"
 (claim (:list/name text) :app.list/name)
 (claim (:board/view any) :app.board/view)
 (claim (:board/busy boolean) :app.board/busy)
-(rule (?b :board/view {:name ?bn :lists (... {:name ?ln})})
+(rule (?b :board/view {:name ?bn :lists [... #{{:name ?ln}}]})
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln))
 "#;
@@ -247,7 +247,7 @@ fn it_tells_a_repeat_apart_by_its_entity() -> Result<()> {
     checked(&mut analyzer, TODOS)?;
     let titles = checked(
         &mut analyzer,
-        "(rule (?b :board/titles {:titles (... {:title ?title})})
+        "(rule (?b :board/titles {:titles [... #{{:title ?title}}]})
            (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))",
     )?;
     assert!(
@@ -262,13 +262,16 @@ fn it_tells_a_repeat_apart_by_its_entity() -> Result<()> {
     Ok(())
 }
 
-/// A repeat names neither what tells its rows apart nor their order:
-/// `key:` and `by:` after its row are refused, and nothing is installed.
+/// A repetition is a spread of rows: the retired `(... ROW)`, with or
+/// without a `key:` or a `by:` after its row, and `...` before a map that
+/// is no spread of rows, are refused, and nothing is installed.
 #[dialog_common::test]
-fn it_refuses_a_repeat_that_names_its_key_or_order() -> Result<()> {
+fn it_refuses_a_repeat_that_is_no_spread() -> Result<()> {
     for repeat in [
+        "(... {:title ?title})",
         "(... {:title ?title} key: ?t)",
         "(... {:title ?title} by: ?title)",
+        "[... {:title ?title}]",
     ] {
         let mut analyzer = Analyzer::new()?;
         checked(&mut analyzer, TODOS)?;
@@ -299,7 +302,7 @@ fn it_says_nothing_of_a_repeat_over_values_alone() -> Result<()> {
     checked(&mut analyzer, TODOS)?;
     let values = checked(
         &mut analyzer,
-        "(rule (?b :board/tags {:tags (... ?tag)}) (?b :board/name _) (?b :board/tag ?tag))",
+        "(rule (?b :board/tags {:tags [... #{?tag}]}) (?b :board/name _) (?b :board/tag ?tag))",
     )?;
     assert!(
         values.diagnostics().is_empty(),

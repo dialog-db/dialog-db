@@ -100,13 +100,14 @@ pub(crate) fn compile_with(
         .iter()
         .map(Premise::form)
         .chain(definition.assert.iter().map(Fact::form))
-        .find_map(|form| repeated(&form))
+        .find_map(|form| spread_in(&form))
     {
         return Err(Error::Unsupported(format!(
-            "{repeat} repeats once per row its premises match, in a premise: a value that \
-             repeats is written in the rule's head, `(rule (?l :app/list {{:html [:ul (... [:li \
-             ?title] key: ?item)]}}) …)`, and kept as the shape of that value. A `view` puts its \
-             markup there as it is expanded"
+            "{} repeats once per row its premises match, in a premise: a value that \
+             repeats is written in the rule's head, `(rule (?l :app/list {{:html [:ul ... \
+             {{?at [:li ?title]}}]}}) …)`, and kept as the shape of that value. A `view` puts its \
+             markup there as it is expanded",
+            crate::view::shape::spread::said(&repeat)
         )));
     }
     singular(definition, functional)?;
@@ -324,7 +325,7 @@ fn shaped(
             .when
             .iter()
             .chain(&definition.unless)
-            .any(|premise| repeated(&premise.form()).is_some())
+            .any(|premise| spread_in(&premise.form()).is_some())
     {
         return Ok(None);
     }
@@ -334,7 +335,8 @@ fn shaped(
     // A starred head holds many values a subject, each a match: with no
     // repeat inside it, its value is the record each match derives, read
     // as any starred concept's is, and no shape is kept for it.
-    if fact.selector != Selector::One && repeated(&fact.is).is_none() {
+    let value = crate::view::shape::spread::collapsed(&fact.is)?;
+    if fact.selector != Selector::One && repeated(&value).is_none() {
         return Ok(None);
     }
     let mut keys = Keys::default();
@@ -358,7 +360,7 @@ fn shaped(
             },
         ));
     }
-    let Some((value, premises)) = crate::view::shape::called(&fact.is, premises, shapes)? else {
+    let Some((value, premises)) = crate::view::shape::called(&value, premises, shapes)? else {
         return Ok(None);
     };
     crate::view::shape::recursive(relation, &premises)?;
@@ -370,12 +372,19 @@ fn shaped(
     Ok(Some(shaped))
 }
 
-/// The first repeat `(... X)` in `tree`.
+/// The first spread of rows in `tree`, read as the check reads one
+/// whether `tree` was read so or not; a tree whose spreads cannot be
+/// read has its refusal said where its value is shaped.
+fn spread_in(tree: &Syntax) -> Option<Syntax> {
+    crate::view::shape::spread::collapsed(tree)
+        .ok()
+        .and_then(|tree| repeated(&tree))
+}
+
+/// The first spread of rows in `tree`, as the check reads one.
 fn repeated(tree: &Syntax) -> Option<Syntax> {
     match tree {
-        Syntax::Application(operator, _) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST) => {
-            Some(tree.clone())
-        }
+        _ if crate::view::shape::spread::is_rows(tree) => Some(tree.clone()),
         Syntax::Application(operator, operand) => repeated(operator)
             .or_else(|| operand.items.iter().find_map(repeated))
             .or_else(|| operand.terms.values().find_map(repeated)),

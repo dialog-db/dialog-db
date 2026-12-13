@@ -127,7 +127,7 @@ fn max_field(input: &Syntax) -> Result<Option<Syntax>, Error> {
     ])))
 }
 
-/// `syntax/view`: a view, its markup `(?view = [:ul (... X)])` or
+/// `syntax/view`: a view, its markup `(?view = [:ul ... {?k X}])` or
 /// `(?view = [:h1 ?name])`, as the view whose head holds its markup, each handler in
 /// it the event a page posts (`super::super::view`, `inlined`).
 ///
@@ -135,9 +135,9 @@ fn max_field(input: &Syntax) -> Result<Option<Syntax>, Error> {
 /// ({:head (?list :list/view {:html ?view})
 ///   :body [(?list :list/item {?position ?todo})
 ///          (?todo :todo/title ?title)
-///          (?view = [:ul (... [:li ?title])])]}
+///          (?view = [:ul ... {?position [:li ?title]}])]}
 ///  syntax/view
-///  {:head (?list :list/view {:html [:ul (... [:li ?title])]})
+///  {:head (?list :list/view {:html [:ul ... {?position [:li ?title]}]})
 ///   :body [(?list :list/item {?position ?todo}) (?todo :todo/title ?title)]})
 /// ```
 ///

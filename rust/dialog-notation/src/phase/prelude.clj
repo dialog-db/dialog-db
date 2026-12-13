@@ -195,8 +195,8 @@
 
 ; A view is the view whose head holds its markup (`syntax/view`), each
 ; handler in it the event a page posts: one rule, whose value is kept as
-; its shape (`view/shape.rs`), whether it repeats a part, `(... X)`, or
-; not, and expanded by the rules below.
+; its shape (`view/shape.rs`), whether it spreads rows, `... {?k X}` or
+; `... #{X}`, or not, and expanded by the rules below.
 (deduce {:when   #{(expand (view (?subject ?relation ?value)
                              ... {?key ?attribute} ... ?premise))
                    ({:head (?subject ?relation ?value) :body [... ?premise]}

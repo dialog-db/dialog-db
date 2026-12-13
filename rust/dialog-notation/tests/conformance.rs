@@ -75,7 +75,7 @@ const ITEMS: &str = r#"
   (app:main :app/name _)
   (?item :item/title ?title)
   (?html = [:ul {:class "items"}
-             (... [:li {:data-item ?item} [:span {:class "title"} ?title]])]))
+             ... #{[:li {:data-item ?item} [:span {:class "title"} ?title]]}]))
 "#;
 
 /// [`ITEMS`] as the test means it: an item's row is told apart by the
@@ -147,7 +147,7 @@ const SIDE_BY_SIDE: &str = r#"
   (app:main :app/name _)
   (app:main :app/as {?ka ?x}) (?x :a/text ?a)
   (app:main :app/bs {?kb ?y}) (?y :b/text ?b)
-  (?html = [:div (... [:p ?a]) (... [:i ?b])]))
+  (?html = [:div ... {?ka [:p ?a]} ... {?kb [:i ?b]}]))
 "#;
 
 /// [`SIDE_BY_SIDE`] as the test means it: each repeat's rows told apart
@@ -415,10 +415,10 @@ const BOARDS: &str = r#"
 (claim (:tag/text text) :app.tag/text)
 (claim (:board/view any) :app.board/view)
 (rule (?b :board/view {:name  ?bn
-                           :lists (... {:name  ?ln
-                                        :cards (... {:title ?ct
-                                                     :items (... {:text ?it :done ?id})
-                                                     :tags  (... {:tag ?gt})})})})
+                           :lists [... #{{:name  ?ln
+                                        :cards [... #{{:title ?ct
+                                                     :items [... {?k {:text ?it :done ?id}}]
+                                                     :tags  [... #{{:tag ?gt}}]}}]}}]})
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln)
   (?c :card/list ?l)  (?c :card/title ?ct)
@@ -1138,11 +1138,11 @@ const DEEP: &str = r#"
 (claim (:n/parent entity) :app.n/parent)
 (claim (:root/deep any) :app.root/deep)
 (rule (?r :root/deep {:name ?rn
-                      :kids (... {:name ?an
-                                  :kids (... {:name ?bn
-                                              :kids (... {:name ?cn
-                                                          :kids (... {:name ?dn
-                                                                      :kids (... {:name ?en})})})})})})
+                      :kids [... #{{:name ?an
+                                  :kids [... #{{:name ?bn
+                                              :kids [... #{{:name ?cn
+                                                          :kids [... #{{:name ?dn
+                                                                      :kids [... #{{:name ?en}}]}}]}}]}}]}}]})
   (?r :n/name ?rn)
   (?a :n/parent ?r) (?a :n/name ?an)
   (?b :n/parent ?a) (?b :n/name ?bn)
@@ -1250,7 +1250,7 @@ const CALLED: &str = r#"
 (claim (:list/name text) :app.list/name)
 (claim (:board/lists any) :app.board/lists)
 (claim (:board/page any) :app.board/page)
-(rule (?b :board/lists {:lists (... {:name ?ln})})
+(rule (?b :board/lists {:lists [... #{{:name ?ln}}]})
   (?b :board/open true)
   (?l :list/board ?b) (?l :list/name ?ln))
 (rule (?b :board/page {:title ?bn :lists ?lists})
@@ -1334,10 +1334,10 @@ const RECORDS: &str = r#"
 (claim (:tag/text text) :app.tag/text)
 (claim (:board/view any) :app.board/view)
 (rule (?b :board/view {:name  ?bn
-                       :lists (... {:name  ?ln
-                                    :cards (... {:title ?ct
-                                                 :items (... {:text ?it})
-                                                 :tags  (... {:tag ?gt})})})})
+                       :lists [... #{{:name  ?ln
+                                    :cards [... #{{:title ?ct
+                                                 :items [... #{{:text ?it}}]
+                                                 :tags  [... #{{:tag ?gt}}]}}]}}]})
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln)
   (?c :card/list ?l)  (?c :card/title ?ct)
@@ -1356,7 +1356,7 @@ const RECORD_LEVELS: &[Level] = &[
 
 /// Each change to the boards of records, and the value the rule means after:
 /// two items of one card and two tags are each two rows, never their
-/// product. A row written as a record, `(... {:name ?ln :cards …})`,
+/// product. A row written as a record, `[... #{{:name ?ln :cards …}}]`,
 /// keeps its fields in the order written.
 const RECORDS_STEPS: [(&str, &str, &str); 5] = [
     (
@@ -1411,7 +1411,7 @@ const OWNED: &str = r#"
 (claim (:item/owner entity) :app.item/owner)
 (claim (:item/text text) :app.item/text)
 (claim (:board/mine any) :app.board/mine)
-(rule (?b :board/mine {:owner ?n :items (... {:text ?it})})
+(rule (?b :board/mine {:owner ?n :items [... #{{:text ?it}}]})
   (?b :board/owner ?o) (?o :user/name ?n)
   (?i :item/owner ?o) (?i :item/text ?it))
 "#;
@@ -1503,7 +1503,7 @@ const KEYED: &str = r#"
 (claim (:app/items {text entity}) :app.app.items)
 (claim (:item/title text) :app.item/title)
 (claim (:app/ranked any) :app.app/ranked)
-(rule (?a :app/ranked {:items (... {:title ?t})})
+(rule (?a :app/ranked {:items [... {?k {:title ?t}}]})
   (?a :app/name _)
   (?a :app/items {?k ?i}) (?i :item/title ?t))
 "#;

@@ -5,12 +5,10 @@
 //! ```clj
 //! (view (cfg:list :todo/list {:html ?html})
 //!   (?todo :todo/title ?title)
-//!   (?html = [:ul (... [:li {:onclick (:todo/pick! {:item ?todo})} ?title]
-//!                     key: ?todo)]))
+//!   (?html = [:ul ... #{[:li {:onclick (:todo/pick! {:item ?todo})} ?title]}]))
 //! ; is the view
 //! (view (cfg:list :todo/list
-//!         {:html [:ul (... [:li {:on/click (todo/pick! item: ?todo)} ?title]
-//!                          key: ?todo)]})
+//!         {:html [:ul ... #{[:li {:on/click (todo/pick! item: ?todo)} ?title]}]})
 //!   (?todo :todo/title ?title))
 //! ```
 //!
@@ -134,7 +132,11 @@ pub(crate) fn inlined(
     let Some((_, _, markup)) = formula_parts(&premises[at]) else {
         return Ok(None);
     };
-    let lowered = events(markup).map_err(|error| (at, error))?;
+    // Its spreads of rows read as the repeats a shape reads
+    // (`crate::view::shape::spread`).
+    let markup =
+        crate::view::shape::spread::collapsed(markup).map_err(|error| (at, error.into()))?;
+    let lowered = events(&markup).map_err(|error| (at, error))?;
     let value = Syntax::Map(
         entries
             .iter()
@@ -375,7 +377,7 @@ pub(crate) const EVENT_READS: &str = "`.target.value`, `.currentTarget.value`, \
 /// through.
 fn events(markup: &Syntax) -> Result<Syntax, Error> {
     match markup {
-        Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST) => {
+        Syntax::Application(operator, operand) if crate::view::shape::spread::is_rows(markup) => {
             Ok(Syntax::Application(
                 operator.clone(),
                 Parameters {

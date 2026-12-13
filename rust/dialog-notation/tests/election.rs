@@ -218,7 +218,7 @@ const STATUS: &str = r#"
 async fn an_unstarred_claim_read_bare_elects_one_value_across_layers() -> Result<()> {
     let mut replica = Replica::open(&format!(
         "{STATUS}
-(rule (?b :board/view {{:name ?n :todos (... {{:status ?s}})}})
+(rule (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}})
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/status ?s))"
@@ -278,7 +278,7 @@ fn an_unstarred_claim_read_in_a_free_layer_is_refused() -> Result<()> {
         "(?t :todo/status ?s :in ?layer) (?b :board/todo* ?t)",
     ] {
         let refused = refusal(&format!(
-            "{STATUS}\n(rule (?b :board/view {{:name ?n :todos (... {{:status ?s}})}}) (?b :board/name ?n) {body})"
+            "{STATUS}\n(rule (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}}) (?b :board/name ?n) {body})"
         ))?;
         assert!(
             matches!(&refused, Some(Error::EveryLayer(relation, layer))
@@ -291,7 +291,7 @@ fn an_unstarred_claim_read_in_a_free_layer_is_refused() -> Result<()> {
         "(?t :todo/status ?s :in ?layer) (?t :todo/route ?layer)",
     ] {
         let refused = refusal(&format!(
-            "{STATUS}\n(rule (?b :board/view {{:name ?n :todos (... {{:status ?s}})}}) (?b :board/name ?n) (?b :board/todo* ?t) {body})"
+            "{STATUS}\n(rule (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}}) (?b :board/name ?n) (?b :board/todo* ?t) {body})"
         ))?;
         assert!(refused.is_none(), "{body}: {refused:?}");
     }
@@ -301,11 +301,11 @@ fn an_unstarred_claim_read_in_a_free_layer_is_refused() -> Result<()> {
     // layer, the reading of "every layer's value" that is not built.
     for (text, relation) in [
         (
-            "(rule (?b :board/view {:name ?n :todos (... {:status ?s :route ?r})}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status ?s :in ?layer) (?t :todo/route ?r :in ?layer))",
+            "(rule (?b :board/view {:name ?n :todos [... #{{:status ?s :route ?r}}]}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status ?s :in ?layer) (?t :todo/route ?r :in ?layer))",
             "app.todo/status",
         ),
         (
-            "(rule (?b :board/view {:name ?n :todos (... {:status ?s})}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status ?s :in ?layer) (unless (?t :todo/route ?layer)))",
+            "(rule (?b :board/view {:name ?n :todos [... #{{:status ?s}}]}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status ?s :in ?layer) (unless (?t :todo/route ?layer)))",
             "app.todo/status",
         ),
         (
@@ -321,7 +321,7 @@ fn an_unstarred_claim_read_in_a_free_layer_is_refused() -> Result<()> {
         );
     }
     let starred = refusal(&format!(
-        "{STATUS}\n(rule (?b :board/view {{:name ?n :todos (... {{:status ?s}})}}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status* ?s :in ?layer))"
+        "{STATUS}\n(rule (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status* ?s :in ?layer))"
     ))?;
     assert!(matches!(&starred, Some(Error::Misnamed(..))), "{starred:?}");
     Ok(())
@@ -374,7 +374,7 @@ fn only_a_premise_producing_the_layer_binds_it() -> Result<()> {
 async fn an_unstarred_claim_read_in_a_bound_layer_elects_that_layers_value() -> Result<()> {
     let mut replica = Replica::open(&format!(
         "{STATUS}
-(rule (?b :board/view {{:name ?n :todos (... {{:status ?s}})}})
+(rule (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}})
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/route ?layer)
@@ -421,7 +421,7 @@ async fn an_unstarred_claim_read_in_a_bound_layer_elects_that_layers_value() -> 
 async fn an_unstarred_claim_written_by_two_replicas_elects_one_value_on_both() -> Result<()> {
     let view = format!(
         "{STATUS}
-(rule (?b :board/view {{:name ?n :todos (... {{:status ?s}})}})
+(rule (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}})
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/status ?s))"
@@ -527,7 +527,7 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
             "{head}: {refused:?}"
         );
         let message = refused.map(|error| error.to_string()).unwrap_or_default();
-        for named in ["(max ?x)", "(... "] {
+        for named in ["(max ?x)", "[... #{?x}]"] {
             assert!(message.contains(named), "{head}: names {named}: {message}");
         }
         for unbuilt in ["(min ", "(distinct ", "(count ", "(list "] {
@@ -541,11 +541,11 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
     let replica = Replica::open(&format!(
         "{SCORES}
 (concept (?b :board/top {{:best (max ?x)}}) (?b :board/name _) (?b :board/score* ?x))
-(rule (?b :board/best {{:best (... ?x)}}) (?b :board/name _) (?b :board/score* ?x))
-(view (?b :board/page {{:html [:ul (... [:li ?x])]}}) (?b :board/name _) (?b :board/score* ?x))
+(rule (?b :board/best {{:best [... #{{?x}}]}}) (?b :board/name _) (?b :board/score* ?x))
+(view (?b :board/page {{:html [:ul ... #{{[:li ?x]}}]}}) (?b :board/name _) (?b :board/score* ?x))
 (rule (?b :board/shown {{:best ?y}}) (?b :board/top {{:best ?y}}))
 (view (?b :board/top-page {{:html [:p ?y]}}) (?b :board/top {{:best ?y}}))
-(concept (?b :board/every {{:best (... ?x)}}) (?b :board/name _) (?b :board/score* ?x))"
+(concept (?b :board/every {{:best [... #{{?x}}]}}) (?b :board/name _) (?b :board/score* ?x))"
     ))
     .await?;
     let top = replica
@@ -592,7 +592,7 @@ async fn a_starred_claim_is_a_collection_of_every_value() -> Result<()> {
 (claim (:board/name text) :app.board/name)
 (claim (:board/tag* text) :app.board/tag)
 (claim (:board/view any) :app.board/view)
-(rule (?b :board/view {:name ?n :tags (... {:tag ?g})})
+(rule (?b :board/view {:name ?n :tags [... #{{:tag ?g}}]})
   (?b :board/name ?n)
   (?b :board/tag* ?g))
 (assert (b:1 :board/name "Home"))"#,
@@ -637,7 +637,7 @@ async fn a_starred_claim_of_a_record_keeps_every_value() -> Result<()> {
 (claim (:board/name text) :app.board/name)
 (claim (:board/label* {:name text}) :app.board/label)
 (claim (:board/view any) :app.board/view)
-(rule (?b :board/view {:name ?n :labels (... {:label ?g})})
+(rule (?b :board/view {:name ?n :labels [... #{{:label ?g}}]})
   (?b :board/name ?n)
   (?b :board/label* {:name ?g}))
 (assert (b:1 :board/name "Home"))"#,
@@ -685,7 +685,7 @@ async fn an_unstarred_concept_of_one_definition_is_one_record_a_subject() -> Res
 (claim (:board/view any) :app.board/view)
 (concept (?t :todo/card {:title ?title :done ?done})
   (?t :todo/title ?title :todo/done ?done))
-(rule (?b :board/view {:name ?n :todos (... {:title ?title :done ?done})})
+(rule (?b :board/view {:name ?n :todos [... #{{:title ?title :done ?done}}]})
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/card {:title ?title :done ?done}))
@@ -731,7 +731,7 @@ async fn an_unstarred_concept_of_two_definitions_elects_one_whole_record() -> Re
 (claim (:board/view any) :app.board/view)
 (concept (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))
 (concept (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))
-(rule (?b :board/view {:name ?n :docs (... {:title ?t})})
+(rule (?b :board/view {:name ?n :docs [... #{{:title ?t}}]})
   (?b :board/name ?n)
   (?b :board/doc* ?d)
   (?d :doc/card {:title ?t}))
@@ -771,7 +771,7 @@ async fn a_starred_concept_is_a_collection_of_every_record() -> Result<()> {
 (claim (:board/view any) :app.board/view)
 (concept (?d :doc/titles* {:title ?t}) (?d :doc/imported-title ?t))
 (concept (?d :doc/titles* {:title ?t}) (?d :doc/edited-title ?t))
-(rule (?b :board/view {:name ?n :titles (... {:title ?t})})
+(rule (?b :board/view {:name ?n :titles [... #{{:title ?t}}]})
   (?b :board/name ?n)
   (?b :doc/titles* {:title ?t}))
 (assert (b:1 :board/name "Home"))
@@ -808,7 +808,7 @@ async fn an_optional_read_of_one_value_a_subject_is_determined() -> Result<()> {
 (claim (:todo/title text) :app.todo/title)
 (claim (:todo/note text) :app.todo/note)
 (claim (:board/view any) :app.board/view)
-(rule (?b :board/view {:name ?n :todos (... {:title ?title :note ?note})})
+(rule (?b :board/view {:name ?n :todos [... #{{:title ?title :note ?note}}]})
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/title ?title :todo/note (option ?note)))
@@ -851,7 +851,7 @@ async fn a_view_holds_one_page_and_a_tree_head_follows_the_star() -> Result<()> 
 (claim (:board/name text) :app.board/name)
 (claim (:board/tag* text) :app.board/tag)
 (claim (:board/tree any) :app.board/tree)
-(rule (?b :board/tree {:name ?n :tags (... {:tag ?g})})
+(rule (?b :board/tree {:name ?n :tags [... #{{:tag ?g}}]})
   (?b :board/name ?n)
   (?b :board/tag* ?g))
 (assert (b:1 :board/name "Home"))
