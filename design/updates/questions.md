@@ -13,7 +13,10 @@ if `update` is adopted.
 Revised again the same day for approach F, every relation with a read
 and a write definition ([read and write](read-and-write.md)). Q10 to
 Q16 are new and matter only if F is taken; Q10 comes first, since the
-others are spelled by its answer. Q7's spelling is open again.
+others are spelled by its answer. Q7's spelling is open again. Q12, Q13
+and Q14 were revised later the same day, after the maintainer pointed out
+that storing is already a persistence rule and proposed a wrapper for
+retraction.
 
 ## Q1. Does the premised top-level `assert` stay?
 
@@ -260,34 +263,66 @@ Example: `(effect (?todo :todo/status! {:done ?done}) …)` beside
 
 ## Q12. If F: how a retraction is written
 
-Example: removing a todo from the list, one value of a starred relation,
-and clearing the drag, whatever value is there.
+Revised the same day with the maintainer's candidate, a wrapper term in
+the value of a `!` write. Example: removing a todo from the list (one
+value of a starred relation) and clearing the drag (whatever value is
+there), as each spelling writes them:
 
-- No value, `(?todo :todo/status!)`: covers "whatever is there" only,
-  not one value of a starred relation, and reads as a send of a command
-  with no payload.
-- A sentinel value: an in-band value every type must except, which a
-  peer can write as data; the objection NI's A1 ("No sentinel") made to
-  its own sentinel.
-- Nested, `(retract (cfg:sidebar :todo/item* ?todo))` and `(retract
-  (cfg:sidebar :sidebar/dragging _))`: covers every case; asymmetric with
-  `!`.
-- `(?todo :todo/status! _)` reads as "write anything".
+```clj
+(cfg:sidebar :todo/item*! (not ?todo))        (cfg:sidebar :sidebar/dragging! (not _))       ; the maintainer's
+(cfg:sidebar :todo/item*! (retract ?todo))    (cfg:sidebar :sidebar/dragging! (retract _))   ; the same shape, another word
+(retract (cfg:sidebar :todo/item* ?todo))     (retract (cfg:sidebar :sidebar/dragging _))    ; nested, the earlier recommendation
+```
 
-**Recommendation:** nested `(retract …)`, `_` for whatever is there.
+- *A wrapper in the value.* Every write is one notation, `(s :r! v)`; it
+  carries the value, so one value of a starred relation, a keyed entry
+  and a record are said; `_` covers whatever is there; an effect
+  interpreting a retraction has the same head shape. It is a term
+  wrapper, as `(max ?x)` and `(option ?x)` are, not a stored value, so
+  NI's "No sentinel" objection does not apply.
+- *Its word.* `not` reads, on a boolean relation, as "set to the
+  negation": `(?todo :todo/done! (not ?done))` looks like the toggle,
+  which `boolean/not` writes. `retract` mirrors the top-level form and
+  cannot be read as a value. `no` reads nearly as `not`; `none` reads as
+  a value, the sentinel reading; `drop` is clear and a new word.
+- *Nested `(retract …)`.* Covers every case too; two notations for a
+  write, and the fact inside drops its `!`.
+- No value, a sentinel, and `(s :r! _)` remain refused for the reasons in
+  [read and write](read-and-write.md#h-retraction): no value cannot say
+  one value of a starred relation and reads as a send with no payload; a
+  sentinel is a value standing for something else; `_` after `!` reads as
+  "write anything".
 
-## Q13. If F: does an effect on a claim add to storing it, or replace it?
+The layered todo's counts do not change with the spelling (44 forms,
+131 lines): the wrapper changes the shape of a line, not the number.
 
-Example: another document attaches an audit effect to writes of
-`:todo/title`.
+**Recommendation (revised):** the wrapper shape with the word `retract`:
+`(s :r! (retract v))`, `(retract _)` for whatever is there. Second
+choice: the nested `(retract …)`. Not `not`.
 
-- *Add.* The title is stored and the audit fires. An effect on a claim
-  is a standing reaction.
-- *Replace.* The audit document stops titles from being stored. A
-  peer's document could do the same to this replica.
+## Q13. If F: an effect on a claim reacts in addition to storing
 
-**Recommendation:** add. Validation belongs to the claim's type, at the
-check.
+Revised the same day: this is no longer a choice. The maintainer: "all
+asserted facts get persisted afterwards and not visible to rules in same
+round." The engine already does so: a round reads one frozen view, and
+what its heads write is folded into the commit and read from the next
+round on (`induce.rs`, steps 2 and 3). So a fact asserted to a claimed
+relation is stored whatever effects it has, and an effect on a claim is
+a reaction in addition: an audit attached by another document cannot
+stop titles from being stored, and a standing reaction is an effect on a
+claim.
+
+What the model then cannot express on a claimed relation is a write
+interpreted instead of stored: normalising a value before it is stored,
+or rejecting it. Rejection belongs to the claim's type, at the check
+(and a peer's value the type refuses is set aside on read).
+Transformation belongs on a relation without storage, whose effect
+stores the result: a command (`:todo/rename!` trimming before it writes
+`:todo/title`), or a concept with a write definition (`:todo/name`, read
+from `:todo/title` and written through to it, trimmed).
+
+**Recommendation:** nothing to decide; record it as the rule, and
+confirm that transformations go on relations without storage.
 
 ## Q14. If F: a write to a relation inside its own effect, and chains
 
@@ -295,22 +330,30 @@ The maintainer: "Or like in dedalus it happens in next tick." Example:
 `(effect (?c :counter/count! ?n) ({:of ?n :with 1} math/sum ?m) (?c
 :counter/count! ?m))`.
 
-- Every `!` write lands in the next round of the same commit and is
-  interpreted there, the effect's own relation included. That is
-  today's round model (`stack.rs`, a command "is the stimulus of the
-  next tick"), so chains between relations and self-writes are one rule.
-- Termination: refuse a cycle at the check (forbids a bounded loop in one
-  commit, such as stepping a counter through a table, which is then a
-  send a step), or bound the rounds (a runaway fails after acceptance),
-  or a commit a tick (never fails, loses atomicity, and a runaway writes
-  forever).
-- Validate-then-store as a self-write needs a base-store spelling, or
-  storing as a default the effects add to (Q13), with validation in the
-  type.
+- Storing is already Dedalus's persistence: a fact asserted to a claim
+  is persisted after its round (Q13). So a self-write means only "assert
+  it again next round", where the relation's effects fire on it. "The
+  base store" and a base-store spelling are dropped: there is no store
+  to reach past. A write to another relation is the same rule (`stack.rs`:
+  a command "is the stimulus of the next tick"). A self-write is purely
+  a question of termination.
+- Termination: refuse a cycle at the check (it forbids a bounded loop in
+  one commit, such as stepping a counter through a table, which is then
+  a send a step); or bound the rounds (a runaway fails after
+  acceptance); or a commit a tick (never fails, loses atomicity, and a
+  runaway writes forever); or accept a cycle the author marks as
+  stepping (fails after acceptance for what is marked).
+- A converging self-write (a title trimmed again) stops on the novelty
+  check, but the untrimmed value was stored for a round; it is written
+  instead on a relation without storage (Q13).
 
-**Recommendation:** next round; a cycle refused at the check, self-writes
-included, reading the branch's stored effects too; `MAX_ROUNDS` kept as
-the guard for a peer's effects, set aside and reported.
+**Recommendation:** next round, for self-writes and chains alike; a
+cycle refused at the check, self-writes included, reading the branch's
+stored effects too; `MAX_ROUNDS` kept as the guard for a peer's
+effects, set aside and reported. The marked stepping cycle is the
+extension to take if a notebook needs a bounded loop in one commit; it
+is the maintainer's call, since it breaks "what is accepted runs" for
+what is marked.
 
 ## Q15. If F: what a read of a command answers
 

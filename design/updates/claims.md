@@ -45,4 +45,6 @@
 | The word `rule` was removed from the notation, so `(retract (rule :audit/toggle))` is not an available spelling | fact, reported | the coordinator, 2026-12-13; the prelude at `b94aaccc3` still holds `rule` as "the older word" | holds |
 | H11. An assert and a retract of one fact in one round of a commit have a defined, replica-independent outcome | hypothesis | confirmed by a test of one effect doing both, on two replicas; refuted by a differing or order-dependent answer | open |
 | H12. F's `effect` macro alone changes no behaviour: the layered todo ported to F (with today's `!`-named commands) passes `tests/layered_todo.rs` unchanged | hypothesis | confirmed by porting and running; refuted by any changed op or answer | open |
+| Every asserted fact is persisted after its round and is not visible to rules in the same round, so storing is already a persistence rule | fact | the maintainer, 2026-12-13, relayed; `induce.rs` module comment, steps 2 and 3 (a round reads a frozen view; durable heads fold into the commit, read from the next round) | holds |
+| A wrapper term in a `!` write's value, `(s :r! (retract v))`, spells every retraction, `_` for whatever is there; `not` as its word reads as negation on a boolean | opinion | the maintainer (the shape, with `not`), 2026-12-13; the coordinator and the agent (the word `retract`) | recommended for Q12 |
 

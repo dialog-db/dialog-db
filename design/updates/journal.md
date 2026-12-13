@@ -131,3 +131,40 @@ of the optional `update`, with Q10 decided first. Recommended answers:
 claim adds to storing (Q13); every write interpreted in the next round,
 self-writes included, a cycle refused at check (Q14); a read of a
 command refused (Q15). They rest on H1, H10, H11 and H12.
+
+## 2026-12-13, Directing: storing is a persistence rule; a wrapper for retraction
+
+**Asked.** Nothing was put to the maintainer. Two remarks of his,
+relayed. On storage: "all asserted facts get persisted afterwards and not
+visible to rules in same round." On retraction, a candidate: a wrapper
+term in the value of a `!` write, `(?todo :todo/status! (not ?status))`
+and `(?todo :todo/status! (not _))`.
+
+**Learned.**
+- His remark is how the engine runs a commit today: a round reads one
+  frozen view, and what its heads write folds into the commit and is
+  read from the next round on (`induce.rs`, steps 2 and 3). So a fact
+  asserted to a claimed relation is persisted after its round whatever
+  effects exist. Q13 "add" is not a choice but how the engine works, and
+  the earlier "base store" and "base-store spelling" options for a
+  self-write had nothing to refer to: a self-write is "assert it again
+  next round", a question of termination only (Q14).
+- What F cannot express on a claimed relation: a write interpreted
+  instead of stored (normalising, rejecting). Rejection goes to the
+  claim's type at the check; transformation to a relation without
+  storage, a command or a concept with a write definition.
+- The wrapper shape is better than the nested `(retract …)`: one
+  notation for every write, the value carried (starred, keyed, records
+  all said), `_` for whatever is there, the same head shape for an effect
+  interpreting a retraction, and no sentinel, since it is a term wrapper
+  as `(max ?x)` is. Its word is the problem: `(?todo :todo/done! (not
+  ?done))` reads as the toggle. `retract` in the same place cannot be
+  read as a value.
+- The layered todo's counts do not change (44 forms, 131 lines): the
+  wrapper reshapes lines, it does not add or remove them.
+
+**Decided.** Not decided. Recommendations revised: Q12, the wrapper
+shape with the word `retract`; Q13, recorded as the engine's rule with
+nothing to decide; Q14, a cycle refused at the check, self-writes
+included, with `MAX_ROUNDS` as the guard for peers' effects.
+

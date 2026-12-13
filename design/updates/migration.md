@@ -104,8 +104,9 @@ retraction by pattern. What it adds, in order:
 1. **`effect` as a prelude macro over today's `induce`.** The same shape
    as B1's: an intermediate form holding the head, the premises and the
    writes found so far, one rule moving each `!` premise out of `:when`
-   into `:assert`, as B1's moved each `(assert …)`, one moving each
-   `(retract …)` into `:retract`, and a last rule making the `induce`
+   into `:assert`, as B1's moved each `(assert …)`, one moving each `!`
+   premise whose value is wrapped, `(s :a! (retract v))`, into
+   `:retract`, with a fresh variable for `_`, and a last rule making the `induce`
    with the head among its premises. With today's `!`-named commands,
    the head needs no change: `(effect (_ :todo/add! {…}) …)` reads the
    command as today's premise does. What the prelude cannot do alone is

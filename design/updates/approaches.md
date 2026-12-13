@@ -916,9 +916,11 @@ both defaults (read from storage, stored when written) without declaring
 them. A command is a relation with effects and no storage; a send is a
 write to it. Spelled with the recommendations of that file: the word
 `effect` ((i)), `!` a mode on a mention meaning "this is a write" ((j),
-reading 2), and a retraction a nested `(retract …)` with `_` for
-whatever value is there ((h)). Subjects as B: the thing acted on,
-declared by `command` (Q2); that is E's work, and orthogonal to F.
+reading 2), and a retraction a `!` write whose value is wrapped,
+`(s :a! (retract v))`, with `(retract _)` for whatever value is there
+((h), revised: the maintainer's wrapper shape with the word
+`retract`). Subjects as B: the thing acted on, declared by `command`
+(Q2); that is E's work, and orthogonal to F.
 
 The 18 `command` declarations stay, each without its `!` and with its
 subject, as reading 2 has it: `(command (entity :todo/rename {:title
@@ -969,7 +971,7 @@ with none. They are counted, not repeated. The effects, whole:
   (cfg:sidebar :sidebar/over! ?layer))
 (effect (?layer :todo/drag-leave! {})
   (cfg:sidebar :sidebar/over ?layer)
-  (retract (cfg:sidebar :sidebar/over ?layer)))
+  (cfg:sidebar :sidebar/over! (retract ?layer)))
 (effect (?onto :todo/drop-layer! {})
   (cfg:sidebar :sidebar/dragging ?layer)
   (?layer != ?onto)
@@ -989,15 +991,15 @@ with none. They are counted, not repeated. The effects, whole:
 
 ; The drag's state goes when it ends, lands, or the page begins again.
 (effect (?onto :todo/drop-layer! {})
-  (retract (cfg:sidebar :sidebar/dragging _))
-  (retract (cfg:sidebar :sidebar/over _)))
+  (cfg:sidebar :sidebar/dragging! (retract _))
+  (cfg:sidebar :sidebar/over! (retract _)))
 (effect (cfg:sidebar :todo/drag-end! {})
-  (retract (cfg:sidebar :sidebar/dragging _))
-  (retract (cfg:sidebar :sidebar/over _)))
+  (cfg:sidebar :sidebar/dragging! (retract _))
+  (cfg:sidebar :sidebar/over! (retract _)))
 (effect (:page/begun! {})
-  (retract (cfg:sidebar :sidebar/dragging _))
-  (retract (cfg:sidebar :sidebar/over _))
-  (retract (cfg:sidebar :list/dragging _)))
+  (cfg:sidebar :sidebar/dragging! (retract _))
+  (cfg:sidebar :sidebar/over! (retract _))
+  (cfg:sidebar :list/dragging! (retract _)))
 
 (effect (cfg:sidebar :todo/add! {:title ?title :at ?at})
   ({:title ?title :at ?at} entity/from ?todo)
@@ -1017,7 +1019,7 @@ with none. They are counted, not repeated. The effects, whole:
   (?todo :todo/position! ?place))
 (effect (?todo :todo/remove! {})
   (cfg:sidebar :todo/item* ?todo)
-  (retract (cfg:sidebar :todo/item* ?todo)))
+  (cfg:sidebar :todo/item*! (retract ?todo)))
 
 (effect (?todo :todo/drag-todo! {})
   (cfg:sidebar :list/dragging! ?todo))
@@ -1037,9 +1039,9 @@ with none. They are counted, not repeated. The effects, whole:
   ({:member ?todo :after "" :before ?hi} dialog/position ?at)
   (?todo :todo/position! ?at))
 (effect (?onto :todo/drop-todo! {})
-  (retract (cfg:sidebar :list/dragging _)))
+  (cfg:sidebar :list/dragging! (retract _)))
 (effect (cfg:sidebar :todo/drag-todo-end! {})
-  (retract (cfg:sidebar :list/dragging _)))
+  (cfg:sidebar :list/dragging! (retract _)))
 
 (effect (?todo :todo/rename! {:title ?title})
   (cfg:sidebar :sidebar/editing {:layer ?layer})
@@ -1052,8 +1054,10 @@ with none. They are counted, not repeated. The effects, whole:
 Counted with the same script: 26 effects in 113 lines, with the 18
 declarations 44 forms and 131 lines. The drag's cleanup is 5 effects and
 14 lines (E's is 5 rules and 8 lines: `retract*` puts the patterns on
-one line). The structure is B's; what changes is the spelling of the
-writes and of the cleanup. Each cleanup is an effect of its own, not
+one line). Under the nested spelling, `(retract (cfg:sidebar
+:sidebar/dragging _))`, the counts are the same: the wrapper changes
+the shape of a line, not the number. The structure is B's; what
+changes is the spelling of the writes and of the cleanup. Each cleanup is an effect of its own, not
 part of the drop's position effects, because it applies whether or not
 either drop case matches, and because the position effects read
 `:sidebar/dragging`: all effects of one write read the state before any
