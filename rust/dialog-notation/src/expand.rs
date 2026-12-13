@@ -5905,7 +5905,7 @@ mod tests {
     #[test]
     fn it_lists_every_word_the_notation_defines_in_forms() {
         use std::collections::BTreeSet;
-        let files: [(&str, &str); 48] = [
+        let files: [(&str, &str); 49] = [
             ("analyze.rs", include_str!("analyze.rs")),
             ("apply.rs", include_str!("apply.rs")),
             ("check.rs", include_str!("check.rs")),
@@ -5956,6 +5956,7 @@ mod tests {
             ("view/plan.rs", include_str!("view/plan.rs")),
             ("view/shape.rs", include_str!("view/shape.rs")),
             ("view/shape/said.rs", include_str!("view/shape/said.rs")),
+            ("view/shape/spread.rs", include_str!("view/shape/spread.rs")),
             ("written.rs", include_str!("written.rs")),
         ];
         // Every module the crate declares, from `lib.rs` down, is one of

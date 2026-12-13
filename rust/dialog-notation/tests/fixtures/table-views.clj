@@ -9,7 +9,7 @@
 ; (table/ui ?t is: ?ui) … (view ?ui …))`, and the page placed the rows by
 ; collecting them, `(table/sheet-row _ is: (distinct ?sheets))`. A view is
 ; now a `view` of a claim of `{:html any}`, and one placing another's
-; markup reads it and repeats it, `(... ?sheets)`. A handler is written
+; markup reads it and repeats it, `... #{?sheets}`. A handler is written
 ; `:on<type>`, `:oncreatesheet`, where it was `:on/createsheet`.
 
 ; CHANGED: a view reads no concept written in the old spelling,
@@ -35,9 +35,10 @@
 ; {…})`, where it posted the old spelling of a concept, `(table/create-sheet
 ; table: …)`. So the nine are declared here, with the fields table.clj's
 ; command concepts have.
-; GAP: a send is one fact of its record, and table.clj's rules read the
-; old command concepts, a fact for each field: until they are restated
-; over these commands, a send from the page wakes none of them.
+; A send is one fact of its record, and table.clj's rules read the old
+; command concepts, a fact for each field; so each of table.clj's rules is
+; restated after the commands, over them, writing what table.clj writes,
+; the attributes the claims above read.
 (command (:table/create-sheet! {:table entity :name text :order text :time natural})
   :xyz.tonk.table/create-sheet)
 (command (:table/rename-sheet! {:sheet entity :name text})
@@ -56,6 +57,27 @@
   :xyz.tonk.table/create-row)
 (command (:table/resize-row! {:row entity :height text})
   :xyz.tonk.table/resize-row)
+
+; table.clj's rules, restated over the commands the page sends.
+(assert (?c :sheet/table ?table :sheet/name ?name :sheet/order ?order)
+  (?c :table/create-sheet! {:table ?table :name ?name :order ?order}))
+(assert (?s :sheet/name ?name)
+  (_ :table/rename-sheet! {:sheet ?s :name ?name}))
+(assert (?c :cell/sheet ?sheet :cell/at ?at :cell/content ?content)
+  (?c :table/create-cell! {:sheet ?sheet :at ?at :content ?content}))
+(assert (?cell :cell/content ?content)
+  (_ :table/edit-cell! {:cell ?cell :content ?content}))
+(retract (?cell :cell/content ?content)
+  (_ :table/clear-cell! {:cell ?cell})
+  (?cell :cell/content ?content))
+(assert (?c :column/sheet ?sheet :column/at ?at :column/width ?width)
+  (?c :table/create-column! {:sheet ?sheet :at ?at :width ?width}))
+(assert (?k :column/width ?width)
+  (_ :table/resize-column! {:column ?k :width ?width}))
+(assert (?c :row/sheet ?sheet :row/at ?at :row/height ?height)
+  (?c :table/create-row! {:sheet ?sheet :at ?at :height ?height}))
+(assert (?r :row/height ?height)
+  (_ :table/resize-row! {:row ?r :height ?height}))
 
 ; YAML 480-491.
 
@@ -144,10 +166,10 @@
                        :onresizerow (:table/resize-row! {:row .detail.resizeRow
                                                          :height .detail.resizeHeight})}
            [:div {:hidden true}
-             [:div {:class "table-sheet-rows"} (... ?sheets)]
-             [:div {:class "table-cell-rows"} (... ?cells)]
-             [:div {:class "table-column-rows"} (... ?columns)]
-             [:div {:class "table-rowsize-rows"} (... ?sizes)]]]))
+             [:div {:class "table-sheet-rows"} ... #{?sheets}]
+             [:div {:class "table-cell-rows"} ... #{?cells}]
+             [:div {:class "table-column-rows"} ... #{?columns}]
+             [:div {:class "table-rowsize-rows"} ... #{?sizes}]]]))
 
 ; It stands once, and empty when there is no table, as tonk's YAML keeps
 ; the outer div and repeats the display inside it. YAML 543-549.
@@ -157,4 +179,4 @@
 
 (view (tonk:table/directory :table/directory {:html ?directory})
   (?t :table/ui {:html ?tables})
-  (?directory = [:div {:class "table-directory"} (... ?tables)]))
+  (?directory = [:div {:class "table-directory"} ... #{?tables}]))

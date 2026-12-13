@@ -208,6 +208,18 @@ impl Page {
             .with_context(|| format!("no {class} with {attribute}={value}"))
     }
 
+    /// The event of `kind` that `id` binds.
+    fn bound(&self, id: u32, kind: &str) -> Result<Binding> {
+        match self.nodes.get(&id) {
+            Some(HtmlNode::Element { events, .. }) => events
+                .iter()
+                .find(|event| event.kind == kind)
+                .cloned()
+                .with_context(|| format!("{id} binds no {kind}: {events:?}")),
+            other => bail!("{id} is no element: {other:?}"),
+        }
+    }
+
     /// The one event `id` binds.
     fn binding(&self, id: u32) -> Result<Binding> {
         match self.nodes.get(&id) {
@@ -359,6 +371,19 @@ impl<'a, E: Writer> Session<'a, E> {
     /// with no `Begin`.
     async fn fire(&mut self, step: &str, id: u32, typed: &Typed) -> Result<Vec<WireOp>> {
         let binding = self.page.binding(id)?;
+        self.fire_bound(step, id, binding, typed).await
+    }
+
+    /// Fire `binding` of the element `id`, read as `typed`: what
+    /// [`fire`](Self::fire) does for an element of one event.
+    async fn fire_bound(
+        &mut self,
+        step: &str,
+        id: u32,
+        binding: Binding,
+        typed: &Typed,
+    ) -> Result<Vec<WireOp>> {
+        ensure!(binding.posts, "{step}: the page sends {binding:?} back");
         let fired = Fired {
             binding: binding.binding,
             data: binding.reads.iter().map(|read| typed.read(read)).collect(),
@@ -384,6 +409,60 @@ impl<'a, E: Writer> Session<'a, E> {
         let control = self.page.find(Some(row), class)?;
         self.fire(&format!("{class} {layer}"), control, &Typed::default())
             .await
+    }
+
+    /// Fire the event of `kind` the sidebar row of `layer` binds, as a
+    /// drag does.
+    async fn drag(&mut self, layer: &str, kind: &str) -> Result<Vec<WireOp>> {
+        let row = self.page.row("layer", "data-layer", layer)?;
+        let binding = self.page.bound(row, kind)?;
+        self.fire_bound(&format!("{kind} {layer}"), row, binding, &Typed::default())
+            .await
+    }
+
+    /// The layers the sidebar marks as dragged, and as under the pointer.
+    fn dragging(&self) -> (Vec<String>, Vec<String>) {
+        let marked = |attribute: &str| {
+            self.page
+                .all("layer")
+                .into_iter()
+                .filter(|row| self.page.attribute(*row, attribute) == Some("true"))
+                .filter_map(|row| self.page.attribute(row, "data-layer").map(String::from))
+                .collect()
+        };
+        (marked("data-dragging"), marked("data-over"))
+    }
+
+    /// The revision of the primary and of every durable layer the stack
+    /// holds, by layer: what a write to any of them moves.
+    fn durable(&self) -> Vec<(String, Option<String>)> {
+        let stack = self.host.stack();
+        let mut held = vec![(
+            "primary".to_string(),
+            self.host.branch().revision().map(|r| format!("{r:?}")),
+        )];
+        for layer in stack.layers() {
+            if let Some(dialog_repository::Layer::Durable(durable)) = stack.layer(&layer) {
+                held.push((
+                    layer.to_string(),
+                    durable.revision().map(|r| format!("{r:?}")),
+                ));
+            }
+        }
+        held
+    }
+
+    /// What `session:` holds of a drag: the layer dragged and the one
+    /// under the pointer.
+    async fn drag_state(&mut self) -> Result<Vec<String>> {
+        let mut held = self
+            .rows("(select (cfg:sidebar :sidebar/dragging ?layer))")
+            .await?;
+        held.extend(
+            self.rows("(select (cfg:sidebar :sidebar/over ?layer))")
+                .await?,
+        );
+        Ok(held)
     }
 
     /// Fire the control of `class` in the row of the todo `item`.
@@ -525,6 +604,42 @@ impl<'a, E: Writer> Session<'a, E> {
 
     async fn rows(&mut self, text: &str) -> Result<Vec<String>> {
         self.host.rows(text, self.env).await
+    }
+
+    /// The layers the sidebar's positional relation holds, each with its
+    /// position, in the order of their positions: read from the data,
+    /// not the page.
+    async fn ranks(&mut self) -> Result<Vec<(String, String)>> {
+        let held = self
+            .rows("(select (cfg:sidebar :sidebar/layer* {?at ?layer}))")
+            .await?;
+        let mut ranked = Vec::new();
+        for row in held {
+            // `(app.sidebar.layer cfg:sidebar N1: memory:review)`
+            let entry = row
+                .strip_prefix("(app.sidebar.layer cfg:sidebar ")
+                .and_then(|entry| entry.strip_suffix(')'))
+                .with_context(|| format!("an entry of the sidebar in {row}"))?;
+            let (at, layer) = entry
+                .split_once(": ")
+                .with_context(|| format!("a position and a layer in {row}"))?;
+            ranked.push((at.to_string(), layer.to_string()));
+        }
+        ranked.sort();
+        Ok(ranked)
+    }
+
+    /// The rank each layer is elected, `:layer/rank`, the least of its
+    /// positions: what the sidebar and title precedence order by.
+    async fn rank(&mut self) -> Result<Vec<String>> {
+        let mut held = self.rows("(select (?layer :layer/rank {:at ?at}))").await?;
+        held.sort();
+        Ok(held)
+    }
+
+    /// The layers in the order of their positions.
+    async fn ranked(&mut self) -> Result<Vec<String>> {
+        Ok(self.ranks().await?.into_iter().map(|(_, l)| l).collect())
     }
 
     /// The title of `item` one layer holds, read from that layer alone.
@@ -768,13 +883,14 @@ async fn interaction_table<E: Writer>(at: &mut Session<'_, E>) -> Result<Table> 
     at.on_layer("memory:draft", "visible").await?;
     assert_eq!(at.titles()?, before);
 
-    // Reordering: review moved below draft trades their ranks, and
+    // Reordering: review moved below draft takes a position between
+    // Base's and draft's in the sidebar's positional relation, and
     // draft's title wins T; moved up again, review's does. A layer's row
-    // is told apart by the layer it reads and stands in the order of the
-    // sidebar's entry for it, so a trade of ranks moves a row, which
-    // stays the row it was: a row is placed again, each row's rank is
-    // set, and T's row is set to the title elected now. Nothing is made
-    // or removed, and nothing else is touched.
+    // is told apart by the layer it reads and stands at its entry's
+    // position, so a new position moves a row, which stays the row it
+    // was: a row is placed again, its position is set, and T's row is
+    // set to the title elected now. Nothing is made or removed, and
+    // nothing else is touched.
     let review = at.layer_nodes("memory:review")?;
     let draft = at.layer_nodes("memory:draft")?;
     let mut moved = review.clone();
@@ -804,13 +920,9 @@ async fn interaction_table<E: Writer>(at: &mut Session<'_, E>) -> Result<Table> 
         "each layer keeps its row's nodes through the move"
     );
     assert_eq!(
-        at.rows("(select (?layer :layer/rank ?rank))").await?,
-        [
-            "(app.layer :memory rank: 0)",
-            "(app.layer memory:draft rank: 2)",
-            "(app.layer memory:review rank: 1)"
-        ],
-        "the two ranks traded"
+        at.ranked().await?,
+        [":memory", "memory:review", "memory:draft"],
+        "review stands below draft, each layer at one position"
     );
     assert_eq!(
         at.titles()?,
@@ -886,8 +998,535 @@ async fn it_runs_the_interaction_table_on_a_volatile_stack() -> Result<()> {
     Ok(())
 }
 
+/// The environment of a replica of the tests, which pulls.
+type Replica =
+    dialog_peer::Peer<dialog_storage::provider::storage::VolatileSpace, dialog_peer::Session>;
+
+/// `at`'s branch pulls `from`'s, and its page is sent what changed.
+async fn pull(at: &mut Session<'_, Replica>, from: &Session<'_, Replica>) -> Result<()> {
+    let branch = at.host.branch();
+    branch
+        .set_upstream(from.host.branch())
+        .perform(at.env)
+        .await?;
+    branch
+        .pull(dialog_repository::Download::MinimalRanges)
+        .perform(at.env)
+        .await?;
+    branch.refresh(at.env).await?;
+    at.host.step(at.env).await?;
+    at.page.sync(&at.host)?;
+    Ok(())
+}
+
+/// Two sessions of the notebook, each on its own branch of one
+/// repository, `here` and `there`, as two replicas are.
+async fn replicas<'a>(
+    repo: &dialog_repository::Repository,
+    env: &'a Replica,
+) -> Result<(Session<'a, Replica>, Session<'a, Replica>)> {
+    let here = repo.branch("here").open().perform(env).await?;
+    let there = repo.branch("there").open().perform(env).await?;
+    Ok((
+        Session::open(here, true, env).await?,
+        Session::open(there, true, env).await?,
+    ))
+}
+
+/// `here` and `there` sync, `there` pulling first where `there_first`
+/// says, and converge: one order shown on both, one set of positions and
+/// one elected rank, and the same again on each branch of `repo` opened
+/// anew, cold. The order shown.
+async fn converged(
+    repo: &dialog_repository::Repository,
+    env: &Replica,
+    here: &mut Session<'_, Replica>,
+    there: &mut Session<'_, Replica>,
+    there_first: bool,
+) -> Result<Vec<(String, String)>> {
+    match there_first {
+        true => {
+            pull(there, here).await?;
+            pull(here, there).await?;
+        }
+        false => {
+            pull(here, there).await?;
+            pull(there, here).await?;
+        }
+    }
+    let order = shown(here)?;
+    assert_eq!(shown(there)?, order, "one order on both");
+    let ranks = here.ranks().await?;
+    assert_eq!(there.ranks().await?, ranks, "one set of positions on both");
+    let rank = here.rank().await?;
+    assert_eq!(there.rank().await?, rank, "one rank elected on both");
+    for name in ["here", "there"] {
+        let branch = repo.branch(name).open().perform(env).await?;
+        let mut reopened = Session::open(branch, false, env).await?;
+        assert_eq!(shown(&reopened)?, order, "{name} opened again");
+        assert_eq!(reopened.ranks().await?, ranks, "{name} opened again");
+        assert_eq!(reopened.rank().await?, rank, "{name} opened again");
+    }
+    Ok(order)
+}
+
+/// The labels a session shows, each with the layer of its row: what the
+/// sidebar shows, in the order shown.
+fn shown_of<E: Writer>(at: &Session<'_, E>) -> Result<Vec<(String, String)>> {
+    shown(at)
+}
+
+/// The labels a session shows, each with the layer of its row: what the
+/// sidebar shows, in the order shown.
+fn shown<E: Writer>(at: &Session<'_, E>) -> Result<Vec<(String, String)>> {
+    Ok(at
+        .layers()?
+        .into_iter()
+        .map(|layer| (layer.layer, layer.label))
+        .collect())
+}
+
+/// Two replicas create a layer each at once, draft here and review there,
+/// and sync, the one that pulls first chosen by `there_first`. Both
+/// layers appear on both, once each, in one order, which a cold reopen of
+/// either branch shows again; the order shown.
+async fn created_at_once(there_first: bool) -> Result<Vec<(String, String)>> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let (mut here, mut there) = replicas(&repo, &env).await?;
+    here.create("draft", 1.0).await?;
+    there.create("review", 2.0).await?;
+    match there_first {
+        true => {
+            pull(&mut there, &here).await?;
+            pull(&mut here, &there).await?;
+        }
+        false => {
+            pull(&mut here, &there).await?;
+            pull(&mut there, &here).await?;
+        }
+    }
+    let order = shown(&here)?;
+    let mut labels: Vec<&str> = order.iter().map(|(_, label)| label.as_str()).collect();
+    labels.sort();
+    assert_eq!(
+        labels,
+        ["Base", "draft", "review"],
+        "both layers, once each"
+    );
+    assert_eq!(shown(&there)?, order, "one order on both");
+    assert_eq!(here.ranks().await?, there.ranks().await?);
+    for name in ["here", "there"] {
+        let branch = repo.branch(name).open().perform(&env).await?;
+        let reopened = Session::open(branch, false, &env).await?;
+        assert_eq!(shown(&reopened)?, order, "{name} opened again");
+    }
+    Ok(order)
+}
+
+/// Layers two replicas create at once both appear on both, in one order
+/// whichever pulls first, and again once each branch is opened anew.
+#[dialog_common::test]
+async fn it_shows_layers_two_replicas_create_at_once_in_one_order() -> Result<()> {
+    let here_first = created_at_once(false).await?;
+    let there_first = created_at_once(true).await?;
+    assert_eq!(
+        here_first, there_first,
+        "the order is the delivery's in neither"
+    );
+    Ok(())
+}
+
+/// Two replicas that reorder the sidebar at once, each moving another
+/// layer, delivered in the order `there_first` says, converge once they
+/// sync ([`converged`]): each layer at one position. The order shown.
+async fn reordered_at_once(there_first: bool) -> Result<Vec<(String, String)>> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let (mut here, mut there) = replicas(&repo, &env).await?;
+    here.create("draft", 1.0).await?;
+    here.create("review", 2.0).await?;
+    pull(&mut there, &here).await?;
+    assert_eq!(there.labels()?, ["Base", "draft", "review"]);
+    here.on_layer("memory:review", "lower").await?;
+    there.on_layer("memory:draft", "lower").await?;
+    assert_eq!(here.labels()?, ["Base", "review", "draft"]);
+    assert_eq!(there.labels()?, ["draft", "Base", "review"]);
+    let order = converged(&repo, &env, &mut here, &mut there, there_first).await?;
+    assert_eq!(here.labels()?, ["draft", "Base", "review"]);
+    let ranks = here.ranks().await?;
+    assert_eq!(ranks.len(), 3, "each layer at one position: {ranks:?}");
+    Ok(order)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "integration-tests"))]
+#[path = "support/s3.rs"]
+mod s3;
+
+/// `at` pushes its branch to the repository on the S3 server.
+#[cfg(all(not(target_arch = "wasm32"), feature = "integration-tests"))]
+async fn pushed(at: &Session<'_, Replica>) -> Result<()> {
+    at.host.branch().push().perform(at.env).await?;
+    Ok(())
+}
+
+/// `at` pulls the repository on the S3 server, and its page is sent what
+/// changed.
+#[cfg(all(not(target_arch = "wasm32"), feature = "integration-tests"))]
+async fn fetched(at: &mut Session<'_, Replica>) -> Result<()> {
+    let branch = at.host.branch();
+    branch
+        .pull(dialog_repository::Download::MinimalRanges)
+        .perform(at.env)
+        .await?;
+    branch.refresh(at.env).await?;
+    at.host.step(at.env).await?;
+    at.page.sync(&at.host)?;
+    Ok(())
+}
+
+/// [`reordered_at_once`] between two peers, each with a repository and a
+/// store of its own, syncing through an S3 server rather than as two
+/// branches of one repository, delivered in the order `there_first` says:
+/// one order shown on both, one set of positions and one rank, and the
+/// same again on each peer's notebook opened anew. The order shown.
+#[cfg(all(not(target_arch = "wasm32"), feature = "integration-tests"))]
+async fn reordered_by_two_peers(
+    s3: &dialog_remote_s3::helpers::S3Address,
+    there_first: bool,
+) -> Result<Vec<(String, String)>> {
+    let (writer, mine, subject) = s3::joined(s3, None).await?;
+    let (reader, theirs, _) = s3::joined(s3, Some(subject)).await?;
+    let mut here = Session::open(mine.clone(), true, &writer).await?;
+    let mut there = Session::open(theirs.clone(), true, &reader).await?;
+    here.create("draft", 1.0).await?;
+    here.create("review", 2.0).await?;
+    pushed(&here).await?;
+    fetched(&mut there).await?;
+    assert_eq!(there.labels()?, ["Base", "draft", "review"]);
+    here.on_layer("memory:review", "lower").await?;
+    there.on_layer("memory:draft", "lower").await?;
+    let (first, second) = match there_first {
+        true => (&mut there, &mut here),
+        false => (&mut here, &mut there),
+    };
+    pushed(first).await?;
+    fetched(second).await?;
+    pushed(second).await?;
+    fetched(first).await?;
+    let order = shown(&here)?;
+    assert_eq!(shown(&there)?, order, "one order on both");
+    assert_eq!(here.labels()?, ["draft", "Base", "review"]);
+    let ranks = here.ranks().await?;
+    assert_eq!(ranks.len(), 3, "each layer at one position: {ranks:?}");
+    assert_eq!(there.ranks().await?, ranks, "one set of positions on both");
+    let rank = here.rank().await?;
+    assert_eq!(there.rank().await?, rank, "one rank elected on both");
+    for (name, branch, env) in [("here", &mine, &writer), ("there", &theirs, &reader)] {
+        let mut reopened = Session::open(branch.clone(), false, env).await?;
+        assert_eq!(shown(&reopened)?, order, "{name} opened again");
+        assert_eq!(reopened.ranks().await?, ranks, "{name} opened again");
+        assert_eq!(reopened.rank().await?, rank, "{name} opened again");
+    }
+    Ok(order)
+}
+
+/// [`reordered_by_two_peers`] in both delivery orders, which show one
+/// order, the one two branches of one repository show.
+///
+/// Native and behind `integration-tests` only: the S3 server is
+/// provisioned natively, and this crate declares no
+/// `web-integration-tests`, so no web run covers two peers.
+/// `it_converges_when_two_replicas_reorder_at_once` covers the same
+/// reorder on the web, between two branches of one repository.
+#[cfg(all(not(target_arch = "wasm32"), feature = "integration-tests"))]
+#[dialog_common::test]
+async fn it_converges_when_two_peers_reorder_at_once(
+    s3: dialog_remote_s3::helpers::S3Address,
+) -> Result<()> {
+    let here_first = reordered_by_two_peers(&s3, false).await?;
+    assert_eq!(
+        reordered_by_two_peers(&s3, true).await?,
+        here_first,
+        "the order is the delivery's in neither"
+    );
+    assert_eq!(here_first, reordered_at_once(false).await?);
+    Ok(())
+}
+
+/// [`reordered_at_once`] in both delivery orders, which show one order.
+#[dialog_common::test]
+async fn it_converges_when_two_replicas_reorder_at_once() -> Result<()> {
+    assert_eq!(
+        reordered_at_once(false).await?,
+        reordered_at_once(true).await?,
+        "the order is the delivery's in neither"
+    );
+    Ok(())
+}
+
+/// A layer two replicas move at once to two places, lowered here and
+/// raised there, delivered in the order `there_first` says. Once they
+/// sync it stands at both positions, and on both replicas, and on each
+/// branch opened again, the sidebar shows it once, at the lesser; the
+/// title that wins follows that order (draft, shown above review, wins);
+/// and Down and Up move it from where it is shown, taking it off both
+/// positions.
+async fn moved_to_two_places(there_first: bool) -> Result<Vec<(String, String)>> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let (mut here, mut there) = replicas(&repo, &env).await?;
+    let t = here.add("Milk", 1.0).await?;
+    here.create("draft", 2.0).await?;
+    here.create("review", 3.0).await?;
+    for (layer, title) in [("memory:draft", "Draft"), ("memory:review", "Review")] {
+        here.on_layer(layer, "edit").await?;
+        here.rename(&t, title).await?;
+    }
+    assert_eq!(here.titles()?, [pair("Review", "review")]);
+    pull(&mut there, &here).await?;
+    // There, a layer here has not seen goes on top, and review is raised
+    // above it; here, review is lowered below draft.
+    there.create("final", 4.0).await?;
+    there.on_layer("memory:review", "raise").await?;
+    assert_eq!(there.labels()?, ["Base", "draft", "final", "review"]);
+    here.on_layer("memory:review", "lower").await?;
+    assert_eq!(here.labels()?, ["Base", "review", "draft"]);
+    converged(&repo, &env, &mut here, &mut there, there_first).await?;
+    let ranks = here.ranks().await?;
+    let at: Vec<String> = ranks
+        .iter()
+        .filter(|(_, layer)| layer == "memory:review")
+        .map(|(at, _)| at.clone())
+        .collect();
+    assert_eq!(at.len(), 2, "review stands at two positions: {at:?}");
+    let shown = ["Base", "review", "draft", "final"];
+    for (name, session) in [("here", &here), ("there", &there)] {
+        assert_eq!(session.labels()?, shown, "{name} shows review once");
+        let row = session.page.row("layer", "data-layer", "memory:review")?;
+        assert_eq!(
+            session.page.attribute(row, "data-at"),
+            Some(at[0].as_str()),
+            "{name} shows review at its lesser position"
+        );
+        assert_eq!(
+            session.titles()?,
+            [pair("Draft", "draft")],
+            "{name}: draft, shown above review, wins"
+        );
+    }
+    for name in ["here", "there"] {
+        let branch = repo.branch(name).open().perform(&env).await?;
+        let reopened = Session::open(branch, false, &env).await?;
+        assert_eq!(reopened.labels()?, shown, "{name} opened again");
+        assert_eq!(reopened.titles()?, [pair("Draft", "draft")]);
+    }
+    let order = shown_of(&here)?;
+    // Down here and Up there, each from where review is shown, and each
+    // takes it off both positions.
+    here.on_layer("memory:review", "lower").await?;
+    assert_eq!(here.labels()?, ["review", "Base", "draft", "final"]);
+    there.on_layer("memory:review", "raise").await?;
+    assert_eq!(there.labels()?, ["Base", "draft", "review", "final"]);
+    assert_eq!(there.titles()?, [pair("Review", "review")]);
+    for session in [&mut here, &mut there] {
+        let at = session
+            .ranks()
+            .await?
+            .into_iter()
+            .filter(|(_, layer)| layer == "memory:review")
+            .count();
+        assert_eq!(at, 1, "the move takes review off both positions");
+    }
+    Ok(order)
+}
+
+/// [`moved_to_two_places`] in both delivery orders, which show one order.
+#[dialog_common::test]
+async fn it_shows_a_layer_moved_to_two_places_at_once_once_at_the_lesser() -> Result<()> {
+    assert_eq!(
+        moved_to_two_places(false).await?,
+        moved_to_two_places(true).await?
+    );
+    Ok(())
+}
+
+/// Base, draft and review, in that order, in a session of its own.
+async fn three_layers<'a, E: Writer>(at: &mut Session<'a, E>) -> Result<()> {
+    at.create("draft", 1.0).await?;
+    at.create("review", 2.0).await?;
+    assert_eq!(at.labels()?, ["Base", "draft", "review"]);
+    Ok(())
+}
+
+/// A drag of review onto Base, through the events a browser fires: the
+/// rows mark the layer dragged and the one under the pointer, `dragover`
+/// only prevents the default, which lets the drop land, and posts
+/// nothing, and the drop sends one command that moves review to just
+/// above Base: one `Place` of its row, which keeps its nodes, no row made
+/// or removed. The drag's state is gone from `session:` and the page.
+#[dialog_common::test]
+async fn it_moves_a_layer_dropped_on_another_in_one_place() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    three_layers(&mut at).await?;
+    let review = at.layer_nodes("memory:review")?;
+    at.drag("memory:review", "dragstart").await?;
+    at.drag("memory", "dragenter").await?;
+    assert_eq!(
+        at.dragging(),
+        (
+            vec!["memory:review".to_string()],
+            vec!["memory".to_string()]
+        )
+    );
+    let base = at.page.row("layer", "data-layer", "memory")?;
+    let over = at.page.bound(base, "dragover")?;
+    ensure!(
+        !over.posts && over.prevent_default && over.reads.is_empty(),
+        "dragover prevents the default and posts nothing: {over:?}"
+    );
+    let ops = at.drag("memory", "drop").await?;
+    let counted = count(&ops);
+    ensure!(
+        counted.place == 1 && counted.create == 0 && counted.remove == 0,
+        "the drop places one row: {counted}"
+    );
+    assert_eq!(at.labels()?, ["Base", "review", "draft"]);
+    assert_eq!(at.layer_nodes("memory:review")?, review, "the row it was");
+    let ranks = at.ranks().await?;
+    assert_eq!(ranks.len(), 3, "each layer at one position: {ranks:?}");
+    assert_eq!(at.dragging(), (Vec::new(), Vec::new()));
+    assert!(at.drag_state().await?.is_empty(), "session: holds no drag");
+    Ok(())
+}
+
+/// A drop on the dragged layer itself, or on the layer just below it,
+/// is where the layer would go: no row moves, and nothing is written to
+/// any durable layer, the primary's revision and every memory layer's
+/// as they were; only the drag's marks in `session:` are cleared, as for
+/// any drop. A drag ended with no drop, a cancel, moves nothing and
+/// clears them too.
+#[dialog_common::test]
+async fn it_moves_nothing_for_a_drop_where_the_layer_stands_or_a_cancel() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    three_layers(&mut at).await?;
+    let ranks = at.ranks().await?;
+    for onto in ["memory:review", "memory:draft"] {
+        at.drag("memory:review", "dragstart").await?;
+        let durable = at.durable();
+        ensure!(
+            durable.len() >= 3,
+            "the primary and two memory layers: {durable:?}"
+        );
+        let ops = at.drag(onto, "drop").await?;
+        assert_eq!(
+            at.durable(),
+            durable,
+            "dropped on {onto}, nothing durable written"
+        );
+        let counted = count(&ops);
+        ensure!(
+            counted.place == 0 && counted.create == 0 && counted.remove == 0,
+            "dropped on {onto}, nothing moves: {counted}"
+        );
+        assert_eq!(at.ranks().await?, ranks, "dropped on {onto}");
+        assert_eq!(at.dragging(), (Vec::new(), Vec::new()));
+        assert!(at.drag_state().await?.is_empty());
+    }
+    at.drag("memory:draft", "dragstart").await?;
+    at.drag("memory", "dragenter").await?;
+    let ops = at.drag("memory:draft", "dragend").await?;
+    ensure!(count(&ops).place == 0, "a cancel moves nothing");
+    assert_eq!(at.ranks().await?, ranks);
+    assert_eq!(at.dragging(), (Vec::new(), Vec::new()));
+    assert!(at.drag_state().await?.is_empty(), "session: holds no drag");
+    Ok(())
+}
+
+/// A page loaded again in the middle of a drag fires no `dragend`. The
+/// host sends it the stream from `Begin`, and posts `:page/begun!` first
+/// (`Host::begin`), whose rules clear the drag's state: `session:` holds
+/// none and the page shows no row dragged. A page on the stream asking
+/// for its ops posts nothing.
+#[dialog_common::test]
+async fn it_clears_a_drag_when_a_page_is_sent_its_stream_from_begin() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    three_layers(&mut at).await?;
+    at.drag("memory:review", "dragstart").await?;
+    at.drag("memory:draft", "dragenter").await?;
+    let revision = at.host.branch().revision();
+    ensure!(
+        at.host.begin(at.page.at(), &env).await?.is_empty(),
+        "a page on the stream posts nothing"
+    );
+    assert_eq!(at.host.branch().revision(), revision, "nothing written");
+    assert_eq!(at.drag_state().await?.len(), 2, "the drag is under way");
+    let mut loaded = Page::default();
+    at.host.begin(loaded.at(), &env).await?;
+    let ops = loaded.sync(&at.host)?;
+    ensure!(
+        matches!(ops.first(), Some(WireOp::Begin { .. })),
+        "the page loaded again is sent the stream from its Begin"
+    );
+    assert!(at.drag_state().await?.is_empty(), "session: holds no drag");
+    at.page = loaded;
+    assert_eq!(at.dragging(), (Vec::new(), Vec::new()));
+    assert_eq!(at.labels()?, ["Base", "draft", "review"]);
+    Ok(())
+}
+
+/// Two replicas drag one layer to two places at once: here review is
+/// dropped on Base, there on draft, delivered in the order `there_first`
+/// says. Once they sync ([`converged`]), both show one order, review
+/// once, at the lesser of its two positions. The order shown.
+async fn dragged_at_once(there_first: bool) -> Result<Vec<(String, String)>> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let (mut here, mut there) = replicas(&repo, &env).await?;
+    here.create("draft", 1.0).await?;
+    here.create("final", 2.0).await?;
+    here.create("review", 3.0).await?;
+    pull(&mut there, &here).await?;
+    here.drag("memory:review", "dragstart").await?;
+    here.drag("memory", "drop").await?;
+    there.drag("memory:review", "dragstart").await?;
+    there.drag("memory:draft", "drop").await?;
+    assert_eq!(here.labels()?, ["Base", "review", "draft", "final"]);
+    assert_eq!(there.labels()?, ["Base", "draft", "review", "final"]);
+    let order = converged(&repo, &env, &mut here, &mut there, there_first).await?;
+    assert_eq!(here.labels()?, ["Base", "review", "draft", "final"]);
+    let review = here
+        .ranks()
+        .await?
+        .into_iter()
+        .filter(|(_, layer)| layer == "memory:review")
+        .count();
+    assert_eq!(review, 2, "review stands at both positions, shown once");
+    Ok(order)
+}
+
+/// [`dragged_at_once`] in both delivery orders, which show one order.
+#[dialog_common::test]
+async fn it_converges_when_two_replicas_drag_one_layer_at_once() -> Result<()> {
+    assert_eq!(
+        dragged_at_once(false).await?,
+        dragged_at_once(true).await?,
+        "the order is the delivery's in neither"
+    );
+    Ok(())
+}
+
 /// Creating a layer that is one already creates nothing, sent twice or
-/// named for Base, whose name is empty: no second rank, no move in the
+/// named for Base, whose name is empty: no second position, no move in the
 /// sidebar.
 #[dialog_common::test]
 async fn it_creates_a_layer_once() -> Result<()> {
@@ -896,19 +1535,21 @@ async fn it_creates_a_layer_once() -> Result<()> {
     let branch = repo.branch("main").open().perform(&env).await?;
     let mut at = Session::open(branch, true, &env).await?;
     at.create("draft", 1.0).await?;
-    let ranks = at.rows("(select (?layer :layer/rank ?rank))").await?;
+    let ranks = at.ranks().await?;
     let ops = at.create("draft", 2.0).await?;
     ensure!(ops.is_empty(), "draft again changes nothing: {ops:?}");
     let ops = at.create("", 3.0).await?;
     ensure!(ops.is_empty(), "Base again changes nothing: {ops:?}");
-    assert_eq!(at.rows("(select (?layer :layer/rank ?rank))").await?, ranks);
+    assert_eq!(at.ranks().await?, ranks);
     assert_eq!(at.labels()?, ["Base", "draft"]);
     Ok(())
 }
 
 /// An event the host cannot build a command from is refused, typed, and
 /// nothing is written: one whose element is gone, one from a page of
-/// another stream, and one read other than its binding asks.
+/// another stream, one read other than its binding asks, and one of a
+/// binding that posts nothing, `dragover` (`Refused::Silent`), which
+/// writes neither the primary nor any memory layer nor `session:`.
 #[dialog_common::test]
 async fn it_refuses_an_event_it_builds_nothing_from_and_writes_nothing() -> Result<()> {
     let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
@@ -990,6 +1631,34 @@ async fn it_refuses_an_event_it_builds_nothing_from_and_writes_nothing() -> Resu
         ),
         "{error}"
     );
+
+    // A `Fired` of a binding that posts nothing, the row's `dragover`,
+    // which a page never sends: refused as silent, nothing built from it.
+    let over = at.page.bound(
+        at.page.row("layer", "data-layer", "memory:draft")?,
+        "dragover",
+    )?;
+    ensure!(!over.posts, "dragover posts nothing: {over:?}");
+    let durable = at.durable();
+    let drag = at.drag_state().await?;
+    let silent = Fired {
+        binding: over.binding,
+        data: Vec::new(),
+    };
+    let error = at
+        .host
+        .fire(at.page.at(), &silent, &env)
+        .await
+        .expect_err("an event of a binding that posts nothing");
+    ensure!(
+        matches!(
+            error.downcast_ref::<HostError>(),
+            Some(HostError::Event(Refused::Silent(id))) if *id == over.binding
+        ),
+        "{error}"
+    );
+    assert_eq!(at.durable(), durable, "no durable layer written");
+    assert_eq!(at.drag_state().await?, drag, "session: holds no drag");
 
     assert_eq!(at.host.branch().revision(), revision, "nothing committed");
     assert_eq!(at.session().await?, session, "session: holds the same");
@@ -1128,20 +1797,32 @@ async fn it_takes_typed_text_as_a_value_and_never_as_notation() -> Result<()> {
     // A todo whose entity the notation cannot write as text, `x:a;`, is
     // renamed through the page all the same: the entity is a value of the
     // tree the host sends. A host that wrote the send as text and read it
-    // again would be refused here (`Command::text`, `Unwritable`).
+    // again would be refused here (`Command::text`, `Unwritable`). It
+    // is put in the list at the origin, `N`, as a member at a position
+    // of `:todo/item*`, beside its title.
     let odd = "x:a;";
     let entity = odd.parse::<dialog_query::Entity>()?;
+    let sidebar = "cfg:sidebar".parse::<dialog_query::Entity>()?;
+    // A member's relation is named by its position, which `the!` does not
+    // take (a name it checks starts lowercase).
+    let member = dialog_query::attribute::Relation::from(
+        "app.todo.item/N".parse::<dialog_query::attribute::CorpusRelation>()?,
+    );
     at.host
         .branch()
         .transact(|transaction| {
             let entity = entity.clone();
+            let sidebar = sidebar.clone();
+            let member = member.clone();
             async move {
                 Ok::<_, dialog_repository::CommitError>(
-                    transaction.assert(
-                        dialog_query::the!("app.todo/title")
-                            .of(entity)
-                            .is("Odd".to_string()),
-                    ),
+                    transaction
+                        .assert(
+                            dialog_query::the!("app.todo/title")
+                                .of(entity.clone())
+                                .is("Odd".to_string()),
+                        )
+                        .assert(member.of(sidebar).is(entity)),
                 )
             }
         })
@@ -1483,7 +2164,7 @@ async fn it_adds_a_todo_at_a_whole_or_a_fractional_time() -> Result<()> {
 const NO_LAYER: [&str; 6] = ["", "my draft", "../x", "a/b", "..", "a:b"];
 
 /// Each name of [`NO_LAYER`] typed into the create form creates nothing
-/// and writes nothing: no op, no rank, no declaration, the branch where
+/// and writes nothing: no op, no position, no declaration, the branch where
 /// it was.
 async fn creates_no_layer<E: Writer>(at: &mut Session<'_, E>) -> Result<()> {
     let revision = at.host.branch().revision();
@@ -1494,8 +2175,8 @@ async fn creates_no_layer<E: Writer>(at: &mut Session<'_, E>) -> Result<()> {
     }
     assert_eq!(at.labels()?, ["Base"]);
     assert_eq!(
-        at.rows("(select (?layer :layer/rank ?rank))").await?,
-        ["(app.layer :memory rank: 0)"]
+        at.ranks().await?,
+        [("N".to_string(), ":memory".to_string())]
     );
     assert_eq!(
         at.rows("(select (?layer :layer/type ?type))").await?,

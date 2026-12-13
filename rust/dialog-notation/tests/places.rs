@@ -8,7 +8,7 @@ use anyhow::Result;
 use dialog_notation::view::mount::{Chain, Mount};
 use dialog_notation::view::places::{Lands, PlaceError, Places, Repeat};
 use dialog_notation::view::shape::Shaped;
-use dialog_notation::{Analyzer, Attribute, Element, Node, Piece, Step, check, parse};
+use dialog_notation::{Analyzer, Attribute, Element, Node, Piece, Step, Syntax, check, parse};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -24,7 +24,7 @@ const APART: &str = r#"
     (view (?t :todo/apart {:html ?line})
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
-      (?line = [:li {:title ?title} (... [:b ?name]) (... [:i ?name])]))"#;
+      (?line = [:li {:title ?title} ... #{[:b ?name]} ... #{[:i ?name]}]))"#;
 
 /// The shape of the view the select at the end of `text` asks.
 fn shaped(text: &str) -> Result<Shaped> {
@@ -249,10 +249,26 @@ fn it_refuses_a_repeat_it_cannot_place() -> Result<()> {
         .iter()
         .find_map(|(_, repeat)| (repeat.markup.tag == "i").then_some(repeat.place))
         .expect("the i");
-    let [value] = parse("{:html [:li {:title ?title} (... [:b ?name]) (... ?name)]}")?
-        .try_into()
-        .map_err(|forms| anyhow::anyhow!("{forms:?}"))?;
-    shaped.value = value;
+    // The `i`s' row, `[:i ?name]`, made the bare name `?name`.
+    fn bare(tree: &mut Syntax) {
+        match tree {
+            Syntax::Application(_, operand) => {
+                for item in &mut operand.items {
+                    if matches!(item, Syntax::Tuple(row)
+                        if row.first().is_some_and(|tag| tag.to_string() == ":i"))
+                    {
+                        *item = Syntax::Variable("name".into());
+                    } else {
+                        bare(item);
+                    }
+                }
+            }
+            Syntax::Tuple(items) => items.iter_mut().for_each(bare),
+            Syntax::Map(entries) => entries.iter_mut().for_each(|(_, value)| bare(value)),
+            _ => {}
+        }
+    }
+    bare(&mut shaped.value);
     assert!(
         matches!(
             places(&shaped),

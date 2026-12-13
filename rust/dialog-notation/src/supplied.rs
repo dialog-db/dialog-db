@@ -320,6 +320,7 @@ fn word(error: &Error) -> &'static str {
         Error::Cycle(..) => "cycle",
         Error::Endless(_) => "endless",
         Error::Cardinality(..) => "cardinality",
+        Error::Uncardinal(..) => "uncardinal",
         Error::Starred(_) => "starred",
         Error::CollectionAttribute(..) => "collection-attribute",
         Error::AttributeDomain(..) => "attribute-domain",
@@ -336,6 +337,7 @@ fn word(error: &Error) -> &'static str {
         Error::EventRead(..) => "event-read",
         Error::Handler(..) => "handler",
         Error::Unbuilt(..) => "unbuilt",
+        Error::Inert(_) => "inert",
     }
 }
 

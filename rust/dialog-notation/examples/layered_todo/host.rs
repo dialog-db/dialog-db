@@ -226,7 +226,18 @@ pub struct Host {
     stopped: Option<String>,
     /// Failures a test asks for ([`Host::fail`]).
     faults: Faults,
+    /// Whether the notebook declares [`BEGUN`], so the host posts it
+    /// when it sends a page the stream from `Begin`.
+    begun: bool,
 }
+
+/// The command a host posts when it sends a page the stream from its
+/// `Begin`, where the notebook declares it: a page loaded, or loaded
+/// again, or one whose stream was started again. What that page held
+/// for the moment, a drag under way, is gone from it, and no event of
+/// it will say so (a page loaded again fires no `dragend`); the
+/// notebook's rules on this command clear what it kept of such state.
+pub const BEGUN: &str = "(:page/begun! {})";
 
 /// Failures a test injects, each counted down as it is spent: the host
 /// cannot otherwise be made to fail once a commit landed.
@@ -301,6 +312,10 @@ impl Host {
             .map_err(|selected| HostError::Views(selected.len()))?;
         let mut kept = Kept::new(&stack, &subscription)?;
         let log = kept.step(env).await?;
+        let begun = check(&mut analyzer.clone(), BEGUN)
+            .refusals()
+            .next()
+            .is_none();
         Ok(Host {
             branch,
             stack,
@@ -313,6 +328,7 @@ impl Host {
             limit: LIMIT,
             stopped: None,
             faults: Faults::default(),
+            begun,
         })
     }
 
@@ -330,6 +346,11 @@ impl Host {
     /// The branch the notebook is kept on.
     pub fn branch(&self) -> &Branch {
         &self.branch
+    }
+
+    /// The stack the notebook is kept on.
+    pub fn stack(&self) -> &Stack {
+        &self.stack
     }
 
     /// The stream's nonce.
@@ -369,6 +390,18 @@ impl Host {
                 ops: self.log.clone(),
             },
         }
+    }
+
+    /// What a page standing `at` asks for before it is answered: where it
+    /// will be sent the stream from `Begin`, holding none of this one, the
+    /// host posts [`BEGUN`] first, where the notebook declares it, so the
+    /// state a page held for the moment is cleared; the ops of that.
+    /// Nothing is posted for a page on this stream.
+    pub async fn begin<E: Writer>(&mut self, at: At, env: &E) -> Result<Vec<WireOp>> {
+        if !self.begun || self.since(at.nonce, at.after).from != 0 {
+            return Ok(Vec::new());
+        }
+        self.send(BEGUN, env).await
     }
 
     /// Start the stream again once it holds more than [`LIMIT`] ops past

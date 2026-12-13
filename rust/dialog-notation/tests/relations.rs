@@ -456,7 +456,7 @@ async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
 /// What became of each top-level form of `design/relations/haiku/todo.clj`
 /// as this step reads it, its views under the HTML renderer's policy:
 /// accepted, or refused and by which error. 26 of 26: the list's page,
-/// a view that repeats markup once per row, `(... X)`, and the todo's
+/// a view that repeats markup once per row, `... #{X}`, and the todo's
 /// page are accepted and asked (`tests/pages.rs`), as is `:todo/card`.
 #[dialog_common::test]
 fn it_reads_the_forms_of_the_haiku_todo_list_it_can() -> Result<()> {
@@ -521,7 +521,7 @@ fn it_reads_the_forms_of_the_haiku_todo_list_it_can() -> Result<()> {
             (111, "accepted"), // claim :todo/rename
             (115, "accepted"), // assert* :todo/retitle
             (130, "accepted"), // claim :list/page
-            (133, "accepted"), // view :list/page: (... X) repeats markup
+            (133, "accepted"), // view :list/page: ... #{X} repeats markup
             (142, "accepted"), // claim :todo/page
             (145, "accepted"), // view :todo/page, a handler in its markup
             (155, "accepted"), // list:home's name

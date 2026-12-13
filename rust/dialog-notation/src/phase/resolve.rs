@@ -289,12 +289,16 @@ fn within(
     sent: &mut Vec<Use>,
 ) -> Result<Syntax, Refusal> {
     let place = |at: usize| Syntax::Constant(Value::UnsignedInt((at as u64).into()));
-    // A repeat, `(... X)`, holds markup as an element does: a handler in
-    // `X` is resolved where it stands. What repeats it is the asking's
-    // (`super::ask`) or, in a rule, refused where it is compiled.
+    // A spread of rows, as the check reads it (`view/shape/spread.rs`),
+    // holds markup as an element does: a handler in its row is resolved
+    // where it stands. What repeats it is the asking's (`super::ask`) or,
+    // in a rule, refused where it is compiled.
+    // A query's markup still writes its repeat `(... X)`, until the
+    // query goes.
     if let Syntax::Application(operator, operand) = value
-        && matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST)
-        && operand.terms.is_empty()
+        && (crate::view::shape::spread::is_rows(value)
+            || matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST)
+                && operand.terms.is_empty())
     {
         let items = operand
             .items

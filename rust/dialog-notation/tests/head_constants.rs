@@ -673,12 +673,14 @@ async fn it_threads_an_asked_head_parameter_through_a_collecting_read() -> Resul
     Ok(())
 }
 
-/// The same with a view: a view's subject is its head's parameter, and
-/// the list the ask gives threads through the page's collecting read, a
-/// read of another view whose rows it repeats: the page of `list:1`
-/// lays out that list's rows alone, in the order of their todos.
+/// A view asked for one subject, `list:1`, spreads the rows of another
+/// view it reads: the page of `list:1` lays out that list's rows alone,
+/// in the order of their todos, never `list:2`'s. (At d778d09bb this
+/// test threaded a `display:` the ask gave through a query view's
+/// collecting read; `display:` went with that view, a worker call the
+/// maintainer has not confirmed.)
 #[dialog_common::test]
-async fn it_threads_an_asked_head_parameter_through_a_views_collecting_read() -> Result<()> {
+async fn it_lays_out_only_the_asked_lists_rows_through_a_view_it_spreads() -> Result<()> {
     let mut notebook = Notebook::open_with(session::renderers()).await?;
     notebook
         .submit(
@@ -699,7 +701,7 @@ async fn it_threads_an_asked_head_parameter_through_a_views_collecting_read() ->
               (?l :list/name _)
               (?t :todo/list ?l)
               (?t :todo/row {:html ?row})
-              (?page = [:ol (... ?row)]))"#,
+              (?page = [:ol ... #{?row}]))"#,
         )
         .await?;
     assert_eq!(

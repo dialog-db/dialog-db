@@ -14,6 +14,31 @@ says how to cut a release.
 
 ## Unreleased
 
+### Two claims of one attribute must agree on its cardinality
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025),
+`design/notation-integration.md` (§5, "Claims of one attribute that
+differ in cardinality").
+
+A claim whose attribute another claim already declares with the other
+cardinality, `(claim (:todo/tag text) :app.todo/tag)` and then
+`(claim (:todo/tags* text) :app.todo/tag)`, is refused at check with the
+new `dialog_notation::Error::Uncardinal`, naming both claims. Nothing of
+the document is installed. The same claim written twice, and a claim of
+another attribute, are accepted as before.
+
+What this changes for you:
+
+- New: `dialog_notation::Error::Uncardinal(claim, known)`.
+- A document that declared one attribute both ways is refused; give
+  each name its own attribute.
+
+Why: the engine keeps one cardinality an attribute. With two, a read
+through the unstarred name elected among values written through the
+starred one, and a subscription met two values a subject it had been
+told were one (a debug build panicked there until the assertion was
+removed).
+
 ### A read elects one value where it is read, `(?t :todo/label* (min ?label))`
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025),
@@ -36,6 +61,114 @@ Why: an election in a read term is how an author conforms a relation
 of many values to one value a subject, and what the check accepts must
 run.
 
+### Breaking: a handler may post nothing, `{:prevent-default true}`; the layered todo's layers are dragged
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (Milestone 1.5; calls table, 2026-12-13).
+
+A handler's options may leave out `:assert` where they say what the page does with the event: `:ondragover {:prevent-default true}` lets a drop land without posting a command each time the pointer moves. The layered todo's sidebar rows are dragged and dropped through six such bindings, and the drag's state, kept in `session:`, is cleared when it ends, when it lands, and when the host sends a page its stream from `Begin`.
+
+What this changes for you:
+
+- `dialog_notation::view::Event::command` is `Option<String>`: `None` for a handler that posts nothing.
+- `dialog_html::Binding` has a new field, `posts`; the applier and `browser.rs` send a `Fired` only where it is `true`. The wire contract is version 4 (`dialog_html::wire::VERSION`, `applier.js`'s `VERSION`): a version 3 applier refuses a version 4 stream whole at its `Begin`, and a version 4 applier a version 3 one, so a page holding the old applier is told rather than sending back every event.
+- New: `dialog_html::Refused::Silent`, for a `Fired` of a binding that posts nothing.
+- Options that post nothing and set no flag, `{}` or `{:prevent-default false}`, are refused at check with the new `dialog_notation::Error::Inert`, which holds the handler as written.
+- The layered todo example's host posts `(:page/begun! {})`, where the notebook declares it, before it sends a page the stream from `Begin` (`Host::begin`).
+
+Why: a native drag needs `preventDefault` on `dragover`, which fires many times a second; posting a command each time would commit each time. Nothing a replica stores changes.
+
+#### Compatibility and migration
+
+- Wire version 3 to 4: nothing a replica stores changes. A page must load the applier served with this release (`dialog_html::wire::APPLIER`); one that kept the version 3 applier refuses the stream at its `Begin` and draws nothing until it loads the new one.
+
+### The layered todo orders its layers and todos on positional relations
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (Milestone 1.5, item 7; calls table, 2026-12-13).
+
+The layered todo fixture (`tests/fixtures/layered-todo.clj`) keeps the sidebar's layers in `(claim (:sidebar/layer* {position entity} :in :memory) :app.sidebar.layer)` and the todo list in `:todo/item*`, in place of an integer `:layer/rank` and the `:sidebar/at` keyed collection. Creating a layer places it after the top at a position `dialog/position` makes; lowering and raising place it between its new neighbours and take it off every old position.
+
+What this changes for you:
+
+- `:layer/rank` is now a concept, `{:at (min ?at)}`, the layer's least position, where the sidebar shows it; the claims `:layer/rank` and `:sidebar/at` are gone from the fixture.
+- New: a concept's head field may elect its record by `(min ?x)`, as by `(max ?x)` (A3 extended); a record electing by two fields is refused, and `ShapeError::Undetermined` names both remedies.
+- Two replicas that create or reorder layers at once converge to one order once they sync, whichever pulls first; a layer two replicas moved to two places shows once, at the lesser, and ranks there, so the title that wins and Up/Down follow the order shown, until its next move.
+- Lowering or raising a layer is one `move` of its row: the page gets one `Place`, and the row keeps its nodes.
+
+Why: positions converge across replicas where integer ranks collide, and order through an entry's position makes a reorder a move rather than a trade of two rows' contents. Nothing a replica stores elsewhere changes; this is a fixture and its tests.
+
+### Breaking: a value holds rows as a spread, `... {?at ROW}` or `... #{ROW}`; `(... ROW)` is refused
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/views/differential-subscriptions.md` §3.11, `design/notation-integration.md` §6 (calls table, 2026-12-13).
+
+A view's markup, or any rule head kept as a shape, repeats a row by spreading a collection, as the notation already spreads a map, `{... ?entries}`, a set and a sequence: `[:ul ... {?at [:li ?title]}]` holds the rows of a keyed collection or positional relation in the order of the key `?at` of the entry that introduces each row, and `[:ul ... #{[:li ?title]}]` holds a set of rows in the order of their identity. A field holds its rows as a vector with a spread alone, `{:items [... {?k {:text ?t}}]}`. A row's identity is natural, as before.
+
+What this changes for you:
+
+- `(... ROW)` is refused at check, `ShapeError::Malformed`. Write `... {?k ROW}` where an entry orders the rows, `... #{ROW}` elsewhere. Entries below that spell a repeat `(... ROW)` describe what was built before this change.
+- New: `ShapeError::Unkeyed`, for a keyed spread whose key is not the key of the entry that introduces its rows.
+- New: `ShapeError::Unelemented`, for a spread in a view's markup whose row is no element, `[:p ... #{?title}]`: refused at check, where before it was accepted and a page of it failed to mount (`PlaceError::Unplaced`). Put the text in an element, `[:p ... #{[:span ?title]}]`. `...` among an element's children before what is no spread of rows, `[:ul ... ?rows]`, is `ShapeError::Malformed`, where it was a generic refusal.
+- A set, `... #{ROW}`, stands in the order of its rows' identity even where an entry introduces them; before, `(... ROW)` took the entry's order.
+- The change notation's path steps, `[:items (... item:a)]`, are unchanged.
+
+Why: `...` keeps one meaning, spreading what follows it (the maintainer's leaning, 2026-12-13, to confirm). Nothing a replica stores changes: a value kept as a shape stores no rule.
+
+### A stack records each session layer and channel it creates in its own `session:`
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), as
+`design/notation-integration.md` §2 L0 says ("Discovery").
+
+When a session layer or a channel comes to exist, by its first write
+(a retraction included) or when the host opens it from Rust, the stack
+writes its record into its own layer in the same step:
+`(session:<name> dialog.layer/type session:)`, and likewise `channel:`.
+A query can then enumerate the layers that exist, and a subscription on
+the records reacts when one comes to exist. Opening a layer the stack
+holds writes nothing. The record lives as long as the layer: closing
+the stack discards both, a backup that keeps a session layer keeps its
+record, and one that leaves an empty layer out leaves its record out.
+The three every stack has, `memory:`, `session:` and `channel:`, are not
+recorded.
+
+What this changes for you:
+
+- New `Stack::session(name)`, the session-layer twin of
+  `Stack::channel`: it creates `session:<name>` if the stack holds none
+  of that name and returns its store, and refuses any other name with
+  `CommitError::InvalidPlacement`, creating nothing.
+- `Stack::channel`, `Stack::arrivals` and `Stack::arrivals_rows` creating
+  a channel now write its record into `session:` and schedule a poll;
+  before, creating one wrote nothing.
+- A commit through a stack may assert a session layer's or a channel's
+  record into `session:` itself: it opens that layer, as a write into it
+  would. So may a rule, including one whose head names `session:` and
+  whose body binds the subject. Still refused with
+  `CommitError::InvalidPlacement`, nothing written: the record of a
+  durable name in `session:`, a record of the wrong type, one written
+  into the primary or another layer, and the retraction of a record
+  (nothing removes a layer from a live stack). A firing deriving one of
+  these is set aside and reported under `dialog.rule/set-aside`.
+- A session layer's or a channel's `dialog.layer/type` found in durable
+  data (the primary's tree or overlay, or a durable layer's tree), such
+  as v0.5.0 stored for a declared session layer, creates nothing and is
+  now reported by `Stack::set_aside`; before, one named under its own
+  scheme was ignored without a report.
+- A subscription no longer re-evaluates when a session layer or a
+  channel is created: a record is a fact like any other, not a
+  declaration, so the read is maintained.
+
+Why: the maintainer, 2026-12-13: "Opening channel or session from rust
+side also creates (if it doesn't exist already) writing layer record so
+subscription engine can react." Without a record, nothing could list the
+layers a stack holds or react to one appearing.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes: the records live in a stack's own
+  `session:`, which is in memory and never synced. An older release
+  never reads them. A v0.5.0 replica's stored `dialog.layer/type
+  session:` and `channel:` declarations are now listed by
+  `Stack::set_aside` (see the entry below); nothing is rewritten and
+  nothing needs running.
 ### Breaking: a handler is written under the key HTML gives its event, and only in a view
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025),
@@ -83,9 +216,10 @@ What this changes for you:
   which names the set. A `dataset` read is told to write the row's
   variable the view wrote there, `title: ?item`, or the element's
   `.detail.item`.
-- An options map with no `:assert`, or with a key other than `:assert`,
-  `:prevent-default` and `:stop-propagation`, is refused with
-  `Error::Handler` (it was `Error::Refused`).
+- An options map with a key other than `:assert`, `:prevent-default`
+  and `:stop-propagation` is refused with `Error::Handler` (it was
+  `Error::Refused`); one that posts nothing and sets no flag, with
+  `Error::Inert` (see "a handler may post nothing").
 
 Why: what the check accepts must run. A page fires no `Click` event and
 draws no handler in a value, so accepting either bound nothing, without
@@ -152,8 +286,10 @@ What this changes for you:
   `[:ul ?all]`, is refused at check with the new `ShapeError::Unplaced`,
   naming the repeat: the check lays the page's places out as a page
   does. It was accepted and failed when the page was drawn
-  (`PlaceError::Unplaced`). `ShapeError::Hanging` is the check's guard
-  for `PlaceError::Hanging`, which no document is known to reach.
+  (`PlaceError::Unplaced`). `PlaceError::Hanging` cannot be reached by
+  a document (the reason is on the variant), so the check has no
+  variant of its own for it: a crate bug there shows at check as
+  `ShapeError::Unlowered`.
 - A level of a view selected for one subject, `(select (list:home
   :list/card {:html ?card}))`, is kept from the change, as one selected
   for every subject is: a change of the subject's own facts no longer
@@ -227,8 +363,8 @@ What this changes for you:
   (`Error::AliasRead` is gone).
 - `LayerType::Session` and `LayerType::Channel` are gone; `LayerType`
   has `Branch` alone. A stack no longer writes `dialog.layer/type` rows
-  for `memory:`, `session:`, `channel:` or a channel it creates into
-  `session:`.
+  for `memory:`, `session:` or `channel:` into `session:`; it records a
+  session layer or a channel it creates (see the entry above).
 - `Stack::select`, `Stack::selected` and `selection_attr()`
   (`dialog.session/layer`) are gone. A write or rule head that names no
   layer always lands in the primary. To write into a session layer, name
@@ -340,7 +476,7 @@ the layer itself.
   does not fail on them. One whose name says the type it declares
   (`session:tab` declared `session:`, `channel:mail` declared
   `channel:`) declares nothing now: the layer is made by name on its
-  first write. One whose name does not (`mail:box` declared `channel:`,
+  first write, and the declaration is reported by `Stack::set_aside`. One whose name does not (`mail:box` declared `channel:`,
   `tab:1` declared `session:`) names no layer now: nothing is made for
   it, a write naming it lands nowhere, and a rule naming it is refused
   when installed. The stack reports each of these in

@@ -26,9 +26,9 @@ use super::{Line, Machinery, Transaction, TransactionCommit, carry_footprint, ma
 use crate::Channel;
 use crate::Ephemeral;
 use crate::placement::{
-    Observed, Pointer, Recorded, Scheme, channel_layer, is_channel, is_session, memory_layer,
-    refuse_layered_declarations, refuse_unbuildable_layers, session_layer, take_dispatched,
-    writes_pointer,
+    Observed, Pointer, Recorded, Scheme, channel_layer, discovered, is_channel, is_discovery,
+    is_session, memory_layer, refuse_layered_declarations, refuse_unbuildable_layers,
+    session_layer, take_dispatched, writes_pointer,
 };
 use crate::repository::archive::erased;
 use crate::repository::branch::asset::store_assets;
@@ -1091,6 +1091,17 @@ fn apply_shares(
     for shares in ticks {
         for (layer, changes) in shares {
             if let Some((_, memory)) = memories.iter().find(|(held, _)| *held == layer) {
+                // A discovery record written into the stack's own layer
+                // opens the layer it names, as a write into it would.
+                if let Some(registry) = registry.filter(|_| layer == session_layer()) {
+                    for named in discovered(&changes) {
+                        if is_session(&named) {
+                            registry.bind_session(&named);
+                        } else {
+                            registry.bind_channel(&named);
+                        }
+                    }
+                }
                 memory.apply(changes)?;
             } else if let Some(registry) = registry.filter(|_| is_session(&layer)) {
                 registry.bind_session(&layer).apply(changes)?;
@@ -1293,17 +1304,29 @@ where
         + 'static,
 {
     refuse_nan(changes.log().iter().map(|(_, _, change)| change))?;
+    // A discovery record written through a stack into its own layer is
+    // no declaration: it opens the layer it names (see
+    // [`refuse_layered_declarations`]).
+    let own = session_layer();
+    let through_stack = stack.is_some();
     refuse_unbuildable_layers(
         changes
             .log()
             .iter()
             .map(|(the, of, change)| (of, the, change))
-            .chain(changes.shares().iter().flat_map(|(_, share)| {
-                share.iter().chain(
-                    share
-                        .iter_in()
-                        .map(|(_, of, the, change)| (of, the, change)),
-                )
+            .chain(changes.shares().iter().flat_map(|(layer, share)| {
+                let recording = through_stack && *layer == own;
+                share
+                    .iter()
+                    .chain(
+                        share
+                            .iter_in()
+                            .map(|(_, of, the, change)| (of, the, change)),
+                    )
+                    .filter(move |(of, _, change)| {
+                        !(recording
+                            && matches!(change, Change::Assert(value, _) if is_discovery(of, value)))
+                    })
             })),
     )?;
     let operator = Identify.perform(env).await?;
@@ -1337,7 +1360,7 @@ where
     let shares = changes.take_shares();
     // A declaration is read from the primary alone: one written into a
     // layer is refused before anything is settled.
-    refuse_layered_declarations(&shares)?;
+    refuse_layered_declarations(&shares, through_stack)?;
     // A write into a channel is a dispatch: the first tick's stimulus,
     // read as a row of the channel, landing in no layer. One into the
     // loopback, `channel:`, is bound for no layer, as a dispatched
@@ -1346,7 +1369,6 @@ where
     // other channel: a write into one is refused, as one into a session
     // layer it does not hold is.
     let loopback = channel_layer();
-    let through_stack = stack.is_some();
     let mut routed = Vec::with_capacity(shares.len());
     for (layer, share) in shares {
         if layer == loopback {

@@ -33,4 +33,4 @@
   (?lo <= ?k)
   (?k < ?hi)
   (?page = [:ol {:data-list ?l}
-             (... [:list-row {:subject ?r :data-key ?k :data-view ?v}])]))
+             ... {?k [:list-row {:subject ?r :data-key ?k :data-view ?v}]}]))

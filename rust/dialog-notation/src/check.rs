@@ -966,6 +966,7 @@ mod tests {
             Error::Cycle(..) => "cycle",
             Error::Endless(..) => "endless",
             Error::Cardinality(..) => "cardinality",
+            Error::Uncardinal(..) => "uncardinal",
             Error::Starred(_) => "starred",
             Error::CollectionAttribute(..) => "collection-attribute",
             Error::AttributeDomain(..) => "attribute-domain",
@@ -982,6 +983,7 @@ mod tests {
             Error::EventRead(..) => "event-read",
             Error::Handler(..) => "handler",
             Error::Unbuilt(..) => "unbuilt",
+            Error::Inert(_) => "inert",
         }
     }
 

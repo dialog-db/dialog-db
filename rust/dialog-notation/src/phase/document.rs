@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
+use crate::Error;
 use crate::diagnostic::Diagnostic;
 use crate::syntax::{Named, Syntax};
 use crate::written::{Path, Segment};
@@ -259,7 +260,16 @@ fn declare_with(
             continue;
         };
         match Claim::read_as(&tree, command) {
-            Ok(claim) => relations.declare(claim),
+            Ok(claim) => match relations.uncardinal(&claim) {
+                Some(known) => refused.push((
+                    at,
+                    (
+                        Vec::new(),
+                        Error::Uncardinal(claim.form.to_string(), known.form.to_string()),
+                    ),
+                )),
+                None => relations.declare(claim),
+            },
             Err(refusal) => refused.push((at, refusal)),
         }
     }
@@ -468,6 +478,29 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     refused.extend(undefined);
     let (mut trees, held) = hold(&trees, |tree| agreed(tree, rules));
     refused.extend(held);
+    // Each spread of rows a definition's value holds is read as the
+    // repeat its shape reads, and a repeat written `(... ROW)` is
+    // refused (`crate::view::shape::spread`). A rule about syntax is a
+    // template, and a query keeps its own spelling.
+    for (at, tree) in trees.iter_mut().enumerate() {
+        let about_syntax = tree
+            .operand()
+            .and_then(|operand| operand.items.first())
+            .and_then(Syntax::applies)
+            .is_some_and(|word| matches!(word, "syntax" | "warning"));
+        let defines = matches!(
+            tree.applies(),
+            Some("view" | "concept" | "deduce" | "induce" | "rule")
+        ) && !Rule::is(tree)
+            && !about_syntax;
+        if !defines || refused.iter().any(|(held, _)| *held == at) {
+            continue;
+        }
+        match crate::view::shape::spread::collapsed(tree) {
+            Ok(read) => *tree = read,
+            Err(error) => refused.push((at, (Vec::new(), error.into()))),
+        }
+    }
     // Every view is kept as a shape, its markup in its head.
     let mut kept = Vec::new();
     let mut primitives = Vec::new();

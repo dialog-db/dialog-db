@@ -52,7 +52,7 @@ fn checked(text: &str) -> Result<(Option<Error>, usize)> {
 /// nothing kept, or a document that runs.
 #[dialog_common::test]
 async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
-    let rows: [(&str, &str, Then); 14] = [
+    let rows: [(&str, &str, Then); 17] = [
         (
             "a notation formula in a shape's premises (was `Error::Unsupported` at watch): \
              a rule's premise asks only the engine's formulas, so the check refuses it \
@@ -88,14 +88,14 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Template(_)))),
         ),
         (
-            "a repeat of text placed in markup (was `PlaceError::Unplaced` when drawn): a page \
+            "a spread of text placed in markup (was `PlaceError::Unplaced` when drawn): a page \
              draws a row as an element",
-            r#"(rule (?p :app/page {:html [:ul (... ?t)]}) (?p :app/title _) (?p :app/tag* ?t))"#,
-            Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Unplaced { .. }))),
+            r#"(rule (?p :app/page {:html [:ul ... #{?t}]}) (?p :app/title _) (?p :app/tag* ?t))"#,
+            Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Unelemented(_)))),
         ),
         (
             "the whole of a read put in markup (was `PlaceError::Unplaced` when drawn)",
-            r#"(concept (?p :app/tags {:all (... ?t)}) (?p :app/title _) (?p :app/tag* ?t))
+            r#"(concept (?p :app/tags {:all [... #{?t}]}) (?p :app/title _) (?p :app/tag* ?t))
                (rule (?p :app/page {:html [:ul ?all]}) (?p :app/tags {:all ?all}))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Unplaced { .. }))),
         ),
@@ -135,6 +135,28 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
             r#"(rule (?p :app/page {:html [:p ?t]}) (?p :app/title ?t :in (max ?layer)))"#,
             Then::Refused(
                 |error| matches!(error, Error::Unbuilt(_, what) if what.contains("layer")),
+            ),
+        ),
+        (
+            "a claim of many values without a star (was many at the claim, one at the \
+             read): the star says how many a subject holds, so the check refuses it",
+            r#"(claim (:app/note {:text text}) {:the :demo.app/note :cardinality :many})"#,
+            Then::Refused(|error| matches!(error, Error::Cardinality(..))),
+        ),
+        (
+            "a positional relation without a star: a position holds every member \
+             written at it, as the engine keeps a sequence",
+            r#"(claim (:app/item {position entity}) :demo.app.item)"#,
+            Then::Refused(
+                |error| matches!(error, Error::UnstarredPosition(_, starred) if starred == ":app/item*"),
+            ),
+        ),
+        (
+            "a view with a starred head: a view holds one page a subject",
+            r#"(claim (:app/pages* {:html any}) :demo.app/pages)
+               (view (?p :app/pages* {:html [:p ?t]}) (?p :app/title ?t))"#,
+            Then::Refused(
+                |error| matches!(error, Error::StarredView(relation) if relation.contains("app/pages*")),
             ),
         ),
         (
@@ -219,5 +241,33 @@ fn it_reads_a_views_markup_under_a_renderer_or_refuses_it() -> Result<()> {
         "{refused:?}"
     );
     assert_eq!(steps, 0, "nothing is kept");
+    Ok(())
+}
+
+/// A repeat whose row is itself a repeat, the one input whose nested
+/// place would not extend its parent's (`PlaceError::Hanging`), is
+/// refused before the page is laid out: bare, `ShapeError::Malformed`;
+/// in a vector of its own, `ShapeError::Unread`. A repeat nested in an
+/// element of its parent's row is accepted.
+#[dialog_common::test]
+fn it_refuses_a_repeat_whose_row_is_a_repeat_before_laying_it_out() -> Result<()> {
+    let page = |markup: &str| {
+        format!(
+            "{CLAIMS}\n(rule (?p :app/page {{:html {markup}}}) (?p :app/title _) \
+             (?p :app/label* {{:name ?l}}) (?p :app/tag* ?t))"
+        )
+    };
+    let (refusal, _) = checked(&page("[:ul ... #{... #{[:li ?t]}}]"))?;
+    assert!(
+        matches!(refusal, Some(Error::Shape(ShapeError::Malformed(_)))),
+        "{refusal:?}"
+    );
+    let (refusal, _) = checked(&page("[:ul ... #{[... #{[:li ?t]}]}]"))?;
+    assert!(
+        matches!(refusal, Some(Error::Shape(ShapeError::Unread(_)))),
+        "{refusal:?}"
+    );
+    let (refusal, _) = checked(&page("[:ul ... #{[:li ?l ... #{[:b ?t]}]}]"))?;
+    assert!(refusal.is_none(), "{refusal:?}");
     Ok(())
 }

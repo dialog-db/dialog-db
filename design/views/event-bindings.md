@@ -109,6 +109,9 @@ spelling:
 - **The value** is a send of a declared command, `(:todo/rename! {…})`,
   or an options map whose command is under `:assert`, with
   `:prevent-default` and `:stop-propagation`, each `false` unless said.
+  Options with no `:assert` post nothing and say at least one flag
+  `true`, `:ondragover {:prevent-default true}` (Milestone 1.5 of
+  `design/notation-integration.md`, built 2026-12-13); `{}` is refused.
 - **A field's value** is one of:
   - a row variable, `?todo`, the row's value as it is when the event
     fires;
@@ -256,6 +259,10 @@ holds, and problems 1 to 3 come back.
   built.
 - **Wire version 3**, with a CHANGELOG entry and its compatibility
   bullet. A v2 applier refuses a v3 stream whole, by the version check.
+- **Wire version 4** (2026-12-13): a binding says whether the page sends
+  its event back, `posts`. A v3 applier refuses a v4 stream whole, and a
+  v4 applier a v3 one (`browser.rs`,
+  `it_refuses_a_stream_of_another_version_and_begins_with_an_empty_root`).
 
 ### What it does not close
 
@@ -332,11 +339,16 @@ unless another crate is named).
    `a_fired_read_that_does_not_convert_is_refused_naming_the_field`).
 9. Event options, `:prevent-default` and `:stop-propagation`, reach the
    binding from the handler, and the applier calls each only where the
-   binding says (`browser.rs`:
+   binding says; a handler that posts nothing, `{:prevent-default true}`,
+   binds with `posts: false`, and the page sends nothing back (`pages.rs`:
+   `an_events_options_reach_its_binding_from_the_notation`; `browser.rs`:
+   `it_prevents_the_default_and_sends_nothing_for_a_binding_that_posts_nothing`,
    `it_stops_an_event_going_further_where_the_binding_says`,
    `it_sends_back_what_a_bound_event_reads_as_datums`). An options map
-   with no `:assert`, or with a key it does not know, is refused at
-   definition (`view_shapes.rs`:
+   that posts nothing and does nothing, `{}` or `{:prevent-default
+   false}`, is refused at definition, `Error::Inert` (`pages.rs`:
+   `an_event_that_posts_and_does_nothing_is_refused`), and so is one
+   with a key it does not know, `Error::Handler` (`view_shapes.rs`:
    `an_empty_or_unknown_options_map_is_refused`).
 10. A handler that leaves out a field its command declares, gives one it
     does not, or sends an undeclared command is refused at definition,

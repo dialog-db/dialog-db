@@ -60,7 +60,7 @@ pub const LIST: &str = r#"
   (_ :list/move! {:list ?l :item ?t})
   (?l :list/item* {?was ?t}))
 
-(rule (?l :list/view {:name ?n :items (... {:title ?title})})
+(rule (?l :list/view {:name ?n :items [... {?at {:title ?title}}]})
   (?l :list/name ?n)
   (?l :list/item* {?at ?t})
   (?t :todo/title ?title))
@@ -238,6 +238,142 @@ async fn it_stands_both_members_written_at_one_position() -> Result<()> {
         folded(&notebook).await?,
         r#"{:name "Errands" :items [{:title "A"} {:title "B"}]}"#,
         "tied at one position, by member"
+    );
+    Ok(())
+}
+
+/// `into` pulls `from`.
+async fn pull(into: &mut Notebook, from: &Notebook) -> Result<()> {
+    into.branch
+        .set_upstream(&from.branch)
+        .perform(&into.operator)
+        .await?;
+    into.branch
+        .pull(dialog_repository::Download::MinimalRanges)
+        .perform(&into.operator)
+        .await?;
+    into.branch.refresh(&into.operator).await?;
+    Ok(())
+}
+
+/// Two replicas each write another member at the position a third
+/// stands at, C here and A there, neither in the members' order. Once each has pulled
+/// the other's, every member stands at that position on both, and the
+/// list the spread keeps, `[... {?at ROW}]`, shows them in one order on
+/// both, the members', whichever pulled first.
+#[dialog_common::test]
+async fn it_shows_members_two_replicas_write_at_one_position_in_one_order() -> Result<()> {
+    for there_first in [false, true] {
+        let mut opened = Notebook::open_branches(&["here", "there"])
+            .await?
+            .into_iter();
+        let (Some(mut here), Some(mut there)) = (opened.next(), opened.next()) else {
+            anyhow::bail!("two branches");
+        };
+        here.submit(LIST).await?;
+        here.submit(TITLES).await?;
+        here.submit("(:list/append! {:list list:1 :item todo:b})")
+            .await?;
+        let b = position(&mut here, "todo:b").await?;
+        pull(&mut there, &here).await?;
+        there.submit(LIST).await?;
+        here.submit(&format!(
+            r#"(assert (list:1 :list/item* {{"{b}" todo:c}}))"#
+        ))
+        .await?;
+        there
+            .submit(&format!(
+                r#"(assert (list:1 :list/item* {{"{b}" todo:a}}))"#
+            ))
+            .await?;
+        match there_first {
+            true => {
+                pull(&mut there, &here).await?;
+                pull(&mut here, &there).await?;
+            }
+            false => {
+                pull(&mut here, &there).await?;
+                pull(&mut there, &here).await?;
+            }
+        }
+        for (name, notebook) in [("here", &mut here), ("there", &mut there)] {
+            let (at, _) = notebook
+                .submit(&format!(r#"(select (list:1 :list/item* {{"{b}" ?t}}))"#))
+                .await?;
+            assert_eq!(at.len(), 3, "{name}: all three stand: {at:?}");
+            assert_eq!(
+                folded(notebook).await?,
+                r#"{:name "Errands" :items [{:title "A"} {:title "B"} {:title "C"}]}"#,
+                "{name}, there first {there_first}: by member"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The order `(min ?at)` and `(max ?at)` elect over position text is the
+/// positional relation's own: the least elected is the first member the
+/// spread shows and the greatest the last, over positions of different
+/// lengths, made at both ends and between.
+#[dialog_common::test]
+async fn it_elects_the_least_and_greatest_position_in_the_relations_order() -> Result<()> {
+    let mut notebook = listed().await?;
+    notebook
+        .submit(
+            "(claim (:list/first-member* entity) :app.list/first-member)
+             (claim (:list/last-member* entity) :app.list/last-member)
+             (concept (?l :list/first {:at (min ?at)})
+               (?l :list/item* {?at _}))
+             (deduce (?l :list/first-member* ?t)
+               (?l :list/first {:at ?at}) (?l :list/item* {?at ?t}))
+             (deduce (?l :list/last-member* ?t)
+               (?l :list/last {:at ?at}) (?l :list/item* {?at ?t}))",
+        )
+        .await?;
+    let titles = [("todo:a", "A"), ("todo:b", "B"), ("todo:c", "C")];
+    notebook
+        .submit("(:list/append! {:list list:1 :item todo:a})")
+        .await?;
+    let a = position(&mut notebook, "todo:a").await?;
+    // Before the first, between it and that, and after the last: positions
+    // of other lengths than the first's.
+    notebook
+        .submit(&format!(
+            r#"(:list/insert! {{:list list:1 :item todo:b :after "" :before "{a}"}})"#
+        ))
+        .await?;
+    let b = position(&mut notebook, "todo:b").await?;
+    notebook
+        .submit(&format!(
+            r#"(:list/insert! {{:list list:1 :item todo:c :after "{b}" :before "{a}"}})"#
+        ))
+        .await?;
+    let c = position(&mut notebook, "todo:c").await?;
+    assert!(b < c && c < a, "{b} {c} {a}");
+    let folded = folded(&notebook).await?;
+    assert_eq!(
+        folded,
+        r#"{:name "Errands" :items [{:title "B"} {:title "C"} {:title "A"}]}"#
+    );
+    let elected = |relation: &str| format!("(select (list:1 {relation} ?t))");
+    let (first, _) = notebook.submit(&elected(":list/first-member*")).await?;
+    let (last, _) = notebook.submit(&elected(":list/last-member*")).await?;
+    let title = |rows: &[String]| -> Option<&str> {
+        let [row] = rows else { return None };
+        titles
+            .iter()
+            .find(|(item, _)| row.ends_with(&format!("{item})")))
+            .map(|(_, title)| *title)
+    };
+    assert_eq!(
+        title(&first),
+        Some("B"),
+        "the least is shown first: {first:?}"
+    );
+    assert_eq!(
+        title(&last),
+        Some("A"),
+        "the greatest is shown last: {last:?}"
     );
     Ok(())
 }

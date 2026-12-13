@@ -85,7 +85,7 @@ fn it_tells_rows_apart_by_the_input_of_a_formula_they_show() -> Result<()> {
     let shaped = shaped(
         &format!(
             "{SCORES}
-(rule (?b :board/view {{:name ?n :sums (... {{:sum ?s}})}})
+(rule (?b :board/view {{:name ?n :sums [... #{{{{:sum ?s}}}}]}})
   (?b :board/name ?n)
   (?b :board/score* ?x)
   ({{:of ?x :with 1}} math/sum ?s))"
@@ -102,7 +102,7 @@ fn it_tells_rows_apart_by_the_input_of_a_formula_they_show() -> Result<()> {
 async fn it_keeps_a_row_for_each_score_a_formula_sums() -> Result<()> {
     let notebook_text = format!(
         "{SCORES}
-(rule (?b :board/view {{:name ?n :sums (... {{:sum ?s}})}})
+(rule (?b :board/view {{:name ?n :sums [... #{{{{:sum ?s}}}}]}})
   (?b :board/name ?n)
   (?b :board/score* ?x)
   ({{:of ?x :with 1}} math/sum ?s))"
@@ -142,7 +142,7 @@ fn it_refuses_a_read_in_a_layer_nothing_binds() -> Result<()> {
         "(claim (:list/todo* entity) :app.list/todo)
 (claim (:list/view any) :app.list/view)
 (claim (:list/name text) :app.list/name)
-(rule (?l :list/view {:titles (... {:title ?title})})
+(rule (?l :list/view {:titles [... #{{:title ?title}}]})
   (?l :list/name _)
   (?l :list/todo* ?t)
   (?t :todo/title ?title :in ?layer))",
@@ -186,7 +186,7 @@ fn it_determines_one_side_of_an_equality_from_the_other() -> Result<()> {
 (claim (:list/todo* entity) :app.list/todo)
 (claim (:list/name text) :app.list/name)
 (claim (:list/view any) :app.list/view)
-(rule (?l :list/view {:titles (... {:title ?b})})
+(rule (?l :list/view {:titles [... #{{:title ?b}}]})
   (?l :list/name _)
   (?l :list/todo* ?t)
   (?t :todo/title ?a)
@@ -264,7 +264,7 @@ const LISTED: &str = r#"
 (claim (:list/item {text entity}) :app.list.item)
 (claim (:todo/title text) :app.todo/title)
 (claim (:list/view any) :app.list/view)
-(rule (?l :list/view {:name ?n :items (... {:title ?title})})
+(rule (?l :list/view {:name ?n :items [... {?k {:title ?title}}]})
   (?l :list/name ?n)
   (?l :list/item {?k ?t})
   (?t :todo/title ?title))"#;

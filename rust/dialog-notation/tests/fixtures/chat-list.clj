@@ -8,13 +8,13 @@
 ; is its subject.
 ; CHANGED: an item was a view of its own, of the page, and a rule folded
 ; the items into a stored list, `(list ?item by: ?name)`; a page's lines
-; were folded the same way. The list now repeats its item, and the page
-; repeats its lines, each kept as the shape of its value.
+; were folded the same way. The list now spreads its items, and the page
+; its lines, each kept as the shape of its value.
 
 ; A page's list of channels, each `#name` and its count, and a click
 ; opens it on the page. A channel is told apart by itself, and the
-; channels stand in the order of their entities: an order of its own is a
-; keyed collection the list would read.
+; channels are a set, `... #{…}`, standing in the order of their
+; entities: an order of its own is a keyed collection the list would read.
 (claim (:chat/channels {:html any})
   {:the :xyz.chat/channels})
 
@@ -22,9 +22,9 @@
   (?p :page/channel _)
   (?c :channel/name ?name :channel/head ?head)
   (?view = [:ul {:class "chat-channels"}
-             (... [:li {:class "chat-channel"}
-                    [:a {:onclick (:chat/open {:page ?p :channel ?c})} "#" ?name]
-                    [:span {:class "chat-count"} ?head]])]))
+             ... #{[:li {:class "chat-channel"}
+                     [:a {:onclick (:chat/open {:page ?p :channel ?c})} "#" ?name]
+                     [:span {:class "chat-count"} ?head]]}]))
 
 ; CHANGED: the old page posted from a form whose submit read the text, the
 ; nonce, the author and the time from the event, `.detail.text` and the
@@ -56,6 +56,6 @@
              [:section {:class "chat-channel-view"}
                [:h2 "#" ?name]
                [:ol {:class "chat-log" :style "height: 1000px; overflow-y: auto;"}
-                 (... ?line)]
+                 ... {?k ?line}]
                [:form {:class "chat-post"}
                  [:input {:name "text"}]]]]))

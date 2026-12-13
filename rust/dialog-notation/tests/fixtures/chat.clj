@@ -230,9 +230,9 @@
   (?view = [:section {:class "chat-channel-view"}
              [:h2 "#" ?name]
              [:ol {:class "chat-log"}
-               (... [:li {:class "chat-line" :data-key ?k}
+               ... {?k [:li {:class "chat-line" :data-key ?k}
                       [:span {:class "chat-author"} ?author]
-                      [:span {:class "chat-text"} ?x]])]]))
+                      [:span {:class "chat-text"} ?x]]}]]))
 
 ; WAITS: the old fixture's second way to page, sapling's: one query asked
 ; once for each segment with that segment's keys as constants,

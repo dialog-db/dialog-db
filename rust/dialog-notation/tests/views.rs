@@ -272,13 +272,14 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
         kind: "change".into(),
         binding: 0,
         reads: Vec::new(),
+        posts: true,
         prevent_default: false,
         stop_propagation: false,
     };
     assert_eq!(
         ops,
         [
-            WireOp::Begin { version: 3 },
+            WireOp::Begin { version: 4 },
             WireOp::Create {
                 id: 0,
                 node: HtmlNode::Element {
@@ -359,6 +360,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
                     kind: "change".into(),
                     binding: 0,
                     reads: Vec::new(),
+                    posts: true,
                     prevent_default: false,
                     stop_propagation: false,
                 }],
@@ -488,7 +490,7 @@ fn phases(text: &str) -> Result<(Syntax, Syntax)> {
     Ok((core.form(), resolved.primitive.form()))
 }
 
-/// A view whose markup repeats, `(... X)`, is one rule whose head holds
+/// A view whose markup repeats, `... #{X}`, is one rule whose head holds
 /// its markup (`prelude.clj`, `repeat`; the list end to end is
 /// `tests/lists.rs`), each handler in it the event a page posts, and the
 /// analyzer keeps it as the shape of its value. A view whose subject only
@@ -505,8 +507,8 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
             r#"(view (?item :grocery/listing {{:html ?view}})
                  {outside}
                  (?item :grocery/name ?name)
-                 (?view = [:ul (... [:li [:button {{:onclick (:grocery/toggle {{:item ?item}})}}]
-                                         ?name])]))"#
+                 (?view = [:ul ... #{{[:li [:button {{:onclick (:grocery/toggle {{:item ?item}})}}]
+                                         ?name]}}]))"#
         )
     };
     let view = listing("(?item :grocery/done _)");
@@ -522,8 +524,8 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
                  {:when   #{(?item :grocery/done _)
                             (?item :grocery/name ?name)}
                   :assert #{(?item :grocery/listing
-                              {:html [:ul (... [:li [:button {:on/click (grocery/toggle item: ?item)}]
-                                                    ?name])]})}
+                              {:html [:ul ... #{[:li [:button {:on/click (grocery/toggle item: ?item)}]
+                                                    ?name]}]})}
                   :name   :grocery/listing})"#
         )
         .to_string()]
@@ -553,12 +555,12 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
     );
     let primitive = r#"(deduce
          {:when   #{(_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})
-                    (?view = [:ul (... [:li ?name])])}
+                    (?view = [:ul ... #{[:li ?name]}])}
           :assert #{(_ claim/one {:the :demo.grocery/listing :of ?item :is {:html ?view}})}})"#;
     let refused = refusals(&format!("{MORE}\n{primitive}"))?;
     assert!(
         matches!(refused.as_slice(), [(_, Error::Unsupported(message))]
-            if message.starts_with("(... [:li") && message.contains("in the rule's head")),
+            if message.starts_with("... #{[:li") && message.contains("in the rule's head")),
         "{primitive}: {refused:?}"
     );
     Ok(())

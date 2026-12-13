@@ -339,6 +339,7 @@ impl Error {
             Error::Unkeyed(a, label) => Error::Unkeyed(say(&a), label),
             Error::Unpositioned(a, key) => Error::Unpositioned(say(&a), say(&key)),
             Error::Unsupported(a) => Error::Unsupported(say(&a)),
+            Error::Inert(a) => Error::Inert(say(&a)),
             Error::Shape(refused) => Error::Shape(refused.said(say)),
             // The command, its field and the variable are shown as written.
             Error::Unfilled(a, b, c, d) => Error::Unfilled(a, b, c, d),
@@ -372,6 +373,7 @@ impl Error {
             })),
             // A claim and the names a document wrote are shown as written.
             Error::Cardinality(a, b, c) => Error::Cardinality(a, b, c),
+            Error::Uncardinal(a, b) => Error::Uncardinal(a, b),
             Error::Starred(a) => Error::Starred(a),
             Error::CollectionAttribute(a, b, c) => Error::CollectionAttribute(a, b, c),
             Error::AttributeDomain(a, b) => Error::AttributeDomain(a, b),
@@ -537,6 +539,16 @@ pub enum Error {
     /// any other one. The claim as written, and what to write instead.
     #[error("{0} says `:cardinality {1}`, and its name says otherwise: {2}")]
     Cardinality(String, String, String),
+    /// A claim over an attribute another claim declares with the other
+    /// cardinality: one says a subject holds one value, the other many,
+    /// so a read through either would elect, or not, over the same
+    /// facts. The claim as written, and the one it differs from.
+    #[error(
+        "{0} keeps its facts under the attribute {1} declares with the other cardinality: one \
+         attribute is one value a subject or many, so declare it once, starred where it holds \
+         many, and read it through that claim"
+    )]
+    Uncardinal(String, String),
     /// A claim that keeps its facts under an attribute ending in `*`, the
     /// one given: the star is the short name's, and says how many values
     /// a subject holds; the attribute is kept without it.
@@ -644,6 +656,15 @@ pub enum Error {
          command without it, or read ?{3} where every row has one"
     )]
     Unfilled(String, String, String, String),
+    /// An event's handler that posts nothing and says nothing the page
+    /// does with the event, the handler as written, `:on/dragover {}` or
+    /// `:on/dragover {:prevent-default false}`: it would bind an event
+    /// that does nothing.
+    #[error(
+        "{0}: a handler posting nothing says what the page does with the event, \
+         `{{:prevent-default true}}`; one that posts holds its send under `:assert`"
+    )]
+    Inert(String),
     /// A rule whose value is kept as a shape, and that cannot be: the
     /// refusal says which way (`design/views/differential-subscriptions.md`).
     #[error("{0}")]

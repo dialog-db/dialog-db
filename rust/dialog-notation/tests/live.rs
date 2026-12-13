@@ -156,7 +156,7 @@ const ROW: &str = r#"
     (view (?t :task/row {:html ?row})
       (?t :task/title ?title)
       (?t :task/tag* ?g)
-      (?row = [:li ?title (... [:span {:class "tag"} ?g])]))
+      (?row = [:li ?title ... #{[:span {:class "tag"} ?g]}]))
     (select (?t :task/row {:html ?row}))"#;
 
 /// The one step `asked` compiles to.
@@ -722,43 +722,70 @@ async fn it_tells_an_evaluation_error_in_the_authors_terms() -> Result<()> {
     Ok(())
 }
 
-/// A watched view tells an evaluation error in the author's terms too,
-/// by the derived attributes its levels read: a view over one. A
-/// concept of the agreed spelling is named as written, `concept.list`
-/// with its field `label`, so nothing of a hash is left to say; the
-/// error is told naming it. A view reads no relation of the older
-/// spelling, whose name is a hash (`(list/label ?l ?n)` in a view is
-/// refused as no fact), so no view's error names one.
+/// A view's subscription meets no evaluation error from data: what the
+/// check accepted is evaluated over whatever a replica holds, and a value
+/// a premise cannot use answers nothing. A formula given a value it
+/// cannot add, text where `math/sum` takes numbers, and a value stored
+/// under the attribute in another type than the claim says, leave that
+/// entity's row out, and the other entity's row stands; the poll is no
+/// error. (At d778d09bb this test told an engine error naming a derived
+/// attribute by its hash in the author's terms; no view reads a relation
+/// named by a hash now, and no input found makes a view's poll fail, so
+/// `Subscription::told` went with it. The datum is left out silently, not
+/// reported: a spec question.)
 #[dialog_common::test]
-async fn it_tells_an_evaluation_error_of_a_view_in_the_authors_terms() -> Result<()> {
-    let text = "(claim (:list/name text) :xyz.list/name)
-         (concept (?l :list/label {:name ?n}) (?l :list/name ?n))
-         (claim (:list/chip {:html any}) :xyz.list/chip)
-         (view (?l :list/chip {:html ?chip}) (?l :list/label {:name ?n}) (?chip = [:span ?n]))
-         (select (?l :list/chip {:html ?chip}))";
-    let checked = dialog_notation::check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
-        text,
-    );
-    let subscription = checked
-        .steps()
-        .iter()
-        .find_map(|step| match step {
-            Step::Subscribed(subscription) => Some((**subscription).clone()),
-            _ => None,
-        })
-        .ok_or_else(|| anyhow::anyhow!("a view: {:?}", checked.diagnostics()))?;
-    let premises = format!("{:?}", subscription.shaped.premises);
-    assert!(premises.contains("concept.list"), "{premises}");
-    assert!(!premises.contains("dialog.n.c."), "{premises}");
-    let error = dialog_notation::live::LiveError::Evaluation(
-        dialog_query::EvaluationError::UnboundVariable {
-            variable_name: "concept.list/label".into(),
-        },
-    );
-    let told = subscription.told(&error);
-    assert!(told.contains("list/label"), "{told}");
-    assert!(!told.contains("dialog.n.c."), "{told}");
+async fn it_meets_no_evaluation_error_from_data_a_views_premises_cannot_use() -> Result<()> {
+    let page = "(claim (:item/page {:html any}) :app.item/page)";
+    for (definitions, data) in [
+        (
+            "(claim (:item/v any) :app.item/v)
+             (view (?i :item/page {:html ?p})
+               (?i :item/v ?v) ({:of ?v :with 1} math/sum ?w) (?p = [:b ?w]))",
+            r#"(assert (item:1 :item/v "seven")) (assert (item:2 :item/v 7))"#,
+        ),
+        (
+            "(claim (:item/n integer) :app.item/v)
+             (view (?i :item/page {:html ?p})
+               (?i :item/n ?v) ({:of ?v :with 1} math/sum ?w) (?p = [:b ?w]))",
+            r#"(claim (:item/raw text) :app.item/raw)
+               (assert (item:2 :item/n 7))"#,
+        ),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(&format!("{page}\n{definitions}")).await?;
+        notebook.submit(data).await?;
+        if definitions.contains(":item/n") {
+            // Text stored under the integer claim's attribute, written as
+            // a peer's data arrives: by a claim of another type over it.
+            notebook
+                .submit(r#"(claim (:item/as-text text) :app.item/v) (assert (item:1 :item/as-text "seven"))"#)
+                .await?;
+        }
+        let checked = check(
+            &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+            &format!("{page}\n{definitions}\n(select (?i :item/page {{:html ?p}}))"),
+        );
+        let subscription = checked
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                Step::Subscribed(subscription) => Some((**subscription).clone()),
+                _ => None,
+            })
+            .ok_or_else(|| anyhow::anyhow!("{:?}", checked.diagnostics()))?;
+        let mut leveled = Live::new(notebook.branch.clone()).watch(&subscription)?;
+        let frame = leveled.poll(&notebook.operator).await;
+        let said = format!("{frame:?}");
+        assert!(frame.is_ok(), "{definitions}: {said}");
+        assert!(
+            said.contains("item:2"),
+            "{definitions}: the good row stands: {said}"
+        );
+        assert!(
+            !said.contains("item:1"),
+            "{definitions}: the bad row is left out: {said}"
+        );
+    }
     Ok(())
 }
 

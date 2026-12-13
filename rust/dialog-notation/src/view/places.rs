@@ -105,6 +105,18 @@ pub enum PlaceError {
         path: Vec<usize>,
     },
     /// The place's parent is no place of the plan, or stands below it.
+    ///
+    /// A guard against the crate's own bug, never an author's input. The
+    /// shape counts its repeats in the order the markup writes them and
+    /// gives each the innermost repeat written around it as its parent;
+    /// [`Places::shaped`] counts them in the same order and gives a
+    /// repeat a place only along the elements of its parent's row, each
+    /// child element one index deeper. So a nested repeat's place is its
+    /// parent's and at least one index more, except where the parent's
+    /// row is the repeat itself, `... #{... #{[:b ?t]}}`, which the shape
+    /// refuses before (`ShapeError::Malformed`, and `ShapeError::Unread`
+    /// for `... #{[... #{[:b ?t]}]}`). The check lays every page out, so
+    /// a bug here shows at check as `ShapeError::Unlowered`.
     #[error("place {place} stands under no place of the plan above it")]
     Hanging {
         /// The place, by its index among the plan's places.
@@ -127,8 +139,8 @@ pub struct Places {
 }
 
 impl Places {
-    /// The places of a shape whose value is markup, `{:html [:ul (...
-    /// [:li ?title] key: ?item)]}`: the root's markup is the element
+    /// The places of a shape whose value is markup, `{:html [:ul ...
+    /// #{[:li ?title]}]}`: the root's markup is the element
     /// under `:html`, and each repeat in it is the place its row's
     /// element stands at, read under the policy of [`UI`] in `policies`.
     pub fn shaped(shaped: &Shaped, policies: &Policies) -> Result<Self, PlaceError> {
@@ -265,8 +277,7 @@ fn locate(
     forms: &mut Vec<Option<Syntax>>,
 ) {
     match tree {
-        Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST) =>
-        {
+        Syntax::Application(_, operand) if super::shape::spread::is_rows(tree) => {
             if let Some(path) = paths.get_mut(*count) {
                 *path = element.clone();
             }

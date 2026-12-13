@@ -5,8 +5,11 @@
 design, not on the view-specific bridge. This note proposes the model, the
 change notation, the hard cases and a staged build. It is grounded in the
 code at `feat/layered-todo-m1`. The coordinator's review of 2026-12-12
-fixed the repeat syntax, a repeat's value, path slots, the implicit-key
-warning and the scope (each a row of that §6).
+fixed a repeat's value, path slots and the scope (each a row of that
+§6). How a repetition is written is the spread of rows of §3.11, the
+maintainer's leaning of 2026-12-13, to confirm; the explicit repeat
+`(... ROW)` and its implicit-key warning are retired. Implicit
+repetition (§3.2) is on hold.
 
 ## 1. The model
 
@@ -20,7 +23,8 @@ with holes and repeats:
 
 - a **scalar** hole (`?title`) is replaced whole;
 - a **record** literal (`{:title ?t :done ?d}`) changes field by field;
-- a **repeat** (`(... X)`) is a collection of rows. Its rows are added,
+- a **repeat**, a spread of rows (`... {?k X}` or `... #{X}`, §3.11), is
+  a collection of rows. Its rows are added,
   removed or updated by identity, natural and never written, and moved
   when the key of the entry that orders them changes (§3.1). It nests
   to any depth, and a level can hold several repeats side by side;
@@ -88,8 +92,8 @@ A change is a form over a key path. A path is a vector of steps:
 
 The slot step is what keeps a path unambiguous where a tuple holds two
 repeats, or static children around one. In
-`[:ul [:li "head"] (... A) (... B)]` a row of the first repeat is
-`[2 (... a:1)]` and a row of the second is `[3 (... b:1)]`: a repeat
+`[:ul [:li "head"] ... #{A} ... #{B}]` a row of the first repeat is
+`[2 (... a:1)]` and a row of the second is `[3 (... b:1)]`: a spread
 counts as one position of the tuple it is written in, whatever number of
 rows it splices there. A record field names its repeat already,
 `[:items (... item:a)]`.
@@ -129,10 +133,10 @@ a keyed collection of its own, and beside them its tags.
 
 ```clojure
 (rule (?b :board/view {:name ?bn
-                       :lists (... {:name ?ln
-                                    :cards (... {:title ?ct
-                                                 :items (... {:text ?it :done ?id})
-                                                 :tags  (... {:tag ?gt})})})})
+                       :lists [... #{{:name ?ln
+                                      :cards [... #{{:title ?ct
+                                                     :items [... {?k {:text ?it :done ?id}}]
+                                                     :tags  [... #{{:tag ?gt}}]}}]}}]})
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln)
   (?c :card/list ?l)  (?c :card/title ?ct)
@@ -140,13 +144,14 @@ a keyed collection of its own, and beside them its tags.
   (?g :tag/card ?c)   (?g :tag/text ?gt))
 ```
 
-`(... V)` is a repeat: `V` is the row. Its rows are told apart by their
-entity, `?l`, `?c`, `?i`, `?g`, which determines what each shows, and
-the items stand in the order of their key `?k` in the card's collection;
-the others in the order of their entities (§3.1). This one has four
+`[... #{V}]` and `[... {?k V}]` are repeats: `V` is the row. Its rows
+are told apart by their entity, `?l`, `?c`, `?i`, `?g`, which determines
+what each shows, and the items, a keyed spread, stand in the order of
+their key `?k` in the card's collection; the others, sets, in the order
+of their entities (§3.1, §3.11). This one has four
 levels under the board: lists, cards, and under each card two sibling
 repeats, items and tags. A repeat's row is a value: written as a
-record, `(... {:text ?it :done ?id})`, it keeps its fields in the order
+record, `{?k {:text ?it :done ?id}}`, it keeps its fields in the order
 written.
 
 **How premises are given out among repeats (built, `view/shape.rs`
@@ -180,7 +185,7 @@ written.
    finds a subject with no rows, so its value with an empty repeat could
    never be derived, and removing its last row would remove the whole
    value rather than empty the repeat. Write what finds the subject
-   outside the repeat: in `{:items (... [:li ?title])}` over `(?list
+   outside the repeat: in `{:items [... {?p [:li ?title]}]}` over `(?list
    :list/item {?p ?todo}) (?todo :todo/title ?title)`, add `(?list
    :list/name _)`. Giving it the other meaning, a value only for a
    subject with at least one row, was considered and not taken: the last
@@ -213,17 +218,17 @@ Examples, each a test:
   `it_keeps_a_structure_four_levels_deep_as_its_rule_means_it` and
   `it_keeps_a_structure_of_records_as_its_rule_means_it`).
 - A repeat joined on a variable the root reads and does not show is
-  kept: in `{:owner ?n :items (... {:text ?it})}` over `(?b
+  kept: in `{:owner ?n :items [... #{{:text ?it}}]}` over `(?b
   :board/owner ?o) (?o :user/name ?n) (?i :item/owner ?o)`, `?o` is one
   premise from `?n` and two from `?it`, so it is the root's;
   `(?b :board/owner ?o)` stays at the root, and a board whose owner has
   no item has the value `{:owner "Ann" :items []}`
   (`it_keeps_a_repeat_joined_on_a_variable_the_root_reads`).
 - Two repeats beside each other over the same rows are kept, each
-  reading the premises: `[:div [:ul (... [:li ?title])] [:ol
-  (... [:li ?title])]]` (`tests/lists.rs`).
+  reading the premises: `[:div [:ul ... #{[:li ?title]}] [:ol
+  ... #{[:li ?title]}]]` (`tests/lists.rs`).
 - A premise that joins two repeats beside each other is refused:
-  `{:items (... ?it) :tags (... ?gt)}` over `(?i
+  `{:items [... #{?it}] :tags [... #{?gt}]}` over `(?i
   :item/tag ?g)`, whose `?i` is the items' alone and `?g` the tags'
   alone, is `Crossed`. Each repeat holds its own rows, so what joins them
   is read inside one of them (`it_refuses_a_premise_that_joins_two_repeats_beside_each_other`).
@@ -275,18 +280,20 @@ level whose premises read `:item/done`.
 ```clojure
 (view (cfg:sidebar :todo/list {:html ?html})
   (cfg:sidebar :sidebar/top _)
+  (cfg:sidebar :todo/item* {?at ?todo})
   (?todo :todo/visible-title {:layer ?layer :title ?title})
   (?todo :todo/status {:done ?done})
   (?done boolean/not ?undone)
   (?layer :layer/label ?label)
   (?html = [:section {:class "todos"} [:h2 "Todos"] FORM
              [:ul {:class "todo-list"}
-               (... [:li {:class "todo" :data-item ?todo :data-done ?done}
+               ... {?at [:li {:class "todo" :data-item ?todo :data-done ?done}
                       [:input {:type "checkbox" :checked ?done
                                :onchange (:todo/check! {:item ?todo :done ?undone})}]
                       [:input {:class "title" :value ?title
                                :onchange (:todo/rename! {:item ?todo :title .target.value})}]
-                      [:span {:class "source"} ?label]])]]))
+                      [:code {:class "item"} ?todo]
+                      [:span {:class "source"} ?label]]}]]))
 ```
 
 The select returns the markup value with one `li` per todo, spliced into
@@ -295,14 +302,16 @@ then one row per todo. A row's path is `[4 2 (... T)]`: the `ul` is
 position 4 of the `section` (`:section`, its attributes, `h2`, `FORM`,
 `ul`) and the repeat is position 2 of the `ul`. Inside a row, the title
 input is position 3 of the `li`, its attributes 1; the label is position
-2 of the `span`, which is position 4 of the `li`.
+2 of the `span`, which is position 5 of the `li`, after the `code` that
+shows the todo's entity. A row is told apart by `?todo` and stands at
+its position in the list, `?at`.
 
 | Change | Edits |
 |---|---|
 | add Bread | `(add [4 2 (... U)] [:li …] :after T)` |
-| rename T to Oat milk in draft | `(set [4 2 (... T) 3 1 :value] "Oat milk")`, `(set [4 2 (... T) 4 2] "draft")` |
+| rename T to Oat milk in draft | `(set [4 2 (... T) 3 1 :value] "Oat milk")`, `(set [4 2 (... T) 5 2] "draft")` |
 | hide draft, U leaves | `(remove [4 2 (... U)])`, plus `set`s of T's title and label |
-| rename T so its title sorts after U's | the `set`s alone: the todos stand in the order of their entities |
+| rename T so its title sorts after U's | the `set`s alone: the todos stand at their positions in the list |
 
 A handler is a value in the tree. `(:todo/check! {:item T :done true})` is
 set as the `:onchange` of the checkbox when `?undone` changes.
@@ -394,7 +403,7 @@ at check with a variant of its own. The inventory, from the code
 | `LowerError::Counted` | `Leveled::new` | a plan that shows a count | gone with `Plan` (stage 5): no view shows a count, and counts beside rows are not built (§3.6) |
 | `PlaceError::Template` | `Places::shaped`, when a page is drawn | an element or attribute the renderer's policy refuses | refused at check, `ShapeError::Template`. Accepting a view requires the renderer's policy: an analyzer given none refuses every view's markup, `Error::Unchecked`, so no document is accepted that the renderer would refuse |
 | `PlaceError::Unplaced` | `Places::shaped`, when a page is drawn | a repeat whose rows stand where no element of the markup does: a repeat of text placed in markup, `[:ul (... ?t)]`, or the whole of a read put there, `[:ul ?all]` of a concept's `{:all (... ?t)}` | refused at check, `ShapeError::Unplaced`, naming the repeat: the check lays the page's places out as a page does (`Shaped::templated`) |
-| `PlaceError::Hanging` | `Places::shaped`, when a page is drawn | a repeat whose rows stand under no row of the repeat it is written in | refused at check, `ShapeError::Hanging`, by the same lay-out; no document is known to reach it (a repeat whose row is a repeat is refused before, `ShapeError::Unread`) |
+| `PlaceError::Hanging` | `Places::shaped`, when a page is drawn | a repeat whose rows stand under no row of the repeat it is written in | unreachable from a document: the shape and the lay-out count repeats in the same order, and a nested repeat's place extends its parent's row by at least one index unless the row is the repeat itself, refused before (`ShapeError::Malformed`, `ShapeError::Unread`). It stays as the crate's guard, shown at check as `ShapeError::Unlowered`; `ShapeError::Hanging` is removed (2026-12-13) |
 | `PlaceError::Unshaped` | `Places::shaped` | a shape whose value is no record with `:html` | not laid out: only a value with `:html` markup is drawn by a page, and the check lays out exactly those |
 | `dialog-html` "the host cannot …" | `HtmlMount` | a host asked to make an element text or change a tag | a hole holds a scalar and an event's read is checked against the closed set `dialog-html` reads (`view/markup.rs`), so no author's input reaches these; they stay errors, the crate's own bugs |
 
@@ -407,16 +416,17 @@ subscribe.
 ### 3.1 Identity, order and moves
 
 **Decided by the maintainer, 2026-12-13, overturning `key:` and `by:`.**
-A repeat takes no `key:` and no `by:`. Every claim and concept is over
+A repeat takes no `key:` and no `by:`; it is written as a spread of
+rows (§3.11). Every claim and concept is over
 an entity, so a row has a natural identity and needs no key written; its
 order comes from what the language already has, a keyed collection or a
 positional relation, not from an option of the repeat (human.md,
 2026-12-02: "Order of repeated parts: by key, always. An author who wants
-their own order uses a keyed collection"). Built: a repeat that writes
-`key:` or `by:` is refused as `ShapeError::Malformed`, and the no-key
-warning is gone with `key:`.
+their own order uses a keyed collection"). Built: a repeat written
+`(... ROW)`, with or without `key:` or `by:`, is refused as
+`ShapeError::Malformed`, and the no-key warning is gone with `key:`.
 
-The smallest example is `(... [:li ?title])` over `(?t :todo/title
+The smallest example is `... #{[:li ?title]}` over `(?t :todo/title
 ?title)`. The row variables are `?t` and `?title`.
 
 **Identity is natural, never written.** A part's own variables are those
@@ -464,10 +474,10 @@ the row's first identity variable, decides:
 - a keyed collection, `(?l :list/item {?k ?t})`: rows stand in the order
   of the key `?k`, and a change of an entry's key alone is a `move` of
   the same row (its identity is `?t`, not `?k`);
-- a positional relation (the engine's fractional positions,
-  `dialog_corpus::position`, read in the analyzed form as `(:entry X
-  key: ?p by: :position)`): rows stand in position order, and a write of
-  a new position is a `move`; positions converge across replicas;
+- a positional relation, `(?l :list/item* {?at ?t})` (the engine's
+  fractional positions, `dialog_corpus::position`): rows stand in
+  position order, and a write of a new position is a `move`; positions
+  converge across replicas;
 - anything else: rows stand in the order of their identity's values,
   deterministically.
 
@@ -482,14 +492,15 @@ Ordering by a value that is no collection's key, todos by title, is
 written as a derived keyed collection, `(concept (?l :list/by-title
 {?title ?t}) …)`, read by the view. A derived keyed collection read in
 another rule's body is today an engine gap (`tests/gaps.rs`). Stage 5
-does not need it: the todo list orders by its natural identity, or by
-the `:at` it carries through a keyed collection. It is closed only if a
-fixture needs a derived order.
+does not need it: the todo list orders by its position in
+`:todo/item*`. It is closed only if a fixture needs a derived order.
 
 What exists for the two collections today:
 
-- **Keyed collection.** Built and spellable: a claim `(:channel/log {text
-  entity})` or `{keyword entity}`, read `(?c :channel/log {?k ?m})`, in
+- **Keyed collection.** Built and spellable: a claim `(claim
+  (:channel/log {text entity}) :app.channel.log)` or `{keyword entity}`,
+  naming the domain its entries are kept in, read `(?c :channel/log {?k
+  ?m})`, in
   the analyzed form `(:entry (:one (:entity ?m)) by: :name key: ?k)`. Its
   key is a name (a symbol predicate), so it orders by text.
 - **Positional relation.** Built in the engine and in the analyzed and
@@ -499,8 +510,10 @@ What exists for the two collections today:
   **Built in the agreed spelling, 2026-12-13** (`tests/positional.rs`):
   `(claim (:list/item* {position entity}) :app.list.item)`, read
   `(?l :list/item* {?at ?t})`, written at `({:member ?t :after ?lo
-  :before ?hi} dialog/position ?at)`. The star says how many a position
-  holds: starred an ordered bag, unstarred one, elected.
+  :before ?hi} dialog/position ?at)`. A positional relation is always
+  starred, an ordered bag in which a position holds every member written
+  at it; an unstarred one is refused at check, `Error::UnstarredPosition`
+  (`tests/positional.rs`).
 
 The review's R3 was that the key was "the first read's own subject",
 which depends on premise order. Natural identity comes from the rule's
@@ -518,19 +531,23 @@ position) orders it, and a change of the key alone is a move. The
 analyzed form already reads both as `(:entry X by: KIND key: ?k)`, so
 the shape takes the entry's `key:` as its order whatever `KIND` is.
 
-The todo sidebar orders its layers through the keyed collection, which
-the notation spells today (`:sidebar/at {"r1000" layer}`); raise and
-lower write the entry's key. A positional relation then replaces it in
-stage 5, with a fixture that reorders through one and a test that two
-replicas reordering concurrently converge to one order (the maintainer
-asked that order lean on positional relations, since they converge).
+The todo sidebar orders its layers through a positional relation,
+`(cfg:sidebar :sidebar/layer* {?at ?layer})`, and its todo list through
+another, `:todo/item*` (`tests/fixtures/layered-todo.clj`); creating,
+raising and lowering a layer place it with `dialog/position` and take it
+off every position it was at. Two replicas that create or reorder
+layers at once converge to one order (`tests/layered_todo.rs`; the
+maintainer asked that order lean on positional relations, since they
+converge), and a lowering is one `move` (`tests/conformance.rs`,
+`it_moves_one_row_when_a_layer_is_lowered`).
 
 **The spelling of a positional relation in a claim (the maintainer's,
 2026-12-13).** A claim of a keyed collection writes its key type where
-a record would be, `(claim (:channel/log {text entity}))`. A positional
-relation is the same with the key type `position`, starred so a position
-holds every member written at it: `(claim (:sidebar/order* {position
-entity}))`, read `(cfg:sidebar :sidebar/order* {?p ?layer})`, its key a
+a record would be, `(claim (:channel/log {text entity})
+:app.channel.log)`. A positional relation is the same with the key type
+`position`, starred so a position holds every member written at it:
+`(claim (:sidebar/layer* {position entity}) :app.sidebar.layer)`, read
+`(cfg:sidebar :sidebar/layer* {?p ?layer})`, its key a
 fractional position (`dialog_corpus::position`), and a new position
 between two derived by the `dialog/position` formula that exists. It
 adds one key type to a form that exists, and reads exactly as a keyed
@@ -542,15 +559,17 @@ the claim, which says the same in more words and leaves the key's type
 unwritten; and a keyword key `{:position entity}`, which reads as a
 record with one field.
 
-A move across parents (a card to another list) is a remove and an add
-while identity is scoped to the parent path. Making it a `move` needs
-identity global within a repeat. That is possible, since `?c` is global,
-but not needed for milestone 1. **Open.**
+A move across parents (a card to another list) is one `move`, from the
+old path to the new, the card's subtree going with it (§1, example (i);
+`tests/conformance.rs`, `BOARD_EDITS`): a row's identity is its own
+variables, `?c`, which no parent scopes, so the mount finds the row that
+left one parent arriving under another in the same frame.
 
 ### 3.2 A field of cardinality many inside a row
 
-The smallest example is `(... [:li ?title [:span ?tag]])` with two tags
-on one todo.
+**On hold (calls table of `design/notation-integration.md`, 2026-12-13,
+the row reopening implicit repetition).** The smallest example is `...
+#{[:li ?title [:span ?tag]]}` with two tags on one todo.
 
 - **The rule.** `?tag` is a row variable, so the implicit key
   `{?t ?title ?tag}` gives two `li`s.
@@ -558,9 +577,11 @@ on one todo.
   ("A field read under cardinality many repeats what holds it"; deleted
   with the plan in stage 5).
 
-**Answer: the rule's meaning wins.** A nested repetition must be written
-as a repeat, `[:li ?title (... [:span ?tag])]`, which is a level.
-The plan's implicit repetition by cardinality is removed.
+**As built: the rule's meaning wins.** A nested repetition is written as
+a spread, `[:li ?title ... #{[:span ?tag]}]`, which is a level, and the
+shape path repeats nothing by cardinality. Whether a many-valued hole
+may also repeat its element implicitly, as Tonk's templates do, is not
+decided: it is on hold with the maintainer.
 
 ### 3.3 Two definitions of one relation
 
@@ -599,8 +620,8 @@ answer.
   with the plan in stage 5).
 
 **Answer: the rule's meaning wins.** The page is absent: the root row is
-removed. A part that may be missing is written as a repeat of zero or one
-row, `(... ?list)`, which is a level that stands empty.
+removed. A part that may be missing is written as a spread of zero or
+one row, `... #{?list}`, which is a level that stands empty.
 
 The conformance test pins that a *repeat* with no rows agrees both ways:
 the rule derives the shell around no rows. The call case is pinned in
@@ -616,7 +637,7 @@ hole. Cost: one `set` per change, however large the value.
 
 ### 3.6 A count or fold beside rows
 
-The smallest example is `{:open (count ?t) :items (... {…})}`. The
+The smallest example is `{:open (count ?t) :items [... #{{…}}]}`. The
 count is a level of its own whose single row is the aggregate, as the
 legacy plan's `counts` and `FoldedCount` did. They went with the plan in
 stage 5, and no shape shows a count yet: this case is not built. Adding an item edits two
@@ -630,7 +651,7 @@ The smallest example:
 ```clojure
 (view (?n :tree/node {:html ?h})
   (?n :node/label ?l)
-  (?h = [:li ?l [:ul (... ?ch)]]))
+  (?h = [:li ?l [:ul ... #{?ch}]]))
 ```
 
 Here a child row is the same relation of the child, `(?c :node/parent ?n)
@@ -663,7 +684,8 @@ instance. It needs:
 
 - a dynamic chain in the engine: levels created and dropped as nodes come
   and go, where today a fold's depth is fixed when it is compiled
-  (`leveled::Standing` has one variant per depth, up to four);
+  (`leveled::Standing` is one level or a level over the levels below
+  it, whose depth the compiled fold fixes);
 - one subscription per node, each with its own generations, so a tree of
   a thousand nodes keeps a thousand standing queries;
 - a cycle check at run time, since data can make a node its own
@@ -708,159 +730,58 @@ does this:
 - an event from a page that has not applied every op is refused as
   `Behind`.
 
-### 3.11 How a repetition is written: undecided, five candidates
+### 3.11 How a repetition is written: a spread of rows
 
-**Open, for the maintainer (2026-12-13).** `(... ROW)` is built and keeps
-working; it is not decided. The dictionary spread, `... {KEY ROW}`, is
-no longer the lead: a map suggests that one row overrides another at
-the same key, where positions let several stand together. The lead is
-one positional shape (see "Positional shape", the end of this section);
-the table below compares the earlier columns on the same cases.
-Facts below were read from the code on this branch, at the place named.
+**Decided: the maintainer's leaning, 2026-12-13, to confirm** (calls
+table of `design/notation-integration.md`, §6). Built on
+`feat/m1-spread`. A value holds rows as a **spread**, aligned with the
+spreads the notation already has: a map spreads its entries, `{...
+?entries}`; a set its members, `#{... ?effect}`; a read the rest of a
+sequence, `?first ... ?more`. The explicit repeat `(... ROW)` is
+retired: a document that writes it is refused at check,
+`ShapeError::Malformed`, as is `...` before a map that is no spread of
+rows.
 
-The candidates, on the layered sidebar (`?layer :layer/label ?name
-:layer/rank ?rank`):
-
-| | Spelling |
-|---|---|
-| D, dictionary spread (lead) | `[:ul ... {?rank [:li ?name]}]`; unordered, `[:ul ... #{[:li ?name]}]` |
-| F, spread of a fold | `[:ul ... (list [:li ?name] by: ?rank)]`, `[:ul ... (distinct [:li ?name])]` |
-| E, explicit repeat (built) | `[:ul (... [:li ?name])]`, order from a keyed or positional entry |
-| S, spread of one row | `[:ul ... [:li ?name]]`: splice one ROW per match |
-| T, Tonk's implicit rule | `[:ul [:li ?name]]`: a many-valued hole repeats the lowest element holding all its references; `[:li {:data-for ?layer} …]` moves it outward (`design/views/examples.md`, (a) and (b)) |
-
-**Facts from the code.**
-
-- `list` is spelled `(list ?t by: ?position)` (`primitive.rs`,
-  `LIST`, "the one fold that takes a `by:`"); `:by` is not read. On the
-  keyword-based notation the consistent spelling is `:by`, `(list ROW
-  :by ?rank)`; either is a one-line reader change. Recommended: `:by`.
-- `list` keeps one entry per distinct (position, value), not per match:
-  `reduce.rs` `fold_positioned` sorts by position then value identity
-  and lists "an input held at one position twice … once"; without
-  positions it dedups by value identity. `distinct` is a set of values.
-  So two layers both named "Draft" at one rank are one entry under F:
-  a fold's set semantics would merge two rows. Under F a row's identity
-  must be defined apart from the fold (the match's undetermined
-  variables, as for E and D), or two rows collapse.
-- `count` counts matches; a fold groups by the write's entity and the
-  other head values (`rule/write.rs`, `Fold`), which in a level is the
-  enclosing row's identity.
-- Order today: a row introduced by a keyed entry `(?l :list/item {?k
-  ?t})` is identified by `?t` and ordered by `?k`; a key change alone is
-  a `move` (`shape.rs`, `assign`; `conformance.rs`
-  `it_moves_a_row_whose_key_changes_alone`). Rows at one order key stand
-  in the order of their identity (`leveled.rs`, `RowKey`). One member
-  under two keys stands once, at its least key (`determined.rs`).
-- A value `{?k ?v}` in a head today is a keyed collection's entry, the
-  dictionary relation (`(claim (:list/item {text entity}) …)`), and
-  `{... ?entries}` spreads a map in syntax rules; nothing reads `{?k
-  ROW}` in a value as a one-entry map.
-
-**The cases.**
-
-| Case | D `... {K ROW}` | F `... (list ROW :by K)` | E `(... ROW)` | S `... ROW` | T implicit |
-|---|---|---|---|---|---|
-| Flat list | `[:ul ... {?rank [:li ?name]}]` | `[:ul ... (list [:li ?name] :by ?rank)]` | `[:ul (... [:li ?name])]` + a keyed entry for order | `[:ul ... [:li ?name]]` | `[:ul [:li ?name]]` |
-| Identity of a row | the match's undetermined variables (`?layer`); the key is position only, so a key change alone is a `move` | as D, but only if identity is defined apart from the fold; the fold alone merges equal (key, row) | natural identity, as built | as E | as E |
-| Order | by key, then identity | by `:by`, then value: merges equal pairs | the introducing entry's key, else identity | identity, unless a dictionary or entry orders it | identity, or `data-…` entry |
-| Same key twice (two layers at rank 1 after concurrent reorders) | (a) strict dictionary: one entry per key, elected, the other row vanishes; (b) both stay, by key then identity; (c) a composite key `{[?rank ?layer] ROW}`. Recommended (b), (c) available: it is what the built shape path already does for rows at one order key, and data never removes a row an author did not remove | merged when the rows are equal, else both | both, by key then identity | — | — |
-| Nested three deep | `... {?k [:li ?t ... {?j [:span ?x]}]}`: each spread a level over the variables its row ranges over that the enclosing level does not determine | as D | as built | as D | each undetermined variable's lowest containing element; needs the determination analysis to know what "many" is |
-| Sibling repeats | two spreads under one parent: two chains | as D | as built | as D | two variables with disjoint lowest elements; one variable referenced in two siblings repeats their parent (LCA) — `examples.md` (a) says the opposite for `[:li [:b ?n] [:i ?n]]`, an inconsistency to settle |
-| Empty level | the parent stands with no children | as D | as built | as D | as D |
-| Row grouping several variables | `{?k [:li ?a ?b]}`: identity is every undetermined variable of the row's match; a cross product of unconnected variables is warned at check | as D, plus the same warning when ROW and `:by` are not connected through the body | as built | as D | two variables at one element make one level of their pair; unconnected, a cross product: warn |
-| Wrapper element referencing no variable | `[:ul [:div ... {…}]]` fine | fine | fine | fine | cannot repeat it without an attribute reference |
-| Plain data, no element | `{:items [... {?k {:text ?t}}]}` is a vector of rows in key order; `{:items {?k {:text ?t}}}` without the spread is the dictionary itself | `{:items [... (list …)]}` vs `{:items (list …)}`: one value (a list), so the spread adds nothing; ambiguous | `{:items (... {:text ?t})}` as built | `{:items [... {:text ?t}]}` | no element to repeat: a field must become a sequence, which needs a marker; T cannot say it |
-| Row is one variable | `... {?k ?row}` | `... (list ?row :by ?k)` | `(... ?row)` | `... ?row` collides with spreading a built collection `?row` | `[:ul ?row]` collides with showing a list value |
-| Spread of a built collection beside a repetition | `... ?rows` splices a value; `... {…}` and `... #{…}` build from matches: told apart by syntax | `... (list …)` builds; `... ?rows` splices: consistent ("splice the sequence this evaluates to") | `(... ?list)` repeats a row; `... ?list` would splice: two meanings of `...` | `... ?x` is both: the conflict | n/a |
-| Read side (destructuring) | `{?k ?v}` reads an entry, `{... ?entries}` the rest: the same shapes as written | as today | unrelated | `?first ... ?more` reads a sequence; S writes one per match: different | n/a |
-| What the check refuses | a key not bound by the row's match; a cross product (warn); `#{ROW}` whose row holds a control writing a hole of the row (warn: its identity is its value, so an edit is remove + add and loses focus; use D) | a fold whose row and `:by` are unconnected (warn); `{:html (distinct ?h)}` where one value is expected | as built (`Malformed`, `Ordered`, …) | ambiguity with a built list | sibling and cross-product ambiguities |
-
-**Set semantics, `... #{ROW}`.** Two matches with equal rows are one
-row: the row's identity is its value. A content change is a remove and
-an add, so an input inside such a row loses focus on edit; the check
-warns when a set row holds a control whose handler writes a hole of the
-row, and points at `... {KEY ROW}`.
-
-**Incremental.** D, F, E and S are all one level of the leveled
-subscription: rows by natural identity, the key as order, a key change
-alone a `move`. A spread of a fold is "a fold beside rows" (§3.6) only
-if it is folded whole; to keep it as rows the fold's set semantics must
-give way to the match's identity, which is D's rule. So D and E are the
-same machinery; F needs identity defined apart from the fold.
-
-**One mechanism for order.** `... {?key ROW}` over a stored collection's
-own key, `(cfg:sidebar :sidebar/at {?key ?layer})`, and over any other
-value, `?rank`, are one rule: the key is the order, the entity the
-identity, as the built entry rule already is.
-
-**Migration.** Every `(... ROW)` on the branch becomes `... {K ROW}`
-where an entry introduces the row (K the entry's key) and `... #{ROW}`
-or `... {?id ROW}` elsewhere; the sidebar becomes `[:ul ... {?key
-[:li …]}]` over `(cfg:sidebar :sidebar/at {?key ?layer})`, or over
-`?rank` with no stored collection at all. A mechanical rewrite of the
-fixtures: a reader change, a shape-analysis change to read the order
-from the dictionary key, and the fixtures.
-
-**Positional shape (the lead, 2026-12-13).** The semantics every
-spelling must hold: an ordered bag; several rows may share a position
-and none overrides another; ties stand in the order of the row's
-natural identity; a position change alone is a `move` of the same row;
-a row's identity is the match's natural identity, never its position.
-
-What the engine's positional relations are, from the code: a position
-is an ASCII string in plain byte order, a fractional index
-(`dialog_corpus::position`: a major byte, a base62 integer part and a
-fractional tail). A new position between two neighbours takes its tail
-from a bias derived from the member's identity, so one member inserted
-between the same neighbours on two replicas gets byte-identical
-positions, and two members disperse. "Colliding positions stay benign:
-the EAV key totals the order as `(position, member)`": several members
-may share a position, and they stand in the order of the member. That
-is the ordered bag above, ties by identity, which is the built shape
-path's order too (`RowKey`: order key, then identity). The analyzed
-read is `(:entry X key: ?p by: :position)`.
-
-| Spelling | Integer rank (`?rank`, derived) | Real position (positional relation) | Ties |
+| Spelling | Rows | Order | A key or position change alone |
 |---|---|---|---|
-| A `[:ul ... (list ROW :by ?rank)]` | orders by the value | orders by the position | kept only where rows differ: `list` dedups equal (position, value) (`reduce.rs` `fold_positioned`), so rows need identity apart from the fold |
-| B `[:ul ... #{[?rank ROW]}]` | a set of pairs | as A | equal (position, row) pairs merge: set semantics, rejected |
-| C `[:ul ... #{ROW}]`, order from the entry that introduces the row's entity | no order syntax: a rank is no entry, so a derived rank cannot order (rows by identity) | orders by the entry | by identity |
-| D one positional shape in claim, read and value | `(at ?rank ROW)` | `(at ?pos ROW)` | by identity |
-| E `[:ul ... {?k ROW}]` | orders by key | orders by key | reads as one-per-key (the override the maintainer objects to) |
+| `[:ul ... {?at [:li ?name]}]` | one per match of the row's part | the key `?at` of the entry of the keyed collection or positional relation that introduces the row (§3.1), then identity | a `move` of the same row |
+| `[:ul ... #{[:li ?name]}]` | one per match, a set | the rows' identity: a set has no order its author gives | nothing: the key is no part of the row |
+| `{:items [... {?k {:text ?t}}]}`, `{:items [... #{{:text ?t}}]}` | a field whose value is a spread alone holds its rows as a vector | as above | as above |
 
-D, the shape: `at` names "a member standing at a position", the same
-three places:
+The semantics every spelling holds:
 
-- declared: `(claim (:sidebar/layers (at position entity)) :app.sidebar/layers)`,
-  a positional relation whose members are entities, stored as the
-  engine's positional relation (position as the attribute predicate,
-  `(position, member)` totalling the order);
-- read: `(cfg:sidebar :sidebar/layers (at ?pos ?layer))`, analyzed as
-  `(:entry ?layer key: ?pos by: :position)`; the member is the row's
-  identity, the position its order; a change of position alone a `move`;
-- built and spread: `[:ul ... (at ?pos [:li ?name])]`, one row per
-  match, ordered by `?pos` then the row's natural identity; ties kept.
-  `?pos` may be any ordered value: a real position, or a derived rank.
+- **Identity is natural**, as §3.1 says: a row is told apart by the
+  variables of its part that nothing above it determines, never by its
+  key. The entry's key is left out of identity for a set too, so a
+  member under two keys is one row.
+- **An ordered bag.** For a position key, several rows at one position
+  all stand, in the order of their identity; none overrides another. A
+  member under two keys of one collection stands once, at its least key
+  (§3.1, "data never makes a subscription fail").
+- **The key is the entry's.** `?at` must be the key of the entry that
+  introduces the row's identity. A spread keyed by anything else, a
+  derived rank or the row's own entity, is refused at check,
+  `ShapeError::Unkeyed`; an order by a value that is no collection's key
+  is a derived keyed collection (§3.1). Two entries that could each
+  order the rows are refused, `ShapeError::Ordered`, for a set as for a
+  keyed spread.
+- **Paths.** A row's step in a change path is still `(... KEY)` after the
+  repeat's slot (§1, "The change notation"): it names a row, and is no
+  way to write a value.
 
-Two replicas reordering concurrently converge: each move writes a new
-position derived from the neighbours and the member's identity; after a
-merge the stored `(position, member)` pairs total one order on both, and
-a member moved by both stands once, elected like any cardinality-one
-cell of its position (the positional fixture and the two-replica
-convergence test are stage 5's).
+`(... ROW)` appears below only in the change notation's path steps.
 
-**Recommendation.** D with A's ordered-bag semantics (rows keep the
-match's identity, never the fold's set semantics), A as the fallback
-spelling, B dropped (set semantics merge rows), C kept for "order by
-whatever entry introduces the entity" where no order is written, E
-rejected (it reads as override). This agrees with the coordinator's
-recommendation; the code adds one caution: `list` as built dedups equal
-(position, value), so A needs row identity defined by the match, which
-is D's rule anyway. Costs from here: a reader for `at` in three places,
-the claim spelling over the engine's positional relation (owed by stage
-5), the shape analysis reading order from `at` as it reads it from an
-entry today, and a mechanical rewrite of `(... ROW)` fixtures.
+Alternatives considered and not taken, kept so the choice is cheap to
+revisit:
+
+| Spelling | Why not |
+|---|---|
+| `(... ROW)`, the explicit repeat (built until 2026-12-13) | a second meaning of `...`: everywhere else `...` spreads what follows it; here it would wrap it |
+| `... (list ROW :by ?k)`, a spread of a fold | `list` keeps one entry per distinct (position, value) (`reduce.rs`, `fold_positioned`), so two equal rows at one position would merge; rows need identity from the match, not the fold |
+| `... #{[?k ROW]}`, a set of pairs | set semantics merge equal pairs |
+| `... ROW`, a spread of one row | collides with spreading a built collection, `... ?rows` |
+| Tonk's implicit repetition, `[:ul [:li ?name]]` | on hold (calls table, 2026-12-13): it needs the determination analysis to say what "many" is, and a field of plain data has no element to repeat |
+| `(at ?pos ROW)`, a positional shape in claim, read and value | a new form in three places; the keyed spread reads the same order from the entry the claim already declares |
 
 ## 4. Cost
 
@@ -868,7 +789,7 @@ entry today, and a mechanical rewrite of `(... ROW)` fixtures.
 |---|---|---|
 | (i) item ticked | the items level, one row's premises | 1 `set` |
 | (i) item added | the items level, one row | 1 `add` |
-| (i) card moved to another list | the cards level, one row; its items and tags levels for that card | 1 `remove` + 1 `add` of the subtree (a `move` once identity is global) |
+| (i) card moved to another list | the cards level, one row; its items and tags levels for that card | 1 `move` of the subtree |
 | (ii) rename | the list level, one row | 1–2 `set`s |
 | (ii) hide a layer | every row whose elected title or status the layer decided | `set`s per such row, a `remove` per row with no other support |
 | an entry's key changed alone | the row whose key changed | 1 `move` |
@@ -895,7 +816,7 @@ needs from a live query. For each item:
   an entry re-evaluates that entry's row. This is how the leveled
   subscriptions maintain today.
 - **A rule whose head holds the entry key evaluates its body once per
-  entry.** Delivered for a repeat over a keyed collection, `(... X)` over
+  entry.** Delivered for a keyed spread, `... {?k X}` over
   `(?l :list/item {?k ?t})`: the level's rows are per entry. It is not a promise about a flat rule whose head merely
   contains a key; that is the engine's evaluation order, outside this
   note.
@@ -958,7 +879,8 @@ subscription's edits, after every change, every fixture) growing with it.
    the prelude's `syntax/view`), kept as a shape; `Places::shaped` draws
    it. The grocery and chat views repeated nothing and stayed values
    until stage 5.
-5. **The rest of §3.** Cardinality-many as written repeats, alternative
+5. **The rest of §3.** Cardinality-many as written repeats (implicit
+   repetition on hold, §3.2), alternative
    definitions by election, counts beside rows. `Markup`, `:html/render`,
    `Watched::poll`'s `Maintainer`/`Patch` and the legacy query-view
    spelling are deleted, with their tests moved (§2). Built first: every
@@ -967,10 +889,12 @@ subscription's edits, after every change, every fixture) growing with it.
    posts. The grocery row, the chat line and the chat's channel list
    (now a repeat of the page, its hand folds gone) are drawn through
    their subscriptions. Built next: natural identity and the order of
-   an entry (§3.1), `key:` and `by:` refused, the sidebar ordered by its
+   an entry (§3.1), `key:` and `by:` refused, the sidebar ordered by a
    keyed collection, and a variable as near the root as a repeat given
    to the root, so the chat page no longer shows its channel to keep it
-   there.
+   there. Built then: the repeat written as a spread of rows (§3.11),
+   `(... ROW)` refused, and the sidebar and todo list moved onto
+   positional relations (§3.1).
    Built last: `Markup`, `:html/render`, `Watched::poll` with its
    `Maintainer` and `Patch`, `Plan`, `Step::View`, `Answer::Rendered` and
    `Live::watch_plan` are deleted, so a view has one rendering path; the

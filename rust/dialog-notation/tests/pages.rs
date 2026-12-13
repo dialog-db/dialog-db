@@ -325,7 +325,7 @@ fn list_page(list: &str, name: &str, todos: &[(&str, &str)]) -> String {
     format!(r#"(app.list {list} page: {{:html [:section [:h1 "{name}"] [:ul{rows}]]}})"#)
 }
 
-/// The fixture's `:list/page`, as written: its `(... [:li …])` repeats
+/// The fixture's `:list/page`, as written: its `... {?position [:li …]}` spreads
 /// the item once for each entry of the list's `:list/item`, the premise
 /// only the repeated markup names, in the order of the entries' keys, so
 /// by position. A todo put at a position between the others is shown
@@ -402,7 +402,7 @@ async fn it_omits_a_repeat_with_no_row() -> Result<()> {
                (claim (:list/bare {{:html any}}) {{:the :app.list/bare}})
                (view (?list :list/bare {{:html ?view}})
                  (?list :list/name ?name)
-                 (?view = [:section [:h1 ?name] [:ul (... [:li ?title])]]))"#,
+                 (?view = [:section [:h1 ?name] [:ul ... #{{[:li ?title]}}]]))"#,
             accepted()?
         ),
     );
@@ -410,8 +410,8 @@ async fn it_omits_a_repeat_with_no_row() -> Result<()> {
     assert!(
         matches!(refused.as_slice(), [refusal]
             if matches!(&refusal.refusal, Some(Error::Shape(ShapeError::Unread(repeat)))
-                if repeat == "(... [:li ?title])")
-                && refusal.message.starts_with("(... [:li ?title]) repeats once per row")),
+                if repeat == "... #{[:li ?title]}")
+                && refusal.message.starts_with("... #{[:li ?title]} repeats once per row")),
         "{refused:?}"
     );
     Ok(())
@@ -450,7 +450,11 @@ async fn it_asks_the_todo_page_as_written_and_completes_its_todo() -> Result<()>
 /// (`design/relations/haiku/guide.md`, "Pages"): the page of a todo
 /// with a due date gives `[:p "Due " …]`, and the page of one with none
 /// gives the page without it, read from the stored relation by
-/// `(option ?due)` as the guide's own page reads it.
+/// `(option ?due)` as the guide's own page reads it, and read for a
+/// site through its parameter, as the retired `:html/render` query did.
+/// (That query also read the field from a derived record, `:todo/card`'s
+/// `:due (option ?due)`; a view reading an optional member of a record
+/// loses the row where it is absent, a defect reported, not pinned.)
 #[dialog_common::test]
 async fn it_leaves_out_an_element_whose_optional_variable_has_no_value() -> Result<()> {
     let mut notebook = todos().await?;
@@ -460,9 +464,23 @@ async fn it_leaves_out_an_element_whose_optional_variable_has_no_value() -> Resu
                (claim (:todo/due-page {{:html any}}) {{:the :app.todo/due-page}})
                (view (?todo :todo/due-page {{:html ?view}})
                  (?todo :todo/title ?title :todo/due (option ?due))
+                 (?view = [:article [:h1 ?title] [:p "Due " ?due]]))
+               (site:1 :site/param {{:todo {MILK}}})
+               (site:2 :site/param {{:todo {PLUMBER}}})
+               (claim (:site/due-page {{:html any}}) {{:the :app.site/due-page}})
+               (view (?site :site/due-page {{:html ?view}})
+                 (?site :site/param {{:todo ?todo}})
+                 (?todo :todo/title ?title :todo/due (option ?due))
                  (?view = [:article [:h1 ?title] [:p "Due " ?due]]))"#
         ))
         .await?;
+    assert_eq!(
+        rows(&mut notebook, "(select (?s :site/due-page {:html ?v}))").await?,
+        [
+            r#"(app.site site:1 due-page: {:html [:article [:h1 "Buy milk"] [:p "Due " "monday"]]})"#,
+            r#"(app.site site:2 due-page: {:html [:article [:h1 "Call the plumber"]]})"#,
+        ]
+    );
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/due-page {:html ?v}))").await?,
         [
@@ -493,14 +511,14 @@ async fn it_lays_out_a_handler_in_a_repeat_and_a_repeat_inside_another() -> Resu
                  (?list :list/name _)
                  (?list :list/item {{?position ?todo}})
                  (?todo :todo/title ?title)
-                 (?view = [:ul (... [:li [:button {{:onclick (:todo/complete {{:todo ?todo}})}} ?title]])]))
+                 (?view = [:ul ... {{?position [:li [:button {{:onclick (:todo/complete {{:todo ?todo}})}} ?title]]}}]))
                (claim (:list/nested {{:html any}}) {{:the :app.list/nested}})
                (view (?list :list/nested {{:html ?view}})
                  (?list :list/name _)
                  (?list :list/item {{?position ?todo}})
                  (?todo :todo/title ?title)
                  (?todo :todo/tag* ?tag)
-                 (?view = [:ul (... [:li ?title (... [:b ?tag])])]))"#
+                 (?view = [:ul ... {{?position [:li ?title ... #{{[:b ?tag]}}]}}]))"#
         ))
         .await?;
     assert_eq!(

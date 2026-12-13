@@ -1017,6 +1017,21 @@ impl Relations {
             .collect()
     }
 
+    /// The claim already declared over `claim`'s attribute with the other
+    /// cardinality, where `claim` is one a document writes: a command's
+    /// claim, and the one a concept infers, are the notation's own.
+    pub(crate) fn uncardinal(&self, claim: &Claim) -> Option<&Claim> {
+        if claim.command || claim.concept {
+            return None;
+        }
+        self.claims.values().flatten().find(|known| {
+            !known.command
+                && !known.concept
+                && known.the == claim.the
+                && known.cardinality != claim.cardinality
+        })
+    }
+
     /// The claims of the short name `name`, every signature.
     pub fn claims(&self, name: &str) -> &[Claim] {
         self.claims.get(name).map(Vec::as_slice).unwrap_or_default()

@@ -136,7 +136,7 @@
   (?todo :todo/title ?title)
   (?view = [:section
              [:h1 ?name]
-             [:ul (... [:li [:a {:href ["/todos/" ?todo]} ?title]])]]))
+             [:ul ... {?position [:li [:a {:href ["/todos/" ?todo]} ?title]]}]]))
 
 ; One todo, and a button that marks it done.
 (claim (:todo/page {:html any})

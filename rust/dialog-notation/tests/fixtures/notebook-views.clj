@@ -8,7 +8,7 @@
 ; (notebook/ui ?n is: ?ui) … (view ?ui …))`, and a view placed another's
 ; markup by collecting it, `(notebook/block-row _ notebook: ?n is:
 ; (distinct ?rows))`. A view is now a `view` of a claim of `{:html any}`, and one
-; placing another's markup reads it and repeats it, `(... ?row)`.
+; placing another's markup reads it and repeats it, `... #{?row}`.
 
 ; CHANGED: a view reads no concept written in the old spelling,
 ; `(notebook/named ?n title: ?title)`, so each attribute notebook.clj's
@@ -38,7 +38,7 @@
   (?n :notebook/title _)
   (?n :notebook/at* {?k ?b})
   (?order = [:div {:class "notebook-order"}
-              (... [:span {:class "notebook-order__item" :data-block ?b :data-key ?k}])]))
+              ... {?k [:span {:class "notebook-order__item" :data-block ?b :data-key ?k}]}]))
 
 ; YAML 359-369.
 
@@ -71,7 +71,7 @@
                             :style "display: block;"}
              [:div {:class "notebook-data" :hidden true}
                ?order
-               [:div {:class "notebook-block-rows"} (... ?row)]]]]))
+               [:div {:class "notebook-block-rows"} ... #{?row}]]]]))
 
 ; YAML 343-356.
 
@@ -89,7 +89,7 @@
 
 (view (tonk:notebook/directory :notebook/directory {:html ?directory})
   (?n :notebook/index-item {:html ?item})
-  (?directory = [:div {:class "notebook-index"} (... ?item)]))
+  (?directory = [:div {:class "notebook-index"} ... #{?item}]))
 
 ; GAP: read from another branch and space, `with="{branch}@{repo}"` on the
 ; nested display. A view placed reads this branch. YAML 434.
@@ -133,4 +133,4 @@
                                 :style "display: block;"}
                  [:div {:class "notebook-data" :hidden true}
                    ?order
-                   [:div {:class "notebook-block-rows"} (... ?row)]]]]]))
+                   [:div {:class "notebook-block-rows"} ... #{?row}]]]]]))

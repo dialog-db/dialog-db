@@ -21,17 +21,17 @@ const NOTEBOOK: &str = r#"
   (app:main :app/name _)
   (?item :item/title ?title)
   (?html = [:ul {:class "items"}
-             (... [:li {:data-item ?item}
+             ... #{[:li {:data-item ?item}
                     [:span {:class "title"} ?title]
                     [:input {:value ?title
-                             :onchange (:item/rename! {:item ?item :title .target.value})}]])]))
+                             :onchange (:item/rename! {:item ?item :title .target.value})}]]}]))
 
 (view (app:main :app/done {:html ?html})
   (app:main :app/name _)
   (?item :item/done true)
   (?item :item/title ?title)
   (?html = [:ol {:class "done"}
-             (... [:li {:data-item ?item} ?title])]))
+             ... #{[:li {:data-item ?item} ?title]}]))
 
 (view (app:main :app/page {:html ?html})
   (app:main :app/list {:html ?list})
@@ -278,19 +278,25 @@ fn a_dataset_read_is_refused_naming_what_to_write_instead() -> Result<()> {
 
 /// An options map holds the command an event posts under `:assert`, and
 /// beside it only `:prevent-default` and `:stop-propagation`: an empty
-/// map, and one with a key of no meaning, are refused where the view is
-/// defined.
+/// map, which posts nothing and does nothing, is refused as inert
+/// (`Error::Inert`), and one with a key of no meaning as a malformed
+/// handler (`Error::Handler`), each where the view is defined.
 #[dialog_common::test]
 fn an_empty_or_unknown_options_map_is_refused() -> Result<()> {
     let send = "(:item/rename! {:item ?item :title .target.value})";
-    for options in ["{}".to_string(), format!("{{:assert {send} :bubble true}}")] {
-        let refused = refused_whole(&NOTEBOOK.replace(send, &options))?;
-        assert!(
-            refused.iter().any(|error| matches!(error,
-                Error::Handler(handler, _) if handler.contains(":onchange"))),
-            "{options}: {refused:?}"
-        );
-    }
+    let refused = refused_whole(&NOTEBOOK.replace(send, "{}"))?;
+    assert!(
+        refused.iter().any(|error| matches!(error,
+            Error::Inert(handler) if handler.contains(":onchange {}"))),
+        "{{}}: {refused:?}"
+    );
+    let options = format!("{{:assert {send} :bubble true}}");
+    let refused = refused_whole(&NOTEBOOK.replace(send, &options))?;
+    assert!(
+        refused.iter().any(|error| matches!(error,
+            Error::Handler(handler, _) if handler.contains(":onchange"))),
+        "{options}: {refused:?}"
+    );
     Ok(())
 }
 

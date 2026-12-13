@@ -35,7 +35,7 @@ const NOTEBOOKS: &str = r#"
       (?n :notebook/name ?name)
       (?c :card/notebook ?n)
       (?c :card/item {:html ?item})
-      (?view = [:section [:h2 ?name] [:ul (... ?item)]]))"#;
+      (?view = [:section [:h2 ?name] [:ul ... #{?item}]]))"#;
 
 /// A page: nodes by index, each with its children in order.
 #[derive(Default)]
@@ -307,6 +307,17 @@ fn it_draws_through_the_wire_the_page_it_draws_directly() -> Result<()> {
     // Every id the page still knows is a node it shows.
     let shown = count(&applier.page, &applier.page.roots);
     assert_eq!(applier.ids.len(), shown, "the dropped ids are forgotten");
+    Ok(())
+}
+
+/// The contract is in version 4: a binding says whether the page sends
+/// its event back (`Binding::posts`), which a version 3 applier would
+/// not read, and would send back every event.
+#[dialog_common::test]
+fn it_keeps_version_four_where_a_binding_says_whether_it_posts() -> Result<()> {
+    assert_eq!(VERSION, 4);
+    let mut host = WireHost::new();
+    assert_eq!(host.take(), [WireOp::Begin { version: 4 }]);
     Ok(())
 }
 

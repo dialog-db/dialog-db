@@ -36,7 +36,7 @@ fn list(element: &str) -> String {
     (view (?l :todo/list-page {{:html ?page}})
       (?l :list/name ?name)
       (?t :todo/list ?l :todo/title ?title)
-      (?page = [:ol {{:title ?name}} (... [:{element} ?title])]))"#
+      (?page = [:ol {{:title ?name}} ... #{{[:{element} ?title]}}]))"#
     )
 }
 
