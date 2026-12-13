@@ -14,6 +14,20 @@ says how to cut a release.
 
 ## Unreleased
 
+### The layered todo orders its layers and todos on positional relations
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (Milestone 1.5, item 7; calls table, 2026-12-13).
+
+The layered todo fixture (`tests/fixtures/layered-todo.clj`) keeps the sidebar's layers in `(claim (:sidebar/layer* {position entity} :in :memory) :app.sidebar.layer)` and the todo list in `:todo/item*`, in place of an integer `:layer/rank` and the `:sidebar/at` keyed collection. Creating a layer places it after the top at a position `dialog/position` makes; lowering and raising place it between its new neighbours and take it off every old position.
+
+What this changes for you:
+
+- `:layer/rank` is now a concept, `{:at (max ?at)}`, the layer's greatest position; the claims `:layer/rank` and `:sidebar/at` are gone from the fixture.
+- Two replicas that create or reorder layers at once converge to one order once they sync, whichever pulls first; a layer two replicas moved to two places shows once, at the lesser, until its next move.
+- Lowering or raising a layer is one `move` of its row: the page gets one `Place`, and the row keeps its nodes.
+
+Why: positions converge across replicas where integer ranks collide, and order through an entry's position makes a reorder a move rather than a trade of two rows' contents. Nothing a replica stores elsewhere changes; this is a fixture and its tests.
+
 ### Breaking: a value holds rows as a spread, `... {?at ROW}` or `... #{ROW}`; `(... ROW)` is refused
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/views/differential-subscriptions.md` §3.11, `design/notation-integration.md` §6 (calls table, 2026-12-13).

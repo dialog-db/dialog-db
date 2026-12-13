@@ -8,11 +8,10 @@
 ; memory layer, `memory:<name>`: the engine builds one once the primary
 ; declares it, which `dialog.layer/type` with `:branch` does, and it
 ; stays declared, with its contents, across restarts. A layer's label
-; and rank are facts in the primary; which layers are hidden and which
-; one edits go to are this person's own, in `session:`.
+; and its place in the sidebar are facts in the primary; which layers are
+; hidden and which one edits go to are this person's own, in `session:`.
 (claim (:layer/type entity :in :memory) :dialog.layer/type)
 (claim (:layer/label text :in :memory) :app.layer/label)
-(claim (:layer/rank integer :in :memory) :app.layer/rank)
 (claim (:layer/hidden boolean :in :session) :app.layer/hidden)
 (claim (:sidebar/destination entity :in :session) :app.todo/destination)
 
@@ -20,15 +19,18 @@
 (claim (:todo/title text) :app.todo/title)
 (claim (:todo/done boolean) :app.todo/done)
 
-; Where the sidebar lists each layer, by rank: a keyed collection kept
-; beside the ranks, which the sidebar's rows stand in the order of. A key
-; is a name, so a rank is written `r` and past 1000, where text sorts as
-; the number does, for 9000 layers. (A keyed collection a rule derives
-; reads back empty in another rule's body, so this one is stored.)
-(claim (:sidebar/at {text entity} :in :memory) :app.sidebar.at)
+; Where the sidebar lists each layer, and where the todo list lists each
+; todo: positional relations. A layer or a todo is placed between its
+; neighbours at a position `dialog/position` makes from the member, so
+; two replicas that create or move different members at once place them
+; apart, and both converge to one order once they sync. Base starts at
+; the origin, `N`, the position the first member of an empty relation
+; takes.
+(claim (:sidebar/layer* {position entity} :in :memory) :app.sidebar.layer)
+(claim (:todo/item* {position entity} :in :memory) :app.todo.item)
 
-(assert (memory: :layer/label "Base" :layer/rank 0))
-(assert (cfg:sidebar :sidebar/at {"r1000" :memory}))
+(assert (memory: :layer/label "Base"))
+(assert (cfg:sidebar :sidebar/layer* {"N" :memory}))
 
 ; What the page's controls send. Each names the layer or the todo it is
 ; about, and nothing of where it is written: the rules below route it.
@@ -41,50 +43,78 @@
 (command (:todo/rename! {:item entity :title text}) :app.todo/rename)
 (command (:todo/check! {:item entity :done boolean}) :app.todo/check)
 
-; The highest rank any layer has.
-(concept (cfg:sidebar :sidebar/top {:rank (max ?rank)})
-  (?layer :layer/rank ?rank))
+; A layer's rank: its position in the sidebar. A higher position ranks
+; higher. Where moves made at once on two replicas left a layer at two
+; positions, it ranks by the greater, since a concept's field elects by
+; `max` (A3); the sidebar shows it once, at the lesser, and its next move
+; takes it off both.
+(concept (?layer :layer/rank {:at (max ?at)})
+  (cfg:sidebar :sidebar/layer* {?at ?layer}))
+
+; The highest position any layer has.
+(concept (cfg:sidebar :sidebar/top {:at (max ?at)})
+  (cfg:sidebar :sidebar/layer* {?at _}))
 
 ; The layer just below another: of the lower ranks, the highest.
-(concept (?layer :layer/below {:rank (max ?rank) :layer ?other})
-  (?layer :layer/rank ?mine)
-  (?other :layer/rank ?rank)
-  (?rank < ?mine))
+(concept (?layer :layer/below {:at (max ?at) :layer ?other})
+  (?layer :layer/rank {:at ?mine})
+  (?other :layer/rank {:at ?at})
+  (?at < ?mine))
+
+; Whether a layer has one above it.
+(concept (?layer :layer/covered {:covered ?covered})
+  (_ :layer/below {:layer ?layer})
+  (?covered = true))
 
 ; A new layer is the memory layer of the name typed, `memory:<name>`,
 ; labelled with it, declared, so the engine builds it, and placed on top.
 ; A name that is a layer already creates nothing, and neither does one no
 ; layer can have (`layer/memory`): empty, which is Base's, with a space,
 ; or shaped like a path.
-(assert* [(?layer :layer/type :branch :layer/label ?name :layer/rank ?rank)
-          (cfg:sidebar :sidebar/at {?key ?layer})]
+(assert* [(?layer :layer/type :branch :layer/label ?name)
+          (cfg:sidebar :sidebar/layer* {?at ?layer})]
   (_ :todo/create-layer! {:name ?name})
   ({:name ?name} layer/memory ?layer)
   (unless (?layer :layer/rank _))
-  (cfg:sidebar :sidebar/top {:rank ?top})
-  ({:of ?top :with 1} math/sum ?rank)
-  ({:of ?rank :with 1000} math/sum ?place)
-  ({:value ?place} text/from ?number)
-  ({:first "r" :second ?number} text/concatenate ?key))
+  (cfg:sidebar :sidebar/top {:at ?top})
+  ({:member ?layer :after ?top :before ""} dialog/position ?at))
 
-; Lowering a layer trades ranks with the one just below it; raising it,
-; with the one it is just below. The bottom layer is lowered, and the
-; top one raised, by nothing.
-(assert* [(?layer :layer/rank ?theirs) (?other :layer/rank ?mine)
-          (cfg:sidebar :sidebar/at {?here ?other}) (cfg:sidebar :sidebar/at {?there ?layer})]
+; Lowering a layer moves it below the one just below it, between that
+; one and the one below that; raising it moves it above the one just
+; above it. The move takes the layer off every position it was at and
+; places it once. The bottom layer is lowered, and the top one raised,
+; by nothing.
+(assert (cfg:sidebar :sidebar/layer* {?at ?layer})
   (_ :todo/lower-layer! {:layer ?layer})
-  (?layer :layer/rank ?mine)
-  (?layer :layer/below {:layer ?other :rank ?theirs})
-  (cfg:sidebar :sidebar/at {?here ?layer})
-  (cfg:sidebar :sidebar/at {?there ?other}))
-(assert* [(?layer :layer/rank ?theirs) (?other :layer/rank ?mine)
-          (cfg:sidebar :sidebar/at {?here ?other}) (cfg:sidebar :sidebar/at {?there ?layer})]
+  (?layer :layer/below {:layer ?next :at ?hi})
+  (?next :layer/below {:at ?lo})
+  ({:member ?layer :after ?lo :before ?hi} dialog/position ?at))
+(assert (cfg:sidebar :sidebar/layer* {?at ?layer})
+  (_ :todo/lower-layer! {:layer ?layer})
+  (?layer :layer/below {:layer ?next :at ?hi})
+  (unless (?next :layer/below _))
+  ({:member ?layer :after "" :before ?hi} dialog/position ?at))
+(retract (cfg:sidebar :sidebar/layer* {?was ?layer})
+  (_ :todo/lower-layer! {:layer ?layer})
+  (?layer :layer/below _)
+  (cfg:sidebar :sidebar/layer* {?was ?layer}))
+(assert (cfg:sidebar :sidebar/layer* {?at ?layer})
   (_ :todo/raise-layer! {:layer ?layer})
-  (?layer :layer/rank ?mine)
-  (?other :layer/below {:layer ?layer})
-  (?other :layer/rank ?theirs)
-  (cfg:sidebar :sidebar/at {?here ?layer})
-  (cfg:sidebar :sidebar/at {?there ?other}))
+  (?next :layer/below {:layer ?layer})
+  (?next :layer/rank {:at ?lo})
+  (?over :layer/below {:layer ?next})
+  (?over :layer/rank {:at ?hi})
+  ({:member ?layer :after ?lo :before ?hi} dialog/position ?at))
+(assert (cfg:sidebar :sidebar/layer* {?at ?layer})
+  (_ :todo/raise-layer! {:layer ?layer})
+  (?next :layer/below {:layer ?layer})
+  (?next :layer/rank {:at ?lo})
+  (unless (?next :layer/covered _))
+  ({:member ?layer :after ?lo :before ""} dialog/position ?at))
+(retract (cfg:sidebar :sidebar/layer* {?was ?layer})
+  (_ :todo/raise-layer! {:layer ?layer})
+  (?layer :layer/covered _)
+  (cfg:sidebar :sidebar/layer* {?was ?layer}))
 
 (assert (?layer :layer/hidden ?hidden)
   (_ :todo/hide-layer! {:layer ?layer :hidden ?hidden}))
@@ -123,11 +153,27 @@
 
 ; A todo added is a new entity, named by its title and the time it was
 ; added at, the event's `.timeStamp`, so adding one title twice adds two
-; todos; its title is written into the layer edits go to.
+; todos; its title is written into the layer edits go to, and it is
+; placed last in the list.
 (assert (?todo :todo/title ?title :in ?layer)
   (_ :todo/add! {:title ?title :at ?at})
   ({:title ?title :at ?at} entity/from ?todo)
   (cfg:sidebar :sidebar/editing {:layer ?layer}))
+
+; The greatest position of the todo list.
+(concept (cfg:sidebar :todo/last {:at (max ?at)})
+  (cfg:sidebar :todo/item* {?at _}))
+
+(assert (cfg:sidebar :todo/item* {?place ?todo})
+  (_ :todo/add! {:title ?title :at ?at})
+  ({:title ?title :at ?at} entity/from ?todo)
+  (cfg:sidebar :todo/last {:at ?last})
+  ({:member ?todo :after ?last :before ""} dialog/position ?place))
+(assert (cfg:sidebar :todo/item* {?place ?todo})
+  (_ :todo/add! {:title ?title :at ?at})
+  ({:title ?title :at ?at} entity/from ?todo)
+  (unless (cfg:sidebar :todo/last _))
+  ({:member ?todo :after "" :before ""} dialog/position ?place))
 
 ; Renaming a todo writes its title into the layer edits go to; a todo
 ; no layer has a title for yet is added so. Checking one writes its
@@ -144,11 +190,11 @@
 ; so a title from one layer can sit beside a completion from another.
 (concept (?todo :todo/visible-title {:rank (max ?rank) :layer ?layer :title ?title})
   (?layer :layer/visibility {:visible true})
-  (?layer :layer/rank ?rank)
+  (?layer :layer/rank {:at ?rank})
   (?todo :todo/title ?title :in ?layer))
 (concept (?todo :todo/completed {:rank (max ?rank) :layer ?layer :done ?done})
   (?layer :layer/visibility {:visible true})
-  (?layer :layer/rank ?rank)
+  (?layer :layer/rank {:at ?rank})
   (?todo :todo/done ?done :in ?layer))
 
 ; Whether a shown todo is done: as elected, or not done where no shown
@@ -160,23 +206,22 @@
   (unless (?todo :todo/completed _))
   (?done = false))
 
-; The sidebar: every layer, hidden ones too, by rank. Each says whether
-; it is shown, which one edits go to, and moves up or down: a layer is
-; told apart by itself, and stands in the order of its key in the
-; sidebar's keyed collection, so raising or lowering it moves its row,
-; which stays the row it was. Below them, a form names a new layer.
+; The sidebar: every layer, hidden ones too, by position. Each says
+; whether it is shown, which one edits go to, and moves up or down: a
+; layer is told apart by itself, and stands at its position in the
+; sidebar's positional relation, so raising or lowering it moves its
+; row, which stays the row it was. Below them, a form names a new layer.
 (view (cfg:sidebar :todo/sidebar {:html ?html})
   (cfg:sidebar :sidebar/top _)
-  (cfg:sidebar :sidebar/at {?key ?layer})
+  (cfg:sidebar :sidebar/layer* {?at ?layer})
   (?layer :layer/label ?label
-          :layer/rank ?rank
           :layer/visibility {:visible ?visible}
           :layer/editing {:on ?editing})
   (?html = [:aside {:class "layers"}
              [:h2 "Layers"]
              [:p {:class "caption"} "Tick a layer to show it; edits go to the one marked. Higher layers win."]
              [:ol {:class "layer-list"}
-               ... {?key [:li {:class "layer" :data-layer ?layer :data-rank ?rank
+               ... {?at [:li {:class "layer" :data-layer ?layer :data-at ?at
                           :data-visible ?visible :data-editing ?editing}
                       [:input {:type "checkbox" :class "visible" :aria-label "Shown"
                                :checked ?visible
@@ -201,10 +246,11 @@
 ; The todos: each title, typed over to rename it, with the label of the
 ; layer it came from, and whether it is done, which may come from another
 ; layer. A todo is told apart by itself, so a title typed over, or taken
-; from another layer, changes its row in place; the todos stand in the
-; order of their entities. Above them, a form adds one.
+; from another layer, changes its row in place; the todos stand at
+; their positions in the list. Above them, a form adds one.
 (view (cfg:sidebar :todo/list {:html ?html})
   (cfg:sidebar :sidebar/top _)
+  (cfg:sidebar :todo/item* {?at ?todo})
   (?todo :todo/visible-title {:layer ?layer :title ?title})
   (?todo :todo/status {:done ?done})
   (?done boolean/not ?undone)
@@ -219,7 +265,7 @@
                [:input {:name "title" :aria-label "New todo" :placeholder "Add a todo"}]
                [:button {:type "submit"} "Add"]]
              [:ul {:class "todo-list"}
-               ... #{[:li {:class "todo" :data-item ?todo :data-done ?done}
+               ... {?at [:li {:class "todo" :data-item ?todo :data-done ?done}
                       [:input {:type "checkbox" :class "done" :aria-label "Done"
                                :checked ?done
                                :onchange (:todo/check! {:item ?todo :done ?undone})}]

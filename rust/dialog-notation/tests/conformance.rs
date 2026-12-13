@@ -241,53 +241,58 @@ const LAYERED_STEPS: [(&str, &str); 11] = [
 ];
 
 /// The sidebar as the test means it: a layer's row is told apart by the
-/// layer, and stands in the order of its key in the sidebar's keyed
-/// collection.
+/// layer, and stands at its position in the sidebar's positional
+/// relation.
 const SIDEBAR_LEVELS: &[Level] = &[
     root("(cfg:sidebar :sidebar/top _)"),
     ordered(
-        "(cfg:sidebar :sidebar/at {?key ?layer})
-         (?layer :layer/label ?label :layer/rank ?rank
+        "(cfg:sidebar :sidebar/layer* {?at ?layer})
+         (?layer :layer/label ?label
                  :layer/visibility {:visible ?visible} :layer/editing {:on ?editing})",
         &["layer"],
-        &["key"],
+        &["at"],
     ),
 ];
 
 /// The todos as the test means it: a todo's row is told apart by the
-/// todo, whose title, status and label are each one value of it.
+/// todo, whose title, status and label are each one value of it, and
+/// stands at its position in the list.
 const LIST_LEVELS: &[Level] = &[
     root("(cfg:sidebar :sidebar/top _)"),
-    rows(
-        "(?todo :todo/visible-title {:layer ?layer :title ?title})
+    ordered(
+        "(cfg:sidebar :todo/item* {?at ?todo})
+         (?todo :todo/visible-title {:layer ?layer :title ?title})
          (?todo :todo/status {:done ?done})
          (?done boolean/not ?undone)
          (?layer :layer/label ?label)",
         &["todo"],
+        &["at"],
     ),
 ];
 
 /// The page as the test means it: the todos and the sidebar it calls.
 const PAGE_LEVELS: &[Level] = &[
     root("(cfg:sidebar :sidebar/top _)"),
-    rows(
-        "(?todo :todo/visible-title {:layer ?layer :title ?title})
+    ordered(
+        "(cfg:sidebar :todo/item* {?at ?todo})
+         (?todo :todo/visible-title {:layer ?layer :title ?title})
          (?todo :todo/status {:done ?done})
          (?done boolean/not ?undone)
          (?layer :layer/label ?label)",
         &["todo"],
+        &["at"],
     ),
     ordered(
-        "(cfg:sidebar :sidebar/at {?key ?layer})
-         (?layer :layer/label ?label :layer/rank ?rank
+        "(cfg:sidebar :sidebar/layer* {?at ?layer})
+         (?layer :layer/label ?label
                  :layer/visibility {:visible ?visible} :layer/editing {:on ?editing})",
         &["layer"],
-        &["key"],
+        &["at"],
     ),
 ];
 
-/// The sidebar's rows are told apart by their layer and stand in the
-/// order of its key: a reorder moves a row, on the page as in the value.
+/// The sidebar's rows are told apart by their layer and stand at its
+/// position: a reorder moves a row, on the page as in the value.
 #[dialog_common::test]
 async fn it_keeps_the_layered_sidebar_as_its_rule_derives_it() -> Result<()> {
     conforms(
@@ -298,6 +303,51 @@ async fn it_keeps_the_layered_sidebar_as_its_rule_derives_it() -> Result<()> {
         &LAYERED_STEPS,
     )
     .await
+}
+
+/// A reorder of the sidebar, a layer lowered below the one under it, is
+/// one `move` of that layer's row: its entry in the positional relation
+/// takes a new position, which is the row's order and not its identity,
+/// so the row stays the row it was. Its position, shown as `data-at`, is
+/// set in place; no row is inserted or removed, and no other row moves.
+#[dialog_common::test]
+async fn it_moves_one_row_when_a_layer_is_lowered() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let main = repo.branch("main").open().perform(&env).await?;
+    let stack = main.stack().perform(&env).await?;
+    let select = "(select (cfg:sidebar :todo/sidebar {:html ?html}))";
+    let mut kept = Kept::open(stack, LAYERED, select, SIDEBAR_LEVELS, &env)
+        .await?
+        .drawn()?;
+    kept.poll().await?;
+    kept.change(r#"(:todo/create-layer! {:name "draft"})"#)
+        .await?;
+    kept.change(r#"(:todo/create-layer! {:name "review"})"#)
+        .await?;
+    kept.conforms("two layers created").await?;
+    let edits = kept
+        .change("(:todo/lower-layer! {:layer memory:review})")
+        .await?;
+    kept.conforms("review lowered").await?;
+    let moves = edits
+        .iter()
+        .filter(|edit| matches!(edit, Edit::Move { .. }))
+        .count();
+    assert_eq!(moves, 1, "one row moves: {edits:?}");
+    assert!(
+        edits
+            .iter()
+            .all(|edit| matches!(edit, Edit::Move { .. } | Edit::Set { .. })),
+        "nothing is inserted or removed: {edits:?}"
+    );
+    let page = kept.page()?;
+    let (review, draft) = (
+        page.find("memory:review").context("review shown")?,
+        page.find("memory:draft").context("draft shown")?,
+    );
+    assert!(review < draft, "review stands below draft: {page}");
+    Ok(())
 }
 
 /// A todo's title is elected across the shown layers (`:todo/visible-title`,
@@ -686,7 +736,7 @@ impl Oracle {
                 .collect();
             rules.push_str(&format!(
                 "(claim (:oracle/p{at}* any) :app.oracle/p{at})\n\
-                 (rule ({subject} :oracle/p{at}* {{:at true {}}})\n  {reads})\n",
+                 (rule ({subject} :oracle/p{at}* {{:oracle true {}}})\n  {reads})\n",
                 head.join(" "),
             ));
             fields.push(names);
