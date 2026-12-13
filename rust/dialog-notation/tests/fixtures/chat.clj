@@ -171,7 +171,7 @@
   (_ :chat/open {:page ?p :channel ?c}))
 
 ; Paging, held as facts: the window is facts on the page, in `session:`,
-; and a query reads it. A scroll is a command that moves the window, so
+; and a concept and a view read it. A scroll is a command that moves the window, so
 ; it is a write.
 
 ; A scroll moves the window.
@@ -194,14 +194,16 @@
              [:span {:class "chat-author"} ?name]
              [:span {:class "chat-text"} ?x]]))
 
-; ---- Queries ----
+; ---- Concepts of the page ----
 
 ; CHANGED: the old line of a page's window was a query of markup, one
-; row a line; here the rows are records and one page holds them.
+; row a line; here the rows are records, a concept of many a page, and
+; one page holds them.
 
 ; The entries of the channel a page shows that its window holds: each
-; key, who posted it and what it says.
-(query (?p :chat/visible {:key ?k :author ?name :text ?x})
+; key, who posted it and what it says. The window's bounds are facts on
+; the page, in `session:`, which the premises read.
+(concept (?p :chat/visible* {:key ?k :author ?name :text ?x})
   (?p :page/channel ?c :window/from ?lo :window/to ?hi)
   (?c :channel/log {?k ?m})
   (?lo <= ?k)
@@ -211,8 +213,8 @@
 
 ;
 ; CHANGED: the transcript was a query that read `:chat/visible` and
-; bound its markup by `:html/render`. It is a view: a view reads no
-; query, so it reads the window and the log itself.
+; bound its markup by `:html/render`. It is a view that reads the window
+; and the log itself.
 
 ; The channel a page shows, its name and the lines its window holds, in
 ; key order.
@@ -234,9 +236,9 @@
                       [:span {:class "chat-author"} ?author]
                       [:span {:class "chat-text"} ?x]]}]]))
 
-; WAITS: the old fixture's second way to page, sapling's: one query asked
-; once for each segment with that segment's keys as constants,
+; CHANGED: the old fixture's second way to page, sapling's, asked one
+; query once for each segment with that segment's keys as constants,
 ; `(select (chat/span channel:general from: "…" to: "…" is: ?s))`, so a
-; scroll writes nothing. A query of the agreed spelling has no place for
-; a parameter: its head is one relation of one subject, and a member of
-; its record that no premise binds is refused when it is asked.
+; scroll wrote nothing. Bounds the asker supplies, which no premise
+; binds, went with `query` (2026-12-13): a concept's premises bind every
+; member of its record. The window above is how a page is paged.

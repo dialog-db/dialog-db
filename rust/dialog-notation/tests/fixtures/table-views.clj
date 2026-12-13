@@ -5,8 +5,8 @@
 ; them; the directory is of no table, so its subject is a constant, and
 ; it stands once.
 
-; CHANGED: each view was a query whose answer is markup, `(query
-; (table/ui ?t is: ?ui) … (view ?ui …))`, and the page placed the rows by
+; CHANGED: each view was a query whose answer is markup, its head
+; `(table/ui ?t is: ?ui)`, its body `(view ?ui …)`; the page placed the rows by
 ; collecting them, `(table/sheet-row _ is: (distinct ?sheets))`. A view is
 ; now a `view` of a claim of `{:html any}`, and one placing another's
 ; markup reads it and repeats it, `... #{?sheets}`. A handler is written

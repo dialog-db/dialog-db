@@ -226,37 +226,17 @@ async fn it_moves_the_window_the_renderer_keeps_and_stays_live() -> Result<()> {
     Ok(())
 }
 
-/// The bounds are the query's own parameters, given by the one who asks
-/// (spike finding 2, refused until 2026-12-01): a head label the body
-/// only compares is bound by the ask's constant, as any query's is.
-///
-/// CHANGED: the query drew each key as markup, `[:li ?k]`, in the
-/// retired query-view spelling. A view's head takes no parameters (an
-/// agreed query asked with constant bounds is refused,
-/// `tests/chat.rs`, `it_has_no_segment_asked_with_constant_bounds_in_the_agreed_spelling`),
-/// so the query answers the keys themselves.
-#[dialog_common::test]
-async fn it_takes_bounds_as_the_querys_own_parameters() -> Result<()> {
-    let mut notebook = opened().await?;
-    let (span, diagnostics) = notebook
-        .submit(
-            r#"(query (list/span ?l from: ?lo to: ?hi is: ?k)
-                 (xyz.list.item/?k of: ?l is: ?r as: :entity by: :name)
-                 (<= ?lo : ?k)
-                 (< ?k : ?hi))
-               (select (list/span list:todos from: "b" to: "d" is: ?k))"#,
-        )
-        .await?;
-    anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
-    assert_eq!(
-        span,
-        [
-            r#"(list/span list:todos from: "b" is: "b" to: "d")"#,
-            r#"(list/span list:todos from: "b" is: "c" to: "d")"#,
-        ]
-    );
-    Ok(())
-}
+// The bounds were the query's own parameters, given by the one who asks,
+// `(select (list/span list:todos from: "b" to: "d" is: ?k))` answering
+// the keys "b" and "c" (spike finding 2). Parameters no premise binds
+// went with `query` (2026-12-13). Its port, bounds read from the
+// window's `session:` facts, `(concept (?w :list/span* {:key ?k}) (?w
+// :window/list ?l :window/from ?lo :window/to ?hi) (?l :list/item* {?k
+// ?r}) (?lo <= ?k) (?k < ?hi))` asked `(select (window:1 :list/span*
+// {:key ?k}))`, answers nothing: a concept reading a keyed collection
+// that a `deduce` concludes, `(?l :list/item* {?k ?r})`, answers none of
+// its entries, though a select and a view read them. It is left out
+// until a concept reads them.
 
 /// The window kept in the stack's `session:` layer, which never syncs.
 /// The renderer writes its bounds with notation, through the stack: the

@@ -1398,16 +1398,14 @@ const LISTS: &str = r#"
   (claim (:list/item {text entity}) {:the :app.list.item :cardinality :one})
   (claim (:todo/status [:todo :done]) {:the :app.todo/status :cardinality :one})"#;
 
-/// A count is a query's, of the rows its premises match, grouped by its
-/// head. Where it cannot be counted so, in a select, a query whose head
-/// is written in the older spelling, or inside `(unless …)`, it is
-/// refused, never dropped.
+/// A count is a concept's, of the rows its premises match, grouped by
+/// its head. Where it cannot be counted so, in a select or inside
+/// `(unless …)`, it is refused, never dropped.
 #[dialog_common::test]
 fn it_refuses_a_count_it_cannot_count_and_never_drops_one() -> Result<()> {
     for text in [
         "(select (?l :list/item {_ ?t}) (?n count ?t))",
-        "(query (list/size ?l is: ?n) (?l :list/item {_ ?t}) (?n count ?t))",
-        "(query (?l :list/none ?n)
+        "(concept (?l :list/none ?n)
            (?l :list/item {_ ?t})
            (unless (?t :todo/status :done) (?n count ?t)))",
     ] {
@@ -1417,27 +1415,28 @@ fn it_refuses_a_count_it_cannot_count_and_never_drops_one() -> Result<()> {
             "{text}: {refused:?}"
         );
     }
-    // The count of a query of a fact head is counted.
+    // The count a concept gathers in its head is counted, for each list
+    // a read of its entries naming only the list roots.
     let counted = refusals(&format!(
         "{LISTS}
-         (query (?l :list/open ?n)
-           (?l :list/item {{_ ?t}}) (?t :todo/status :todo) (?n count ?t))"
+         (concept (?l :list/open {{:n (count ?t)}})
+           (?l :list/item {{_ _}}) (?l :list/item {{_ ?t}}) (?t :todo/status :todo))"
     ))?;
     assert!(counted.is_empty(), "{counted:?}");
     Ok(())
 }
 
-/// A handler in markup a rule or a query computes as a value is refused
+/// A handler in markup a rule or a concept computes as a value is refused
 /// where it is written, `Error::Handler`, and nothing is installed:
 /// nothing draws such markup, so the handler would never fire. Each
 /// handler there once derived an invocation of its own; a handler is
 /// now held only in a view's markup (`tests/view_shapes.rs`,
 /// `a_handler_in_markup_no_view_holds_is_refused`).
 #[dialog_common::test]
-fn it_refuses_a_handler_in_a_querys_markup() -> Result<()> {
+fn it_refuses_a_handler_in_a_concepts_markup() -> Result<()> {
     let text = format!(
         r#"{GROCERY}
-(query (?item :grocery/pair {{:a ?a :b ?b}})
+(concept (?item :grocery/pair {{:a ?a :b ?b}})
   (?item :grocery/name ?name)
   (?a = [:button {{:onclick (:grocery/toggle {{:item ?item}})}} ?name])
   (?b = [:button {{:onclick (:grocery/toggle {{:item item:9}})}} "nine"]))"#
@@ -1483,7 +1482,8 @@ fn it_refuses_an_unless_that_expands_to_nothing() -> Result<()> {
 
 /// Two reads of a keyed collection's entries at any key, `{_ ?x}`, each
 /// take their own key: one list's entry at "a" and another's at "b" are
-/// a pair.
+/// a pair. A collection holds several entries, so the concept of the
+/// pairs holds several a subject, starred.
 #[dialog_common::test]
 async fn it_reads_two_entries_at_any_key_each_at_its_own() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -1499,30 +1499,30 @@ async fn it_reads_two_entries_at_any_key_each_at_its_own() -> Result<()> {
     assert_eq!(one.len(), 2, "{one:?}");
     notebook
         .submit(
-            "(query (?a :list/pair {:x ?x :y ?y})
+            "(concept (?a :list/pair* {:x ?x :y ?y})
                (?a :list/item {_ ?x})
                (?b :list/item {_ ?y})
                (?b = list:2))",
         )
         .await?;
     let (rows, _) = notebook
-        .submit("(select (?a :list/pair {:x ?x :y ?y}))")
+        .submit("(select (?a :list/pair* {:x ?x :y ?y}))")
         .await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
     Ok(())
 }
 
-/// The record a query of a record answers is held in a variable no
-/// variable of the query can be: one named `?record-1` by the author is
-/// the author's.
+/// The record a concept of a record answers is held in a variable no
+/// variable of the concept can be: one named `?record-1` by the author
+/// is the author's.
 #[dialog_common::test]
-async fn it_keeps_a_queries_record_apart_from_the_authors_variables() -> Result<()> {
+async fn it_keeps_a_concepts_record_apart_from_the_authors_variables() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(GROCERY).await?;
     notebook
         .submit(
             r#"(item:1 :grocery/name "milk")
-               (query (?i :grocery/card {:name ?n :other ?record-1})
+               (concept (?i :grocery/card {:name ?n :other ?record-1})
                  (?i :grocery/name ?n)
                  (?record-1 = "x"))"#,
         )
@@ -1575,9 +1575,9 @@ fn it_spells_a_type_check_of_every_type_word_for_the_engine() -> Result<()> {
     Ok(())
 }
 
-/// A form `check_forms` refuses declares nothing: a query refused after
-/// its head was declared leaves no query of that name for the next
-/// document.
+/// A form `check_forms` refuses declares nothing: a concept refused
+/// after its head was declared leaves no concept of that name for the
+/// next document.
 #[dialog_common::test]
 fn it_keeps_no_declaration_of_a_form_check_forms_refuses() -> Result<()> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
@@ -1589,7 +1589,7 @@ fn it_keeps_no_declaration_of_a_form_check_forms_refuses() -> Result<()> {
         .join("\n");
     let checked = dialog_notation::check_forms(
         &mut analyzer,
-        &format!("{claims}\n(query (?x :my/q ?y) (?x :grocery/name ?y) (nope ?x))"),
+        &format!("{claims}\n(concept (?x :my/q ?y) (?x :grocery/name ?y) (nope ?x))"),
     );
     assert!(
         checked.refusals().next().is_some(),

@@ -4,8 +4,8 @@
 ; after core.clj and notebook.clj. Three views make the page; a notebook
 ; with no block shows its whole page.
 
-; CHANGED: each view was a query whose answer is markup, `(query
-; (notebook/ui ?n is: ?ui) … (view ?ui …))`, and a view placed another's
+; CHANGED: each view was a query whose answer is markup, its head
+; `(notebook/ui ?n is: ?ui)`, its body `(view ?ui …)`; a view placed another's
 ; markup by collecting it, `(notebook/block-row _ notebook: ?n is:
 ; (distinct ?rows))`. A view is now a `view` of a claim of `{:html any}`, and one
 ; placing another's markup reads it and repeats it, `... #{?row}`.

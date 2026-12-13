@@ -452,7 +452,7 @@ const PING: &str = r#"
 (view (?x :demo/button {:html ?view})
   (?x :demo/go ?n)
   (?view = [:button {:onclick (:demo/ping {:n ?n})}]))
-(query (?x :demo/expected ?e)
+(concept (?x :demo/expected ?e)
   (?x :demo/go ?n)
   ({:relation :demo.test/ping :payload {:n ?n}} entity/from ?e))"#;
 
@@ -495,7 +495,7 @@ async fn it_receives_one_invocation_from_data_a_rule_and_a_handler() -> Result<(
     // The engine derives the same entity from the relation and payload.
     assert_eq!(
         rows(&mut notebook, "(select (?x :demo/expected ?e))").await?,
-        [format!("(demo/expected x:1 is: {invocation})")]
+        [format!("(concept.demo x:1 expected: {invocation})")]
     );
     // From a handler: the button drawn on a page, clicked, posts the
     // command of the same payload, which sent is the same invocation.
@@ -1008,24 +1008,22 @@ async fn it_sends_a_payload_bound_whole() -> Result<()> {
         ]
     );
     // The invocation is the one the send written member by member is: a
-    // record is one value however it is spelled.
+    // record is one value however it is spelled. A request holds several
+    // payloads, so the concepts of their invocations are starred.
     notebook
         .submit(
-            "(query (?r :grocery/whole ?e)
+            "(concept (?r :grocery/whole* ?e)
                (?r :grocery/request* ?p)
                ({:relation :demo.grocery/toggle :payload ?p} entity/from ?e))
-             (query (?r :grocery/written ?e)
+             (concept (?r :grocery/written* ?e)
                (?r :grocery/request* _)
                ({:relation :demo.grocery/toggle :payload {:item item:1}} entity/from ?e))",
         )
         .await?;
-    let whole = rows(&mut notebook, "(select (?r :grocery/whole ?e))").await?;
-    let written = rows(&mut notebook, "(select (?r :grocery/written ?e))").await?;
+    let whole = rows(&mut notebook, "(select (?r :grocery/whole* ?e))").await?;
+    let written = rows(&mut notebook, "(select (?r :grocery/written* ?e))").await?;
     assert_eq!(whole.len(), 1, "{whole:?}");
-    assert_eq!(
-        whole[0].replace("grocery/whole", "grocery/written"),
-        written[0]
-    );
+    assert_eq!(whole[0].replace("whole:", "written:"), written[0]);
     Ok(())
 }
 
@@ -1044,10 +1042,10 @@ const SCHEDULE: &str = r#"
   (?todo :todo/due (option ?due)))
 (assert (?todo :todo/scheduled* ?task)
   (?task :todo/schedule {:todo ?todo}))
-(query (?todo :todo/dated-schedule ?task)
+(concept (?todo :todo/dated-schedule ?task)
   (?todo :todo/title _)
   ({:relation :app.todo/schedule :payload {:todo ?todo :due "monday"}} entity/from ?task))
-(query (?todo :todo/undated-schedule ?task)
+(concept (?todo :todo/undated-schedule ?task)
   (?todo :todo/title _)
   ({:relation :app.todo/schedule :payload {:todo ?todo}} entity/from ?task))"#;
 
