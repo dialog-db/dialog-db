@@ -238,6 +238,77 @@ impl Layered<'_> {
         Ok(query)
     }
 
+    /// The query of `layer` as [`query_keyed`](Self::query_keyed) makes
+    /// it, a rule over its conditions and a select of what the rule
+    /// derives: read through the rule, its rows are a derivation of the
+    /// layer's own, apart from the premises a level folds
+    /// ([`keyed_level_query`](super::lower::keyed_level_query)). Read a
+    /// row with [`row`](Self::row).
+    #[cfg(feature = "inspect")]
+    pub fn query(
+        &self,
+        layer: usize,
+        entity: Option<&Value>,
+        keyed: &BTreeSet<String>,
+    ) -> Result<Query, Error> {
+        self.query_keyed(layer, entity, keyed)
+    }
+
+    /// A match of `query`, the query of `layer` ([`query`](Self::query)),
+    /// as the entity the row is reported under and each column of the
+    /// layer's row by its variable's name. An optional column the match
+    /// holds absent is no entry; any other a match leaves out, and a row
+    /// record that is no record, are errors.
+    #[cfg(feature = "inspect")]
+    pub fn row(
+        &self,
+        layer: usize,
+        query: &Query,
+        conclusion: &dialog_query::ConceptConclusion,
+        entity: Option<&Value>,
+    ) -> Result<(Option<Value>, BTreeMap<String, Value>), Error> {
+        let values = query.values(conclusion)?;
+        let names = self.columns(layer, entity.is_some())?;
+        let record = match values.get(ROW_FIELD) {
+            Some(record) => Some(crate::data::entries(record)?.ok_or_else(|| {
+                Error::Refused(format!(
+                    "a row reported as one record is {record:?}, which is no record"
+                ))
+            })?),
+            None => None,
+        };
+        let optional = self.optional(layer);
+        let mut row = BTreeMap::new();
+        for (at, name) in names.iter().enumerate() {
+            let label = format!("c{at}");
+            let value = match &record {
+                Some(record) => crate::data::field(record, &label)
+                    .cloned()
+                    .or_else(|| values.get(&label).cloned()),
+                None => values.get(&label).cloned(),
+            };
+            match value {
+                Some(value) => {
+                    row.insert(name.clone(), value);
+                }
+                None if optional.contains(name) => {}
+                None => {
+                    return Err(Error::Refused(format!(
+                        "a match of layer {layer} binds no {name}"
+                    )));
+                }
+            }
+        }
+        let about = match query.row(conclusion)? {
+            Syntax::Application(_, operand) => match operand.items.first() {
+                Some(Syntax::Constant(value)) => Some(value.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        Ok((about, row))
+    }
+
     /// The variables of layer `layer`'s row that only optional fields of
     /// its conditions bind: a row may have them absent.
     pub(crate) fn optional(&self, layer: usize) -> BTreeSet<String> {
