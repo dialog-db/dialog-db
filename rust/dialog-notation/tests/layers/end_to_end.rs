@@ -16,11 +16,11 @@ use dialog_html::wire::{WireHost, WireOp};
 use dialog_html::{Binding, Fired, HtmlMount, HtmlNode, StringHost};
 use dialog_notation::apply::Writer;
 use dialog_notation::live::Live;
+use dialog_notation::live::Standing;
 use dialog_notation::view::mount::Mount;
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::Subscription;
-use dialog_notation::{Analyzer, Checked, Query, Step, answer, check, stage};
-use dialog_query::concept::query::ConceptQuery;
+use dialog_notation::{Analyzer, Checked, Step, Syntax, answer, check, stage};
 use dialog_repository::{Branch, CommitError, Revision, Stack};
 
 /// The claims every case reads, and the document's durable layer,
@@ -95,7 +95,7 @@ impl<'a, E: Writer> Layered<'a, E> {
     }
 
     /// The one select `text` holds, kept standing on the stack.
-    fn kept(&mut self, text: &str) -> Result<Kept> {
+    fn kept(&mut self, text: &str) -> Result<Standing> {
         let checked = checked(&mut self.analyzer, text)?;
         let query = checked
             .steps()
@@ -105,15 +105,7 @@ impl<'a, E: Writer> Layered<'a, E> {
                 _ => None,
             })
             .ok_or_else(|| anyhow::anyhow!("{text} holds no select"))?;
-        let mut watched = self.stack.subscription(query.select.clone());
-        if let Some(rule) = &query.rule {
-            watched = watched.with(rule);
-        }
-        Ok(Kept {
-            query,
-            watched,
-            polled: false,
-        })
+        Ok(self.live().standing(query)?)
     }
 
     /// The one view `text` selects, as the subscription of its shape.
@@ -156,33 +148,14 @@ fn rows(answers: dialog_notation::Answers) -> Result<Vec<String>> {
     Ok(rows)
 }
 
-/// A select kept standing on the stack: the query it compiles to, the
-/// stack's subscription of it, and whether it was polled yet.
-struct Kept {
-    query: Query,
-    watched: dialog_repository::Subscription<ConceptQuery>,
-    polled: bool,
-}
-
-impl Kept {
-    /// The answers after a poll, as text, sorted: all of them on the
-    /// first poll, and after it `None` where no answer came or went.
-    async fn poll<E: Writer>(&mut self, operator: &E) -> Result<Option<Vec<String>>> {
-        let moved = self.watched.poll(operator).await?;
-        let first = !std::mem::replace(&mut self.polled, true);
-        match moved {
-            Some(delta) if first || !delta.is_empty() => {}
-            _ => return Ok(None),
-        }
-        let mut said = self
-            .watched
-            .results()
-            .iter()
-            .map(|row| Ok(self.query.row(row)?.to_string()))
-            .collect::<Result<Vec<String>>>()?;
+/// The answers a standing select gives, as text, sorted; `None` when
+/// nothing moved.
+fn said(answers: Option<Vec<Syntax>>) -> Option<Vec<String>> {
+    answers.map(|answers| {
+        let mut said: Vec<String> = answers.iter().map(ToString::to_string).collect();
         said.sort();
-        Ok(Some(said))
-    }
+        said
+    })
 }
 
 /// A select of `xyz.note/text` in `layer`.
@@ -519,13 +492,13 @@ async fn keeps_a_selection_of_a_layer_live<E: Writer>(branch: &Branch, operator:
     let mut layered = Layered::open(branch, operator, IN_A).await?;
     let mut standing = layered.kept(IN_A_SELECT)?;
     assert_eq!(
-        standing.poll(operator).await?,
+        said(standing.poll(operator).await?),
         Some(Vec::new()),
         "nothing yet"
     );
     layered.write(&text_into("session:a", "n:1", "hi")).await?;
     assert_eq!(
-        standing.poll(operator).await?,
+        said(standing.poll(operator).await?),
         Some(vec![in_a_row("n:1", "hi")]),
         "the write into session:a is delivered"
     );
@@ -533,7 +506,7 @@ async fn keeps_a_selection_of_a_layer_live<E: Writer>(branch: &Branch, operator:
         .write(&text_into("session:b", "n:2", "elsewhere"))
         .await?;
     assert_eq!(
-        standing.poll(operator).await?,
+        said(standing.poll(operator).await?),
         None,
         "a write into session:b moves nothing"
     );
@@ -541,7 +514,7 @@ async fn keeps_a_selection_of_a_layer_live<E: Writer>(branch: &Branch, operator:
         .write(&text_out_of("session:a", "n:1", "hi"))
         .await?;
     assert_eq!(
-        standing.poll(operator).await?,
+        said(standing.poll(operator).await?),
         Some(Vec::new()),
         "the retraction is delivered"
     );
@@ -641,12 +614,12 @@ async fn follows_the_layer_a_row_names_live<E: Writer>(
     layered.write(&pick("session:a")).await?;
     let mut standing = layered.kept(PICKED_SELECT)?;
     assert_eq!(
-        standing.poll(operator).await?,
+        said(standing.poll(operator).await?),
         Some(vec![r#"(concept.note n:1 picks: "in a")"#.to_string()])
     );
     layered.write(&pick("session:b")).await?;
     assert_eq!(
-        standing.poll(operator).await?,
+        said(standing.poll(operator).await?),
         Some(vec![r#"(concept.note n:2 picks: "in b")"#.to_string()]),
         "the row pointed at session:b, the selection reads session:b"
     );

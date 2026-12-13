@@ -200,6 +200,25 @@ impl Notebook {
         Ok((report, applied.diagnostics))
     }
 
+    /// The select `text` of facts or of a concept, checked by what was
+    /// submitted so far, as the query [`Live`](dialog_notation::live::Live)
+    /// keeps standing or asks once.
+    #[allow(dead_code)]
+    pub fn select(&mut self, text: &str) -> Result<dialog_notation::Query> {
+        let checked = check(&mut self.analyzer.clone(), text);
+        if let Some(refused) = checked.refusals().next() {
+            anyhow::bail!("{}", refused.message);
+        }
+        checked
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                dialog_notation::Step::Query(query) => Some((**query).clone()),
+                _ => None,
+            })
+            .ok_or_else(|| anyhow::anyhow!("not a select of facts or a concept: {text}"))
+    }
+
     /// The select `text` of a view, checked by what was submitted so far,
     /// kept on the branch as its subscription and drawn on `host`, a page
     /// holding nothing until its first [`frame`](Self::frame).

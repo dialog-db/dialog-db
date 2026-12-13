@@ -12,6 +12,7 @@
 
 use anyhow::Result;
 use dialog_corpus::{Composite, Value};
+use dialog_notation::live::Live;
 use dialog_notation::phase::Rules;
 use dialog_notation::supplied::supply;
 use dialog_notation::{
@@ -338,6 +339,32 @@ async fn it_answers_a_select_asking_read_through_its_premises() -> Result<()> {
     );
     let rows = premised::agree(&notebook.branch, &query, &notebook.operator).await?;
     assert_eq!(rows, 2, "a row for each of the cell's two forms");
+    Ok(())
+}
+
+/// A select asking `syntax/read`, kept standing, answers again as a
+/// cell's text is edited: a form written goes, a form added comes.
+#[dialog_common::test]
+async fn it_keeps_what_read_reads_current_as_a_text_is_edited() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.write("x:1", "(a ?x)").await?;
+    let live = Live::new(notebook.branch.clone());
+    let mut standing = live.standing(notebook.query(PLACES)?)?;
+    let first = standing.poll(&notebook.operator).await?.unwrap_or_default();
+    let first: Vec<String> = first.iter().map(ToString::to_string).collect();
+    assert_eq!(first, vec!["(cell/places x:1 is: 0)"]);
+
+    notebook.write("x:1", "(a ?x) (b ?y)").await?;
+    let edited = standing
+        .poll(&notebook.operator)
+        .await?
+        .expect("the edit moved what is read");
+    let mut edited: Vec<String> = edited.iter().map(ToString::to_string).collect();
+    edited.sort();
+    assert_eq!(
+        edited,
+        vec!["(cell/places x:1 is: 0)", "(cell/places x:1 is: 1)"]
+    );
     Ok(())
 }
 

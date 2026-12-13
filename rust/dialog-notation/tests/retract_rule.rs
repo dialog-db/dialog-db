@@ -346,6 +346,51 @@ async fn it_moves_a_watched_view_over_a_retracted_rule() -> Result<()> {
     Ok(())
 }
 
+/// A select kept standing over what a deductive rule derives moves when
+/// the rule is retracted: its rows go.
+#[dialog_common::test]
+async fn it_moves_a_standing_selection_over_a_retracted_rule() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut analyzer = installed(&branch, &operator, DEDUCE).await?;
+    submit(
+        &mut analyzer,
+        &branch,
+        &operator,
+        r#"(assert (todo todo:1 title: "milk"))"#,
+    )
+    .await?;
+    let checked = check(&mut analyzer.clone(), "(select (todo/loud ?t title: ?x))");
+    let query = checked
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Query(query) => Some((**query).clone()),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow::anyhow!("no select: {:?}", checked.diagnostics()))?;
+    let live = Live::new(branch.clone());
+    let mut standing = live.standing(query)?;
+    let first = standing.poll(&operator).await?.unwrap_or_default();
+    assert_eq!(
+        first.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        [r#"(xyz.todo.loud todo:1 title: "milk")"#]
+    );
+
+    let rule = rule_of(&mut analyzer, &branch, &operator, "derives").await?;
+    submit(
+        &mut analyzer,
+        &branch,
+        &operator,
+        &format!("(retract {rule})"),
+    )
+    .await?;
+    let moved = standing.poll(&operator).await?;
+    assert_eq!(moved, Some(Vec::new()), "the selection moves to no rows");
+    Ok(())
+}
+
 /// A branch that pulled a live rule, and then pulls its retraction,
 /// stops deriving: the retraction syncs as any change does. The second
 /// replica is a second branch of the repository, pulling from the first

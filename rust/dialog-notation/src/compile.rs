@@ -1098,6 +1098,23 @@ pub(crate) fn compiled_with(
     shapes: &crate::phase::compile::Shapes,
     functional: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<Step>, Error> {
+    // What is said of what a step reads is said by the names the form
+    // was written with, as [`compile`] gives them.
+    let names = crate::syntax::derived_names(form);
+    let mut steps = compiled_under(form, shapes, functional)?;
+    for step in &mut steps {
+        step.name_reads(&names);
+    }
+    Ok(steps)
+}
+
+/// [`compiled_with`], before each query is given the names its form
+/// wrote.
+fn compiled_under(
+    form: &Syntax,
+    shapes: &crate::phase::compile::Shapes,
+    functional: &std::collections::BTreeSet<String>,
+) -> Result<Vec<Step>, Error> {
     // A primitive `deduce` or `induce`, the form the way down gives and
     // one a document may write, is compiled by the phase that compiles
     // the primitive forms.
