@@ -2,11 +2,11 @@
 //!
 //! A toggle is an inductive rule: a command names an item, and the rule
 //! asserts the item's `done` negated. Its command premise reads the
-//! command in `control:`, where a dispatched claim lands, in `memory:`,
+//! command in `channel:`, where a dispatched claim lands, in `memory:`,
 //! or in any layer. Before the layer was part of a rule's identity the
-//! three spellings shared one entity, so installing the `control:` and
+//! three spellings shared one entity, so installing the `channel:` and
 //! the `memory:` reader on one branch stored two bodies under it, and a
-//! command flipped nothing. Here each is its own rule, the `control:`
+//! command flipped nothing. Here each is its own rule, the `channel:`
 //! reader fires beside the other, and `Branch::upgrade_rules` splits two
 //! bodies an earlier release stored under one entity into their own.
 //! Run on the volatile and the filesystem providers.
@@ -204,15 +204,15 @@ async fn three_spellings_scenario<S: PeerSpace>(
 ) -> Result<()> {
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
-    let control = toggle(Some("control:"))?;
+    let channel = toggle(Some("channel:"))?;
     let any = toggle(None)?;
     let memory = toggle(Some("memory:"))?;
-    let entities = [control.this(), any.this(), memory.this()];
-    assert_ne!(entities[0], entities[1], "control: and any layer");
-    assert_ne!(entities[0], entities[2], "control: and memory:");
+    let entities = [channel.this(), any.this(), memory.this()];
+    assert_ne!(entities[0], entities[1], "channel: and any layer");
+    assert_ne!(entities[0], entities[2], "channel: and memory:");
     assert_ne!(entities[1], entities[2], "any layer and memory:");
-    install(&branch, session, &[&control, &any, &memory]).await?;
-    for rule in [&control, &any, &memory] {
+    install(&branch, session, &[&channel, &any, &memory]).await?;
+    for rule in [&channel, &any, &memory] {
         assert_eq!(
             sources(&repo, session, &rule.this()).await?,
             vec![Value::Bytes(rule.encode())],
@@ -223,9 +223,9 @@ async fn three_spellings_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// With the `control:` reader and the `memory:` reader installed on one
+/// With the `channel:` reader and the `memory:` reader installed on one
 /// branch, each keeps its own body, and a command, which lands in
-/// `control:`, is read by the `control:` reader: it flips the item, and
+/// `channel:`, is read by the `channel:` reader: it flips the item, and
 /// the next command flips it back.
 async fn two_readers_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
@@ -233,10 +233,10 @@ async fn two_readers_scenario<S: PeerSpace>(
 ) -> Result<()> {
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
-    let control = toggle(Some("control:"))?;
+    let channel = toggle(Some("channel:"))?;
     let memory = toggle(Some("memory:"))?;
-    install(&branch, session, &[&control, &memory]).await?;
-    for rule in [&control, &memory] {
+    install(&branch, session, &[&channel, &memory]).await?;
+    for rule in [&channel, &memory] {
         assert_eq!(
             sources(&repo, session, &rule.this()).await?,
             vec![Value::Bytes(rule.encode())],
@@ -252,7 +252,7 @@ async fn two_readers_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// The `control:` reader and the `memory:` reader as the release before
+/// The `channel:` reader and the `memory:` reader as the release before
 /// this one stored them: both under the one entity it gave them, the
 /// entity of the reader of any layer, with every rule fact a current
 /// install writes, which holds nothing of the entity. With `beside`, the
@@ -268,11 +268,11 @@ async fn upgraded_scenario<S: PeerSpace>(
     peer: &Peer<S>,
     beside: bool,
 ) -> Result<()> {
-    let control = toggle(Some("control:"))?;
+    let channel = toggle(Some("channel:"))?;
     let memory = toggle(Some("memory:"))?;
     let any = toggle(None)?;
     let shared = any.this();
-    let mut stored = vec![&control, &memory];
+    let mut stored = vec![&channel, &memory];
     if beside {
         stored.push(&any);
     }
@@ -319,7 +319,7 @@ async fn upgraded_scenario<S: PeerSpace>(
     }
 
     let upgraded = branch.upgrade_rules().perform(session).await?;
-    for rule in [&control, &memory] {
+    for rule in [&channel, &memory] {
         assert!(
             upgraded
                 .reinstalled
@@ -365,37 +365,39 @@ async fn upgraded_scenario<S: PeerSpace>(
 }
 
 /// The reader of any layer under its own entity, where it belongs, and
-/// beside it two bodies of the `control:` reader, in the current format
-/// and in the format 4 the previous release wrote it in (captured at
-/// 2667910a; relabelling a format 6 body as an earlier format, as this
-/// test did before writes, gives bytes no release reads), as a replica
-/// on the release before this one could hold them. One `upgrade_rules` run withdraws both bodies of the
-/// `control:` reader from the entity and stores it under its identity,
+/// beside it two bodies of the `channel:` reader: in the current format,
+/// and as the `control:` reader in the format 4 the previous release
+/// wrote it in (captured at 2667910a; relabelling a format 6 body as an
+/// earlier format gives bytes no release reads), which the upgrade
+/// renames, as a replica on the release before this one could hold
+/// them. One `upgrade_rules` run withdraws both bodies of the
+/// `channel:` reader from the entity and stores it under its identity,
 /// so the entity holds the reader of any layer alone and it fires; a
 /// second run finds nothing.
 async fn two_bodies_beside_a_kept_rule_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
-    let control = toggle(Some("control:"))?;
+    let channel = toggle(Some("channel:"))?;
     let any = toggle(None)?;
     let shared = any.this();
+    let control = toggle(Some("control:"))?;
     let earlier = super::rule_writes_migration_tests::control_toggle_before();
     assert_eq!(format_of(&earlier), Some(4), "the earlier body is format 4");
-    assert_ne!(earlier, control.encode(), "two bodies of one rule");
+    assert_ne!(earlier, channel.encode(), "two bodies of one rule");
     assert_eq!(
         InductiveRule::decode(&earlier)
             .map_err(anyhow::Error::msg)?
             .this(),
         control.this(),
-        "the earlier body decodes to the rule"
+        "the earlier body decodes to the control: reader"
     );
 
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
     install(&branch, session, &[&any]).await?;
     let mut changes = Changes::new();
-    for body in [control.encode(), earlier] {
+    for body in [channel.encode(), earlier] {
         AttributeStatement {
             the: Relation::from(source_attr()),
             of: shared.clone(),
@@ -411,7 +413,7 @@ async fn two_bodies_beside_a_kept_rule_scenario<S: PeerSpace>(
     let upgraded = branch.upgrade_rules().perform(session).await?;
     assert_eq!(
         upgraded.reinstalled,
-        vec![(shared.clone(), control.this())],
+        vec![(shared.clone(), channel.this())],
         "{upgraded:?}"
     );
     assert_eq!(
@@ -420,9 +422,9 @@ async fn two_bodies_beside_a_kept_rule_scenario<S: PeerSpace>(
         "the reader of any layer keeps its body, and only it"
     );
     assert_eq!(
-        sources(&repo, session, &control.this()).await?,
-        vec![Value::Bytes(control.encode())],
-        "the control: reader under its identity, in the current format"
+        sources(&repo, session, &channel.this()).await?,
+        vec![Value::Bytes(channel.encode())],
+        "the channel: reader under its identity, in the current format"
     );
     assert_eq!(
         toggled(&branch, session).await?,
@@ -1073,7 +1075,7 @@ async fn hinted_scenario<S: PeerSpace>(
     let rule = hinted(hint)?;
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
-    let (own, control) = (crate::session_layer(), crate::control_layer());
+    let (own, channel) = (crate::session_layer(), crate::channel_layer());
     let (here, there) = (Entity::new()?, Entity::new()?);
     let signal = Entity::new()?;
     let named = |layer: &Entity| match hint {
@@ -1081,7 +1083,7 @@ async fn hinted_scenario<S: PeerSpace>(
         Hint::Itself => (layer.clone(), signal.clone()),
     };
     let mut transaction = branch.transaction();
-    for (thing, layer) in [(&here, &own), (&there, &control)] {
+    for (thing, layer) in [(&here, &own), (&there, &channel)] {
         let (hinted, marked) = named(layer);
         transaction = transaction
             .assert(ping("cmd/hint", thing, &hinted))
@@ -1115,7 +1117,7 @@ async fn hinted_scenario<S: PeerSpace>(
         for (layer, expected) in [
             (None, both.clone()),
             (Some(&own), vec![here.clone()]),
-            (Some(&control), vec![there.clone()]),
+            (Some(&channel), vec![there.clone()]),
         ] {
             assert_eq!(
                 hinted_in(&stack, session, layer, laid).await?,
@@ -1246,7 +1248,7 @@ async fn twice_headed_scenario<S: PeerSpace>(
         [Some("session:"), None],
         [None, Some("session:")],
         [Some("session:"), Some("session:")],
-        [Some("control:"), None],
+        [Some("channel:"), None],
     ] {
         for names in [["x", "u"], ["q", "a"]] {
             let descriptor = twice_headed(layers, names)?;
@@ -1388,7 +1390,7 @@ async fn it_stores_each_layer_a_rule_reads_as_its_own_rule_on_a_volatile_branch(
 }
 
 #[dialog_common::test]
-async fn it_fires_a_control_reader_beside_a_memory_reader_on_a_volatile_branch() -> Result<()> {
+async fn it_fires_a_channel_reader_beside_a_memory_reader_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     two_readers_scenario(&session, &peer).await
 }
@@ -1420,11 +1422,11 @@ async fn it_stores_each_layer_a_rule_reads_as_its_own_rule_on_a_filesystem_branc
 }
 
 /// Native only, as above; the web run of
-/// `it_fires_a_control_reader_beside_a_memory_reader_on_a_volatile_branch`
+/// `it_fires_a_channel_reader_beside_a_memory_reader_on_a_volatile_branch`
 /// pins the same scenario there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_fires_a_control_reader_beside_a_memory_reader_on_a_filesystem_branch() -> Result<()> {
+async fn it_fires_a_channel_reader_beside_a_memory_reader_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     two_readers_scenario(&session, &peer).await

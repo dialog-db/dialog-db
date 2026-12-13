@@ -36,13 +36,13 @@ const TODO: &str = r#"
       (xyz.todo/list of: ?t is: ?l as: :entity cardinality: :one) (xyz.todo/text of: ?t is: ?x as: :text cardinality: :one) (xyz.todo/state of: ?t is: ?s as: :entity cardinality: :one))
 
     ; Adding a to-do, and completing one: commands, a concept each
-    ; whose head names no entity, its lines on the control layer.
+    ; whose head names no entity, its lines on the channel.
     (concept (todo/add todo: ?t list: ?l text: ?x)
-      (xyz.todo.add/todo of: ?c is: ?t as: :entity in: :control cardinality: :many)
-      (xyz.todo.add/list of: ?c is: ?l as: :entity in: :control cardinality: :many)
-      (xyz.todo.add/text of: ?c is: ?x as: :text in: :control cardinality: :many))
+      (xyz.todo.add/todo of: ?c is: ?t as: :entity in: :channel cardinality: :many)
+      (xyz.todo.add/list of: ?c is: ?l as: :entity in: :channel cardinality: :many)
+      (xyz.todo.add/text of: ?c is: ?x as: :text in: :channel cardinality: :many))
     (concept (todo/complete todo: ?t)
-      (xyz.todo.complete/todo of: ?c is: ?t as: :entity in: :control cardinality: :many))
+      (xyz.todo.complete/todo of: ?c is: ?t as: :entity in: :channel cardinality: :many))
 
     ; Adding a to-do opens it.
     (rule (assert (todo ?t list: ?l text: ?x state: :open))
@@ -115,9 +115,9 @@ async fn it_runs_a_document_whose_uses_stand_above_its_declarations() -> Result<
                  (todo/add todo: ?t list: ?l text: ?x))
                (select (xyz.todo/text of: ?t is: ?x cardinality: :one))
                (concept (todo/add todo: ?t list: ?l text: ?x)
-                 (xyz.todo.add/todo of: ?c is: ?t as: :entity in: :control cardinality: :many)
-                 (xyz.todo.add/list of: ?c is: ?l as: :entity in: :control cardinality: :many)
-                 (xyz.todo.add/text of: ?c is: ?x as: :text in: :control cardinality: :many))
+                 (xyz.todo.add/todo of: ?c is: ?t as: :entity in: :channel cardinality: :many)
+                 (xyz.todo.add/list of: ?c is: ?l as: :entity in: :channel cardinality: :many)
+                 (xyz.todo.add/text of: ?c is: ?x as: :text in: :channel cardinality: :many))
                (concept (todo ?t list: ?l text: ?x state: ?s)
                  (xyz.todo/list of: ?t is: ?l as: :entity cardinality: :one)
                  (xyz.todo/text of: ?t is: ?x as: :text cardinality: :one)
@@ -159,8 +159,8 @@ async fn it_makes_an_entity_with_id_in_a_rule() -> Result<()> {
                  (xyz.todo/text of: ?t is: ?x as: :text cardinality: :one)
                  (xyz.todo/state of: ?t is: ?s as: [:open :done] cardinality: :one))
                (concept (todo/add list: ?l text: ?x)
-                 (xyz.todo.add/list of: ?c is: ?l as: :entity in: :control cardinality: :many)
-                 (xyz.todo.add/text of: ?c is: ?x as: :text in: :control cardinality: :many))
+                 (xyz.todo.add/list of: ?c is: ?l as: :entity in: :channel cardinality: :many)
+                 (xyz.todo.add/text of: ?c is: ?x as: :text in: :channel cardinality: :many))
                (rule (assert (todo ?t list: ?l text: ?x state: :open))
                  (todo/add list: ?l text: ?x)
                  (id ?t list: ?l text: ?x))"#,
@@ -332,9 +332,9 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
     notebook
         .submit(
             r#"(concept (block/place subject: ?b notebook: ?n key: ?k)
-                 (xyz.block.place/subject of: ?c is: ?b as: :entity in: :control cardinality: :many)
-                 (xyz.block.place/notebook of: ?c is: ?n as: :entity in: :control cardinality: :many)
-                 (xyz.block.place/key of: ?c is: ?k as: :text in: :control cardinality: :many))
+                 (xyz.block.place/subject of: ?c is: ?b as: :entity in: :channel cardinality: :many)
+                 (xyz.block.place/notebook of: ?c is: ?n as: :entity in: :channel cardinality: :many)
+                 (xyz.block.place/key of: ?c is: ?k as: :text in: :channel cardinality: :many))
                (rule (assert (notebook-entry ?n key: ?k block: ?b))
                  (block/place subject: ?b notebook: ?n key: ?k))
                (rule (retract (notebook-entry ?n key: ?old block: ?b))
@@ -454,7 +454,7 @@ async fn it_writes_once_what_its_premises_match() -> Result<()> {
     let command = notebook
         .submit(
             r#"(concept (todo/ping todo: ?t)
-                 (xyz.todo.ping/todo of: ?c is: ?t as: :entity in: :control cardinality: :many))
+                 (xyz.todo.ping/todo of: ?c is: ?t as: :entity in: :channel cardinality: :many))
                (assert (todo/ping todo: ?t) (todo ?t text: "Buy milk" ...))"#,
         )
         .await;
@@ -566,10 +566,10 @@ async fn it_places_an_entry_between_two_with_dialog_position() -> Result<()> {
         .submit(&format!(
             r#"{COLLECTIONS}
                (concept (block/insert block: ?x notebook: ?b after: ?lo before: ?hi)
-                 (xyz.block.insert/block of: ?c is: ?x as: :entity in: :control cardinality: :many)
-                 (xyz.block.insert/notebook of: ?c is: ?b as: :entity in: :control cardinality: :many)
-                 (xyz.block.insert/after of: ?c is: ?lo as: :text in: :control cardinality: :many)
-                 (xyz.block.insert/before of: ?c is: ?hi as: :text in: :control cardinality: :many))
+                 (xyz.block.insert/block of: ?c is: ?x as: :entity in: :channel cardinality: :many)
+                 (xyz.block.insert/notebook of: ?c is: ?b as: :entity in: :channel cardinality: :many)
+                 (xyz.block.insert/after of: ?c is: ?lo as: :text in: :channel cardinality: :many)
+                 (xyz.block.insert/before of: ?c is: ?hi as: :text in: :channel cardinality: :many))
                (rule (assert (notebook-entry ?b key: ?at block: ?x))
                  (block/insert block: ?x notebook: ?b after: ?lo before: ?hi)
                  (dialog/position ?x after: ?lo before: ?hi is: ?at))
@@ -635,8 +635,8 @@ async fn it_reads_the_entity_of_the_command_that_fired() -> Result<()> {
                  (xyz.todo/list of: ?t is: ?l as: :entity cardinality: :one)
                  (xyz.todo/text of: ?t is: ?x as: :text cardinality: :one))
                (concept (todo/add list: ?l text: ?x)
-                 (xyz.todo.add/list of: ?c is: ?l as: :entity in: :control cardinality: :many)
-                 (xyz.todo.add/text of: ?c is: ?x as: :text in: :control cardinality: :many))
+                 (xyz.todo.add/list of: ?c is: ?l as: :entity in: :channel cardinality: :many)
+                 (xyz.todo.add/text of: ?c is: ?x as: :text in: :channel cardinality: :many))
                (rule (assert (todo ?c list: ?l text: ?x))
                  (todo/add of: ?c list: ?l text: ?x))"#,
         )
@@ -782,8 +782,8 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
             ))
             .collect::<Vec<_>>(),
         vec![
-            ("xyz.todo.add/list", Some("one"), Some("control")),
-            ("xyz.todo.add/text", Some("one"), Some("control")),
+            ("xyz.todo.add/list", Some("one"), Some("channel")),
+            ("xyz.todo.add/text", Some("one"), Some("channel")),
         ]
     );
     assert_eq!(add.descriptors.len(), 1);
@@ -817,7 +817,7 @@ async fn it_retracts_every_field_of_a_concept_named_by_its_entity() -> Result<()
                  (xyz.block/notebook of: ?b is: ?n as: :entity cardinality: :one)
                  (xyz.block/source of: ?b is: ?s as: :text cardinality: :one))
                (concept (block/remove subject: ?b)
-                 (xyz.block.remove/subject of: ?c is: ?b as: :entity in: :control cardinality: :many))
+                 (xyz.block.remove/subject of: ?c is: ?b as: :entity in: :channel cardinality: :many))
                (rule (retract (notebook/block ?b))
                  (block/remove subject: ?b))
                (assert (notebook/block block:1 notebook: notebook:1 source: "one"))
@@ -857,7 +857,7 @@ const DROPPABLE: &str = r#"(concept (todo ?t title: ?title state: ?s list: ?l)
       (xyz.todo/state of: ?t is: ?s as: [:open :done] cardinality: :one)
       (xyz.todo/list of: ?t is: ?l as: :entity cardinality: :one))
     (concept (todo/drop subject: ?t)
-      (xyz.todo.drop/subject of: ?c is: ?t as: :entity in: :control cardinality: :many))
+      (xyz.todo.drop/subject of: ?c is: ?t as: :entity in: :channel cardinality: :many))
     (assert (todo todo:1 title: "A" state: :open list: list:1))
     (assert (todo todo:2 title: "B" state: :done list: list:1))"#;
 
@@ -916,10 +916,10 @@ async fn it_refuses_a_top_level_write_whose_entity_nothing_binds() -> Result<()>
 #[dialog_common::test]
 async fn it_replaces_a_record_by_retracting_it_and_asserting_it_changed() -> Result<()> {
     let replace = r#"(concept (todo/finish subject: ?t)
-          (xyz.todo.finish/subject of: ?c is: ?t as: :entity in: :control cardinality: :many))
+          (xyz.todo.finish/subject of: ?c is: ?t as: :entity in: :channel cardinality: :many))
         (concept (todo/rename subject: ?t title: ?x)
-          (xyz.todo.rename/subject of: ?c is: ?t as: :entity in: :control cardinality: :many)
-          (xyz.todo.rename/title of: ?c is: ?x as: :text in: :control cardinality: :many))
+          (xyz.todo.rename/subject of: ?c is: ?t as: :entity in: :channel cardinality: :many)
+          (xyz.todo.rename/title of: ?c is: ?x as: :text in: :channel cardinality: :many))
         (rule (retract (todo ?t title: ?title state: ?s list: ?l))
           (todo/finish subject: ?t)
           (todo ?t title: ?title state: ?s list: ?l))
@@ -974,9 +974,9 @@ async fn it_replaces_a_record_by_retracting_it_and_asserting_it_changed() -> Res
                  (xyz.item/title of: ?t is: ?title as: :text cardinality: :one)
                  (xyz.item/tag of: ?t is: ?g as: :text cardinality: :many))
                (concept (item/retag subject: ?t from: ?from to: ?to)
-                 (xyz.item.retag/subject of: ?c is: ?t as: :entity in: :control cardinality: :many)
-                 (xyz.item.retag/from of: ?c is: ?from as: :text in: :control cardinality: :many)
-                 (xyz.item.retag/to of: ?c is: ?to as: :text in: :control cardinality: :many))
+                 (xyz.item.retag/subject of: ?c is: ?t as: :entity in: :channel cardinality: :many)
+                 (xyz.item.retag/from of: ?c is: ?from as: :text in: :channel cardinality: :many)
+                 (xyz.item.retag/to of: ?c is: ?to as: :text in: :channel cardinality: :many))
                (rule (retract (item ?t title: ?title tag: ?from))
                  (item/retag subject: ?t from: ?from to: ?to)
                  (item ?t title: ?title tag: ?from))
@@ -1068,11 +1068,11 @@ async fn it_runs_a_concept_written_as_lines() -> Result<()> {
                  (xyz.todo/list of: ?i is: ?l as: :entity cardinality: :one))
 
                (concept (todo/add todo: ?i list: ?l title: ?t)
-                 (xyz.todo.add/todo of: ?c is: ?i as: :entity in: :control cardinality: :many)
-                 (xyz.todo.add/list of: ?c is: ?l as: :entity in: :control cardinality: :many)
-                 (xyz.todo.add/title of: ?c is: ?t as: :text in: :control cardinality: :many))
+                 (xyz.todo.add/todo of: ?c is: ?i as: :entity in: :channel cardinality: :many)
+                 (xyz.todo.add/list of: ?c is: ?l as: :entity in: :channel cardinality: :many)
+                 (xyz.todo.add/title of: ?c is: ?t as: :text in: :channel cardinality: :many))
                (concept (todo/complete todo: ?i)
-                 (xyz.todo.complete/todo of: ?c is: ?i as: :entity in: :control cardinality: :many))
+                 (xyz.todo.complete/todo of: ?c is: ?i as: :entity in: :channel cardinality: :many))
 
                (rule (assert (todo ?i list: ?l title: ?t state: :open))
                  (todo/add todo: ?i list: ?l title: ?t))
@@ -1275,7 +1275,7 @@ async fn it_refuses_a_concept_query_or_command_whose_name_has_a_dot() -> Result<
         texts.push((
             format!(
                 "(concept ({name} subject: ?x)
-                   (xyz.go/subject of: ?c is: ?x as: :entity in: :control cardinality: :many))"
+                   (xyz.go/subject of: ?c is: ?x as: :entity in: :channel cardinality: :many))"
             ),
             name,
         ));
@@ -1428,7 +1428,7 @@ async fn it_refuses_a_concept_line_that_says_no_cardinality() -> Result<()> {
         "(concept (memo ?t text: ?x)
            (xyz.memo/text of: ?t is: ?x as: :text))",
         "(concept (memo/add text: ?x)
-           (xyz.memo.add/text of: ?c is: ?x as: :text in: :control))",
+           (xyz.memo.add/text of: ?c is: ?x as: :text in: :channel))",
     ] {
         let refused = notebook
             .submit(text)
@@ -2072,7 +2072,7 @@ async fn it_declares_nothing_under_a_name_that_is_no_name() -> Result<()> {
             format!("(query ({name} ?t is: ?x) (xyz.a ?t v: ?x))"),
             format!(
                 "(concept ({name} subject: ?x)
-                   (xyz.go/subject of: ?c is: ?x as: :entity in: :control cardinality: :many))"
+                   (xyz.go/subject of: ?c is: ?x as: :entity in: :channel cardinality: :many))"
             ),
             format!("(concept (a ?t v: ?x) {line}) (rule ({name} ?t ?x) (a ?t v: ?x))"),
         ] {
@@ -2165,7 +2165,7 @@ async fn it_derives_an_attribute_in_a_concepts_domain() -> Result<()> {
 
 const COUNTER: &str = "
     (concept (counter/increment counter: ?n)
-      (xyz.counter.increment/counter of: ?c is: ?n as: :entity in: :control cardinality: :many))
+      (xyz.counter.increment/counter of: ?c is: ?n as: :entity in: :channel cardinality: :many))
     (rule (assert (xyz.counter/count of: ?c is: (+ ?n : 1) as: :natural cardinality: :one))
       (counter/increment counter: ?c)
       (xyz.counter/count of: ?c is: ?n as: :natural cardinality: :one))";
@@ -2232,7 +2232,7 @@ async fn it_counts_with_a_command_a_rule_reads() -> Result<()> {
     let (_, diagnostics) = notebook
         .submit(
             "(concept (counter/reset counter: ?n)
-               (xyz.counter.reset/counter of: ?c is: ?n as: :entity in: :control cardinality: :many))
+               (xyz.counter.reset/counter of: ?c is: ?n as: :entity in: :channel cardinality: :many))
              (assert (counter/reset counter: counter:a))",
         )
         .await?;
@@ -2386,7 +2386,7 @@ async fn it_says_where_a_warning_and_a_refusal_are() -> Result<()> {
     notebook
         .submit(
             "(concept (todo/snooze todo: ?t)
-               (xyz.todo.snooze/todo of: ?c is: ?t as: :entity in: :control cardinality: :many))",
+               (xyz.todo.snooze/todo of: ?c is: ?t as: :entity in: :channel cardinality: :many))",
         )
         .await?;
     let (_, diagnostics) = notebook
@@ -2440,8 +2440,8 @@ async fn it_finds_a_rule_by_what_the_comment_above_it_says() -> Result<()> {
                  (< ?p : 10))
 
                (concept (shop/restock item: ?i count: ?n)
-                 (shop.restock/item of: ?c is: ?i as: :entity in: :control cardinality: :many)
-                 (shop.restock/count of: ?c is: ?n as: :natural in: :control cardinality: :many))
+                 (shop.restock/item of: ?c is: ?i as: :entity in: :channel cardinality: :many)
+                 (shop.restock/count of: ?c is: ?n as: :natural in: :channel cardinality: :many))
 
                ; Restocking sets the count.
                (rule (assert (shop.stock/count of: ?i is: ?n as: :natural cardinality: :one))
@@ -2499,8 +2499,8 @@ async fn it_refuses_to_assert_and_retract_from_one_rule() -> Result<()> {
 
 const MOVE: &str = "
     (concept (todo/move todo: ?t list: ?to)
-      (xyz.todo.move/todo of: ?c is: ?t as: :entity in: :control cardinality: :many)
-      (xyz.todo.move/list of: ?c is: ?to as: :entity in: :control cardinality: :many))";
+      (xyz.todo.move/todo of: ?c is: ?t as: :entity in: :channel cardinality: :many)
+      (xyz.todo.move/list of: ?c is: ?to as: :entity in: :channel cardinality: :many))";
 
 /// Moving a to-do writes where it is and takes back where it was: two
 /// rules of one head, each with the premises it needs. A tick reads
@@ -2548,9 +2548,9 @@ async fn it_asserts_and_retracts_on_a_command_a_rule_deduces() -> Result<()> {
         .submit(&format!(
             "{MOVE}
              (concept (todo/moved todo: ?t to: ?to from: ?from)
-               (xyz.todo.moved/todo of: ?c is: ?t as: :entity in: :control cardinality: :many)
-               (xyz.todo.moved/to of: ?c is: ?to as: :entity in: :control cardinality: :many)
-               (xyz.todo.moved/from of: ?c is: ?from as: :entity in: :control cardinality: :many))
+               (xyz.todo.moved/todo of: ?c is: ?t as: :entity in: :channel cardinality: :many)
+               (xyz.todo.moved/to of: ?c is: ?to as: :entity in: :channel cardinality: :many)
+               (xyz.todo.moved/from of: ?c is: ?from as: :entity in: :channel cardinality: :many))
              (rule (todo/moved todo: ?t to: ?to from: ?from)
                (todo/move todo: ?t list: ?to)
                (xyz.todo ?t list: ?from))
@@ -2636,7 +2636,7 @@ async fn it_lets_a_rule_issue_a_command_another_rule_reads() -> Result<()> {
         .submit(&format!(
             "{TODO}
              (concept (list/archive list: ?l)
-               (xyz.list.archive/list of: ?c is: ?l as: :entity in: :control cardinality: :many))
+               (xyz.list.archive/list of: ?c is: ?l as: :entity in: :channel cardinality: :many))
              (rule (assert (todo/complete todo: ?t))
                (list/archive list: ?l)
                (todo ?t list: ?l ...))"
@@ -2679,7 +2679,7 @@ async fn it_derives_one_entity_from_the_same_values() -> Result<()> {
     notebook
         .submit(
             r#"(concept (note/jot text: ?x)
-                 (xyz.note.jot/text of: ?c is: ?x as: :text in: :control cardinality: :many))
+                 (xyz.note.jot/text of: ?c is: ?x as: :text in: :channel cardinality: :many))
                (rule (assert (xyz.note/text of: (:id xyz.note text: ?x) is: ?x as: :text))
                  (note/jot text: ?x))"#,
         )
@@ -3027,9 +3027,9 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
 #[dialog_common::test]
 async fn it_tells_a_name_that_was_repointed_from_one_claimed_twice() -> Result<()> {
     let rules = "(concept (name/first name: ?n)
-                   (xyz.name.first/name of: ?c is: ?n as: :entity in: :control cardinality: :many))
+                   (xyz.name.first/name of: ?c is: ?n as: :entity in: :channel cardinality: :many))
                  (concept (name/second name: ?n)
-                   (xyz.name.second/name of: ?c is: ?n as: :entity in: :control cardinality: :many))
+                   (xyz.name.second/name of: ?c is: ?n as: :entity in: :channel cardinality: :many))
                  (rule (assert (xyz.name/referent of: ?n is: concept:a as: :entity cardinality: :one))
                    (name/first name: ?n))
                  (rule (assert (xyz.name/referent of: ?n is: concept:b as: :entity cardinality: :one))
@@ -3664,8 +3664,8 @@ async fn it_names_one_entity_of_a_number_read_and_written() -> Result<()> {
                  (xyz.todo/list of: ?t is: ?l as: :entity cardinality: :one)
                  (xyz.todo/n of: ?t is: ?n as: :integer cardinality: :one))
                (concept (todo/add list: ?l n: ?n)
-                 (xyz.todo.add/list of: ?c is: ?l as: :entity in: :control cardinality: :many)
-                 (xyz.todo.add/n of: ?c is: ?n as: :integer in: :control cardinality: :many))
+                 (xyz.todo.add/list of: ?c is: ?l as: :entity in: :channel cardinality: :many)
+                 (xyz.todo.add/n of: ?c is: ?n as: :integer in: :channel cardinality: :many))
                (rule (assert (todo ?t list: ?l n: ?n))
                  (todo/add list: ?l n: ?n)
                  (id ?t list: ?l n: ?n))"#,
@@ -4122,7 +4122,7 @@ async fn it_retracts_every_claim_of_a_field_by_its_entity() -> Result<()> {
           (xyz.p/tag of: ?t is: ?g as: :text cardinality: :many)
           (xyz.p/score of: ?t is: ?s as: :integer cardinality: :many))
         (concept (p/drop subject: ?t)
-          (xyz.p.drop/subject of: ?c is: ?t as: :entity in: :control cardinality: :many))
+          (xyz.p.drop/subject of: ?c is: ?t as: :entity in: :channel cardinality: :many))
         (rule (retract (p ?t)) (p/drop subject: ?t))"#;
     for retract in ["(retract (p x:1))", "(assert (p/drop subject: x:1))"] {
         let mut notebook = Notebook::open().await?;
@@ -4199,7 +4199,7 @@ async fn it_retracts_by_its_entity_whichever_fields_it_holds() -> Result<()> {
         ),
     ];
     let command = r#"(concept (p/drop subject: ?t)
-          (xyz.p.drop/subject of: ?c is: ?t as: :entity in: :control cardinality: :many))
+          (xyz.p.drop/subject of: ?c is: ?t as: :entity in: :channel cardinality: :many))
         (rule (retract (p ?t)) (p/drop subject: ?t))"#;
     for (concept, fields) in concepts {
         for held in 0..(1u32 << fields.len()) {
@@ -4528,13 +4528,13 @@ async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
     let concept = r#"(concept (k ?t lvl: ?l)
           (xyz.k/lvl of: ?t is: ?l as: [:low :mid :high] cardinality: :one))
         (concept (k/set subject: ?t to: ?l)
-          (xyz.k.set/subject of: ?c is: ?t as: :entity in: :control cardinality: :many)
-          (xyz.k.set/to of: ?c is: ?l as: [:low :mid :high] in: :control cardinality: :many))
+          (xyz.k.set/subject of: ?c is: ?t as: :entity in: :channel cardinality: :many)
+          (xyz.k.set/to of: ?c is: ?l as: [:low :mid :high] in: :channel cardinality: :many))
         (concept (k/pass subject: ?t to: ?l)
-          (xyz.k.pass/subject of: ?c is: ?t as: :entity in: :control cardinality: :many)
-          (xyz.k.pass/to of: ?c is: ?l as: :entity in: :control cardinality: :many))
+          (xyz.k.pass/subject of: ?c is: ?t as: :entity in: :channel cardinality: :many)
+          (xyz.k.pass/to of: ?c is: ?l as: :entity in: :channel cardinality: :many))
         (concept (k/bump subject: ?t)
-          (xyz.k.bump/subject of: ?c is: ?t as: :entity in: :control cardinality: :many))
+          (xyz.k.bump/subject of: ?c is: ?t as: :entity in: :channel cardinality: :many))
         (rule (assert (k ?t lvl: ?l)) (k/pass subject: ?t to: ?l))"#;
     let lvl = "(select (xyz.k x:1 lvl: ?v) (xyz.k x:1 lvl: ?v))";
     for text in [

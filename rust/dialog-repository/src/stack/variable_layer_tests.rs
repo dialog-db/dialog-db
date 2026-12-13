@@ -27,7 +27,7 @@ use dialog_query::{Premise, Proposition};
 use serde_json::{Value as Json, json};
 
 use crate::helpers::test_repo;
-use crate::{Branch, LayerDeclaration, LayerType, Stack};
+use crate::{Branch, Stack};
 
 /// Where the `doc/title` row lies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,7 +151,8 @@ fn deductive(order: Premises, layer: In) -> Result<dialog_query::DeductiveRule> 
     Ok(descriptor.compile()?)
 }
 
-/// Declare the layers `a`, `b` and `out`, and the rules.
+/// Install the rules: the layers `a`, `b` and `out` are session layers,
+/// made by name when first written.
 async fn declare<S: PeerSpace>(
     branch: &Branch,
     env: &Peer<S, Session>,
@@ -160,9 +161,6 @@ async fn declare<S: PeerSpace>(
 ) -> Result<()> {
     branch
         .transaction()
-        .assert(LayerDeclaration::new(layer_a(), LayerType::Session))
-        .assert(LayerDeclaration::new(layer_b(), LayerType::Session))
-        .assert(LayerDeclaration::new(layer_out(), LayerType::Session))
         .assert(inductive(order, layer)?)
         .assert(deductive(order, layer)?)
         .commit()
@@ -224,12 +222,15 @@ async fn land<S: PeerSpace>(
     Ok(())
 }
 
-/// The `out/hit` values `session:out` holds of the document.
+/// The `out/hit` values `session:out` holds of the document: none
+/// while nothing has written into it, which creates it.
 fn hits(stack: &Stack) -> Vec<String> {
-    let out = stack
+    let Some(out) = stack
         .layer(&layer_out())
         .and_then(|layer| layer.ephemeral().cloned())
-        .expect("the out layer is held in memory");
+    else {
+        return Vec::new();
+    };
     let mut rows: Vec<String> = out
         .scan(
             &Selector::new()

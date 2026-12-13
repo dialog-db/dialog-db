@@ -26,11 +26,11 @@
 //!          :name :grocery/flip})
 //!
 //! ; resolved: the primitive form
-//! (induce {:when #{(:control claim/many
+//! (induce {:when #{(:channel claim/many
 //!                    {:the :demo.grocery/toggle :of _ :is {:item (entity ?item) ... _}})
 //!                  (_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
 //!                  (?done boolean/not ?flipped)}
-//!          :assert #{(:active claim/one
+//!          :assert #{(:memory claim/one
 //!                      {:the :demo.grocery/done :of ?item :is (boolean ?flipped)})}
 //!          :name :grocery/flip})
 //! ```

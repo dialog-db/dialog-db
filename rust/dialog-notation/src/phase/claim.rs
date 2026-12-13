@@ -30,7 +30,7 @@
 //!
 //! A command is a claim like any other: `(command (:todo/create {…})
 //! :app.todo/create)` expands to `(claim (:todo/create {…}) {:the
-//! :app.todo/create :cardinality :many :in :control})` (`prelude.clj`),
+//! :app.todo/create :cardinality :many :in :channel})` (`prelude.clj`),
 //! many invocations with no star. A premise may read a command with no
 //! subject, `(:todo/create {…})` for `(_ :todo/create {…})`
 //! ([`Claim::command`]). How a send's entity is derived is [`invocation`].
@@ -386,7 +386,7 @@ pub struct Claim {
     pub the: String,
     /// One or many.
     pub cardinality: Cardinality,
-    /// The layer its facts are kept in, `control`, where it says one.
+    /// The layer its facts are kept in, `channel`, where it says one.
     pub layer: Option<String>,
     /// The form that declared it, for what a refusal says, and what its
     /// reference is taken of: as written, its head the short name applied
@@ -833,7 +833,7 @@ impl Claim {
     /// command's claim alone is not asked this, and only as the
     /// notation's expansion of `command` writes it: many with no star,
     /// each invocation a fact. A document writing that claim out in full,
-    /// `:in :control` or not, is refused like any other.
+    /// `:in :channel` or not, is refused like any other.
     pub fn unstarred_many(&self) -> Option<Error> {
         (!self.starred() && !self.command && self.cardinality == Cardinality::Many).then(|| {
             Error::Cardinality(

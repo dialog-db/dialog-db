@@ -88,14 +88,15 @@ fn deductive() -> Result<DeductiveRule> {
     Ok(descriptor.compile()?)
 }
 
-/// The toggle the fixture holds, as this release compiles it.
+/// The toggle the fixture holds, as this release compiles it: the
+/// upgrade renames the loopback it reads, `control:`, `channel:`.
 fn toggle() -> Result<InductiveRule> {
     let descriptor: InductiveRuleDescriptor = serde_json::from_value(json!({
         "assert!": { "with": { "flipped": { "the": "demo.grocery/done", "as": "boolean:" } } },
         "when": [
             {
                 "assert": { "with": { "item": {
-                    "the": "demo.grocery.toggle/item", "as": "entity:", "in": "control:"
+                    "the": "demo.grocery.toggle/item", "as": "entity:", "in": "channel:"
                 } } },
                 "where": { "this": { "?": {} }, "item": { "?": { "name": "this" } } }
             },
@@ -623,16 +624,18 @@ fn layered_employee(
     Ok(descriptor.compile()?)
 }
 
-/// The seven rules, in the order of the constants above.
-fn constant_layer_rules() -> Result<Vec<Rule>> {
+/// The seven rules, in the order of the constants above, naming the
+/// loopback `loopback`: `control:`, as the earlier release named it, or
+/// `channel:`, which `upgrade_rules` renames it to.
+fn constant_layer_rules(loopback: &str) -> Result<Vec<Rule>> {
     Ok(vec![
         Rule::from(layered_toggle(None)?),
-        Rule::from(layered_toggle(Some("control:"))?),
+        Rule::from(layered_toggle(Some(loopback))?),
         Rule::from(layered_toggle(Some("memory:"))?),
         Rule::from(layered_employee(Some("memory:"), None, None)?),
-        Rule::from(layered_employee(None, Some("control:"), None)?),
-        Rule::from(layered_employee(Some("memory:"), Some("control:"), None)?),
-        Rule::from(layered_employee(None, None, Some("control:"))?),
+        Rule::from(layered_employee(None, Some(loopback), None)?),
+        Rule::from(layered_employee(Some("memory:"), Some(loopback), None)?),
+        Rule::from(layered_employee(None, None, Some(loopback))?),
     ])
 }
 
@@ -714,14 +717,21 @@ async fn constant_layers_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
-    let rules = constant_layer_rules()?;
     let identity = |rule: &Rule| match rule {
         Rule::Deductive(rule) => (rule.this(), rule.encode()),
         Rule::Inductive(rule) => (rule.this(), rule.encode()),
     };
-    for (rule, now) in rules.iter().zip(CONSTANT_LAYERS_NOW) {
+    for (rule, now) in constant_layer_rules("control:")?
+        .iter()
+        .zip(CONSTANT_LAYERS_NOW)
+    {
         assert_eq!(identity(rule).0.to_string(), now, "the format 6 pin");
     }
+    // A rule naming `control:` is renamed `channel:` by the upgrade, and
+    // the layers a rule names are part of its identity: these are the
+    // rules the upgrade installs, and their identities.
+    let rules = constant_layer_rules("channel:")?;
+    let now: Vec<Entity> = rules.iter().map(|rule| identity(rule).0).collect();
 
     // What a current install writes, re-keyed to each earlier entity,
     // with the earlier body in place of this release's.
@@ -769,8 +779,8 @@ async fn constant_layers_scenario<S: PeerSpace>(
     reinstalled.sort();
     let mut expected: Vec<(Entity, Entity)> = CONSTANT_LAYERS_BEFORE
         .iter()
-        .zip(CONSTANT_LAYERS_NOW)
-        .map(|((before, _), now)| Ok((before.parse()?, now.parse()?)))
+        .zip(&now)
+        .map(|((before, _), now)| Ok((before.parse()?, now.clone())))
         .collect::<Result<_>>()?;
     expected.sort();
     assert_eq!(reinstalled, expected, "{upgraded:?}");
@@ -779,10 +789,7 @@ async fn constant_layers_scenario<S: PeerSpace>(
     assert!(upgraded.unmapped.is_empty(), "{upgraded:?}");
 
     let branch = repo.branch("main").load().perform(session).await?;
-    let mut now: Vec<Entity> = CONSTANT_LAYERS_NOW
-        .iter()
-        .map(|now| now.parse())
-        .collect::<Result<_, _>>()?;
+    let mut now = now;
     now.sort();
     assert_eq!(
         rule_entities(&branch, session).await?,

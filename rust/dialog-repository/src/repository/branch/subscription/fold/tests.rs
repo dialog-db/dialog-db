@@ -7,8 +7,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::NestedFoldSubscription;
+use crate::Branch;
 use crate::helpers::test_repo;
-use crate::{Branch, LayerDeclaration, LayerType};
 use dialog_corpus::{Changes, Composite, Entity, Statement as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_query::attribute::Relation;
@@ -362,7 +362,7 @@ fn notebook_with(notebook: &Entity, todo: &Entity, tag: &str) -> Changes {
 
 /// A standing fold over a stack reads every layer of the stack: a tag
 /// written into the implied `session:` layer and one written into a
-/// memory layer the schema declares are counted with the primary's. The
+/// session layer named by the write are counted with the primary's. The
 /// same fold standing over the branch reads the primary alone, and a
 /// write into the stack's layers moves nothing it reads. So do both
 /// forms of a nested fold, whose inner fold reads as its outer one does.
@@ -376,7 +376,6 @@ async fn it_folds_through_the_layers_of_a_stack_and_not_of_a_branch() -> anyhow:
     let layered: Entity = "id:layered".parse()?;
     branch
         .transaction()
-        .assert(LayerDeclaration::new(declared.clone(), LayerType::Session))
         .assert(the!("todo/title").of(todo.clone()).is("Todo".to_string()))
         .assert(the!("todo/tag").of(todo.clone()).is("primary".to_string()))
         .assert(notebook_with(&primary, &todo, "primary"))
@@ -1814,5 +1813,72 @@ async fn it_folds_only_the_group_a_change_moves() -> anyhow::Result<()> {
         BTreeMap::from([(entity(77), Value::UnsignedInt(1))])
     );
     assert_eq!(subscription.recomputes(), 2);
+    Ok(())
+}
+
+/// A count and a sum standing over a stack before a session layer
+/// exists take the first write, the one that creates the layer, once,
+/// and each later write once: after each, the count is one more, and
+/// the sum is what a select of the same fold reads. A second layer
+/// created later is taken the same way.
+#[dialog_common::test]
+async fn a_standing_fold_takes_the_write_creating_a_layer_once() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let todo: Entity = "id:todo".parse()?;
+    branch
+        .transaction()
+        .assert(the!("todo/title").of(todo.clone()).is("Todo".to_string()))
+        .assert(the!("todo/tag").of(todo.clone()).is("primary".to_string()))
+        .assert(the!("todo/size").of(todo.clone()).is(1i64))
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    branch.refresh(&operator).await?;
+    let stack = branch.stack().perform(&operator).await?;
+    let summed = || folded(Term::from(the!("todo/size")), Aggregator::Sum);
+    let mut count = stack.fold_subscription(counted());
+    let mut sum = stack.fold_subscription(summed());
+    count.poll(&operator).await?;
+    sum.poll(&operator).await?;
+    let fresh: Entity = "session:fresh".parse()?;
+    let other: Entity = "session:other".parse()?;
+    let steps: [(&str, i64, &Entity); 3] =
+        [("a", 10, &fresh), ("b", 100, &fresh), ("c", 1000, &other)];
+    let mut before = counts(sum.results());
+    for (n, (tag, size, layer)) in steps.into_iter().enumerate() {
+        stack
+            .assert(
+                the!("todo/tag")
+                    .of(todo.clone())
+                    .is(tag.to_string())
+                    .at(layer.clone()),
+            )
+            .assert(
+                the!("todo/size")
+                    .of(todo.clone())
+                    .is(size)
+                    .at(layer.clone()),
+            )
+            .perform(&operator)
+            .await?;
+        count.poll(&operator).await?;
+        sum.poll(&operator).await?;
+        assert_eq!(
+            counts(count.results()),
+            BTreeMap::from([(todo.clone(), Value::UnsignedInt((n as u32 + 2).into()))]),
+            "count after {tag}"
+        );
+        let selected = stack
+            .query()
+            .select(summed())
+            .perform(&operator)
+            .try_vec()
+            .await?;
+        let now = counts(sum.results());
+        assert_eq!(now, counts(&selected), "sum after {tag}");
+        assert_ne!(now, before, "the sum moved after {tag}");
+        before = now;
+    }
     Ok(())
 }

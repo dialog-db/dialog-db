@@ -34,8 +34,8 @@
 ; several, `(all form…)`, to each of them. The first rule written here
 ; that applies is the step; a document's rules come after these.
 
-; A command: a claim of a relation whose facts are kept in the control
-; layer, many of them, each of the invocation a send derives. What
+; A command: a claim of a relation whose facts are kept in the channel,
+; many of them, each of the invocation a send derives. What
 ; follows the head is the claim's attributes, then the map that says its
 ; attribute. Its payload is a record: the reader reads a record of
 ; field names applied, `(:name {:title text})`, as the call of its
@@ -44,17 +44,17 @@
                    (:keyword ?relation)}
          :assert #{(syntax (claim (?relation {... ?fields})
                              ... {?key ?attribute}
-                             {:the ?the :cardinality :many :in :control}))}
+                             {:the ?the :cardinality :many :in :channel}))}
          :name   :command})
 ; Its attribute may follow the head bare, `(command (:todo/create
 ; {:title text}) :app.todo/create)`, and its layer end the head, `(command
 ; (:todo/create {:title text} :in :memory) :app.todo/create)`, in place
-; of the control layer.
+; of the channel.
 (deduce {:when   #{(expand (command (?relation {... ?fields}) ... {?key ?attribute} ?the))
                    (:keyword ?relation) (:keyword ?the)}
          :assert #{(syntax (claim (?relation {... ?fields})
                              ... {?key ?attribute}
-                             {:the ?the :cardinality :many :in :control}))}
+                             {:the ?the :cardinality :many :in :channel}))}
          :name   :command})
 (deduce {:when   #{(expand (command (?relation ?payload :in ?layer) ... {?key ?attribute} ?the))
                    (:keyword ?relation) (:map ?payload) (:keyword ?layer) (:keyword ?the)}

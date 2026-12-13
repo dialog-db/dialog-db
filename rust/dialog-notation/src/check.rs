@@ -953,7 +953,7 @@ mod tests {
             Error::Ambiguous(..) => "ambiguous",
             Error::Refused(_) => "refused",
             Error::Unplaced(_) => "unplaced",
-            Error::AliasRead(_) => "aliased",
+            Error::UnknownLayer(..) => "unknown-layer",
             Error::Unkeyed(..) => "unkeyed",
             Error::Unpositioned(..) => "unpositioned",
             Error::Unsupported(_) => "unsupported",
@@ -1289,8 +1289,8 @@ mod tests {
 
 ; Adding a to-do.
 (concept (todo/add todo: ?t text: ?x)
-  (xyz.todo.add/todo of: ?c is: ?t in: :control cardinality: :many)
-  (xyz.todo.add/text of: ?c is: ?x in: :control cardinality: :many))
+  (xyz.todo.add/todo of: ?c is: ?t in: :channel cardinality: :many)
+  (xyz.todo.add/text of: ?c is: ?x in: :channel cardinality: :many))
 
 ; Adding a to-do
 ; opens it.
@@ -1365,7 +1365,7 @@ mod tests {
         let mut analyzer = Analyzer::new()?;
         let checked = check(
             &mut analyzer,
-            "(concept (todo ?t text: ?x)\n  (xyz.todo/text of: ?t is: ?x as: :text cardinality: :one))\n(concept (todo/add text: ?x)\n  (xyz.todo.add/text of: ?c is: ?x in: :control cardinality: :many))\n(assert (todo todo:1 text: \"milk\"))\n(assert (todo/add text: \"eggs\"))\n",
+            "(concept (todo ?t text: ?x)\n  (xyz.todo/text of: ?t is: ?x as: :text cardinality: :one))\n(concept (todo/add text: ?x)\n  (xyz.todo.add/text of: ?c is: ?x in: :channel cardinality: :many))\n(assert (todo todo:1 text: \"milk\"))\n(assert (todo/add text: \"eggs\"))\n",
         );
         assert_eq!(checked.refusals().count(), 0);
         let [warning] = checked.diagnostics.as_slice() else {
@@ -1878,7 +1878,7 @@ mod tests {
                     (xyz.list/name of: ?l is: ?n as: :text cardinality: :one)) \
                     (rule (list/label ?l ?n) (list ?l name: ?n))";
         for (layer, primitive) in [
-            (":control", "(:control ?n)"),
+            (":channel", "(:channel ?n)"),
             (":session", "(:in ?n at: :session)"),
             ("?layer", "(:in ?n at: ?layer)"),
         ] {
@@ -1926,9 +1926,9 @@ mod tests {
         let declarations = [
             "(concept (memo ?m label: ?x) (list/label ?m is: ?x cardinality: :one))",
             "(concept (memo ?m label: ?x) (list/label of: ?m is: ?x cardinality: :one))",
-            "(concept (list/go label: ?x) (list/label ?c is: ?x in: :control cardinality: :many))",
+            "(concept (list/go label: ?x) (list/label ?c is: ?x in: :channel cardinality: :many))",
             "(concept (list/go label: ?x) \
-             (list/label of: ?c is: ?x in: :control cardinality: :many))",
+             (list/label of: ?c is: ?x in: :channel cardinality: :many))",
         ];
         for declaration in declarations {
             let together = check(&mut Analyzer::new()?, &format!("{list} {declaration}"));
@@ -1991,8 +1991,8 @@ mod tests {
         for declaration in [
             "(concept (k ?t v: ?v) (a/x ?t is: ?v cardinality: :one))",
             "(concept (k ?t v: ?v) (a/x ?t is: ?v as: :text))",
-            "(concept (k/go v: ?v) (a/x ?c is: ?v in: :control))",
-            "(concept (k/go v: ?v) (a/x ?c is: ?v cardinality: :many in: :control))",
+            "(concept (k/go v: ?v) (a/x ?c is: ?v in: :channel))",
+            "(concept (k/go v: ?v) (a/x ?c is: ?v cardinality: :many in: :channel))",
         ] {
             let text = format!("{a} {declaration} (assert (xyz.a x:2 n: \"w\"))");
             let checked = check(&mut Analyzer::new()?, &text);
@@ -2030,9 +2030,9 @@ mod tests {
         let a = "(concept (a ?t n: ?n) (xyz.a/n of: ?t is: ?n as: :text cardinality: :one)) \
                  (rule (a/x ?t ?n) (a ?t n: ?n))";
         for form in [
-            "(rule (a/y ?t is: ?n in: :control) (a ?t n: ?n))",
-            "(select (a/x ?t is: ?n in: :control))",
-            "(rule (xyz.out ?t v: ?n) (a/x ?t is: ?n in: :control))",
+            "(rule (a/y ?t is: ?n in: :channel) (a ?t n: ?n))",
+            "(select (a/x ?t is: ?n in: :channel))",
+            "(rule (xyz.out ?t v: ?n) (a/x ?t is: ?n in: :channel))",
         ] {
             let checked = check(&mut Analyzer::new()?, &format!("{a} {form}"));
             let refused: Vec<_> = checked
@@ -2042,7 +2042,7 @@ mod tests {
             assert!(
                 refused
                     .iter()
-                    .any(|message| message.contains("a derived attribute, in: :control")),
+                    .any(|message| message.contains("a derived attribute, in: :channel")),
                 "{form}: {refused:?}"
             );
             assert!(checked.steps.is_empty(), "{form}");
@@ -2188,7 +2188,7 @@ mod tests {
             ),
             (
                 "(concept (k/go Name: ?n) \
-                 (xyz.k.go/n of: ?c is: ?n as: :text in: :control cardinality: :many))"
+                 (xyz.k.go/n of: ?c is: ?n as: :text in: :channel cardinality: :many))"
                     .to_string(),
                 "`Name` starts with `N`",
             ),

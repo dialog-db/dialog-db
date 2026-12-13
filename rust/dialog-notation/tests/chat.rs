@@ -3,9 +3,10 @@
 //! to run against. The document stores; a post through its command
 //! writes the message, its entry in the channel's log, the channel's
 //! newest key and its count, in the layer the stack has selected, the
-//! page's channel in `session:` and the command in `control:`; a view
-//! answers a page's messages in the order of the log's keys; every form shows back and reads back, and every rule it stores
-//! reads back as the rule written. What repeats a part of a view once
+//! page's channel in `session:` and the command in `channel:`; a view
+//! answers a page's messages in the order of the log's keys; every form
+//! shows back and reads back, and every rule it stores reads back as the
+//! rule written. What repeats a part of a view once
 //! per row, `fixtures/chat-list.clj`, is kept as the shape of its value:
 //! the page is answered as its subscription's fold, and a page of the
 //! channel list draws through `dialog-html`, where a click opens a
@@ -455,33 +456,20 @@ fn held(stack: &Stack, layer: &dialog_corpus::Entity, the: &str, of: bool) -> Re
     Ok(held)
 }
 
-/// A post through a stack: with no layer selected, its message, its
-/// entry, the channel's newest key and its count land in the primary;
-/// with a layer selected, the next post's land in that layer and not in
-/// the primary. Whatever is selected, the page's channel lands in the
+/// A post through a stack: its message, its entry, the channel's newest
+/// key and its count land in the primary, where a write naming no layer
+/// lands (there is no selected layer). The page's channel lands in the
 /// stack's `session:` and not in the primary, and the command, resolved
-/// to a write in `control:`, is not kept in the primary.
-async fn sends_into_the_layer_a_stack_selects<E: Writer>(
+/// to a write in `channel:`, is not kept in the primary.
+async fn sends_into_the_primary_through_a_stack<E: Writer>(
     branch: &Branch,
     operator: &E,
 ) -> Result<()> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     answers(&mut analyzer, branch, operator, CHAT).await?;
-    let selectable: dialog_corpus::Entity = "session:chat".parse()?;
-    branch
-        .transaction()
-        .assert(dialog_repository::LayerDeclaration::new(
-            selectable.clone(),
-            dialog_repository::LayerType::Session,
-        ))
-        .commit()
-        .publish()
-        .perform(operator)
-        .await?;
-    branch.refresh(operator).await?;
     let stack = branch.stack().perform(operator).await?;
 
-    // The send is a write in `control:`.
+    // The send is a write in `channel:`.
     let mut relations = Relations::new();
     let refused = phase::declare(&phase::read(CHAT)?, &mut relations);
     ensure!(refused.is_empty(), "{refused:?}");
@@ -497,7 +485,7 @@ async fn sends_into_the_layer_a_stack_selects<E: Writer>(
         .form()
         .to_string();
     assert!(
-        written.contains("(:control claim/many {:the :xyz.chat/post"),
+        written.contains("(:channel claim/many {:the :xyz.chat/post"),
         "{written}"
     );
 
@@ -558,69 +546,29 @@ async fn sends_into_the_layer_a_stack_selects<E: Writer>(
         .is_empty(),
         "the command is not kept in the primary"
     );
-    assert!(held(&stack, &selectable, "xyz.chat.message/text", false)?.is_empty());
-
-    // A layer selected: the next post lands there.
-    stack
-        .select(Some(selectable.clone()))
-        .perform(operator)
-        .await?;
-    staged(
-        &mut analyzer,
-        branch,
-        &stack,
-        operator,
-        &post("again", "2", "person:bob", "c"),
-    )
-    .await?;
-    assert_eq!(
-        held(&stack, &selectable, "xyz.chat.message/text", false)?,
-        [r#"String("again")"#],
-        "the message lands in the selected layer"
-    );
-    assert_eq!(
-        held(&stack, &selectable, "xyz.chat.channel.log/c", true)?.len(),
-        1
-    );
-    assert_eq!(
-        held(&stack, &selectable, "xyz.chat.channel/last", true)?,
-        [r#"channel:general String("c")"#]
-    );
-    assert_eq!(
-        held(&stack, &selectable, "xyz.chat.channel/head", true)?,
-        ["channel:general UnsignedInt(2)"]
-    );
-    let texts = answers(&mut analyzer, branch, operator, &primary("message/text")).await?;
-    assert_eq!(texts.len(), 2, "{texts:?}");
-    assert!(texts.iter().all(|row| !row.contains("again")), "{texts:?}");
-    assert_eq!(
-        answers(&mut analyzer, branch, operator, &primary("chat/channel")).await?,
-        [r#"(xyz.chat channel:general channel: {:head 1 :last "b" :name "general"})"#],
-        "the primary's channel is as it was"
-    );
     Ok(())
 }
 
 #[dialog_common::test]
-async fn it_sends_into_the_layer_a_stack_selects_on_a_volatile_stack() -> Result<()> {
+async fn it_sends_into_the_primary_through_a_stack_on_a_volatile_stack() -> Result<()> {
     let (operator, peer) = test_session_with_peer().await;
     let repo = test_repo(&operator, &peer).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    sends_into_the_layer_a_stack_selects(&branch, &operator).await
+    sends_into_the_primary_through_a_stack(&branch, &operator).await
 }
 
 /// On the filesystem provider.
 ///
 /// Native only: the filesystem provider is the native one. In the
 /// browser the web run of
-/// `it_sends_into_the_layer_a_stack_selects_on_a_volatile_stack` pins the
+/// `it_sends_into_the_primary_through_a_stack_on_a_volatile_stack` pins the
 /// same placement there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_sends_into_the_layer_a_stack_selects_on_a_filesystem_stack() -> Result<()> {
+async fn it_sends_into_the_primary_through_a_stack_on_a_filesystem_stack() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (operator, branch) = support::filesystem::branch(root.path()).await?;
-    sends_into_the_layer_a_stack_selects(&branch, &operator).await
+    sends_into_the_primary_through_a_stack(&branch, &operator).await
 }
 
 /// The events the ops bind, and the text they put on the page.

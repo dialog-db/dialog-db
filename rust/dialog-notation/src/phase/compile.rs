@@ -520,20 +520,6 @@ fn rules(definition: &Definition, description: Option<&str>) -> Result<Vec<Step>
                  holds for one tick and nothing keeps it"
             )));
         }
-        // A retraction of `_` reads the cell it takes in the layer it
-        // retracts from, and the engine refuses a read of `:active`,
-        // which stands for a layer only when the commit lands.
-        if fact.layer.as_label() == Some(primitive::ACTIVE) && fact.is == Syntax::Blank {
-            return Err(Error::Unsupported(format!(
-                "{form} retracts whatever {} holds in `:active`: a retraction of `_` reads the \
-                 cell in the layer it retracts from, and Dialog-DB reads no `:active`, which \
-                 stands for a layer only when the commit lands. Name the layer, `(:memory {} …)` \
-                 or `(:session {} …)`, or retract a value",
-                fact.the.form(),
-                fact.selector.name(),
-                fact.selector.name()
-            )));
-        }
         heads.push(Written {
             retract: true,
             read: head(fact)?,
@@ -546,9 +532,9 @@ fn rules(definition: &Definition, description: Option<&str>) -> Result<Vec<Step>
     crate::compile::rule_of(kind, description, when, unless, heads, &form)
 }
 
-/// Whether `fact` is on the control layer: a command's.
+/// Whether `fact` is on the channel: a command's.
 fn control(fact: &Fact) -> bool {
-    fact.layer.as_label() == Some(primitive::CONTROL)
+    fact.layer.as_label() == Some(primitive::CHANNEL)
 }
 
 /// A fact as the engine writes it: one field of one entity, with its
@@ -751,7 +737,7 @@ pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
     }
     held = match &fact.layer {
         Syntax::Blank => held,
-        layer if layer.as_label() == Some(primitive::CONTROL) => wrap(primitive::CONTROL, held)?,
+        layer if layer.as_label() == Some(primitive::CHANNEL) => wrap(primitive::CHANNEL, held)?,
         layer => Syntax::Application(
             Box::new(Syntax::Constant(syntax::entity(&format!(
                 "{}:",

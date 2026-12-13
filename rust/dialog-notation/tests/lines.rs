@@ -219,8 +219,8 @@ fn it_refuses_a_wrapper_a_document_writes_naming_the_line() -> Result<()> {
             "(xyz.n/v of: ?x is: (max ?v))",
         ),
         (
-            "(select (xyz.go ?c n: (:control (:many ?n))))",
-            "(xyz.go/n of: ?c is: ?n cardinality: :many in: :control)",
+            "(select (xyz.go ?c n: (:channel (:many ?n))))",
+            "(xyz.go/n of: ?c is: ?n cardinality: :many in: :channel)",
         ),
         (
             "(select (xyz.todo ?t state: (:one (:among (:entity ?s) cases: [:open :done]))))",
@@ -353,8 +353,8 @@ fn it_still_reads_every_wrapper_the_walker_writes() -> Result<()> {
             "v: (:among (:entity ?v) cases: [:a :b])",
         ),
         (
-            "(xyz.n/v of: ?x is: ?v cardinality: :many in: :control)",
-            "v: (:control (:many ?v))",
+            "(xyz.n/v of: ?x is: ?v cardinality: :many in: :channel)",
+            "v: (:channel (:many ?v))",
         ),
     ] {
         let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());

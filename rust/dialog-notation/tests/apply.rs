@@ -26,7 +26,7 @@ const CONCEPTS: &str = r#"
     (concept (k ?t lvl: ?l)
       (xyz.k/lvl of: ?t is: ?l as: :text cardinality: :one))
     (concept (k/bump subject: ?t)
-      (xyz.k.bump/subject of: ?c is: ?t as: :entity in: :control cardinality: :many))
+      (xyz.k.bump/subject of: ?c is: ?t as: :entity in: :channel cardinality: :many))
     (rule (assert (k ?t lvl: "high")) (k/bump subject: ?t))"#;
 
 /// A branch, the analyzer that read what was applied to it, and who

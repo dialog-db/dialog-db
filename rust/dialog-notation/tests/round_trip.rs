@@ -64,9 +64,7 @@ const PAIR: &str = r#"(claim (:pair/left* text) {:the :demo.pair/left :cardinali
 (assert* [(?a :pair/right* "seen") (?b :pair/left* "seen")]
   (?a :pair/with* ?b))"#;
 
-/// A retraction of whatever a cell holds, in the layer it names: one of
-/// `_` in `:active` is refused (`tests/layers.rs`,
-/// `it_refuses_a_retraction_of_a_whole_cell_in_active`).
+/// A retraction of whatever a cell holds, in the layer it names.
 const CLEAR: &str = "(claim (:grocery/done* boolean) {:the :demo.grocery/done :cardinality :many})
 (command (:grocery/clear {:item entity}) {:the :demo.grocery/clear})
 (induce {:when    #{(_ :grocery/clear {:item ?item})}
@@ -550,7 +548,7 @@ fn it_shows_a_form_with_no_fact_premise_back_as_it_was_written() -> Result<()> {
         assert_eq!(shown, written, "{form}");
     }
     let send = r#"(induce {:when   #{({:relation :demo.test/ping :payload {:n "1"}} entity/from ?invocation)}
-                          :assert #{(:control claim/many {:the :demo.test/ping :of ?invocation :is {:n "1"}})}})"#;
+                          :assert #{(:channel claim/many {:the :demo.test/ping :of ?invocation :is {:n "1"}})}})"#;
     let (written, shown, steps) = written_and_stated(send)?;
     let [Step::Issue(statement)] = steps.as_slice() else {
         bail!("{send}: {steps:?}");
@@ -575,7 +573,7 @@ fn it_shows_a_form_with_no_fact_premise_back_as_it_was_written() -> Result<()> {
 /// (the `clear` fixture).
 #[dialog_common::test]
 fn it_refuses_a_retraction_of_a_variable_no_premise_binds() -> Result<()> {
-    let form = r#"(induce {:when    #{(:control claim/many {:the :demo.grocery/clear :of _
+    let form = r#"(induce {:when    #{(:channel claim/many {:the :demo.grocery/clear :of _
                                                        :is {:item (entity ?item) ... _}})}
                           :retract #{(:memory claim/many {:the :demo.grocery/done :of ?item
                                                           :is ?gone})}})"#;

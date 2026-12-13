@@ -7,7 +7,7 @@
 
 ; How a command ended. Transient.
 (claim (:command/status [:done :failed])
-  {:the :dialog.command/status :cardinality :one :in :control})
+  {:the :dialog.command/status :cardinality :one :in :channel})
 
 ; The path a page answers.
 (claim (:route/path text)
@@ -75,7 +75,7 @@
 ; ---- Commands ----
 ;
 ; A command is declared with `command`, a claim of facts kept in the
-; control layer. Sending one, `(:todo/create {…})`, its name and its
+; channel. Sending one, `(:todo/create {…})`, its name and its
 ; payload, writes its fact of the invocation, an entity derived from the
 ; relation and the payload. A rule's premise reads what was delivered as
 ; any fact, binding the invocation to work under it or writing `_` where

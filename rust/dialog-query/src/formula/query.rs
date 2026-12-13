@@ -76,6 +76,13 @@ macro_rules! define_formulas {
                 match self { $( Self::$variant(_) => $name, )* Self::SyntaxRead(_) => READ, Self::SyntaxExpand(_) => EXPAND }
             }
 
+            /// Every formula a rule can hold, by its formal name, with
+            /// its schema: the list this type is generated from.
+            /// `notation/read`, which no rule may hold, is not in it.
+            pub fn registered() -> Vec<(&'static str, Schema)> {
+                vec![ $( ($name, <$ty>::cells().into()), )* ]
+            }
+
             /// Returns the static cell definitions for this formula.
             pub(crate) fn cells(&self) -> &'static Cells {
                 match self { $( Self::$variant(_) => <$ty>::cells(), )* Self::SyntaxRead(_) => &READ_CELLS, Self::SyntaxExpand(_) => &EXPAND_CELLS }

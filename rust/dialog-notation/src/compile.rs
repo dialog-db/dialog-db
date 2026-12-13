@@ -7,11 +7,11 @@
 //! | primitive | Dialog-DB |
 //! |---|---|
 //! | `(assert A)`, `(retract A)` with no premise | a [`ConceptStatement`], asserted or retracted |
-//! | `(assert A)` of claims on the control layer, with no premise | a [`ConceptStatement`], dispatched: a command, which holds one round |
+//! | `(assert A)` of claims on the channel, with no premise | a [`ConceptStatement`], dispatched: a command, which holds one round |
 //! | a bare head with premises | a [`DeductiveRule`] |
 //! | a bare head with premises, a field of it a fold, `(count ?t)` | nothing yet: Dialog-DB refuses a fold in a rule that derives |
 //! | `(assert A)`, `(retract A)` with premises | an [`InductiveRule`] |
-//! | `(assert A)` of claims on the control layer, with premises | an [`InductiveRule`] over a concept marked to hold one round |
+//! | `(assert A)` of claims on the channel, with premises | an [`InductiveRule`] over a concept marked to hold one round |
 //! | `(:id domain label: term …)` | the entity `entity/derive` makes of the domain and the record of its parts, each value under its parameter name: of the domain `entity.from`, the engine's `entity/from` of that record |
 //! | `(report A)` with one read as its premise | a [`ConceptQuery`] |
 //! | `(report A)` with any other premises | a [`DeductiveRule`] deriving the report, and a [`ConceptQuery`] of it |
@@ -1283,7 +1283,7 @@ pub(crate) fn rule_of(
             .map(|head| match (kind, head.retract) {
                 (Kind::Deduce, _) => ground(&Head::Derive(head.read.clone())),
                 (Kind::Induce, true) => ground(&Head::Retract(head.read.clone())),
-                (Kind::Induce, false) if on_control(&head.read) => {
+                (Kind::Induce, false) if on_channel(&head.read) => {
                     ground(&Head::Hold(head.read.clone()))
                 }
                 (Kind::Induce, false) => ground(&Head::Assert(head.read.clone())),
@@ -1378,7 +1378,7 @@ pub(crate) fn rule_of(
                 .and_then(|attribute| attribute.remove("optional"))
                 .is_some();
             // The layer a write lands in is the one its fact names: a
-            // command's is the control layer, and a variable layer is
+            // command's is the channel, and a variable layer is
             // the one the premises bind it to.
             match &field.layer {
                 Some(Term::Entity(layer)) => attribute["in"] = json!(layer),
@@ -1510,10 +1510,10 @@ pub(crate) fn rule_of(
     Ok(steps)
 }
 
-/// Whether every field `read` writes is on the control layer: a
+/// Whether every field `read` writes is on the channel: a
 /// command's.
-fn on_control(read: &Read) -> bool {
-    read.fields.iter().all(Field::on_control)
+fn on_channel(read: &Read) -> bool {
+    read.fields.iter().all(Field::on_channel)
 }
 
 fn refused(what: &str, error: impl std::fmt::Display) -> Error {
@@ -2074,10 +2074,10 @@ fn attribute(field: &Field, role: Role) -> Result<Json, Error> {
     if let (Role::Field, Some(pick)) = (role, pick) {
         attribute.insert("pick".into(), json!(pick));
     }
-    // A command's claims are the control layer's by the concept they
+    // A command's claims are the channel's by the concept they
     // are of, which is transient, not by `in:`.
     match &field.layer {
-        Some(_) if field.on_control() => {}
+        Some(_) if field.on_channel() => {}
         Some(Term::Entity(layer)) => {
             attribute.insert("in".into(), json!(layer));
         }
@@ -2597,7 +2597,7 @@ impl Scope {
     /// its cardinality, the elector a `claim/max` or `claim/min` chooses
     /// its claim by, whether it may be missing, its entity, its value,
     /// typed where it is written so, `(boolean ?done)`, the layer it
-    /// names (`:control` as any other, `_` for any) and whether it asks
+    /// names (`:channel` as any other, `_` for any) and whether it asks
     /// for deduced facts.
     ///
     /// A value that is a record is the pattern in the premise's value: it
@@ -2748,7 +2748,7 @@ impl Scope {
         terms.insert("is".into(), self.term(&field.term, field.kind.as_deref())?);
         match &field.layer {
             None => {}
-            Some(Term::Entity(layer)) if !field.on_control() => {
+            Some(Term::Entity(layer)) if !field.on_channel() => {
                 terms.insert("in".into(), json!({ "entity:": layer }));
             }
             Some(_) => return unsupported("is read on a layer a variable or a command names"),
@@ -4088,13 +4088,13 @@ mod tests {
         ));
     }
 
-    /// An assert of claims on the control layer issues a command: a
+    /// An assert of claims on the channel issues a command: a
     /// rule over a concept marked to hold one round. Its entity is
     /// derived from what it says.
     #[test]
     fn it_compiles_a_command_a_rule_issues_to_a_rule_over_a_transient_concept() {
         let steps = steps(
-            "(rule (assert (xyz.go ?c counter: (:control ?d)))
+            "(rule (assert (xyz.go ?c counter: (:channel ?d)))
                (xyz.counter ?d count: ?n))",
         )
         .unwrap();
@@ -4110,15 +4110,15 @@ mod tests {
             [Step::Issue(statement)] => statement.this.clone(),
             _ => panic!("one command issued"),
         };
-        let one = issued(r#"(rule (assert (xyz.go ?c a: (:control 1) b: (:control "x"))))"#);
+        let one = issued(r#"(rule (assert (xyz.go ?c a: (:channel 1) b: (:channel "x"))))"#);
         assert!(one.as_str().starts_with("id:"));
         assert_eq!(
             one,
-            issued(r#"(rule (assert (xyz.go ?d b: (:control "x") a: (:control 1))))"#)
+            issued(r#"(rule (assert (xyz.go ?d b: (:channel "x") a: (:channel 1))))"#)
         );
         assert_ne!(
             one,
-            issued(r#"(rule (assert (xyz.go ?c a: (:control 2) b: (:control "x"))))"#)
+            issued(r#"(rule (assert (xyz.go ?c a: (:channel 2) b: (:channel "x"))))"#)
         );
     }
 

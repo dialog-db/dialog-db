@@ -26,7 +26,7 @@ pub use transact::Transact;
 
 use crate::Channel;
 use crate::Commit;
-use crate::placement::{Observed, control_layer, layer_type_attr, session_layer};
+use crate::placement::{Observed, channel_layer, is_layer, layer_type_attr, session_layer};
 use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::session::{Composite, shared_metadata};
 use crate::repository::source::{Live, View};
@@ -35,6 +35,7 @@ use crate::rules::{SharedRuleCache, TriggerFootprint, is_rule_attribute, on_attr
 pub(crate) use crate::stack::durable::DurableLayer;
 use crate::stack::durable::{Durables, Pinned};
 use crate::stack::layout::Layout;
+use crate::stack::registry::Registry;
 use crate::{Branch, CommitError, Ephemeral, PublishError, RemoteSite, Revision, Snapshot, Staged};
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
@@ -120,13 +121,17 @@ pub(crate) struct StackContext {
     /// the stack reads in `session:` from the branch metadata.
     pub(crate) branch: Entity,
     /// The stack's own layer, `session:`, where it records the revisions
-    /// of its layers and holds its selection.
+    /// of its layers.
     pub(crate) own: Ephemeral,
     /// Where the stack last recorded the primary.
     pub(crate) observed: Observed,
     pub(crate) composite: Composite,
-    /// The stack's memory layers, its own first.
+    /// The stack's memory layers, its own first, as they stood when the
+    /// transaction opened.
     pub(crate) memories: Vec<(Entity, Ephemeral)>,
+    /// The stack's session layers and channels, by name: the publish
+    /// creates the ones the transaction wrote into first.
+    pub(crate) registry: Registry,
     /// The durable layers, each at the revision the primary pointed it
     /// at when the transaction opened.
     pub(crate) durables: Vec<DurableLayer>,
@@ -235,9 +240,9 @@ impl<L: Line> Transaction<L> {
     }
 
     /// Dispatch a claim as a *transient* fact (a command): a write into
-    /// [`control:`](crate::CONTROL), as `.at(control_layer())` is.
+    /// [`channel:`](crate::CHANNEL), as `.at(channel_layer())` is.
     /// Visible to reads and to inductive-rule bodies during this commit
-    /// as a row of `control:`, seeding commit-time induction, but never
+    /// as a row of `channel:`, seeding commit-time induction, but never
     /// committed to the branch.
     pub fn dispatch<C: Statement>(mut self, claim: C) -> Self {
         self.transients.assert(claim);
@@ -284,7 +289,7 @@ impl<L: Line> Transaction<L> {
 impl<L: Line> Transaction<L> {
     /// The staged layers [`Transaction::query`] reads over the line:
     /// the durable writes, then the transients, read as rows of
-    /// [`control:`](crate::CONTROL). Shared, not copied.
+    /// [`channel:`](crate::CHANNEL). Shared, not copied.
     fn layers(&self) -> Vec<Staged> {
         self.layers_over(&mut Composite::default())
     }
@@ -299,10 +304,15 @@ impl<L: Line> Transaction<L> {
             layers.push(self.changes.clone());
         }
         if !self.transients.is_empty() {
-            layers.push(self.transients.clone().in_layer(control_layer()));
+            layers.push(self.transients.clone().in_layer(channel_layer()));
         }
-        // Each other share is read as the layer it is written into.
+        // Each other share is read as the layer it is written into; one
+        // into a name that is no layer reads as nothing, as it lands
+        // nowhere.
         for (layer, share) in self.changes.shares() {
+            if !is_layer(layer) {
+                continue;
+            }
             if !composite.absorb(layer, share) {
                 layers.push(Staged::from(share.clone()).in_layer(layer.clone()));
             }
@@ -500,16 +510,8 @@ impl TransactionCommit<&Snapshot> {
         // What a rule derived that a commit would refuse is set aside, and
         // reported in the snapshot's session overlay, its `session:`, once
         // the commit lands: `dialog.rule/set-aside` of the rule, why.
-        let (_, _, _, aside) = induce::induce(
-            &view,
-            &composite,
-            &mut changes,
-            self.transients,
-            None,
-            None,
-            env,
-        )
-        .await?;
+        let (_, _, _, aside) =
+            induce::induce(&view, &composite, &mut changes, self.transients, None, env).await?;
         // A rule body a rule's firing retracted is withdrawn as one the
         // commit retracts itself, and the index facts are settled under
         // every entity a body is retracted from, once every write is in.

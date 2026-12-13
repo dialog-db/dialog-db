@@ -9,10 +9,17 @@
 //! fixture's two rules that make an entity with `(:id …)` were recorded
 //! again when `(:id …)` came to derive its entity as the engine's
 //! `entity/from` does, from the record of its parts: their bodies hold
-//! that derivation. The paged query fixtures' were recorded again when
-//! their query views moved to the view form (stage 5 of
+//! that derivation. Every fixture's were recorded again when a layer
+//! came to be what its name says: a command's layer is `channel:`, not
+//! `control:`, and a write naming no layer names the primary,
+//! `memory:`, not the retired `active:`; the layers a rule names are part
+//! of its identity.
+//! The paged query fixtures' were recorded again when their query views
+//! moved to the view form (stage 5 of
 //! `design/views/differential-subscriptions.md`): a view stores no rule,
-//! and the lists are a keyed collection one deduction concludes.
+//! and the lists are a keyed collection one deduction concludes. Its
+//! second deduction, `list:messages` keyed by each message's text
+//! `:message/at`, was restored with the list it fills.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -116,25 +123,25 @@ const BEFORE: &[(&str, &[&str])] = &[
         "grocery",
         &[
             "deduce rule:Hhkk4PePpUbF3QabKvHqVWuHLxiWcG5WHpWrHRznsAhQ",
-            "induce rule:4oZvJ6CxaRTaAmyFxgVEdCVdr6DBtba12eXv8wCLHYvp",
+            "induce rule:7uBQZZn9aHPnCmuGyrYJYwbvCsbWZYUMVMVmrcEdDwH7",
         ],
     ),
     (
         "haiku-todo",
         &[
-            "induce rule:GWfiqEM1xp9pwQ6jtCavnLHz8mNxXxFJXH1QJ1CJSTHi",
-            "induce rule:GHuz8wwpUVpd7Jpys6SHtqCJj2GPZsPtNvDJfZeH9uRv",
-            "induce rule:G44HpsSPqNvzpQ4rEVeLEbsWxNYt3r7dqUr5UqGxVcmn",
+            "induce rule:Fdg35hJPQABeJTuWsCi8USBP916qyjAiRBoDBb1MJLTG",
+            "induce rule:CgJ7H65qpgDBgNYz8aqe5oHSxgGJ7ptJa6N5Cw5KuYq8",
+            "induce rule:BfxPbqmjX7N4kkUBvX8h6TZE9hax1nbvtzzFSt8pSZ56",
         ],
     ),
     (
         "haiku-todo, hand-written list",
         &[
-            "induce rule:GWfiqEM1xp9pwQ6jtCavnLHz8mNxXxFJXH1QJ1CJSTHi",
-            "induce rule:GHuz8wwpUVpd7Jpys6SHtqCJj2GPZsPtNvDJfZeH9uRv",
-            "induce rule:G44HpsSPqNvzpQ4rEVeLEbsWxNYt3r7dqUr5UqGxVcmn",
+            "induce rule:Fdg35hJPQABeJTuWsCi8USBP916qyjAiRBoDBb1MJLTG",
+            "induce rule:CgJ7H65qpgDBgNYz8aqe5oHSxgGJ7ptJa6N5Cw5KuYq8",
+            "induce rule:BfxPbqmjX7N4kkUBvX8h6TZE9hax1nbvtzzFSt8pSZ56",
             "deduce rule:8kMd8mYUWwGXWffqt5WYL26femKxToXqRLofaWwe4AW",
-            "induce rule:3aR3EuWSfJ2ndYnE6sDqLmBBkQpZ4PoXka6PrgLGUf8J",
+            "induce rule:7vnwt9P2JGEVbThGcWjy5NKnQEKcKu7FsYzqszXQn8Ey",
         ],
     ),
     (
