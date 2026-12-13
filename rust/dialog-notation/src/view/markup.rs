@@ -128,6 +128,7 @@ fn read(tree: &Syntax, policy: Option<&dyn Policy>) -> Result<Node, Error> {
 
 /// Every variable a template holds, events included, each once, in the
 /// order written.
+#[cfg_attr(not(feature = "markup"), allow(dead_code))]
 pub fn variables(node: &Node) -> Vec<String> {
     fn add(name: &str, into: &mut Vec<String>) {
         if !into.iter().any(|known| known == name) {

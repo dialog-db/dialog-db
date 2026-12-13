@@ -222,6 +222,34 @@ pub enum ShapeError {
     /// A view's markup that the renderer's policy refuses.
     #[error("{0}")]
     Template(String),
+    /// A repeat in a view's value whose rows stand where no element of
+    /// the markup does: a repeat of text or of entities placed in the
+    /// markup, the whole of a read put there, or a repeat outside the
+    /// view's `:html`. A page places a row as an element.
+    #[error(
+        "{repeat} stands in the view's value where no element of its markup does: a page draws \
+         each row of a repeat as an element, so repeat an element inside the markup, `(... [:li \
+         ?title])`, or the markup of a view the rule reads, `(... ?item)`; the whole of a read \
+         put in markup is no element"
+    )]
+    Unplaced {
+        /// The repeat.
+        repeat: String,
+    },
+    /// A repeat in a view's markup whose rows stand under no row of the
+    /// repeat it is written in: its own row is no element of that row's
+    /// markup. Laid out at the check so it is never met when a page is
+    /// drawn; no document is known to reach it (a repeat whose row is a
+    /// repeat is refused before, `Unread`).
+    #[error(
+        "{repeat} stands in the view's markup under no element of the row of the repeat it is \
+         written in: write each repeat inside an element of the row above it, `[:ul (... [:li \
+         (... [:b ?tag])])]`"
+    )]
+    Hanging {
+        /// The repeat.
+        repeat: String,
+    },
     /// A second rule of one document that keeps a relation as a shape.
     #[error(
         "{relation} is kept as a shape by two rules of one document: one rule defines a value \
@@ -253,6 +281,12 @@ impl ShapeError {
             ShapeError::Recursive { premise, relation } => ShapeError::Recursive {
                 premise: say(&premise),
                 relation,
+            },
+            ShapeError::Unplaced { repeat } => ShapeError::Unplaced {
+                repeat: say(&repeat),
+            },
+            ShapeError::Hanging { repeat } => ShapeError::Hanging {
+                repeat: say(&repeat),
             },
             // A variable and a relation are shown as they are.
             other @ (ShapeError::Unbound(_)
@@ -832,12 +866,35 @@ impl Shaped {
         let Syntax::Map(entries) = &self.value else {
             return Ok(());
         };
+        let mut html = false;
         for (key, markup) in entries {
             if matches!(key, Syntax::Reference(name) if name == "html") {
+                html = true;
                 policies.of(super::policy::UI)?;
                 super::template(&unrepeated(markup), super::policy::UI, policies)
                     .map_err(|error| ShapeError::Template(error.to_string()))?;
             }
+        }
+        // Lay the places out as a page does, so a repeat it could not
+        // place is refused here.
+        if html {
+            use super::places::{PlaceError, Places};
+            let repeat = |place: usize| {
+                Places::repeat(self, place)
+                    .map_or_else(|| self.name.clone(), |form| form.to_string())
+            };
+            Places::shaped(self, policies).map_err(|error| match error {
+                PlaceError::Unplaced { place, .. } => ShapeError::Unplaced {
+                    repeat: repeat(place),
+                },
+                PlaceError::Hanging { place } => ShapeError::Hanging {
+                    repeat: repeat(place),
+                },
+                PlaceError::Template(said) => ShapeError::Template(said),
+                PlaceError::Unshaped(name) => {
+                    ShapeError::Unlowered(PlaceError::Unshaped(name).to_string())
+                }
+            })?;
         }
         Ok(())
     }
@@ -1100,6 +1157,7 @@ impl Subscription {
     /// `error`, met keeping this subscription, as its author is told
     /// it: each derived attribute its levels read named as it was
     /// written, `list/label`, not by its hash.
+    #[cfg(feature = "repository")]
     pub fn told(&self, error: &crate::live::LiveError) -> String {
         let names: BTreeMap<String, String> = self
             .shaped

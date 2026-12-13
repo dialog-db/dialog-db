@@ -45,6 +45,11 @@ pub(crate) mod markup;
 pub mod mount;
 #[cfg(feature = "markup")]
 pub mod places;
+// The check lays a view's places out, so what a page could not place is
+// refused there; a renderer reads them only with `markup`.
+#[cfg(not(feature = "markup"))]
+#[allow(dead_code)]
+pub(crate) mod places;
 pub(crate) mod plan;
 #[cfg(feature = "markup")]
 pub mod policy;
@@ -62,7 +67,7 @@ pub use markup::{
     Attribute, Element, Event, Input, Node, Piece, attribute, events, template, variables,
 };
 #[cfg(not(feature = "markup"))]
-pub(crate) use markup::{Attribute, Input, Node, events, template, variables};
+pub(crate) use markup::{Attribute, Element, Input, Node, Piece, events, template};
 
 use dialog_corpus::Value;
 

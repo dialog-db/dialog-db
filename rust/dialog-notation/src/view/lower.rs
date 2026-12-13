@@ -256,6 +256,7 @@ fn keyed_query(
     }
     // The entity given is a column no premise binds, as it is a constant
     // in them: a level groups by it all the same.
+    let mut given = None;
     if let Some(value) = entity
         && !plan.entity.is_empty()
         && plan.layers[layer]
@@ -270,14 +271,18 @@ fn keyed_query(
             }),
         )));
         selected.push(column(plan.entity));
+        if matches!(value, Value::Entity(_)) {
+            given = Some(column(plan.entity));
+        }
     }
     let refused =
         |error| Error::Refused(format!("layer {layer} of the view {}: {error}", plan.name));
     let query = PremiseQuery::new(premises, selected).map_err(refused)?;
     // Named, a change is maintained for the entities it reaches. A query
-    // whose entity is a constant, the one given, names none and is
-    // evaluated again whole on a change: slower, never other rows.
-    match about {
+    // whose entity is the one given, a constant in its premises, is named
+    // by the column that entity is bound to, so a change is maintained
+    // for it alone and the level is not evaluated again whole.
+    match about.or(given) {
         Some(about) => query.this(about).map_err(refused),
         None => Ok(query),
     }

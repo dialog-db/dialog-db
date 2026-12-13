@@ -147,7 +147,13 @@ impl Places {
             if html {
                 markup = Some(value);
             }
-            locate(value, html.then(Vec::new), &mut count, &mut paths);
+            locate(
+                value,
+                html.then(Vec::new),
+                &mut count,
+                &mut paths,
+                &mut Vec::new(),
+            );
         }
         let markup = markup.ok_or_else(|| PlaceError::Unshaped(shaped.name.clone()))?;
         let template = template(&unrepeated(markup), UI, policies)
@@ -216,6 +222,22 @@ impl Places {
         })
     }
 
+    /// The repeat, as the value writes it, of the part `place` of
+    /// `shaped`, counted as [`Places::shaped`] counts them; `None` for
+    /// the root.
+    pub(crate) fn repeat(shaped: &Shaped, place: usize) -> Option<Syntax> {
+        let Syntax::Map(entries) = &shaped.value else {
+            return None;
+        };
+        let mut paths: Vec<Option<Vec<usize>>> = vec![None; shaped.parts.len()];
+        let mut forms = vec![None; shaped.parts.len()];
+        let mut count = 1;
+        for (_, value) in entries {
+            locate(value, None, &mut count, &mut paths, &mut forms);
+        }
+        forms.get(place).cloned().flatten()
+    }
+
     /// The displays the shape's templates were read under, each by its
     /// renderer's policy: a renderer
     /// draws only places whose every template its own policy read.
@@ -249,6 +271,7 @@ fn locate(
     element: Option<Vec<usize>>,
     count: &mut usize,
     paths: &mut Vec<Option<Vec<usize>>>,
+    forms: &mut Vec<Option<Syntax>>,
 ) {
     match tree {
         Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST) =>
@@ -256,14 +279,17 @@ fn locate(
             if let Some(path) = paths.get_mut(*count) {
                 *path = element.clone();
             }
+            if let Some(form) = forms.get_mut(*count) {
+                *form = Some(tree.clone());
+            }
             *count += 1;
             match operand.items.first() {
-                Some(row) => locate(row, element, count, paths),
+                Some(row) => locate(row, element, count, paths, forms),
                 None => operand
                     .terms
                     .iter()
                     .filter(|(term, _)| *term != "key" && *term != "by")
-                    .for_each(|(_, value)| locate(value, None, count, paths)),
+                    .for_each(|(_, value)| locate(value, None, count, paths, forms)),
             }
         }
         Syntax::Application(_, operand) => {
@@ -274,12 +300,12 @@ fn locate(
                     .items
                     .iter()
                     .chain(operand.terms.values())
-                    .for_each(|item| locate(item, None, count, paths));
+                    .for_each(|item| locate(item, None, count, paths, forms));
             }
         }
         Syntax::Map(entries) => entries
             .iter()
-            .for_each(|(_, value)| locate(value, None, count, paths)),
+            .for_each(|(_, value)| locate(value, None, count, paths, forms)),
         Syntax::Tuple(items) => {
             let start = match items.get(1) {
                 Some(Syntax::Map(_)) => 2,
@@ -290,7 +316,7 @@ fn locate(
                     .as_ref()
                     .filter(|_| index >= start)
                     .map(|path| [path.as_slice(), &[index - start]].concat());
-                locate(item, child, count, paths);
+                locate(item, child, count, paths, forms);
             }
         }
         _ => {}

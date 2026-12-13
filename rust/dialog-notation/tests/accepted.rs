@@ -52,7 +52,7 @@ fn checked(text: &str) -> Result<(Option<Error>, usize)> {
 /// nothing kept, or a document that runs.
 #[dialog_common::test]
 async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
-    let rows: [(&str, &str, Then); 12] = [
+    let rows: [(&str, &str, Then); 14] = [
         (
             "a notation formula in a shape's premises (was `Error::Unsupported` at watch): \
              a rule's premise asks only the engine's formulas, so the check refuses it \
@@ -86,6 +86,18 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
             "an element the renderer refuses (was `PlaceError::Template` when drawn)",
             r#"(view (app:main :app/page {:html [:script ?t]}) (app:main :app/title ?t))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Template(_)))),
+        ),
+        (
+            "a repeat of text placed in markup (was `PlaceError::Unplaced` when drawn): a page \
+             draws a row as an element",
+            r#"(rule (?p :app/page {:html [:ul (... ?t)]}) (?p :app/title _) (?p :app/tag* ?t))"#,
+            Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Unplaced { .. }))),
+        ),
+        (
+            "the whole of a read put in markup (was `PlaceError::Unplaced` when drawn)",
+            r#"(concept (?p :app/tags {:all (... ?t)}) (?p :app/title _) (?p :app/tag* ?t))
+               (rule (?p :app/page {:html [:ul ?all]}) (?p :app/tags {:all ?all}))"#,
+            Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Unplaced { .. }))),
         ),
         (
             "election table: a root showing a starred record's value",

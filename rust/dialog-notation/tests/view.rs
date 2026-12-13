@@ -437,13 +437,17 @@ async fn it_maintains_the_card_by_asking_again_alike() -> Result<()> {
 /// Each level of the card evaluated whole at its first poll alone: every
 /// change after it, the list renamed among them, is kept from the change.
 #[dialog_common::test]
-#[ignore = "the list renamed, a claim of one value replaced, evaluates the card's root level \
-            whole again: its count moves from 3 to 4 (see the report of the legacy port)"]
 async fn it_evaluates_each_level_of_the_card_whole_once() -> Result<()> {
     let (_, evaluated) = the_card_through_its_changes().await?;
-    let first = evaluated.first().cloned().unwrap_or_default();
+    // A level's count is of the whole evaluations of its queries and of
+    // every level below it (`LevelCounts::recomputes`): the items' level
+    // has two queries, its groups and its rows, each evaluated once, and
+    // the card's root its own groups once over the items' two. The list's
+    // root is asked of a constant subject, `list:home`, and a change of
+    // its name, a claim of one value replaced, is kept from the change
+    // like any other.
     for (step, now) in evaluated.iter().enumerate() {
-        assert_eq!(now, &first, "after step {step}");
+        assert_eq!(now, &[[3, 2]], "after step {step}");
     }
     Ok(())
 }
@@ -1537,16 +1541,35 @@ async fn it_shows_one_value_of_a_field_read_by_min() -> Result<()> {
 
 /// The whole of a read put in markup, a list a concept holds placed
 /// where an element stands, is refused where the view is defined: a
-/// page draws elements and text, and a list is neither.
+/// page draws elements and text, and a list is neither. It is refused
+/// as `ShapeError::Unplaced`, the page's places laid out at the check,
+/// and nothing of the document is kept or installed.
 #[dialog_common::test]
-#[ignore = "accepted at check, and refused only when the page is laid out, \
-            `Places::shaped`: `PlaceError` \"place 1 at [0] names no element of the template\" \
-            (see the report of the legacy port)"]
-fn it_refuses_the_whole_of_a_read_put_in_markup() {
+async fn it_refuses_the_whole_of_a_read_put_in_markup() -> Result<()> {
     let whole = r#"
         (claim (:list/x {:html any}) :app.list/x)
         (concept (?l :list/every {:todos (... ?t)}) (?l :list/name _) (?t :todo/list ?l))
         (view (?l :list/x {:html ?x}) (?l :list/every {:todos ?all}) (?x = [:ul ?all]))"#;
     let refused = refusal(&[CONCEPTS], whole);
-    assert!(refused.to_string().contains("?all"), "{refused:?}");
+    assert!(
+        matches!(&refused, Error::Shape(ShapeError::Unplaced { .. })),
+        "{refused:?}"
+    );
+    assert!(
+        refused.to_string().contains("the whole of a read"),
+        "{refused}"
+    );
+    let document = format!("{CONCEPTS}\n{whole}");
+    let checked = check(&mut analyzer()?, &document);
+    assert!(checked.steps().is_empty(), "nothing is kept");
+    let mut notebook = Notebook::open().await?;
+    let installed = notebook.submit(&document).await;
+    assert!(
+        matches!(
+            installed.as_ref().map_err(|e| e.downcast_ref::<Error>()),
+            Err(Some(Error::Shape(ShapeError::Unplaced { .. })))
+        ),
+        "{installed:?}"
+    );
+    Ok(())
 }
