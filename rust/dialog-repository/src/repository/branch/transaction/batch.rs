@@ -36,7 +36,7 @@ use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
 use crate::repository::source::{Caches, Live, View};
-use crate::rules::error::{refuse_invalid_rules, set_aside_attr};
+use crate::rules::error::{Held, refuse_invalid_rules, set_aside_attr};
 use crate::stack::durable::{Durables, Pinned};
 use crate::stack::layout::{Layout, Written, declared_in};
 use crate::stack::registry::Registry;
@@ -1458,7 +1458,10 @@ where
         &composite,
         &mut changes,
         transients,
-        Some(&held),
+        Some(Held {
+            layers: &held,
+            creates: through_stack,
+        }),
         env,
     )
     .await?;
@@ -1476,7 +1479,8 @@ where
         // What a rule derived is not refused as the link's own writes are:
         // the rule may be one a peer wrote, and data this replica did not
         // write never makes its commits fail. A write into a durable layer
-        // the stack does not hold was set aside as the rule fired, so
+        // the stack does not hold, or on a branch alone into any layer but
+        // the primary and `session:`, was set aside as the rule fired, so
         // every round routes; a declaration it writes into a layer lands
         // there, and one no stack can build is set aside by the stack that
         // opens it ([`crate::SetAsideLayer`]).

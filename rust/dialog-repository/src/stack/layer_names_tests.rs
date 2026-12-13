@@ -1077,11 +1077,14 @@ async fn invalid_body_in_layers_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// A branch with no stack holds the loopback and `session:`, its
-/// overlay, and no other session layer or channel: a write into
-/// `channel:<name>` or `session:<name>` through it is refused with
-/// [`CommitError::UnboundLayer`], and nothing is written. One into the
-/// loopback is not refused.
+/// A branch with no stack holds the primary, the loopback and
+/// `session:`, its overlay, and no other layer: a write the commit
+/// stages itself into `channel:<name>`, `session:<name>` or an
+/// undeclared `memory:<name>` through it is refused with
+/// [`CommitError::UnboundLayer`], its writer being there to act, and
+/// nothing is written. One into the loopback is not refused. (A rule's
+/// head into one of these is set aside instead,
+/// [`no_stack_rule_head_scenario`].)
 async fn no_stack_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1089,7 +1092,7 @@ async fn no_stack_scenario<S: PeerSpace>(
     let repo = test_repo(operator, peer).await;
     let branch = repo.branch("main").open().perform(operator).await?;
     let doc: Entity = "doc:1".parse()?;
-    for name in ["channel:x", "session:x"] {
+    for name in ["channel:x", "session:x", "memory:x"] {
         let head = branch.revision();
         let refused = branch
             .transaction()
@@ -2087,61 +2090,147 @@ async fn ping_through<S: PeerSpace>(
         .await
 }
 
-/// A rule firing through a branch with no stack is held to what a write
-/// through it is: a head writing into `channel:<name>` or
-/// `session:<name>` refuses the commit with [`CommitError::UnboundLayer`],
-/// and nothing of it is written, the commit's own writes into the
-/// primary included. A head writing into the loopback, `channel:`, or
-/// into `session:`, the branch's overlay, does not refuse it.
+/// How a rule reaches a branch in [`no_stack_rule_head_scenario`]:
+/// written by this replica, or arrived already written, as a peer's
+/// rule does.
+#[derive(Debug, Clone, Copy)]
+enum Planted {
+    Local,
+    Peer,
+}
+
+/// Put `rule` on `branch` as `planted` says.
+async fn plant<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+    rule: InductiveRule,
+    planted: Planted,
+) -> Result<()> {
+    match planted {
+        Planted::Local => {
+            branch
+                .transaction()
+                .assert(rule)
+                .commit()
+                .publish()
+                .perform(operator)
+                .await?;
+        }
+        Planted::Peer => {
+            let mut changes = Changes::new();
+            rule.assert(&mut changes);
+            arrive(branch, operator, changes).await?;
+        }
+    }
+    branch.refresh(operator).await?;
+    Ok(())
+}
+
+/// The reasons `branch`'s `session:`, its overlay, gives under
+/// `dialog.rule/set-aside` of `rule`, read by a query of the branch,
+/// sorted.
+async fn set_aside_on<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+    rule: &Entity,
+) -> Result<Vec<String>> {
+    let query = AttributeQuery::from(
+        Term::<QueryRelation>::from(QueryRelation::from(crate::rules::error::set_aside_attr()))
+            .of(Term::from(rule.clone()))
+            .is(Term::<String>::var("why")),
+    )
+    .with_layer(Term::from(session_layer()));
+    let claims: Vec<dialog_query::Claim> = branch
+        .query()
+        .select(query)
+        .perform(operator)
+        .try_vec()
+        .await?;
+    let mut reasons: Vec<String> = claims
+        .iter()
+        .map(|claim| match &claim.is {
+            Value::String(reason) => reason.clone(),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    reasons.sort();
+    Ok(reasons)
+}
+
+/// A rule firing through a branch with no stack never fails the commit
+/// that fires it (L0, "A layer on a bare branch"). A branch alone holds
+/// the primary, its overlay as `session:`, and the loopback `channel:`,
+/// and nothing else: a head writing into `channel:<name>`,
+/// `session:<name>` or an undeclared `memory:<name>` has its firing set
+/// aside, whether the rule is this replica's or arrived from a peer. The
+/// commit lands with what it staged, the set-aside head is written
+/// nowhere, and the branch's `session:` says which rule and why under
+/// `dialog.rule/set-aside`, read by a query of the branch. A head
+/// writing into the loopback or into `session:` lands. (A write the
+/// commit stages itself into such a layer is still refused,
+/// [`no_stack_scenario`].)
 async fn no_stack_rule_head_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
-    let target: Entity = "doc:t".parse()?;
-    for name in ["channel:x", "session:x"] {
-        let repo = test_repo(operator, peer).await;
-        let branch = repo.branch("main").open().perform(operator).await?;
-        branch
-            .transaction()
-            .assert(ping(Some(name))?)
-            .commit()
-            .publish()
-            .perform(operator)
-            .await?;
-        branch.refresh(operator).await?;
-        let head = branch.revision();
-        let refused = ping_through(&branch, operator).await;
-        assert!(
-            matches!(&refused, Err(CommitError::UnboundLayer { layer, .. }) if layer == name),
-            "{name}: {:?}",
-            refused.err()
-        );
-        branch.refresh(operator).await?;
-        assert_eq!(branch.revision(), head, "{name}: the primary did not move");
-        assert!(branch.overlay().is_empty(), "{name}: nor its overlay");
-        for the in ["doc/title", "cmd.ping/target", "log/seen"] {
-            let of: Entity = if the == "cmd.ping/target" {
-                "cmd:1".parse()?
-            } else {
-                target.clone()
-            };
+    let (command, target): (Entity, Entity) = ("cmd:1".parse()?, "doc:t".parse()?);
+    for planted in [Planted::Local, Planted::Peer] {
+        for name in ["channel:x", "session:x", "memory:x"] {
+            let repo = test_repo(operator, peer).await;
+            let branch = repo.branch("main").open().perform(operator).await?;
+            let unrelated: Entity = "doc:0".parse()?;
+            branch
+                .transaction()
+                .assert(the!("doc/title").of(unrelated.clone()).is("U".to_string()))
+                .commit()
+                .publish()
+                .perform(operator)
+                .await?;
+            branch.refresh(operator).await?;
+            let rule = ping(Some(name))?;
+            let id = rule.this();
+            plant(&branch, operator, rule, planted).await?;
+            let landed = ping_through(&branch, operator).await;
+            assert!(landed.is_ok(), "{planted:?} {name}: {:?}", landed.err());
+            branch.refresh(operator).await?;
+            assert_eq!(
+                committed(&branch, operator, "doc/title", &target)
+                    .await?
+                    .len(),
+                1,
+                "{planted:?} {name}: the commit lands with what it staged"
+            );
             assert!(
-                committed(&branch, operator, the, &of).await?.is_empty(),
-                "{name}: {the} is not committed"
+                committed(&branch, operator, "log/seen", &command)
+                    .await?
+                    .is_empty(),
+                "{planted:?} {name}: the head is not redirected into the primary"
+            );
+            assert!(
+                held(branch.overlay(), "log/seen", &command)?.is_empty(),
+                "{planted:?} {name}: nor into the overlay"
+            );
+            let reasons = set_aside_on(&branch, operator, &id).await?;
+            assert_eq!(reasons.len(), 1, "{planted:?} {name}: {reasons:?}");
+            assert!(
+                reasons[0].contains(name) && reasons[0].contains("log/seen"),
+                "{planted:?} {name}: {reasons:?}"
+            );
+            assert_eq!(
+                committed(&branch, operator, "doc/title", &unrelated)
+                    .await?
+                    .len(),
+                1,
+                "{planted:?} {name}: an unrelated read answers as before"
             );
         }
     }
     for name in ["channel:", "session:"] {
         let repo = test_repo(operator, peer).await;
         let branch = repo.branch("main").open().perform(operator).await?;
-        branch
-            .transaction()
-            .assert(ping(Some(name))?)
-            .commit()
-            .publish()
-            .perform(operator)
-            .await?;
-        branch.refresh(operator).await?;
+        let rule = ping(Some(name))?;
+        let id = rule.this();
+        plant(&branch, operator, rule, Planted::Peer).await?;
         ping_through(&branch, operator).await?;
         branch.refresh(operator).await?;
         assert_eq!(
@@ -2151,6 +2240,17 @@ async fn no_stack_rule_head_scenario<S: PeerSpace>(
             1,
             "{name}: the commit lands"
         );
+        assert!(
+            set_aside_on(&branch, operator, &id).await?.is_empty(),
+            "{name}: nothing is set aside"
+        );
+        if name == "session:" {
+            assert_eq!(
+                held(branch.overlay(), "log/seen", &command)?,
+                vec![Value::Entity(target.clone())],
+                "{name}: the head lands in the overlay"
+            );
+        }
     }
     Ok(())
 }
@@ -2545,7 +2645,8 @@ macro_rules! cases {
             }
 
             #[dialog_common::test]
-            async fn it_refuses_a_rule_head_into_a_named_layer_without_a_stack() -> Result<()> {
+            async fn it_sets_aside_a_rule_head_into_a_layer_a_branch_without_a_stack_lacks()
+            -> Result<()> {
                 let $root = $make;
                 let (session, peer) = $session;
                 no_stack_rule_head_scenario(&session, &peer).await

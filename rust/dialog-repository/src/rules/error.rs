@@ -330,13 +330,17 @@ pub fn set_aside_attr() -> Relation {
 /// - a `dialog.layer/type` in the primary of a layer no stack can build
 ///   ([`crate::placement::declaration`]), or one in any other layer,
 ///   which no stack reads ([`crate::placement::refuse_layered_declarations`]);
-/// - a write into a durable layer `held` does not name (the primary
-///   always held; a session layer or a channel is created by the write).
-///   `None` holds every layer, as a commit on no stack routes none.
+/// - a write into a layer `held` does not hold (the primary always
+///   held). Through a stack a session layer or a channel is created by
+///   the write, so only a durable layer it does not name is set aside; a
+///   branch alone creates none, and holds only the primary, its overlay
+///   as `session:` and the loopback `channel:`, so a write into any other
+///   layer is set aside. `None` holds every layer, as a snapshot commit
+///   routes none.
 pub(crate) fn set_aside_derived(
     rule: &Entity,
     derived: &mut Changes,
-    held: Option<&[Entity]>,
+    held: Option<Held<'_>>,
     cache: &RuleCache,
 ) -> (Vec<String>, bool) {
     let source = source();
@@ -388,15 +392,20 @@ pub(crate) fn set_aside_derived(
                 .map(|(_, the, _)| the.to_string())
                 .unwrap_or_default()
         };
-        // A session layer or a channel is created by the write that
-        // lands in it: only a durable layer the stack does not hold
-        // takes no write.
-        if !is_session(layer)
-            && !is_channel(layer)
-            && held.is_some_and(|held| !held.contains(layer))
+        // Through a stack a session layer or a channel is created by
+        // the write that lands in it: only a durable layer the stack
+        // does not hold takes no write. A branch alone creates none.
+        if let Some(held) = held
+            && !held.layers.contains(layer)
+            && !(held.creates && (is_session(layer) || is_channel(layer)))
         {
+            let holder = if held.creates {
+                "this stack"
+            } else {
+                "a branch with no stack"
+            };
             reasons.push(format!(
-                "rule {rule} derived {} into {layer}, which this stack does not hold, and its \
+                "rule {rule} derived {} into {layer}, which {holder} does not hold, and its \
                  firing was set aside",
                 attribute()
             ));
@@ -417,6 +426,21 @@ pub(crate) fn set_aside_derived(
         derived.merge(share.into_layer(layer));
     }
     (reasons, false)
+}
+
+/// The layers a commit's own writes land in, which what its rules derive
+/// is held to ([`set_aside_derived`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Held<'a> {
+    /// The layers a write named for them lands in: through a stack, its
+    /// memory layers, durable layers and its own `session:`; on a branch
+    /// alone, `session:`, its overlay. The primary and the loopback are
+    /// held always and need not be named.
+    pub(crate) layers: &'a [Entity],
+    /// Whether a write into a session layer or a channel the commit does
+    /// not hold yet creates it: through a stack it does, and on a branch
+    /// alone nothing does.
+    pub(crate) creates: bool,
 }
 
 /// The relation a rule body is stored under, built once.

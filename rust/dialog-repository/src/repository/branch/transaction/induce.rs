@@ -102,7 +102,7 @@ use crate::repository::archive::erased;
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
 use crate::rules::error::Hydrated;
-use crate::rules::error::set_aside_derived;
+use crate::rules::error::{Held, set_aside_derived};
 use crate::rules::{TriggerFootprint, on_attr, reads_attr, source_attr, transient_attr};
 use crate::stack::effect::invoked;
 use crate::{CommitError, RemoteSite, Revision, Staged};
@@ -154,7 +154,7 @@ pub(crate) async fn induce<Env>(
     composite: &Composite,
     changes: &mut Changes,
     mut transients: Changes,
-    layers: Option<&[Entity]>,
+    layers: Option<Held<'_>>,
     env: &Env,
 ) -> Result<Induced, CommitError>
 where
