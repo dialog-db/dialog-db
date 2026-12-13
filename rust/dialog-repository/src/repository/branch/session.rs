@@ -44,7 +44,7 @@ use tokio::sync::OnceCell;
 use crate::CommitError;
 use crate::REGISTRY;
 use crate::layer::{Hidden, MergeKeys, Order, filter_hidden, merge_grouped, merge_grouped_in};
-use crate::placement::{active_layer, memory_layer, selected, session_layer};
+use crate::placement::{is_channel, is_session, memory_layer, session_layer};
 use crate::report::{Answered, Entry, Report};
 use crate::repository::archive::{TreeEnv, erased};
 use crate::repository::branch::select::line_manifest;
@@ -153,7 +153,7 @@ pub(crate) struct Composite {
     pub(crate) names: Vec<Option<Entity>>,
     /// The channels of the stack the composite is read through, by name,
     /// the loopback among them: a rule head landing in one is stimulus
-    /// of the next round, as one landing in [`control:`](crate::CONTROL)
+    /// of the next round, as one landing in [`channel:`](crate::CHANNEL)
     /// is, and is never written into a layer.
     pub(crate) channels: Vec<Entity>,
     /// The first line's session overlay as the writes read with it leave
@@ -186,8 +186,10 @@ impl Composite {
 
     /// Read `share`, written into `layer`, as that layer with the share
     /// applied, as the publish lands it: a memory layer the composite
-    /// holds, or, where none is named [`session:`](crate::SESSION), the
-    /// first line's session overlay for a share of `session:`. A
+    /// holds, a session layer a stack's composite does not hold yet,
+    /// read as the empty layer the publish creates, or, where none is
+    /// named [`session:`](crate::SESSION), the first line's session
+    /// overlay for a share of `session:`. A
     /// retraction of a row the layer holds removes that row alone, and
     /// one of a fact it does not hold hides the fact beneath it. `false`
     /// when the composite holds no such layer, and the share is to be
@@ -198,6 +200,22 @@ impl Composite {
                 self.unshared.push((layer.clone(), memory.clone()));
             }
             *memory = memory.extending(share.clone());
+            return true;
+        }
+        // A stack, whose composite holds its own layer, `session:`,
+        // creates a session layer it does not hold yet empty, and the
+        // publish lands the share in it: it reads as that empty layer
+        // with the share applied, as one the stack already held does.
+        if is_session(layer)
+            && self
+                .memories
+                .iter()
+                .any(|(held, _)| *held == session_layer())
+        {
+            let created = Ephemeral::new();
+            self.unshared.push((layer.clone(), created.clone()));
+            self.memories
+                .push((layer.clone(), created.extending(share.clone())));
             return true;
         }
         if *layer != session_layer() {
@@ -989,10 +1007,22 @@ impl<'a> QueryEnv<'a> {
             .map_or(&[], |layered| &layered.channels)
     }
 
-    /// Whether `layer` is a channel of the stack read through, the
-    /// loopback, [`control:`](crate::CONTROL), always among them.
+    /// Whether `layer` is a channel here: the loopback,
+    /// [`channel:`](crate::CHANNEL), or `channel:<name>`, read through a
+    /// stack. A channel is one by its name, whether or not the stack read
+    /// through holds it yet. A line read alone holds no channel but the
+    /// loopback, so a write into `channel:<name>` there is a write into a
+    /// layer it does not hold, and is refused as one.
     pub(crate) fn is_channel(&self, layer: &Entity) -> bool {
-        *layer == crate::control_layer() || self.channels().contains(layer)
+        self.layered.is_some() && is_channel(layer)
+    }
+
+    /// The staged layers rules are read from: every one but a channel's,
+    /// whose rows live one tick and never contribute a rule.
+    fn rule_layers(&self) -> impl Iterator<Item = &Staged> {
+        self.layers
+            .iter()
+            .filter(|layer| !layer.layer().is_some_and(is_channel))
     }
 
     /// Whether a stack's own layer is read here, as a memory layer named
@@ -1002,17 +1032,6 @@ impl<'a> QueryEnv<'a> {
         self.memories()
             .iter()
             .any(|(layer, _)| *layer == session_layer())
-    }
-
-    /// The layer [`active:`](crate::ACTIVE) stands for in the stack read
-    /// through: what its own layer's `dialog.layer/alias` row of it
-    /// names, the primary with none selected or on a line alone.
-    fn active(&self) -> Entity {
-        self.memories()
-            .iter()
-            .find(|(layer, _)| *layer == session_layer())
-            .and_then(|(_, own)| selected(own))
-            .unwrap_or_else(memory_layer)
     }
 
     /// The primary's session store when it is read as
@@ -1733,12 +1752,6 @@ impl<'a> QueryEnv<'a> {
             let manifest = format.manifest.clone();
             self.record_demand(&input, &manifest);
             let wanted = input.layer().cloned();
-            // `active:` names the layer a write lands in, bound when the
-            // write lands; it holds no rows, and a read naming it is
-            // refused rather than answered empty.
-            if let Some(alias) = wanted.as_ref().filter(|layer| **layer == active_layer()) {
-                return Err(DialogCorpusError::AliasRead(alias.to_string()));
-            }
             let named = A::NAMED || wanted.is_some();
             let mut sessions: Vec<FactStream<'a>> = Vec::new();
             let mut staged: Vec<FactStream<'a>> = Vec::new();
@@ -1951,13 +1964,8 @@ impl<'a> QueryEnv<'a> {
             // the transaction: a read over the transaction elects as a read
             // after the commit will.
             for (index, store) in self.layers().iter().enumerate() {
-                // A write staged naming `active:` reads as a row of the
-                // layer it stands for, where its commit will land it.
-                let Some(layer) = layer(&|| match store.layer() {
-                    Some(layer) if *layer == active_layer() => self.active(),
-                    Some(layer) => layer.clone(),
-                    None => memory_layer(),
-                }) else {
+                let Some(layer) = layer(&|| store.layer().cloned().unwrap_or_else(memory_layer))
+                else {
                     continue;
                 };
                 let rows = store.select_within(&window, &manifest);
@@ -2793,8 +2801,7 @@ impl<'a> QueryEnv<'a> {
                 .filter_map(held)
                 .collect(),
             staged: self
-                .layers
-                .iter()
+                .rule_layers()
                 .map(Staged::rules)
                 .enumerate()
                 .filter_map(held)
@@ -3034,7 +3041,7 @@ impl<'a> QueryEnv<'a> {
             self.read_rules(&selector, manifest);
             take(self.line_overlay(index).scan(&selector));
         }
-        for layer in &self.layers {
+        for layer in self.rule_layers() {
             take(layer.scan(&selector));
         }
         take(self.overlay.scan(&selector));
@@ -3086,7 +3093,7 @@ impl<'a> QueryEnv<'a> {
             rules.extend(self.overlay_rules(memory, index, key, manifest)?);
         }
         rules.extend(self.overlay_rules(&self.overlay, index, key, manifest)?);
-        for layer in &self.layers {
+        for layer in self.rule_layers() {
             rules.extend(self.staged_rules(layer, index, key, manifest));
         }
         let mut resolved = Vec::with_capacity(rules.len());
@@ -3171,8 +3178,7 @@ impl<'a> QueryEnv<'a> {
             return Ok(true);
         }
         Ok(self
-            .layers
-            .iter()
+            .rule_layers()
             .any(|layer| !layer.scan(&selector).is_empty()))
     }
 

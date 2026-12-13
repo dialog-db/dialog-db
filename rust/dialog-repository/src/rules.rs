@@ -51,6 +51,7 @@
 //!   bug structurally impossible.
 
 pub(crate) mod error;
+pub(crate) mod layer_names;
 
 use crate::report::Entry;
 

@@ -1052,6 +1052,13 @@ where
         let generation = self.resolve(env, current.as_ref()).await?;
         let sequence = self.branch.overlay().revision().sequence;
         let sequences = self.memory_sequences_now();
+        // A session layer the stack created since the last poll, by the
+        // first write into it, stood empty at sequence 0 when it was
+        // pinned: the stack lists its layers in the order it created
+        // them, so the new ones are the last.
+        if self.memory_sequences.len() < sequences.len() {
+            self.memory_sequences.resize(sequences.len(), 0);
+        }
         // A fixed read can keep its rows across unrelated catalog changes.
         // Still run the normal data-diff path: a title write and a layer
         // declaration can be coalesced into this very poll.

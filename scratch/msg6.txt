@@ -1,0 +1,6 @@
+fix(notation): give a shape's variables to the part they are nearest
+
+A repeat with no key: no longer drags its parent's premises down or
+multiplies its rows by a nested repeat's, a join on a variable a row
+above reads is kept, and only a premise joining two sibling repeats'
+own rows is refused as crossed.

@@ -1199,16 +1199,6 @@ async fn cited_layers_scenario<S: PeerSpace>(
     let state: Entity = "session:state".parse()?;
     let memory: Entity = "memory:".parse()?;
     let session_name = session_layer();
-    branch
-        .transaction()
-        .assert(crate::LayerDeclaration::new(
-            state.clone(),
-            crate::LayerType::Session,
-        ))
-        .commit()
-        .publish()
-        .perform(session)
-        .await?;
     let joined = deduce_from(
         JOINED,
         vec![

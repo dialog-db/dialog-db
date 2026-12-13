@@ -12,22 +12,22 @@
   (xyz.todo/state of: ?t is: ?s as: [:open :done] cardinality: :one))
 
 ; A command is a concept whose head names no entity, its lines on the
-; control layer. Asserted, it holds for the next tick and that tick
+; channel. Asserted, it holds for the next tick and that tick
 ; only; its entity is derived from what it says.
 
 ; Adding a to-do, to a list.
 (concept (todo/add list: ?l text: ?x)
-  (xyz.todo.add/list of: ?c is: ?l as: :entity in: :control cardinality: :one)
-  (xyz.todo.add/text of: ?c is: ?x as: :text in: :control cardinality: :one))
+  (xyz.todo.add/list of: ?c is: ?l as: :entity in: :channel cardinality: :one)
+  (xyz.todo.add/text of: ?c is: ?x as: :text in: :channel cardinality: :one))
 
 ; Completing one, found by its list and its text.
 (concept (todo/complete list: ?l text: ?x)
-  (xyz.todo.complete/list of: ?c is: ?l as: :entity in: :control cardinality: :one)
-  (xyz.todo.complete/text of: ?c is: ?x as: :text in: :control cardinality: :one))
+  (xyz.todo.complete/list of: ?c is: ?l as: :entity in: :channel cardinality: :one)
+  (xyz.todo.complete/text of: ?c is: ?x as: :text in: :channel cardinality: :one))
 
 ; Archiving a list.
 (concept (list/archive list: ?l)
-  (xyz.list.archive/list of: ?c is: ?l as: :entity in: :control cardinality: :one))
+  (xyz.list.archive/list of: ?c is: ?l as: :entity in: :channel cardinality: :one))
 
 ; Adding a to-do opens it. Its entity is the one its list and its text
 ; identify, so the same list and text make one to-do on every device.

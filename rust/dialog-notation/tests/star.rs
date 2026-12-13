@@ -125,7 +125,7 @@ fn it_refuses_a_claim_that_says_two_layers() -> Result<()> {
 }
 
 /// A command's attribute may follow its head bare, and its layer end its
-/// head in place of the control layer; either way it is a claim of many
+/// head in place of the channel; either way it is a claim of many
 /// invocations, which a premise may read with no subject.
 #[dialog_common::test]
 fn it_reads_a_command_whose_attribute_follows_its_head_bare() -> Result<()> {
@@ -139,7 +139,7 @@ fn it_reads_a_command_whose_attribute_follows_its_head_bare() -> Result<()> {
     )?;
     assert_eq!(bare, mapped);
     assert!(bare.command);
-    assert_eq!(bare.layer.as_deref(), Some("control"));
+    assert_eq!(bare.layer.as_deref(), Some("channel"));
     assert_eq!(bare.selector(), phase::Selector::Many);
     let layered = the_claim(
         "(command (:todo/toggle! {:item entity} :in :memory) :app.todo/toggle)",
@@ -149,7 +149,7 @@ fn it_reads_a_command_whose_attribute_follows_its_head_bare() -> Result<()> {
     assert!(layered.command);
     // A claim written as a claim is no command, whatever it says.
     let claimed = the_claim(
-        "(claim (:todo/toggle! {:item entity}) {:the :app.todo/toggle :in :control})",
+        "(claim (:todo/toggle! {:item entity}) {:the :app.todo/toggle :in :channel})",
         "todo/toggle!",
     )?;
     assert!(!claimed.command);

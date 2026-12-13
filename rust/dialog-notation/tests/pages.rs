@@ -229,7 +229,7 @@ async fn it_renders_a_page_and_completes_its_todo_through_the_handler() -> Resul
         .await?;
     let page = |status: &str| {
         format!(
-            r#"(todo/sheet site:1 is: [:article [:h1 "Buy milk"] [:p :{status}] [:button {{:onclick {{:in :control :claim :many :the :app.todo/complete :of id:HrP6NLCt17JUatwqDKpRhuHNCqrNwJQ1jPBgCzK7L83x :is {{:todo {MILK}}}}}}} "Done"]])"#
+            r#"(todo/sheet site:1 is: [:article [:h1 "Buy milk"] [:p :{status}] [:button {{:onclick {{:in :channel :claim :many :the :app.todo/complete :of id:HrP6NLCt17JUatwqDKpRhuHNCqrNwJQ1jPBgCzK7L83x :is {{:todo {MILK}}}}}}} "Done"]])"#
         )
     };
     let found = rows(&mut notebook, "(select (?s :todo/sheet ?v))").await?;
@@ -408,7 +408,7 @@ async fn it_asks_the_todo_page_as_written_and_completes_its_todo() -> Result<()>
         .await?;
     let page = |status: &str| {
         format!(
-            r#"(todo/page site:1 is: [:article [:h1 "Buy milk"] [:p :{status}] [:button {{:onclick {{:in :control :claim :many :the :app.todo/complete :of id:HrP6NLCt17JUatwqDKpRhuHNCqrNwJQ1jPBgCzK7L83x :is {{:todo {MILK}}}}}}} "Done"]])"#
+            r#"(todo/page site:1 is: [:article [:h1 "Buy milk"] [:p :{status}] [:button {{:onclick {{:in :channel :claim :many :the :app.todo/complete :of id:HrP6NLCt17JUatwqDKpRhuHNCqrNwJQ1jPBgCzK7L83x :is {{:todo {MILK}}}}}}} "Done"]])"#
         )
     };
     let found = rows(&mut notebook, "(select (?s :todo/page ?v))").await?;

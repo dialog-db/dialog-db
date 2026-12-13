@@ -1,0 +1,1 @@
+test(notation): an elected title is set in place when renamed or its layer hidden

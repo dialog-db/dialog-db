@@ -73,7 +73,7 @@
 
 ; Invocations: what became of a command someone ran. An invoker that wants
 ; to follow a command (the command palette) stamps it, as it lands in
-; `control:` for one tick, with when it was run and which command it is;
+; `channel:` for one tick, with when it was run and which command it is;
 ; rules copy that command's life into the stack's `session:` layer.
 ; Ported from tonk's core.yaml 3005-3036.
 
@@ -82,7 +82,7 @@
 ; GAP: a sized type, `as: float:64`: the notation's types are unsized, so
 ; `at` is `:float`. YAML 3031.
 
-; A followed command as it lands, in `control:` for one tick.
+; A followed command as it lands, in `channel:` for one tick.
 (concept (command/invoked ?c at: ?at concept: ?concept)
   ; When the invoker ran it, in milliseconds since the epoch, by its own clock.
   (xyz.tonk.command/invoked-at of: ?c is: ?at as: :float cardinality: :one)

@@ -1,5 +1,5 @@
 //! Commands. A command is declared with `command`, which expands to an
-//! ordinary claim of facts kept in the control layer. It is sent by
+//! ordinary claim of facts kept in the channel. It is sent by
 //! writing its name and its payload, `(:todo/create {…})`, in a rule's
 //! conclusion, a handler or as data: the expansion writes the fact of the
 //! invocation, an entity derived from the relation and the payload, and
@@ -119,10 +119,10 @@ async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
 
 /// `command` is a written form of the prelude, a rule about syntax: it
 /// expands to an ordinary claim, of any entity, its facts many and kept
-/// in the control layer. That claim is many with no star, which only the
+/// in the channel. That claim is many with no star, which only the
 /// notation's own expansion of `command` may declare: a document writing
 /// it out in full is refused, `Error::Cardinality`, as any claim of many
-/// values without a star is, `control` layer or not. A command whose
+/// values without a star is, `channel` or not. A command whose
 /// payload is no record, or that says more than its attribute, is
 /// refused as no command.
 #[dialog_common::test]
@@ -132,7 +132,7 @@ fn it_declares_a_command_as_an_ordinary_claim() -> Result<()> {
         .map_err(|(_, e)| e)?
         .expect("a step");
     let claim = "(claim (:grocery/toggle {:item entity})
-                   {:the :demo.grocery/toggle :cardinality :many :in :control})";
+                   {:the :demo.grocery/toggle :cardinality :many :in :channel})";
     assert_eq!((step.rule.as_str(), &step.form), ("command", &one(claim)));
     let declared = |text: &str| -> Result<Vec<(String, String, Option<String>)>> {
         Ok(relations(text)?
@@ -151,7 +151,7 @@ fn it_declares_a_command_as_an_ordinary_claim() -> Result<()> {
         [(
             "(:grocery/toggle {:item entity})".to_string(),
             "demo.grocery/toggle".to_string(),
-            Some("control".to_string())
+            Some("channel".to_string())
         )]
     );
     for text in [
@@ -242,12 +242,12 @@ fn it_resolves_a_receive_to_one_fact_in_the_claims_layer() -> Result<()> {
         .map_err(|(_, e)| e)?,
         core_form(
             r#"(induce
-                 {:when   #{(:control claim/many
+                 {:when   #{(:channel claim/many
                               {:the :demo.grocery/toggle :of _ :is {:item (entity ?item) ... _}})
                             (_ claim/one
                               {:the :demo.grocery/item :of ?item :is {:done (boolean ?done) ... _}})
                             (?done boolean/not ?flipped)}
-                  :assert #{(:active claim/one {:the :demo.grocery/done :of ?item :is ?flipped})}})"#
+                  :assert #{(:memory claim/one {:the :demo.grocery/done :of ?item :is ?flipped})}})"#
         )
     );
     let todo = relations(TODO)?;
@@ -263,16 +263,16 @@ fn it_resolves_a_receive_to_one_fact_in_the_claims_layer() -> Result<()> {
         .map_err(|(_, e)| e)?,
         core_form(
             r#"(induce
-                 {:when   #{(:control claim/many
+                 {:when   #{(:channel claim/many
                               {:the :app.todo/create :of ?task
                                :is {:list (entity ?list) :title (text ?title)
                                     :position (text ?position) ... _}})
                             ({:todo ?task} entity/from ?todo)}
-                  :assert #{(:active claim/one {:the :app.todo/title :of ?todo :is ?title})
-                            (:active claim/one {:the :app.todo/status :of ?todo :is :todo})
-                            (:active claim/one {:the {:domain :app.list.item :name ?position}
+                  :assert #{(:memory claim/one {:the :app.todo/title :of ?todo :is ?title})
+                            (:memory claim/one {:the :app.todo/status :of ?todo :is :todo})
+                            (:memory claim/one {:the {:domain :app.list.item :name ?position}
                                                 :of ?list :is ?todo})
-                            (:control claim/one {:the :dialog.command/status :of ?task :is :done})}})"#
+                            (:channel claim/one {:the :dialog.command/status :of ?task :is :done})}})"#
         )
     );
     Ok(())
@@ -290,7 +290,7 @@ fn it_resolves_a_send_to_the_write_and_the_derivation_of_its_entity() -> Result<
          {:when   #{({:relation :app.todo/create
                        :payload {:list list:home :position "a" :title "Buy milk"}}
                      entity/from ?invocation)}
-          :assert #{(:control claim/many
+          :assert #{(:channel claim/many
                       {:the :app.todo/create :of ?invocation
                        :is {:list list:home :position "a" :title "Buy milk"}})}})"#;
     let sent = resolved(data, &todo).map_err(|(_, e)| e)?;
@@ -300,7 +300,7 @@ fn it_resolves_a_send_to_the_write_and_the_derivation_of_its_entity() -> Result<
     assert_eq!(
         sent.to_string(),
         "(induce {:when #{({:relation :app.todo/create :payload {:list list:home :position \"a\" \
-         :title \"Buy milk\"}} entity/from ?invocation[0])} :assert #{(:control claim/many {:the \
+         :title \"Buy milk\"}} entity/from ?invocation[0])} :assert #{(:channel claim/many {:the \
          :app.todo/create :of ?invocation[0] :is {:list list:home :position \"a\" :title \"Buy \
          milk\"}})}})"
     );
@@ -318,7 +318,7 @@ fn it_resolves_a_send_to_the_write_and_the_derivation_of_its_entity() -> Result<
     let primitive = r#"(induce
          {:when   #{(_ claim/many {:the :app.todo/tag :of ?todo :is "done"})
                     ({:relation :app.todo/complete :payload {:todo ?todo}} entity/from ?invocation)}
-          :assert #{(:control claim/many
+          :assert #{(:channel claim/many
                       {:the :app.todo/complete :of ?invocation :is {:todo ?todo}})}})"#;
     assert_eq!(
         apart(&resolved(head, &todo).map_err(|(_, e)| e)?),
@@ -338,7 +338,7 @@ fn it_resolves_a_send_to_the_write_and_the_derivation_of_its_entity() -> Result<
         .to_string(),
         "(induce {:when #{(_ claim/many {:the :app.todo/tag :of ?invocation :is \"done\"}) \
          ({:relation :app.todo/complete :payload {:todo ?invocation}} entity/from \
-         ?invocation[0])} :assert #{(:control claim/many {:the :app.todo/complete :of \
+         ?invocation[0])} :assert #{(:channel claim/many {:the :app.todo/complete :of \
          ?invocation[0] :is {:todo ?invocation}})}})"
     );
     Ok(())
@@ -940,7 +940,7 @@ async fn it_derives_an_invocation_from_a_payload_whatever_its_members_are_named(
                  {:when   #{({:relation :demo.note/post
                               :payload  {:is "d" :of "e" :payload "c" :relation "b" :the "a"}}
                              entity/from ?invocation)}
-                  :assert #{(:control claim/many
+                  :assert #{(:channel claim/many
                               {:the :demo.note/post :of ?invocation
                                :is {:is "d" :of "e" :payload "c" :relation "b" :the "a"}})}})"#
         )
@@ -983,7 +983,7 @@ async fn it_sends_a_payload_bound_whole() -> Result<()> {
                  {:when   #{(_ claim/many {:the :demo.grocery/request :of ?request :is ?payload})
                             ({:relation :demo.grocery/toggle :payload ?payload}
                              entity/from ?invocation)}
-                  :assert #{(:control claim/many
+                  :assert #{(:channel claim/many
                               {:the :demo.grocery/toggle :of ?invocation :is ?payload})}})"#
         )
         .to_string()
@@ -1079,13 +1079,13 @@ async fn it_sends_a_member_that_may_be_missing() -> Result<()> {
         .replace("?invocation[0]", "?invocation"),
         core_form(
             r#"(induce
-                 {:when   #{(:control claim/many
+                 {:when   #{(:channel claim/many
                               {:the :app.todo/plan :of _ :is {:todo (entity ?todo) ... _}})
                             (_ claim/one {:the :app.todo/due :of ?todo :is (option (text ?due))})
                             ({:relation :app.todo/schedule
                               :payload  {:due (option (text ?due)) :todo ?todo}}
                              entity/from ?invocation)}
-                  :assert #{(:control claim/many
+                  :assert #{(:channel claim/many
                               {:the :app.todo/schedule :of ?invocation
                                :is {:due (option (text ?due)) :todo ?todo}})}})"#
         )

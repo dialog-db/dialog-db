@@ -4,7 +4,7 @@
 //! other parts are its premises, `(unless …)` among them for what must
 //! not hold; the application of a relation and of a formula; `assert`,
 //! `retract` and `report` as a rule's head. A head with no word is
-//! derived. `assert` of claims on the control layer, a command's, issues
+//! derived. `assert` of claims on the channel, a command's, issues
 //! them for one tick. A rule has one head. Every other form is given its meaning by a rule
 //! about syntax:
 //!
@@ -41,7 +41,7 @@ use crate::parse::parse;
 use crate::pattern::{Binding, Bindings, REST, fill, matches};
 use crate::primitive::QUOTE;
 use crate::primitive::{
-    AMONG, CARDINALITIES, CONTROL, ELECTORS, Head, IN, Keyed, OPTIONAL, PICKS, RETIRED, Rule,
+    AMONG, CARDINALITIES, CHANNEL, ELECTORS, Head, IN, Keyed, OPTIONAL, PICKS, RETIRED, Rule,
     TYPES, UNEQUAL,
 };
 use crate::syntax::{self, Parameters, Signature, Syntax};
@@ -645,7 +645,7 @@ pub(crate) fn elected(term: &Syntax) -> Option<(&str, &Syntax)> {
 /// Either may be left out; with no cardinality the read takes every
 /// claim. An elector on the value, `is: (max ?s)`, chooses one claim of
 /// many, as one in the concept's head does. `in:`
-/// is the layer: a command's, `:control`, any other a stack declares,
+/// is the layer: a command's, `:channel`, any other a stack declares,
 /// `:session`, or a variable, `?layer`, which a read binds to the layer
 /// each row is in and a write must have bound.
 ///
@@ -791,7 +791,7 @@ pub(crate) fn line(tree: &Syntax) -> Result<Option<Syntax>, Error> {
     if let Some(layer) = terms.remove("in") {
         crate::primitive::layer(&layer)?;
         value = match layer.as_label() {
-            Some(CONTROL) => wrap(CONTROL, value)?,
+            Some(CHANNEL) => wrap(CHANNEL, value)?,
             _ => Syntax::Application(
                 Box::new(Syntax::Constant(syntax::entity(&format!("{IN}:"))?)),
                 Parameters {
@@ -1329,7 +1329,7 @@ fn wrapper(tree: &Syntax) -> bool {
                 (TYPES.contains(&word)
                     || PICKS.contains(&word)
                     || CARDINALITIES.contains(&word)
-                    || word == CONTROL
+                    || word == CHANNEL
                     || word == OPTIONAL)
                     && operand.items.len() == 1
                     && operand.terms.is_empty()
@@ -1345,7 +1345,7 @@ struct Peeled<'a> {
     kind: Option<&'a str>,
     pick: Option<&'a str>,
     cardinality: Option<&'a str>,
-    /// The layer as a line writes it after `in:`: `:control`, `?l`.
+    /// The layer as a line writes it after `in:`: `:channel`, `?l`.
     layer: Option<String>,
     cases: Option<&'a Syntax>,
     optional: bool,
@@ -1450,17 +1450,17 @@ fn items(tree: &Syntax) -> &[Syntax] {
     tree.operand().map_or(&[], |operand| &operand.items)
 }
 
-/// Whether a term is read on the control layer: `(:control …)`.
-fn controlled(term: &Syntax) -> bool {
-    matches!(term, Syntax::Application(operator, _) if operator.as_label() == Some(CONTROL))
+/// Whether a term is read on the channel: `(:channel …)`.
+fn channelled(term: &Syntax) -> bool {
+    matches!(term, Syntax::Application(operator, _) if operator.as_label() == Some(CHANNEL))
 }
 
-/// Whether a read is of claims on the control layer: every named
-/// part of it `(:control …)`.
-fn on_control(tree: &Syntax) -> bool {
+/// Whether a read is of claims on the channel: every named
+/// part of it `(:channel …)`.
+fn on_channel(tree: &Syntax) -> bool {
     tree.is_read()
         && tree.operand().is_some_and(|operand| {
-            !operand.terms.is_empty() && operand.terms.values().all(controlled)
+            !operand.terms.is_empty() && operand.terms.values().all(channelled)
         })
 }
 
@@ -3087,7 +3087,7 @@ impl Expander {
             });
             self.concepts.insert(declared.name.clone());
             match &answer {
-                Answer::Syntax(template) if items(&pattern).is_empty() && on_control(template) => {
+                Answer::Syntax(template) if items(&pattern).is_empty() && on_channel(template) => {
                     self.commands.insert(
                         declared.clone(),
                         template.applies().unwrap_or_default().to_string(),
@@ -3148,7 +3148,7 @@ impl Expander {
     /// know every value. The reads may be of several entities.
     ///
     /// A command is a concept whose head names no entity and whose lines
-    /// are all on the control layer. Its entity is the one variable that
+    /// are all on the channel. Its entity is the one variable that
     /// is no parameter, and stands only as what its lines are of. What a
     /// concept that is one of these and not the other is, the design
     /// does not say, and it is refused as unsupported.
@@ -3213,12 +3213,12 @@ impl Expander {
                 "the key of a collection is a field of the concept's head: ?{key}"
             )));
         }
-        let controls = said.iter().filter(|tree| on_control(tree)).count();
+        let controls = said.iter().filter(|tree| on_channel(tree)).count();
         let touched = said
             .iter()
             .filter(|tree| {
                 tree.operand()
-                    .is_some_and(|operand| operand.terms.values().any(controlled))
+                    .is_some_and(|operand| operand.terms.values().any(channelled))
             })
             .count();
         let command = match (items(pattern).is_empty(), touched) {
@@ -3226,19 +3226,19 @@ impl Expander {
             (true, _) if controls == said.len() => true,
             (false, _) => {
                 return Err(Error::Unsupported(format!(
-                    "{pattern} names its entity and holds lines on the control layer: what such \
+                    "{pattern} names its entity and holds lines on the channel: what such \
                      a concept is is not decided, a command's head names no entity"
                 )));
             }
             (true, 0) => {
                 return Err(Error::Unsupported(format!(
-                    "{pattern} names no entity and its lines are not on the control layer: \
-                     what such a concept is is not decided, a command's lines are `in: :control`"
+                    "{pattern} names no entity and its lines are not on the channel: \
+                     what such a concept is is not decided, a command's lines are `in: :channel`"
                 )));
             }
             (true, _) => {
                 return Err(Error::Unsupported(format!(
-                    "{pattern} names no entity and mixes lines on the control layer with \
+                    "{pattern} names no entity and mixes lines on the channel with \
                      stored ones: what such a concept is is not decided"
                 )));
             }
@@ -4200,9 +4200,9 @@ mod tests {
           (xyz.todo/text of: ?t is: ?x as: :text cardinality: :one)
           (xyz.todo/state of: ?t is: ?s cardinality: :one))
         (concept (todo/add todo: ?t list: ?l text: ?x)
-          (xyz.todo.add/todo of: ?c is: ?t in: :control cardinality: :many)
-          (xyz.todo.add/list of: ?c is: ?l in: :control cardinality: :many)
-          (xyz.todo.add/text of: ?c is: ?x in: :control cardinality: :many))
+          (xyz.todo.add/todo of: ?c is: ?t in: :channel cardinality: :many)
+          (xyz.todo.add/list of: ?c is: ?l in: :channel cardinality: :many)
+          (xyz.todo.add/text of: ?c is: ?x in: :channel cardinality: :many))
         (rule (assert (todo ?t list: ?l text: ?x state: :open))
           (todo/add todo: ?t list: ?l text: ?x))
     "#;
@@ -4550,7 +4550,7 @@ mod tests {
         assert_eq!(
             rule,
             vec![
-                "(rule (xyz.added ?t text: ?x) (xyz.todo.add _ list: (:control (:many _)) text: (:control (:many ?x)) todo: (:control (:many ?t))))"
+                "(rule (xyz.added ?t text: ?x) (xyz.todo.add _ list: (:channel (:many _)) text: (:channel (:many ?x)) todo: (:channel (:many ?t))))"
             ]
         );
         let compiled = crate::compile(&parse(&rule[0]).unwrap().remove(0));
@@ -4582,9 +4582,9 @@ mod tests {
           (xyz.todo/text of: ?t is: ?x as: :text cardinality: :one)
           (xyz.todo/state of: ?t is: ?s cardinality: :one))
             (concept (todo/add todo: ?t list: ?l text: ?x)
-              (xyz.todo.add/todo of: ?c is: ?t in: :control cardinality: :many)
-              (xyz.todo.add/list of: ?c is: ?l in: :control cardinality: :many)
-              (xyz.todo.add/text of: ?c is: ?x in: :control cardinality: :many))"#;
+              (xyz.todo.add/todo of: ?c is: ?t in: :channel cardinality: :many)
+              (xyz.todo.add/list of: ?c is: ?l in: :channel cardinality: :many)
+              (xyz.todo.add/text of: ?c is: ?x in: :channel cardinality: :many))"#;
         let uses = r#"
             (assert (todo/add todo: todo:1 list: list:home text: "Buy milk"))
             (rule (assert (todo ?t list: ?l text: ?x state: :open))
@@ -4880,7 +4880,7 @@ mod tests {
         assert_eq!(
             rule,
             "(rule (assert (xyz.todo ?t list: (:one (:entity ?l)) state: (:one :open) text: (:one (:text ?x)))) \
-             (xyz.todo.add _ list: (:control (:many ?l)) text: (:control (:many ?x)) todo: (:control (:many ?t))))"
+             (xyz.todo.add _ list: (:channel (:many ?l)) text: (:channel (:many ?x)) todo: (:channel (:many ?t))))"
         );
         assert!(diagnostics.is_empty());
     }
@@ -4934,7 +4934,7 @@ mod tests {
         let (_, diagnostics) = expander
             .submit(
                 r#"(concept (todo/snooze todo: ?t)
-                     (xyz.todo.snooze/todo of: ?c is: ?t in: :control cardinality: :many))
+                     (xyz.todo.snooze/todo of: ?c is: ?t in: :channel cardinality: :many))
                    (assert (todo/snooze todo: todo:1))"#,
             )
             .unwrap();
@@ -4963,7 +4963,7 @@ mod tests {
         let (_, diagnostics) = expander
             .submit(
                 "(concept (counter/increment counter: ?n)
-                   (xyz.counter.increment/counter of: ?c is: ?n in: :control cardinality: :many))
+                   (xyz.counter.increment/counter of: ?c is: ?n in: :channel cardinality: :many))
                  (assert (counter/increment counter: counter:a))
                  (rule (assert (xyz.counter ?c count: (+ ?n : 1)))
                    (counter/increment counter: ?c) (xyz.counter ?c count: ?n))",
@@ -4985,7 +4985,7 @@ mod tests {
         assert_eq!(premise.len(), 1);
         assert_eq!(
             premise[0],
-            "(rule (xyz.added ?t text: ?x) (xyz.todo.add _ list: (:control (:many _)) text: (:control (:many ?x)) todo: (:control (:many ?t))))"
+            "(rule (xyz.added ?t text: ?x) (xyz.todo.add _ list: (:channel (:many _)) text: (:channel (:many ?x)) todo: (:channel (:many ?t))))"
         );
         let deduced = expanded(
             TODO,
@@ -5026,7 +5026,7 @@ mod tests {
     }
 
     /// A command's head names no entity, and its lines are on the
-    /// control layer. A concept that is one and not the other, and one
+    /// channel. A concept that is one and not the other, and one
     /// whose lines are about several entities it does not name, are
     /// what the design does not decide, and are unsupported. A head that
     /// names no entity over lines on another layer is no command.
@@ -5035,33 +5035,33 @@ mod tests {
         for (text, why) in [
             (
                 "(concept (todo/x text: ?x) (xyz.todo/text of: ?c is: ?x cardinality: :many))",
-                "its lines are not on the control layer",
+                "its lines are not on the channel",
             ),
             (
                 "(concept (todo/x text: ?x n: ?n)
-                   (xyz.todo.x/text of: ?c is: ?x in: :control cardinality: :many)
+                   (xyz.todo.x/text of: ?c is: ?x in: :channel cardinality: :many)
                    (xyz.todo.x/n of: ?c is: ?n cardinality: :many))",
-                "mixes lines on the control layer with stored ones",
+                "mixes lines on the channel with stored ones",
             ),
             (
-                "(concept (todo/x ?t text: ?x) (xyz.todo.x/text of: ?t is: ?x in: :control cardinality: :many))",
-                "names its entity and holds lines on the control layer",
+                "(concept (todo/x ?t text: ?x) (xyz.todo.x/text of: ?t is: ?x in: :channel cardinality: :many))",
+                "names its entity and holds lines on the channel",
             ),
             (
                 "(concept (todo/x text: ?x n: ?n)
-                   (xyz.todo.x/text of: ?c is: ?x in: :control cardinality: :many)
-                   (xyz.todo.x/n of: ?d is: ?n in: :control cardinality: :many))",
+                   (xyz.todo.x/text of: ?c is: ?x in: :channel cardinality: :many)
+                   (xyz.todo.x/n of: ?d is: ?n in: :channel cardinality: :many))",
                 "about more than one entity",
             ),
             (
                 "(concept (todo/x text: ?x n: ?n)
-                   (xyz.todo.x/text of: ?c is: ?x in: :control cardinality: :many)
-                   (xyz.todo.y/n of: ?c is: ?n in: :control cardinality: :many))",
+                   (xyz.todo.x/text of: ?c is: ?x in: :channel cardinality: :many)
+                   (xyz.todo.y/n of: ?c is: ?n in: :channel cardinality: :many))",
                 "more than one domain",
             ),
             (
                 "(concept (todo/x text: ?x) (xyz.todo.x/text of: ?c is: ?x in: :draft cardinality: :many))",
-                "its lines are not on the control layer",
+                "its lines are not on the channel",
             ),
         ] {
             assert!(
@@ -5075,19 +5075,19 @@ mod tests {
         assert!(matches!(
             expanded(
                 "",
-                "(concept (todo/x text: ?x) (xyz.todo.x/text of: ?c is: ?y in: :control cardinality: :many))"
+                "(concept (todo/x text: ?x) (xyz.todo.x/text of: ?c is: ?y in: :channel cardinality: :many))"
             ),
             Err(Error::Refused(why)) if why.contains("every variable in it is a parameter")
         ));
     }
 
-    /// A line's `in:` is the layer its value is on: `:control` a
+    /// A line's `in:` is the layer its value is on: `:channel` a
     /// command's, any other label a layer a stack declares, a variable
     /// the layer a read binds.
     #[test]
     fn it_reads_a_line_on_any_layer() {
         for (layer, wrapped) in [
-            (":control", "(:control ?t)"),
+            (":channel", "(:channel ?t)"),
             (":session", "(:in ?t at: :session)"),
             ("?l", "(:in ?t at: ?l)"),
         ] {
@@ -5542,7 +5542,7 @@ mod tests {
             &format!(
                 "{lists}
                  (concept (list/archive list: ?l)
-                   (xyz.list.archive/list of: ?c is: ?l in: :control cardinality: :many))"
+                   (xyz.list.archive/list of: ?c is: ?l in: :channel cardinality: :many))"
             ),
             "(select (list/archive list: ?l))",
         )
@@ -5655,7 +5655,7 @@ mod tests {
             ),
             (
                 "(concept (a:b name: ?n) \
-                   (xyz.t/name of: ?c is: ?n in: :control cardinality: :many))",
+                   (xyz.t/name of: ?c is: ?n in: :channel cardinality: :many))",
                 "command",
                 "a:b",
             ),
@@ -5691,7 +5691,7 @@ mod tests {
                 (
                     format!(
                         "(concept ({word} name: ?n) \
-                           (xyz.t/name of: ?c is: ?n in: :control cardinality: :many))"
+                           (xyz.t/name of: ?c is: ?n in: :channel cardinality: :many))"
                     ),
                     "command",
                 ),
@@ -5760,7 +5760,7 @@ mod tests {
             for text in [
                 format!("(concept ({name} ?x name: ?n) {line})"),
                 format!(
-                    "(concept ({name} name: ?n) (xyz.t.go/name of: ?c is: ?n in: :control cardinality: :many))"
+                    "(concept ({name} name: ?n) (xyz.t.go/name of: ?c is: ?n in: :channel cardinality: :many))"
                 ),
                 format!("(query ({name} ?x is: ?n) (xyz.t ?x name: ?n))"),
                 format!("(rule (syntax (+ ?x 1)) (expand ({name} ?x)))"),
@@ -6243,7 +6243,7 @@ mod tests {
         assert_eq!(concepts.len(), 4);
         let older = [
             "(concept (todo ?this title: ?t) (xyz.todo ?this title: ?t))",
-            "(concept (todo/add title: ?t) (xyz.todo/add ?c title: ?t in: :control))",
+            "(concept (todo/add title: ?t) (xyz.todo/add ?c title: ?t in: :channel))",
             "(assert (xyz.todo task:1 title: \"x\"))",
             "(retract (xyz.todo task:1 title: \"x\"))",
             "(rule (assert (xyz.todo ?t done: true)) (xyz.todo ?t title: \"x\"))",

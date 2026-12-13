@@ -1,0 +1,5 @@
+docs(design): natural identity and collection order replace key:/by:
+
+The maintainer overturned `key:` and `by:` on 2026-12-13: a row's
+identity is its variables no premise determines, and its order is the
+collection it ranges over. Also lists what a shape can raise after check.

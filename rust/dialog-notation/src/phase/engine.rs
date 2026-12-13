@@ -342,7 +342,7 @@ pub fn written(write: &dialog_query::rule::Write) -> Result<Fact, Error> {
 /// a rule with nothing to read is never woken, and it is written once,
 /// as a statement ([`crate::Step::Assert`], `Retract` or `Issue`). Each
 /// claim of the statement is a fact of its relation, cardinality and
-/// layer (`:control` for a command issued), about the statement's entity
+/// layer (`:channel` for a command issued), about the statement's entity
 /// and holding its value. A step that writes no statement shows none.
 pub fn stated(step: &crate::Step) -> Vec<Fact> {
     let (statement, issued) = match step {
@@ -355,7 +355,7 @@ pub fn stated(step: &crate::Step) -> Vec<Fact> {
         .iter()
         .map(|claim| Fact {
             layer: match (&claim.layer, issued) {
-                (_, true) => super::keyword(crate::primitive::CONTROL),
+                (_, true) => super::keyword(crate::primitive::CHANNEL),
                 (Some(layer), false) => {
                     Syntax::Constant(dialog_query::Value::Entity(layer.clone()))
                 }

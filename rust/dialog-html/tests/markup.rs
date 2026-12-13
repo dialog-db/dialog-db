@@ -19,7 +19,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// A todo's page as `:todo/page` builds it, its button's handler the
 /// record of the send of `:todo/complete`.
 const PAGE: &str = r#"[:article [:h1 "Buy milk"] [:a {:href "/lists/list:home"} "Home"]
-  [:button {:onclick {:in :control :claim :many :the :app.todo/complete
+  [:button {:onclick {:in :channel :claim :many :the :app.todo/complete
                       :of id:GgryNxr6cZ8rVmaX5FsdzCsKXrbsREVm2Xx8am9hXQ1Q
                       :is {:todo id:AY2Z3x843egLbuHAQ5uRByriDAqMKbaQPVw9Nzq2eRMo}}}
    "Done"]]"#;
@@ -83,7 +83,7 @@ fn it_draws_markup_and_gives_a_handler_back_by_its_id() -> Result<()> {
     })?;
     assert_eq!(
         fact.form(),
-        one("(:control claim/many {:the :app.todo/complete \
+        one("(:channel claim/many {:the :app.todo/complete \
                :of id:GgryNxr6cZ8rVmaX5FsdzCsKXrbsREVm2Xx8am9hXQ1Q \
                :is {:todo id:AY2Z3x843egLbuHAQ5uRByriDAqMKbaQPVw9Nzq2eRMo}})")?
     );
@@ -123,7 +123,7 @@ fn it_refuses_an_id_never_issued_and_reads_a_handler_does_not_ask() -> Result<()
 /// under an attribute that names no event.
 #[dialog_common::test]
 fn it_refuses_what_the_ui_policy_refuses_and_a_handler_of_no_event() -> Result<()> {
-    let handler = "{:in :control :claim :many :the :app.todo/complete \
+    let handler = "{:in :channel :claim :many :the :app.todo/complete \
                    :of id:GgryNxr6cZ8rVmaX5FsdzCsKXrbsREVm2Xx8am9hXQ1Q \
                    :is {:todo id:AY2Z3x843egLbuHAQ5uRByriDAqMKbaQPVw9Nzq2eRMo}}";
     for markup in [

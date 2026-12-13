@@ -136,9 +136,9 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
 #[dialog_common::test]
 fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form() -> Result<()> {
     let older_induce = "(induce
-         {:when   #{(:control claim/many {:the :demo.grocery/pick :of _ :is {:item (entity ?item) ... _}})
+         {:when   #{(:channel claim/many {:the :demo.grocery/pick :of _ :is {:item (entity ?item) ... _}})
                     (_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})}
-          :assert #{(:active claim/one {:the :demo.grocery/done :of ?item :is true})}})";
+          :assert #{(:memory claim/one {:the :demo.grocery/done :of ?item :is true})}})";
     let agreed_rule = "(rule (assert (?item :grocery/done true))
        (_ :grocery/pick {:item ?item})
        (?item :grocery/name ?name))";
@@ -318,8 +318,8 @@ fn it_reads_a_claim_in_either_head_as_the_same_claim() -> Result<()> {
         ),
         (
             "todo/status",
-            "(claim (:todo/status [:todo :done]) {:the :app.todo/status :cardinality :one :in :control})",
-            "(claim (entity :todo/status [:todo :done]) {:the :app.todo/status :cardinality :one :in :control})",
+            "(claim (:todo/status [:todo :done]) {:the :app.todo/status :cardinality :one :in :channel})",
+            "(claim (entity :todo/status [:todo :done]) {:the :app.todo/status :cardinality :one :in :channel})",
         ),
         (
             "html/render*",

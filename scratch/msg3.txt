@@ -1,0 +1,7 @@
+fix(repository): a stack sets aside a layer declaration it cannot build, and opens
+
+A dialog.layer/type declaration in the primary's tree or session store
+that no stack can build (a type this release does not know, an alias, a
+misnamed channel or durable layer) no longer fails the open or a later
+read: it is set aside and reported by Stack::set_aside. A declaration
+the stack makes itself still fails the open.

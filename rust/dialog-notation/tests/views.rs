@@ -362,7 +362,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
 #[dialog_common::test]
 fn it_refuses_a_handler_whose_entity_its_payload_does_not_derive() -> Result<()> {
     let markup = one(
-        "[:input {:onchange {:claim :many :in :control :is {:item item:2} \
+        "[:input {:onchange {:claim :many :in :channel :is {:item item:2} \
            :of id:8mxMc9XuGYn9WACC6gLNrSrtaEJFjKDSqrfajAJafbSF :the :demo.grocery/toggle}}]",
     );
     let [handler] = phase::handler::handlers(&markup)
@@ -377,7 +377,7 @@ fn it_refuses_a_handler_whose_entity_its_payload_does_not_derive() -> Result<()>
 }
 
 /// A handler is a command: what a handler record writes is in the
-/// control layer, through `claim/many`, under the attribute its entity
+/// channel, through `claim/many`, under the attribute its entity
 /// is derived from. A handler record edited to write into another layer,
 /// through another selector, or another attribute, its entity left as
 /// built, is refused where it is sent, and nothing is written.
@@ -390,15 +390,15 @@ async fn it_refuses_a_handler_edited_to_another_layer_selector_or_attribute() ->
         .await?;
     // The toggle of item:1 as a handler record: its entity the invocation
     // `(:grocery/toggle {:item item:1})` derives.
-    let milk = "[:input {:onchange {:claim :many :in :control :is {:item item:1} \
+    let milk = "[:input {:onchange {:claim :many :in :channel :is {:item item:1} \
                 :of id:8mxMc9XuGYn9WACC6gLNrSrtaEJFjKDSqrfajAJafbSF :the :demo.grocery/toggle}}]";
     let [handler] = phase::handler::handlers(&one(milk))
         .try_into()
         .expect("one handler");
     phase::handler::send(&handler)?;
     for (from, to, said) in [
-        (":in :control", ":in :active", "(:active claim/many"),
-        (":claim :many", ":claim :one", "(:control claim/one"),
+        (":in :channel", ":in :memory", "(:memory claim/many"),
+        (":claim :many", ":claim :one", "(:channel claim/one"),
         (
             ":the :demo.grocery/toggle",
             ":the :demo.grocery/done",
@@ -540,7 +540,7 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
     );
     let primitive = r#"(deduce
          {:when   #{(_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})
-                    (?view = [:ul (... [:li [:button {:onclick (:control claim/many
+                    (?view = [:ul (... [:li [:button {:onclick (:channel claim/many
                                                                  {:the :demo.grocery/toggle
                                                                   :of ?invocation
                                                                   :is {:item ?item}})}]

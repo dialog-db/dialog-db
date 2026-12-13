@@ -25,10 +25,10 @@ const CONCEPT: &str = r#"(concept (r ?t o: ?o m: ?m s: ?s)
   (xyz.r/m of: ?t is: ?m as: :text cardinality: :many)
   (abc.r/s of: ?t is: ?s as: :text cardinality: :one))
 (concept (r/drop subject: ?t)
-  (xyz.r.drop/subject of: ?c is: ?t as: :entity in: :control cardinality: :many))
+  (xyz.r.drop/subject of: ?c is: ?t as: :entity in: :channel cardinality: :many))
 (concept (r/set subject: ?t to: ?v)
-  (xyz.r.set/subject of: ?c is: ?t as: :entity in: :control cardinality: :many)
-  (xyz.r.set/to of: ?c is: ?v as: :text in: :control cardinality: :many))
+  (xyz.r.set/subject of: ?c is: ?t as: :entity in: :channel cardinality: :many)
+  (xyz.r.set/to of: ?c is: ?v as: :text in: :channel cardinality: :many))
 (rule (retract (r ?t)) (r/drop subject: ?t))
 (rule (assert (r ?t o: ?v m: ?v s: ?v)) (r/set subject: ?t to: ?v))"#;
 
