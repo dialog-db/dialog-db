@@ -47,8 +47,9 @@ fn it_refuses_a_terminal_element_under_ui() -> Result<()> {
 }
 
 /// What the HTML renderer refuses as a way to script, a view is refused
-/// as one, and an `:onclick` that holds a value rather than a send is no
-/// handler.
+/// as one, `Error::Unsafe`, its own variant rather than a renderer's
+/// refusal said as text, and an `:onclick` that holds a value rather than
+/// a send is no handler.
 #[dialog_common::test]
 fn it_refuses_an_unsafe_ui_view() -> Result<()> {
     for (template, named) in [
@@ -58,8 +59,8 @@ fn it_refuses_an_unsafe_ui_view() -> Result<()> {
     ] {
         let refused = refusal(html()?, &row(template));
         assert!(
-            matches!(&refused, Some(Error::Shape(ShapeError::Template(said)))
-                if said.contains(named) && said.contains("script")),
+            matches!(&refused, Some(error @ Error::Unsafe(said))
+                if said.contains(named) && error.to_string().contains("script")),
             "{template}: {refused:?}"
         );
     }
@@ -114,7 +115,7 @@ fn it_reads_a_view_under_its_display_where_it_is_laid_out() -> Result<()> {
 /// Markup a view binds through an equality premise, `(?h = [...])`, rather
 /// than writing it in its head, is read under the policy at the check,
 /// as markup in the head is: what the HTML renderer refuses as a way to
-/// script is refused with the same `ShapeError::Template` either way; an
+/// script is refused with the same `Error::Unsafe` either way; an
 /// `:onclick` that holds a value rather than a send is refused as no
 /// handler; safe markup is accepted, and refused as unchecked where no
 /// policy is supplied.
@@ -145,7 +146,7 @@ fn it_checks_markup_an_equality_binds_under_the_policy() -> Result<()> {
     for template in ["[:script ?n]", "[:a {:href ?n}]", "[:div {:style ?n}]"] {
         let refused = checked(html()?, &bound(template));
         assert!(
-            matches!(&refused, Some(Error::Shape(ShapeError::Template(_)))),
+            matches!(&refused, Some(Error::Unsafe(_))),
             "{template}: {refused:?}"
         );
         assert_eq!(refused, checked(html()?, &inline(template)), "{template}");

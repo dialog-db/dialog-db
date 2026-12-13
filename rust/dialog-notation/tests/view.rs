@@ -709,10 +709,12 @@ async fn it_maintains_a_row_whose_chips_are_collected() -> Result<()> {
     assert_eq!(untagged.edits, ["remove task:1/home"]);
     assert_eq!(kind(&untagged), ["remove"]);
 
-    // The tag outside a repeat: refused, naming the repeat.
+    // The tag outside a repeat: refused, naming the repeat markup takes,
+    // an element a row.
     let refused = refusal(&[TASKS], FLAT);
     assert!(
-        matches!(&refused, Error::Shape(_) if refused.to_string().contains("[... #{?g}]")),
+        matches!(&refused, Error::Shape(ShapeError::Undetermined(hole)) if hole == "g")
+            && refused.to_string().contains("[:ul ... #{[:li ?g]}]"),
         "{refused:?}"
     );
     Ok(())

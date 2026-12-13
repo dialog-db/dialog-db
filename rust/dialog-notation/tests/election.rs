@@ -591,7 +591,11 @@ const SCORES: &str = r#"
 /// premises and a view's, and a repeat in a concept's, a rule's and a
 /// view's. `(min ?x)` is named beside `(max ?x)`; `(distinct ?x)`,
 /// `(count ?x)` and `(list ?x by: ?k)` are not accepted in any of these
-/// heads, so the message does not name them.
+/// heads, so the message does not name them. A spread is named as each
+/// place takes it, and each is accepted where the message is raised:
+/// in markup an element a row, `[:ul ... #{[:li ?x]}]` (a spread of the
+/// bare value there is refused, `ShapeError::Unelemented`), and
+/// elsewhere the value, `[... #{?x}]`.
 #[dialog_common::test]
 async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Result<()> {
     for head in [
@@ -606,8 +610,30 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
             "{head}: {refused:?}"
         );
         let message = refused.map(|error| error.to_string()).unwrap_or_default();
-        for named in ["(max ?x)", "(min ?x)", "[... #{?x}]"] {
+        for named in [
+            "(max ?x)",
+            "(min ?x)",
+            "[:ul ... #{[:li ?x]}]",
+            "[... #{?x}]",
+        ] {
             assert!(message.contains(named), "{head}: names {named}: {message}");
+        }
+        // The spread the message names for the place ?x stands in is
+        // accepted there.
+        let (spread, elsewhere) = match head.contains(":html") {
+            true => (
+                head.replace("[:p ?x]", "[:ul ... #{[:li ?x]}]"),
+                head.replace("[:p ?x]", "[:ul ... #{?x}]"),
+            ),
+            false => (head.replace("?x})", "[... #{?x}]})"), String::new()),
+        };
+        assert_eq!(refusal(&format!("{SCORES}\n{spread}"))?, None, "{spread}");
+        if !elsewhere.is_empty() {
+            let refused = refusal(&format!("{SCORES}\n{elsewhere}"))?;
+            assert!(
+                matches!(&refused, Some(Error::Shape(ShapeError::Unelemented(_)))),
+                "{elsewhere}: {refused:?}"
+            );
         }
         for unbuilt in ["(distinct ", "(count ", "(list "] {
             assert!(
@@ -680,6 +706,92 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
         "{:html [:ul [:li 1] [:li 3]]}",
         "a row a score"
     );
+    Ok(())
+}
+
+/// A read electing in its term, `(?b :board/score* (max ?x))`, asked by
+/// a select or read by a rule or a concept rather than a view (V1,
+/// 043dd7687): one value a subject, the greatest or the least of the
+/// relation's values of it, starred or not, the subject a constant or
+/// in the answer. Before 043dd7687 each of these was refused at the
+/// check, `Error::Refused` "(max …) is a fold, and stands only in a
+/// field of a head that derives", so no query the check accepted
+/// answers otherwise now. A read of no subject, `(_ :board/score* (max
+/// ?x))`, is refused as the same read with no election is: a select
+/// reports each row of an entity, so it takes no global greatest.
+#[dialog_common::test]
+async fn a_read_electing_in_its_term_answers_one_value_a_subject_outside_a_view() -> Result<()> {
+    let replica = Replica::open(
+        r#"(claim (:board/score* integer) :app.board/score)
+(claim (:board/level integer) :app.board/level)
+(claim (:board/high {:best integer}) :app.board/high)
+(claim (:board/low {:best integer}) :app.board/low)
+(concept (?b :board/peak {:best ?x}) (?b :board/score* (max ?x)))
+(rule (?b :board/high {:best ?x}) (?b :board/score* (max ?x)))
+(rule (?b :board/low {:best ?x}) (?b :board/score* (min ?x)))
+(assert (b:1 :board/score* 1))
+(assert (b:1 :board/score* 3))
+(assert (b:2 :board/score* 2))
+(assert (b:2 :board/score* 5))
+(assert (b:1 :board/level 4))
+(assert (b:2 :board/level 7))"#,
+    )
+    .await?;
+    for (select, answered) in [
+        (
+            "(select (b:1 :board/score* (max ?x)))",
+            vec!["(app.board b:1 score: 3)"],
+        ),
+        (
+            "(select (?b :board/score* (max ?x)))",
+            vec!["(app.board b:1 score: 3)", "(app.board b:2 score: 5)"],
+        ),
+        (
+            "(select (?b :board/score* (min ?x)))",
+            vec!["(app.board b:1 score: 1)", "(app.board b:2 score: 2)"],
+        ),
+        // An unstarred claim holds one value a subject: electing it
+        // answers that value.
+        (
+            "(select (?b :board/level (max ?x)))",
+            vec!["(app.board b:1 level: 4)", "(app.board b:2 level: 7)"],
+        ),
+        (
+            "(select (?b :board/high {:best ?y}))",
+            vec![
+                "(app.board b:1 high: {:best 3})",
+                "(app.board b:2 high: {:best 5})",
+            ],
+        ),
+        (
+            "(select (?b :board/low {:best ?y}))",
+            vec![
+                "(app.board b:1 low: {:best 1})",
+                "(app.board b:2 low: {:best 2})",
+            ],
+        ),
+        (
+            "(select (?b :board/peak {:best ?y}))",
+            vec![
+                "(concept.board b:1 peak: {:best 3})",
+                "(concept.board b:2 peak: {:best 5})",
+            ],
+        ),
+    ] {
+        assert_eq!(replica.rows(select).await?, answered, "{select}");
+    }
+    for select in [
+        "(select (_ :board/score* (max ?x)))",
+        "(select (_ :board/score* ?x))",
+    ] {
+        let refused = refusal(&format!(
+            "(claim (:board/score* integer) :app.board/score)\n{select}"
+        ))?;
+        assert!(
+            matches!(&refused, Some(Error::Refused(why)) if why.contains("reported of no entity")),
+            "{select}: {refused:?}"
+        );
+    }
     Ok(())
 }
 
@@ -1118,5 +1230,79 @@ async fn an_induce_head_writing_several_values_of_one_cell_lands_one() -> Result
     assert_eq!(there.rows("(select (b:1 :board/best ?x))").await?, landed);
     there.pull(&here).await?;
     assert_eq!(there.rows("(select (b:1 :board/best ?x))").await?, landed);
+    Ok(())
+}
+
+/// Whether `error`, or an error it was caused by, is the engine's
+/// refusal of a deduction citing two layers with no order between them.
+fn unordered(error: &anyhow::Error) -> bool {
+    use dialog_notation::live::LiveError;
+    use dialog_query::error::EvaluationError;
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<LiveError>(),
+            Some(LiveError::Evaluation(
+                EvaluationError::UnorderedLayers { .. }
+            ))
+        ) || matches!(
+            cause.downcast_ref::<EvaluationError>(),
+            Some(EvaluationError::UnorderedLayers { .. })
+        )
+    })
+}
+
+/// An open decision, pinned as it stands (`design/notation-integration.md`
+/// §5, "A deduction citing two unordered layers, read `:in ?l`"): a
+/// deduced relation whose premises read facts written in two layers no
+/// stack orders, `memory:a` and `memory:b`, read `:in ?l` with `?l` bound
+/// by another premise, is accepted at the check, and the select of it
+/// and a view's subscription over it fail when they run, with the
+/// engine's `EvaluationError::UnorderedLayers`, which names the relation
+/// by Dialog-DB's name and no remedy. The same relation read with no
+/// `:in` answers. What the check accepts must run, and data must not
+/// fail a subscription: this test flips when the maintainer decides
+/// whether such a row is set aside and reported, or the read refused
+/// at the check.
+#[dialog_common::test]
+async fn a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_fails_when_it_runs()
+-> Result<()> {
+    let mut replica = Replica::open(
+        r#"(claim (:todo/title text) :app.todo/title)
+(claim (:todo/rank integer) :app.todo/rank)
+(claim (:todo/card {:title text :rank integer}) :app.todo/card)
+(claim (:app/layer entity) :app.app/layer)
+(claim (:todo/page {:html any}) :app.todo/page)
+(rule (?t :todo/card {:title ?title :rank ?r}) (?t :todo/title ?title) (?t :todo/rank ?r))
+(view (?t :todo/page {:html [:p ?title]})
+  (cfg:main :app/layer ?l)
+  (?t :todo/card {:title ?title} :in ?l))"#,
+    )
+    .await?;
+    replica
+        .write(
+            r#"(assert (t:1 :todo/title "A" :in memory:a))
+(assert (t:1 :todo/rank 1 :in memory:b))
+(assert (cfg:main :app/layer memory:a))"#,
+        )
+        .await?;
+    assert_eq!(
+        replica
+            .rows("(select (?t :todo/card {:title ?title}))")
+            .await?,
+        [r#"(app.todo t:1 card: {:rank 1 :title "A"})"#]
+    );
+    let selected = replica
+        .rows("(select (cfg:main :app/layer ?l) (?t :todo/card {:title ?title} :in ?l))")
+        .await;
+    assert!(
+        selected.as_ref().is_err_and(unordered),
+        "accepted at check, fails when asked: {selected:?}"
+    );
+    let mut page = replica.watch("(select (?t :todo/page {:html ?h}))")?;
+    let polled = page.poll(&replica).await;
+    assert!(
+        polled.as_ref().is_err_and(unordered),
+        "accepted at check, the subscription fails at its poll: {polled:?}"
+    );
     Ok(())
 }
