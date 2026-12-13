@@ -26,7 +26,7 @@ use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::{Edit, Mount};
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::{ShapeError, Subscription};
-use dialog_notation::{Analyzer, Answer, ApplyError, Did, Error, Step, Syntax, apply, check};
+use dialog_notation::{Analyzer, ApplyError, Did, Error, Step, Syntax, apply, check};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 
@@ -141,7 +141,7 @@ async fn submit<E: Writer>(
     let applied = apply(branch, &checked, operator).await?;
     let mut rows = Vec::new();
     for form in applied.answers.forms {
-        if let Ok(Answer::Rows(answered)) = form.answered {
+        if let Ok(answered) = form.answered {
             rows.extend(answered.iter().map(ToString::to_string));
         }
     }
@@ -627,11 +627,13 @@ fn identities(text: &str) -> Result<Vec<Entity>> {
 
 /// The haiku todo list's view of a list as it was written by hand: a
 /// deduction folding the rows into `:list/rows`, and a view reading them.
+/// The rows hold no handler: markup a rule computes as a value is drawn
+/// by nothing, so a handler in it is refused (`Error::Handler`).
 const HAND_WRITTEN: &str = r#"(claim (:list/rows any) {:the :app.list/rows :cardinality :one})
 (deduce {:when   #{(?list :list/item {?position ?todo})
                    (?todo :todo/title ?title :todo/status ?status)
                    (?row = [:li [:span ?status] ?title
-                            [:button {:onclick (:todo/complete {:todo ?todo})} "Done"]])}
+                            [:button "Done"]])}
          :assert #{(?list :list/rows (list ?row by: ?position))}})
 (claim (:list/view {:html any}) {:the :app.list/view})
 (view (?list :list/view {:html ?view})

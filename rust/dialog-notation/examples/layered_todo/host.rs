@@ -521,9 +521,8 @@ impl Host {
             .await
             .forms
         {
-            if let dialog_notation::Answer::Rows(answered) = form.answered? {
-                rows.extend(answered.iter().map(ToString::to_string));
-            }
+            let answered = form.answered?;
+            rows.extend(answered.iter().map(ToString::to_string));
         }
         rows.sort();
         Ok(rows)

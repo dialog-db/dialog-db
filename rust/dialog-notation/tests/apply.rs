@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use dialog_notation::{
-    Analyzer, Answer, Applied, ApplyError, Did, Error, apply, check, check_forms, stage,
+    Analyzer, Applied, ApplyError, Did, Error, apply, check, check_forms, stage,
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
@@ -69,9 +69,8 @@ impl Document {
 fn rows(applied: Applied) -> Result<Vec<String>> {
     let mut all = Vec::new();
     for form in applied.answers.forms {
-        if let Answer::Rows(rows) = form.answered? {
-            all.extend(rows.iter().map(ToString::to_string));
-        }
+        let rows = form.answered?;
+        all.extend(rows.iter().map(ToString::to_string));
     }
     Ok(all)
 }
@@ -446,7 +445,7 @@ async fn it_answers_each_form_apart_so_one_failing_hides_no_other() -> Result<()
         "{:?}",
         applied.answers.forms[0].answered
     );
-    let Ok(Answer::Rows(rows)) = &applied.answers.forms[1].answered else {
+    let Ok(rows) = &applied.answers.forms[1].answered else {
         panic!("{:?}", applied.answers.forms[1].answered);
     };
     assert_eq!(

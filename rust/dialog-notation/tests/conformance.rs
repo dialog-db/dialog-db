@@ -331,9 +331,7 @@ async fn it_sets_an_elected_title_in_place_when_it_is_renamed_or_its_layer_hidde
         .await
         .forms
     {
-        let dialog_notation::Answer::Rows(rows) = form.answered? else {
-            bail!("no rows");
-        };
+        let rows = form.answered?;
         todos.extend(rows.iter().map(ToString::to_string));
     }
     let [todo] = todos.as_slice() else {
@@ -720,9 +718,7 @@ impl Oracle {
             let checked = checked(&mut analyzer.clone(), &select)?;
             let mut part = Vec::new();
             for form in dialog_notation::answer(stack, &checked, env).await.forms {
-                let dialog_notation::Answer::Rows(answers) = form.answered? else {
-                    bail!("{select} answers no rows");
-                };
+                let answers = form.answered?;
                 for answer in answers {
                     let Some(Syntax::Map(entries)) = answer
                         .operand()
@@ -746,7 +742,9 @@ impl Oracle {
         let roots = self.distinct(0, rows[0].iter().collect());
         let meant = roots
             .first()
-            .map(|root| self.render(&self.shaped.parts[0].row, &rows, &[*root]));
+            .map(|root| self.render(&self.shaped.parts[0].row, &rows, &[*root]))
+            // A handler is answered as an author writes it.
+            .map(|value| dialog_notation::view::shape::as_written(&value));
         if let Some(collapsed) = self.collapsed.borrow_mut().take() {
             bail!("{collapsed}");
         }
@@ -1069,9 +1067,7 @@ impl<'a, E: dialog_notation::apply::Writer> Kept<'a, E> {
             .await
             .forms
         {
-            let dialog_notation::Answer::Rows(rows) = form.answered? else {
-                bail!("{} answers no rows", self.select);
-            };
+            let rows = form.answered?;
             for row in rows {
                 let value = row
                     .operand()

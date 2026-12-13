@@ -343,6 +343,224 @@ pub fn unrepeated(tree: &Syntax) -> Syntax {
     }
 }
 
+/// `value` and `premises` with each element that mentions a variable
+/// only an optional read binds drawn once where it has a value and not
+/// at all where it has none, as one that mentions a field of
+/// cardinality many is drawn once a value (the maintainer, 2026-12-03,
+/// `design/macros/gaps.md` rows 8 and 63). The outermost element of its
+/// layer that mentions the variable is repeated, `[:li ?name (...
+/// [:small ?note])]`, and the read made required, so the repeat has a
+/// row where the field has a value and none where it has none. Where the
+/// layer's own element mentions it, in its text or an attribute, the
+/// read is made required alone: that layer has no row without it. A
+/// variable another premise reads too, or that only a handler sends, is
+/// left as it is: the read stays optional, and the handler sends the
+/// command without the field (`Error::Unfilled`).
+pub(crate) fn elided(value: &Syntax, mut premises: Vec<Syntax>) -> (Syntax, Vec<Syntax>) {
+    let mut value = value.clone();
+    for at in 0..premises.len() {
+        let Some((label, variable)) = optional_read(&premises[at]) else {
+            continue;
+        };
+        let elsewhere = premises
+            .iter()
+            .enumerate()
+            .any(|(other, premise)| other != at && names(premise).contains(&variable));
+        if elsewhere || !mentions(&value, &variable) {
+            continue;
+        }
+        let (shown, touched) = lifted(&value, &variable, true);
+        if !touched {
+            continue;
+        }
+        value = shown;
+        if let Syntax::Application(_, operand) = &mut premises[at]
+            && let Some(Syntax::Application(_, wrapper)) = operand.terms.get(&label).cloned()
+            && let [inner] = wrapper.items.as_slice()
+        {
+            operand.terms.insert(label, inner.clone());
+        }
+    }
+    (value, premises)
+}
+
+/// The field and the variable of `premise` where it reads one field
+/// optional, `(r ?x field: (:optional (:one (:text ?v))))`.
+fn optional_read(premise: &Syntax) -> Option<(String, String)> {
+    let Syntax::Application(_, operand) = premise else {
+        return None;
+    };
+    operand.terms.iter().find_map(|(label, term)| match term {
+        Syntax::Application(operator, wrapper)
+            if operator.as_label() == Some("optional") && wrapper.items.len() == 1 =>
+        {
+            match names(&wrapper.items[0]).as_slice() {
+                [variable] => Some((label.clone(), variable.clone())),
+                _ => None,
+            }
+        }
+        _ => None,
+    })
+}
+
+/// Whether `tree` shows `variable`, a handler's fields left out: what a
+/// handler sends is no part of what an element shows.
+fn mentions(tree: &Syntax, variable: &str) -> bool {
+    match tree {
+        Syntax::Variable(name) => name == variable,
+        Syntax::Tuple(items) => items.iter().any(|item| mentions(item, variable)),
+        Syntax::Map(entries) => entries.iter().any(|(key, entry)| {
+            !matches!(key, Syntax::Reference(name) if name.starts_with("on/"))
+                && mentions(entry, variable)
+        }),
+        Syntax::Application(operator, operand) => {
+            mentions(operator, variable)
+                || operand.items.iter().any(|item| mentions(item, variable))
+                || operand.terms.values().any(|term| mentions(term, variable))
+        }
+        _ => false,
+    }
+}
+
+/// `tree`, the top of a layer where `top`, with the outermost element
+/// in it that mentions `variable` repeated, and whether an element
+/// mentions it: one repeated, or the layer's own element, which then has
+/// no row without it. A repeat's row is the top of a layer of its own; a
+/// record's entries, and an element's attributes and text, are its
+/// layer's. A record that is no element, `{:title ?t :note ?n}`, holds
+/// an absent field absent.
+fn lifted(tree: &Syntax, variable: &str, top: bool) -> (Syntax, bool) {
+    match tree {
+        Syntax::Tuple(items) if top => {
+            let mut touched = false;
+            let items = items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| match item {
+                    Syntax::Tuple(_) if index > 0 && mentions(item, variable) => {
+                        touched = true;
+                        Syntax::Application(
+                            Box::new(Syntax::Reference(crate::pattern::REST.into())),
+                            Parameters {
+                                items: vec![item.clone()],
+                                terms: Default::default(),
+                            },
+                        )
+                    }
+                    other => {
+                        let (lifted, inner) = lifted(other, variable, false);
+                        touched |= inner || (index > 0 && mentions(other, variable));
+                        lifted
+                    }
+                })
+                .collect();
+            (Syntax::Tuple(items), touched)
+        }
+        Syntax::Map(entries) => {
+            let mut touched = false;
+            let entries = entries
+                .iter()
+                .map(|(key, entry)| {
+                    let (lifted, inner) = lifted(entry, variable, top);
+                    touched |= inner;
+                    (key.clone(), lifted)
+                })
+                .collect();
+            (Syntax::Map(entries), touched)
+        }
+        Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST) =>
+        {
+            let mut touched = false;
+            let items = operand
+                .items
+                .iter()
+                .map(|item| {
+                    let (lifted, inner) = lifted(item, variable, true);
+                    touched |= inner;
+                    lifted
+                })
+                .collect();
+            (
+                Syntax::Application(
+                    operator.clone(),
+                    Parameters {
+                        items,
+                        terms: operand.terms.clone(),
+                    },
+                ),
+                touched,
+            )
+        }
+        other => (other.clone(), false),
+    }
+}
+
+/// `value` with each handler in it, kept as the event of a template,
+/// `:on/change (todo/rename! item: ?t title: .target.value)`, as an
+/// author writes it, `:onchange (:todo/rename! {:item ?t :title
+/// .target.value})`: what a select of a view answers, in the one form a
+/// handler is written in.
+pub fn as_written(value: &Syntax) -> Syntax {
+    match value {
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, entry)| match key {
+                    Syntax::Reference(name) if name.starts_with("on/") => (
+                        Syntax::Reference(format!("on{}", &name[3..])),
+                        authored(entry),
+                    ),
+                    _ => (key.clone(), as_written(entry)),
+                })
+                .collect(),
+        ),
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(as_written).collect()),
+        Syntax::Application(operator, operand) => Syntax::Application(
+            operator.clone(),
+            Parameters {
+                items: operand.items.iter().map(as_written).collect(),
+                terms: operand
+                    .terms
+                    .iter()
+                    .map(|(term, value)| (term.clone(), as_written(value)))
+                    .collect(),
+            },
+        ),
+        other => other.clone(),
+    }
+}
+
+/// A handler's event, `(todo/rename! item: ?t title: .target.value)`
+/// or the options map holding it under `:assert`, as an author writes
+/// it: `(:todo/rename! {:item ?t :title .target.value})`. What the
+/// lowering of a view's handler (`phase::view`) wrote, undone.
+fn authored(event: &Syntax) -> Syntax {
+    match event {
+        Syntax::Application(command, operand) if operand.items.is_empty() => {
+            let name = match &**command {
+                Syntax::Reference(name) => Some(name.as_str()),
+                other => other.as_label(),
+            };
+            match name {
+                Some(name) => {
+                    Syntax::Application(Box::new(crate::phase::keyword(name)), operand.clone())
+                }
+                None => event.clone(),
+            }
+        }
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, entry)| match crate::phase::member(key) {
+                    Some("assert") => (key.clone(), authored(entry)),
+                    _ => (key.clone(), entry.clone()),
+                })
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 /// The variables of `tree`, each once, in the order written.
 fn names(tree: &Syntax) -> Vec<String> {
     let mut found = Vec::new();
@@ -677,7 +895,7 @@ impl Shaped {
     ) -> Result<super::leveled::Leveled, crate::live::LiveError> {
         let entity = entity.or(self.constant());
         let lowered = super::lower::Lowered::all(self.layered(), self.lines(), entity)?;
-        super::leveled::Leveled::over(live, &self.name, lowered, true)
+        super::leveled::Leveled::over(live, &self.name, lowered)
     }
 
     /// A host that folds the edits of its mount into its value.
@@ -879,6 +1097,19 @@ fn filled(tree: &Syntax, bound: &BTreeMap<String, Syntax>) -> Syntax {
 }
 
 impl Subscription {
+    /// `error`, met keeping this subscription, as its author is told
+    /// it: each derived attribute its levels read named as it was
+    /// written, `list/label`, not by its hash.
+    pub fn told(&self, error: &crate::live::LiveError) -> String {
+        let names: BTreeMap<String, String> = self
+            .shaped
+            .premises
+            .iter()
+            .flat_map(crate::syntax::derived_names)
+            .collect();
+        crate::syntax::told_with(&error.to_string(), &names)
+    }
+
     /// `tree`, where it is a select whose one read is of a relation of
     /// `shapes`, as the analyzer writes one: `(rule (report READ) READ)`.
     pub(crate) fn of(tree: &Syntax, shapes: &BTreeMap<String, Shaped>) -> Option<Self> {
@@ -1831,7 +2062,12 @@ impl ValueHost {
             .get(&0)
             .into_iter()
             .flatten()
-            .map(|root| (root.key.clone(), self.render(&self.parts[0].row, &[root])))
+            .map(|root| {
+                (
+                    root.key.clone(),
+                    as_written(&self.render(&self.parts[0].row, &[root])),
+                )
+            })
             .collect()
     }
 

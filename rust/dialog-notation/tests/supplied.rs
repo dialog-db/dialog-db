@@ -16,8 +16,7 @@ use dialog_notation::live::Live;
 use dialog_notation::phase::Rules;
 use dialog_notation::supplied::supply;
 use dialog_notation::{
-    Analyzer, Answer, Applied, ApplyError, Error, Segment, Selection, Step, apply, check,
-    compile_with, parse,
+    Analyzer, Applied, ApplyError, Error, Segment, Selection, Step, apply, check, compile, parse,
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
@@ -91,9 +90,8 @@ impl Notebook {
     async fn answers(&mut self, select: &str) -> Result<Vec<String>> {
         let mut all = Vec::new();
         for form in self.apply(select).await?.answers.forms {
-            if let Answer::Rows(rows) = form.answered? {
-                all.extend(rows.iter().map(ToString::to_string));
-            }
+            let rows = form.answered?;
+            all.extend(rows.iter().map(ToString::to_string));
         }
         all.sort();
         Ok(all)
@@ -106,7 +104,7 @@ impl Notebook {
         if let Some(refused) = analyzed.refusals().next() {
             anyhow::bail!("{}", refused.message);
         }
-        match compile_with(&analyzed.analyzed[0], &dialog_html::policies())?.pop() {
+        match compile(&analyzed.analyzed[0])?.pop() {
             Some(Step::Select(selection)) => Ok(*selection),
             other => anyhow::bail!("not a select: {other:?}"),
         }
@@ -407,9 +405,10 @@ async fn it_gathers_what_read_reads_of_a_text() -> Result<()> {
 /// `syntax/read` is asked by a `select`, and by a query a select asks,
 /// alone: a rule is stored and read back from its body, and Dialog-DB
 /// refuses a rule holding a formula whose code is the notation's, and a
-/// write's premises and a view's layer are rules. A rule, a write and a
-/// view holding it are refused, saying so, and nothing of the document
-/// is applied.
+/// write's premises and a view are rules. A rule and a write holding it
+/// are refused, saying where it may be asked; a view holding it is
+/// refused naming the formula, since a view's premises ask only the
+/// engine's formulas; and nothing of the document is applied.
 #[dialog_common::test]
 async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -417,10 +416,6 @@ async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
         "(rule (cell/bad ?c at: ?n) (cell ?c source: ?s) (syntax/read text: ?s at: ?n))",
         "(assert (cell x:3 source: \"written\")) \
          (assert (cell x:3 source: ?k) (cell ?c source: ?s) (syntax/read text: ?s at: ?k))",
-        "(assert (cell x:3 source: \"written\")) \
-         (query (cell/shown ?c is: ?v) (cell ?c source: ?s) (syntax/read text: ?s at: ?n) \
-           (view ?v [:p ?n])) \
-         (select (cell/shown ?c is: ?v))",
         "(rule (cell/bad ?c said: ?r) (cell ?c source: ?s) (syntax/read text: ?s tree: ?t) \
            (syntax/expand tree: ?t said: ?r))",
     ] {
@@ -437,6 +432,26 @@ async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
             "{text}: {refused:?}"
         );
     }
+    // A view's premises ask only the engine's formulas, so a view
+    // holding `syntax/read` is refused naming the formula.
+    let view = "(assert (cell x:3 source: \"written\")) \
+         (claim (:cell/source text) :xyz.cell/source) \
+         (claim (:cell/shown {:html any}) :xyz.cell/shown) \
+         (view (?c :cell/shown {:html ?v}) (?c :cell/source ?s) ({:text ?s} syntax/read ?n) \
+           (?v = [:p ?n])) \
+         (select (?c :cell/shown {:html ?v}))";
+    let refused = match notebook.apply(view).await {
+        Err(ApplyError::Refused(refused)) => refused,
+        other => panic!(
+            "{view} is refused: {:?}",
+            other.map(|applied| applied.revision)
+        ),
+    };
+    assert!(
+        matches!(&refused.refusal, Some(Error::Unsupported(why))
+            if why.contains("applies the formula syntax/read")),
+        "{view}: {refused:?}"
+    );
     let written = notebook.answers("(select (cell x:3 source: ?s))").await?;
     assert_eq!(
         written,

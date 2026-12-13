@@ -16,7 +16,7 @@ use dialog_notation::live::Live;
 use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::{Edit, Mount};
 use dialog_notation::view::shape::{ShapeError, Subscription, ValueHost};
-use dialog_notation::{Analyzer, Answer, Error, Step, check, stage};
+use dialog_notation::{Analyzer, Error, Step, check, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_repository::{Branch, LayerDeclaration, LayerType, Stack};
@@ -103,9 +103,8 @@ impl Replica {
             .await
             .forms
         {
-            if let Answer::Rows(answered) = form.answered? {
-                rows.extend(answered.iter().map(ToString::to_string));
-            }
+            let answered = form.answered?;
+            rows.extend(answered.iter().map(ToString::to_string));
         }
         rows.sort();
         Ok(rows)

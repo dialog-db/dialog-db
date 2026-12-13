@@ -5,23 +5,21 @@
 //! ```clj
 //! (view (cfg:list :todo/list {:html ?html})
 //!   (?todo :todo/title ?title)
-//!   (?html = [:ul (... [:li {:onclick (:todo/pick! {:item ?todo})} ?title]
-//!                     key: ?todo)]))
-//! ; is the view
-//! (view (cfg:list :todo/list
-//!         {:html [:ul (... [:li {:on/click (todo/pick! item: ?todo)} ?title]
-//!                          key: ?todo)]})
-//!   (?todo :todo/title ?title))
+//!   (?html = [:ul (... [:li {:onclick (:todo/pick! {:item ?todo})} ?title])]))
 //! ```
 //!
-//! which expands as any `view` does, to one rule, and is kept as the
-//! shape of its value ([`crate::view::shape`]): a select of it answers
-//! the fold of its subscription, and a view that places its markup calls
-//! it. A handler is the event the page posts, written as a template
-//! writes it, `:on/<kind>`: the command is built where the event fires,
-//! from the row as it is then ([`events`]). Each command a handler sends
-//! is a command the document declares, given every field it declares and
-//! no other.
+//! expands, as any `view` does, to one rule whose head holds the markup
+//! with each handler lowered to the event of a template,
+//! `{:html [:ul (... [:li {:on/click (todo/pick! item: ?todo)} ?title])]}`,
+//! and is kept as the shape of its value ([`crate::view::shape`]): a
+//! select of it answers the fold of its subscription, and a view that
+//! places its markup calls it. The lowered `on/<kind>` is internal: an
+//! author writes the key HTML gives the event, `:onclick`, and
+//! `:on/click`, `:on-click` and `:onClick` are refused
+//! (`Error::EventKey`). The command is built where the event fires, from
+//! the row as it is then ([`events`]). Each command a handler sends is a
+//! command the document declares, given every field it declares and no
+//! other.
 
 use std::collections::BTreeSet;
 
@@ -183,7 +181,6 @@ pub(crate) fn commands(
             Some(vec![Segment::Item(at), Segment::Item(1)])
         })
         .unwrap_or_else(|| vec![Segment::Item(0)]);
-    let at = |error| (place.clone(), error);
     let Some((_, _, value)) = tree
         .operand()
         .and_then(|operand| operand.items.first())
@@ -212,7 +209,11 @@ pub(crate) fn commands(
     }
     optional.retain(|name| !required.contains(name));
     match entries.iter().find(|(key, _)| member(key) == Some("html")) {
-        Some((_, markup)) => posted(markup, relations, &optional).map_err(at),
+        Some((_, markup)) => posted(markup, relations, &optional).map_err(|(inside, error)| {
+            let mut path = place.clone();
+            path.extend(inside);
+            (path, error)
+        }),
         None => Ok(()),
     }
 }
@@ -269,9 +270,17 @@ fn posted(
     markup: &Syntax,
     relations: &Relations,
     optional: &BTreeSet<String>,
-) -> Result<(), Error> {
-    let node = crate::view::shape(&crate::view::shape::unrepeated(markup))?;
+) -> Result<(), (Vec<Segment>, Error)> {
+    let node = crate::view::shape(&crate::view::shape::unrepeated(markup))
+        .map_err(|error| (Vec::new(), error))?;
     for event in crate::view::events(&node) {
+        // A refusal of a handler is said at the handler as written.
+        let at = |error| {
+            (
+                handler_at(markup, &event.kind, &event.command).unwrap_or_default(),
+                error,
+            )
+        };
         let claimed: Vec<BTreeSet<String>> = relations
             .claims(&event.command)
             .iter()
@@ -282,10 +291,10 @@ fn posted(
             })
             .collect();
         if claimed.is_empty() {
-            return Err(Error::Refused(format!(
-                ":on/{} posts {}, which is no command declared",
+            return Err(at(Error::Refused(format!(
+                ":on{} posts {}, which is no command declared",
                 event.kind, event.command
-            )));
+            ))));
         }
         let given: BTreeSet<String> = event
             .fields
@@ -314,12 +323,12 @@ fn posted(
                 _ => None,
             });
             if let Some((label, name)) = empty {
-                return Err(Error::Unfilled(
+                return Err(at(Error::Unfilled(
                     event.kind.clone(),
                     event.command.clone(),
                     label.clone(),
                     name.clone(),
-                ));
+                )));
             }
             continue;
         }
@@ -345,15 +354,62 @@ fn posted(
                 said(&extra)
             ),
         };
-        return Err(Error::Refused(format!(
+        return Err(at(Error::Refused(format!(
             ":on{} sends :{}: a handler gives every field its command declares and no other, \
              {}; {why}",
             event.kind,
             event.command,
             said(&declared.iter().collect::<Vec<_>>())
-        )));
+        ))));
     }
     Ok(())
+}
+
+/// The way inside `markup` to the handler of the event `kind` that
+/// posts `command`, the first so written: an element's member by its
+/// place, an attribute by its entry.
+fn handler_at(markup: &Syntax, kind: &str, command: &str) -> Option<Vec<Segment>> {
+    let posts = |entry: &Syntax| {
+        let send = match entry {
+            Syntax::Map(entries) => entries
+                .iter()
+                .find(|(key, _)| member(key) == Some("assert"))
+                .map(|(_, send)| send),
+            other => Some(other),
+        };
+        send.and_then(|send| match send {
+            Syntax::Application(relation, _) => match &**relation {
+                Syntax::Reference(name) => Some(name.as_str()),
+                other => other.as_label(),
+            },
+            _ => None,
+        }) == Some(command)
+    };
+    match markup {
+        Syntax::Tuple(items) => items.iter().enumerate().find_map(|(index, item)| {
+            let inside = match item {
+                Syntax::Map(entries) if index == 1 => {
+                    entries.iter().enumerate().find_map(|(at, (key, entry))| {
+                        let handler = matches!(key, Syntax::Reference(name)
+                            if name.strip_prefix("on/") == Some(kind));
+                        (handler && posts(entry)).then(|| vec![Segment::Value(at)])
+                    })
+                }
+                other => handler_at(other, kind, command),
+            }?;
+            let mut path = vec![Segment::Item(index)];
+            path.extend(inside);
+            Some(path)
+        }),
+        Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST) => {
+            operand.items.iter().enumerate().find_map(|(index, item)| {
+                let mut path = vec![Segment::Item(index)];
+                path.extend(handler_at(item, kind, command)?);
+                Some(path)
+            })
+        }
+        _ => None,
+    }
 }
 
 /// The paths into an event a handler's field may read: what a page
@@ -393,12 +449,11 @@ fn events(markup: &Syntax) -> Result<Syntax, Error> {
                             .iter()
                             .map(|(key, value)| match key {
                                 Syntax::Reference(name)
-                                    if name.len() > 2
-                                        && name.starts_with("on")
-                                        && !name.starts_with("on/") =>
+                                    if name.len() > 2 && name.starts_with("on") =>
                                 {
+                                    let kind = kind(name)?;
                                     Ok((
-                                        Syntax::Reference(format!("on/{}", &name[2..])),
+                                        Syntax::Reference(format!("on/{kind}")),
                                         handler(name, value)?,
                                     ))
                                 }
@@ -415,6 +470,21 @@ fn events(markup: &Syntax) -> Result<Syntax, Error> {
     }
 }
 
+/// The kind of event a handler under `:{name}` binds, `click` of
+/// `onclick`. The key is spelled as HTML spells it: the retired
+/// `:on/click`, and `:on-click` and `:onClick`, which would bind a kind
+/// no page fires, are refused naming the key to write
+/// (`design/views/event-bindings.md`, §1). `on/<kind>` is the event of a
+/// template, what this lowering writes, never what an author does.
+fn kind(name: &str) -> Result<&str, Error> {
+    let kind = &name[2..];
+    if kind.starts_with(['/', '-']) || kind.chars().any(|c| c.is_ascii_uppercase()) {
+        let instead = kind.trim_start_matches(['/', '-']).to_ascii_lowercase();
+        return Err(Error::EventKey(format!(":{name}"), format!(":on{instead}")));
+    }
+    Ok(kind)
+}
+
 /// The event a handler under `:{name}` is, as a template writes it.
 fn handler(name: &str, value: &Syntax) -> Result<Syntax, Error> {
     let refused = || {
@@ -424,6 +494,17 @@ fn handler(name: &str, value: &Syntax) -> Result<Syntax, Error> {
              `:stop-propagation`, `:{name} {{:assert (:todo/add! {{:title \
              .currentTarget.elements.title.value}}) :prevent-default true}}`"
         ))
+    };
+    let options = || {
+        Error::Handler(
+            format!(":{name} {value}"),
+            format!(
+                "an event's options hold the send it posts under `:assert`, and beside it only \
+                 `:prevent-default` and `:stop-propagation`, each `true` or `false`, `:{name} \
+                 {{:assert (:todo/add! {{:title .currentTarget.elements.title.value}}) \
+                 :prevent-default true}}`"
+            ),
+        )
     };
     if let Syntax::Map(entries) = value {
         let mut lowered = Vec::new();
@@ -438,11 +519,11 @@ fn handler(name: &str, value: &Syntax) -> Result<Syntax, Error> {
                     Some("prevent-default" | "stop-propagation"),
                     Syntax::Constant(dialog_corpus::Value::Boolean(_)),
                 ) => lowered.push((key.clone(), entry.clone())),
-                _ => return Err(refused()),
+                _ => return Err(options()),
             }
         }
         if !sent {
-            return Err(refused());
+            return Err(options());
         }
         return Ok(Syntax::Map(lowered));
     }
@@ -459,22 +540,19 @@ fn handler(name: &str, value: &Syntax) -> Result<Syntax, Error> {
         match term {
             Syntax::Variable(_) | Syntax::Constant(_) => {}
             Syntax::Reference(path) if path.starts_with('.') => {
-                let steps: Vec<&str> = path[1..].split('.').collect();
-                let readable = steps.iter().all(|step| !step.is_empty())
-                    && matches!(
-                        steps.as_slice(),
-                        ["target" | "currentTarget", "value" | "checked"]
-                            | ["key"]
-                            | ["timeStamp"]
-                            | ["submitter", "value"]
-                            | ["currentTarget", "elements", _, "value"]
-                            | ["detail", ..]
-                    );
-                if !readable {
-                    return Err(Error::Refused(format!(
-                        ":{name}: {label}: `{path}` is no read a page gives of an event: a field \
-                         reads {EVENT_READS}"
-                    )));
+                let steps: Vec<String> = path[1..].split('.').map(str::to_string).collect();
+                let instead = match steps.iter().any(String::is_empty) && path != "." {
+                    true => Some(format!(
+                        "it has an empty step: a path into the event is its steps, each after \
+                         a `.`, and a field reads {EVENT_READS}"
+                    )),
+                    false => crate::view::markup::unreadable(label, &steps),
+                };
+                if let Some(instead) = instead {
+                    return Err(Error::EventRead(
+                        format!(":{name} {label}: `{path}`"),
+                        instead,
+                    ));
                 }
             }
             other => {

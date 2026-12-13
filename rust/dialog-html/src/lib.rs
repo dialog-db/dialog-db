@@ -39,7 +39,10 @@
 //!     `@click`, `data-hx-on--click`.
 //! - **Refused as a handler:** a name whose first segment starts `on`,
 //!   or with a later segment `on` itself: `onclick`, Datastar's
-//!   `data-on-click`, htmx's `data-hx-on`.
+//!   `data-on-click`, htmx's `data-hx-on`. A view's handler, a send
+//!   under `:onclick`, is taken from the attributes as the element's
+//!   event before this rule reads them; what is left under such a name,
+//!   `:onclick "alert(1)"`, is script.
 //! - **Taken:** every other `data-…` name, since views write data in
 //!   them, and that includes names libraries read as code:
 //!   - Datastar's `data-text`, `data-show`, `data-bind`, `data-signals`,
@@ -65,7 +68,6 @@ use dialog_notation::view::text as shown_as;
 use dialog_notation::view::{Attribute, Element, Input, Node, Piece};
 
 mod event;
-pub mod markup;
 pub mod policy;
 pub use event::{Binding, Command, Datum, Field, Fired, Property, Read, Refused, SendError};
 pub use policy::{Html, policies};

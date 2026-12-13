@@ -229,15 +229,24 @@ async fn it_refuses_a_head_saying_what_only_an_optional_field_binds() -> Result<
     Ok(())
 }
 
+/// The claims of the accounts' fields a view reads, of the attributes
+/// `ACCOUNTS` declares.
+const FIELDS: &str = r#"
+    (claim (:account/name text) :xyz.account/name)
+    (claim (:account/retired-at text) :xyz.account/retired-at)
+    (claim (:account/label text) :xyz.account/label)"#;
+
 /// A view template reads what it says: a hole, an attribute's value, a
 /// field an event posts. A variable bound by an optional field and said
 /// in the template is read, and the definition stands.
 #[dialog_common::test]
 fn it_counts_what_a_view_template_says_as_read() {
     let text = format!(
-        "{ACCOUNTS}\n(query (account/row ?a is: ?row)\n  \
-         (account ?a name: ?n retired-at: ?r ...)\n  \
-         (view ?row [:li {{:title ?r}} ?n]))\n"
+        "{ACCOUNTS}{FIELDS}\n(claim (:account/row {{:html any}}) :xyz.account/row)\n\
+         (view (?a :account/row {{:html ?row}})\n  \
+         (?a :account/name ?n)\n  \
+         (?a :account/retired-at (option ?r))\n  \
+         (?row = [:li {{:title ?r}} ?n]))\n"
     );
     let checked = check(
         &mut Analyzer::new()
@@ -252,17 +261,19 @@ fn it_counts_what_a_view_template_says_as_read() {
     assert!(refused.is_empty(), "{refused:?}");
 }
 
-/// A template reads only its own query's variables: another query's
-/// template saying a variable of the same name reads nothing of this one.
+/// A template reads only its own definition's variables: a view's
+/// template saying a variable of the same name reads nothing of a query
+/// beside it.
 #[dialog_common::test]
 async fn it_counts_no_other_querys_template_as_read() -> Result<()> {
-    let refusal = refused(
-        "(query (account/shown ?a is: ?row)\n  \
-           (account ?a label: ?r ...)\n  \
-           (view ?row [:li ?r]))\n\
+    let refusal = refused(&format!(
+        "{FIELDS}\n(claim (:account/shown {{:html any}}) :xyz.account/shown)\n\
+         (view (?a :account/shown {{:html ?row}})\n  \
+           (?a :account/label ?r)\n  \
+           (?row = [:li ?r]))\n\
          (query (account/named ?a is: ?n) (account ?a name: ?n retired-at: ?r ...))\n\
-         (select (account/named ?a is: ?n))",
-    )
+         (select (account/named ?a is: ?n))"
+    ))
     .await?;
     assert!(
         refusal.contains("?r") && refusal.contains("retired-at"),

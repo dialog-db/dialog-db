@@ -1,13 +1,14 @@
 //! Where a view's chains stand in its markup: each chain's level is one
 //! place of the template, each hole of a row lands in one slot, and a
-//! plan with a repeat that cannot be placed is refused by a typed error.
+//! shape with a repeat that cannot be placed is refused by a typed error.
 
 use std::collections::BTreeSet;
 
 use anyhow::Result;
 use dialog_notation::view::mount::{Chain, Mount};
 use dialog_notation::view::places::{Lands, PlaceError, Places, Repeat};
-use dialog_notation::{Analyzer, Attribute, Element, Node, Piece, Plan, Step, compile_with, parse};
+use dialog_notation::view::shape::Shaped;
+use dialog_notation::{Analyzer, Attribute, Element, Node, Piece, Step, check, parse};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -17,39 +18,47 @@ const LISTS: &str = include_str!("fixtures/paged-query-lists.clj");
 
 /// Two places under one `li` each hold the author: two sibling repeats.
 const APART: &str = r#"
-    (concept (todo ?t title: ?title)
-      (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one))
-    (concept (todo/author ?t name: ?name)
-      (xyz.todo/author of: ?t is: ?name as: :text cardinality: :many))
-    (query (todo/apart ?t is: ?line)
-      (todo ?t title: ?title)
-      (todo/author ?t name: ?name)
-      (view ?line [:li {:title ?title} [:b ?name] [:i ?name]]))"#;
+    (claim (:todo/title text) :xyz.todo/title)
+    (claim (:todo/author* text) :xyz.todo/author)
+    (claim (:todo/apart {:html any}) :xyz.todo/apart)
+    (view (?t :todo/apart {:html ?line})
+      (?t :todo/title ?title)
+      (?t :todo/author* ?name)
+      (?line = [:li {:title ?title} (... [:b ?name]) (... [:i ?name])]))"#;
 
-fn plan_of(text: &str) -> Result<Plan> {
-    let analysis = Analyzer::new()?
-        .with_policies(dialog_html::policies())
-        .analyze(&parse(text)?);
-    let refused: Vec<String> = analysis
-        .diagnostics
-        .iter()
-        .filter_map(|diagnostic| diagnostic.refusal.as_ref().map(ToString::to_string))
+/// The shape of the view the select at the end of `text` asks.
+fn shaped(text: &str) -> Result<Shaped> {
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&mut analyzer, text);
+    let refused: Vec<String> = checked
+        .refusals()
+        .map(|diagnostic| diagnostic.message.clone())
         .collect();
     anyhow::ensure!(refused.is_empty(), "{refused:?}");
-    for tree in &analysis.analyzed {
-        if let [Step::View(plan)] = compile_with(tree, &dialog_html::policies())?.as_slice() {
-            return Ok((**plan).clone());
-        }
-    }
-    Err(anyhow::anyhow!("no query whose answer is markup"))
+    checked
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Subscribed(subscription) => Some(subscription.shaped.clone()),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow::anyhow!("no select of a view"))
 }
 
-fn paged() -> Result<Plan> {
-    plan_of(&format!("{PAGED}\n{LISTS}\n(select (list/page ?w is: ?p))"))
+fn paged() -> Result<Shaped> {
+    shaped(&format!(
+        "{PAGED}\n{LISTS}\n(select (?w :list/page {{:html ?p}}))"
+    ))
 }
 
-fn apart() -> Result<Plan> {
-    plan_of(&format!("{APART}\n(select (todo/apart ?t is: ?line))"))
+fn apart() -> Result<Shaped> {
+    shaped(&format!(
+        "{APART}\n(select (?t :todo/apart {{:html ?line}}))"
+    ))
+}
+
+fn places(shaped: &Shaped) -> Result<Places, PlaceError> {
+    Places::shaped(shaped, &dialog_html::policies())
 }
 
 /// The element at a path under an element.
@@ -106,20 +115,11 @@ fn landed(repeat: &Repeat, element: &[usize], lands: &Lands) -> Option<String> {
     }
 }
 
-/// Every repeating place of the plan is one chain's level, every chain
-/// level is one place, and every hole of a row is one slot of the row's
-/// markup holding the hole's field.
-fn assert_placed(plan: &Plan, places: &Places) {
-    let repeating: BTreeSet<usize> = plan
-        .elements
-        .iter()
-        .enumerate()
-        .filter(|(index, place)| {
-            matches!(place.placed, dialog_notation::Placed::Element(_))
-                && (*index == 0 || !place.key.is_empty())
-        })
-        .map(|(index, _)| index)
-        .collect();
+/// Every part of the shape, its root and each repeat, is one chain's
+/// level, every chain level is one part, and every hole of a row is one
+/// slot of the row's markup holding the hole's field.
+fn assert_placed(shaped: &Shaped, places: &Places) {
+    let repeating: BTreeSet<usize> = (0..shaped.parts.len()).collect();
     let mut seen = BTreeSet::new();
     for ((chain, level), repeat) in places.iter() {
         assert!(
@@ -149,13 +149,13 @@ fn assert_placed(plan: &Plan, places: &Places) {
 }
 
 /// The paged list is one chain of two levels: the `ol`, and the
-/// `list-row` it holds at its first child. Each row's attributes are
-/// its holes.
+/// `list-row` it holds at its first child, ordered by the key of the
+/// list's entry each row is. Each row's attributes are its holes.
 #[dialog_common::test]
 fn it_places_the_paged_list_as_one_chain_of_two_levels() -> Result<()> {
-    let plan = paged()?;
-    let places = Places::of(&plan)?;
-    assert_placed(&plan, &places);
+    let shaped = paged()?;
+    let places = places(&shaped)?;
+    assert_placed(&shaped, &places);
     let [
         Chain {
             id,
@@ -167,7 +167,11 @@ fn it_places_the_paged_list_as_one_chain_of_two_levels() -> Result<()> {
     else {
         panic!("{:?}", places.chains());
     };
-    assert!(order.is_empty(), "a plan's rows stand in key order");
+    assert_eq!(
+        order,
+        &[Vec::new(), vec!["k".to_string()]],
+        "the rows stand in the order of the key of the entry each is"
+    );
     let root = places.get(id, 0).expect("the root");
     assert_eq!(root.markup.tag, "ol");
     assert_eq!(
@@ -198,9 +202,9 @@ fn it_places_the_paged_list_as_one_chain_of_two_levels() -> Result<()> {
 /// and the title is a hole of the `li`'s row, not theirs.
 #[dialog_common::test]
 fn it_places_two_sibling_repeats_as_two_chains() -> Result<()> {
-    let plan = apart()?;
-    let places = Places::of(&plan)?;
-    assert_placed(&plan, &places);
+    let shaped = apart()?;
+    let places = places(&shaped)?;
+    assert_placed(&shaped, &places);
     let [first, second] = places.chains() else {
         panic!("{:?}", places.chains());
     };
@@ -235,21 +239,28 @@ fn it_places_two_sibling_repeats_as_two_chains() -> Result<()> {
 }
 
 /// A repeat whose path names no element of the template is refused,
-/// with the place and the path it gives. `Plan::of` makes no such plan;
-/// this one is altered after.
+/// with the place and the path it gives. The check keeps no such shape;
+/// this one is altered after, its `i`s' row a bare name where the
+/// template has no element.
 #[dialog_common::test]
 fn it_refuses_a_repeat_it_cannot_place() -> Result<()> {
-    let mut plan = apart()?;
-    let index = plan
-        .elements
+    let mut shaped = apart()?;
+    let index = places(&shaped)?
         .iter()
-        .position(|place| place.placed == dialog_notation::Placed::Element("i".into()))
+        .find_map(|(_, repeat)| (repeat.markup.tag == "i").then_some(repeat.place))
         .expect("the i");
-    plan.elements[index].path = vec![7];
-    assert!(matches!(
-        Places::of(&plan),
-        Err(PlaceError::Unplaced { place, ref path }) if place == index && path == &vec![7]
-    ));
+    let [value] = parse("{:html [:li {:title ?title} (... [:b ?name]) (... ?name)]}")?
+        .try_into()
+        .map_err(|forms| anyhow::anyhow!("{forms:?}"))?;
+    shaped.value = value;
+    assert!(
+        matches!(
+            places(&shaped),
+            Err(PlaceError::Unplaced { place, ref path }) if place == index && path == &vec![1]
+        ),
+        "{:?}",
+        places(&shaped)
+    );
     Ok(())
 }
 

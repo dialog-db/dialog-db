@@ -17,7 +17,6 @@
 //! | `(report A)` with any other premises | a [`DeductiveRule`] deriving the report, and a [`ConceptQuery`] of it |
 //! | `(report A)` whose premises ask `syntax/read` | a [`PremiseQuery`] of them, and no rule: a rule cannot hold it ([`crate::supplied`]) |
 //! | `description: "…"` on a rule Dialog-DB keeps | a [`ConceptStatement`] asserting `syntax.meta/description` of the rule's entity |
-//! | `(dialog.n.select …)` of a query whose answer is markup | a [`Plan`](crate::Plan): its layers, each a query of its own, that a back end maintains it by; nothing written |
 //! | `(dialog.n.select …)`, a query asked | a [`Selection`](crate::select::Selection): the [`ConceptQuery`]s its rows come from, put together in memory; nothing written |
 //!
 //! A primitive rule has one head, as a Dialog-DB rule has. What Dialog-DB
@@ -78,9 +77,6 @@ pub enum Step {
     /// A write to make once, of every match of its premises: a write at
     /// the top level, never installed.
     Write(Box<Write>),
-    /// A view: the plan a back end maintains it by, every layer's query
-    /// compiled. Nothing of it is written to a branch.
-    View(Box<crate::view::plan::Plan>),
     /// A rule whose value is structured, with repeats in it: the shape a
     /// select or a subscription of its value is kept by
     /// (`design/views/differential-subscriptions.md`). Nothing of it is
@@ -499,17 +495,10 @@ impl Step {
             Step::Select(selection) => selection.queries.iter().collect(),
             _ => Vec::new(),
         };
-        let mut derives: Vec<(String, String)> = queries
+        queries
             .into_iter()
             .filter_map(|query| query.derives.clone())
-            .collect();
-        if let Step::View(plan) = self {
-            derives.extend(
-                (0..plan.layers.len())
-                    .filter_map(|layer| plan.query(layer, plan.given.as_ref()).ok()?.derives),
-            );
-        }
-        derives
+            .collect()
     }
 }
 
@@ -518,30 +507,8 @@ impl Query {
     /// value it was bound to. A field that is an entry of a collection
     /// is said under its parameter name, not its key.
     pub fn values(&self, conclusion: &ConceptConclusion) -> Result<BTreeMap<String, Value>, Error> {
-        self.values_by(conclusion, false)
-    }
-
-    /// [`Query::values`], a record the query builds holding no member
-    /// whose variable the match binds absent, as the engine builds a
-    /// record of an optional member it concludes: a view layer's row, one
-    /// record whose optional columns may be absent.
-    pub(crate) fn values_leaving_out_absent(
-        &self,
-        conclusion: &ConceptConclusion,
-    ) -> Result<BTreeMap<String, Value>, Error> {
-        self.values_by(conclusion, true)
-    }
-
-    fn values_by(
-        &self,
-        conclusion: &ConceptConclusion,
-        leave_out: bool,
-    ) -> Result<BTreeMap<String, Value>, Error> {
         let value = |slot: &Slot| match slot {
             Slot::Bound(name) if absent(conclusion, name) => Ok(None),
-            Slot::Built(pattern) if leave_out => self
-                .value(conclusion, &Slot::Built(present(pattern, conclusion)))
-                .map(Some),
             slot => self.value(conclusion, slot).map(Some),
         };
         let mut values = BTreeMap::new();
@@ -818,25 +785,6 @@ impl Query {
     }
 }
 
-/// `pattern` without the members of a map that are a variable
-/// `conclusion` binds absent. A map with a rest, and any other pattern,
-/// stays as it is.
-fn present(pattern: &Pattern, conclusion: &ConceptConclusion) -> Pattern {
-    let Pattern::Map(map) = pattern else {
-        return pattern.clone();
-    };
-    if map.rest().is_some() {
-        return pattern.clone();
-    }
-    let entries = map.entries().iter().filter(|(_, part)| {
-        !matches!(part, Pattern::Term(term) if term.name().is_some_and(|name| absent(conclusion, name)))
-    });
-    match MapPattern::new(entries.cloned()) {
-        Ok(kept) => Pattern::Map(kept),
-        Err(_) => pattern.clone(),
-    }
-}
-
 /// Whether `conclusion` binds `name` absent: an optional field it found
 /// no claim of.
 fn absent(conclusion: &ConceptConclusion, name: &str) -> bool {
@@ -962,23 +910,13 @@ pub const ONCE_WRITE: &str = crate::syntax::namespaced!("once.write");
 /// Plumbing: an embedder applies a document with [`stage`](crate::stage)
 /// and [`answer`](crate::answer), and should prefer them over this.
 pub fn compile(form: &Syntax) -> Result<Vec<Step>, Error> {
-    compile_with(form, &crate::view::policy::Policies::new())
-}
-
-/// [`compile`], reading a view's templates under `policies`, each
-/// display's renderer's: a `ui` view compiled with none is refused as
-/// [`Error::Unchecked`]. For HTML, `dialog_html::policies()`.
-pub fn compile_with(
-    form: &Syntax,
-    policies: &crate::view::policy::Policies,
-) -> Result<Vec<Step>, Error> {
     // What is said of the tree is said by the names it was written with.
     let names = crate::syntax::derived_names(form);
     let told = |text: &str| crate::syntax::told_with(text, &names);
     if let Some(refused) = write_refusal(form) {
         return Err(refused.said(&told));
     }
-    let mut steps = compiled(form, policies).map_err(|error| error.said(&told))?;
+    let mut steps = compiled(form).map_err(|error| error.said(&told))?;
     for step in &mut steps {
         step.name_reads(&names);
     }
@@ -1145,13 +1083,9 @@ fn writes_into_dialog(attribute: &str) -> bool {
 /// `(retract rule:…)`: no document writes it.
 pub(crate) const UNRULED: &str = crate::syntax::namespaced!("unrule");
 
-pub(crate) fn compiled(
-    form: &Syntax,
-    policies: &crate::view::policy::Policies,
-) -> Result<Vec<Step>, Error> {
+pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
     compiled_with(
         form,
-        policies,
         &crate::phase::compile::Shapes::new(),
         &std::collections::BTreeSet::new(),
     )
@@ -1161,7 +1095,6 @@ pub(crate) fn compiled(
 /// `shapes` in its own a call of it.
 pub(crate) fn compiled_with(
     form: &Syntax,
-    policies: &crate::view::policy::Policies,
     shapes: &crate::phase::compile::Shapes,
     functional: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<Step>, Error> {
@@ -1170,37 +1103,6 @@ pub(crate) fn compiled_with(
     // the primitive forms.
     if matches!(form.applies(), Some("deduce" | "induce")) {
         return crate::phase::compile::compiled_with(form, shapes, functional);
-    }
-    // A query whose answer is markup is laid out in layers, each a query
-    // of its own, and maintained where it is rendered: nothing of it is
-    // folded, and nothing of it is written. It compiles when every
-    // layer's query does.
-    if form.applies() == Some(crate::select::SELECTED) && crate::view::plan::is_markup(form) {
-        let plan = crate::view::plan::Plan::of(form, policies)?;
-        for layer in 0..plan.layers.len() {
-            if plan.layers[layer].conditions.is_empty() {
-                continue;
-            }
-            let query = plan
-                .query(layer, plan.given.as_ref())
-                .map_err(|error| match error {
-                    Error::Refused(why) => {
-                        Error::Refused(format!("the view {}, layer {layer}: {why}", plan.name))
-                    }
-                    Error::Unsupported(why) => {
-                        Error::Unsupported(format!("the view {}, layer {layer}: {why}", plan.name))
-                    }
-                    other => other,
-                })?;
-            if let Some(name) = query.asks() {
-                return Err(Error::Refused(format!(
-                    "({name} …) is asked in a `select` alone: the view {}, layer {layer}, is kept \
-                     by a rule",
-                    plan.name
-                )));
-            }
-        }
-        return Ok(vec![Step::View(Box::new(plan))]);
     }
     if form.applies() == Some(crate::select::SELECTED) {
         return Ok(vec![Step::Select(Box::new(

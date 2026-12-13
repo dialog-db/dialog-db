@@ -84,8 +84,6 @@ struct Body {
     calls: Vec<Syntax>,
     collects: Vec<Collecting>,
     shapes: Vec<(String, Syntax)>,
-    /// `(view ?x template)`: the answer is markup.
-    view: Option<(String, Syntax)>,
 }
 
 /// The variable a query's conditions are reported under, as the entity
@@ -197,6 +195,19 @@ fn asks(tree: &Syntax) -> Error {
     ))
 }
 
+/// What a query's `(view ?x template)` is refused with: a view is a
+/// rule whose value is markup, `view` with a head and the markup bound
+/// by an equality (`design/views/differential-subscriptions.md`, §1).
+pub(crate) fn retired_view(tree: &Syntax) -> Error {
+    Error::Retired(
+        tree.to_string(),
+        "a view is written `(view (?t :todo/row {:html ?row}) (?t :todo/title ?title) (?row = \
+         [:li ?title]))`, its relation declared `(claim (:todo/row {:html any}) \
+         :app.todo/row)`, and selected `(select (?t :todo/row {:html ?row}))`"
+            .into(),
+    )
+}
+
 impl Expander {
     /// What the forms of the query layer are: a definition kept, a
     /// question of a query analyzed, and the refusals of `distinct`
@@ -243,11 +254,7 @@ impl Expander {
                     _ => Ok(None),
                 }
             }
-            Some("view") => Err(Error::Refused(format!(
-                "{tree}: a view is a query whose answer is markup, `(query (todo/row ?t is: \
-                 ?row) (todo ?t title: ?title ...) (view ?row [:li ?title]))`, and a view in a \
-                 template is a query collected, `(todo/chip ?t is: (distinct ?chips))`"
-            ))),
+            Some("view") => Err(retired_view(tree)),
             Some(word @ ("rule" | "concept" | "assert" | "retract")) => {
                 let word = word.to_string();
                 // A write's head that collects is a write of the whole.
@@ -483,6 +490,9 @@ impl Expander {
     }
 
     fn sort(&mut self, name: &str, condition: &Syntax, body: &mut Body) -> Result<(), Error> {
+        if let Some(refused) = crate::phase::expand::unheld_handler(condition) {
+            return Err(refused);
+        }
         match condition.applies() {
             Some("is") => {
                 let (Some(operand), [Syntax::Variable(target), shape]) =
@@ -502,29 +512,7 @@ impl Expander {
                 body.shapes.push((target.clone(), shape));
                 return Ok(());
             }
-            Some("view") => {
-                let (Some(operand), [Syntax::Variable(target), template]) =
-                    (condition.operand(), items(condition))
-                else {
-                    return Err(Error::Refused(format!(
-                        "{condition}: `view` says a variable is markup, `(view ?row [:li ?title])`"
-                    )));
-                };
-                if !operand.terms.is_empty() {
-                    return Err(Error::Refused(format!(
-                        "{condition}: `view` says a variable is markup, `(view ?row [:li ?title])`"
-                    )));
-                }
-                if body.view.is_some() {
-                    return Err(Error::Refused(format!(
-                        "{condition}: a query's answer is markup once; a part of it is a query of \
-                         its own, collected"
-                    )));
-                }
-                crate::view::shape(template)?;
-                body.view = Some((target.clone(), template.clone()));
-                return Ok(());
-            }
+            Some("view") => return Err(retired_view(condition)),
             Some("unless") => {
                 if let Some(found) = collects_in(condition).first() {
                     return Err(Error::Refused(format!(
@@ -834,9 +822,6 @@ impl Expander {
                 for (_, shape) in &body.shapes {
                     shape.variables(&mut outside);
                 }
-                if let Some((_, template)) = &body.view {
-                    template.variables(&mut outside);
-                }
                 if let Some(local) = held
                     .iter()
                     .find(|name| !bound.contains(name) && outside.contains(name))
@@ -886,158 +871,12 @@ impl Expander {
             }
             given.push(target.clone());
         }
-        if let Some((target, template)) = &body.view {
-            // Read under the policy of the display its head writes; a
-            // display the ask gives is read under its policy where the
-            // view is laid out.
-            let node = match crate::view::policy::display_of(head) {
-                Some(display) => crate::view::template(template, &display, &self.policies)?,
-                None => crate::view::shape(template)?,
-            };
-            if let Some(free) = crate::view::variables(&node)
-                .into_iter()
-                .find(|name| !given.iter().any(|bound| bound == name))
-            {
-                return Err(Error::Refused(format!(
-                    "(view ?{target} …) holds ?{free}, which no condition of the query binds"
-                )));
-            }
-            self.events(&node)?;
-            // Markup holds a query whose answer is markup, collected, or
-            // a count: the whole of a read is no markup.
-            let held = crate::view::variables(&node);
-            // A count a view shows is no level of the engine's nested
-            // fold yet, and the view is kept by those alone.
-            if let Some((count, shape)) = body
-                .shapes
-                .iter()
-                .find(|(target, shape)| shape.applies() == Some(COUNT) && held.contains(target))
-            {
-                return Err(Error::Unsupported(format!(
-                    "(view ?{target} …) shows ?{count}, which is {shape}: a count in a view is not \
-                     kept by the engine's frames yet (design/views/plan.md, \"Gaps of the \
-                     lowering\"); count it in a query of its own and select that"
-                )));
-            }
-            if let Some(collect) = body
-                .collects
-                .iter()
-                .find(|collect| !collect.call && held.contains(&collect.target))
-            {
-                let name = collect.condition.applies().unwrap_or_default();
-                let what = match self.concepts.contains(name) {
-                    true => format!("{name} is a concept, and its read is no markup"),
-                    false => format!("no document defines a query {name}"),
-                };
-                return Err(Error::Refused(format!(
-                    "{}: (view ?{target} …) holds ?{} in its markup, the whole of a read, and \
-                     markup holds a query whose answer is markup, collected: {what}",
-                    collect.condition, collect.target
-                )));
-            }
-            given.push(target.clone());
-        }
         let mut held = Vec::new();
         head.variables(&mut held);
         if let Some(free) = held.iter().find(|name| !given.contains(name)) {
             return Err(Error::Refused(format!(
                 "{head}: ?{free} is bound by nothing the query says"
             )));
-        }
-        Ok(())
-    }
-
-    /// Every event of a template posts a declared command, with every
-    /// field of it and no other.
-    fn events(&self, node: &crate::view::Node) -> Result<(), Error> {
-        for event in crate::view::events(node) {
-            let commands: Vec<&Signature> = self
-                .commands
-                .keys()
-                .filter(|signature| signature.name == event.command)
-                .collect();
-            // A command of the agreed spelling, `(command (:todo/rename!
-            // {:item entity :title text}) …)`: its payload's fields.
-            let claimed: Vec<BTreeSet<String>> = self
-                .relations
-                .claims(&event.command)
-                .iter()
-                .filter(|claim| claim.command)
-                .map(|claim| match &claim.value {
-                    crate::phase::Type::Record(fields) => {
-                        fields.iter().map(|(name, _)| name.clone()).collect()
-                    }
-                    _ => BTreeSet::new(),
-                })
-                .collect();
-            if commands.is_empty() && !claimed.is_empty() {
-                let given: BTreeSet<String> = event
-                    .fields
-                    .iter()
-                    .map(|(label, _)| label.clone())
-                    .collect();
-                if !claimed.contains(&given) {
-                    let declared = &claimed[0];
-                    let missing: Vec<&String> = declared.difference(&given).collect();
-                    let extra: Vec<&String> = given.difference(declared).collect();
-                    let said = |names: &[&String]| {
-                        names
-                            .iter()
-                            .map(|name| format!(":{name}"))
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    };
-                    let why = match (missing.is_empty(), extra.is_empty()) {
-                        (false, true) => format!("it leaves out {}", said(&missing)),
-                        (true, false) => {
-                            format!("it gives {}, which it declares not", said(&extra))
-                        }
-                        _ => format!(
-                            "it leaves out {} and gives {}, which it declares not",
-                            said(&missing),
-                            said(&extra)
-                        ),
-                    };
-                    return Err(Error::Refused(format!(
-                        ":on{} sends :{}: a handler gives every field its command declares and \
-                         no other, {}; {why}",
-                        event.kind,
-                        event.command,
-                        said(&declared.iter().collect::<Vec<_>>())
-                    )));
-                }
-                continue;
-            }
-            if commands.is_empty() {
-                return Err(Error::Refused(format!(
-                    ":on/{} posts {}, which is no command declared",
-                    event.kind, event.command
-                )));
-            }
-            let given: BTreeSet<String> = event
-                .fields
-                .iter()
-                .map(|(label, _)| label.clone())
-                .collect();
-            // The command of that name whose fields the event gives, of
-            // however many there are.
-            if !commands.iter().any(|declared| declared.parameters == given)
-                && let Some(declared) = commands.first()
-            {
-                return Err(Error::Refused(format!(
-                    ":on/{} posts {} with {}: an event gives every field of its command and no \
-                     other, {}",
-                    event.kind,
-                    event.command,
-                    given.iter().cloned().collect::<Vec<_>>().join(" "),
-                    declared
-                        .parameters
-                        .iter()
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                )));
-            }
         }
         Ok(())
     }
@@ -1146,14 +985,8 @@ impl Expander {
         for condition in &conditions {
             self.optional_reads(condition, &mut optional);
         }
-        // The view template and the shapes read what they say, and bind
-        // nothing.
-        let reads: Vec<Syntax> = body
-            .view
-            .iter()
-            .map(|(_, template)| template.clone())
-            .chain(body.shapes.iter().map(|(_, shape)| shape.clone()))
-            .collect();
+        // The shapes read what they say, and bind nothing.
+        let reads: Vec<Syntax> = body.shapes.iter().map(|(_, shape)| shape.clone()).collect();
         super::lonely_found(Some(&head), &conditions, optional.clone(), &reads, true)?;
         let mut parts = vec![head.clone()];
         if !body.required.is_empty() {
@@ -1348,12 +1181,6 @@ impl Expander {
             parts.push(apply(
                 "is",
                 vec![Syntax::Variable(target.clone()), shape.clone()],
-            ));
-        }
-        if let Some((target, template)) = &body.view {
-            parts.push(apply(
-                "view",
-                vec![Syntax::Variable(target.clone()), template.clone()],
             ));
         }
         reached.push((tree.clone(), apply("query", parts)));

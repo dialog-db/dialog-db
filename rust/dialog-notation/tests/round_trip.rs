@@ -643,7 +643,7 @@ fn it_shows_each_fixtures_claims_back_as_they_were_written() -> Result<()> {
     ensure!(older != TOGGLE);
     for (name, text, claims) in [
         ("grocery", GROCERY, 5),
-        ("haiku-todo", TODO, 10),
+        ("haiku-todo", TODO, 11),
         ("toggle", TOGGLE, 2),
         ("toggle in the older head", older.as_str(), 2),
         ("pair", PAIR, 3),

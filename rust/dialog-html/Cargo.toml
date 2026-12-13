@@ -23,7 +23,7 @@ web-sys = { workspace = true, features = ["Document", "Element", "Event", "Event
 [features]
 # A host that says its operations as serializable ops, for a page that
 # draws a view kept in a worker (`wire`).
-wire = ["dep:serde", "dialog-notation/serde"]
+wire = ["dep:serde"]
 
 [dev-dependencies]
 serde_json = { workspace = true }

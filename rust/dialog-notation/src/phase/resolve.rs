@@ -364,25 +364,6 @@ fn within(
     })
 }
 
-/// `value`, written as part 1 of `member`, with each fact an attribute
-/// of it holds resolved as a write ([`sends`]): markup a query binds,
-/// `(?view :html/render [:button {:onclick (?invocation
-/// :todo/complete {:todo ?todo})}])`.
-pub(crate) fn markup(
-    value: &Syntax,
-    member: &Member,
-    relations: &Relations,
-) -> Result<Syntax, Refusal> {
-    within(
-        value,
-        member,
-        vec![Segment::Item(1)],
-        Vec::new(),
-        relations,
-        &mut Vec::new(),
-    )
-}
-
 /// The primitive fact `member` already is, where it is one.
 fn primitive_fact(member: &Member) -> Result<Option<Fact>, Refusal> {
     Fact::read(&member.form).map_err(|error| (member.written(&[]), error))

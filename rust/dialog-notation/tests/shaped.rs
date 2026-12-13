@@ -4,7 +4,7 @@
 
 use anyhow::{Result, bail};
 use dialog_notation::view::shape::ShapeError;
-use dialog_notation::{Analyzer, Answer, Checked, Error, Step, answer, check, stage};
+use dialog_notation::{Analyzer, Checked, Error, Step, answer, check, stage};
 use dialog_repository::Stack;
 
 #[cfg(target_arch = "wasm32")]
@@ -64,9 +64,7 @@ async fn rows<E: dialog_notation::live::Reader>(
     }
     let mut said = Vec::new();
     for form in answer(stack, &checked, env).await.forms {
-        let Answer::Rows(rows) = form.answered? else {
-            bail!("{text} answers no rows");
-        };
+        let rows = form.answered?;
         said.extend(rows.iter().map(ToString::to_string));
     }
     Ok(said)

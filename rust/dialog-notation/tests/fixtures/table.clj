@@ -173,7 +173,7 @@
 ; otherwise-identical creates distinct. YAML 174-179.
 
 ; Events: how <tonk-table>'s CustomEvents fill the commands. Each is inline
-; in the view that binds it, `table :ui` below, as `:on/<type>` with paths,
+; in the view that binds it, `table :ui` below, as `:on<type>` with paths,
 ; so the nine `event!` forms have no form of their own here. Detail keys are
 ; spelled the way the element spells them. YAML 181-194.
 
@@ -376,7 +376,7 @@
 
 ; Views: the live grid. `subject` selects the element's claims mode; the
 ; nested hidden displays materialize this branch's sheet and cell claims
-; where the element's observer can see them; each `:on/<type>` binds one
+; where the element's observer can see them; each `:on<type>` binds one
 ; element event to its command. YAML 512-517.
 
 ; GAP: a valueless HTML attribute, `hidden`. `true` for an attribute present

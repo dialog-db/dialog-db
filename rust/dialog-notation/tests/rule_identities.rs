@@ -9,7 +9,10 @@
 //! fixture's two rules that make an entity with `(:id …)` were recorded
 //! again when `(:id …)` came to derive its entity as the engine's
 //! `entity/from` does, from the record of its parts: their bodies hold
-//! that derivation.
+//! that derivation. The paged query fixtures' were recorded again when
+//! their query views moved to the view form (stage 5 of
+//! `design/views/differential-subscriptions.md`): a view stores no rule,
+//! and the lists are a keyed collection one deduction concludes.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -186,10 +189,7 @@ const BEFORE: &[(&str, &[&str])] = &[
     ),
     (
         "paged-query",
-        &[
-            "deduce rule:4UiZF7FSAZrGu3LqHMrLfDE5ek63XgNd3deHurDGmcis",
-            "deduce rule:FZ2X4QPngBmfDcX4rfeDgc7LkX1YtG1W1WV5tZLUb6Pf",
-        ],
+        &["deduce rule:Fx4FNXdwvCnbstzz9DAVybjK8dc8GWeqhm8cwYFFaSym"],
     ),
 ];
 
