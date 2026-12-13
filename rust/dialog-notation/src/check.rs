@@ -161,14 +161,6 @@ impl Checked {
                 }
             }
         }
-        for (at, tree) in trees.iter().enumerate() {
-            if tree.applies() == Some("query")
-                && !refused.contains(&at)
-                && let Some(query) = declare::query(tree, at, &self.written)
-            {
-                declared.push((at, query));
-            }
-        }
         declared.sort_by_key(|(at, _)| *at);
         for (at, declaration) in declared {
             self.declaration_forms.push(at);
@@ -1023,19 +1015,20 @@ mod tests {
         ] {
             let checked = check(
                 &mut Analyzer::new()?,
-                &format!(
-                    "{concept} (query (n/o ?n is: ?o) (n ?n title: ?t) {read} (is ?o {{:b ?b}}))"
-                ),
+                &format!("{concept} (rule (xyz.o ?n b: ?b) (n ?n title: ?t) {read})"),
             );
             let messages: Vec<&str> = checked
                 .diagnostics
                 .iter()
                 .map(|diagnostic| diagnostic.message.as_str())
                 .collect();
-            assert_eq!(
-                messages,
-                vec![format!("nothing says what {read} is")],
-                "{read}"
+            // A read in a rule gathers nothing: the field of a concept's
+            // head does. It is refused naming `(distinct ?b)` as written.
+            assert!(
+                matches!(messages.as_slice(), [message]
+                    if message.starts_with("(distinct ?b) stands in a rule")
+                        && !message.contains('[')),
+                "{read}: {messages:?}"
             );
         }
         Ok(())
@@ -1059,7 +1052,7 @@ mod tests {
                 "(memo-kind memo)",
             ],
             vec![
-                "(query (foo ?t is: ?x) (xyz.a ?t v: ?x))",
+                "(concept (foo ?t v: ?x) (xyz.a ?t v: ?x))",
                 "(concept (foo ?t w: ?w) (xyz.b ?t w: ?w))",
                 "(select (xyz.c ?t v: ?v))",
             ],
@@ -1067,7 +1060,7 @@ mod tests {
                 "(concept (task ?t title: ?x) (xyz.todo ?t text: ?x))",
                 "(rule (xyz.out ?t n: ?x) (task ?t title: ?x))",
                 "(select (task ?t title: ?x))",
-                "(query (task/card ?t is: ?c) (task ?t title: ?x) (is ?c {:title ?x}))",
+                "(rule (xyz.card ?t title: ?x) (task ?t title: ?x))",
             ],
             vec![
                 "(concept (a ?t v: ?x) (xyz.a ?t v: ?x))",
@@ -1103,9 +1096,9 @@ mod tests {
                  (xyz.example.notebook/note of: ?n is: ?x as: :text cardinality: :one))",
                 "(concept (notebook/named ?n title: ?t) \
                  (xyz.example.notebook/title of: ?n is: ?t as: :text cardinality: :one))",
-                "(query (notebook/outline ?n is: ?o) (notebook/named ?n title: ?t) \
-                 (notebook/blocks ?n block: (distinct ?blocks)) (is ?o {:title ?t :blocks ?blocks}))",
-                "(select (notebook/outline ?n is: ?o))",
+                "(rule (xyz.outline ?n title: ?t block: ?b) (notebook/named ?n title: ?t) \
+                 (notebook/blocks ?n block: ?b))",
+                "(select (xyz.outline ?n title: ?t block: ?b))",
             ],
         ];
         // Each order means what the order as listed means, which declares
@@ -1177,27 +1170,19 @@ mod tests {
                 assert_eq!(meaning(&order.join("\n"))?, first, "{order:#?}");
             }
         }
-        // The two the reviewer wrote, refused naming both forms.
-        for (text, named) in [
-            (
-                format!("{memo}\n{kind}\n(select (memo ?t text: ?x))\n(memo-kind memo)"),
-                ["xyz.note", "memo-kind"],
-            ),
-            (
-                "(query (foo ?t is: ?x) (xyz.a ?t v: ?x))\n(concept (foo ?t w: ?w) (xyz.b ?t w: ?w))"
-                    .to_string(),
-                ["(query (foo", "(concept (foo"],
-            ),
-        ] {
-            let checked = check(&mut Analyzer::new()?, &text);
-            assert!(
-                checked.refusals().any(|refused| matches!(&refused.refusal,
-                    Some(Error::Twice(_, first, second))
-                        if named.iter().all(|name| first.contains(name) || second.contains(name)))),
-                "{text}: {:?}",
-                checked.diagnostics
-            );
-        }
+        // The one the reviewer wrote that is still said (the other, a
+        // query and a concept of one name, went with `query`), refused
+        // naming both forms.
+        let text = format!("{memo}\n{kind}\n(select (memo ?t text: ?x))\n(memo-kind memo)");
+        let named = ["xyz.note", "memo-kind"];
+        let checked = check(&mut Analyzer::new()?, &text);
+        assert!(
+            checked.refusals().any(|refused| matches!(&refused.refusal,
+                Some(Error::Twice(_, first, second))
+                    if named.iter().all(|name| first.contains(name) || second.contains(name)))),
+            "{text}: {:?}",
+            checked.diagnostics
+        );
         Ok(())
     }
 
@@ -2199,10 +2184,6 @@ mod tests {
                 "`Name` starts with `N`",
             ),
             (
-                "(query (a/q ?t is: ?v Big: ?n) (a ?t n: ?n) (is ?v ?n))".to_string(),
-                "`Big` starts with `B`",
-            ),
-            (
                 "(rule (a/x ?t Big: ?n) (a ?t n: ?n))".to_string(),
                 "`Big` starts with `B`",
             ),
@@ -2226,7 +2207,6 @@ mod tests {
         }
         for free in [
             "(select (xyz.out ?t Big: ?n) (a ?t n: ?n))",
-            "(query (a/q ?t is: ?v) (a ?t n: ?n) (is ?v {:Big ?n :caf\u{e9} ?n})) (select (a/q ?t is: ?v))",
             "(select (a ?Big n: ?caf\u{e9}))",
         ] {
             let checked = check(&mut Analyzer::new()?, &format!("{a} {free}"));

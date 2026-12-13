@@ -48,7 +48,7 @@ use crate::syntax::{self, Parameters, Signature, Syntax};
 use crate::written::{Path, Segment};
 
 pub(crate) mod closure;
-pub(crate) mod query;
+pub(crate) mod gather;
 
 /// The core forms, written in the primitive forms.
 pub const PRELUDE: &str = include_str!("prelude.clj");
@@ -1835,19 +1835,6 @@ pub struct Expander {
     /// How many rules about syntax have been kept, ever: what tells a
     /// pass over a document that it declared something.
     declared: usize,
-    /// The queries defined, by name: each definition closed over its
-    /// equalities, one for each signature, in the order they came. A
-    /// query has one body: definitions of one name and other signatures
-    /// are other queries, and a definition of a signature kept here
-    /// supersedes the one kept before it.
-    queries: BTreeMap<String, Vec<Syntax>>,
-    /// Where the definition kept for each signature of a query was
-    /// written: the document, by its number, and its tree in it.
-    query_at: BTreeMap<Signature, (usize, usize)>,
-    /// The trees of the document being expanded that define a query a
-    /// later tree of it defines again under the same signature, each
-    /// with that later tree: the later one is the query.
-    superseded: Vec<(usize, usize)>,
     /// The concepts whose lines are keyed, each by its signature, with
     /// the parameter name of the head field that holds the key, `key:` of
     /// `(nb/blocks ?n key: ?k block: ?b)`.
@@ -1856,9 +1843,6 @@ pub struct Expander {
     /// parameter names of those fields: a read may leave them out without
     /// `...`.
     optional: BTreeMap<Signature, BTreeSet<String>>,
-    /// Whether the queries being analyzed are being asked, the ask's
-    /// constants put in: their inputs must then be bound.
-    asking: bool,
     /// The domains some installed rule reads.
     reads: BTreeSet<String>,
     /// Every form the rules were asked about since the last report,
@@ -1973,188 +1957,6 @@ impl Expander {
         ))
     }
 
-    /// The concepts declared under `name` that a use written with
-    /// `labels` fits: each has every parameter name written, and, unless the use
-    /// ends with `...`, no other. Two concepts of one
-    /// name and other parameter names are told apart by what a use writes, never
-    /// by the order they were declared in.
-    fn fitting(&self, name: &str, labels: &BTreeSet<String>, dotted: bool) -> Vec<&Signature> {
-        // Its name and kind, and no parameter name it does not have: a
-        // read may leave parameter names out.
-        let mut found: Vec<&Signature> = self
-            .syntax
-            .iter()
-            .filter_map(|rule| rule.signature.as_ref())
-            .filter(|signature| {
-                signature.name == name
-                    && signature.subject == "concept"
-                    && labels.is_subset(&signature.parameters)
-            })
-            .filter(|signature| dotted || signature.parameters == *labels)
-            .collect();
-        found.sort();
-        found.dedup();
-        found
-    }
-
-    /// Each field of a concept read in `tree`, wherever it stands, that
-    /// every concept the read fits holds optional, and whose value is a
-    /// variable: its parameter name and the variable. A read as written,
-    /// before it is expanded into the lines it reads.
-    fn optional_reads(&self, tree: &Syntax, found: &mut Vec<(String, String)>) {
-        let Syntax::Application(operator, operand) = tree else {
-            return;
-        };
-        // A field read as the engine reads one, where the phases put a
-        // fact of the agreed spelling, `due: (:optional (:one (:text
-        // ?due)))`: optional by its own word, whatever concept there is.
-        for (label, term) in &operand.terms {
-            if let Syntax::Application(word, _) = term
-                && word.as_label() == Some(crate::primitive::OPTIONAL)
-            {
-                let mut inner = term;
-                while let Some([only]) = inner.operand().map(|parts| parts.items.as_slice()) {
-                    inner = only;
-                }
-                if let Syntax::Variable(variable) = inner {
-                    found.push((label.clone(), variable.clone()));
-                }
-            }
-        }
-        if let Some(name) = tree.applies()
-            && self.queries.contains_key(name)
-        {
-            let optional = self.optional_parameters(tree, &mut Vec::new());
-            for (label, term) in &operand.terms {
-                if let Syntax::Variable(variable) = term
-                    && optional.contains(label)
-                {
-                    found.push((label.clone(), variable.clone()));
-                }
-            }
-        } else if let Some(name) = tree.applies() {
-            let (said, dotted) = open(tree);
-            let labels: BTreeSet<String> = said
-                .operand()
-                .map(|operand| operand.terms.keys().cloned().collect())
-                .unwrap_or_default();
-            let optional = |signature: &Signature| self.optional.get(signature);
-            // A read without `...` fits a concept whose other fields are
-            // all optional.
-            let fitting: Vec<&Signature> = self
-                .fitting(name, &labels, true)
-                .into_iter()
-                .filter(|signature| {
-                    dotted
-                        || signature.parameters.difference(&labels).all(|label| {
-                            optional(signature).is_some_and(|optional| optional.contains(label))
-                        })
-                })
-                .collect();
-            if !fitting.is_empty() {
-                for (label, term) in &operand.terms {
-                    if let Syntax::Variable(variable) = term
-                        && fitting.iter().all(|signature| {
-                            optional(signature).is_some_and(|optional| optional.contains(label))
-                        })
-                    {
-                        found.push((label.clone(), variable.clone()));
-                    }
-                }
-            }
-        }
-        self.optional_reads(operator, found);
-        for part in operand.items.iter().chain(operand.terms.values()) {
-            self.optional_reads(part, found);
-        }
-    }
-
-    /// The parameter names of the query `call` applies that a row of it
-    /// can have absent: each a head term whose variable, in the
-    /// definition the call fits, only optional fields bind, or optional
-    /// parameters of the queries it calls. Worked out from the
-    /// definitions there are when it is asked, whatever order they came
-    /// in. A call that fits several definitions is refused where it is
-    /// asked; until then, a parameter is optional where any of them has
-    /// it optional. A query that calls itself is refused where it is
-    /// asked, and `calling` keeps a cycle from being followed here.
-    pub(crate) fn optional_parameters(
-        &self,
-        call: &Syntax,
-        calling: &mut Vec<String>,
-    ) -> BTreeSet<String> {
-        let mut optional = BTreeSet::new();
-        let Some(name) = call.applies() else {
-            return optional;
-        };
-        if calling.iter().any(|on| on == name) {
-            return optional;
-        }
-        calling.push(name.to_string());
-        for tree in &self.fitting_queries(call).unwrap_or_default() {
-            let [head, conditions @ ..] = items(tree) else {
-                continue;
-            };
-            let binding: Vec<Syntax> = conditions
-                .iter()
-                .filter(|condition| !matches!(condition.applies(), Some("unless" | "view" | "is")))
-                .cloned()
-                .collect();
-            let mut found = Vec::new();
-            for condition in &binding {
-                self.optional_reads_calling(condition, &mut found, calling);
-            }
-            let only = optional_only(&binding, &found);
-            if let Some(operand) = head.operand() {
-                for (label, term) in &operand.terms {
-                    if matches!(term, Syntax::Variable(variable) if only.contains(variable)) {
-                        optional.insert(label.clone());
-                    }
-                }
-            }
-        }
-        calling.pop();
-        optional
-    }
-
-    /// [`optional_reads`](Self::optional_reads), with the queries being
-    /// worked out on the way.
-    fn optional_reads_calling(
-        &self,
-        tree: &Syntax,
-        found: &mut Vec<(String, String)>,
-        calling: &mut Vec<String>,
-    ) {
-        if let (Some(name), Some(operand)) = (tree.applies(), tree.operand())
-            && self.queries.contains_key(name)
-        {
-            let optional = self.optional_parameters(tree, calling);
-            for (label, term) in &operand.terms {
-                if let Syntax::Variable(variable) = term
-                    && optional.contains(label)
-                {
-                    found.push((label.clone(), variable.clone()));
-                }
-            }
-            return;
-        }
-        let mut own = Vec::new();
-        self.optional_reads(tree, &mut own);
-        found.extend(own);
-    }
-
-    /// Whether `tree` is a read of a declared concept.
-    fn reads_a_concept(&self, tree: &Syntax) -> bool {
-        tree.applies().is_some_and(|name| {
-            let (said, _) = open(tree);
-            let labels: BTreeSet<String> = said
-                .operand()
-                .map(|operand| operand.terms.keys().cloned().collect())
-                .unwrap_or_default();
-            !self.fitting(name, &labels, true).is_empty()
-        })
-    }
-
     /// A walker that knows the core forms.
     pub fn new() -> Result<Self, Error> {
         let mut expander = Expander::default();
@@ -2213,25 +2015,13 @@ impl Expander {
         self.repeats.clear();
         self.defining.clear();
         self.twice.clear();
-        self.superseded.clear();
         self.misread.clear();
         self.document = trees.clone();
         // The order of a document's forms does not matter. What declares
         // a name is expanded before anything that may use it: a concept
-        // or a rule about syntax first, then a query, which reads
-        // concepts, then the rest. A query expanded before a concept it
-        // reads would read the concept's name as an attribute's, and
-        // nothing would expand it again. The use of a macro may declare
-        // a concept, and is expanded among the rest in the order
-        // written: a query below one is expanded after it, with the rest,
-        // so that it reads what the use declares above it.
-        let core = |tree: &Syntax| {
-            matches!(
-                tree.applies(),
-                Some("concept" | "rule" | "query" | "select" | "assert" | "retract")
-            )
-        };
-        let first_use = trees.iter().position(|tree| !core(tree));
+        // or a rule about syntax first, then the rest. The use of a macro
+        // may declare a concept, and is expanded among the rest in the
+        // order written.
         let rank = |at: usize| {
             let tree = &trees[at];
             match tree.applies() {
@@ -2244,8 +2034,7 @@ impl Expander {
                 {
                     0
                 }
-                Some("query") if first_use.is_none_or(|first| at < first) => 1,
-                _ => 2,
+                _ => 1,
             }
         };
         let skipping = std::mem::take(&mut self.skipping);
@@ -2422,42 +2211,9 @@ impl Expander {
         let forgotten: BTreeSet<usize> = refused.keys().copied().collect();
         self.forget_uses(&forgotten);
         let mut diagnostics: Vec<Diagnostic> = refused.into_values().collect();
-        diagnostics.extend(self.superseded_queries(&trees, &forgotten));
         diagnostics.extend(self.diagnose());
         diagnostics.extend(self.unconcluded(reads, &trees));
         (primitives, diagnostics)
-    }
-
-    /// A warning on each tree of the document that defines a query a
-    /// later tree of it defines again under the same signature: the later
-    /// one is the query, and the earlier is not answered (last write
-    /// wins, the maintainer, 2026-12-02). Never a refusal. A later tree
-    /// that was itself refused supersedes nothing.
-    fn superseded_queries(&self, trees: &[Syntax], refused: &BTreeSet<usize>) -> Vec<Diagnostic> {
-        let mut said: Vec<Diagnostic> = Vec::new();
-        for (earlier, later) in &self.superseded {
-            if refused.contains(later) || refused.contains(earlier) {
-                continue;
-            }
-            let (Some(form), Some(by)) = (trees.get(*earlier), trees.get(*later)) else {
-                continue;
-            };
-            let diagnostic = Diagnostic {
-                form: Some(form.clone()),
-                message: format!(
-                    "this query is superseded by {by}, a later definition of the same signature: \
-                     a query has one body, and the later one is the query"
-                ),
-                path: vec![Segment::Item(*earlier)],
-                span: None,
-                refusal: None,
-                left_out: None,
-            };
-            if !said.contains(&diagnostic) {
-                said.push(diagnostic);
-            }
-        }
-        said
     }
 
     /// Forget the derived uses the forms `refused` of the document being
@@ -2791,7 +2547,7 @@ impl Expander {
             let (part, error) = *refused;
             return self.about(&part, |_| Err(error));
         }
-        if let Some(rules) = self.query_forms(tree)? {
+        if let Some(rules) = self.gather_refusals(tree)? {
             primitive.extend(rules);
             return Ok(());
         }
@@ -3561,7 +3317,7 @@ impl Expander {
                     // Written `(distinct ?x)`; by the time a query's read is
                     // expanded, the variable the lowering collects into.
                     operand.terms.values().any(|term| {
-                        term.applies() == Some(query::DISTINCT_WORD)
+                        term.applies() == Some(gather::DISTINCT_WORD)
                             || matches!(term, Syntax::Variable(name) if name.starts_with("[collect-"))
                     })
                 });
@@ -3740,14 +3496,6 @@ impl Expander {
             {
                 return Ok(tree);
             }
-            // A query's answer is read by whoever asks and by a query,
-            // never where rows are.
-            if let Some(word) = word.as_deref()
-                && self.queries.contains_key(word)
-            {
-                let call = tree.clone();
-                return self.about(&call, |this| Err(this.read_where_rows_are(&call)));
-            }
             if word.as_deref() == Some("all") {
                 let each = items(&tree)
                     .iter()
@@ -3878,11 +3626,9 @@ impl Expander {
             // and whose first part is no concept is a concept or a
             // derived attribute not declared above what reads it.
             if !declared
-                && let Some(word) = word.as_deref().filter(|word| {
-                    syntax::declarable(word)
-                        && !self.names.contains(*word)
-                        && !self.queries.contains_key(*word)
-                })
+                && let Some(word) = word
+                    .as_deref()
+                    .filter(|word| syntax::declarable(word) && !self.names.contains(*word))
                 && let Some((concept, _)) = word.rsplit_once('/')
                 && !self.concepts.contains(concept)
             {
@@ -4018,8 +3764,7 @@ impl Expander {
                 return self.about(&written, |_| {
                     Err(Error::Refused(format!(
                         "{written} is a call, and a call is not a top-level form: the top level \
-                         takes (select …), (assert …), (retract …), (rule …), (concept …) and \
-                         (query …)"
+                         takes (select …), (assert …), (retract …), (rule …) and (concept …)"
                     )))
                 });
             }
@@ -4637,10 +4382,7 @@ mod tests {
                 "(rule (xyz.seen ?t text: ?x) (todo ?t text: ?x))",
                 "list: state:",
             ),
-            (
-                "(query (todo/text ?t is: ?x) (todo ?t text: ?x state: :open))",
-                "list:",
-            ),
+            ("(select (todo ?t text: ?x state: :open))", "list:"),
             (
                 "(rule (xyz.lonely ?t text: ?x) (todo ?t list: ?l text: ?x state: ?s) \
                    (unless (todo ?t state: :done)))",
@@ -5659,11 +5401,6 @@ mod tests {
                 "command",
                 "a:b",
             ),
-            (
-                "(query (a:b ?x is: ?n) (xyz.t/name of: ?x is: ?n cardinality: :one))",
-                "query",
-                "a:b",
-            ),
         ] {
             let refused = expanded("", text).unwrap_err().to_string();
             assert!(
@@ -5695,19 +5432,11 @@ mod tests {
                     ),
                     "command",
                 ),
-                (
-                    format!(
-                        "(query ({word} ?x is: ?n) \
-                           (xyz.t/name of: ?x is: ?n cardinality: :one))"
-                    ),
-                    "query",
-                ),
             ] {
                 let refused = expanded("", &text).unwrap_err().to_string();
                 // `collect` in a concept is refused before its name is
                 // asked about, saying where it stands.
-                let collected = word == "distinct"
-                    && refused.contains("distinct stands only in a query")
+                let collected = word == "distinct" && refused.contains("where nothing gathers it")
                     || word == "collect" && refused.contains("`collect` is written `distinct`");
                 assert!(
                     collected
@@ -5762,7 +5491,6 @@ mod tests {
                 format!(
                     "(concept ({name} name: ?n) (xyz.t.go/name of: ?c is: ?n in: :channel cardinality: :many))"
                 ),
-                format!("(query ({name} ?x is: ?n) (xyz.t ?x name: ?n))"),
                 format!("(rule (syntax (+ ?x 1)) (expand ({name} ?x)))"),
             ] {
                 let refused = expanded("", &text).unwrap_err().to_string();
@@ -5916,7 +5644,7 @@ mod tests {
             ("diagnostic.rs", include_str!("diagnostic.rs")),
             ("expand.rs", include_str!("expand.rs")),
             ("expand/closure.rs", include_str!("expand/closure.rs")),
-            ("expand/query.rs", include_str!("expand/query.rs")),
+            ("expand/gather.rs", include_str!("expand/gather.rs")),
             ("form.rs", include_str!("form.rs")),
             ("primitive.rs", include_str!("primitive.rs")),
             ("lib.rs", include_str!("lib.rs")),
@@ -6201,8 +5929,7 @@ mod tests {
             let refused = expanded("", &text).unwrap_err().to_string();
             // `collect` in a rule is refused before its name is asked
             // about, saying where it stands.
-            let collected = word == "distinct"
-                && refused.contains("distinct stands only in a query")
+            let collected = word == "distinct" && refused.contains("where nothing gathers it")
                 || word == "collect" && refused.contains("`collect` is written `distinct`");
             assert!(
                 collected

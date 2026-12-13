@@ -931,20 +931,10 @@ fn head(name: &str, value: &Type) -> Syntax {
     )
 }
 
-/// A query in the agreed spelling: a relation computed when asked, and
-/// never written. Not a form of the design; kept so a use of one is
-/// told from a use of a claim.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Query {
-    /// Whether its value is a record of fields.
-    pub record: bool,
-}
-
 /// The relations declared so far: what a short name may refer to.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Relations {
     claims: BTreeMap<String, Vec<Claim>>,
-    queries: BTreeMap<String, Query>,
 }
 
 impl Relations {
@@ -998,11 +988,6 @@ impl Relations {
         self.claims.retain(|_, claims| !claims.is_empty());
     }
 
-    /// Declare the query `name`.
-    pub fn declare_query(&mut self, name: &str, record: bool) {
-        self.queries.insert(name.to_string(), Query { record });
-    }
-
     /// The attribute of every claim of cardinality one: a relation a read
     /// of which the engine elects one value a subject of. An unstarred
     /// concept's claim is one (it elects one whole candidate across its
@@ -1035,11 +1020,6 @@ impl Relations {
     /// The claims of the short name `name`, every signature.
     pub fn claims(&self, name: &str) -> &[Claim] {
         self.claims.get(name).map(Vec::as_slice).unwrap_or_default()
-    }
-
-    /// The query of the short name `name`.
-    pub fn query(&self, name: &str) -> Option<&Query> {
-        self.queries.get(name)
     }
 
     /// The refusal of a use of `name`, which no claim declares: one

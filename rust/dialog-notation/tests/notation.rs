@@ -764,9 +764,8 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
     let concepts: Vec<&dialog_notation::Concept> = checked
         .declarations()
         .iter()
-        .filter_map(|declared| match declared {
-            dialog_notation::Declaration::Concept(concept) => Some(concept),
-            _ => None,
+        .map(|declared| match declared {
+            dialog_notation::Declaration::Concept(concept) => concept,
         })
         .collect();
     assert_eq!(
