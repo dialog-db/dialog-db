@@ -648,7 +648,7 @@ async fn it_filters_on_the_elected_record_after_the_election() -> Result<()> {
 /// `attribute`.
 async fn rules_reading(notebook: &mut Notebook, attribute: &str) -> Result<Vec<String>> {
     let rows = notebook
-        .submit("(select (dialog.rule/reads of: ?r is: ?v))")
+        .submit("(claim (:rule/reads* any) {:the :dialog.rule/reads :cardinality :many}) (select (?r :rule/reads* ?v))")
         .await?
         .0;
     let mut rules: Vec<String> = rows
