@@ -64,7 +64,7 @@ async fn it_reads_back_facts_written_in_the_agreed_spelling() -> Result<()> {
 (assert (item:1 :grocery/name "milk" :grocery/done false
                 :grocery/tag* "dairy" :grocery/tag* "cold"))
 (assert (item:2 :grocery/name "eggs" :grocery/done true))
-(item:1 :grocery/card {:title "Milk"})
+(assert (item:1 :grocery/card {:title "Milk"}))
 
 ; Picking an item marks it done.
 (assert (?item :grocery/done true)
@@ -428,7 +428,9 @@ async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
         // beside the claim with it.
         let mut notebook = Notebook::open().await?;
         let submitted = notebook
-            .submitted(&format!("{claim}\n(item:1 :demo.grocery/done true)"))
+            .submitted(&format!(
+                "{claim}\n(assert (item:1 :demo.grocery/done true))"
+            ))
             .await;
         assert!(
             submitted.as_ref().is_err_and(|error| matches!(
