@@ -55,8 +55,8 @@ repeat is a level of the engine's leveled subscriptions. A level's rows
 are kept by their key, and a changed fact reaches only the levels whose
 premises read it. A level batch becomes `Edit`s addressed by key path
 (`view::mount::Mount`). This machinery exists today. What changes is where
-a plan comes from. Today it comes from a `view` form, through a second
-lowering (`phase/ask/view.rs`). Under this design it comes from any
+a plan comes from. It came from a `view` form, through a second
+lowering (`phase/ask/view.rs`, deleted in stage 4). Under this design it comes from any
 structured result pattern: a select's, or a rule head's
 record/list/keyed literal with variables and repeats.
 
@@ -321,7 +321,7 @@ placed whole in this one's, is a **call**. The callee's shape is put where
 the variable stands. Its paths are prefixed by the caller's
 (`[2 1 …]` for the list and `[2 2 …]` for the sidebar: the `main` is
 position 2 of the `div`, after `:div` and the `header`). This is what
-`Plan` does today for a view reading a view. Under this design it holds
+the legacy view plan did for a view reading a view. Under this design it holds
 for any rule head with a structured pattern. The first frame is the
 header, then the two callees' first frames under their prefixes. A change
 to a todo is the list's edits under `[2 1]`. Lowering a layer is the
@@ -334,12 +334,13 @@ lowering decides.
 
 - The engine's leveled subscriptions: levels, `LevelBatch`/`LevelSnapshot`,
   `Broadcast`, generations.
-- `Plan` and its layers.
+- The layers a level is read by (`view::plan`'s `Layer` and `Layered`;
+  the legacy `Plan` they were part of is deleted, stage 5).
 - `Places` and the chains.
 - `Mount`, `Edit` and `RowKey` (split, §3.1).
 - `HtmlMount` and the wire contract.
 - `StringHost` and `WireHost`.
-- `Live::watch` and `Watched::frame`.
+- `Live::watch`, whose `Leveled::poll` gives each frame.
 - The host in `examples/layered_todo/host.rs`.
 
 **What changes:**
@@ -365,10 +366,10 @@ where their tests move:
 |---|---|
 | The bridge lowering, `phase/ask/view.rs`, with `view_parts`, `view_queries` and the declared view table in `Relations` (deleted in stage 4) | `tests/view_plans.rs` → `tests/conformance.rs` and `tests/view_shapes.rs` |
 | `Analyzer::with_view_plans` (deleted in stage 4) | The host, `tests/layered_todo.rs`, `tests/conformance.rs` and `tests/view_shapes.rs` use the plain analyzer |
-| `dialog_html::markup::Markup` drawing a whole value, and the handler-as-`entity/from` invocation facts it serves | `dialog-html/tests/markup.rs`, the value reads in `tests/views.rs`, `tests/chat.rs` and `tests/commands.rs` → their subscription forms |
-| `:html/render` (`phase/ask.rs`, `RENDER`) | The `:html/render` queries of `tests/views.rs` and `tests/lists.rs` |
-| `Watched::poll`, its `Maintainer` and `Patch` (`view/tree.rs`) | `tests/paged_query.rs`, `tests/live.rs`, `tests/layers.rs` and `tests/send.rs` → `Watched::frame` and a value host. `Live`'s one-shot render and `Answer::Rendered` become the select's fold |
-| The legacy query-view spelling `(query (n ?x is: ?row) … (view ?row …))` | `tests/levels.rs`, `tests/places.rs`, `tests/mount.rs`, and `dialog-html`'s `plans.rs`, `html.rs` and `browser.rs` → `view`/rule forms |
+| `dialog_html::markup::Markup` drawing a whole value, and the handler-as-`entity/from` invocation facts it serves (deleted in stage 5; a handler in markup no view holds is refused at check, `Error::Handler`) | `dialog-html/tests/markup.rs` is deleted with it; the value reads in `tests/views.rs`, `tests/chat.rs` and `tests/commands.rs` → their subscription forms |
+| `:html/render` (`phase/ask.rs`, `RENDER`; deleted in stage 5) | The `:html/render` queries of `tests/pages.rs`, `tests/phases.rs` and the `chat.clj` and `haiku-todo.clj` fixtures → views |
+| `Watched::poll`, its `Maintainer` and `Patch` (`view/tree.rs`), with `Plan`, `Step::View`, `Live::watch_plan`, `Answer`, `Rendered` and `compile_with` (deleted in stage 5) | `tests/paged_query.rs`, `tests/live.rs`, `tests/layers.rs` and `tests/send.rs` → `Live::watch` and a value host. `Live`'s one-shot render and `Answer::Rendered` become the select's fold; `Live::once` draws a subscription once |
+| The legacy query-view spelling `(query (n ?x is: ?row) … (view ?row …))` (refused at check since stage 5, `Error::Retired`, naming the `view` form) | `tests/view.rs`, `tests/levels.rs`, `tests/places.rs`, `tests/lower.rs`, and `dialog-html`'s `html.rs`, `wire.rs`, `events.rs` and `browser.rs` → `view`/rule forms |
 
 ### Accepted is kept
 
@@ -390,7 +391,7 @@ at check with a variant of its own. The inventory, from the code
 | `LowerError::Undetermined` | `Folded::one`, at poll | a row whose identity leaves a shown value several values | gone: removed from the crate. Under natural identity what is not determined is identity (§3.1); a root hole is refused at check, `ShapeError::Undetermined`; a member at two keys of one collection stands once, at its least key |
 | `LowerError::Projection`, `LowerError::Fold` | `lower::nest` | the projection of a level | refused at check by building it there |
 | `LowerError::Mismatched`, `LowerError::Held`, `MountError::Hanging` | `lower`, `leveled`, `Mount::new` | the crate's own bugs, never an author's input | stay errors; the check builds `Mount::new` so a bug shows at check |
-| `LowerError::Counted` | `Leveled::new` | a plan that shows a count | goes with `Plan` (stage 5); counts beside rows are built as levels |
+| `LowerError::Counted` | `Leveled::new` | a plan that shows a count | gone with `Plan` (stage 5): no view shows a count, and counts beside rows are not built (§3.6) |
 | `PlaceError::Template` | `Places::shaped`, when a page is drawn | an element or attribute the renderer's policy refuses | refused at check, `ShapeError::Template`. Accepting a view requires the renderer's policy: an analyzer given none refuses every view's markup, `Error::Unchecked`, so no document is accepted that the renderer would refuse |
 | `dialog-html` "the host cannot …" | `HtmlMount` | a host asked to make an element text or change a tag | a hole holds a scalar and an event's read is checked against the closed set `dialog-html` reads (`view/markup.rs`), so no author's input reaches these; they stay errors, the crate's own bugs |
 
@@ -550,9 +551,9 @@ on one todo.
 
 - **The rule.** `?tag` is a row variable, so the implicit key
   `{?t ?title ?tag}` gives two `li`s.
-- **The plan today.** It repeats the `span` inside one `li`
-  (`view/plan.rs`, "A field read under cardinality many repeats what
-  holds it").
+- **The legacy plan.** It repeated the `span` inside one `li`
+  ("A field read under cardinality many repeats what holds it"; deleted
+  with the plan in stage 5).
 
 **Answer: the rule's meaning wins.** A nested repetition must be written
 as a repeat, `[:li ?title (... [:span ?tag])]`, which is a level.
@@ -590,9 +591,9 @@ answer.
 
 - **The rule.** The premise `(… :todo/list {:html ?list})` matches nothing,
   so there is no page.
-- **The plan today.** It draws the page with nothing in `?list`'s place
-  (`view/plan.rs`: "the outer element stands while the callee has no
-  answer").
+- **The legacy plan.** It drew the page with nothing in `?list`'s place
+  ("the outer element stands while the callee has no answer"; deleted
+  with the plan in stage 5).
 
 **Answer: the rule's meaning wins.** The page is absent: the root row is
 removed. A part that may be missing is written as a repeat of zero or one
@@ -613,8 +614,9 @@ hole. Cost: one `set` per change, however large the value.
 ### 3.6 A count or fold beside rows
 
 The smallest example is `{:open (count ?t) :items (... {…})}`. The
-count is a level of its own whose single row is the aggregate, which
-`Plan::counts` and `FoldedCount` already do. Adding an item edits two
+count is a level of its own whose single row is the aggregate, as the
+legacy plan's `counts` and `FoldedCount` did. They went with the plan in
+stage 5, and no shape shows a count yet: this case is not built. Adding an item edits two
 places: one `add` under `:items` and one `set` of `:open`. A fold whose
 value is a structure (`list`) is opaque (§3.5).
 
@@ -633,8 +635,8 @@ Here a child row is the same relation of the child, `(?c :node/parent ?n)
 
 **Not carried by today's machinery**, and I say so plainly:
 
-- `Plan` and `Places` describe a finite tree of levels built from the
-  text.
+- A shape and its `Places` describe a finite tree of levels built from
+  the text.
 - A level that is its own child needs a cyclic chain.
 - The engine evaluates a recursive rule by re-evaluating the whole query
   (sapling PDD018 says the same of Dialog DB's live query).
@@ -966,6 +968,13 @@ subscription's edits, after every change, every fixture) growing with it.
    keyed collection, and a variable as near the root as a repeat given
    to the root, so the chat page no longer shows its channel to keep it
    there.
+   Built last: `Markup`, `:html/render`, `Watched::poll` with its
+   `Maintainer` and `Patch`, `Plan`, `Step::View`, `Answer::Rendered` and
+   `Live::watch_plan` are deleted, so a view has one rendering path; the
+   legacy query-view spelling is refused, `Error::Retired`, naming the
+   `view` form; a handler in markup no view holds is refused,
+   `Error::Handler`. Not built in this stage: counts beside rows (§3.6)
+   and implicit repetition of a cardinality-many field (§3, on hold).
 6. **Recursion** (§3.7): adjacency, or a recursive call per node, as the
    maintainer chooses.
 

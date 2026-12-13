@@ -69,41 +69,31 @@ For a reorder to be a `Place` of the same node, the mount would need:
    rows ordered by sort value then identity, and turns a changed sort
    value into `Edit::Move` within the same parent, which `HtmlMount`
    already applies as a `Place` of the same node.
-4. **A spelling for it.** The agreed `(... X)` lists rows by the first
-   keyed read's key or the first read's entity (`phase/ask/view.rs`);
-   the view would say the order separately, for example `(... X by ?rank)`.
+4. **A spelling for it.** The agreed `(... X)` listed rows by the first
+   keyed read's key or the first read's entity; the view would say the
+   order separately, for example `(... X by ?rank)`.
 
-None of this is built.
+Closed since by `differential-subscriptions.md` §3.1 (stages 3 and 5):
+a row's identity is natural, its order is the key of the entry that
+introduces it, and a change of that key alone is a `Move`. A repeat
+says neither (`key:` and `by:` are refused).
 
-### Debt: two rendering paths
+### Debt closed: one rendering path
 
-An analyzer `Analyzer::with_view_plans` keeps a selected agreed view as a plan:
-`Live::watch`, the mount layer and `HtmlMount` give the ops of what
-changed. Without it, and for every other read of a view's relation, the
-view's rules compute its markup as a value, which `dialog_html::markup`
-draws whole. Both paths read the same `view` form.
+There were two paths: an analyzer `with_view_plans` kept a selected
+agreed view as a plan, and every other read of a view's relation
+computed its markup as a value, which `dialog_html::markup::Markup`
+drew whole. A handler that read its event had a meaning only on the
+first, and bound nothing on the second, undiagnosed.
 
-A handler that reads its event (`.target.value`) or says what the page
-does with it (`{:assert … :prevent-default true}`) has a meaning only
-on the plan path. On the value path it is left out of the markup, so
-such an element binds nothing there. This is documented on
-`Analyzer::with_view_plans` and in the changelog, and is not diagnosed.
-
-The tests that read a view's markup as a value are `tests/views.rs`,
-`tests/lists.rs`, `tests/chat.rs`, `tests/commands.rs` and
-`tests/pages.rs` (through `:html/render`). For the plan to be the only
-path:
-
-1. The plan path must cover what those views use: more than one repeat
-   per view, a head saying more than `{:html ?h}`, and a call that only
-   filters.
-2. `with_view_plans` becomes the default, and a select of a view always
-   compiles to a plan.
-3. Those tests read a view through a plan, the mount layer and a string
-   host (`StringHost`), not as a value.
-4. The value-path lowering of handlers (the invocation's `entity/from`
-   derivation in `phase/expand.rs`, and `kept_by_a_plan`) goes, and so
-   does `dialog_html::markup`.
+Both are gone (`differential-subscriptions.md`, stages 4 and 5). Every
+view is a rule kept as the shape of its value; a select of it is the
+fold of its subscription, `Live::watch` keeps it, the mount layer turns
+each frame into edits, and `HtmlMount` applies them. The plan, its
+`Watched::poll`, `Maintainer` and `Patch`, `Markup`, `:html/render` and
+the legacy query-view spelling are deleted. A handler in markup that no
+view holds, the old value path, is refused where it is written
+(`Error::Handler`), so nothing is accepted that would not fire.
 
 ## What of `feat/tree-edits-by-path` survives
 

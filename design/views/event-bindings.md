@@ -1,9 +1,12 @@
 # Event bindings: what a page sends back
 
-**Phase: Deciding.** The maintainer decided the form of the mapping
-(§1). The coordinator's rulings are recorded below as theirs, and the
-maintainer can overturn each one; the last section lists what is open. The closed set of reads is built
-(`readable` in `view/markup.rs`); the rest is not.
+**Phase: Built.** The maintainer decided the form of the mapping (§1).
+The coordinator's rulings are recorded below as theirs, and the
+maintainer can overturn each one; the last section lists what is open.
+All of it is built: the inline handler, the closed set of reads
+(`readable` in `src/view/markup.rs`), completeness with optional fields,
+the keeper building the command, and the applier. "Tests, in order"
+names the test that pins each case.
 
 The maintainer's direction: "View template should contain mapping from
 event to fields of the concept it needs to build which it can then build
@@ -11,8 +14,8 @@ and dispatch. Check how tonk does it, I expect something similar."
 
 ## Problem
 
-A view binds events with `:on/<kind> (command field: term …)`. Before
-this work, each binding reached the page whole, as a `Posted { kind,
+Before this work, a view bound events with `:on/<kind> (command field:
+term …)`, a spelling now refused in favour of `:on<kind>` (§1). Each binding reached the page whole, as a `Posted { kind,
 command, fields }` on `HtmlNode::Element.events`. Each field was given
 as a `Given`:
 
@@ -120,18 +123,24 @@ kind, its options and its reads. The keeper builds the command from the
 binding's row values and literals, and from the reads filled by
 `Fired`. The page never sees the command.
 
-**Built** on the plan path: an analyzer
-`with_view_plans` lowers an agreed `view` to a plan, and the template's
-handlers become its bindings (`src/phase/ask/view.rs`,
-`src/view/markup.rs`). `Command::text` in `dialog-html` writes the
-command a `Fired` builds as the send a person would type, and the
-keeper checks it as any send. Pinned by `tests/view_plans.rs` (a path
-out of the set, a missing or extra field, a string under `:onclick`,
-each refused) and `dialog-html/tests/plans.rs`, and driven end to end by
-`tests/layered_todo.rs`. On the value path, where a view's rules compute
-its markup as a value, a handler that reads its event or gives options
-is left out and binds nothing (`design/views/direction.md`, "Debt: two
-rendering paths").
+**Built.** A `(view …)` is a rule kept as a shape. `events` and
+`handler` in `src/phase/view.rs` read each `:on<kind>` handler and lower
+it to the binding the shape keeps; `posted` checks its command and
+fields. `src/view/markup.rs` turns the binding into a `Binding` and
+`readable` into its reads. `HtmlMount::fired` builds a `Command`, and the
+host sends `Command::send`, the tree, checked as any send is
+(`check_trees`, `examples/layered_todo/host.rs`). `Command::text` is the
+same send as the text a person would type, for a log; nothing reads it
+back (`dialog-html/src/event.rs`). Pinned by `tests/view_shapes.rs` (a
+path out of the set, a missing or extra field, an undeclared command, a
+string under `:onclick`, a key not spelled as HTML spells it, each
+refused) and `dialog-html/tests/pages.rs`, and driven end to end by
+`tests/layered_todo.rs`.
+
+A handler is held only where a view holds it. A rule that computes
+markup as a value and puts a handler in it is refused at definition
+(`Error::Handler`): nothing draws that markup, so nothing would ever
+bind the handler.
 
 The named declaration this section used to describe is stopped; see
 [Alternatives](#alternatives).
@@ -162,18 +171,21 @@ what to write instead:
 
 A bare `.`, the event itself, is refused.
 
-### 3. Completeness at definition (checked today)
+### 3. Completeness at definition (built)
 
-`expand/query.rs` `events` refuses, when the view is defined:
+`posted` in `src/phase/view.rs` refuses, when the view is defined:
 - a binding whose command is not declared;
-- one that gives a different set of fields than the command declares.
+- one that leaves out a required field of the command, or gives a field
+  the command does not declare;
+- one that gives a required field from a variable the view reads only
+  under `(option …)`, which a row may hold no value of
+  (`Error::Unfilled`).
 
-Every field is required, and none other is taken. Tonk's check is the
-same, except that it knows optional command fields.
+A command field declared `(option text)` may be left out, as in tonk.
 
-Not checked today: a literal's or a read's type against the field's
-declared type. A literal can be checked at definition. An event read
-can only be checked when it arrives (§5).
+A literal's type against the field's declared type is the send's own
+check, made when the command is sent; so is an event read's, which can
+only be checked when it arrives (§5).
 
 ### 4. Who builds the command: the keeper (the one place we differ from tonk)
 
@@ -184,8 +196,10 @@ the keeper builds, and the page only reads:
 1. **Keeper to page.** An element's `events` become `Vec<Binding {
    kind, binding: u32, reads: Vec<Read>, prevent_default, stop_propagation
    }>`. `binding` is an id per node and event slot. `reads` holds the
-   §2 set as values:
-   - `Value`, `Checked`, `Key`, `Time`;
+   §2 set as values (`Read` in `dialog-html/src/event.rs`):
+   - `Target(Property)`, `Current(Property)`: `.target` or
+     `.currentTarget`, then `value` or `checked`;
+   - `Key`, `Time`;
    - `Submitter`;
    - `Control(name)`;
    - `Detail(steps)`.
@@ -225,18 +239,21 @@ holds, and problems 1 to 3 come back.
 
   Neither is ever applied.
 - **Typing event data by the field's declared type** is the send's
-  own check. As built, the keeper writes the `Command` that `fired`
-  returns as a send (`Command::text`: text as text, a whole number as an
-  integer, any other as a float, a boolean as a boolean) and checks it
-  through the analyzer as a typed send, so the command's claim types
-  each field there. A value that does not convert is refused, naming
-  the field; a number not finite, or an object, is refused before
+  own check. As built, the host takes the `Command` that `fired`
+  returns as a send tree (`Command::send`: text as text, a whole number
+  as an integer, any other as a float, a boolean as a boolean) and
+  checks the tree through the analyzer as a typed send (`check_trees`),
+  so the command's claim types each field there. Nothing is printed and
+  read again. A value that does not convert is refused, naming the
+  field (`a_fired_read_that_does_not_convert_is_refused_naming_the_field`);
+  a number not finite, or an object, is refused before
   (`SendError::Unreadable`). The layered todo notebook adds a todo at a
   whole and at a fractional `.timeStamp` alike
   (`it_adds_a_todo_at_a_whole_or_a_fractional_time`).
-- **The applier:** a wasm entry built from `BrowserHost`, behind a
-  `page` feature. Its gzipped size is measured before anything depends
-  on it, against the weight of a plain JS applier of the same rules.
+- **The applier:** a plain JS applier, `dialog-html/src/applier.js`,
+  applying the ops of the `wire` feature (`dialog-html/src/wire.rs`).
+  The wasm entry built from `BrowserHost`, once considered, was not
+  built.
 - **Wire version 3**, with a CHANGELOG entry and its compatibility
   bullet. A v2 applier refuses a v3 stream whole, by the version check.
 
@@ -280,36 +297,63 @@ The mapping's form is decided (§1): the inline handler.
 
 ## Tests, in order
 
-1. Built: a path outside the set (`.view.localStorage.token`,
-   `.target.ownerDocument.cookie`, a bare `.`, a dataset read) is
-   refused at definition (`it_refuses_an_event_path_that_reaches_past_the_event`).
+Every case is built; each names its tests (in `dialog-notation/tests`
+unless another crate is named).
+
+1. A path outside the set (`.view.localStorage.token`,
+   `.target.ownerDocument.cookie`, `.clientX`, a bare `.`, a dataset
+   read, the last refused with what to write instead) is refused at
+   definition (`view_shapes.rs`:
+   `a_handler_reading_an_unknown_path_is_refused`,
+   `a_handler_reading_past_the_closed_set_is_refused`,
+   `a_dataset_read_is_refused_naming_what_to_write_instead`).
 2. A `Fired` for an id a `Remove` dropped is refused as `Stale`, and one
-   never issued as `Unknown`. Nothing is built either way.
+   never issued as `Unknown`. Nothing is built either way
+   (`dialog-html/tests/events.rs`:
+   `it_refuses_a_click_on_a_removed_card_and_an_id_never_issued`;
+   `dialog-html/tests/pages.rs`: `a_removed_items_binding_is_stale`).
 3. A `Set` keeps a node's ids. A row value the command uses that
    changes between draw and click is carried new: the cost of kept ids,
-   pinned.
+   pinned (`events.rs`:
+   `it_keeps_a_binding_across_a_set_and_builds_from_the_row_as_it_is`).
 4. A literal survives as its `Value`: a number stays a number, an
-   entity an entity.
-5. An absent row value is absent from the command, not `""`.
+   entity an entity (`events.rs`: `it_builds_the_command_a_click_posts`).
+5. An absent row value is absent from the command, not `""`
+   (`events.rs`: `it_leaves_an_absent_row_value_out_of_the_command`).
 6. One click through `BrowserHost` and through `WireHost` builds the
-   identical `Command`.
+   identical `Command` (`dialog-html/tests/browser.rs`:
+   `it_builds_the_same_command_from_a_click_in_the_page_and_across_a_wire`).
 7. Policy: no v3 op's events carry a command name or a row value. Row
    values still reach the page in the attributes and text the view
-   shows, by design, and the test says so.
+   shows, by design, and the test says so (`events.rs`:
+   `it_sends_a_page_no_command_and_no_row_value_through_an_event`).
 8. Typing: a read that does not convert to the field's declared type is
-   refused, naming the field.
-9. Built: event options, `:prevent-default` and `:stop-propagation`,
-   reach the binding from the handler, and the applier calls each only
-   where the binding says
-   (`it_stops_an_event_going_further_where_the_binding_says`,
-   `it_sends_back_what_a_bound_event_reads_as_datums`).
-10. Built: a handler that leaves out a field its command declares, or
-    gives one it does not, is refused at definition, and so is a string
-    under an `on…` key (`tests/view_plans.rs`).
+   refused, naming the field (`pages.rs`:
+   `a_fired_read_that_does_not_convert_is_refused_naming_the_field`).
+9. Event options, `:prevent-default` and `:stop-propagation`, reach the
+   binding from the handler, and the applier calls each only where the
+   binding says (`browser.rs`:
+   `it_stops_an_event_going_further_where_the_binding_says`,
+   `it_sends_back_what_a_bound_event_reads_as_datums`). An options map
+   with no `:assert`, or with a key it does not know, is refused at
+   definition (`view_shapes.rs`:
+   `an_empty_or_unknown_options_map_is_refused`).
+10. A handler that leaves out a field its command declares, gives one it
+    does not, or sends an undeclared command is refused at definition,
+    and so is a string under an `on…` key and a key spelled `:on/click`,
+    `:on-click` or `:onClick` (`view_shapes.rs`:
+    `a_handler_missing_a_field_is_refused`,
+    `a_handler_with_an_extra_field_is_refused`,
+    `a_handler_sending_an_undeclared_command_is_refused`,
+    `a_string_under_onclick_is_refused`,
+    `an_event_key_not_spelled_as_html_spells_it_is_refused`).
+11. A handler in markup a rule computes as a value, which no view holds,
+    is refused at definition (`view_shapes.rs`:
+    `a_handler_in_markup_no_view_holds_is_refused`).
 
 ## Left for the maintainer
 
 1. The keeper builds (recommended, and built) or the page builds, as
    tonk does.
 2. The rulings above: kept ids, two refusals, where typing lives, the
-   applier's form and its size budget, wire version 3.
+   applier's form (built as plain JS), wire version 3.
