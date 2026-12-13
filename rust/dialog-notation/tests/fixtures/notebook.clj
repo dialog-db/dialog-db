@@ -371,7 +371,7 @@
 ; command it describes is not in this file.)
 
 ; Events: how <tonk-notebook>'s CustomEvents fill the commands. Each is
-; inline in the views that bind it, as `:on/<type>` with paths, so the four
+; inline in the views that bind it, as `:on<type>` with paths, so the four
 ; `event!` forms have no form of their own here. Detail keys are spelled
 ; the way the element spells them.
 

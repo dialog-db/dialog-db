@@ -52,7 +52,7 @@ fn checked(text: &str) -> Result<(Option<Error>, usize)> {
 /// nothing kept, or a document that runs.
 #[dialog_common::test]
 async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
-    let rows: [(&str, &str, Then); 15] = [
+    let rows: [(&str, &str, Then); 17] = [
         (
             "a notation formula in a shape's premises (was `Error::Unsupported` at watch): \
              a rule's premise asks only the engine's formulas, so the check refuses it \
@@ -86,6 +86,18 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
             "an element the renderer refuses (was `PlaceError::Template` when drawn)",
             r#"(view (app:main :app/page {:html [:script ?t]}) (app:main :app/title ?t))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Template(_)))),
+        ),
+        (
+            "a spread of text placed in markup (was `PlaceError::Unplaced` when drawn): a page \
+             draws a row as an element",
+            r#"(rule (?p :app/page {:html [:ul ... #{?t}]}) (?p :app/title _) (?p :app/tag* ?t))"#,
+            Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Unelemented(_)))),
+        ),
+        (
+            "the whole of a read put in markup (was `PlaceError::Unplaced` when drawn)",
+            r#"(concept (?p :app/tags {:all [... #{?t}]}) (?p :app/title _) (?p :app/tag* ?t))
+               (rule (?p :app/page {:html [:ul ?all]}) (?p :app/tags {:all ?all}))"#,
+            Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Unplaced { .. }))),
         ),
         (
             "election table: a root showing a starred record's value",
@@ -229,5 +241,158 @@ fn it_reads_a_views_markup_under_a_renderer_or_refuses_it() -> Result<()> {
         "{refused:?}"
     );
     assert_eq!(steps, 0, "nothing is kept");
+    Ok(())
+}
+
+/// A repeat whose row is itself a repeat, the one input whose nested
+/// place would not extend its parent's (`PlaceError::Hanging`), is
+/// refused before the page is laid out: bare, `ShapeError::Malformed`;
+/// in a vector of its own, `ShapeError::Unread`. A repeat nested in an
+/// element of its parent's row is accepted.
+#[dialog_common::test]
+fn it_refuses_a_repeat_whose_row_is_a_repeat_before_laying_it_out() -> Result<()> {
+    let page = |markup: &str| {
+        format!(
+            "{CLAIMS}\n(rule (?p :app/page {{:html {markup}}}) (?p :app/title _) \
+             (?p :app/label* {{:name ?l}}) (?p :app/tag* ?t))"
+        )
+    };
+    let (refusal, _) = checked(&page("[:ul ... #{... #{[:li ?t]}}]"))?;
+    assert!(
+        matches!(refusal, Some(Error::Shape(ShapeError::Malformed(_)))),
+        "{refusal:?}"
+    );
+    let (refusal, _) = checked(&page("[:ul ... #{[... #{[:li ?t]}]}]"))?;
+    assert!(
+        matches!(refusal, Some(Error::Shape(ShapeError::Unread(_)))),
+        "{refusal:?}"
+    );
+    let (refusal, _) = checked(&page("[:ul ... #{[:li ?l ... #{[:b ?t]}]}]"))?;
+    assert!(refusal.is_none(), "{refusal:?}");
+    Ok(())
+}
+
+/// A rule writing a value its premises read as a type the claim's type
+/// holds no value of is refused at check, `Error::Mistyped`, naming the
+/// write and the variable, and nothing of the document is kept: before,
+/// it was accepted and concluded nothing. A plain field and a
+/// collection's key are refused; a field typed `any`, and a number read
+/// as another number's type, are accepted and run.
+#[dialog_common::test]
+async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()> {
+    const TYPES: &str = r#"
+(claim (:message/t text) :app.message/t)
+(claim (:message/n integer) :app.message/n)
+(claim (:message/k text) :app.message/k)
+(claim (:message/any any) :app.message/any)
+(claim (:message/at* {text text}) :app.message.at)
+(claim (:message/score float) :app.message/score)"#;
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(TYPES).await?;
+    for rule in [
+        "(assert (?m :message/t ?n) (?m :message/n ?n))",
+        "(rule (?m :message/t ?n) (?m :message/n ?n))",
+        "(assert (?m :message/at* {?n ?k}) (?m :message/n ?n) (?m :message/k ?k))",
+    ] {
+        let (refusal, _) = checked(&format!("{TYPES}\n{rule}"))?;
+        assert!(
+            matches!(&refusal, Some(Error::Mistyped(mistyped))
+                if rule.contains(mistyped.write.as_str()) && mistyped.variable == "?n"
+                    && mistyped.declared == "text" && mistyped.bound == "integer"),
+            "{rule}: {refusal:?}"
+        );
+        let refused = notebook
+            .submit(&format!("(m:9 :message/k \"kept?\")\n{rule}"))
+            .await;
+        assert!(
+            matches!(
+                refused
+                    .as_ref()
+                    .map_err(|error| error.downcast_ref::<Error>()),
+                Err(Some(Error::Mistyped(..)))
+            ),
+            "{rule}: {refused:?}"
+        );
+    }
+    notebook
+        .submit("(m:1 :message/n 7)\n(m:1 :message/k \"seven\")")
+        .await?;
+    let (rows, _) = notebook.submit("(select (?m :message/k ?k))").await?;
+    assert_eq!(
+        rows,
+        vec![r#"(app.message m:1 k: "seven")"#],
+        "nothing written"
+    );
+    let (rows, _) = notebook
+        .submit("(select (?m :message/t ?t))\n(select (?m :message/at* {?key ?value}))")
+        .await?;
+    assert!(rows.is_empty(), "no rule installed: {rows:?}");
+    notebook
+        .submit(
+            "(assert (?m :message/any ?n) (?m :message/n ?n))\n\
+             (assert (?m :message/score ?n) (?m :message/n ?n))",
+        )
+        .await?;
+    let (rows, _) = notebook
+        .submit("(select (?m :message/any ?a))\n(select (?m :message/score ?s))")
+        .await?;
+    assert_eq!(
+        rows,
+        vec!["(app.message m:1 any: 7)", "(app.message m:1 score: 7.0)"],
+        "any and a number of another kind run"
+    );
+    Ok(())
+}
+
+/// A write between numbers of any kind or size is accepted and runs:
+/// the engine converts the value (`integer` into `integer64`, `float32`
+/// into `float`, `integer` into `float32`, `natural8` into `natural`).
+/// A value that does not fit the field's size or kind, `300` into
+/// `integer8` or `-3` into `natural`, is data: that entity concludes
+/// nothing, and the commit that wrote it, an unrelated fact beside it,
+/// lands. A retract is checked as an assert is: one whose value is read
+/// as a type the claim holds no value of is refused, `Error::Mistyped`.
+#[dialog_common::test]
+async fn it_runs_a_write_between_numbers_of_any_size() -> Result<()> {
+    for (from, to, value, shown) in [
+        ("integer", "integer64", "7", Some("7")),
+        ("integer64", "integer", "7", Some("7")),
+        ("natural", "integer", "7", Some("7")),
+        ("float32", "float", "1.5", Some("1.5")),
+        ("integer", "float32", "7", Some("7.0")),
+        ("natural8", "natural", "7", Some("7")),
+        ("integer", "integer8", "300", None),
+        ("integer", "natural", "-3", None),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook
+            .submit(&format!(
+                "(claim (:a/n {from}) :x.a/n)\n(claim (:b/n {to}) :x.b/n)\n\
+                 (claim (:c/t text) :x.c/t)\n(rule (?x :b/n ?n) (?x :a/n ?n))"
+            ))
+            .await?;
+        notebook
+            .submit(&format!("(e:1 :a/n {value})\n(e:1 :c/t \"beside\")"))
+            .await?;
+        let (rows, _) = notebook
+            .submit("(select (?x :b/n ?n))\n(select (?x :c/t ?t))")
+            .await?;
+        let mut expected: Vec<String> = shown
+            .map(|shown| format!("(x.b e:1 n: {shown})"))
+            .into_iter()
+            .collect();
+        expected.push(r#"(x.c e:1 t: "beside")"#.into());
+        assert_eq!(rows, expected, "{from} into {to}, {value}");
+    }
+    let (refusal, _) = checked(
+        "(claim (:a/n integer) :x.a/n)\n(claim (:c/t text) :x.c/t)\n\
+         (retract (?x :c/t ?n) (?x :a/n ?n))",
+    )?;
+    assert!(
+        matches!(&refusal, Some(Error::Mistyped(mistyped))
+            if mistyped.variable == "?n" && mistyped.declared == "text"
+                && mistyped.bound == "integer"),
+        "{refusal:?}"
+    );
     Ok(())
 }

@@ -21,12 +21,9 @@ repository = [
 # A renderer's input, with no repository: a view's checked template
 # tree, and where each chain of a view stands in it (`view::places`).
 markup = []
-# What the tests look into: the maintainer of a view's tree and the
-# counts of what a driver evaluated. Not part of the crate's surface.
+# What the tests look into: a view's layers and parts and the counts
+# of what a driver evaluated. Not part of the crate's surface.
 inspect = ["markup"]
-# Serde for what a renderer hands across a process: the events a row
-# binds (`Posted`, `Given`), for `dialog-html`'s wire host.
-serde = ["dep:serde"]
 # The tests that provision a service: two peers syncing definitions
 # through a local S3 server (`tests/support/s3.rs`). Native only.
 integration-tests = ["dialog-common/integration-tests"]
@@ -42,11 +39,10 @@ dialog-query = { workspace = true }
 merkle-reference = { workspace = true }
 base58 = { workspace = true }
 serde_json = { workspace = true }
-serde = { workspace = true, features = ["derive"], optional = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-# The integration tests look into the driver and the maintainer.
+# The integration tests look into the driver and a view's layers.
 dialog-notation = { path = ".", features = ["inspect"] }
 # A `ui` view is read only under its renderer's policy: the tests check
 # and draw views under the HTML renderer's, and draw markup on its wire
@@ -63,6 +59,7 @@ futures-util = { workspace = true }
 # A rule's body restamped in an earlier format, as a release before
 # this one stored it (`tests/retract_rule.rs`).
 ipld-core = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
 serde_ipld_dagcbor = { workspace = true }
 tokio = { workspace = true, features = ["sync", "macros", "rt"] }
 wasm-bindgen-test = { workspace = true }

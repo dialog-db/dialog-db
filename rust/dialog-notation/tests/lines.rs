@@ -368,15 +368,12 @@ fn it_still_reads_every_wrapper_the_walker_writes() -> Result<()> {
             panic!("{line}: one tree, {:?}", checked.analyzed());
         };
         assert!(tree.to_string().contains(wrapped), "{line}: {tree}");
-        assert!(
-            dialog_notation::compile_with(tree, &dialog_html::policies()).is_ok(),
-            "{line}: {tree}"
-        );
+        assert!(dialog_notation::compile(tree).is_ok(), "{line}: {tree}");
     }
     let built = dialog_notation::parse(
         "(rule (report (xyz.n ?x v: (:one (:integer ?v)))) (xyz.n ?x v: (:one (:integer ?v))))",
     )?
     .remove(0);
-    assert!(dialog_notation::compile_with(&built, &dialog_html::policies()).is_ok());
+    assert!(dialog_notation::compile(&built).is_ok());
     Ok(())
 }

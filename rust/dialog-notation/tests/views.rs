@@ -230,7 +230,8 @@ async fn row(notebook: &mut Notebook, item: &str) -> Result<String> {
 }
 
 /// The row view on a branch: two items, each row's markup exact, its
-/// handler the event a page posts, the toggle of that item. Drawn by
+/// handler the event a page posts, the toggle of that item, answered as
+/// an author writes it, `:onchange (:grocery/toggle {:item item:1})`. Drawn by
 /// `dialog-html` on its wire host with no browser, the checkbox's
 /// handler crosses to the page as a binding of `change` with an id and
 /// nothing of the command; the event the page sends back, `Fired` of
@@ -250,10 +251,17 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
                (item:2 :grocery/name "eggs" :grocery/done true)"#,
         )
         .await?;
-    let milk = r#"(demo.grocery item:1 row: {:html [:li [:input {:type "checkbox" :checked false :on/change (grocery/toggle item: item:1)}] "milk"]})"#;
-    let eggs = r#"(demo.grocery item:2 row: {:html [:li [:input {:type "checkbox" :checked true :on/change (grocery/toggle item: item:2)}] "eggs"]})"#;
-    assert_eq!(row(&mut notebook, "item:1").await?, milk);
-    assert_eq!(row(&mut notebook, "item:2").await?, eggs);
+    let milk = r#"(demo.grocery item:1 row: {:html [:li [:input {:type "checkbox" :checked false :onchange (:grocery/toggle {:item item:1})}] "milk"]})"#;
+    let eggs = r#"(demo.grocery item:2 row: {:html [:li [:input {:type "checkbox" :checked true :onchange (:grocery/toggle {:item item:2})}] "eggs"]})"#;
+    // The row read back is the tree the authored text reads to.
+    assert_eq!(
+        dialog_notation::parse(&row(&mut notebook, "item:1").await?)?,
+        dialog_notation::parse(milk)?
+    );
+    assert_eq!(
+        dialog_notation::parse(&row(&mut notebook, "item:2").await?)?,
+        dialog_notation::parse(eggs)?
+    );
 
     let mut page = notebook
         .page("(select (item:1 :grocery/row {:html ?h}))", WireHost::new())
@@ -329,10 +337,13 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
         ]
     );
     assert_eq!(
-        row(&mut notebook, "item:1").await?,
-        milk.replace(":checked false", ":checked true")
+        dialog_notation::parse(&row(&mut notebook, "item:1").await?)?,
+        dialog_notation::parse(&milk.replace(":checked false", ":checked true"))?
     );
-    assert_eq!(row(&mut notebook, "item:2").await?, eggs);
+    assert_eq!(
+        dialog_notation::parse(&row(&mut notebook, "item:2").await?)?,
+        dialog_notation::parse(eggs)?
+    );
     notebook.frame(&mut page).await?;
     // The page's next frame sets the checkbox, and nothing else.
     assert_eq!(
@@ -479,13 +490,15 @@ fn phases(text: &str) -> Result<(Syntax, Syntax)> {
     Ok((core.form(), resolved.primitive.form()))
 }
 
-/// A view whose markup repeats, `(... X)`, is one rule whose head holds
+/// A view whose markup repeats, `... #{X}`, is one rule whose head holds
 /// its markup (`prelude.clj`, `repeat`; the list end to end is
 /// `tests/lists.rs`), each handler in it the event a page posts, and the
 /// analyzer keeps it as the shape of its value. A view whose subject only
 /// the repeat reads has no value for a subject with no rows, and is
 /// refused, `Unsupported`, where it is checked; so is a primitive form
-/// holding a repeat in a premise, where it is compiled.
+/// holding a repeat in a premise, where it is compiled. (That form holds
+/// no handler: a handler in markup a rule computes as a value is refused
+/// before, `Error::Handler`, `tests/view_shapes.rs`.)
 #[dialog_common::test]
 fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cannot_shape()
 -> Result<()> {
@@ -542,12 +555,7 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
     );
     let primitive = r#"(deduce
          {:when   #{(_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})
-                    (?view = [:ul ... #{[:li [:button {:onclick (:channel claim/many
-                                                                 {:the :demo.grocery/toggle
-                                                                  :of ?invocation
-                                                                  :is {:item ?item}})}]
-                                            ?name]}])
-                    ({:relation :demo.grocery/toggle :payload {:item ?item}} entity/from ?invocation)}
+                    (?view = [:ul ... #{[:li ?name]}])}
           :assert #{(_ claim/one {:the :demo.grocery/listing :of ?item :is {:html ?view}})}})"#;
     let refused = refusals(&format!("{MORE}\n{primitive}"))?;
     assert!(
@@ -561,11 +569,13 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
 /// A view with an element that uses an optional variable, `[:small
 /// ?note]`: it expands and resolves to the rule whose head holds its
 /// markup, and the written view and its primitive form given as text are
-/// kept as one shape. The item with no note has a card, its note's hole
-/// holding nothing, `_`: the read of the note is optional, so the row is
-/// there without it. (A rule stored the card as a list, and an item
-/// holding a variable with no value made no list, so that item had no
-/// card at all.)
+/// kept as one shape. The item with no note has a card without the
+/// element that mentions the note: the read of the note is optional, so
+/// the row is there without it, and an element that mentions an optional
+/// field is drawn once where it has a value and not at all where it has
+/// none, as one that mentions a field of cardinality many is drawn once
+/// a value (the maintainer, 2026-12-03, `design/macros/gaps.md` rows 8
+/// and 63).
 #[dialog_common::test]
 async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()> {
     let view = r#"(view (?item :grocery/card {:html ?view})
@@ -618,11 +628,12 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
             .0,
         [
             r#"(demo.grocery item:1 card: {:html [:li "milk" [:small "oat"]]})"#,
-            r#"(demo.grocery item:2 card: {:html [:li "eggs" [:small _]]})"#
+            r#"(demo.grocery item:2 card: {:html [:li "eggs"]})"#
         ]
     );
-    // `_` is how the notation writes a hole holding nothing in a value;
-    // on a page it is no text at all.
+    // The element that mentions the absent note is not drawn, on a page
+    // as in the select's value (the maintainer, 2026-12-03,
+    // `design/macros/gaps.md` rows 8 and 63).
     let mut page = notebook
         .page(
             "(select (item:2 :grocery/card {:html ?h}))",
@@ -630,7 +641,7 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
         )
         .await?;
     notebook.frame(&mut page).await?;
-    assert_eq!(page.html.host().html(), "<li>eggs<small></small></li>");
+    assert_eq!(page.html.host().html(), "<li>eggs</li>");
     Ok(())
 }
 
@@ -754,7 +765,8 @@ async fn it_sends_a_required_field_a_required_read_binds_though_another_reads_it
 }
 
 /// A handler is the event a page posts, a send of a declared command:
-/// one of a command no claim declares is refused at the view's markup,
+/// one of a command no claim declares is refused at the handler as
+/// written, `[:input {:onchange …}]`'s attribute,
 /// and so is a fact written as a handler; a view of a short name whose
 /// record no claim of the name has is refused naming it.
 #[dialog_common::test]
@@ -774,7 +786,8 @@ fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
     assert!(
         matches!(refused.as_slice(), [(path, Error::Refused(message))]
             if message.contains("grocery/untoggle") && message.contains("no command declared")
-                && *path == [at.clone(), vec![Segment::Item(1)]].concat()),
+                && *path == [at.clone(), vec![Segment::Item(1), Segment::Item(1),
+                                              Segment::Item(1), Segment::Value(0)]].concat()),
         "{refused:?}"
     );
     // A fact written as the handler, naming the entity it writes, is no

@@ -9,7 +9,7 @@
 
 use anyhow::Result;
 use dialog_notation::apply::Writer;
-use dialog_notation::{Analyzer, Answer, Error, apply, check, stage};
+use dialog_notation::{Analyzer, Error, apply, check, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::{Branch, Stack};
 
@@ -33,9 +33,8 @@ async fn answers<E: Writer>(
     let applied = apply(branch, &checked, operator).await?;
     let mut rows = Vec::new();
     for form in applied.answers.forms {
-        if let Answer::Rows(answered) = form.answered? {
-            rows.extend(answered.iter().map(ToString::to_string));
-        }
+        let answered = form.answered?;
+        rows.extend(answered.iter().map(ToString::to_string));
     }
     rows.sort();
     Ok(rows)
@@ -161,10 +160,15 @@ async fn it_writes_into_a_named_layer_and_reads_the_layer_back_on_a_filesystem_s
 }
 
 /// A view of a draft, for what the live driver shows of one.
+///
+/// A view reads the agreed spelling, so the draft's text is claimed
+/// there too, of the same attribute, in the same layer.
 const DRAFT_VIEW: &str = r#"
-    (query (draft/line ?d is: ?line)
-      (draft ?d text: ?x)
-      (view ?line [:p ?x]))"#;
+    (claim (:draft/text text :in :session) :xyz.draft/text)
+    (claim (:draft/line {:html any}) :xyz.draft/line)
+    (view (?d :draft/line {:html ?line})
+      (?d :draft/text ?x)
+      (?line = [:p ?x]))"#;
 
 /// A write `in: :session` through a bare branch, with no stack, lands in
 /// the branch's own overlay. The maintainer decided on 2026-12-01 that
@@ -204,26 +208,33 @@ where
         "the primary holds no draft"
     );
 
-    let text = format!("{CONCEPTS}{DRAFT_VIEW}\n(select (draft/line ?d is: ?line))");
-    let analysis = Analyzer::new()?
-        .with_policies(dialog_html::policies())
-        .analyze(&dialog_notation::parse(&text)?);
-    let mut plan = None;
-    for tree in &analysis.analyzed {
-        if let [dialog_notation::Step::View(found)] =
-            dialog_notation::compile_with(tree, &dialog_html::policies())?.as_slice()
-        {
-            plan = Some((**found).clone());
-        }
-    }
-    let plan = plan.ok_or_else(|| anyhow::anyhow!("the draft's view compiles"))?;
-    let mut watched = dialog_notation::live::Live::new(branch.clone()).watch_plan(plan, None)?;
-    watched.poll(operator).await?;
-    assert_eq!(
-        watched.tree().hiccup(),
-        r#"[:p "hi"]"#,
-        "the driver shows it"
+    let text = format!("{CONCEPTS}{DRAFT_VIEW}\n(select (?d :draft/line {{:html ?line}}))");
+    let checked = check(
+        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        &text,
     );
+    if let Some(refused) = checked.refusals().next() {
+        anyhow::bail!("the draft's view is refused: {refused:?}");
+    }
+    let subscription = checked
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            dialog_notation::Step::Subscribed(subscription) => Some((**subscription).clone()),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow::anyhow!("the draft's view is subscribed"))?;
+    let mut leveled = dialog_notation::live::Live::new(branch.clone()).watch(&subscription)?;
+    let mut mount = dialog_notation::view::mount::Mount::new(leveled.chains().to_vec())?;
+    let mut page = dialog_html::HtmlMount::new(
+        dialog_html::StringHost::default(),
+        dialog_notation::view::places::Places::shaped(
+            &subscription.shaped,
+            &dialog_html::policies(),
+        )?,
+    )?;
+    page.apply(&mount.apply(leveled.poll(operator).await?)?)?;
+    assert_eq!(page.host().html(), "<p>hi</p>", "the driver shows it");
     Ok(())
 }
 

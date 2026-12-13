@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
+use crate::Error;
 use crate::diagnostic::Diagnostic;
 use crate::syntax::{Named, Syntax};
 use crate::written::{Path, Segment};
@@ -259,7 +260,16 @@ fn declare_with(
             continue;
         };
         match Claim::read_as(&tree, command) {
-            Ok(claim) => relations.declare(claim),
+            Ok(claim) => match relations.uncardinal(&claim) {
+                Some(known) => refused.push((
+                    at,
+                    (
+                        Vec::new(),
+                        Error::Uncardinal(claim.form.to_string(), known.form.to_string()),
+                    ),
+                )),
+                None => relations.declare(claim),
+            },
             Err(refusal) => refused.push((at, refusal)),
         }
     }
@@ -493,14 +503,50 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     }
     // Every view is kept as a shape, its markup in its head.
     let mut kept = Vec::new();
+    let mut primitives = Vec::new();
+    let primitive = |tree: &Syntax| {
+        tree.applies() == Some("deduce")
+            && tree.operand().is_some_and(|operand| {
+                operand.items.is_empty() || matches!(operand.items.first(), Some(Syntax::Map(_)))
+            })
+    };
     for (at, tree) in trees.iter_mut().enumerate() {
         if refused.iter().any(|(held, _)| *held == at) {
             continue;
         }
+        // A rule about syntax is a template: what it matches is not read.
+        let template = tree.applies() == Some("rule")
+            && tree
+                .operand()
+                .and_then(|operand| operand.items.first())
+                .and_then(Syntax::applies)
+                .is_some_and(|word| matches!(word, "syntax" | "warning"));
         match super::view::shaped(tree) {
             Ok(Some(shaped)) => {
+                // The view's markup is in its head, each handler lowered;
+                // one anywhere in its premises is drawn by nothing.
+                let premises = shaped
+                    .operand()
+                    .map(|operand| operand.items[1..].to_vec())
+                    .unwrap_or_default();
+                if let Some(error) = premises.iter().find_map(super::expand::stray_handler) {
+                    refused.push((at, (Vec::new(), error)));
+                    continue;
+                }
                 *tree = shaped;
                 kept.push(at);
+            }
+            // A primitive `deduce` is the core form a view expands to:
+            // the events in the markup of its head are a view's, and are
+            // checked as a view's are, below.
+            Ok(None) if primitive(tree) => {
+                primitives.push(at);
+            }
+            Ok(None) if !template => {
+                // A handler is held only in a view's markup.
+                if let Some(error) = super::expand::stray_handler(tree) {
+                    refused.push((at, (Vec::new(), error)));
+                }
             }
             Ok(None) => {}
             Err(refusal) => refused.push((at, refusal)),
@@ -524,6 +570,14 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             continue;
         }
         if let Err(refusal) = super::view::commands(&trees[at], &written[at], relations) {
+            phased.refuse(at, &written[at], refusal);
+        }
+    }
+    for at in primitives {
+        if phased.refused.contains_key(&at) {
+            continue;
+        }
+        if let Err(refusal) = super::view::primitive_commands(&trees[at], relations) {
             phased.refuse(at, &written[at], refusal);
         }
     }

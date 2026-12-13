@@ -20,8 +20,9 @@
 //! # }
 //! ```
 //!
-//! Without it, a view whose head says `display: :ui`, or no display, is
-//! refused where it is defined, as `Error::Unchecked("ui")`.
+//! Without it, a view is refused where it is defined, as
+//! `Error::Unchecked("ui")`: a template is read under a policy or not at
+//! all.
 //!
 //! # What the page must not load
 //!
@@ -39,7 +40,10 @@
 //!     `@click`, `data-hx-on--click`.
 //! - **Refused as a handler:** a name whose first segment starts `on`,
 //!   or with a later segment `on` itself: `onclick`, Datastar's
-//!   `data-on-click`, htmx's `data-hx-on`.
+//!   `data-on-click`, htmx's `data-hx-on`. A view's handler, a send
+//!   under `:onclick`, is taken from the attributes as the element's
+//!   event before this rule reads them; what is left under such a name,
+//!   `:onclick "alert(1)"`, is script.
 //! - **Taken:** every other `data-…` name, since views write data in
 //!   them, and that includes names libraries read as code:
 //!   - Datastar's `data-text`, `data-show`, `data-bind`, `data-signals`,
@@ -60,12 +64,10 @@ use dialog_corpus::Value;
 use dialog_notation::Syntax;
 use dialog_notation::view::mount::{Edit, Holes, Path, RowKey, Step};
 use dialog_notation::view::places::{Lands, Places, Repeat};
-use dialog_notation::view::policy::UI;
 use dialog_notation::view::text as shown_as;
 use dialog_notation::view::{Attribute, Element, Input, Node, Piece};
 
 mod event;
-pub mod markup;
 pub mod policy;
 pub use event::{Binding, Command, Datum, Field, Fired, Property, Read, Refused, SendError};
 pub use policy::{Html, policies};
@@ -128,12 +130,6 @@ pub enum HtmlError {
         /// Where the repeat stands in it.
         at: Vec<usize>,
     },
-    /// A view read under another display's policy than `ui`'s.
-    #[error(
-        "a page draws a view read under the `ui` policy alone, and this one was read under \
-         {0:?}"
-    )]
-    Unchecked(BTreeSet<String>),
     /// The page refused an operation: what it said.
     #[error("the page refused: {0}")]
     Dom(String),
@@ -373,21 +369,10 @@ fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<HtmlNode, Html
 
 impl<H: HtmlHost> HtmlMount<H> {
     /// An empty mount of a view whose chains stand as `places` says: the
-    /// mount the edits come from was made with `places.chains()`. A view
-    /// any of whose templates was read under another display's policy
-    /// than `ui`, [`Html`]'s, is refused: a page draws only what its own
-    /// policy read.
+    /// mount the edits come from was made with `places.chains()`. Every
+    /// view is read under the `ui` policy, [`Html`]'s, where it is
+    /// defined, so a page draws only what its own policy read.
     pub fn new(host: H, places: Places) -> Result<Self, HtmlError> {
-        // A template read under another display's policy holds names the
-        // page's was never asked about: `[:script …]` under a terminal's.
-        let others: Vec<&String> = places
-            .displays()
-            .iter()
-            .filter(|display| display.as_str() != UI)
-            .collect();
-        if !others.is_empty() || places.displays().is_empty() {
-            return Err(HtmlError::Unchecked(places.displays().clone()));
-        }
         Ok(Self {
             host,
             places,

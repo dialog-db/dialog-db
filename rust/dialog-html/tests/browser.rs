@@ -15,7 +15,7 @@ use dialog_notation::view::mount::{
     Broadcast, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, Mount, RowKey,
 };
 use dialog_notation::view::places::{Places, Repeat};
-use dialog_notation::{Analyzer, Plan, Step, compile_with, parse};
+use dialog_notation::{Analyzer, Step, check};
 use wasm_bindgen::{JsCast as _, JsValue};
 use wasm_bindgen_test::wasm_bindgen_test;
 use web_sys::{Element, HtmlElement, HtmlInputElement, HtmlTextAreaElement};
@@ -25,48 +25,57 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
 /// Notebooks, each a section of its cards, a card an input of its
 /// title.
 const NOTEBOOKS: &str = r#"
-    (concept (notebook ?n name: ?name)
-      (xyz.notebook/name of: ?n is: ?name as: :text cardinality: :one))
-    (concept (card ?c notebook: ?n title: ?title)
-      (xyz.card/notebook of: ?c is: ?n as: :entity cardinality: :one)
-      (xyz.card/title of: ?c is: ?title as: :text cardinality: :one))
-    (query (card/item ?c notebook: ?n is: ?item)
-      (card ?c notebook: ?n title: ?title)
-      (view ?item [:li [:input {:name ?title}]]))
-    (query (notebook/cards ?n is: ?view)
-      (notebook ?n name: ?name)
-      (card/item _ notebook: ?n is: (distinct ?items))
-      (view ?view [:section [:h2 ?name] [:ul ?items]]))
-    (select (notebook/cards ?n is: ?view))"#;
+    (claim (:notebook/name text) :xyz.notebook/name)
+    (claim (:card/notebook entity) :xyz.card/notebook)
+    (claim (:card/title text) :xyz.card/title)
+    (claim (:card/item {:html any}) :xyz.card/item)
+    (claim (:notebook/cards {:html any}) :xyz.notebook/cards)
+    (view (?c :card/item {:html ?item})
+      (?c :card/title ?title)
+      (?item = [:li [:input {:name ?title}]]))
+    (view (?n :notebook/cards {:html ?view})
+      (?n :notebook/name ?name)
+      (?c :card/notebook ?n)
+      (?c :card/item {:html ?item})
+      (?view = [:section [:h2 ?name] [:ul ... #{?item}]]))"#;
+
+/// The select of the notebooks' sections.
+const SECTIONS: &str = "(select (?n :notebook/cards {:html ?view}))";
 
 fn failed(error: impl std::fmt::Display) -> JsValue {
     JsValue::from_str(&error.to_string())
 }
 
-fn plan() -> Result<Plan, JsValue> {
-    plan_of(NOTEBOOKS)
-}
-
-/// The plan of [`NOTEBOOKS`] with its card drawn as `card`, which may
+/// The places of [`NOTEBOOKS`] with its card drawn as `card`, which may
 /// say `?title`.
-fn plan_with(card: &str) -> Result<Plan, JsValue> {
-    plan_of(&NOTEBOOKS.replace("[:li [:input {:name ?title}]]", card))
+fn places_with(card: &str) -> Result<Places, JsValue> {
+    places_of(
+        &NOTEBOOKS.replace("[:li [:input {:name ?title}]]", card),
+        SECTIONS,
+    )
 }
 
-fn plan_of(source: &str) -> Result<Plan, JsValue> {
-    let analysis = Analyzer::new()
+/// The places of the view `select` selects, checked by `documents`.
+fn places_of(documents: &str, select: &str) -> Result<Places, JsValue> {
+    let mut analyzer = Analyzer::new()
         .map_err(failed)?
-        .with_policies(dialog_html::policies())
-        .analyze(&parse(source).map_err(failed)?);
-    for tree in &analysis.analyzed {
-        if let [Step::View(plan)] = compile_with(tree, &dialog_html::policies())
-            .map_err(failed)?
-            .as_slice()
-        {
-            return Ok((**plan).clone());
+        .with_policies(dialog_html::policies());
+    for text in [documents, select] {
+        let checked = check(&mut analyzer, text);
+        if let Some(refused) = checked.refusals().next() {
+            return Err(failed(format!(
+                "refused: {} {:?}",
+                refused.message, refused.path
+            )));
+        }
+        if let Some(subscription) = checked.steps().iter().find_map(|step| match step {
+            Step::Subscribed(subscription) => Some(subscription),
+            _ => None,
+        }) {
+            return Places::shaped(&subscription.shaped, &dialog_html::policies()).map_err(failed);
         }
     }
-    Err(failed(format!("no view: {:?}", analysis.diagnostics)))
+    Err(failed(format!("no view: {select}")))
 }
 
 fn key(name: &str) -> RowKey {
@@ -115,7 +124,7 @@ fn it_moves_an_input_without_move_before_and_gives_back_its_focus() -> Result<()
 /// `moveBefore` used or not, and check what the input kept; its focus
 /// is checked where `focus` says it is kept.
 fn moved(move_before: bool, focus: bool) -> Result<(), JsValue> {
-    let places = Places::of(&plan()?).map_err(failed)?;
+    let places = places_with("[:li [:input {:name ?title}]]")?;
     let [chain] = places.chains() else {
         return Err(failed(format!("one chain: {:?}", places.chains())));
     };
@@ -208,41 +217,15 @@ fn moved(move_before: bool, focus: bool) -> Result<(), JsValue> {
     Ok(())
 }
 
-/// Notebooks whose card is an input holding its title as its value.
-const VALUED: &str = r#"
-    (concept (notebook ?n name: ?name)
-      (xyz.notebook/name of: ?n is: ?name as: :text cardinality: :one))
-    (concept (card ?c notebook: ?n title: ?title)
-      (xyz.card/notebook of: ?c is: ?n as: :entity cardinality: :one)
-      (xyz.card/title of: ?c is: ?title as: :text cardinality: :one))
-    (query (card/item ?c notebook: ?n is: ?item)
-      (card ?c notebook: ?n title: ?title)
-      (view ?item [:li [:input {:value ?title}]]))
-    (query (notebook/cards ?n is: ?view)
-      (notebook ?n name: ?name)
-      (card/item _ notebook: ?n is: (distinct ?items))
-      (view ?view [:section [:h2 ?name] [:ul ?items]]))
-    (select (notebook/cards ?n is: ?view))"#;
+/// The card of [`NOTEBOOKS`] as an input holding its title as its value.
+const VALUED: &str = "[:li [:input {:value ?title}]]";
 
 /// A `value` the view sets reaches what an input shows, after someone
 /// typed into it, unless they are in it: then what they type stays, and
 /// the attribute takes the view's value.
 #[wasm_bindgen_test]
 fn it_sets_an_inputs_value_unless_someone_is_typing_in_it() -> Result<(), JsValue> {
-    let analysis = Analyzer::new()
-        .map_err(failed)?
-        .with_policies(dialog_html::policies())
-        .analyze(&parse(VALUED).map_err(failed)?);
-    let mut plan = None;
-    for tree in &analysis.analyzed {
-        if let [Step::View(found)] = compile_with(tree, &dialog_html::policies())
-            .map_err(failed)?
-            .as_slice()
-        {
-            plan = Some((**found).clone());
-        }
-    }
-    let places = Places::of(&plan.ok_or("a view")?).map_err(failed)?;
+    let places = places_with(VALUED)?;
     let [chain] = places.chains() else {
         return Err(failed(format!("one chain: {:?}", places.chains())));
     };
@@ -317,25 +300,99 @@ fn it_sets_an_inputs_value_unless_someone_is_typing_in_it() -> Result<(), JsValu
     Ok(())
 }
 
+/// A site's page reads the view of the document the site is at, `(?s
+/// :site/at ?d) (?d :doc/ui {:html ?ui})`. `?d` is determined by the site
+/// (`:site/at` is one a subject), so the page's root is one row a site
+/// (`design/views/differential-subscriptions.md` §3.1, "The root is one
+/// per subject: its identity is the subject"), and going to another
+/// document is a `set` of that row's holes, the same elements kept. What
+/// a person typed into an input of the document they left, and is still
+/// in, stays in the input now showing the other document: the hazard of
+/// that rule, kept here as it stands (a spec question of 2026-12-13).
+#[wasm_bindgen_test]
+fn it_keeps_what_was_typed_for_one_document_when_the_site_goes_to_another() -> Result<(), JsValue> {
+    let places = places_of(
+        r#"
+        (claim (:site/at entity) :xyz.site/at)
+        (claim (:doc/title text) :xyz.doc/title)
+        (claim (:doc/ui {:html any}) :xyz.doc/ui)
+        (claim (:site/page {:html any}) :xyz.site/page)
+        (view (?d :doc/ui {:html ?v})
+          (?d :doc/title ?t)
+          (?v = [:article [:input {:value ?t}]]))
+        (view (?s :site/page {:html ?p})
+          (?s :site/at ?d)
+          (?d :doc/ui {:html ?ui})
+          (?p = [:main ?ui]))"#,
+        "(select (?s :site/page {:html ?p}))",
+    )?;
+    let [chain] = places.chains() else {
+        return Err(failed(format!("one chain: {:?}", places.chains())));
+    };
+    let chain = chain.id.clone();
+    let page = places.get(&chain, 0).ok_or("the page")?.clone();
+    let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or("a document")?;
+    let root = document.create_element("div")?;
+    document.body().ok_or("a body")?.append_child(&root)?;
+    let host = BrowserHost::new(root.clone(), || {}).map_err(failed)?;
+    let mut html = HtmlMount::new(host, places).map_err(failed)?;
+    let edits = mount
+        .apply(vec![Broadcast::Snapshot(LevelSnapshot {
+            chain: chain.clone(),
+            generation: 0,
+            lineage: None,
+            rows: vec![row(&page, "site:1", "One", vec![])],
+        })])
+        .map_err(failed)?;
+    html.apply(&edits).map_err(failed)?;
+    let input: HtmlInputElement = root
+        .query_selector("input")?
+        .ok_or("the document's input")?
+        .dyn_into()?;
+    assert_eq!(input.value(), "One");
+    input.focus()?;
+    input.set_value("typed for One");
+
+    let holes: Holes = page
+        .holes
+        .iter()
+        .map(|hole| (hole.field.clone(), Some(Value::String("Two".into()))))
+        .collect();
+    let edits = mount
+        .apply(vec![Broadcast::Batch(LevelBatch {
+            chain: chain.clone(),
+            from: 0,
+            to: 1,
+            from_lineage: None,
+            lineage: None,
+            changes: vec![LevelChange::Changed {
+                parents: vec![],
+                key: key("site:1"),
+                holes,
+            }],
+        })])
+        .map_err(failed)?;
+    html.apply(&edits).map_err(failed)?;
+    let now: HtmlInputElement = root
+        .query_selector("input")?
+        .ok_or("the document's input")?
+        .dyn_into()?;
+    assert!(now.is_same_node(Some(&input)), "the same input, set");
+    assert_eq!(input.get_attribute("value").as_deref(), Some("Two"));
+    assert_eq!(input.value(), "typed for One", "what was typed stays");
+    root.remove();
+    Ok(())
+}
+
 /// An attribute the element or the page set on itself is its own: a Set
 /// of the view's attributes leaves it, as a custom element that marks
 /// itself keeps its mark when the view's title changes.
 #[wasm_bindgen_test]
 fn it_leaves_an_attribute_the_view_did_not_write() -> Result<(), JsValue> {
-    let analysis = Analyzer::new()
-        .map_err(failed)?
-        .with_policies(dialog_html::policies())
-        .analyze(&parse(VALUED).map_err(failed)?);
-    let mut plan = None;
-    for tree in &analysis.analyzed {
-        if let [Step::View(found)] = compile_with(tree, &dialog_html::policies())
-            .map_err(failed)?
-            .as_slice()
-        {
-            plan = Some((**found).clone());
-        }
-    }
-    let places = Places::of(&plan.ok_or("a view")?).map_err(failed)?;
+    let places = places_with(VALUED)?;
     let [chain] = places.chains() else {
         return Err(failed(format!("one chain: {:?}", places.chains())));
     };
@@ -409,20 +466,7 @@ fn it_leaves_an_attribute_the_view_did_not_write() -> Result<(), JsValue> {
 /// to a node no one sees.
 #[wasm_bindgen_test]
 fn it_refuses_to_edit_a_node_the_page_took_out() -> Result<(), JsValue> {
-    let analysis = Analyzer::new()
-        .map_err(failed)?
-        .with_policies(dialog_html::policies())
-        .analyze(&parse(VALUED).map_err(failed)?);
-    let mut plan = None;
-    for tree in &analysis.analyzed {
-        if let [Step::View(found)] = compile_with(tree, &dialog_html::policies())
-            .map_err(failed)?
-            .as_slice()
-        {
-            plan = Some((**found).clone());
-        }
-    }
-    let places = Places::of(&plan.ok_or("a view")?).map_err(failed)?;
+    let places = places_with(VALUED)?;
     let [chain] = places.chains() else {
         return Err(failed(format!("one chain: {:?}", places.chains())));
     };
@@ -487,23 +531,6 @@ fn it_refuses_to_edit_a_node_the_page_took_out() -> Result<(), JsValue> {
     Ok(())
 }
 
-/// The view of `source`'s `select`, and where each chain stands in it.
-fn places_of(source: &str) -> Result<Places, JsValue> {
-    let analysis = Analyzer::new()
-        .map_err(failed)?
-        .with_policies(dialog_html::policies())
-        .analyze(&parse(source).map_err(failed)?);
-    for tree in &analysis.analyzed {
-        if let [Step::View(found)] = compile_with(tree, &dialog_html::policies())
-            .map_err(failed)?
-            .as_slice()
-        {
-            return Places::of(found).map_err(failed);
-        }
-    }
-    Err(failed(format!("no view: {:?}", analysis.diagnostics)))
-}
-
 /// An empty element under the page's body, to mount on.
 fn mount_root() -> Result<(web_sys::Document, Element), JsValue> {
     let document = web_sys::window()
@@ -520,13 +547,12 @@ fn mount_root() -> Result<(web_sys::Document, Element), JsValue> {
 #[wasm_bindgen_test]
 fn it_draws_once_as_text_the_tree_the_page_draws() -> Result<(), JsValue> {
     const VOID: &str = r#"
-        (concept (note ?n text: ?text)
-          (xyz.note/text of: ?n is: ?text as: :text cardinality: :one))
-        (query (note/item ?n is: ?item)
-          (note ?n text: ?text)
-          (view ?item [:p ?text [:br] [:img {:src "/a.png" :alt ?text}] [:input {:value ?text}] "end"]))
-        (select (note/item ?n is: ?item))"#;
-    let places = places_of(VOID)?;
+        (claim (:note/text text) :xyz.note/text)
+        (claim (:note/item {:html any}) :xyz.note/item)
+        (view (?n :note/item {:html ?item})
+          (?n :note/text ?text)
+          (?item = [:p ?text [:br] [:img {:src "/a.png" :alt ?text}] [:input {:value ?text}] "end"]))"#;
+    let places = places_of(VOID, "(select (?n :note/item {:html ?item}))")?;
     let [chain] = places.chains() else {
         return Err(failed(format!("one chain: {:?}", places.chains())));
     };
@@ -574,13 +600,12 @@ fn it_ticks_and_unticks_a_box_as_the_view_says() -> Result<(), JsValue> {
 
 fn ticked(touched: bool) -> Result<(), JsValue> {
     const DONE: &str = r#"
-        (concept (todo ?t done: ?done)
-          (xyz.todo/done of: ?t is: ?done as: :boolean cardinality: :one))
-        (query (todo/item ?t is: ?item)
-          (todo ?t done: ?done)
-          (view ?item [:input {:type "checkbox" :checked ?done}]))
-        (select (todo/item ?t is: ?item))"#;
-    let places = places_of(DONE)?;
+        (claim (:todo/done boolean) :xyz.todo/done)
+        (claim (:todo/item {:html any}) :xyz.todo/item)
+        (view (?t :todo/item {:html ?item})
+          (?t :todo/done ?done)
+          (?item = [:input {:type "checkbox" :checked ?done}]))"#;
+    let places = places_of(DONE, "(select (?t :todo/item {:html ?item}))")?;
     let [chain] = places.chains() else {
         return Err(failed(format!("one chain: {:?}", places.chains())));
     };
@@ -659,7 +684,7 @@ fn move_card(
     move_before: bool,
     touch: impl FnOnce(&Element) -> Result<(), JsValue>,
 ) -> Result<Element, JsValue> {
-    let places = Places::of(&plan_with(card)?).map_err(failed)?;
+    let places = places_with(card)?;
     let [chain] = places.chains() else {
         return Err(failed(format!("one chain: {:?}", places.chains())));
     };
@@ -860,20 +885,15 @@ fn it_moves_a_focused_button_keeping_its_focus() -> Result<(), JsValue> {
 /// A card whose button rates it, as `tests/events.rs` draws it.
 #[cfg(feature = "wire")]
 const RATED: &str = r#"
-    (concept (card ?c title: ?title)
-      (xyz.card/title of: ?c is: ?title as: :text cardinality: :one))
-    (concept (card/rate card: ?c title: ?t stars: ?s said: ?x)
-      (xyz.card.rate/card of: ?r is: ?c as: :entity in: :channel cardinality: :one)
-      (xyz.card.rate/title of: ?r is: ?t as: :text in: :channel cardinality: :one)
-      (xyz.card.rate/stars of: ?r is: ?s as: :natural in: :channel cardinality: :one)
-      (xyz.card.rate/said of: ?r is: ?x as: :text in: :channel cardinality: :one))
-    (query (card/item ?c is: ?item)
-      (card ?c title: ?title)
-      (view ?item
-        [:button {:title ?title
-                  :on/click (card/rate card: ?c title: ?title stars: 3 said: .target.value)}
-          ?title]))
-    (select (card/item ?c is: ?item))"#;
+    (claim (:card/title text) :xyz.card/title)
+    (claim (:card/item {:html any}) :xyz.card/item)
+    (command (:card/rate {:card entity :title text :stars natural :said text}) :xyz.card/rate)
+    (view (?c :card/item {:html ?item})
+      (?c :card/title ?title)
+      (?item = [:button {:title ?title
+                         :onclick (:card/rate {:card ?c :title ?title :stars 3
+                                               :said .target.value})}
+                 ?title]))"#;
 
 /// One click on a page builds the command a page across a wire builds
 /// from the same read: the in-page host and the wire host share the
@@ -905,7 +925,7 @@ fn it_builds_the_same_command_from_a_click_in_the_page_and_across_a_wire() -> Re
             }],
         })])
     };
-    let places = Places::of(&plan_of(RATED)?).map_err(failed)?;
+    let places = places_of(RATED, "(select (?c :card/item {:html ?item}))")?;
 
     let document = web_sys::window()
         .and_then(|window| window.document())

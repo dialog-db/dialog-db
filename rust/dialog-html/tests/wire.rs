@@ -16,25 +16,26 @@ use dialog_notation::view::mount::{
     Broadcast, Frame, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, Mount, RowKey,
 };
 use dialog_notation::view::places::{Places, Repeat};
-use dialog_notation::{Analyzer, Plan, Step, compile_with, parse};
+use dialog_notation::{Analyzer, Step, check};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+/// Notebooks, each a section of its cards, a card an item of its title.
 const NOTEBOOKS: &str = r#"
-    (concept (notebook ?n name: ?name)
-      (xyz.notebook/name of: ?n is: ?name as: :text cardinality: :one))
-    (concept (card ?c notebook: ?n title: ?title)
-      (xyz.card/notebook of: ?c is: ?n as: :entity cardinality: :one)
-      (xyz.card/title of: ?c is: ?title as: :text cardinality: :one))
-    (query (card/item ?c notebook: ?n is: ?item)
-      (card ?c notebook: ?n title: ?title)
-      (view ?item [:li {:title ?title} ?title]))
-    (query (notebook/cards ?n is: ?view)
-      (notebook ?n name: ?name)
-      (card/item _ notebook: ?n is: (distinct ?items))
-      (view ?view [:section [:h2 ?name] [:ul ?items]]))
-    (select (notebook/cards ?n is: ?view))"#;
+    (claim (:notebook/name text) :xyz.notebook/name)
+    (claim (:card/notebook entity) :xyz.card/notebook)
+    (claim (:card/title text) :xyz.card/title)
+    (claim (:card/item {:html any}) :xyz.card/item)
+    (claim (:notebook/cards {:html any}) :xyz.notebook/cards)
+    (view (?c :card/item {:html ?item})
+      (?c :card/title ?title)
+      (?item = [:li {:title ?title} ?title]))
+    (view (?n :notebook/cards {:html ?view})
+      (?n :notebook/name ?name)
+      (?c :card/notebook ?n)
+      (?c :card/item {:html ?item})
+      (?view = [:section [:h2 ?name] [:ul ... #{?item}]]))"#;
 
 /// A page: nodes by index, each with its children in order.
 #[derive(Default)]
@@ -179,13 +180,22 @@ impl Applier {
     }
 }
 
-fn plan() -> Result<Plan> {
-    let analysis = Analyzer::new()?
-        .with_policies(dialog_html::policies())
-        .analyze(&parse(NOTEBOOKS)?);
-    for tree in &analysis.analyzed {
-        if let [Step::View(plan)] = compile_with(tree, &dialog_html::policies())?.as_slice() {
-            return Ok((**plan).clone());
+/// The places of the view `select` selects, checked by `documents`.
+fn places(documents: &str, select: &str) -> Result<Places> {
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    for text in [documents, select] {
+        let checked = check(&mut analyzer, text);
+        if let Some(refused) = checked.refusals().next() {
+            anyhow::bail!("refused: {} {:?}", refused.message, refused.path);
+        }
+        if let Some(subscription) = checked.steps().iter().find_map(|step| match step {
+            Step::Subscribed(subscription) => Some(subscription),
+            _ => None,
+        }) {
+            return Ok(Places::shaped(
+                &subscription.shaped,
+                &dialog_html::policies(),
+            )?);
         }
     }
     Err(anyhow::anyhow!("no view"))
@@ -212,7 +222,7 @@ fn row(repeat: &Repeat, name: &str, text: &str, children: Vec<LevelRow>) -> Leve
 /// gives one page; a removal's ids are all forgotten.
 #[dialog_common::test]
 fn it_draws_through_the_wire_the_page_it_draws_directly() -> Result<()> {
-    let places = Places::of(&plan()?)?;
+    let places = places(NOTEBOOKS, "(select (?n :notebook/cards {:html ?view}))")?;
     let [chain] = places.chains() else {
         anyhow::bail!("one chain: {:?}", places.chains());
     };
@@ -346,22 +356,12 @@ fn count(page: &Page, nodes: &[usize]) -> usize {
 #[dialog_common::test]
 fn it_sends_an_attribute_that_is_not_there_as_none() -> Result<()> {
     const DONE: &str = r#"
-        (concept (todo ?t done: ?done)
-          (xyz.todo/done of: ?t is: ?done as: :boolean cardinality: :one))
-        (query (todo/item ?t is: ?item)
-          (todo ?t done: ?done)
-          (view ?item [:input {:type "checkbox" :checked ?done :aria-checked ?done}]))
-        (select (todo/item ?t is: ?item))"#;
-    let analysis = Analyzer::new()?
-        .with_policies(dialog_html::policies())
-        .analyze(&parse(DONE)?);
-    let mut found = None;
-    for tree in &analysis.analyzed {
-        if let [Step::View(plan)] = compile_with(tree, &dialog_html::policies())?.as_slice() {
-            found = Some((**plan).clone());
-        }
-    }
-    let places = Places::of(&found.ok_or_else(|| anyhow::anyhow!("no view"))?)?;
+        (claim (:todo/done boolean) :xyz.todo/done)
+        (claim (:todo/item {:html any}) :xyz.todo/item)
+        (view (?t :todo/item {:html ?item})
+          (?t :todo/done ?done)
+          (?item = [:input {:type "checkbox" :checked ?done :aria-checked ?done}]))"#;
+    let places = places(DONE, "(select (?t :todo/item {:html ?item}))")?;
     let [chain] = places.chains() else {
         anyhow::bail!("one chain: {:?}", places.chains());
     };

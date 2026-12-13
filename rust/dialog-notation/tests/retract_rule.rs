@@ -15,7 +15,7 @@ use anyhow::Result;
 use dialog_corpus::{Entity, Value};
 use dialog_notation::apply::Writer;
 use dialog_notation::live::Live;
-use dialog_notation::{Analyzer, Answer, ApplyError, Did, Step, apply, check, compile_with, parse};
+use dialog_notation::{Analyzer, ApplyError, Did, Step, apply, check, compile, parse};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 
@@ -49,7 +49,7 @@ async fn submit<E: Writer>(
     let applied = apply(branch, &checked, operator).await?;
     let mut rows = Vec::new();
     for form in applied.answers.forms {
-        if let Ok(Answer::Rows(answered)) = form.answered {
+        if let Ok(answered) = form.answered {
             rows.extend(answered.iter().map(ToString::to_string));
         }
     }
@@ -314,14 +314,9 @@ async fn it_moves_a_standing_selection_over_a_retracted_rule() -> Result<()> {
     let selection = analysis
         .analyzed
         .iter()
-        .find_map(|tree| {
-            match compile_with(tree, &dialog_html::policies())
-                .ok()?
-                .as_slice()
-            {
-                [Step::Select(selection)] => Some((**selection).clone()),
-                _ => None,
-            }
+        .find_map(|tree| match compile(tree).ok()?.as_slice() {
+            [Step::Select(selection)] => Some((**selection).clone()),
+            _ => None,
         })
         .ok_or_else(|| {
             anyhow::anyhow!(
@@ -330,8 +325,7 @@ async fn it_moves_a_standing_selection_over_a_retracted_rule() -> Result<()> {
                 analysis
                     .analyzed
                     .iter()
-                    .map(|tree| compile_with(tree, &dialog_html::policies())
-                        .map(|steps| steps.len()))
+                    .map(|tree| compile(tree).map(|steps| steps.len()))
                     .collect::<Vec<_>>()
             )
         })?;
@@ -444,14 +438,9 @@ async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
         .analyze(&parse(&format!("{CONCEPTS}\n{DEDUCE}"))?)
         .analyzed
         .iter()
-        .find_map(|tree| {
-            match compile_with(tree, &dialog_html::policies())
-                .ok()?
-                .as_slice()
-            {
-                [Step::Deduce(rule)] => Some((**rule).clone()),
-                _ => None,
-            }
+        .find_map(|tree| match compile(tree).ok()?.as_slice() {
+            [Step::Deduce(rule)] => Some((**rule).clone()),
+            _ => None,
         })
         .ok_or_else(|| anyhow::anyhow!("no deductive rule"))?;
     assert_eq!(compiled.this().to_string(), rule);

@@ -55,7 +55,6 @@ use dialog_repository::{Branch, CommitError, Revision, StackTransaction, Transac
 use crate::live::gather;
 use crate::live::{Live, LiveError, Reader};
 use crate::store::{LeftOut, Read, Rows};
-use crate::view::tree::Rendered;
 use crate::written::Segment;
 use crate::{Checked, Diagnostic, Error, Step, Syntax};
 
@@ -350,7 +349,7 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
                 ));
                 transaction.assert(Transient(concept.clone()))
             }
-            Step::Query(_) | Step::Select(_) | Step::View(_) | Step::Subscribed(_) => {
+            Step::Query(_) | Step::Select(_) | Step::Subscribed(_) => {
                 did.push(Did::Asked);
                 transaction
             }
@@ -460,19 +459,10 @@ pub struct FormAnswer {
     pub form: usize,
     /// Its answer, or why it has none: its own, whatever the other
     /// forms answer.
-    pub answered: Result<Answer, LiveError>,
+    pub answered: Result<Vec<Syntax>, LiveError>,
     /// What its reads left out, each once: it may answer fewer rows than
     /// the store holds.
     pub left_out: Vec<LeftOut>,
-}
-
-/// What a form that asks answers.
-#[derive(Debug, Clone)]
-pub enum Answer {
-    /// A query's rows or a select's answers.
-    Rows(Vec<Syntax>),
-    /// A view, rendered once.
-    Rendered(Vec<Rendered>),
 }
 
 /// The answers to the queries, selects and views of `checked`, form by
@@ -497,7 +487,7 @@ where
         let no_names = BTreeMap::new();
         let (answered, left_out, names) = match step {
             Step::Query(query) => match rows(store, query, env).await {
-                Ok(read) => (Ok(Answer::Rows(read.rows)), read.left_out, &query.names),
+                Ok(read) => (Ok(read.rows), read.left_out, &query.names),
                 Err(error) => (Err(error), Vec::new(), &query.names),
             },
             Step::Select(selection) => {
@@ -506,18 +496,12 @@ where
                     .first()
                     .map_or(&no_names, |query| &query.names);
                 match live.selected(selection, env).await {
-                    Ok(read) => (Ok(Answer::Rows(read.rows)), read.left_out, names),
+                    Ok(read) => (Ok(read.rows), read.left_out, names),
                     Err(error) => (Err(error), Vec::new(), names),
                 }
             }
             Step::Subscribed(subscription) => match subscription.answer(&live, env).await {
-                Ok(rows) => (Ok(Answer::Rows(rows)), Vec::new(), &no_names),
-                Err(error) => (Err(error), Vec::new(), &no_names),
-            },
-            Step::View(plan) => match live.rendered(plan, plan.given.as_ref(), env).await {
-                Ok((rendered, left_out)) => {
-                    (Ok(Answer::Rendered(vec![rendered])), left_out, &no_names)
-                }
+                Ok(rows) => (Ok(rows), Vec::new(), &no_names),
                 Err(error) => (Err(error), Vec::new(), &no_names),
             },
             _ => continue,
@@ -539,19 +523,14 @@ where
             Some(last) if last.form == *at => {
                 gather(&mut last.left_out, left_out);
                 last.answered = match (
-                    std::mem::replace(&mut last.answered, Ok(Answer::Rows(Vec::new()))),
+                    std::mem::replace(&mut last.answered, Ok(Vec::new())),
                     answered,
                 ) {
-                    (Ok(Answer::Rows(mut before)), Ok(Answer::Rows(more))) => {
+                    (Ok(mut before), Ok(more)) => {
                         before.extend(more);
-                        Ok(Answer::Rows(before))
-                    }
-                    (Ok(Answer::Rendered(mut before)), Ok(Answer::Rendered(more))) => {
-                        before.extend(more);
-                        Ok(Answer::Rendered(before))
+                        Ok(before)
                     }
                     (Err(error), _) | (Ok(_), Err(error)) => Err(error),
-                    (Ok(before), Ok(_)) => Ok(before),
                 };
             }
             _ => answers.forms.push(FormAnswer {

@@ -127,14 +127,14 @@ pub enum ShapeError {
     Malformed(String),
     /// A value the root shows that its subject does not determine: one
     /// subject would have several. The message names only what a head
-    /// accepts and runs: a concept electing by `(max ?x)` or `(min ?x)`,
-    /// a read of a relation holding one value, a repeat.
+    /// accepts and runs: a read electing by `(max ?x)` or `(min ?x)` where
+    /// ?x is read, a concept electing so in its head, a read of a relation
+    /// holding one value, a row of a spread.
     #[error(
         "the relation holds one value a subject, and ?{0} can take several for one subject: \
-         elect the greatest or the least in a concept's head, `(max ?{0})` or `(min ?{0})`, \
-         and read that concept; read ?{0} \
-         of a relation that holds one value a subject; or show each as a row of a spread, \
-         `[... #{{?{0}}}]`"
+         elect the greatest or the least where ?{0} is read, `(max ?{0})` or `(min ?{0})` in \
+         its place, or in a concept's head, and read that concept; read ?{0} of a relation \
+         that holds one value a subject; or show each as a row of a spread, `[... #{{?{0}}}]`"
     )]
     Undetermined(String),
     /// A spread in a view's markup whose row is no element, the spread
@@ -246,6 +246,20 @@ pub enum ShapeError {
     /// A view's markup that the renderer's policy refuses.
     #[error("{0}")]
     Template(String),
+    /// A repeat in a view's value whose rows stand where no element of
+    /// the markup does: a repeat of text or of entities placed in the
+    /// markup, the whole of a read put there, or a repeat outside the
+    /// view's `:html`. A page places a row as an element.
+    #[error(
+        "{repeat} stands in the view's value where no element of its markup does: a page draws \
+         each row of a spread as an element, so spread an element inside the markup, `[:ul ... \
+         #{{[:li ?title]}}]`, or the markup of a view the rule reads, `[:ul ... #{{?item}}]`; the \
+         whole of a read put in markup is no element"
+    )]
+    Unplaced {
+        /// The repeat.
+        repeat: String,
+    },
     /// A second rule of one document that keeps a relation as a shape.
     #[error(
         "{relation} is kept as a shape by two rules of one document: one rule defines a value \
@@ -280,6 +294,9 @@ impl ShapeError {
                 premise: say(&premise),
                 relation,
             },
+            ShapeError::Unplaced { repeat } => ShapeError::Unplaced {
+                repeat: say(&repeat),
+            },
             // A variable and a relation are shown as they are.
             other @ (ShapeError::Unbound(_)
             | ShapeError::Unlowered(_)
@@ -313,6 +330,9 @@ fn unplaceable(markup: &Syntax) -> Option<ShapeError> {
             .iter()
             .chain(operand.terms.values())
             .find_map(unplaceable),
+        // A vector of rows, the whole of a read placed in markup, is no
+        // element: the lay-out refuses it, `Unplaced`, naming what it is.
+        Syntax::Tuple(items) if items.first().is_some_and(is_repeat) => None,
         Syntax::Tuple(items) => items.iter().enumerate().find_map(|(at, item)| match item {
             Syntax::Reference(name) if name == crate::pattern::REST => {
                 let next = items
@@ -326,6 +346,21 @@ fn unplaceable(markup: &Syntax) -> Option<ShapeError> {
             _ => unplaceable(item),
         }),
         Syntax::Map(entries) => entries.iter().find_map(|(_, value)| unplaceable(value)),
+        _ => None,
+    }
+}
+
+/// The spread of the first vector of rows `markup` holds where an
+/// element or text would stand, the whole of a read put in markup,
+/// `[:ul ?all]` of a concept's `{:all [... #{?t}]}`: a page draws a row as
+/// an element, and a vector of rows is neither.
+fn whole_read(markup: &Syntax) -> Option<String> {
+    match markup {
+        Syntax::Tuple(items) if items.first().is_some_and(is_repeat) => {
+            Some(spread::said(&items[0]))
+        }
+        Syntax::Tuple(items) => items.iter().find_map(whole_read),
+        _ if is_repeat(markup) => spread::parts(markup).and_then(|(row, _)| whole_read(row)),
         _ => None,
     }
 }
@@ -394,6 +429,428 @@ pub fn unrepeated(tree: &Syntax) -> Syntax {
             entries
                 .iter()
                 .map(|(key, value)| (unrepeated(key), unrepeated(value)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// `value` and `premises` with each element that mentions a variable
+/// only an optional read binds drawn once where it has a value and not
+/// at all where it has none, as one that mentions a field of
+/// cardinality many is drawn once a value (the maintainer, 2026-12-03,
+/// `design/macros/gaps.md` rows 8 and 63). The outermost element of its
+/// layer that mentions the variable is repeated, `[:li ?name (...
+/// [:small ?note])]`, and the read made required, so the repeat has a
+/// row where the field has a value and none where it has none. Where the
+/// layer's own element mentions it, in its text or an attribute, the
+/// read is made required alone: that layer has no row without it, and
+/// nothing in it is repeated. Where a handler of the layer sends the
+/// field as well, the read stays optional, so the handler sends the
+/// command without the field where it is absent (a required field so
+/// sent is refused, `Error::Unfilled`), and the repeated element reads
+/// it again, required, under a name of its own: only that element is
+/// left out. A variable another premise reads too, or that only a
+/// handler sends, is left as it is.
+pub(crate) fn elided(value: &Syntax, mut premises: Vec<Syntax>) -> (Syntax, Vec<Syntax>) {
+    let mut value = value.clone();
+    for at in 0..premises.len() {
+        if let Some((label, key, variable)) = optional_member(&premises[at]) {
+            let elsewhere = premises
+                .iter()
+                .enumerate()
+                .any(|(other, premise)| other != at && names(premise).contains(&variable));
+            if elsewhere || !mentions(&value, &variable) {
+                continue;
+            }
+            // The record is read for its other members too, so the read
+            // stays as written, the member optional, and the layer keeps
+            // its row where the member is absent. The element that shows
+            // the member reads the record again, the member required and
+            // under a name of its own, so it alone is left out.
+            let renamed = BTreeMap::from([(
+                variable.clone(),
+                Syntax::Variable(crate::syntax::tagged(&variable, "shown")),
+            )]);
+            if let (shown, Some(Touched::Repeated)) = lifted(&value, &variable, true, &renamed) {
+                value = shown;
+                let read = with_member(&premises[at], &label, &key, |member| {
+                    filled(member, &renamed)
+                });
+                premises.push(read);
+                continue;
+            }
+            // The layer's own element shows it: it has no row without it.
+            let (shown, touched) = lifted(&value, &variable, true, &BTreeMap::new());
+            if touched.is_none() {
+                continue;
+            }
+            value = shown;
+            premises[at] = with_member(&premises[at], &label, &key, Syntax::clone);
+            continue;
+        }
+        let Some((label, variable)) = optional_read(&premises[at]) else {
+            continue;
+        };
+        let elsewhere = premises
+            .iter()
+            .enumerate()
+            .any(|(other, premise)| other != at && names(premise).contains(&variable));
+        if elsewhere || !mentions(&value, &variable) {
+            continue;
+        }
+        // A handler that sends the field too sends it absent where it is:
+        // the read stays optional for the row the handler is in, and the
+        // element that shows the field reads it again, required, under a
+        // name of its own, so it alone is left out where the field is.
+        let renamed = BTreeMap::from([(
+            variable.clone(),
+            Syntax::Variable(crate::syntax::tagged(&variable, "shown")),
+        )]);
+        if sends(&value, &variable)
+            && let (shown, Some(Touched::Repeated)) = lifted(&value, &variable, true, &renamed)
+        {
+            value = shown;
+            if let Syntax::Application(_, operand) = &premises[at]
+                && let Some(Syntax::Application(_, wrapper)) = operand.terms.get(&label)
+                && let [inner] = wrapper.items.as_slice()
+            {
+                let mut read = premises[at].clone();
+                if let Syntax::Application(_, operand) = &mut read {
+                    operand.terms.insert(label, filled(inner, &renamed));
+                }
+                premises.push(read);
+            }
+            continue;
+        }
+        let (shown, touched) = lifted(&value, &variable, true, &BTreeMap::new());
+        if touched.is_none() {
+            continue;
+        }
+        value = shown;
+        if let Syntax::Application(_, operand) = &mut premises[at]
+            && let Some(Syntax::Application(_, wrapper)) = operand.terms.get(&label).cloned()
+            && let [inner] = wrapper.items.as_slice()
+        {
+            operand.terms.insert(label, inner.clone());
+        }
+    }
+    (value, premises)
+}
+
+/// The field and the variable of `premise` where it reads one field
+/// optional, `(r ?x field: (:optional (:one (:text ?v))))`.
+fn optional_read(premise: &Syntax) -> Option<(String, String)> {
+    let Syntax::Application(_, operand) = premise else {
+        return None;
+    };
+    operand.terms.iter().find_map(|(label, term)| match term {
+        Syntax::Application(operator, wrapper)
+            if operator.as_label() == Some("optional") && wrapper.items.len() == 1 =>
+        {
+            match names(&wrapper.items[0]).as_slice() {
+                [variable] => Some((label.clone(), variable.clone())),
+                _ => None,
+            }
+        }
+        _ => None,
+    })
+}
+
+/// The field, the member and the variable of `premise` where it reads a
+/// record whose member is optional, `(r ?x card: (:one {:title (:text
+/// ?t) :due (option (:text ?d)) ... _}))`.
+fn optional_member(premise: &Syntax) -> Option<(String, Syntax, String)> {
+    let Syntax::Application(_, operand) = premise else {
+        return None;
+    };
+    operand.terms.iter().find_map(|(label, term)| {
+        let record = record_of(term)?;
+        let Syntax::Map(entries) = record else {
+            return None;
+        };
+        entries.iter().find_map(|(key, member)| {
+            let inner = crate::phase::option(member)?;
+            match names(inner).as_slice() {
+                [variable] => Some((label.clone(), key.clone(), variable.clone())),
+                _ => None,
+            }
+        })
+    })
+}
+
+/// The record a field's term reads, under the wrappers a read puts
+/// around it, `(:one {…})`.
+fn record_of(term: &Syntax) -> Option<&Syntax> {
+    match term {
+        Syntax::Map(_) => Some(term),
+        Syntax::Application(_, wrapper) if wrapper.items.len() == 1 && wrapper.terms.is_empty() => {
+            record_of(&wrapper.items[0])
+        }
+        _ => None,
+    }
+}
+
+/// `premise` with the member `key` of the record its field `label` reads
+/// made required: its value `(option X)` given to `member`, which gives
+/// what stands there instead. The other members are read as written.
+fn with_member(
+    premise: &Syntax,
+    label: &str,
+    key: &Syntax,
+    member: impl Fn(&Syntax) -> Syntax,
+) -> Syntax {
+    fn rewrite(term: &Syntax, key: &Syntax, member: &dyn Fn(&Syntax) -> Syntax) -> Syntax {
+        match term {
+            Syntax::Map(entries) => Syntax::Map(
+                entries
+                    .iter()
+                    .map(
+                        |(at, value)| match (at == key, crate::phase::option(value)) {
+                            (true, Some(inner)) => (at.clone(), member(inner)),
+                            _ => (at.clone(), value.clone()),
+                        },
+                    )
+                    .collect(),
+            ),
+            Syntax::Application(operator, wrapper) => {
+                let mut wrapper = wrapper.clone();
+                wrapper.items = wrapper
+                    .items
+                    .iter()
+                    .map(|item| rewrite(item, key, member))
+                    .collect();
+                Syntax::Application(operator.clone(), wrapper)
+            }
+            other => other.clone(),
+        }
+    }
+    let mut read = premise.clone();
+    if let Syntax::Application(_, operand) = &mut read
+        && let Some(term) = operand.terms.get(label).cloned()
+    {
+        operand
+            .terms
+            .insert(label.to_string(), rewrite(&term, key, &member));
+    }
+    read
+}
+
+/// Whether `tree` shows `variable`, a handler's fields left out: what a
+/// handler sends is no part of what an element shows.
+fn mentions(tree: &Syntax, variable: &str) -> bool {
+    match tree {
+        Syntax::Variable(name) => name == variable,
+        Syntax::Tuple(items) => items.iter().any(|item| mentions(item, variable)),
+        Syntax::Map(entries) => entries.iter().any(|(key, entry)| {
+            !matches!(key, Syntax::Reference(name) if name.starts_with("on/"))
+                && mentions(entry, variable)
+        }),
+        Syntax::Application(operator, operand) => {
+            mentions(operator, variable)
+                || operand.items.iter().any(|item| mentions(item, variable))
+                || operand.terms.values().any(|term| mentions(term, variable))
+        }
+        _ => false,
+    }
+}
+
+/// `tree`, the top of a layer where `top`, with the outermost element
+/// in it that mentions `variable` repeated, and whether an element
+/// mentions it: one repeated, or the layer's own element, which then has
+/// no row without it. A repeat's row is the top of a layer of its own; a
+/// record's entries, and an element's attributes and text, are its
+/// layer's. A record that is no element, `{:title ?t :note ?n}`, holds
+/// an absent field absent.
+fn lifted(
+    tree: &Syntax,
+    variable: &str,
+    top: bool,
+    renamed: &BTreeMap<String, Syntax>,
+) -> (Syntax, Option<Touched>) {
+    match tree {
+        Syntax::Tuple(items) if top => {
+            // The layer's own element shows it, in its text or an
+            // attribute: the layer has no row without it, and nothing in
+            // it is repeated.
+            let own = items.iter().enumerate().any(|(index, item)| {
+                index > 0 && !matches!(item, Syntax::Tuple(_)) && !is_repeat(item) && {
+                    mentions(item, variable)
+                }
+            });
+            if own {
+                return (tree.clone(), Some(Touched::Own));
+            }
+            let mut touched = None;
+            let items = items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| match item {
+                    Syntax::Tuple(_) if index > 0 && mentions(item, variable) => {
+                        touched = Touched::most(touched, Touched::Repeated);
+                        Syntax::Application(
+                            Box::new(Syntax::Reference(spread::ROWS.into())),
+                            Parameters {
+                                items: vec![filled(item, renamed)],
+                                terms: Default::default(),
+                            },
+                        )
+                    }
+                    other => {
+                        let (lifted, inner) = lifted(other, variable, false, renamed);
+                        if let Some(inner) = inner {
+                            touched = Touched::most(touched, inner);
+                        }
+                        lifted
+                    }
+                })
+                .collect();
+            (Syntax::Tuple(items), touched)
+        }
+        Syntax::Map(entries) => {
+            let mut touched = None;
+            let entries = entries
+                .iter()
+                .map(|(key, entry)| {
+                    let (lifted, inner) = lifted(entry, variable, top, renamed);
+                    if let Some(inner) = inner {
+                        touched = Touched::most(touched, inner);
+                    }
+                    (key.clone(), lifted)
+                })
+                .collect();
+            (Syntax::Map(entries), touched)
+        }
+        Syntax::Application(operator, operand) if is_repeat(tree) => {
+            let mut touched = None;
+            let items = operand
+                .items
+                .iter()
+                .map(|item| {
+                    let (lifted, inner) = lifted(item, variable, true, renamed);
+                    if let Some(inner) = inner {
+                        touched = Touched::most(touched, inner);
+                    }
+                    lifted
+                })
+                .collect();
+            (
+                Syntax::Application(
+                    operator.clone(),
+                    Parameters {
+                        items,
+                        terms: operand.terms.clone(),
+                    },
+                ),
+                touched,
+            )
+        }
+        other => (other.clone(), None),
+    }
+}
+
+/// How [`lifted`] met a variable an element shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Touched {
+    /// An element in a layer was repeated, once where it has a value.
+    Repeated,
+    /// A layer's own element shows it: the layer has no row without it.
+    Own,
+}
+
+impl Touched {
+    /// The more binding of `so_far` and `now`: a layer's own element
+    /// over a repeated one.
+    fn most(so_far: Option<Touched>, now: Touched) -> Option<Touched> {
+        Some(so_far.map_or(now, |so_far| so_far.max(now)))
+    }
+}
+
+/// Whether a handler in `tree`, an `on/<kind>` event, sends `variable`.
+fn sends(tree: &Syntax, variable: &str) -> bool {
+    match tree {
+        Syntax::Tuple(items) => items.iter().any(|item| sends(item, variable)),
+        Syntax::Map(entries) => entries.iter().any(|(key, entry)| {
+            match key {
+                Syntax::Reference(name) if name.starts_with("on/") => {
+                    names(entry).iter().any(|name| name == variable)
+                }
+                _ => false,
+            }
+        } || sends(entry, variable)),
+        Syntax::Application(_, operand) => operand
+            .items
+            .iter()
+            .chain(operand.terms.values())
+            .any(|item| sends(item, variable)),
+        _ => false,
+    }
+}
+
+/// `value` with each handler in it, kept as the event of a template,
+/// `:on/change (todo/rename! item: ?t title: .target.value)`, as an
+/// author writes it, `:onchange (:todo/rename! {:item ?t :title
+/// .target.value})`: what a select of a view answers, in the one form a
+/// handler is written in.
+pub fn as_written(value: &Syntax) -> Syntax {
+    match value {
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, entry)| match key {
+                    Syntax::Reference(name) if name.starts_with("on/") => (
+                        Syntax::Reference(format!("on{}", &name[3..])),
+                        authored(entry),
+                    ),
+                    _ => (key.clone(), as_written(entry)),
+                })
+                .collect(),
+        ),
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(as_written).collect()),
+        Syntax::Application(operator, operand) => Syntax::Application(
+            operator.clone(),
+            Parameters {
+                items: operand.items.iter().map(as_written).collect(),
+                terms: operand
+                    .terms
+                    .iter()
+                    .map(|(term, value)| (term.clone(), as_written(value)))
+                    .collect(),
+            },
+        ),
+        other => other.clone(),
+    }
+}
+
+/// A handler's event, `(todo/rename! item: ?t title: .target.value)`
+/// or the options map holding it under `:assert`, as an author writes
+/// it: `(:todo/rename! {:item ?t :title .target.value})`. What the
+/// lowering of a view's handler (`phase::view`) wrote, undone.
+fn authored(event: &Syntax) -> Syntax {
+    match event {
+        Syntax::Application(command, operand) if operand.items.is_empty() => {
+            let name = match &**command {
+                Syntax::Reference(name) => Some(name.as_str()),
+                other => other.as_label(),
+            };
+            // A field whose value is absent, an optional read with no
+            // value in the row, is sent absent, and so left out.
+            let mut operand = operand.clone();
+            operand
+                .terms
+                .retain(|_, value| !matches!(value, Syntax::Blank));
+            match name {
+                Some(name) => Syntax::Application(Box::new(crate::phase::keyword(name)), operand),
+                None => event.clone(),
+            }
+        }
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, entry)| match crate::phase::member(key) {
+                    Some("assert") => (key.clone(), authored(entry)),
+                    _ => (key.clone(), entry.clone()),
+                })
                 .collect(),
         ),
         other => other.clone(),
@@ -674,8 +1131,13 @@ impl Shaped {
         let Syntax::Map(entries) = &self.value else {
             return Ok(());
         };
+        let mut html = false;
         for (key, markup) in entries {
             if matches!(key, Syntax::Reference(name) if name == "html") {
+                html = true;
+                if let Some(repeat) = whole_read(markup) {
+                    return Err(ShapeError::Unplaced { repeat }.into());
+                }
                 if let Some(refused) = unplaceable(markup) {
                     return Err(refused.into());
                 }
@@ -683,6 +1145,27 @@ impl Shaped {
                 super::template(&unrepeated(markup), super::policy::UI, policies)
                     .map_err(|error| ShapeError::Template(error.to_string()))?;
             }
+        }
+        // Lay the places out as a page does, so a repeat it could not
+        // place is refused here.
+        if html {
+            use super::places::{PlaceError, Places};
+            let repeat = |place: usize| {
+                Places::repeat(self, place)
+                    .map_or_else(|| self.name.clone(), |form| form.to_string())
+            };
+            Places::shaped(self, policies).map_err(|error| match error {
+                PlaceError::Unplaced { place, .. } => ShapeError::Unplaced {
+                    repeat: repeat(place),
+                },
+                PlaceError::Template(said) => ShapeError::Template(said),
+                // A crate bug, never an author's input: a nested repeat's
+                // place always extends its parent's (see
+                // `PlaceError::Hanging`).
+                error @ (PlaceError::Unshaped(_) | PlaceError::Hanging { .. }) => {
+                    ShapeError::Unlowered(error.to_string())
+                }
+            })?;
         }
         Ok(())
     }
@@ -740,7 +1223,7 @@ impl Shaped {
     ) -> Result<super::leveled::Leveled, crate::live::LiveError> {
         let entity = entity.or(self.constant());
         let lowered = super::lower::Lowered::all(self.layered(), self.lines(), entity)?;
-        super::leveled::Leveled::over(live, &self.name, lowered, true)
+        super::leveled::Leveled::over(live, &self.name, lowered)
     }
 
     /// A host that folds the edits of its mount into its value.
@@ -1268,6 +1751,18 @@ fn one(
     let mut term = term;
     while let Some((label, held, inner)) = wrapper(term) {
         match label {
+            // One entry, its key a constant and named: the entry is the
+            // attribute `<domain>/<key>`, read as its claim says, so a
+            // claim with no star holds one member a key.
+            "entry"
+                if inner.terms.get("by").and_then(Syntax::as_label) == Some("name")
+                    && inner
+                        .terms
+                        .get("key")
+                        .is_some_and(|key| matches!(key, Syntax::Constant(_))) =>
+            {
+                term = held;
+            }
             "entry" => return false,
             "one" | "max" | "min" => return true,
             "many" => return functional(relation),
@@ -1909,7 +2404,12 @@ impl ValueHost {
             .get(&0)
             .into_iter()
             .flatten()
-            .map(|root| (root.key.clone(), self.render(&self.parts[0].row, &[root])))
+            .map(|root| {
+                (
+                    root.key.clone(),
+                    as_written(&self.render(&self.parts[0].row, &[root])),
+                )
+            })
             .collect()
     }
 

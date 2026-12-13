@@ -374,7 +374,10 @@ fn named(name: &str) -> Result<(), &'static str> {
         .is_some_and(|first| first.starts_with("on"))
         || segments.iter().skip(1).any(|segment| *segment == "on");
     if handler {
-        return Err("an attribute named on… is a handler: an event is :on/<type>");
+        return Err(
+            "an attribute named on… is a handler: a handler is a send under the event's \
+             HTML key, `:onclick (:todo/pick! {:item ?t})`",
+        );
     }
     if segments.len() > 1 && !matches!(segments[0], "data" | "aria") && !HYPHENATED.contains(&name)
     {

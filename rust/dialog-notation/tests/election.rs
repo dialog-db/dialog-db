@@ -16,7 +16,7 @@ use dialog_notation::live::Live;
 use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::{Edit, Mount};
 use dialog_notation::view::shape::{ShapeError, Subscription, ValueHost};
-use dialog_notation::{Analyzer, Answer, Error, Step, check, stage};
+use dialog_notation::{Analyzer, Error, Step, check, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_repository::{Branch, LayerDeclaration, LayerType, Stack};
@@ -103,9 +103,8 @@ impl Replica {
             .await
             .forms
         {
-            if let Answer::Rows(answered) = form.answered? {
-                rows.extend(answered.iter().map(ToString::to_string));
-            }
+            let answered = form.answered?;
+            rows.extend(answered.iter().map(ToString::to_string));
         }
         rows.sort();
         Ok(rows)
@@ -576,6 +575,8 @@ const SCORES: &str = r#"
 (claim (:board/page {:html any}) :app.board/page)
 (claim (:board/shown {:best any}) :app.board/shown)
 (claim (:board/top-page {:html any}) :app.board/top-page)
+(claim (:board/high {:best any}) :app.board/high)
+(claim (:board/high-page {:html any}) :app.board/high-page)
 (assert (b:1 :board/name "Home"))
 (assert (b:1 :board/score* 1))
 (assert (b:1 :board/score* 3))"#;
@@ -584,12 +585,13 @@ const SCORES: &str = r#"
 /// accepts, and each runs. A score of a board's many shown bare in a
 /// concept's, a plain rule's or a view's head is refused, naming a
 /// concept electing by `(max ?x)`, a read of a relation holding one
-/// value, and a repeat. Each runs in each head: the `(max ?x)` concept
-/// read in a rule's head and in a view's, and a repeat in a concept's, a
-/// rule's and a view's. `(min ?x)` is named beside `(max ?x)`;
-/// `(distinct ?x)`, `(count ?x)` and
-/// `(list ?x by: ?k)` are not accepted in any of these heads, so the
-/// message does not name them.
+/// value, a read electing by `(max ?x)` or `(min ?x)` where ?x is read,
+/// and a repeat. Each runs in each head: the `(max ?x)` concept read in
+/// a rule's head and in a view's, the `(max ?x)` read in a rule's
+/// premises and a view's, and a repeat in a concept's, a rule's and a
+/// view's. `(min ?x)` is named beside `(max ?x)`; `(distinct ?x)`,
+/// `(count ?x)` and `(list ?x by: ?k)` are not accepted in any of these
+/// heads, so the message does not name them.
 #[dialog_common::test]
 async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Result<()> {
     for head in [
@@ -623,7 +625,9 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
 (view (?b :board/page {{:html [:ul ... #{{[:li ?x]}}]}}) (?b :board/name _) (?b :board/score* ?x))
 (rule (?b :board/shown {{:best ?y}}) (?b :board/top {{:best ?y}}))
 (view (?b :board/top-page {{:html [:p ?y]}}) (?b :board/top {{:best ?y}}))
-(concept (?b :board/every {{:best [... #{{?x}}]}}) (?b :board/name _) (?b :board/score* ?x))"
+(concept (?b :board/every {{:best [... #{{?x}}]}}) (?b :board/name _) (?b :board/score* ?x))
+(rule (?b :board/high {{:best ?x}}) (?b :board/name _) (?b :board/score* (max ?x)))
+(view (?b :board/high-page {{:html [:p ?x]}}) (?b :board/name _) (?b :board/score* (max ?x)))"
     ))
     .await?;
     let top = replica
@@ -653,6 +657,18 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
     let mut every = replica.watch("(select (b:1 :board/every ?v))")?;
     every.poll(&replica).await?;
     assert_eq!(every.value(), "{:best [1 3]}", "a row a score");
+
+    // A `(max ?x)` read in a rule's premises and a view's: one value a
+    // board, the greatest.
+    assert_eq!(
+        replica
+            .rows("(select (b:1 :board/high {:best ?y}))")
+            .await?,
+        ["(app.board b:1 high: {:best 3})"]
+    );
+    let mut high_page = replica.watch("(select (b:1 :board/high-page ?v))")?;
+    high_page.poll(&replica).await?;
+    assert_eq!(high_page.value(), "{:html [:p 3]}");
 
     let mut best = replica.watch("(select (b:1 :board/best ?v))")?;
     best.poll(&replica).await?;

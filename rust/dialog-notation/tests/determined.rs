@@ -420,3 +420,61 @@ fn it_refuses_a_concept_head_one_definition_gives_several_candidates() -> Result
     assert_eq!(steps, 0, "nothing is kept");
     Ok(())
 }
+
+/// A site's parameters, a keyed collection with no star: one member a
+/// key.
+const PARAMS: &str = r#"
+(claim (:site/param {keyword any}) :app.site.param)
+(claim (:item/title text) :app.item/title)
+(claim (:site/page {:html any}) :app.site/page)"#;
+
+/// One entry of a keyed collection with no star, its key a constant,
+/// `(?s :site/param {:list ?l})`, is the attribute of that key, which
+/// holds one member a subject: it determines `?l` from `?s`, so the root
+/// may show what `?l` reaches, and a change of the member is a `set` of
+/// the root's holes. An entry whose key is a variable is a collection of
+/// every entry and determines nothing: the same root is refused,
+/// `Undetermined`, nothing kept.
+#[dialog_common::test]
+async fn it_determines_the_member_of_one_entry_of_an_unstarred_collection() -> Result<()> {
+    const PAGE: &str = "(view (?s :site/page {:html ?h})
+  (?s :site/param {:list ?l})
+  (?l :item/title ?t)
+  (?h = [:main ?t]))";
+    let shaped = shaped(&format!("{PARAMS}\n{PAGE}"), "site/page")?;
+    assert_eq!(shaped.parts[0].identity, ["s"]);
+    let (refused, steps) = refusal(&format!(
+        "{PARAMS}\n{}",
+        PAGE.replace("{:list ?l}", "{?k ?l}")
+    ))?;
+    assert!(
+        matches!(&refused, Some(Error::Shape(ShapeError::Undetermined(hole))) if hole == "t"),
+        "{refused:?}"
+    );
+    assert_eq!(steps, 0, "nothing is kept");
+
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook
+        .submit(&format!(
+            "{PARAMS}\n{PAGE}
+(assert (item:1 :item/title \"One\"))
+(assert (item:2 :item/title \"Two\"))
+(assert (site:1 :site/param {{:list item:1}}))"
+        ))
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    let (rows, _) = notebook
+        .submit("(select (site:1 :site/page {:html ?h}))")
+        .await?;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].contains("\"One\""), "{rows:?}");
+    notebook
+        .submit("(assert (site:1 :site/param {:list item:2}))")
+        .await?;
+    let (rows, _) = notebook
+        .submit("(select (site:1 :site/page {:html ?h}))")
+        .await?;
+    assert_eq!(rows.len(), 1, "one page a site: {rows:?}");
+    assert!(rows[0].contains("\"Two\""), "the member now: {rows:?}");
+    Ok(())
+}

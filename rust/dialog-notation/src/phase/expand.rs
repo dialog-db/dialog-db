@@ -94,16 +94,15 @@
 //!    `syntax/min-field` the one `(min ?var)` field for `min-field`; each
 //!    refuses a second electing field, of either kind; pinned by `it_refuses_a_record_elected_by_two_fields`
 //!    (`tests/star.rs`).
-//! 6. **A handler only a page keeps**, one whose fields read the event,
-//!    `(:item/rename! {:item ?item :title .target.value})`, or one given
-//!    with options, `{:assert (…) :prevent-default true}`, is left out
-//!    of the markup a view's rule computes as a value
-//!    ([`kept_by_a_page`]): a value has no event to read. A view whose
-//!    markup repeats holds it in its head as the event a page posts
-//!    ([`super::view`]), and the page binds it. Pinned by
-//!    `a_fired_change_builds_the_send_from_the_read_and_the_row`
-//!    (`dialog-html/tests/pages.rs`), whose notebook holds such a
-//!    handler and applies.
+//! 6. **A handler no view holds**, a send or an options map under an
+//!    `on<kind>` key of markup a rule or a query computes as a value,
+//!    is refused where it is written, `Error::Handler`
+//!    ([`unheld_handler`]): nothing draws such markup, so its handler
+//!    would never fire. A view's markup holds its handlers as the events
+//!    a page posts ([`super::view`]), lowered before this, and the page
+//!    binds them. Pinned by `a_handler_in_markup_no_view_holds_is_refused`
+//!    (`tests/view_shapes.rs`) and `it_refuses_a_handler_in_a_querys_markup`
+//!    (`tests/phases.rs`).
 //!
 //! Nothing of what each written form means is here: take the prelude's
 //! rule for a word away and that word expands to nothing
@@ -1047,7 +1046,7 @@ impl Rules {
                 return Ok(None);
             };
             locate(&mut core, form, &read);
-            handlers(&mut core);
+            handlers(&mut core)?;
             cores.push(core);
         }
         Ok(Some(Expanded { cores, claims }))
@@ -1115,16 +1114,18 @@ pub(crate) fn owned(claims: &[Syntax], core: &Core) -> Option<Syntax> {
 /// markup an `=` constraint binds, written as the fact of its
 /// invocation, and the derivation of that entity among the premises
 /// after it ([`sends`]).
-fn handlers(core: &mut Core) {
+fn handlers(core: &mut Core) -> Result<(), Refusal> {
     let mut names = Invocations::of(&core.form());
     let mut derived = Vec::new();
     for member in &mut core.when {
         let Some((left, "=", right)) = super::formula_parts(&member.form) else {
             continue;
         };
+        if let Some(refused) = unheld_handler(&member.form) {
+            return Err((member.written(&[]), refused));
+        }
         let mut derivations = Vec::new();
         let lowered = sends(right, &mut names, &mut derivations);
-        // A handler only a plan keeps is left out with no derivation.
         if derivations.is_empty() && lowered == *right {
             continue;
         }
@@ -1138,6 +1139,113 @@ fn handlers(core: &mut Core) {
         }));
     }
     core.when.extend(derived);
+    Ok(())
+}
+
+/// The refusal of `premise`, `(?x = markup)`, or `(== ?x is: markup)` as
+/// a query's body writes it, where its markup holds a handler no view
+/// holds ([`unheld`]); none for any other premise.
+pub(crate) fn unheld_handler(premise: &Syntax) -> Option<Error> {
+    let markup = match super::formula_parts(premise) {
+        Some((_, "=", markup)) => markup,
+        _ => match premise {
+            Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == "==") => {
+                operand.terms.get("is")?
+            }
+            _ => return None,
+        },
+    };
+    unheld(markup).map(held_by_no_view)
+}
+
+/// The refusal of a handler, as written, that no view holds.
+fn held_by_no_view(handler: String) -> Error {
+    Error::Handler(
+        handler,
+        "a handler binds an event only in a view's markup, `(view (?t :todo/row {:html ?row}) \
+         (?t :todo/title ?title) (?row = [:li {:onclick (:todo/pick! {:item ?t})} ?title]))`: \
+         markup a rule or a query computes as a value is drawn by nothing, so its handler \
+         would never fire"
+            .into(),
+    )
+}
+
+/// The refusal of `form`, any form but a `view`, where anything it
+/// writes, its head as much as its premises, holds a handler: under an
+/// element's `on…` attribute, a send or an options map, or anything
+/// under a key spelled `:on/<kind>` or `:on-<kind>`. Only a view's
+/// markup is drawn by a page, so a handler anywhere else would never
+/// fire ([`held_by_no_view`]).
+pub(crate) fn stray_handler(form: &Syntax) -> Option<Error> {
+    stray(form).map(held_by_no_view)
+}
+
+/// The first handler anywhere in `tree` ([`stray_handler`]).
+fn stray(tree: &Syntax) -> Option<String> {
+    match tree {
+        Syntax::Tuple(items) => {
+            // A name as a tag or an attribute writes it, `:button`.
+            let named = |key: &Syntax| match key {
+                Syntax::Reference(name) => Some(name.clone()),
+                other => other.as_label().map(str::to_string),
+            };
+            let attributes = match (items.first().and_then(named), items.get(1)) {
+                (Some(_), Some(Syntax::Map(entries))) => Some(entries),
+                _ => None,
+            };
+            attributes
+                .and_then(|entries| {
+                    entries.iter().find_map(|(key, entry)| match named(key) {
+                        Some(name)
+                            if name.len() > 2
+                                && name.starts_with("on")
+                                && (name.starts_with("on/")
+                                    || name.starts_with("on-")
+                                    || matches!(
+                                        entry,
+                                        Syntax::Application(..) | Syntax::Map(_)
+                                    )) =>
+                        {
+                            Some(format!(":{name} {entry}"))
+                        }
+                        _ => None,
+                    })
+                })
+                .or_else(|| items.iter().find_map(stray))
+        }
+        Syntax::Map(entries) => entries.iter().find_map(|(_, entry)| stray(entry)),
+        Syntax::Application(operator, operand) => stray(operator)
+            .or_else(|| operand.items.iter().find_map(stray))
+            .or_else(|| operand.terms.values().find_map(stray)),
+        _ => None,
+    }
+}
+
+/// The first handler `markup` holds, `:onclick (:todo/pick! {…})` as
+/// written, where a rule computes it as a value: a send or an options
+/// map under an `on<kind>` attribute. A view's markup is lowered to the
+/// events of its template before this (`super::view`), so what is left
+/// is markup no view holds. What is held in a list, a map or a repeat
+/// is looked through.
+fn unheld(markup: &Syntax) -> Option<String> {
+    match markup {
+        Syntax::Tuple(items) => items.iter().find_map(unheld),
+        Syntax::Map(entries) => entries.iter().find_map(|(key, entry)| match key {
+            Syntax::Reference(name)
+                if name.len() > 2
+                    && name.starts_with("on")
+                    && !name.starts_with("on/")
+                    && matches!(entry, Syntax::Application(..) | Syntax::Map(_)) =>
+            {
+                Some(format!(":{name} {entry}"))
+            }
+            _ => unheld(entry),
+        }),
+        Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST) => {
+            operand.items.iter().find_map(unheld)
+        }
+        _ => None,
+    }
 }
 
 /// `value` with each send an attribute of it holds, `(:grocery/toggle
@@ -1158,12 +1266,11 @@ pub(crate) fn sends(
         Syntax::Map(entries) => Syntax::Map(
             entries
                 .iter()
-                .filter(|(key, entry)| !kept_by_a_page(key, entry))
                 .map(|(key, entry)| (key.clone(), sent(entry, names, derivations)))
                 .collect(),
         ),
-        // A query's `:html/render` still writes its repeat `(... X)`,
-        // until the query goes.
+        // A query's markup still writes its repeat `(... X)`, until the
+        // query goes.
         Syntax::Application(operator, operand)
             if crate::view::shape::spread::is_rows(value)
                 || matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST)
@@ -1179,33 +1286,6 @@ pub(crate) fn sends(
         }
         other => other.clone(),
     }
-}
-
-/// Whether the attribute `key` of markup holds a handler only a view
-/// kept as a shape keeps: one that reads the event, `(:todo/rename!
-/// {:title .target.value})`, or says what the page does with it,
-/// `{:assert (:todo/add! {…}) :prevent-default true}`. What the page
-/// reads is known when the event fires, never when a rule builds the
-/// markup as a value, so the value leaves such a handler out; the plan
-/// binds it as the event of its template (`super::view`).
-fn kept_by_a_page(key: &Syntax, entry: &Syntax) -> bool {
-    let handler = matches!(key, Syntax::Reference(name)
-        if name.len() > 2 && name.starts_with("on") && !name.starts_with("on/"));
-    let reads = |send: &Syntax| {
-        send.operand().is_some_and(|operand| {
-            operand
-                .terms
-                .values()
-                .any(|term| matches!(term, Syntax::Reference(path) if path.starts_with('.')))
-        })
-    };
-    handler
-        && match entry {
-            Syntax::Map(entries) => entries
-                .iter()
-                .any(|(key, _)| super::member(key) == Some("assert")),
-            send => reads(send),
-        }
 }
 
 /// `entry`, an attribute's value in markup: a send written as the fact

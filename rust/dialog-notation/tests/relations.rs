@@ -454,15 +454,15 @@ async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
 }
 
 /// What became of each top-level form of `design/relations/haiku/todo.clj`
-/// as this step reads it: accepted, or refused and by which error. 25 of
-/// 25 (24 of 25 before the pages): the page that repeats markup once per
-/// row, `(... X)`, is accepted and asked (`tests/pages.rs`), as are
-/// `:todo/card` and `:todo/page`, which reads it.
+/// as this step reads it, its views under the HTML renderer's policy:
+/// accepted, or refused and by which error. 26 of 26: the list's page,
+/// a view that repeats markup once per row, `... #{X}`, and the todo's
+/// page are accepted and asked (`tests/pages.rs`), as is `:todo/card`.
 #[dialog_common::test]
 fn it_reads_the_forms_of_the_haiku_todo_list_it_can() -> Result<()> {
     let text = include_str!("fixtures/haiku-todo.clj");
     let parsed = parse_document(text);
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check_forms(&mut analyzer, text);
     let mut table: Vec<(usize, String)> = Vec::new();
     // What the reader refused, by the line it starts on.
@@ -504,28 +504,29 @@ fn it_reads_the_forms_of_the_haiku_todo_list_it_can() -> Result<()> {
             (9, "accepted"),   // claim :command/status
             (13, "accepted"),  // claim :route/path
             (17, "accepted"),  // claim :site/param {keyword any}
-            (22, "accepted"),  // claim :html/render*
-            (29, "accepted"),  // claim :todo/title
-            (33, "accepted"),  // claim :todo/status
-            (37, "accepted"),  // claim :todo/due
-            (41, "accepted"),  // claim :todo/tag
-            (46, "accepted"),  // claim :list/item {text entity}
-            (50, "accepted"),  // claim :list/name
-            (58, "accepted"),  // query :todo/card, asked in tests/pages.rs
-            (65, "accepted"),  // query :todo/open
-            (69, "accepted"),  // query :list/entry
-            (74, "accepted"),  // query :list/remaining: (?count count ?todo)
-            (90, "accepted"),  // claim :todo/create, its subject derived
-            (97, "accepted"),  // assert* :todo/add, under the invocation
-            (106, "accepted"), // claim :todo/complete
-            (110, "accepted"), // assert :todo/mark-done, the invocation left out
-            (116, "accepted"), // claim :todo/rename
-            (120, "accepted"), // assert* :todo/retitle
-            (130, "accepted"), // query :list/page: (... X) repeats markup
-            (143, "accepted"), // query :todo/page, reads :todo/card
-            (156, "accepted"), // list:home's name
+            (24, "accepted"),  // claim :todo/title
+            (28, "accepted"),  // claim :todo/status
+            (32, "accepted"),  // claim :todo/due
+            (36, "accepted"),  // claim :todo/tag
+            (41, "accepted"),  // claim :list/item {text entity}
+            (45, "accepted"),  // claim :list/name
+            (53, "accepted"),  // query :todo/card, asked in tests/pages.rs
+            (60, "accepted"),  // query :todo/open
+            (64, "accepted"),  // query :list/entry
+            (69, "accepted"),  // query :list/remaining: (?count count ?todo)
+            (85, "accepted"),  // claim :todo/create, its subject derived
+            (92, "accepted"),  // assert* :todo/add, under the invocation
+            (101, "accepted"), // claim :todo/complete
+            (105, "accepted"), // assert :todo/mark-done, the invocation left out
+            (111, "accepted"), // claim :todo/rename
+            (115, "accepted"), // assert* :todo/retitle
+            (130, "accepted"), // claim :list/page
+            (133, "accepted"), // view :list/page: ... #{X} repeats markup
+            (142, "accepted"), // claim :todo/page
+            (145, "accepted"), // view :todo/page, a handler in its markup
+            (155, "accepted"), // list:home's name
+            (157, "accepted"), // send :todo/create
             (158, "accepted"), // send :todo/create
-            (159, "accepted"), // send :todo/create
         ]
     );
     assert!(

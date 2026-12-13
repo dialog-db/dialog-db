@@ -318,7 +318,7 @@ fn folds(text: &str) -> Result<usize> {
         .analyze(&dialog_notation::parse(text)?);
     for tree in &analysis.analyzed {
         if let [dialog_notation::Step::Select(selection)] =
-            dialog_notation::compile_with(tree, &dialog_html::policies())?.as_slice()
+            dialog_notation::compile(tree)?.as_slice()
         {
             return Ok(selection.folds.len());
         }
@@ -359,7 +359,7 @@ fn selection(text: &str) -> Result<dialog_notation::Selection> {
         .analyze(&dialog_notation::parse(text)?);
     for tree in &analysis.analyzed {
         if let [dialog_notation::Step::Select(selection)] =
-            dialog_notation::compile_with(tree, &dialog_html::policies())?.as_slice()
+            dialog_notation::compile(tree)?.as_slice()
         {
             return Ok((**selection).clone());
         }

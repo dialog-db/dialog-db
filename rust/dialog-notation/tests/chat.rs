@@ -3,10 +3,10 @@
 //! to run against. The document stores; a post through its command
 //! writes the message, its entry in the channel's log, the channel's
 //! newest key and its count, in the layer the stack has selected, the
-//! page's channel in `session:` and the command in `channel:`; a query
-//! of the notation answers a page's messages in the order of the log's
-//! keys; every form shows back and reads back, and every rule it stores
-//! reads back as the rule written. What repeats a part of a view once
+//! page's channel in `session:` and the command in `channel:`; a view
+//! answers a page's messages in the order of the log's keys; every form
+//! shows back and reads back, and every rule it stores reads back as the
+//! rule written. What repeats a part of a view once
 //! per row, `fixtures/chat-list.clj`, is kept as the shape of its value:
 //! the page is answered as its subscription's fold, and a page of the
 //! channel list draws through `dialog-html`, where a click opens a
@@ -20,7 +20,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use anyhow::{Result, anyhow, bail, ensure};
 use dialog_notation::apply::Writer;
 use dialog_notation::phase::{self, Core, Definition, Kind, Relations, engine};
-use dialog_notation::{Analyzer, Answer, Error, Step, apply, check, check_forms, stage};
+use dialog_notation::{Analyzer, Error, Step, apply, check, check_forms, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::{DeductiveRule, InductiveRule};
 use dialog_repository::{Branch, Stack};
@@ -178,7 +178,7 @@ fn shown_back(before: &str, text: &str) -> Result<Vec<(Definition, Vec<Step>)>> 
 /// written, expanded and resolved; every rule it compiles to, stored and
 /// read back as a primitive form, compiles to the same rule, the same
 /// entity. The two concepts and the five short-form rules are the seven
-/// rules; the view is kept as a shape and stores none, and a query has
+/// rules; each view is kept as a shape and stores none, and a query has
 /// no primitive form, and is shown back as written.
 #[dialog_common::test]
 fn it_shows_every_form_back_and_reads_it_again() -> Result<()> {
@@ -241,8 +241,8 @@ async fn it_answers_the_chat_page_as_the_fold_of_its_subscription() -> Result<()
         concat!(
             r##"(xyz.chat page:1 ui: {:html [:div {:class "chat-page"} "##,
             r##"[:ul {:class "chat-channels"} "##,
-            r##"[:li {:class "chat-channel"} [:a {:on/click (chat/open channel: channel:general page: page:1)} "#" "general"] [:span {:class "chat-count"} 2]] "##,
-            r##"[:li {:class "chat-channel"} [:a {:on/click (chat/open channel: channel:random page: page:1)} "#" "random"] [:span {:class "chat-count"} 0]]] "##,
+            r##"[:li {:class "chat-channel"} [:a {:onclick (:chat/open channel: channel:general page: page:1)} "#" "general"] [:span {:class "chat-count"} 2]] "##,
+            r##"[:li {:class "chat-channel"} [:a {:onclick (:chat/open channel: channel:random page: page:1)} "#" "random"] [:span {:class "chat-count"} 0]]] "##,
             r##"[:section {:class "chat-channel-view"} [:h2 "#" "general"] "##,
             r##"[:ol {:class "chat-log" :style "height: 1000px; overflow-y: auto;"} "##,
             r##"[:li {:class "chat-line" :style "height: 20px;"} [:span {:class "chat-author"} "ada"] [:span {:class "chat-text"} "hello"]] "##,
@@ -256,8 +256,8 @@ async fn it_answers_the_chat_page_as_the_fold_of_its_subscription() -> Result<()
 /// A post's messages, in the order of the log's keys: posted out of that
 /// order, by authors and with texts whose order is neither, the page's
 /// window holds what is between its keys, in key order, and the page's
-/// transcript, a query of the notation that repeats a line per message,
-/// draws them in key order. A scroll moves the window. The system's
+/// transcript, a view that repeats a line per message, answers them in
+/// key order. A scroll moves the window. The system's
 /// message, whose author has no name, is no line, as before.
 #[dialog_common::test]
 async fn it_answers_a_pages_messages_in_the_order_of_the_log() -> Result<()> {
@@ -288,19 +288,19 @@ async fn it_answers_a_pages_messages_in_the_order_of_the_log() -> Result<()> {
     };
     let transcript = |lines: &[String]| {
         vec![format!(
-            r##"(chat/transcript page:1 is: [:section {{:class "chat-channel-view"}} [:h2 "#" "general"] [:ol {{:class "chat-log"}} {}]])"##,
+            r##"(xyz.chat page:1 transcript: {{:html [:section {{:class "chat-channel-view"}} [:h2 "#" "general"] [:ol {{:class "chat-log"}} {}]]}})"##,
             lines.join(" ")
         )]
     };
     assert_eq!(
-        rows(&mut notebook, "(select (?p :chat/transcript ?v))").await?,
+        rows(&mut notebook, "(select (?p :chat/transcript {:html ?v}))").await?,
         transcript(&[line("b", "ada", "zebra"), line("c", "cy", "mango")])
     );
     notebook
         .submit(r#"(:chat/scroll {:page page:1 :from "a" :to "z"})"#)
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?p :chat/transcript ?v))").await?,
+        rows(&mut notebook, "(select (?p :chat/transcript {:html ?v}))").await?,
         transcript(&[
             line("b", "ada", "zebra"),
             line("c", "cy", "mango"),
@@ -412,9 +412,8 @@ async fn answers<E: Writer>(
     let applied = apply(branch, &checked, operator).await?;
     let mut rows = Vec::new();
     for form in applied.answers.forms {
-        if let Answer::Rows(answered) = form.answered? {
-            rows.extend(answered.iter().map(ToString::to_string));
-        }
+        let answered = form.answered?;
+        rows.extend(answered.iter().map(ToString::to_string));
     }
     rows.sort();
     Ok(rows)

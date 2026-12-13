@@ -364,6 +364,7 @@ fn shaped(
         return Ok(None);
     };
     crate::view::shape::recursive(relation, &premises)?;
+    let (value, premises) = crate::view::shape::elided(&value, premises);
     let shaped =
         crate::view::shape::Shaped::new(relation, &fact.of, &value, premises, &|relation| {
             functional.contains(relation)

@@ -1,10 +1,10 @@
 //! A selection or a view kept current on a branch, or on a stack over
 //! one: the driver that lays the rules the notation's queries read,
 //! subscribes to each query, polls them, and hands back the answers or
-//! the view's patches.
+//! the frames of a structured select's levels.
 //!
 //! Nothing here evaluates a query. Each query a [`Selection`] or a
-//! [`Plan`] holds is a Dialog-DB subscription, the rows of its parts by
+//! structured select's level holds is a Dialog-DB subscription, the rows of its parts by
 //! [`Branch::subscribe`] and every read Dialog-DB folds by
 //! [`Branch::subscribe_fold`]; kept on a stack ([`Live::over`]), by
 //! [`Stack::subscription`] and [`Stack::fold_subscription`], which read
@@ -13,8 +13,7 @@
 //! session overlay, where a subscription finds them and from which
 //! nothing is committed. What is put together from the rows, a call
 //! joined to the query it calls and a collection the lowering does not
-//! fold, is put together by [`Selection::answer`] and the maintainer of a view's tree,
-//! as when the rows are asked once.
+//! fold, is put together by [`Selection::answer`], as when the rows are asked once.
 //!
 //! ```no_run
 //! # use dialog_notation::live::{Live, Reader};
@@ -65,9 +64,7 @@ use crate::select::Selection;
 use crate::store::{LeftOut, Read as _, Rows};
 use crate::syntax::Syntax;
 use crate::view::leveled::Leveled;
-use crate::view::mount::{Chain, Frame};
-use crate::view::plan::{FoldedCount, Plan};
-use crate::view::tree::{Change, Counts, Maintainer, Patch, Rendered, Row};
+use crate::view::mount::Frame;
 use crate::{Error, Query};
 
 /// What a subscription of a branch reads through: the env every poll is
@@ -120,7 +117,7 @@ pub enum LiveError {
     Notation(#[from] Error),
     /// Dialog-DB failed to evaluate a query. What it says is shown as
     /// it said it, and may name a derived attribute by the hash
-    /// Dialog-DB knows it by: [`Standing::told`] and [`Watched::told`]
+    /// Dialog-DB knows it by: [`Standing::told`]
     /// say it in the author's terms, from the names of what they hold.
     #[error(transparent)]
     Evaluation(#[from] EvaluationError),
@@ -547,63 +544,21 @@ impl Live {
             .await?)
     }
 
-    /// The view `plan` rendered once for `entity`, every layer asked as
-    /// the branch stands: for the tests. An embedder answers a view with
-    /// [`answer`](crate::answer), or keeps it with [`watch`](Self::watch).
-    #[cfg(feature = "inspect")]
-    pub async fn render<E: Reader>(
-        &self,
-        plan: &Plan,
-        entity: Option<&Value>,
-        env: &E,
-    ) -> Result<Rendered, LiveError> {
-        Ok(self.rendered(plan, entity, env).await?.0)
-    }
-
-    /// The view `plan` rendered once for `entity`, every layer asked as
-    /// the branch stands, with what the layers' reads left out, each rule
-    /// once.
-    pub(crate) async fn rendered<E: Reader>(
-        &self,
-        plan: &Plan,
-        entity: Option<&Value>,
-        env: &E,
-    ) -> Result<(Rendered, Vec<LeftOut>), LiveError> {
-        let mut left_out = Vec::new();
-        let mut rows = Vec::new();
-        for layer in 0..plan.layers.len() {
-            if plan.layers[layer].conditions.is_empty() {
-                rows.push(Vec::new());
-                continue;
-            }
-            let query = plan.query(layer, entity)?;
-            let found = self.conclusions(&query, env).await?;
-            gather(&mut left_out, found.left_out);
-            rows.push(
-                found
-                    .rows
-                    .iter()
-                    .map(|row| plan.row(layer, &query, row, entity))
-                    .collect::<Result<Vec<_>, _>>()?,
-            );
-        }
-        Ok((crate::view::tree::render(plan, entity, &rows), left_out))
-    }
-
-    /// The view `plan` once, for `entity` where it answers of one: its
-    /// chains' places and the first frame of its chains' level
+    /// The structured select `subscription` once: its chains' places,
+    /// read under `policies`, and the first frame of its chains' level
     /// subscriptions, every chain's snapshot. What a renderer draws a view
     /// from once, `dialog_html::render`, with the policy and the encoding
     /// a watched view gets. Nothing is laid on the branch, and nothing of
     /// it stands once it returns.
+    #[cfg(feature = "markup")]
     pub async fn once<E: Reader>(
         &self,
-        plan: &Plan,
-        entity: Option<&Value>,
+        subscription: &crate::view::shape::Subscription,
+        policies: &crate::view::policy::Policies,
         env: &E,
     ) -> Result<(crate::view::places::Places, Frame), LiveError> {
-        let places = crate::view::places::Places::of(plan)?;
-        let mut leveled = Leveled::new(self, plan, entity)?;
+        let places = crate::view::places::Places::shaped(&subscription.shaped, policies)?;
+        let mut leveled = subscription.leveled(self)?;
         let frame = leveled.poll(env).await?;
         Ok((places, frame))
     }
@@ -661,64 +616,6 @@ impl Live {
     ) -> Result<Leveled, LiveError> {
         subscription.leveled(self)
     }
-
-    /// The view `plan` kept current for `entity`, the entity it is
-    /// rendered for where it answers of one: its layers' rules laid and a
-    /// subscription of each layer's query, but for a count Dialog-DB
-    /// keeps, [`Plan::folds`], whose layer is a standing fold instead.
-    /// The tree's maintainer is given the fold's counts and no row of
-    /// that layer. Deleted with the plan (stage 5).
-    pub fn watch_plan(&self, plan: Plan, entity: Option<Value>) -> Result<Watched, LiveError> {
-        let layers = plan.layers.len();
-        Ok(Watched {
-            delivered: vec![0; layers],
-            taken: (0..layers).map(|_| Taken::default()).collect(),
-            maintainer: Maintainer::new(plan.clone(), entity.clone()),
-            plan,
-            entity,
-            layers: Vec::new(),
-            polled: false,
-            live: self.clone(),
-            leveled: None,
-            lease: None,
-        })
-    }
-
-    /// What keeps each layer of a watched view for its patches: its rules
-    /// laid and a subscription of each layer's query, or, for a count
-    /// Dialog-DB keeps, [`Plan::folds`], a standing fold.
-    fn layers(
-        &self,
-        plan: &Plan,
-        entity: Option<&Value>,
-        maintainer: &mut Maintainer,
-    ) -> Result<(Vec<Option<Feed>>, Lease), LiveError> {
-        let mut lease = self.lease();
-        let mut folds: BTreeMap<usize, FoldedCount> = BTreeMap::new();
-        for folded in plan.folds() {
-            let layer = plan.elements[plan.counts[folded.count].place].layer;
-            folds.insert(layer, folded);
-        }
-        let mut layers = Vec::new();
-        for layer in 0..plan.layers.len() {
-            if plan.layers[layer].conditions.is_empty() {
-                layers.push(None);
-                continue;
-            }
-            if let Some(folded) = folds.remove(&layer) {
-                self.lay(&mut lease, &folded.folded.rules, None)?;
-                let feed = self.subscribe_fold(folded.folded.fold.clone());
-                maintainer.given(plan.counts[folded.count].place);
-                layers.push(Some(Feed::Counted(Box::new((folded, feed)))));
-                continue;
-            }
-            let query = plan.query(layer, entity)?;
-            self.lay(&mut lease, &query.rule, query.derives.as_ref())?;
-            let feed = self.subscribe(query.select.clone());
-            layers.push(Some(Feed::Rows(Box::new((query, feed)))));
-        }
-        Ok((layers, lease))
-    }
 }
 
 /// Apply what a subscription reported to the rows kept of it.
@@ -729,35 +626,6 @@ fn applied<C: PartialEq>(rows: &mut Vec<C>, delta: Delta<C>) {
         }
     }
     rows.extend(delta.asserted);
-}
-
-/// `later`, a delta taken after `into`, added to it: a row one brought
-/// and the other took away is in neither.
-fn merged<C: PartialEq>(into: &mut Delta<C>, later: Delta<C>) {
-    for gone in later.retracted {
-        match into.asserted.iter().position(|row| *row == gone) {
-            Some(at) => {
-                into.asserted.swap_remove(at);
-            }
-            None => into.retracted.push(gone),
-        }
-    }
-    for come in later.asserted {
-        match into.retracted.iter().position(|row| *row == come) {
-            Some(at) => {
-                into.retracted.swap_remove(at);
-            }
-            None => into.asserted.push(come),
-        }
-    }
-}
-
-/// `delta` kept in `slot` until it is applied, after what is kept there.
-fn kept<C: PartialEq>(slot: &mut Option<Delta<C>>, delta: Delta<C>) {
-    match slot {
-        Some(into) => merged(into, delta),
-        None => *slot = Some(delta),
-    }
 }
 
 /// A selection kept current on a branch. Made by [`Live::standing`].
@@ -927,295 +795,6 @@ impl Standing {
         self.moved = false;
         Ok(Some(answers))
     }
-}
-
-/// What keeps a layer of a view.
-enum Feed {
-    /// The layer's query and its subscription.
-    Rows(Box<(Query, Subscription<ConceptQuery>)>),
-    /// A count Dialog-DB keeps, and its standing fold.
-    Counted(Box<(FoldedCount, FoldSubscription<ConceptQuery, ConceptQuery>)>),
-}
-
-/// A view kept current on a branch. Made by [`Live::watch`].
-pub struct Watched {
-    plan: Plan,
-    entity: Option<Value>,
-    /// What keeps each layer; `None` for a layer with no condition.
-    layers: Vec<Option<Feed>>,
-    maintainer: Maintainer,
-    /// The rows each layer delivered at the last poll, come and gone.
-    delivered: Vec<usize>,
-    /// What each layer's subscription reported and the tree has not
-    /// been given yet: a poll that fails part way keeps what it took
-    /// here, and the next gives it.
-    taken: Vec<Taken>,
-    polled: bool,
-    /// The branch it is kept on.
-    live: Live,
-    /// The engine's level subscriptions of its chains, once its chains or
-    /// a frame are asked for.
-    leveled: Option<Leveled>,
-    /// The rules its layers hold on the overlay, once
-    /// [`poll`](Watched::poll) has opened them.
-    lease: Option<Lease>,
-}
-
-/// What a layer's subscription reported, by its kind.
-#[derive(Default)]
-struct Taken {
-    rows: Option<Delta<ConceptConclusion>>,
-    counted: Option<Delta<FoldConclusion>>,
-}
-
-impl Watched {
-    /// `error` in the author's terms: a derived attribute it names by
-    /// Dialog-DB's hash is named as it was written, by the names of what
-    /// this holds, and the notation's variables are untagged. For an
-    /// [`LiveError::Evaluation`], whose own text is Dialog-DB's.
-    ///
-    /// No document reaches an [`LiveError::Evaluation`] today: the
-    /// notation refuses an unbound variable when it compiles
-    /// (`rule_refused` in `compile.rs`), and Dialog-DB passes over a
-    /// formula's conflict, absence or type mismatch rather than fail
-    /// (`dialog-query`'s `formula.rs` and `formula/query.rs`). This is for
-    /// the day either path fails instead; its tests make the error.
-    pub fn told(&self, error: &LiveError) -> String {
-        let names: std::collections::BTreeMap<String, String> = self
-            .plan
-            .layers
-            .iter()
-            .flat_map(|layer| &layer.conditions)
-            .flat_map(|condition| crate::syntax::derived_names(&condition.premise))
-            .collect();
-        crate::syntax::told_with(&error.to_string(), &names)
-    }
-
-    /// The plan watched.
-    pub fn plan(&self) -> &Plan {
-        &self.plan
-    }
-
-    /// The tree as the patches so far leave it.
-    pub fn tree(&self) -> Rendered {
-        self.maintainer.tree()
-    }
-
-    /// The view's chains, as [`Mount::new`](crate::view::mount::Mount::new)
-    /// takes them.
-    pub fn chains(&mut self) -> Result<&[Chain], LiveError> {
-        Ok(self.leveled()?.chains())
-    }
-
-    /// The view's per-level changes since the last frame, as one frame:
-    /// every chain's snapshot the first time, then a batch of each chain
-    /// that changed. Kept by the engine's level subscriptions, one of
-    /// each chain's nested fold ([`leveled`](crate::view::leveled)),
-    /// apart from what [`poll`](Self::poll) keeps for the patches. A
-    /// frame needs no poll before it: it lays no rule and opens no
-    /// layer's subscription, and a caller of frames alone never feeds
-    /// the patch maintainer.
-    pub async fn frame<E: Reader>(&mut self, env: &E) -> Result<Frame, LiveError> {
-        self.leveled()?.poll(env).await
-    }
-
-    /// [`frame`](Self::frame), running `between` after each chain is
-    /// polled, by its index in [`chains`](Self::chains): for the tests,
-    /// to land a commit between two chains' polls.
-    #[cfg(feature = "inspect")]
-    pub async fn frame_between<E: Reader>(
-        &mut self,
-        env: &E,
-        between: impl AsyncFnMut(usize),
-    ) -> Result<Frame, LiveError> {
-        self.leveled()?.poll_between(env, between).await
-    }
-
-    /// Every chain as the engine holds it, each a snapshot: what a
-    /// receiver that holds nothing, or is out of date, is sent.
-    pub fn snapshot(&mut self) -> Result<Frame, LiveError> {
-        self.leveled()?.snapshot()
-    }
-
-    /// What each chain's levels have done so far, by chain in the order
-    /// of [`chains`](Self::chains), outermost level first: groups folded
-    /// and whole evaluations. Diagnostics, for what a change costs; empty
-    /// before the chains or a frame are asked for.
-    #[cfg(feature = "inspect")]
-    pub fn level_counts(&self) -> Vec<Vec<dialog_repository::LevelCounts>> {
-        self.leveled
-            .as_ref()
-            .map(Leveled::counts)
-            .unwrap_or_default()
-    }
-
-    fn leveled(&mut self) -> Result<&mut Leveled, LiveError> {
-        let leveled = match self.leveled.take() {
-            Some(leveled) => leveled,
-            None => Leveled::new(&self.live, &self.plan, self.entity.as_ref())?,
-        };
-        Ok(self.leveled.insert(leveled))
-    }
-
-    /// For each layer with a query, how many times its subscription
-    /// evaluated it whole: a fold's, both of its queries.
-    #[cfg(feature = "inspect")]
-    pub fn recomputes(&self) -> Vec<usize> {
-        self.layers
-            .iter()
-            .flatten()
-            .map(|feed| match feed {
-                Feed::Rows(rows) => rows.1.recomputes(),
-                Feed::Counted(counted) => counted.1.recomputes(),
-            })
-            .collect()
-    }
-
-    /// The maintainer of the tree, which holds the rows each layer gave
-    /// it.
-    #[cfg(feature = "inspect")]
-    pub fn maintainer(&self) -> &Maintainer {
-        &self.maintainer
-    }
-
-    /// The layers whose count Dialog-DB keeps by a fold, by their index
-    /// in [`Plan::layers`].
-    #[cfg(feature = "inspect")]
-    pub fn folded(&self) -> Vec<usize> {
-        self.layers
-            .iter()
-            .enumerate()
-            .filter(|(_, feed)| matches!(feed, Some(Feed::Counted(_))))
-            .map(|(layer, _)| layer)
-            .collect()
-    }
-
-    /// How many rows each layer delivered at the last poll, come and
-    /// gone, by its index in [`Plan::layers`].
-    #[cfg(feature = "inspect")]
-    pub fn delivered(&self) -> &[usize] {
-        &self.delivered
-    }
-
-    /// Poll every layer and give the patches what came and went makes.
-    /// A patch's attribute values are filled unencoded: never write one
-    /// into a DOM URL attribute (see [`Rendered`]); a
-    /// page is drawn from [`frame`](Self::frame) by `dialog_html`.
-    /// The first poll gives first what stands with no row, each root
-    /// inserted.
-    ///
-    /// A poll that fails gives nothing and loses nothing: what the layers
-    /// reported before it failed is given by the next poll that does not.
-    /// A row the plan cannot read fails every poll after it, and the view
-    /// is watched again.
-    pub async fn poll<E: Reader>(&mut self, env: &E) -> Result<Vec<Patch>, LiveError> {
-        // The layers' subscriptions are opened by the first poll: a view
-        // drawn from frames alone never opens them.
-        if self.lease.is_none() {
-            let (layers, lease) =
-                self.live
-                    .layers(&self.plan, self.entity.as_ref(), &mut self.maintainer)?;
-            self.layers = layers;
-            self.lease = Some(lease);
-        }
-        // Take what every layer reports first, keeping it: a layer that
-        // fails leaves what the others took for the next poll.
-        for (at, taken) in self.layers.iter_mut().zip(&mut self.taken) {
-            match at {
-                None => {}
-                Some(Feed::Counted(counted)) => {
-                    if let Some(delta) = counted.1.poll(env).await? {
-                        kept(&mut taken.counted, delta);
-                    }
-                }
-                Some(Feed::Rows(rows)) => {
-                    if let Some(delta) = rows.1.poll(env).await? {
-                        kept(&mut taken.rows, delta);
-                    }
-                }
-            }
-        }
-        // Then read it all as rows, and only once every row is read is
-        // anything let go of.
-        let mut changes = Vec::new();
-        let mut counts = Vec::new();
-        let mut delivered = vec![0; self.layers.len()];
-        for (layer, (at, taken)) in self.layers.iter().zip(&self.taken).enumerate() {
-            match (at, &taken.rows, &taken.counted) {
-                (Some(Feed::Counted(counted)), _, Some(delta)) => {
-                    let folded = &counted.0;
-                    delivered[layer] = delta.asserted.len() + delta.retracted.len();
-                    counts.push(Counts {
-                        place: self.plan.counts[folded.count].place,
-                        arrived: delta
-                            .asserted
-                            .iter()
-                            .map(|row| tallied(folded, row))
-                            .collect::<Result<_, _>>()?,
-                        left: delta
-                            .retracted
-                            .iter()
-                            .map(|row| tallied(folded, row))
-                            .collect::<Result<_, _>>()?,
-                    });
-                }
-                (Some(Feed::Rows(rows)), Some(delta), _) => {
-                    let query = &rows.0;
-                    delivered[layer] = delta.asserted.len() + delta.retracted.len();
-                    let row = |row: &ConceptConclusion| {
-                        self.plan.row(layer, query, row, self.entity.as_ref())
-                    };
-                    changes.push(Change {
-                        layer,
-                        arrived: delta.asserted.iter().map(row).collect::<Result<_, _>>()?,
-                        left: delta.retracted.iter().map(row).collect::<Result<_, _>>()?,
-                    });
-                }
-                _ => {}
-            }
-        }
-        self.taken
-            .iter_mut()
-            .for_each(|taken| *taken = Taken::default());
-        self.delivered = delivered;
-        let mut patches = Vec::new();
-        if !self.polled {
-            for (index, instance) in self.maintainer.tree().roots.into_iter().enumerate() {
-                patches.push(Patch::Insert {
-                    parent: Vec::new(),
-                    slot: 0,
-                    index,
-                    instance,
-                });
-            }
-            self.polled = true;
-        }
-        patches.extend(self.maintainer.apply_counted(&changes, &counts));
-        Ok(patches)
-    }
-}
-
-/// A folded row of a count as the host instance it names and the count
-/// there.
-fn tallied(folded: &FoldedCount, row: &FoldConclusion) -> Result<(Row, u64), LiveError> {
-    let values = folded.folded.values(row);
-    let host: Row = folded
-        .shared
-        .iter()
-        .filter_map(|name| Some((name.clone(), values.get(name)?.clone())))
-        .collect();
-    let number = match values.get(&folded.field) {
-        Some(Value::UnsignedInt(number)) => u64::try_from(*number).map_err(|_| {
-            LiveError::Notation(Error::Refused(format!("a count of {number} is too many")))
-        })?,
-        Some(other) => {
-            return Err(LiveError::Notation(Error::Refused(format!(
-                "a fold counted {other:?}, which is no count"
-            ))));
-        }
-        None => 0,
-    };
-    Ok((host, number))
 }
 
 /// `more` added to `into`, each once.

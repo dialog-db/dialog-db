@@ -1,27 +1,21 @@
-//! Markup: what a query whose answer is a view says, and how a back end
-//! keeps it.
+//! Markup: what a view says, and how a back end keeps it.
 //!
-//! A query answers with markup when its body says `(view ?x template)`:
+//! A view is a rule whose value is markup, kept as the shape of that
+//! value (`design/views/differential-subscriptions.md`):
 //!
 //! ```clj
-//! (query (todo/row ?t list: ?l is: ?row)
-//!   (todo ?t list: ?l title: ?title)
-//!   (todo/chip ?t is: (distinct ?chips))
-//!   (view ?row [:li ?title ?chips]))
+//! (view (?l :todo/list {:html ?html})
+//!   (?l :list/name _)
+//!   (?t :todo/title ?title)
+//!   (?html = [:ul ... #{[:li ?title]}]))
 //! ```
 //!
 //! The template is Hiccup: an element is `[:tag {attributes} child…]`,
-//! with events inline as `:on/<type>`, each the command it posts. A
-//! variable is a value the query binds, or the markup of a query it
-//! collects, which stands there as children, in the order of their keys.
-//! The crate reads one into a tree of its own and keeps it.
-//!
-//! A [`Plan`](crate::Plan) lays a query and every query it collects out
-//! in layers, each a query of its own, and the tree keeps their
-//! instances from the rows of those queries as they come and go, and
-//! says each change as [`Patch`]es. No value is folded. The Dialog-DB back end,
-//! [`compile`](crate::compile()), gives a query whose answer is markup as
-//! its plan.
+//! with events inline as `:on<kind>`, each the command it posts. A
+//! variable is a value the view binds, or the markup of a view it
+//! places. A select of a view is the fold of its subscription's first
+//! frame; [`Live::watch`](crate::live::Live::watch) keeps it, and a
+//! [`Mount`](mount::Mount) turns each frame into edits by key path.
 //!
 //! A row's values come from any writer of the branch. A template makes
 //! only the elements of one flat table, `ELEMENTS`: the HTML elements of
@@ -47,17 +41,21 @@
 #[cfg(feature = "repository")]
 pub mod leveled;
 pub mod lower;
-mod markup;
+pub(crate) mod markup;
 pub mod mount;
 #[cfg(feature = "markup")]
 pub mod places;
+// The check lays a view's places out, so what a page could not place is
+// refused there; a renderer reads them only with `markup`.
+#[cfg(not(feature = "markup"))]
+#[allow(dead_code)]
+pub(crate) mod places;
 pub(crate) mod plan;
 #[cfg(feature = "markup")]
 pub mod policy;
 #[cfg(not(feature = "markup"))]
 pub(crate) mod policy;
 pub mod shape;
-pub(crate) mod tree;
 
 pub(crate) use markup::shape;
 /// A template's checked tree and the reading of one, for a renderer,
@@ -69,14 +67,29 @@ pub use markup::{
     Attribute, Element, Event, Input, Node, Piece, attribute, events, template, variables,
 };
 #[cfg(not(feature = "markup"))]
-pub(crate) use markup::{Attribute, Element, Input, Node, Piece, events, template, variables};
+pub(crate) use markup::{Attribute, Element, Input, Node, Piece, events, template};
 
-/// A value as a view shows it, for a renderer filling a hole.
-#[cfg(feature = "markup")]
-pub use tree::text;
-pub use tree::{Address, Content, Given, Patch, Posted, Rendered, Shown, Slot};
-/// What keeps a view's tree from rows handed to it, for a driver of its
-/// own and for the tests; [`Live::watch`](crate::live::Live::watch)
-/// keeps one itself.
-#[cfg(feature = "inspect")]
-pub use tree::{Change, Counts, Maintainer, Row, render};
+use dialog_corpus::Value;
+
+/// A value as a view shows it, for a renderer filling a hole: text as
+/// it is, an entity by its URI, a case of a listing by its name, `open`
+/// for `:open`, which is kept as the entity `open:`, and a number as
+/// written.
+pub fn text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Entity(entity) => {
+            let uri = entity.to_string();
+            match uri.strip_suffix(':') {
+                Some(name) if !name.is_empty() && !name.contains(':') => name.to_string(),
+                _ => uri,
+            }
+        }
+        Value::Boolean(truth) => truth.to_string(),
+        Value::UnsignedInt(number) => number.to_string(),
+        Value::SignedInt(number) => number.to_string(),
+        Value::Float(number) => number.to_string(),
+        Value::Symbol(symbol) => symbol.to_string(),
+        Value::Bytes(_) | Value::Record(_) | Value::Composite(_) => format!("{value:?}"),
+    }
+}

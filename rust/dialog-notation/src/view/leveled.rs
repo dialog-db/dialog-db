@@ -32,11 +32,10 @@ use dialog_repository::{
     LevelSnapshot as Folding, LevelSubscription, RowKey as FoldKey,
 };
 
-use super::lower::{Level, LowerError, Lowered, Nested, column, lines, nest};
+use super::lower::{Level, LowerError, Lowered, Nested, column, nest};
 use super::mount::{
     Broadcast, Chain, Frame, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, RowKey,
 };
-use super::plan::Plan;
 use crate::live::{Live, LiveError, Reader};
 
 /// A level subscription of a chain's nested fold: one level, or a level
@@ -84,10 +83,6 @@ struct Kept {
     /// What the chain holds, where it shares levels: what a row of a
     /// shared level that goes had under it.
     held: Option<LevelReplica>,
-    /// Whether the check determined every hole of its rows, as it does a
-    /// shape's: a hole holding several values is then a divergence from
-    /// what a select reads, which a debug build reports.
-    determined: bool,
     /// For each level, the holes its rows are ordered by: a member under
     /// two keys of one collection holds both, and stands at the least.
     order: Vec<Vec<String>>,
@@ -100,33 +95,12 @@ pub struct Leveled {
 }
 
 impl Leveled {
-    /// Each chain of `plan`, for `entity` where it is given, kept over
-    /// `live`: its branch, or the stack over it, whose layers each level
-    /// reads. A plan that shows a count is refused: a count is kept by a
-    /// fold of its own, which is no level yet.
-    pub(crate) fn new(live: &Live, plan: &Plan, entity: Option<&Value>) -> Result<Self, LiveError> {
-        if !plan.counts.is_empty() {
-            return Err(LiveError::Lower(LowerError::Counted {
-                view: plan.name.clone(),
-            }));
-        }
-        let lowered = Lowered::all(plan.layered(), lines(plan)?, entity)?;
-        Self::over(live, &plan.name, lowered, false)
-    }
-
-    /// The chains `lowered` names, each kept over `live` as
-    /// [`new`](Self::new) keeps a plan's: what any structure whose
-    /// levels are laid out as lines is kept by, a plan's or a shape's
-    /// ([`Shaped`](super::shape::Shaped)).
-    ///
-    /// `determined` says the check determined every hole, as it does a
-    /// shape's ([`Kept::one`]).
-    pub(crate) fn over(
-        live: &Live,
-        view: &str,
-        lowered: Vec<Lowered>,
-        determined: bool,
-    ) -> Result<Self, LiveError> {
+    /// The chains `lowered` names, each kept over `live`, its branch or
+    /// the stack over it, whose layers each level reads: what a shape's
+    /// levels ([`Shaped`](super::shape::Shaped)) are kept by. The check
+    /// determined every hole of a shape's rows but those its rows are
+    /// ordered by ([`Kept::one`]).
+    pub(crate) fn over(live: &Live, view: &str, lowered: Vec<Lowered>) -> Result<Self, LiveError> {
         let mut chains = Vec::new();
         let mut kept = Vec::new();
         for Lowered {
@@ -152,7 +126,6 @@ impl Leveled {
                 standing,
                 said: false,
                 held: None,
-                determined,
                 order: line.chain.order.clone(),
             });
             chains.push(line.chain);
@@ -435,13 +408,12 @@ impl Kept {
     /// Under a shape the check determines every other hole from the row's
     /// identity by what the engine elects (a cardinality-one read, a
     /// formula of determined inputs, an equality), so the fold holds one
-    /// value, the one a select reads: what two replicas wrote to a cardinality-one claim is elected before it is
-    /// folded. Several there would be a determination the engine did not
-    /// keep, so a debug build fails on it, and a release build shows the
-    /// one the engine's election at equal standing elects, the same on
-    /// every replica, rather than fail a subscription on data. A plan's
-    /// chains (`Live::watch_plan`) are not determined, and show the least
-    /// by design.
+    /// value, the one a select reads: what two replicas wrote to a
+    /// cardinality-one claim is elected before it is folded. Where data
+    /// still gives several (a claim of the same attribute another session
+    /// or a peer declared otherwise), the hole shows the one the engine's
+    /// election at equal standing elects, the same on every replica: data
+    /// never fails a subscription, nor panics one.
     fn one(
         &self,
         hole: &str,
@@ -455,12 +427,7 @@ impl Kept {
             .ok()
             .flatten()
             .ok_or_else(|| LowerError::Held(format!("?{hole} is folded to {values:?}, no list")))?;
-        debug_assert!(
-            !self.determined || ordered || items.len() <= 1,
-            "?{hole} holds {} values under a shape the check determined: {items:?}",
-            items.len()
-        );
-        Ok(chosen(hole, items, self.determined && !ordered))
+        Ok(chosen(hole, items, !ordered))
     }
 
     /// A row of the level at `depth` under `parents`, with the rows below

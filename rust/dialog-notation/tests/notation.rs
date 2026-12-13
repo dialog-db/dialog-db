@@ -668,49 +668,47 @@ async fn it_reads_the_entity_of_the_command_that_fired() -> Result<()> {
     Ok(())
 }
 
-/// A query whose answer is markup, asked, compiles to its plan, which
-/// nothing writes: a document that defines and asks one is written, its
-/// view left to whoever renders it.
+/// A view, selected, checks to its subscription, which nothing writes:
+/// a document that defines and selects one is written, and the select
+/// answered with the view's value, its rendering left to whoever draws it.
 #[dialog_common::test]
 async fn it_compiles_a_view_to_its_plan() -> Result<()> {
     let document = r#"(concept (todo ?t title: ?title)
                         (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one))
+                      (claim (:todo/title text) :xyz.todo/title)
+                      (claim (:todo/row {:html any}) :app.todo/row)
                       (assert (todo todo:1 title: "Buy milk"))
-                      (query (todo/row ?t is: ?row) (todo ?t title: ?title) (view ?row [:li ?title]))
-                      (select (todo/row ?t is: ?row))"#;
+                      (view (?t :todo/row {:html ?row}) (?t :todo/title ?title) (?row = [:li ?title]))
+                      (select (?t :todo/row {:html ?row}))"#;
     let mut notebook = Notebook::open().await?;
     let (rows, diagnostics) = notebook.submit(document).await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    assert_eq!(rows, vec![r#"[:li "Buy milk"]"#]);
+    assert_eq!(
+        rows,
+        vec![r#"(app.todo todo:1 row: {:html [:li "Buy milk"]})"#]
+    );
     let checked = dialog_notation::check(
         &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         document,
     );
-    let plans: Vec<&dialog_notation::Plan> = checked
+    let subscriptions: Vec<&dialog_notation::view::shape::Subscription> = checked
         .steps()
         .iter()
         .filter_map(|step| match step {
-            dialog_notation::Step::View(plan) => Some(&**plan),
+            dialog_notation::Step::Subscribed(subscription) => Some(&**subscription),
             _ => None,
         })
         .collect();
-    let [plan] = plans.as_slice() else {
+    let [subscription] = subscriptions.as_slice() else {
         panic!("one view: {:?}", checked.steps());
     };
+    let shaped = &subscription.shaped;
     assert_eq!(
-        (plan.name.as_str(), plan.entity.as_str()),
-        ("todo/row", "t")
+        (shaped.name.as_str(), shaped.entity.as_str()),
+        ("app.todo/row", "t")
     );
-    assert_eq!(plan.layers.len(), 1);
-    assert_eq!(
-        plan.template,
-        dialog_notation::Node::Element(dialog_notation::Element {
-            tag: "li".into(),
-            attributes: Vec::new(),
-            events: Vec::new(),
-            children: vec![dialog_notation::Node::Variable("title".into())],
-        })
-    );
+    assert_eq!(shaped.parts.len(), 1);
+    assert_eq!(shaped.value.to_string(), "{:html [:li ?title]}");
     Ok(())
 }
 
@@ -791,7 +789,8 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
     assert_eq!(add.descriptors.len(), 1);
 
     // A line's description is the comment above it. A query is declared
-    // beside the concepts, with whether its answer is markup.
+    // beside the concepts, with whether its answer is markup: a query no
+    // longer holds a view, so none is.
     let checked = dialog_notation::check(
         &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         "; A note.
@@ -799,8 +798,8 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
   ; What it says.
   (xyz.note/text of: ?n is: ?x as: :text cardinality: :many))
 
-; One note, as a row.
-(query (note/row ?n is: ?row) (note ?n text: ?x) (view ?row [:li ?x]))",
+; What a note says.
+(query (note/said ?n is: ?x) (note ?n text: ?x))",
     );
     let [
         dialog_notation::Declaration::Concept(note),
@@ -811,13 +810,13 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
         },
     ] = checked.declarations()
     else {
-        panic!("a concept and a view: {:?}", checked.declarations());
+        panic!("a concept and a query: {:?}", checked.declarations());
     };
     assert_eq!(note.lines[0].description.as_deref(), Some("What it says."));
     // No cardinality written: the line reads every claim.
     assert_eq!(note.lines[0].cardinality.as_deref(), Some("many"));
-    assert_eq!(description.as_deref(), Some("One note, as a row."));
-    assert_eq!((name.as_str(), *markup), ("note/row", true));
+    assert_eq!(description.as_deref(), Some("What a note says."));
+    assert_eq!((name.as_str(), *markup), ("note/said", false));
     Ok(())
 }
 
@@ -1879,7 +1878,7 @@ async fn it_says_an_unbound_head_variable_as_the_author_wrote_it() -> Result<()>
     let refused: Vec<String> = analysis
         .analyzed
         .iter()
-        .filter_map(|tree| dialog_notation::compile_with(tree, &dialog_html::policies()).err())
+        .filter_map(|tree| dialog_notation::compile(tree).err())
         .map(|error| error.to_string())
         .collect();
     assert!(!refused.is_empty(), "nothing refused");
@@ -3992,7 +3991,7 @@ async fn it_concludes_and_reads_a_derived_attribute_with_labels() -> Result<()> 
         "(rule (dialog.n.c/list/tag ?l is: ?n other: ?n) (xyz.list ?l name: ?n))",
     )?
     .remove(0);
-    let compiled = dialog_notation::compile_with(&tree, &dialog_html::policies());
+    let compiled = dialog_notation::compile(&tree);
     assert!(compiled.is_ok(), "{compiled:?}");
     Ok(())
 }

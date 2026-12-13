@@ -292,6 +292,43 @@ async fn a_fired_change_builds_the_send_from_the_read_and_the_row() -> Result<()
     Ok(())
 }
 
+/// A read that does not convert to the field's declared type is refused
+/// where the send is checked, naming the field, and nothing is written:
+/// the host sends the command's tree and checks it as any send is
+/// (`check_trees`), so the command's claim types each field
+/// (`design/views/event-bindings.md`, §5 and test 8). A number read where
+/// the rename declares `:title text` is such a read.
+#[dialog_common::test]
+async fn a_fired_read_that_does_not_convert_is_refused_naming_the_field() -> Result<()> {
+    let mut drawn = Drawn::new(&[&rename("a", "Milk")]).await?;
+    let ops = drawn.change(&rename("b", "Bread")).await?;
+    let [binding] = inputs(&ops)
+        .try_into()
+        .map_err(|all| anyhow::anyhow!("{all:?}"))?;
+    let command = drawn.html.fired(&Fired {
+        binding: binding.binding,
+        data: vec![Datum::Number(3.0)],
+    })?;
+    let send = command.send()?;
+    let checked = dialog_notation::check_trees(&mut drawn.analyzer, vec![send]);
+    let refused: Vec<_> = checked
+        .refusals()
+        .filter_map(|refused| refused.refusal.clone())
+        .collect();
+    assert!(
+        refused.iter().any(
+            |error| matches!(error, dialog_notation::Error::Refused(said)
+            if said.contains(":title 3") && said.contains("3 is no text"))
+        ),
+        "{refused:?}"
+    );
+    assert!(checked.steps().is_empty(), "{:?}", checked.steps());
+    // Nothing was renamed: the next frame changes nothing.
+    let ops = drawn.frame().await?;
+    assert!(ops.is_empty(), "{ops:?}");
+    Ok(())
+}
+
 /// A list whose rows can be dragged over and dropped on: `dragover`
 /// only prevents the default, which a drop needs, and posts nothing;
 /// `drop` posts a rename, prevents the default and stops the event.

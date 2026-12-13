@@ -29,11 +29,12 @@
 ; CHANGED: the old page posted from a form whose submit read the text, the
 ; nonce, the author and the time from the event, `.detail.text` and the
 ; like, and the page from `.currentTarget.dataset.page`.
-; WAITS: an inline event read in the handler,
+; The inline event read it needs is built,
 ; `:onsubmit {:assert (:chat/post! {:text .currentTarget.elements.text.value})}`
-; (`design/views/event-bindings.md`, §1, decided 2026-12-02), on the
-; agreed spelling of a page made of facts. Until then the form is drawn
-; with no handler.
+; (`design/views/event-bindings.md`, §1 and §2).
+; WAITS: the agreed spelling of a page made of facts, which says what a
+; post's page, author and nonce are. Until then the form is drawn with no
+; handler.
 ; CHANGED: the old log's box said `data-collection`, `data-anchor "end"`,
 ; `data-virtualize` and an `on/scroll` that sent `chat/scroll` with the
 ; renderer's bounds, `.detail.from` and `.detail.to`.

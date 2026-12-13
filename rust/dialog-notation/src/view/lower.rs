@@ -1,7 +1,7 @@
 //! A view lowered to the engine's nested folds, one per chain
 //! (`design/views/plan.md`, (A)).
 //!
-//! Each chain of a view ([`Places::chains`]) is a line of levels, its
+//! Each chain of a view ([`Shaped::chains`](super::shape::Shaped::chains)) is a line of levels, its
 //! repeats from the root down: the levels it shares with the chain it
 //! hangs from, then its own. A level is one fold of the chain's nested
 //! fold. Its rows are grouped by the keys of its own place and every
@@ -28,9 +28,7 @@ use dialog_query::{
 use thiserror::Error;
 
 use super::mount::Chain;
-#[cfg(feature = "markup")]
-use super::places::{PlaceError, Places};
-use super::plan::{Layered, Plan, column_variable};
+use super::plan::{Layered, column_variable};
 use super::shape::ShapeError;
 use crate::{Error, data};
 
@@ -90,13 +88,6 @@ pub enum LowerError {
         /// The view.
         view: String,
     },
-    /// A view that shows a count, which is kept by a fold of its own and
-    /// is no level yet.
-    #[error("the view {view} shows a count, which is no level of a fold yet")]
-    Counted {
-        /// The view.
-        view: String,
-    },
     /// What a chain holds did not take a broadcast of its own producer.
     #[error("a chain's rows did not take its own broadcast: {0}")]
     Held(String),
@@ -111,60 +102,6 @@ pub enum LowerError {
         /// Why.
         error: String,
     },
-}
-
-/// The lines of a view's chains.
-#[cfg(feature = "markup")]
-pub fn lines(plan: &Plan) -> Result<Vec<Line>, PlaceError> {
-    let places = Places::of(plan)?;
-    let mut lines: Vec<Line> = Vec::new();
-    for chain in places.chains() {
-        let mut levels: Vec<Level> = match &chain.parent {
-            None => Vec::new(),
-            Some(parent) => lines
-                .iter()
-                .find(|line| &line.chain.id == parent)
-                .map(|line| line.levels[..chain.shared.min(line.levels.len())].to_vec())
-                .unwrap_or_default(),
-        };
-        let mut depth = chain.shared;
-        while let Some(repeat) = places.get(&chain.id, depth) {
-            let place = &plan.elements[repeat.place];
-            let holes = repeat
-                .holes
-                .iter()
-                .map(|hole| {
-                    let mut path = place.path.clone();
-                    path.extend(&hole.element);
-                    let at = plan
-                        .elements
-                        .iter()
-                        .position(|other| other.path == path)
-                        .ok_or(PlaceError::Unplaced {
-                            place: repeat.place,
-                            path,
-                        })?;
-                    Ok(Hole {
-                        field: hole.field.clone(),
-                        place: at,
-                        below: hole.element.len(),
-                    })
-                })
-                .collect::<Result<_, PlaceError>>()?;
-            levels.push(Level {
-                place: repeat.place,
-                layer: place.layer,
-                key: place.key.clone(),
-                holes,
-            });
-            depth += 1;
-        }
-        lines.push(Line {
-            chain: chain.clone(),
-            levels,
-        });
-    }
-    Ok(lines)
 }
 
 /// A chain lowered for its level subscription: its line, whether its
@@ -232,17 +169,18 @@ pub fn column(name: &str) -> String {
     format!("?{}", column_variable(name))
 }
 
-/// The query of the rows of `layer` of `plan`, for `entity` where it is
-/// given: the premises the layer's query compiled to
+/// The query of the rows of `layer` of `layered`, a shape's layers
+/// ([`Shaped::layered`](super::shape::Shaped::layered)), for `entity`
+/// where it is given: the premises the layer's query compiled to
 /// (`Query::premised`), and each of its columns
 /// bound under its [`column()`] name, from the variable the premises bind
 /// it as. A column they do not bind is refused.
 pub fn level_query(
-    plan: &Plan,
+    layered: Layered<'_>,
     layer: usize,
     entity: Option<&Value>,
 ) -> Result<PremiseQuery, Error> {
-    keyed_query(plan.layered(), layer, entity, &BTreeSet::new())
+    keyed_query(layered, layer, entity, &BTreeSet::new())
 }
 
 /// The query of the rows of the level at `depth` of `levels`, as
@@ -296,7 +234,7 @@ fn keyed_query(
     let mut selected = Vec::new();
     for name in &columns {
         // An optional column is bound under its column's name already
-        // (`Plan::query`): selected as it is, absent where it is. One the
+        // (`Layered::query_keyed`): selected as it is, absent where it is. One the
         // level is keyed by is not, and is selected by an equality below.
         if optional.contains(name)
             && variables.get(&column_variable(name)).map(String::as_str)
@@ -318,6 +256,7 @@ fn keyed_query(
     }
     // The entity given is a column no premise binds, as it is a constant
     // in them: a level groups by it all the same.
+    let mut given = None;
     if let Some(value) = entity
         && !plan.entity.is_empty()
         && plan.layers[layer]
@@ -332,14 +271,18 @@ fn keyed_query(
             }),
         )));
         selected.push(column(plan.entity));
+        if matches!(value, Value::Entity(_)) {
+            given = Some(column(plan.entity));
+        }
     }
     let refused =
         |error| Error::Refused(format!("layer {layer} of the view {}: {error}", plan.name));
     let query = PremiseQuery::new(premises, selected).map_err(refused)?;
     // Named, a change is maintained for the entities it reaches. A query
-    // whose entity is a constant, the one given, names none and is
-    // evaluated again whole on a change: slower, never other rows.
-    match about {
+    // whose entity is the one given, a constant in its premises, is named
+    // by the column that entity is bound to, so a change is maintained
+    // for it alone and the level is not evaluated again whole.
+    match about.or(given) {
         Some(about) => query.this(about).map_err(refused),
         None => Ok(query),
     }

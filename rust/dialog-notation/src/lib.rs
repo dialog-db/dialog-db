@@ -38,7 +38,7 @@
 //! gave on a branch:
 //!
 //! ```
-//! # use dialog_notation::{Analyzer, Answer, apply, check};
+//! # use dialog_notation::{Analyzer, apply, check};
 //! # use dialog_peer::helpers::{test_repo, test_session_with_peer};
 //! # #[tokio::main(flavor = "current_thread")]
 //! # async fn main() -> anyhow::Result<()> {
@@ -59,7 +59,7 @@
 //! );
 //! assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
 //! let applied = apply(&branch, &checked, &operator).await?;
-//! let Ok(Answer::Rows(rows)) = &applied.answers.forms[0].answered else {
+//! let Ok(rows) = &applied.answers.forms[0].answered else {
 //!     panic!("{:?}", applied.answers.forms[0].answered);
 //! };
 //! let rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
@@ -151,7 +151,7 @@
 //! a record with the entity in it, and count that:
 //!
 //! ```
-//! # use dialog_notation::{Analyzer, Answer, apply, check};
+//! # use dialog_notation::{Analyzer, apply, check};
 //! # use dialog_peer::helpers::{test_repo, test_session_with_peer};
 //! # #[tokio::main(flavor = "current_thread")]
 //! # async fn main() -> anyhow::Result<()> {
@@ -182,9 +182,7 @@
 //! let applied = apply(&branch, &checked, &operator).await?;
 //! let mut answers = Vec::new();
 //! for form in applied.answers.forms {
-//!     if let Answer::Rows(rows) = form.answered? {
-//!         answers.extend(rows.iter().map(ToString::to_string));
-//!     }
+//!     answers.extend(form.answered?.iter().map(ToString::to_string));
 //! }
 //! assert_eq!(
 //!     answers,
@@ -244,11 +242,11 @@ mod written;
 pub use analyze::{Analysis, Analyzer};
 #[cfg(feature = "repository")]
 pub use apply::{
-    Answer, Answers, Applied, ApplyError, Did, DocumentReport, FormAnswer, FormReport, Stage,
-    answer, apply, stage,
+    Answers, Applied, ApplyError, Did, DocumentReport, FormAnswer, FormReport, Stage, answer,
+    apply, stage,
 };
 pub use check::{Checked, check, check_forms, check_trees};
-pub use compile::{Premised, Query, Step, Write, compile, compile_with};
+pub use compile::{Premised, Query, Step, Write, compile};
 pub use declare::{Concept, Declaration, Key, Line};
 pub use diagnostic::{Diagnostic, LeftOut, Severity};
 pub use form::{Form, Part, read};
@@ -259,13 +257,10 @@ pub use select::{Folded, Selection};
 #[cfg(feature = "inspect")]
 pub use syntax::Signature;
 pub use syntax::{Parameters, Syntax};
+pub use view::plan::Layered;
 /// A view's plan, its parts: for the tests.
 #[cfg(feature = "inspect")]
-pub use view::plan::{Condition, Count, FoldedCount, Layer, Place, Placed, Why};
-pub use view::plan::{Layered, Plan};
-pub use view::tree::{Address, Content, Given, Patch, Posted, Rendered, Shown};
-#[cfg(feature = "inspect")]
-pub use view::tree::{Change, Counts, Maintainer, Row, render};
+pub use view::plan::{Condition, Layer, Why};
 /// A view's checked template tree, as a renderer walks it.
 #[cfg(feature = "markup")]
 pub use view::{Attribute, Element, Event, Input, Node, Piece};
@@ -350,6 +345,11 @@ impl Error {
             Error::Unfilled(a, b, c, d) => Error::Unfilled(a, b, c, d),
             Error::EveryLayer(relation, layer) => Error::EveryLayer(relation, layer),
             Error::StarredView(relation) => Error::StarredView(relation),
+            Error::Retired(form, instead) => Error::Retired(say(&form), instead),
+            // The key, the read and the handler are shown as written.
+            Error::EventKey(key, instead) => Error::EventKey(key, instead),
+            Error::EventRead(read, instead) => Error::EventRead(read, instead),
+            Error::Handler(handler, why) => Error::Handler(handler, why),
             Error::Unbuilt(form, what) => Error::Unbuilt(say(&form), what),
             // A reserved name is what the document or the tree wrote,
             // and is shown as it wrote it.
@@ -371,8 +371,14 @@ impl Error {
                 past: say(&endless.past),
                 through: endless.through.iter().map(|part| say(part)).collect(),
             })),
+            Error::Mistyped(mistyped) => Error::Mistyped(Box::new(Mistyped {
+                write: say(&mistyped.write),
+                ..*mistyped
+            })),
+            Error::EventType(a, b, c) => Error::EventType(a, b, c),
             // A claim and the names a document wrote are shown as written.
             Error::Cardinality(a, b, c) => Error::Cardinality(a, b, c),
+            Error::Uncardinal(a, b) => Error::Uncardinal(a, b),
             Error::Starred(a) => Error::Starred(a),
             Error::CollectionAttribute(a, b, c) => Error::CollectionAttribute(a, b, c),
             Error::AttributeDomain(a, b) => Error::AttributeDomain(a, b),
@@ -382,6 +388,20 @@ impl Error {
             Error::Unlike(a, b, c) => Error::Unlike(a, b, c),
         }
     }
+}
+
+/// A write whose value cannot be of its claim's type, as the check
+/// refused it ([`Error::Mistyped`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mistyped {
+    /// The write, as written.
+    pub write: String,
+    /// The variable written, `?n`.
+    pub variable: String,
+    /// The type the claim gives the value, `text`.
+    pub declared: String,
+    /// The type the premises read the variable as, `integer`.
+    pub bound: String,
 }
 
 /// A form whose expansion does not end, as the expander refused it.
@@ -538,6 +558,38 @@ pub enum Error {
     /// any other one. The claim as written, and what to write instead.
     #[error("{0} says `:cardinality {1}`, and its name says otherwise: {2}")]
     Cardinality(String, String, String),
+    /// A claim over an attribute another claim declares with the other
+    /// cardinality: one says a subject holds one value, the other many,
+    /// so a read through either would elect, or not, over the same
+    /// facts. The claim as written, and the one it differs from.
+    #[error(
+        "{0} keeps its facts under the attribute {1} declares with the other cardinality: one \
+         attribute is one value a subject or many, so declare it once, starred where it holds \
+         many, and read it through that claim"
+    )]
+    Uncardinal(String, String),
+    /// A write whose value, or a collection's key, is a variable its
+    /// premises read as a type of which no value is of the type the
+    /// claim gives it: the write as written, the variable, the claim's
+    /// type and the type the premises read.
+    #[error(
+        "{} writes {}, which its premises read as {}, where its claim takes {}: no {} is a {}, \
+         so the rule would conclude nothing; bind {} from a {}, or declare the claim's type",
+        .0.write, .0.variable, .0.bound, .0.declared, .0.bound, .0.declared, .0.variable,
+        .0.declared
+    )]
+    Mistyped(Box<Mistyped>),
+    /// A handler that fills a command's field with what the page reads
+    /// off the event, where the field's type holds no such value: the
+    /// handler, its field and the read; what the page reads; the field's
+    /// type.
+    #[error(
+        "{0}, which the page reads as {1}, where the command takes {2}: a page reads text, \
+         numbers and booleans off an event, never an entity; give an entity from the view's \
+         premises, `:item ?todo` with `?todo` read in the view, as the layered todo's handlers \
+         do, or declare the field a type the page reads"
+    )]
+    EventType(String, String, String),
     /// A claim that keeps its facts under an attribute ending in `*`, the
     /// one given: the star is the short name's, and says how many values
     /// a subject holds; the attribute is kept without it.
@@ -578,6 +630,28 @@ pub enum Error {
          star, or write a concept or a rule whose head holds the tree, which holds every one"
     )]
     StarredView(String),
+    /// A spelling the notation has retired, the form as written, and
+    /// what to write in its place. It is refused where it is written,
+    /// never read as something close: what the check accepts runs.
+    #[error("{0} is retired: {1}")]
+    Retired(String, String),
+    /// An event handler's key not spelled as HTML spells it, `:on/click`,
+    /// `:on-click` or `:onClick`: the key as written, and the key to
+    /// write, `:onclick` (`design/views/event-bindings.md`, §1). A page
+    /// fires no event of the kind such a key would bind.
+    #[error("{0} is no event key: a handler is written under the key HTML gives the event, `{1}`")]
+    EventKey(String, String),
+    /// A field of a handler that reads what a page does not give of an
+    /// event: the handler's key, the field and the path as written, and
+    /// what to write instead (`design/views/event-bindings.md`, §2).
+    #[error("{0}: {1}")]
+    EventRead(String, String),
+    /// A handler the notation does not take: the handler as written, and
+    /// why, saying what to write instead. An options map with no
+    /// `:assert` or with a key it does not know, and a handler in markup
+    /// no view holds, which nothing would ever bind.
+    #[error("{0}: {1}")]
+    Handler(String, String),
     /// A spelling the design records and this release does not build,
     /// refused where it is written rather than read as something else:
     /// the form, and what it is. A ranked sentinel in a concept's head,

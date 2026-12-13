@@ -4,7 +4,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Step, compile_with, parse};
+use dialog_notation::{Analyzer, Step, compile, parse};
 
 /// A tree the analyzer made, which derives an attribute, compiles in
 /// the process that made it for as long as the process runs, however
@@ -29,9 +29,12 @@ fn it_compiles_a_derived_attribute_made_long_ago() -> Result<()> {
         .analyze(&parse(&format!("{list}\n{many}"))?);
     assert!(later.diagnostics.is_empty(), "{:?}", later.diagnostics);
     for tree in &first.analyzed {
-        let steps = compile_with(tree, &dialog_html::policies())
-            .map_err(|error| anyhow::anyhow!("{tree}: {error}"))?;
-        assert!(steps.iter().all(|step| !matches!(step, Step::View(_))));
+        let steps = compile(tree).map_err(|error| anyhow::anyhow!("{tree}: {error}"))?;
+        assert!(
+            steps
+                .iter()
+                .all(|step| !matches!(step, Step::Subscribed(_)))
+        );
     }
     Ok(())
 }
@@ -82,7 +85,7 @@ fn it_compiles_no_tree_that_writes_what_a_document_cannot() -> Result<()> {
     ] {
         let text = format!("(rule {head} (xyz.list ?l name: ?n))");
         let tree = relabelled(parse(&text)?.remove(0), "x", label);
-        let compiled = compile_with(&tree, &dialog_html::policies());
+        let compiled = compile(&tree);
         assert!(
             matches!(&compiled, Err(Error::Reserved(_) | Error::Refused(_))),
             "{tree}: {:?}",
@@ -131,20 +134,14 @@ fn ruled(word: Option<&str>, relation: &str, label: &str) -> dialog_notation::Sy
 #[test]
 fn it_compiles_a_derived_attribute_built_by_hand_only_where_one_is_derived() -> Result<()> {
     use dialog_notation::Error;
-    let derives = compile_with(
-        &ruled(None, "dialog.n.c/list/label", "is"),
-        &dialog_html::policies(),
-    )?;
+    let derives = compile(&ruled(None, "dialog.n.c/list/label", "is"))?;
     assert!(
         matches!(derives.as_slice(), [Step::Deduce(_)]),
         "{derives:?}"
     );
     let reads = parse("(rule (xyz.out ?l v: ?n) (xyz.list ?l name: ?n))")?.remove(0);
     let reads = relabelled_relation(reads, "xyz.list", "dialog.n.c/list/label", "name", "is");
-    assert!(
-        compile_with(&reads, &dialog_html::policies()).is_ok(),
-        "{reads}"
-    );
+    assert!(compile(&reads).is_ok(), "{reads}");
     let mut refused = vec![
         ruled(Some("assert"), "dialog.n.c/list/label", "is"),
         ruled(Some("retract"), "dialog.n.c/list/label", "is"),
@@ -165,7 +162,7 @@ fn it_compiles_a_derived_attribute_built_by_hand_only_where_one_is_derived() -> 
         refused.push(ruled(None, "xyz.a", &format!("{malformed}/is")));
     }
     for tree in refused {
-        let compiled = compile_with(&tree, &dialog_html::policies());
+        let compiled = compile(&tree);
         assert!(
             matches!(&compiled, Err(Error::Reserved(_) | Error::Refused(_))),
             "{tree}: {:?}",
@@ -276,7 +273,7 @@ fn it_compiles_no_write_a_document_is_refused() -> Result<()> {
             .find_map(|refused| refused.refusal.clone())
             .ok_or_else(|| anyhow::anyhow!("{document} was not refused"))?;
         let tree = ruled(word, relation, label);
-        let compiled = compile_with(&tree, &dialog_html::policies());
+        let compiled = compile(&tree);
         assert!(
             matches!(&compiled, Err(error) if kind(error) == kind(&refused)),
             "{tree}: {:?} where the document is refused as {refused:?}",
@@ -287,13 +284,7 @@ fn it_compiles_no_write_a_document_is_refused() -> Result<()> {
     // is refused too.
     for word in [None, Some("assert")] {
         let tree = ruled(word, "xyz.out", "syntax.meta/description");
-        assert!(
-            matches!(
-                compile_with(&tree, &dialog_html::policies()),
-                Err(Error::Reserved(_))
-            ),
-            "{tree}"
-        );
+        assert!(matches!(compile(&tree), Err(Error::Reserved(_))), "{tree}");
     }
     Ok(())
 }
@@ -372,7 +363,7 @@ fn it_refuses_in_check_forms_every_forgery_compile_refuses() -> Result<()> {
         "is",
     ));
     for tree in forged {
-        let compiled = compile_with(&tree, &dialog_html::policies());
+        let compiled = compile(&tree);
         let Err(refused) = &compiled else {
             panic!("{tree} compiles: {:?}", compiled.map(|steps| steps.len()));
         };
@@ -418,7 +409,7 @@ fn it_holds_a_tree_built_by_hand_to_what_a_document_may_name() -> Result<()> {
     use dialog_notation::Error;
     for word in ["count", "select", "is"] {
         let tree = ruled(None, &format!("dialog.n.c/{word}/x"), "is");
-        let compiled = compile_with(&tree, &dialog_html::policies());
+        let compiled = compile(&tree);
         assert!(
             matches!(&compiled, Err(Error::Reserved(_))),
             "{tree}: {:?}",
@@ -435,7 +426,7 @@ fn it_holds_a_tree_built_by_hand_to_what_a_document_may_name() -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("the document is not refused"))?;
     let tree =
         parse("(rule (syntax.meta/description ?t is: ?n) (xyz.list ?t name: ?n))")?.remove(0);
-    let compiled = compile_with(&tree, &dialog_html::policies());
+    let compiled = compile(&tree);
     assert!(
         matches!((&compiled, &said), (Err(Error::Reserved(a)), Error::Reserved(b)) if a == b),
         "{compiled:?} against {said:?}"
@@ -452,10 +443,7 @@ fn it_holds_a_tree_built_by_hand_to_what_a_document_may_name() -> Result<()> {
 #[test]
 fn it_pins_a_tree_built_by_hand_that_writes_another_domains_attribute() -> Result<()> {
     let tree = ruled(Some("assert"), "xyz.a", "xyz.b/c");
-    assert!(
-        compile_with(&tree, &dialog_html::policies()).is_ok(),
-        "{tree}"
-    );
+    assert!(compile(&tree).is_ok(), "{tree}");
     let document = dialog_notation::check(
         &mut Analyzer::new()?.with_policies(dialog_html::policies()),
         &tree.printed()?,

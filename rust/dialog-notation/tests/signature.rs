@@ -181,40 +181,6 @@ async fn it_keeps_two_signatures_of_one_name_side_by_side() -> Result<()> {
     Ok(())
 }
 
-/// Views are queries: a view per display, under one name, are two views,
-/// each laid out for the display asked.
-#[dialog_common::test]
-async fn it_keeps_a_ui_view_and_a_tui_view_of_one_name_side_by_side() -> Result<()> {
-    let mut notebook = holding(
-        r#"
-        (query (thing/shown ?x is: ?v display: :tui)
-          (thing ?x title: ?t ...)
-          (view ?v [:line ?t]))
-        (query (thing/shown ?x is: ?v display: :ui)
-          (thing ?x title: ?t ...)
-          (view ?v [:li ?t]))
-        "#,
-    )
-    .await?;
-    assert_eq!(
-        report(
-            &mut notebook,
-            "(select (thing/shown thing:a is: ?v display: :tui))"
-        )
-        .await?,
-        vec![r#"[:line "small"]"#]
-    );
-    assert_eq!(
-        report(
-            &mut notebook,
-            "(select (thing/shown thing:a is: ?v display: :ui))"
-        )
-        .await?,
-        vec![r#"[:li "small"]"#]
-    );
-    Ok(())
-}
-
 /// A later definition of the same signature, in one document, is the
 /// query: the earlier one is not answered beside it, and the document
 /// stands, with a warning on the earlier form naming the later.
@@ -477,59 +443,40 @@ async fn it_refuses_a_chain_asked_with_its_constant_left_open() -> Result<()> {
     Ok(())
 }
 
-/// The views of the maintainer's design: a root view takes `display:
-/// ?d` and threads it through a view it collects to the leaf view that
-/// one collects, which has a definition per display. Each ask is laid
-/// out by its display's leaf alone, and an ask that leaves the display
-/// open is refused.
+/// The views of the maintainer's design, a root view reading a view
+/// that reads the leaf view, each called in where the one above reads
+/// it: the ask of the root for one thing lays out its own box and its
+/// own leaf alone.
 #[dialog_common::test]
-async fn it_threads_an_asked_display_through_a_chain_of_views() -> Result<()> {
+async fn it_lays_out_a_chain_of_views_for_the_thing_asked() -> Result<()> {
     let mut notebook = holding(
         r#"
-        (query (thing/shown ?x is: ?v display: :tui)
-          (thing ?x title: ?t ...)
-          (view ?v [:line ?t]))
-        (query (thing/shown ?x is: ?v display: :ui)
-          (thing ?x title: ?t ...)
-          (view ?v [:li ?t]))
-        (query (thing/box ?x is: ?b display: ?d)
-          (thing ?x size: ?n ...)
-          (thing/shown ?x is: (distinct ?shown) display: ?d)
-          (view ?b [:section ?n ?shown]))
-        (query (thing/page ?x is: ?p display: ?d)
-          (thing ?x title: ?t ...)
-          (thing/box ?x is: (distinct ?boxes) display: ?d)
-          (view ?p [:div ?t ?boxes]))
+        (claim (:thing/size integer) :xyz.thing/size)
+        (claim (:thing/title text) :xyz.thing/title)
+        (claim (:thing/shown {:html any}) :xyz.thing/shown)
+        (view (?x :thing/shown {:html ?v})
+          (?x :thing/title ?t)
+          (?v = [:li ?t]))
+        (claim (:thing/box {:html any}) :xyz.thing/box)
+        (view (?x :thing/box {:html ?b})
+          (?x :thing/size ?n)
+          (?x :thing/shown {:html ?shown})
+          (?b = [:section ?n ?shown]))
+        (claim (:thing/page {:html any}) :xyz.thing/page)
+        (view (?x :thing/page {:html ?p})
+          (?x :thing/title ?t)
+          (?x :thing/box {:html ?box})
+          (?p = [:div ?t ?box]))
         "#,
     )
     .await?;
     assert_eq!(
-        report(
-            &mut notebook,
-            "(select (thing/page thing:a is: ?p display: :tui))"
-        )
-        .await?,
-        vec![r#"[:div "small" [:section "3" [:line "small"]]]"#]
+        report(&mut notebook, "(select (thing:a :thing/page {:html ?p}))").await?,
+        vec![r#"(xyz.thing thing:a page: {:html [:div "small" [:section 3 [:li "small"]]]})"#]
     );
     assert_eq!(
-        report(
-            &mut notebook,
-            "(select (thing/page thing:a is: ?p display: :ui))"
-        )
-        .await?,
-        vec![r#"[:div "small" [:section "3" [:li "small"]]]"#]
-    );
-    // A view collects the view it calls, so a display left open is an
-    // input of the collecting read nothing binds: refused there, before
-    // any leaf is resolved, as `tests/display.rs` pins for one level.
-    let refused = refusal(
-        &mut notebook,
-        "(select (thing/page thing:a is: ?p display: ?d))",
-    )
-    .await?;
-    assert!(
-        matches!(&refused, Error::Refused(why) if why.contains("ask with `display:` bound")),
-        "{refused:?}"
+        report(&mut notebook, "(select (thing:b :thing/page {:html ?p}))").await?,
+        vec![r#"(xyz.thing thing:b page: {:html [:div "large" [:section 30 [:li "large"]]]})"#]
     );
     Ok(())
 }

@@ -17,11 +17,6 @@
 (claim (:site/param {keyword any})
   {:the :dialog.site.param :cardinality :one})
 
-; Markup: what a page or a view shows. A query binds it, and nothing
-; stores it.
-(claim (:html/render any)
-  {:the :dialog.html/render :cardinality :one})
-
 
 ; ---- Data ----
 
@@ -125,30 +120,34 @@
 
 
 ; ---- Pages ----
+;
+; A page is a view: the markup of a subject, kept as the shape of its
+; value. A view reads facts and the rules that derive them, and no
+; query, so each page reads what it shows itself.
 
-; A list and its todos.
-(query (?site :list/page ?view)
-  :route/path "/lists/{list}"
-  (?site :site/param {:list ?list})
+; A list and its todos, in the order of their positions, each a link to
+; its page.
+(claim (:list/page {:html any})
+  {:the :app.list/page})
+
+(view (?list :list/page {:html ?view})
   (?list :list/name ?name)
-  (?list :list/remaining ?count)
-  (?list :list/entry {:todo ?todo :title ?title})
-  (?view :html/render
-    [:section
-      [:h1 ?name]
-      [:p ?count " to do"]
-      [:ul (... [:li [:a {:href (str "/todos/" ?todo)} ?title]])]]))
+  (?list :list/item {?position ?todo})
+  (?todo :todo/title ?title)
+  (?view = [:section
+             [:h1 ?name]
+             [:ul ... {?position [:li [:a {:href ["/todos/" ?todo]} ?title]]}]]))
 
-; One todo.
-(query (?site :todo/page ?view)
-  :route/path "/todos/{todo}"
-  (?site :site/param {:todo ?todo})
-  (?todo :todo/card {:title ?title :status ?status})
-  (?view :html/render
-    [:article
-      [:h1 ?title]
-      [:p ?status]
-      [:button {:onclick (:todo/complete {:todo ?todo})} "Done"]]))
+; One todo, and a button that marks it done.
+(claim (:todo/page {:html any})
+  {:the :app.todo/page})
+
+(view (?todo :todo/page {:html ?view})
+  (?todo :todo/title ?title :todo/status ?status)
+  (?view = [:article
+             [:h1 ?title]
+             [:p ?status]
+             [:button {:onclick (:todo/complete {:todo ?todo})} "Done"]]))
 
 
 ; ---- Data to start with ----

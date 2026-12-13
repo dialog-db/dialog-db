@@ -12,9 +12,14 @@
 //! declares.
 
 use anyhow::{Context, Result};
+use dialog_html::wire::{WireHost, WireOp};
+use dialog_html::{Binding, Fired, HtmlMount, HtmlNode, StringHost};
 use dialog_notation::apply::Writer;
 use dialog_notation::live::Live;
-use dialog_notation::{Analyzer, Answer, Checked, Selection, Step, Syntax, answer, check, stage};
+use dialog_notation::view::mount::Mount;
+use dialog_notation::view::places::Places;
+use dialog_notation::view::shape::Subscription;
+use dialog_notation::{Analyzer, Checked, Selection, Step, Syntax, answer, check, stage};
 use dialog_repository::{Branch, CommitError, Revision, Stack};
 
 /// The claims every case reads, and the document's durable layer,
@@ -101,17 +106,17 @@ impl<'a, E: Writer> Layered<'a, E> {
             .ok_or_else(|| anyhow::anyhow!("{text} holds no select"))
     }
 
-    /// The one view `text` holds.
-    fn plan(&mut self, text: &str) -> Result<dialog_notation::Plan> {
+    /// The one view `text` selects, as the subscription of its shape.
+    fn subscription(&mut self, text: &str) -> Result<Subscription> {
         let checked = checked(&mut self.analyzer, text)?;
         checked
             .steps()
             .iter()
             .find_map(|step| match step {
-                Step::View(plan) => Some((**plan).clone()),
+                Step::Subscribed(subscription) => Some((**subscription).clone()),
                 _ => None,
             })
-            .ok_or_else(|| anyhow::anyhow!("{text} holds no view"))
+            .ok_or_else(|| anyhow::anyhow!("{text} holds no select of a view"))
     }
 
     /// Selections and views kept on the stack.
@@ -134,9 +139,8 @@ fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
 fn rows(answers: dialog_notation::Answers) -> Result<Vec<String>> {
     let mut rows = Vec::new();
     for form in answers.forms {
-        if let Answer::Rows(answered) = form.answered? {
-            rows.extend(answered.iter().map(ToString::to_string));
-        }
+        let answered = form.answered?;
+        rows.extend(answered.iter().map(ToString::to_string));
     }
     rows.sort();
     Ok(rows)
@@ -523,15 +527,18 @@ on_both!(
     it_keeps_a_selection_of_a_layer_live_on_a_filesystem_stack
 );
 
-/// A view of the notes in `session:a`, as a concept whose line names the
-/// layer.
+/// A view of the notes in `session:a`, a read that names the layer.
+///
+/// CHANGED: the view read a legacy concept whose line named the layer;
+/// a view reads the agreed spelling, so the read names it,
+/// `:in session:a`.
 const NOTE_VIEW: &str = r#"
-(concept (memo ?n text: ?t)
-  (xyz.memo/text of: ?n is: ?t as: :text cardinality: :one in: session:a))
-(query (memo/line ?n is: ?line)
-  (memo ?n text: ?t)
-  (view ?line [:p ?t]))
-(select (memo/line ?n is: ?line))"#;
+(claim (:memo/text text) :xyz.memo/text)
+(claim (:memo/line {:html any}) :xyz.memo/line)
+(view (?n :memo/line {:html ?line})
+  (?n :memo/text ?t :in session:a)
+  (?line = [:p ?t]))
+(select (?n :memo/line {:html ?line}))"#;
 
 /// A write of `xyz.memo/text` of `of` into `layer`.
 fn memo_into(layer: &str, of: &str, text: &str) -> String {
@@ -552,29 +559,35 @@ fn memo_out_of(layer: &str, of: &str, text: &str) -> String {
 /// other session layer draws nothing.
 async fn watches_a_view_of_a_layer<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
     let mut layered = Layered::open(branch, operator, "").await?;
-    let plan = layered.plan(NOTE_VIEW)?;
-    let mut watched = layered.live().watch_plan(plan, None)?;
-    watched.poll(operator).await?;
-    assert_eq!(watched.tree().hiccup(), "", "nothing yet");
+    let subscription = layered.subscription(NOTE_VIEW)?;
+    let mut watched = layered.live().watch(&subscription)?;
+    let mut mount = Mount::new(watched.chains().to_vec())?;
+    let mut page = HtmlMount::new(
+        StringHost::default(),
+        Places::shaped(&subscription.shaped, &dialog_html::policies())?,
+    )?;
+    page.apply(&mount.apply(watched.poll(operator).await?)?)?;
+    assert_eq!(page.host().html(), "", "nothing yet");
     layered.write(&memo_into("session:a", "n:1", "hi")).await?;
-    watched.poll(operator).await?;
+    page.apply(&mount.apply(watched.poll(operator).await?)?)?;
     assert_eq!(
-        watched.tree().hiccup(),
-        r#"[:p "hi"]"#,
+        page.host().html(),
+        "<p>hi</p>",
         "the write into session:a is drawn"
     );
     layered
         .write(&memo_into("session:b", "n:2", "elsewhere"))
         .await?;
+    let edits = mount.apply(watched.poll(operator).await?)?;
     assert!(
-        watched.poll(operator).await?.is_empty(),
-        "a write into session:b draws nothing"
+        edits.is_empty(),
+        "a write into session:b draws nothing: {edits:?}"
     );
     layered
         .write(&memo_out_of("session:a", "n:1", "hi"))
         .await?;
-    watched.poll(operator).await?;
-    assert_eq!(watched.tree().hiccup(), "", "the retraction is drawn away");
+    page.apply(&mount.apply(watched.poll(operator).await?)?)?;
+    assert_eq!(page.host().html(), "", "the retraction is drawn away");
     Ok(())
 }
 
@@ -619,37 +632,44 @@ on_both!(
     it_follows_the_layer_a_row_names_live_on_a_filesystem_stack
 );
 
-/// A view, written as the rule a `view` is, of the notes in `session:a`,
-/// each with a button that sends `:note/stamp`; and the rule that writes
-/// what the command says into `session:a`.
+/// A view of the notes in `session:a`, each with a button that sends
+/// `:note/stamp`; and the rule that writes what the command says into
+/// `session:a`.
+///
+/// CHANGED: the view was written as the rule a `view` is, a `deduce`
+/// computing the markup as a value, and its rows read back through a
+/// standing selection of that rule. A handler binds an event only in a
+/// view's markup now (markup a rule computes as a value is drawn by
+/// nothing), so it is a `view`, kept on the stack as its shape and drawn
+/// on a page that posts the button's command.
 const STAMPED: &str = r#"
 (command (:note/stamp {:note entity}) {:the :xyz.note/stamp})
 (claim (:note/row {:html any}) {:the :xyz.note/row})
-(deduce {:when   #{(session:a claim/one {:the :xyz.note/text :of ?n :is (text ?t)})
-                   (?view = [:li [:button {:onclick (:channel claim/many
-                                                      {:the :xyz.note/stamp :of ?invocation
-                                                       :is {:note ?n}})}]
-                             ?t])
-                   ({:relation :xyz.note/stamp :payload {:note ?n}} entity/from ?invocation)}
-         :assert #{(_ claim/many {:the :xyz.note/row :of ?n :is {:html ?view}})}})
+(view (?n :note/row {:html ?view})
+  (?n :note/text ?t :in session:a)
+  (?view = [:li [:button {:onclick (:note/stamp {:note ?n})}] ?t]))
 (induce {:when   #{(_ :note/stamp {:note ?n})}
          :assert #{(session:a claim/one {:the :xyz.note/text :of ?n :is "stamped"})}})"#;
 
-/// The markup a row of the stamped view holds: what it answers.
-fn markup(row: &str) -> Result<Syntax> {
-    let parsed = dialog_notation::parse(row)?;
-    let Some(Syntax::Application(_, operand)) = parsed.first() else {
-        anyhow::bail!("{row} is no row");
-    };
-    operand
-        .terms
-        .get("is")
-        .cloned()
-        .ok_or_else(|| anyhow::anyhow!("{row} answers nothing"))
+/// Each text node `ops` create or set.
+fn texts(ops: &[WireOp]) -> Vec<String> {
+    ops.iter()
+        .filter_map(|op| match op {
+            WireOp::Create {
+                node: HtmlNode::Text(text),
+                ..
+            }
+            | WireOp::Set {
+                node: HtmlNode::Text(text),
+                ..
+            } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// A command sent through a view's button writes into a session layer,
-/// and the view, kept standing on the stack, is redrawn with it.
+/// and the view, kept on the stack, is redrawn with it.
 async fn redraws_a_view_after_its_button_writes_a_layer<E: Writer>(
     branch: &Branch,
     operator: &E,
@@ -658,32 +678,43 @@ async fn redraws_a_view_after_its_button_writes_a_layer<E: Writer>(
     layered
         .write(&text_into("session:a", "n:1", "draft"))
         .await?;
-    let selection = layered.selection(
-        "(query (note/rows ?n is: ?h)
-           (_ claim/many {:the :xyz.note/row :of ?n :is {:html ?h}}))
-         (select (note/rows ?n is: ?h))",
+    let subscription = layered.subscription("(select (?n :note/row {:html ?h}))")?;
+    let mut watched = layered.live().watch(&subscription)?;
+    let mut mount = Mount::new(watched.chains().to_vec())?;
+    let mut page = HtmlMount::new(
+        WireHost::new(),
+        Places::shaped(&subscription.shaped, &dialog_html::policies())?,
     )?;
-    let mut standing = layered.live().standing(selection)?;
-    let rows = said(standing.poll(operator).await?).unwrap_or_default();
-    let [row] = rows.as_slice() else {
-        anyhow::bail!("one row of n:1: {rows:?}");
-    };
-    assert!(row.contains(r#""draft""#), "{row}");
-    let [handler] = dialog_notation::phase::handler::handlers(&markup(row)?)
+    page.apply(&mount.apply(watched.poll(operator).await?)?)?;
+    let ops = page.host_mut().take();
+    assert_eq!(texts(&ops), ["draft"], "one row of n:1: {ops:?}");
+    let bindings: Vec<Binding> = ops
+        .iter()
+        .filter_map(|op| match op {
+            WireOp::Create {
+                node: HtmlNode::Element { events, .. },
+                ..
+            } => Some(events.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let [handler] = bindings
         .try_into()
-        .map_err(|handlers| anyhow::anyhow!("one handler: {handlers:?}"))?;
-    let send = dialog_notation::phase::handler::send(&handler)?;
-    layered.write(&send.form().to_string()).await?;
+        .map_err(|bindings| anyhow::anyhow!("one handler: {bindings:?}"))?;
+    let command = page.fired(&Fired {
+        binding: handler.binding,
+        data: Vec::new(),
+    })?;
+    layered.write(&command.text()?).await?;
     assert_eq!(
         layered.rows(&texts_in("session:a")).await?,
         [text_row("n:1", "stamped")],
         "the command wrote into session:a"
     );
-    let rows = said(standing.poll(operator).await?).unwrap_or_default();
-    let [row] = rows.as_slice() else {
-        anyhow::bail!("one row of n:1 after the send: {rows:?}");
-    };
-    assert!(row.contains(r#""stamped""#), "the view is redrawn: {row}");
+    page.apply(&mount.apply(watched.poll(operator).await?)?)?;
+    let ops = page.host_mut().take();
+    assert_eq!(texts(&ops), ["stamped"], "the view is redrawn: {ops:?}");
     Ok(())
 }
 

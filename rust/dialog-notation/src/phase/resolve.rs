@@ -84,7 +84,7 @@ use crate::written::Segment;
 
 use super::claim::{Claim, Field, Relations, Type};
 use super::core::{Core, Kind, Member};
-use super::primitive::{CONSTRAINTS, Definition, Fact, Premise, The};
+use super::primitive::{CONSTRAINTS, Definition, Fact, Premise, Selector, The};
 use super::{Refusal, fact_parts, formula_parts, is_fact, keyword, member, option, typed};
 
 /// A use of a short name: the name written, what it referred to, its
@@ -207,6 +207,11 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
         Kind::Deduce => Role::Conclude,
         Kind::Induce => Role::Write,
     };
+    for written in [&core.assert, &core.retract] {
+        if let Some(refused) = mistyped(written, &primitive.when, relations) {
+            return Err(refused);
+        }
+    }
     for (set, members, into) in [
         ("assert", &core.assert, &mut primitive.assert),
         ("retract", &core.retract, &mut primitive.retract),
@@ -240,6 +245,118 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
         }
     }
     Ok(Resolved { primitive, uses })
+}
+
+/// The first write of `asserted` (or retracted) whose value, or a collection's key,
+/// is a variable the premises `when` bind to a type no value of which is
+/// of the type the write's claim gives it, `(?m :message/t ?n)` with `t`
+/// text and `?n` read `(?m :message/n ?n)`, an integer: the rule would
+/// conclude nothing, so it is refused at the check. A type that is
+/// `any`, or not known on either side, refuses nothing, and a number of
+/// any kind or size can be of another: the engine converts it, and a
+/// value that does not fit, `300` into `integer8`, concludes nothing for
+/// that entity, which is data, not the rule.
+fn mistyped(asserted: &[Member], when: &[Premise], relations: &Relations) -> Option<Refusal> {
+    // The type words the premises read each variable as.
+    let mut known: Vec<(String, String)> = Vec::new();
+    fn learn(value: &Syntax, known: &mut Vec<(String, String)>) {
+        if let Some(inner) = option(value) {
+            return learn(inner, known);
+        }
+        if let Some((word, Syntax::Variable(name))) = typed(value) {
+            known.push((name.clone(), word.to_string()));
+        }
+        if let Syntax::Map(entries) = value {
+            for (_, member_value) in entries {
+                learn(member_value, known);
+            }
+        }
+    }
+    for premise in when {
+        if let Premise::Fact(fact) = premise {
+            learn(&fact.is, &mut known);
+        }
+    }
+    // A sized number is a number of its kind: `integer64` an integer.
+    fn numeric(word: &str) -> bool {
+        matches!(
+            crate::primitive::sized(word).0,
+            "natural" | "integer" | "float"
+        )
+    }
+    // The variable of `value`, and the type words it is read as that
+    // `declared` holds no value of.
+    let clash = |value: &Syntax, declared: &str| -> Option<(String, String)> {
+        let value = option(value).unwrap_or(value);
+        let Syntax::Variable(name) = value else {
+            return None;
+        };
+        known
+            .iter()
+            .find(|(variable, word)| {
+                variable == name
+                    && word != "any"
+                    && word != declared
+                    && !(numeric(word) && numeric(declared))
+            })
+            .map(|(_, word)| (format!("?{name}"), word.clone()))
+    };
+    fn walk<'a>(value: &'a Syntax, kind: &'a Type, found: &mut Vec<(&'a Syntax, String)>) {
+        let value = option(value).unwrap_or(value);
+        match (value, kind) {
+            (Syntax::Map(entries), Type::Record(members)) => {
+                for (key, member_value) in entries {
+                    if let Some((_, field)) =
+                        member(key).and_then(|name| members.iter().find(|(known, _)| known == name))
+                    {
+                        walk(member_value, &field.kind, found);
+                    }
+                }
+            }
+            (Syntax::Map(entries), Type::Keyed { key, value: kind }) => {
+                for (entry_key, entry_value) in entries {
+                    // A key names the attribute an entry is kept under:
+                    // text, of a text or a positional collection.
+                    if key == "text" || key == super::claim::POSITION {
+                        found.push((entry_key, "text".into()));
+                    }
+                    walk(entry_value, kind, found);
+                }
+            }
+            (value, kind) => {
+                if let Some(word) = kind.word().filter(|word| *word != "any") {
+                    found.push((value, word.to_string()));
+                }
+            }
+        }
+    }
+    for member in asserted {
+        let Some((Some(subject), relation, value)) = fact_parts(&member.form) else {
+            continue;
+        };
+        let Some(claim) = relation
+            .as_label()
+            .and_then(|name| relations.fitting(name, subject, &value).ok())
+        else {
+            continue;
+        };
+        let mut found = Vec::new();
+        walk(&value, &claim.value, &mut found);
+        for (written, declared) in found {
+            if let Some((variable, bound)) = clash(written, &declared) {
+                return Some((
+                    member.written(&[]),
+                    Error::Mistyped(Box::new(crate::Mistyped {
+                        write: member.form.to_string(),
+                        variable,
+                        declared,
+                        bound,
+                    })),
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// `premise`, a premise of `:when` resolved, with each fact its value
@@ -293,8 +410,8 @@ fn within(
     // holds markup as an element does: a handler in its row is resolved
     // where it stands. What repeats it is the asking's (`super::ask`) or,
     // in a rule, refused where it is compiled.
-    // A query's `:html/render` still writes its repeat `(... X)`, until
-    // the query goes.
+    // A query's markup still writes its repeat `(... X)`, until the
+    // query goes.
     if let Syntax::Application(operator, operand) = value
         && (crate::view::shape::spread::is_rows(value)
             || matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST)
@@ -370,25 +487,6 @@ fn within(
         ),
         other => other.clone(),
     })
-}
-
-/// `value`, written as part 1 of `member`, with each fact an attribute
-/// of it holds resolved as a write ([`sends`]): markup a query binds,
-/// `(?view :html/render [:button {:onclick (?invocation
-/// :todo/complete {:todo ?todo})}])`.
-pub(crate) fn markup(
-    value: &Syntax,
-    member: &Member,
-    relations: &Relations,
-) -> Result<Syntax, Refusal> {
-    within(
-        value,
-        member,
-        vec![Segment::Item(1)],
-        Vec::new(),
-        relations,
-        &mut Vec::new(),
-    )
 }
 
 /// The primitive fact `member` already is, where it is one.
@@ -673,6 +771,20 @@ fn resolved(
             (None, _) => Syntax::Blank,
         }
     };
+    // A read that elects, `(?t :todo/label* (min ?label))`, reads the
+    // relation's least or greatest value of its subject: one value a
+    // subject, whatever the claim holds.
+    let elected = match role {
+        Role::Read => [("min", Selector::Min), ("max", Selector::Max)]
+            .into_iter()
+            .find_map(|(word, selector)| {
+                super::wrapped(value, word)
+                    .filter(|inner| matches!(inner, Syntax::Variable(_)))
+                    .map(|inner| (inner, selector))
+            }),
+        _ => None,
+    };
+    let value = elected.map_or(value, |(inner, _)| inner);
     let (the, is) = match &claim.value {
         Type::Keyed { value: kind, .. } => {
             let Syntax::Map(entries) = value else {
@@ -745,7 +857,7 @@ fn resolved(
     };
     let fact = Fact {
         layer,
-        selector: claim.selector(),
+        selector: elected.map_or(claim.selector(), |(_, selector)| selector),
         the,
         of: subject.clone(),
         is,

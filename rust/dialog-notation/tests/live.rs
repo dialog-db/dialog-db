@@ -18,8 +18,12 @@ use dialog_effects::authority::Identify;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::Resolve;
+use dialog_html::{HtmlMount, StringHost};
 use dialog_notation::live::Live;
-use dialog_notation::{Analyzer, Plan, Selection, Step, compile_with, parse};
+use dialog_notation::view::mount::Mount;
+use dialog_notation::view::places::Places;
+use dialog_notation::view::shape::Subscription;
+use dialog_notation::{Analyzer, Selection, Step, check, compile, parse};
 use dialog_repository::RemoteSite;
 use dialog_search_tree::{DialogSearchTreeError, nodes};
 
@@ -126,13 +130,6 @@ const TAGGED: &str = r#"
       (xyz.task/title of: ?t is: ?title as: :text cardinality: :one))
     (concept (task/tag ?t tag: ?g)
       (xyz.task/tag of: ?t is: ?g as: :text cardinality: :many))
-    (query (task/chip ?t tag: ?g is: ?chip)
-      (task/tag ?t tag: ?g)
-      (view ?chip [:span {:class "tag"} ?g]))
-    (query (task/row ?t is: ?row)
-      (task ?t title: ?title)
-      (task/chip ?t is: (distinct ?chips))
-      (view ?row [:li ?title ?chips]))
     (query (task/card ?t is: ?card)
       (task ?t title: ?title)
       (task/tag ?t tag: (distinct ?tags))
@@ -141,10 +138,26 @@ const TAGGED: &str = r#"
       (task ?t title: ?title)
       (task/tag ?t tag: ?g)
       (is ?pair {:title ?title :tag ?g}))
-    (query (task/flat ?t is: ?row)
-      (task ?t title: ?title)
-      (task/tag ?t tag: ?g)
-      (view ?row [:li ?title [:span {:class "tag"} ?g]]))"#;
+"#;
+
+/// A row of each task, its title and a chip of each of its tags: the
+/// tasks' fields claimed in the agreed spelling, of the attributes
+/// `TAGGED`'s concepts read, which a view reads.
+///
+/// CHANGED: the row was a query view collecting another query view's
+/// chips, `(task/chip ?t is: (distinct ?chips))`; a view's markup
+/// repeats each tag instead. A flat view of a row a tag, `task/flat`,
+/// showed a tag of many outside any repeat, which is refused now
+/// (`Undetermined`); the tests that read it read the row.
+const ROW: &str = r#"
+    (claim (:task/title text) :xyz.task/title)
+    (claim (:task/tag* text) :xyz.task/tag)
+    (claim (:task/row {:html any}) :xyz.task/row)
+    (view (?t :task/row {:html ?row})
+      (?t :task/title ?title)
+      (?t :task/tag* ?g)
+      (?row = [:li ?title ... #{[:span {:class "tag"} ?g]}]))
+    (select (?t :task/row {:html ?row}))"#;
 
 /// The one step `asked` compiles to.
 fn step(asked: &str) -> Result<Step> {
@@ -153,8 +166,8 @@ fn step(asked: &str) -> Result<Step> {
         .with_policies(dialog_html::policies())
         .analyze(&parse(&text)?);
     for tree in &analysis.analyzed {
-        if let [step] = compile_with(tree, &dialog_html::policies())?.as_slice()
-            && matches!(step, Step::View(_) | Step::Select(_))
+        if let [step] = compile(tree)?.as_slice()
+            && matches!(step, Step::Select(_))
         {
             return Ok(step.clone());
         }
@@ -162,19 +175,43 @@ fn step(asked: &str) -> Result<Step> {
     Err(anyhow::anyhow!("nothing asked: {:?}", analysis.diagnostics))
 }
 
-fn plan() -> Result<Plan> {
-    match step("(select (task/row ?t is: ?row))")? {
-        Step::View(plan) => Ok(*plan),
-        _ => Err(anyhow::anyhow!("no plan")),
+/// The select of the task row, as the subscription a watch keeps.
+fn row() -> Result<Subscription> {
+    let checked = check(
+        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        ROW,
+    );
+    if let Some(refused) = checked.refusals().next() {
+        anyhow::bail!("the row is refused: {refused:?}");
     }
+    checked
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Subscribed(subscription) => Some((**subscription).clone()),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow::anyhow!("no select of a view: {:?}", checked.steps()))
 }
 
-/// A view whose layer joins two reads, and so has a rule of its own.
-fn flat() -> Result<Plan> {
-    match step("(select (task/flat ?t is: ?row))")? {
-        Step::View(plan) => Ok(*plan),
-        _ => Err(anyhow::anyhow!("no plan")),
-    }
+/// A page drawing `subscription`'s edits as HTML text.
+fn page(subscription: &Subscription) -> Result<HtmlMount<StringHost>> {
+    Ok(HtmlMount::new(
+        StringHost::default(),
+        Places::shaped(&subscription.shaped, &dialog_html::policies())?,
+    )?)
+}
+
+/// `subscription` drawn once from `live`, as HTML text.
+async fn drawn<E: dialog_notation::live::Reader>(
+    live: &Live,
+    subscription: &Subscription,
+    env: &E,
+) -> Result<String> {
+    let (places, frame) = live
+        .once(subscription, &dialog_html::policies(), env)
+        .await?;
+    Ok(dialog_html::render(places, frame)?)
 }
 
 /// A selection whose query joins two reads, and so has a rule.
@@ -220,9 +257,9 @@ const CHANGE: &str = r#"(assert (task task:3 title: "Water plants"))
 const PLACES: usize = 200;
 
 /// A view watched: whichever read of the poll after a change fails, the
-/// polls after it leave the tree as the branch renders it. A read that
-/// fails does not always fail the poll; one that does is counted, and
-/// some must.
+/// polls after it leave the page as the branch draws it once. A read
+/// that fails does not always fail the poll; one that does is counted,
+/// and some must.
 #[dialog_common::test]
 async fn it_loses_nothing_of_a_view_when_a_poll_fails() -> Result<()> {
     let mut failures = 0;
@@ -230,21 +267,32 @@ async fn it_loses_nothing_of_a_view_when_a_poll_fails() -> Result<()> {
         let mut notebook = tasks().await?;
         let env = Flaky::new(notebook.operator.clone());
         let live = Live::new(notebook.branch.clone());
-        let mut watched = live.watch_plan(plan()?, None)?;
-        watched.poll(&env).await?;
+        let subscription = row()?;
+        let mut watched = live.watch(&subscription)?;
+        let mut mount = Mount::new(watched.chains().to_vec())?;
+        let mut page = page(&subscription)?;
+        page.apply(&mount.apply(watched.poll(&env).await?)?)?;
         notebook.submit(CHANGE).await?;
         env.arm(passing);
-        let failed = watched.poll(&env).await.is_err();
+        let polled = watched.poll(&env).await;
         if !env.disarm() {
             break;
         }
-        failures += usize::from(failed);
-        watched.poll(&env).await?;
-        watched.poll(&env).await?;
-        let rendered = live.render(watched.plan(), None, &env).await?;
+        match polled {
+            Ok(frame) => page.apply(&mount.apply(frame)?)?,
+            Err(_) => failures += 1,
+        }
+        for _ in 0..2 {
+            page.apply(&mount.apply(watched.poll(&env).await?)?)?;
+        }
+        assert!(
+            page.host().html().contains("dairy"),
+            "{}",
+            page.host().html()
+        );
         assert_eq!(
-            watched.tree().hiccup(),
-            rendered.hiccup(),
+            page.host().html(),
+            drawn(&live, &subscription, &env).await?,
             "after a read failed with {passing} let through"
         );
     }
@@ -302,68 +350,84 @@ async fn it_loses_nothing_of_a_selection_when_a_poll_fails() -> Result<()> {
     Ok(())
 }
 
-/// The rules a watch, once polled, and a selection kept standing lay on
-/// the branch's session overlay are taken off when the last that holds
-/// them is dropped: two watches of one view share their rules, and the one left
-/// is kept current after the other is dropped. A rule on the overlay the
-/// driver did not lay stays.
+/// The rules a selection kept standing lays on the branch's session
+/// overlay are taken off when the last that holds them is dropped: two
+/// standings of one selection share their rules, and the one left is
+/// kept current after the other is dropped. A rule on the overlay the
+/// driver did not lay stays. A watched view lays nothing: its levels are
+/// the engine's subscriptions of its chains, polled or dropped.
+///
+/// CHANGED: the watches were of a view's plan, which laid a rule of each
+/// layer that joined two reads; a view is watched as its shape now,
+/// which lays none (`tests/levels.rs`,
+/// `it_lays_no_rule_on_the_overlay_to_keep_a_view`), so the rules two
+/// holders share are a standing selection's.
 #[dialog_common::test]
 async fn it_takes_off_the_overlay_what_it_laid_when_the_last_holder_goes() -> Result<()> {
     let mut notebook = tasks().await?;
     let overlay = notebook.branch.overlay().clone();
     let before = overlay.len();
     let live = Live::new(notebook.branch.clone());
-    let mut first = live.watch_plan(flat()?, None)?;
+
+    let subscription = row()?;
+    let mut watched = live.watch(&subscription)?;
+    let mut mount = Mount::new(watched.chains().to_vec())?;
+    let mut page = page(&subscription)?;
+    page.apply(&mount.apply(watched.poll(&notebook.operator).await?)?)?;
     assert_eq!(
         overlay.len(),
         before,
-        "a watch lays nothing until it is polled"
+        "a polled watch of a view lays nothing"
     );
-    first.poll(&notebook.operator).await?;
+
+    let first = live.standing(pairs()?)?;
     let laid = overlay.len();
-    assert!(laid > before, "a polled watch lays its rules");
-    let rules = (0..flat()?.layers.len())
-        .filter_map(|layer| flat().ok()?.query(layer, None).ok()?.rule)
+    assert!(laid > before, "a standing selection lays its rules");
+    let rules = pairs()?
+        .queries
+        .iter()
+        .filter(|query| query.rule.is_some())
         .count();
-    let mut second = live.watch_plan(flat()?, None)?;
-    second.poll(&notebook.operator).await?;
+    let mut second = live.standing(pairs()?)?;
     assert_eq!(
         overlay.len(),
         laid + rules,
-        "the rules two watches share are laid once, and each is held by both"
+        "the rules two standings share are laid once, and each is held by both"
     );
     drop(first);
     assert_eq!(overlay.len(), laid, "the rules the second holds stay");
     notebook.submit(CHANGE).await?;
-    second.poll(&notebook.operator).await?;
-    let rendered = live.render(second.plan(), None, &notebook.operator).await?;
-    assert_eq!(second.tree().hiccup(), rendered.hiccup());
+    let answers = second
+        .poll(&notebook.operator)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("the change moved the pairs"))?;
+    assert_eq!(
+        sorted(answers),
+        sorted(live.select(&pairs()?, &notebook.operator).await?)
+    );
+    page.apply(&mount.apply(watched.poll(&notebook.operator).await?)?)?;
+    assert_eq!(
+        page.host().html(),
+        drawn(&live, &subscription, &notebook.operator).await?
+    );
     drop(second);
+    drop(watched);
     assert_eq!(
         overlay.len(),
         before,
-        "the last watch dropped takes its rules off"
+        "the last standing dropped takes its rules off"
     );
 
-    let standing = live.standing(pairs()?)?;
-    assert!(
-        overlay.len() > before,
-        "a standing selection lays its rules"
-    );
-    drop(standing);
-    assert_eq!(overlay.len(), before, "and takes them off");
-
-    // A rule of the view laid by someone else before the watch.
-    let plan = flat()?;
-    let theirs = (0..plan.layers.len())
-        .filter(|layer| !plan.layers[*layer].conditions.is_empty())
-        .find_map(|layer| plan.query(layer, None).ok()?.rule)
-        .ok_or_else(|| anyhow::anyhow!("a layer with a rule"))?;
+    // A rule of the selection laid by someone else before it stands.
+    let theirs = pairs()?
+        .queries
+        .iter()
+        .find_map(|query| query.rule.clone())
+        .ok_or_else(|| anyhow::anyhow!("a query with a rule"))?;
     overlay.assert(theirs)?;
     let with_theirs = overlay.len();
-    let mut theirs_watched = live.watch_plan(plan, None)?;
-    theirs_watched.poll(&notebook.operator).await?;
-    drop(theirs_watched);
+    let standing = live.standing(pairs()?)?;
+    drop(standing);
     assert_eq!(
         overlay.len(),
         with_theirs,
@@ -372,9 +436,21 @@ async fn it_takes_off_the_overlay_what_it_laid_when_the_last_holder_goes() -> Re
     Ok(())
 }
 
-/// Two `Live`s made apart on one branch, each watching one view, share
-/// the rules it lays: the first dropped, the second is still kept
-/// current; the second dropped, the overlay is as it was before either.
+/// Answers as text, sorted.
+fn sorted(answers: Vec<dialog_notation::Syntax>) -> Vec<String> {
+    let mut said: Vec<String> = answers.iter().map(ToString::to_string).collect();
+    said.sort();
+    said
+}
+
+/// Two `Live`s made apart on one branch, each keeping one selection
+/// standing, share the rules it lays: the first dropped, the second is
+/// still kept current; the second dropped, the overlay is as it was
+/// before either.
+///
+/// CHANGED: each `Live` watched a view's plan, which laid rules; a view
+/// lays none now, so each keeps the selection whose query joins two
+/// reads standing, which lays its rule.
 #[dialog_common::test]
 async fn it_keeps_a_rule_two_lives_hold_until_both_let_go() -> Result<()> {
     let mut notebook = tasks().await?;
@@ -382,25 +458,25 @@ async fn it_keeps_a_rule_two_lives_hold_until_both_let_go() -> Result<()> {
     let before = overlay.len();
     let first = Live::new(notebook.branch.clone());
     let second = Live::new(notebook.branch.clone());
-    let mut one = first.watch_plan(flat()?, None)?;
+    let mut one = first.standing(pairs()?)?;
     one.poll(&notebook.operator).await?;
     let evaluated = one.recomputes();
-    let mut other = second.watch_plan(flat()?, None)?;
+    let mut other = second.standing(pairs()?)?;
     other.poll(&notebook.operator).await?;
     // The second only writes that it holds the rule, beside it: a
     // subscription already standing evaluates nothing again for it.
-    assert!(one.poll(&notebook.operator).await?.is_empty());
+    assert!(one.poll(&notebook.operator).await?.is_none());
     assert_eq!(one.recomputes(), evaluated, "a hold costs a poll nothing");
     drop(one);
     drop(first);
     notebook.submit(CHANGE).await?;
-    other.poll(&notebook.operator).await?;
-    let rendered = second
-        .render(other.plan(), None, &notebook.operator)
-        .await?;
+    let answers = other
+        .poll(&notebook.operator)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("the change moved the pairs"))?;
     assert_eq!(
-        other.tree().hiccup(),
-        rendered.hiccup(),
+        sorted(answers),
+        sorted(second.select(&pairs()?, &notebook.operator).await?),
         "the second still has the rule the first laid"
     );
     drop(other);
@@ -604,44 +680,9 @@ async fn it_answers_after_a_poll_failed_putting_the_answers_together() -> Result
     Ok(())
 }
 
-/// `Plan::row` of a layer the plan has no such index for is a typed
-/// error, not a panic, and a match is read as a row of every column.
-#[dialog_common::test]
-async fn it_refuses_a_row_of_a_layer_the_plan_has_not() -> Result<()> {
-    use dialog_query::query::Output as _;
-    let notebook = tasks().await?;
-    let plan = flat()?;
-    let layer = (0..plan.layers.len())
-        .find(|layer| !plan.layers[*layer].conditions.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("a layer with conditions"))?;
-    let query = plan.query(layer, None)?;
-    let mut asked = notebook.branch.query();
-    if let Some(rule) = &query.rule {
-        asked = asked.with(rule.clone());
-    }
-    let found = asked
-        .select(query.select.clone())
-        .perform(&notebook.operator)
-        .try_vec()
-        .await?;
-    let conclusion = found.first().ok_or_else(|| anyhow::anyhow!("a match"))?;
-    let row = plan.row(layer, &query, conclusion, None)?;
-    assert_eq!(row.len(), plan.layers[layer].row.len(), "{row:?}");
-    let beyond = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        plan.row(plan.layers.len() + 3, &query, conclusion, None)
-    }));
-    assert!(
-        matches!(beyond, Ok(Err(dialog_notation::Error::Refused(_)))),
-        "{:?}",
-        beyond.map(|row| row.err())
-    );
-    Ok(())
-}
-
 /// What Dialog-DB says when it fails to evaluate is its own text, which
-/// may name a derived attribute by its hash; a standing selection and a
-/// watched view say it in the author's terms, from the names of what
-/// they hold.
+/// may name a derived attribute by its hash; a standing selection says
+/// it in the author's terms, from the names of what it holds.
 #[dialog_common::test]
 async fn it_tells_an_evaluation_error_in_the_authors_terms() -> Result<()> {
     let notebook = Notebook::open().await?;
@@ -681,69 +722,71 @@ async fn it_tells_an_evaluation_error_in_the_authors_terms() -> Result<()> {
     Ok(())
 }
 
-/// A watched view tells an evaluation error in the author's terms too,
-/// by the derived attributes its layers read: a view over one.
+/// A view's subscription meets no evaluation error from data: what the
+/// check accepted is evaluated over whatever a replica holds, and a value
+/// a premise cannot use answers nothing. A formula given a value it
+/// cannot add, text where `math/sum` takes numbers, and a value stored
+/// under the attribute in another type than the claim says, leave that
+/// entity's row out, and the other entity's row stands; the poll is no
+/// error. (At d778d09bb this test told an engine error naming a derived
+/// attribute by its hash in the author's terms; no view reads a relation
+/// named by a hash now, and no input found makes a view's poll fail, so
+/// `Subscription::told` went with it. The datum is left out silently, not
+/// reported: a spec question.)
 #[dialog_common::test]
-async fn it_tells_an_evaluation_error_of_a_view_in_the_authors_terms() -> Result<()> {
-    let notebook = Notebook::open().await?;
-    let text = "(concept (list ?l name: ?n)
-           (xyz.list/name of: ?l is: ?n as: :text cardinality: :one))
-         (rule (list/label ?l ?n) (list ?l name: ?n))
-         (query (list/chip ?l is: ?chip) (list/label ?l ?n) (view ?chip [:span ?n]))
-         (select (list/chip ?l is: ?chip))";
-    let analysis = Analyzer::new()?
-        .with_policies(dialog_html::policies())
-        .analyze(&parse(text)?);
-    let plan = analysis
-        .analyzed
-        .iter()
-        .find_map(|tree| {
-            match compile_with(tree, &dialog_html::policies())
-                .ok()?
-                .as_slice()
-            {
-                [Step::View(plan)] => Some((**plan).clone()),
-                _ => None,
-            }
-        })
-        .ok_or_else(|| anyhow::anyhow!("a view: {:?}", analysis.diagnostics))?;
-    let hash = format!("{plan:?}")
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '/'))
-        .find_map(|part| {
-            part.strip_prefix("dialog.n.c/")
-                .and_then(|written| written.rsplit_once('/'))
-                .map(|(concept, field)| (concept.to_string(), field.to_string()))
-        })
-        .ok_or_else(|| anyhow::anyhow!("no derived attribute in {plan:?}"))?;
-    let live = Live::new(notebook.branch.clone());
-    let watched = live.watch_plan(plan, None)?;
-    let error = dialog_notation::live::LiveError::Evaluation(
-        dialog_query::EvaluationError::UnboundVariable {
-            variable_name: format!("{}/is", derived_hash(&hash.0, &hash.1)?),
-        },
-    );
-    let told = watched.told(&error);
-    assert!(told.contains("list/label"), "{told}");
-    assert!(!told.contains("dialog.n.c."), "{told}");
-    Ok(())
-}
-
-/// Dialog-DB's name for the derived attribute `field` of `concept`, as
-/// a check of a document that derives it shows it in its steps.
-fn derived_hash(concept: &str, field: &str) -> Result<String> {
-    let checked = dialog_notation::check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
-        &format!(
-            "(concept ({concept} ?l name: ?n)
-               (xyz.probe/name of: ?l is: ?n as: :text cardinality: :one))
-             (rule ({concept}/{field} ?l ?n) ({concept} ?l name: ?n))"
+async fn it_meets_no_evaluation_error_from_data_a_views_premises_cannot_use() -> Result<()> {
+    let page = "(claim (:item/page {:html any}) :app.item/page)";
+    for (definitions, data) in [
+        (
+            "(claim (:item/v any) :app.item/v)
+             (view (?i :item/page {:html ?p})
+               (?i :item/v ?v) ({:of ?v :with 1} math/sum ?w) (?p = [:b ?w]))",
+            r#"(assert (item:1 :item/v "seven")) (assert (item:2 :item/v 7))"#,
         ),
-    );
-    format!("{:?}", checked.steps())
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
-        .find(|part| part.starts_with("dialog.n.c."))
-        .map(str::to_string)
-        .ok_or_else(|| anyhow::anyhow!("no derived relation: {:?}", checked.diagnostics()))
+        (
+            "(claim (:item/n integer) :app.item/v)
+             (view (?i :item/page {:html ?p})
+               (?i :item/n ?v) ({:of ?v :with 1} math/sum ?w) (?p = [:b ?w]))",
+            r#"(claim (:item/raw text) :app.item/raw)
+               (assert (item:2 :item/n 7))"#,
+        ),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(&format!("{page}\n{definitions}")).await?;
+        notebook.submit(data).await?;
+        if definitions.contains(":item/n") {
+            // Text stored under the integer claim's attribute, written as
+            // a peer's data arrives: by a claim of another type over it.
+            notebook
+                .submit(r#"(claim (:item/as-text text) :app.item/v) (assert (item:1 :item/as-text "seven"))"#)
+                .await?;
+        }
+        let checked = check(
+            &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+            &format!("{page}\n{definitions}\n(select (?i :item/page {{:html ?p}}))"),
+        );
+        let subscription = checked
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                Step::Subscribed(subscription) => Some((**subscription).clone()),
+                _ => None,
+            })
+            .ok_or_else(|| anyhow::anyhow!("{:?}", checked.diagnostics()))?;
+        let mut leveled = Live::new(notebook.branch.clone()).watch(&subscription)?;
+        let frame = leveled.poll(&notebook.operator).await;
+        let said = format!("{frame:?}");
+        assert!(frame.is_ok(), "{definitions}: {said}");
+        assert!(
+            said.contains("item:2"),
+            "{definitions}: the good row stands: {said}"
+        );
+        assert!(
+            !said.contains("item:1"),
+            "{definitions}: the bad row is left out: {said}"
+        );
+    }
+    Ok(())
 }
 
 /// A selection kept standing follows writes through a concept: two

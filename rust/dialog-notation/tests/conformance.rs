@@ -103,6 +103,60 @@ async fn it_keeps_a_list_as_its_rule_derives_it() -> Result<()> {
     conforms(ITEMS, ":app/list", "app:main", ITEM_LEVELS, &ITEM_STEPS).await
 }
 
+/// Items read as a record whose `due` member is optional, each shown
+/// with its due date where it has one.
+const DATED: &str = r#"
+(claim (:app/name text) :app.app/name)
+(claim (:item/dated {:title text :due (option text)}) :app.item/dated)
+(assert (app:main :app/name "main"))
+(view (app:main :app/dated {:html ?html})
+  (app:main :app/name _)
+  (?item :item/dated {:title ?title :due (option ?due)})
+  (?html = [:ul ... #{[:li {:data-item ?item} ?title [:small ?due]]}]))
+"#;
+
+/// [`DATED`] as the test means it: an item's row stands whether or not
+/// it has a due date, and the element showing the date is a row of its
+/// own under it, one where the date is and none where it is not.
+const DATED_LEVELS: &[Level] = &[
+    root("(app:main :app/name _)"),
+    rows("(?item :item/dated {:title ?title})", &["item"]),
+    rows("(?item :item/dated {:due ?due})", &[]),
+];
+
+/// An item with no due date, one given a date, the date changed and
+/// taken away, and the item gone.
+const DATED_STEPS: [(&str, &str); 5] = [
+    (
+        "no date",
+        r#"(assert (item:a :item/dated {:title "Milk"}))"#,
+    ),
+    (
+        "a dated item beside it",
+        r#"(assert (item:b :item/dated {:title "Bread" :due "monday"}))"#,
+    ),
+    (
+        "a date given",
+        r#"(assert (item:a :item/dated {:title "Milk" :due "friday"}))"#,
+    ),
+    (
+        "a date taken away",
+        r#"(assert (item:b :item/dated {:title "Bread"}))"#,
+    ),
+    (
+        "an item gone",
+        r#"(retract (item:a :item/dated {:title "Milk" :due "friday"}))"#,
+    ),
+];
+
+/// An element showing an optional member of a record read is left out
+/// where the member is absent, and its row stands: the page folded from
+/// the edits is the select's after each step.
+#[dialog_common::test]
+async fn it_keeps_a_row_whose_records_optional_member_is_absent() -> Result<()> {
+    conforms(DATED, ":app/dated", "app:main", DATED_LEVELS, &DATED_STEPS).await
+}
+
 /// The rows of a repeat no entry introduces are told apart, and ordered,
 /// by their entity: `item:a`'s row, Milk, stands before `item:b`'s, Bread,
 /// though Bread sorts first, on the page drawn from the edits as on the
@@ -467,9 +521,7 @@ async fn it_sets_an_elected_title_in_place_when_it_is_renamed_or_its_layer_hidde
         .await
         .forms
     {
-        let dialog_notation::Answer::Rows(rows) = form.answered? else {
-            bail!("no rows");
-        };
+        let rows = form.answered?;
         todos.extend(rows.iter().map(ToString::to_string));
     }
     let [todo] = todos.as_slice() else {
@@ -856,9 +908,7 @@ impl Oracle {
             let checked = checked(&mut analyzer.clone(), &select)?;
             let mut part = Vec::new();
             for form in dialog_notation::answer(stack, &checked, env).await.forms {
-                let dialog_notation::Answer::Rows(answers) = form.answered? else {
-                    bail!("{select} answers no rows");
-                };
+                let answers = form.answered?;
                 for answer in answers {
                     let Some(Syntax::Map(entries)) = answer
                         .operand()
@@ -882,7 +932,9 @@ impl Oracle {
         let roots = self.distinct(0, rows[0].iter().collect());
         let meant = roots
             .first()
-            .map(|root| self.render(&self.shaped.parts[0].row, &rows, &[*root]));
+            .map(|root| self.render(&self.shaped.parts[0].row, &rows, &[*root]))
+            // A handler is answered as an author writes it.
+            .map(|value| dialog_notation::view::shape::as_written(&value));
         if let Some(collapsed) = self.collapsed.borrow_mut().take() {
             bail!("{collapsed}");
         }
@@ -1205,9 +1257,7 @@ impl<'a, E: dialog_notation::apply::Writer> Kept<'a, E> {
             .await
             .forms
         {
-            let dialog_notation::Answer::Rows(rows) = form.answered? else {
-                bail!("{} answers no rows", self.select);
-            };
+            let rows = form.answered?;
             for row in rows {
                 let value = row
                     .operand()

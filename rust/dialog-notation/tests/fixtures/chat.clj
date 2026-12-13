@@ -13,13 +13,6 @@
 ; that the agreed spelling has no form for yet.
 
 
-; ---- Standard library ----
-
-; Markup a query binds. Nothing stores it.
-(claim (:html/render any)
-  {:the :dialog.html/render :cardinality :one})
-
-
 ; ---- Data ----
 
 ; A channel's name.
@@ -216,19 +209,30 @@
   (?m :message/author ?a :message/text ?x)
   (?a :person/name ?name))
 
+;
+; CHANGED: the transcript was a query that read `:chat/visible` and
+; bound its markup by `:html/render`. It is a view: a view reads no
+; query, so it reads the window and the log itself.
+
 ; The channel a page shows, its name and the lines its window holds, in
 ; key order.
-(query (?p :chat/transcript ?view)
-  (?p :page/channel ?c)
+(claim (:chat/transcript {:html any})
+  {:the :xyz.chat/transcript})
+
+(view (?p :chat/transcript {:html ?view})
+  (?p :page/channel ?c :window/from ?lo :window/to ?hi)
   (?c :channel/name ?name)
-  (?p :chat/visible {:key ?k :author ?author :text ?x})
-  (?view :html/render
-    [:section {:class "chat-channel-view"}
-      [:h2 "#" ?name]
-      [:ol {:class "chat-log"}
-        (... [:li {:class "chat-line" :data-key ?k}
-               [:span {:class "chat-author"} ?author]
-               [:span {:class "chat-text"} ?x]])]]))
+  (?c :channel/log {?k ?m})
+  (?lo <= ?k)
+  (?k < ?hi)
+  (?m :message/author ?a :message/text ?x)
+  (?a :person/name ?author)
+  (?view = [:section {:class "chat-channel-view"}
+             [:h2 "#" ?name]
+             [:ol {:class "chat-log"}
+               ... {?k [:li {:class "chat-line" :data-key ?k}
+                      [:span {:class "chat-author"} ?author]
+                      [:span {:class "chat-text"} ?x]]}]]))
 
 ; WAITS: the old fixture's second way to page, sapling's: one query asked
 ; once for each segment with that segment's keys as constants,

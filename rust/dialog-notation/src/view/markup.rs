@@ -28,7 +28,8 @@ pub struct Element {
     pub tag: String,
     /// The attributes, in the order written, events apart.
     pub attributes: Vec<(String, Attribute)>,
-    /// The events the element binds, `:on/<type>`, in the order written.
+    /// The events the element binds, written `:on<type>` and lowered to
+    /// `on/<type>` (`phase::view`), in the order written.
     pub events: Vec<Event>,
     /// What it holds, in order.
     pub children: Vec<Node>,
@@ -129,6 +130,7 @@ fn read(tree: &Syntax, policy: Option<&dyn Policy>) -> Result<Node, Error> {
 
 /// Every variable a template holds, events included, each once, in the
 /// order written.
+#[cfg_attr(not(feature = "markup"), allow(dead_code))]
 pub fn variables(node: &Node) -> Vec<String> {
     fn add(name: &str, into: &mut Vec<String>) {
         if !into.iter().any(|known| known == name) {
@@ -273,6 +275,18 @@ fn node(tree: &Syntax, policy: Option<&dyn Policy>) -> Result<Node, Error> {
                  variable put where it stands"
             )));
         }
+        Syntax::Application(..)
+            if matches!(
+                tree.applies(),
+                Some("count" | "count-distinct" | "sum" | "avg" | "min" | "max")
+            ) =>
+        {
+            return Err(Error::Unsupported(format!(
+                "{tree} in a template: a view's markup shows the values its rows hold, and an \
+                 aggregate of them is no level of the engine's nested fold; count it in a query \
+                 of its own and select that beside the view"
+            )));
+        }
         Syntax::Variable(name) => Node::Variable(name.clone()),
         Syntax::Constant(Value::String(text)) => Node::Text(text.clone()),
         Syntax::Constant(Value::Boolean(_)) => {
@@ -367,8 +381,11 @@ const READS: &str = "`.target.value`, `.currentTarget.value`, `.target.checked`,
                      `.currentTarget.checked`, `.key`, `.timeStamp`, `.submitter.value`, \
                      `.currentTarget.elements.<name>.value`, or `.detail` and a path under it";
 
-/// Refuse a path that is none of [`READS`], `steps` its steps.
-fn readable(kind: &str, label: &str, path: &str, steps: &[String]) -> Result<(), Error> {
+/// What to write in place of the path a field `label` reads, `steps`
+/// its steps, where it is none of [`READS`]; none where it is one. A
+/// `dataset` read gets its own answer: the value the view wrote there,
+/// or the element's event's detail.
+pub(crate) fn unreadable(label: &str, steps: &[String]) -> Option<String> {
     let steps: Vec<&str> = steps.iter().map(String::as_str).collect();
     match steps.as_slice() {
         ["target" | "currentTarget", "value" | "checked"]
@@ -376,17 +393,26 @@ fn readable(kind: &str, label: &str, path: &str, steps: &[String]) -> Result<(),
         | ["timeStamp"]
         | ["submitter", "value"]
         | ["currentTarget", "elements", _, "value"]
-        | ["detail", ..] => Ok(()),
-        ["currentTarget" | "target", "dataset", name] => Err(refused(format!(
-            ":on/{kind}: {label}: `{path}` reads `data-{name}` back off the element: where \
-             the view wrote it, say the row's variable it wrote there, `{label}: ?{name}`; \
-             where the element sets it, have it carry the value in its event's detail, \
-             `{label}: .detail.{name}`"
-        ))),
-        _ => Err(refused(format!(
-            ":on/{kind}: {label}: `{path}` reads past what a page gives of an event: a field \
-             reads {READS}"
-        ))),
+        | ["detail", ..] => None,
+        ["currentTarget" | "target", "dataset", name] if !name.is_empty() => Some(format!(
+            "it reads `data-{name}` back off the element: where the view wrote it, say the \
+             row's variable it wrote there, `{label}: ?{name}`; where the element sets it, have \
+             it carry the value in its event's detail, `{label}: .detail.{name}`"
+        )),
+        _ => Some(format!(
+            "it reads past what a page gives of an event: a field reads {READS}"
+        )),
+    }
+}
+
+/// Refuse a path that is none of [`READS`], `steps` its steps.
+fn readable(kind: &str, label: &str, path: &str, steps: &[String]) -> Result<(), Error> {
+    match unreadable(label, steps) {
+        None => Ok(()),
+        Some(instead) => Err(Error::EventRead(
+            format!(":on{kind} {label}: `{path}`"),
+            instead,
+        )),
     }
 }
 
@@ -400,7 +426,7 @@ fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
     // A kind is free-form, as a custom DOM event's is, but says one.
     if kind.is_empty() {
         return Err(refused(format!(
-            ":on/ {value}: an event names its kind, `:on/click`"
+            ":on {value}: an event names its kind, `:onclick`"
         )));
     }
     if crate::syntax::named(kind) == crate::syntax::Named::Reserved {
@@ -424,7 +450,7 @@ fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
                 }
                 _ => {
                     return Err(refused(format!(
-                        ":on/{kind} {value}: beside the command an event posts, `:assert`, \
+                        ":on{kind} {value}: beside the command an event posts, `:assert`, \
                          it says `:prevent-default` and `:stop-propagation`, each `true` or \
                          `false`"
                     )));
@@ -433,7 +459,7 @@ fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
         }
         let Some(send) = send else {
             if !(prevent_default || stop_propagation) {
-                return Err(Error::Inert(format!(":on/{kind} {value}")));
+                return Err(Error::Inert(format!(":on{kind} {value}")));
             }
             return Ok(Event {
                 kind: kind.to_string(),
@@ -451,12 +477,12 @@ fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
     }
     let (Some(command), Some(operand)) = (value.applies(), value.operand()) else {
         return Err(refused(format!(
-            ":on/{kind} {value}: an event binds the command it posts, `(todo/toggle todo: ?t)`"
+            ":on{kind} {value}: an event binds the command it posts, `(todo/toggle todo: ?t)`"
         )));
     };
     if !operand.items.is_empty() {
         return Err(refused(format!(
-            ":on/{kind} {value}: the command an event posts takes its fields by parameter name"
+            ":on{kind} {value}: the command an event posts takes its fields by parameter name"
         )));
     }
     let fields = operand
@@ -471,7 +497,7 @@ fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
                     let steps: Vec<String> = path[1..].split('.').map(str::to_string).collect();
                     if path != "." && steps.iter().any(String::is_empty) {
                         return Err(refused(format!(
-                            ":on/{kind}: {label}: `{path}` has an empty step: a path into the \
+                            ":on{kind}: {label}: `{path}` has an empty step: a path into the \
                              event is its steps, each after a `.`, `.target.value`"
                         )));
                     }
@@ -481,7 +507,7 @@ fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
                 Syntax::Constant(_) => Input::Value(term.clone()),
                 other => {
                     return Err(refused(format!(
-                        ":on/{kind}: {label}: {other} is no variable, value or path into the event"
+                        ":on{kind}: {label}: {other} is no variable, value or path into the event"
                     )));
                 }
             };
@@ -559,8 +585,9 @@ mod safety {
 
     /// A path into the event has a step between each two `.`: one with an
     /// empty step inside it or before another is refused, naming the path
-    /// as written. A bare `.` is the empty path today, which is the
-    /// maintainer's to decide (gaps row 49).
+    /// as written. A bare `.`, the event itself, is outside the closed
+    /// set of reads and refused there
+    /// (`it_refuses_an_event_path_that_reaches_past_the_event`).
     #[test]
     fn it_refuses_an_event_path_with_an_empty_step() {
         for path in ["..x", ".a..b", ".a."] {
@@ -593,8 +620,8 @@ mod safety {
             let text = format!("[:button {{:on/click (todo/go todo: {path})}}]");
             let refused = read(&text);
             assert!(
-                matches!(&refused, Err(Error::Refused(said))
-                    if said.contains(&format!("`{path}`")) && said.contains(".target.value")),
+                matches!(&refused, Err(Error::EventRead(read, instead))
+                    if read.contains(&format!("`{path}`")) && instead.contains(".target.value")),
                 "{text}: {refused:?}"
             );
         }
@@ -602,10 +629,10 @@ mod safety {
             "[:button {:data-subject ?n :on/click (todo/go todo: .currentTarget.dataset.subject)}]",
         );
         assert!(
-            matches!(&refused, Err(Error::Refused(said))
-                if said.contains("`.currentTarget.dataset.subject`")
-                    && said.contains("data-subject")
-                    && said.contains("the row's variable")),
+            matches!(&refused, Err(Error::EventRead(read, instead))
+                if read.contains("`.currentTarget.dataset.subject`")
+                    && instead.contains("data-subject")
+                    && instead.contains("the row's variable")),
             "{refused:?}"
         );
         for path in [

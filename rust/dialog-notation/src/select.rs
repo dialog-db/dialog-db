@@ -232,6 +232,7 @@ fn counted(target: &str) -> String {
 /// A group the read matches nothing of is folded over inputs all
 /// absent: the empty set, and 0.
 #[derive(Clone, Debug)]
+#[cfg_attr(not(feature = "repository"), allow(dead_code))]
 pub struct Folded {
     /// The rules the two queries read, laid over the branch for the
     /// fold alone.

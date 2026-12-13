@@ -14,6 +14,12 @@
 //! `control:`, and a write naming no layer names the primary,
 //! `memory:`, not the retired `active:`; the layers a rule names are part
 //! of its identity.
+//! The paged query fixtures' were recorded again when their query views
+//! moved to the view form (stage 5 of
+//! `design/views/differential-subscriptions.md`): a view stores no rule,
+//! and the lists are a keyed collection one deduction concludes. Its
+//! second deduction, `list:messages` keyed by each message's text
+//! `:message/at`, was restored with the list it fills.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -186,13 +192,22 @@ const BEFORE: &[(&str, &[&str])] = &[
             "induce rule:BAdhKdAnRiJ1if85wJ5gENYGYaQcAsTQMSbWdrYmHNy3",
             "induce rule:81ae2gcA5RS2gNpKYCtLhY1d8yk22cNydADqdnSUuhdY",
             "induce rule:AsYd5QWuxi8NXFBTJ4rVwk63SN4R11KiqxEZkqTWJc2H",
+            "induce rule:GhkpzoSYwmMFxwDGRh3hSuB1V25Q1H3e3JR9BNecPshi",
+            "induce rule:3PQFbjrja4Wz13PpR2ypT2TxuEcWz8KKia5NTuQMtrt4",
+            "induce rule:G6iJmPPo4XvxUbXU2UV2piCjdh98sLByzheMVi4aAcmt",
+            "induce rule:8m2prmxDvWmoNJeh7VrEWuXzikLWXpzZvti5r3pDL1oW",
+            "induce rule:6UDy61gfmcdeiytFVaNbNVwD8j3yoej5B2yC9uJndHRc",
+            "induce rule:78eUe94PrzkCakDjXTojDUnnyiSvp2F3CzAroM3CwPaK",
+            "induce rule:Hn9uxCZ5GuJxTo1nitzmz1z9A7UYB4H6csy7q62saTVT",
+            "induce rule:J7hDpr7QzDbKQLMww84JCPqWZVHqhiHU7CdJJo923wRW",
+            "induce rule:FCdGjy6ZzQPZjZL8e5ongGewTL8CCskf5rJWU2tUbDbM",
         ],
     ),
     (
         "paged-query",
         &[
-            "deduce rule:4UiZF7FSAZrGu3LqHMrLfDE5ek63XgNd3deHurDGmcis",
-            "deduce rule:FZ2X4QPngBmfDcX4rfeDgc7LkX1YtG1W1WV5tZLUb6Pf",
+            "deduce rule:Fx4FNXdwvCnbstzz9DAVybjK8dc8GWeqhm8cwYFFaSym",
+            "deduce rule:HxkT4pS9ueLEzKQm2T3Ub24o81WZgChJx721RgUFiNGG",
         ],
     ),
 ];

@@ -10,11 +10,10 @@
 //! ?r)`: a query has no primitive form (`guide/src/definitions.md` has
 //! none), and the machinery that answers one is the analyzer's.
 //!
-//! Three things a query says are given to that machinery as it says
+//! Two things a query says are given to that machinery as it says
 //! them: a count of the rows its premises match, `(?count count ?todo)`
-//! ([`counting`]); markup, `(?view :html/render […])`, each handler in
-//! it resolved as a send ([`RENDER`]); and the reads of one subject in
-//! one domain beside one that may be missing, read as one ([`together`]).
+//! ([`counting`]); and the reads of one subject in one domain beside one
+//! that may be missing, read as one ([`together`]).
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -58,7 +57,6 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
         relations,
         fresh: Cell::new(0),
         counts: RefCell::new(Vec::new()),
-        invocations: RefCell::new(super::expand::Invocations::of(tree)),
         keys: RefCell::new(super::compile::Keys::default()),
     };
     let operand = tree.operand().cloned().unwrap_or_default();
@@ -237,19 +235,10 @@ struct Asking<'a> {
     /// Each count a query's premises say, `(?count count ?todo)`, where
     /// it is written: the variable it binds and the one it counts.
     counts: RefCell<Vec<(Path, String, String)>>,
-    /// The names the entities of the handlers of the whole form are
-    /// derived into, none a variable of the form has: two premises of
-    /// markup each derive theirs apart.
-    invocations: RefCell<super::expand::Invocations>,
     /// The keys of its reads of an entry at any key, each its own
     /// ([`super::compile::Keys`]).
     keys: RefCell<super::compile::Keys>,
 }
-
-/// The attribute of the standard library's relation of markup: `(?view
-/// :html/render [:article …])` binds `?view` to the markup, which a
-/// query builds and nothing stores.
-pub(crate) const RENDER: &str = "dialog.html/render";
 
 /// `premises`, a query's premises as the engine reads them, with the
 /// count `(?count count ?counted)` among them said as the analyzer's
@@ -328,7 +317,7 @@ fn counting(
 ///
 /// ```clj
 /// (?list :list/entry {:todo ?todo :title ?title})
-/// (?view :html/render [:ul (... [:li ?title])])
+/// (?view = [:ul (... [:li ?title])])
 /// ; is asked as
 /// (is ?view [:ul (... [:li ?title] (list/entry ?list is: {:todo ?todo :title ?title ... _}))])
 /// ```
@@ -586,10 +575,6 @@ impl Asking<'_> {
                     .push((at, count.clone(), counted.clone()));
                 continue;
             }
-            if let Some(rendered) = self.render(item, &at)? {
-                read.extend(rendered);
-                continue;
-            }
             if is_fact(item) {
                 for one in super::read::split(item, &at)? {
                     read.push(self.fact(&one)?);
@@ -619,62 +604,6 @@ impl Asking<'_> {
             }
         }
         Ok(together(read))
-    }
-
-    /// What `item`, written at `at`, is asked as where it is a fact of
-    /// the relation of markup, [`RENDER`]: `(?view :html/render
-    /// [:article …])` binds `?view` to the markup, each handler in it
-    /// resolved as a send and kept as data ([`super::handler`]), and the
-    /// derivations of the handlers' entities read beside it. `None` for
-    /// anything else.
-    fn render(&self, item: &Syntax, at: &Path) -> Result<Option<Vec<Syntax>>, Refusal> {
-        let Some((Some(subject), relation, markup)) = super::fact_parts(item) else {
-            return Ok(None);
-        };
-        let member = Member::at(item.clone(), at.clone());
-        let Some(name) = relation.as_label() else {
-            return Ok(None);
-        };
-        let rendered = self
-            .relations
-            .claims(name)
-            .iter()
-            .any(|claim| claim.the == RENDER);
-        if !rendered {
-            return Ok(None);
-        }
-        let Syntax::Variable(_) = subject else {
-            return Err((
-                member.written(&[]),
-                Error::Refused(format!(
-                    "{item} renders markup as {subject}: what `:{name}` binds is a variable, \
-                     `(?view :{name} [:article …])`"
-                )),
-            ));
-        };
-        // A send a handler holds is the fact of its invocation, and the
-        // derivation of that entity is read beside the markup, as the
-        // expansion writes a view's ([`super::expand::sends`]).
-        let mut derivations = Vec::new();
-        let markup = super::expand::sends(
-            &markup,
-            &mut self.invocations.borrow_mut(),
-            &mut derivations,
-        );
-        let markup = super::resolve::markup(&markup, &member, self.relations)?;
-        let mut read = Vec::new();
-        for derivation in derivations {
-            let (derivation, _) =
-                super::resolve::premise(&Member::at(derivation, at.clone()), self.relations)?;
-            read.push(
-                super::compile::engine_premise(&derivation)
-                    .map_err(|error| (member.written(&[]), error))?,
-            );
-        }
-        let markup =
-            super::handler::encoded(&markup).map_err(|error| (member.written(&[]), error))?;
-        read.push(apply("is", vec![subject.clone(), markup]));
-        Ok(Some(read))
     }
 
     /// A fact of one relation read, as the analyzer reads it.

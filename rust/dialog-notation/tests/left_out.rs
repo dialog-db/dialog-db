@@ -18,9 +18,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use anyhow::Result;
 use dialog_corpus::Entity;
 use dialog_notation::store::Read;
-use dialog_notation::{
-    Analyzer, Answer, ApplyError, Did, LeftOut, Segment, Severity, apply, check,
-};
+use dialog_notation::{Analyzer, ApplyError, Did, LeftOut, Segment, Severity, apply, check};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_query::concept::descriptor::ConceptDescriptor;
@@ -176,7 +174,7 @@ async fn it_reports_a_rule_left_out_once_for_the_form_that_asked() -> Result<()>
             .find(|answer| answer.form == form)
             .unwrap_or_else(|| panic!("form {form} answers"));
         assert!(
-            matches!(&answer.answered, Ok(Answer::Rows(rows)) if !rows.is_empty()),
+            matches!(&answer.answered, Ok(rows) if !rows.is_empty()),
             "form {form}: {:?}",
             answer.answered
         );
