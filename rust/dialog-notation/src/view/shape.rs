@@ -1006,6 +1006,29 @@ impl Shaped {
             && self.premises == other.premises
     }
 
+    /// The premises of the parts it gathers whose holes `asked` does
+    /// not take, and of every part below one: what a read that leaves
+    /// a gathered field out does not read.
+    fn unasked(&self, asked: &dyn Fn(&str) -> bool) -> Vec<Syntax> {
+        let mut left: Vec<usize> = self
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| {
+                part.gather.is_some()
+                    && !part.holes.iter().any(|hole| asked(hole))
+                    && !matches!(&part.row, Shape::Hole(of) if asked(of))
+            })
+            .map(|(at, _)| at)
+            .collect();
+        let mut premises = Vec::new();
+        while let Some(at) = left.pop() {
+            premises.extend(self.parts[at].premises.iter().cloned());
+            left.extend(self.parts[at].children.iter().copied());
+        }
+        premises
+    }
+
     /// The rule `name` of `subject` whose value is `value`, over
     /// `premises`, each as the engine reads one. `functional` says of a
     /// relation read `(:many …)`, a concept or a claim of a record,
@@ -1618,17 +1641,29 @@ pub(crate) fn called(
             .enumerate()
             .any(|(other, premise)| other != at && names(premise).contains(name))
     };
+    // A variable another premise reads, that no other read of a shaped
+    // rule reads: a call binding it to one of the callee's variables
+    // may stand for it there too, `(?title != "x")` beside the call.
+    let filtered_elsewhere = |at: usize, name: &String| {
+        premises.iter().enumerate().all(|(other, premise)| {
+            other == at || !names(premise).contains(name) || reads(premise, shapes).is_none()
+        })
+    };
     let mut value = value.clone();
     let mut kept = Vec::new();
+    let mut plain: BTreeMap<String, Syntax> = BTreeMap::new();
     let mut calls = 0;
     for (at, premise) in premises.iter().enumerate() {
         let call = read_of(premise).and_then(|(relation, subject, term)| {
             let callee = shapes.get(&relation)?;
             let placed = names(term);
-            let whole = !placed.is_empty()
-                && placed
-                    .iter()
-                    .all(|name| shown.contains(name) && !read_elsewhere(at, name));
+            // A record asked by constants alone, `{:name "Home"}`, is a
+            // call too: its subject or nothing.
+            let whole = (!placed.is_empty() || matches!(term, Syntax::Map(_)))
+                && placed.iter().all(|name| {
+                    (shown.contains(name) && !read_elsewhere(at, name))
+                        || (read_elsewhere(at, name) && filtered_elsewhere(at, name))
+                });
             whole.then_some((callee, subject, term))
         });
         let Some((callee, subject, term)) = call else {
@@ -1658,22 +1693,68 @@ pub(crate) fn called(
             constant if constant == subject => {}
             _ => return Err(refused()),
         }
+        // A field the read gives as a constant, `{:status :todo}`, where
+        // the callee holds a variable of its own: that variable is the
+        // constant throughout the call.
+        if let (Syntax::Map(asked), Syntax::Map(held)) = (term, &callee.value) {
+            for (key, asked) in asked {
+                let asked = crate::phase::typed(asked).map_or(asked, |(_, inner)| inner);
+                if let (Syntax::Constant(_), Some((_, Syntax::Variable(name)))) =
+                    (asked, held.iter().find(|(held, _)| held == key))
+                {
+                    renamed.insert(name.clone(), asked.clone());
+                }
+            }
+        }
         let given = filled(&callee.value, &renamed);
         let mut bound = BTreeMap::new();
         if !bind(term, &given, &mut bound) {
             return Err(refused());
         }
+        // A variable another premise reads stands there for what the
+        // callee binds it to, which must be one value of its row: a
+        // gathered field read so filters by the shape, and the read is
+        // no call.
+        let elsewhere: Vec<(&String, &Syntax)> = bound
+            .iter()
+            .filter(|(name, _)| read_elsewhere(at, name))
+            .collect();
+        if elsewhere
+            .iter()
+            .any(|(_, held)| !matches!(held, Syntax::Variable(_) | Syntax::Constant(_)))
+        {
+            calls -= 1;
+            kept.push(premise.clone());
+            continue;
+        }
+        plain.extend(
+            elsewhere
+                .into_iter()
+                .map(|(name, held)| (name.clone(), held.clone())),
+        );
         value = filled(&value, &bound);
+        // A field the callee gathers, `{:tags (distinct ?t)}`, that the
+        // read does not ask is no condition on its subject: it holds
+        // zero rows or more. Its premises stay out, or the caller would
+        // answer only the subjects having one.
+        let asked: BTreeSet<String> = bound.values().flat_map(names).collect();
+        let unasked = callee.unasked(&|name| {
+            renamed
+                .get(name)
+                .is_some_and(|variable| names(variable).iter().any(|name| asked.contains(name)))
+        });
         kept.extend(
             callee
                 .premises
                 .iter()
+                .filter(|premise| !unasked.contains(premise))
                 .map(|premise| filled(premise, &renamed)),
         );
     }
     if calls == 0 && !repeats(&value) && !is_view(&value) {
         return Ok(None);
     }
+    let kept: Vec<Syntax> = kept.iter().map(|premise| filled(premise, &plain)).collect();
     // What is left of a read of a shaped rule filters by it, and nothing
     // of a shaped rule is stored to read.
     for premise in &kept {

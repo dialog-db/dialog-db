@@ -1496,6 +1496,87 @@ async fn it_reads_a_gathering_concept_by_fewer_fields_and_an_absent_member() -> 
     Ok(())
 }
 
+/// A concept reads another that gathers as it reads any concept: by the
+/// fields it names, the gathered one left out (a board with no score is
+/// still a board), by a field given as a constant, with a variable it
+/// compares, and by the gathered field placed whole in its head; a view
+/// reading it so keeps the read current. A board's rows enter and leave
+/// as its name starts and stops matching. The gathered field compared
+/// rather than placed, `(?a != #{})`, is refused at the check,
+/// `Error::Unsupported` (a known gap, `design/notation-integration.md`
+/// §6): nothing of the gathering concept is stored for a premise to
+/// filter by.
+#[dialog_common::test]
+async fn a_concept_reads_another_that_gathers_by_its_fields() -> Result<()> {
+    const READ: &str = r#"
+(claim (:board/card {:name text :all any}) :app.board/card)
+(claim (:board/title {:name text}) :app.board/title)
+(claim (:board/home {:name text}) :app.board/home)
+(claim (:board/other {:name text}) :app.board/other)
+(claim (:board/set {:all any}) :app.board/set)
+(claim (:board/titled {:html any}) :app.board/titled)
+(concept (?b :board/card {:name ?n :all (distinct ?x)})
+  (?b :board/name ?n) (?b :board/score* ?x))"#;
+    let mut replica = Replica::open(&format!(
+        "{SCORES}
+{READ}
+(assert (b:2 :board/name \"Away\"))
+(concept (?b :board/title {{:name ?n}}) (?b :board/card {{:name ?n}}))
+(concept (?b :board/home {{:name ?n}}) (?b :board/card {{:name \"Home\"}}) (?b :board/name ?n))
+(concept (?b :board/other {{:name ?n}}) (?b :board/card {{:name ?n}}) (?n != \"Home\"))
+(concept (?b :board/set {{:all ?s}}) (?b :board/card {{:all ?s}}))
+(view (?b :board/titled {{:html [:p ?n]}}) (?b :board/card {{:name ?n}}) (?n != \"Gone\"))"
+    ))
+    .await?;
+    assert_eq!(
+        replica.rows("(select (?b :board/title ?n))").await?,
+        [
+            "(app.board b:1 title: {:name \"Home\"})",
+            "(app.board b:2 title: {:name \"Away\"})"
+        ]
+    );
+    assert_eq!(
+        replica.rows("(select (?b :board/home ?n))").await?,
+        ["(app.board b:1 home: {:name \"Home\"})"]
+    );
+    assert_eq!(
+        replica.rows("(select (?b :board/other ?n))").await?,
+        ["(app.board b:2 other: {:name \"Away\"})"]
+    );
+    assert_eq!(
+        replica.rows("(select (?b :board/set ?s))").await?,
+        [
+            "(app.board b:1 set: {:all #{1 3}})",
+            "(app.board b:2 set: {:all #{}})"
+        ]
+    );
+    let mut page = replica.watch("(select (b:2 :board/titled ?v))")?;
+    page.poll(&replica).await?;
+    assert_eq!(page.value(), "{:html [:p \"Away\"]}");
+    replica
+        .write("(retract (b:2 :board/name \"Away\")) (assert (b:2 :board/name \"Gone\"))")
+        .await?;
+    page.poll(&replica).await?;
+    assert_eq!(page.value(), "");
+    replica
+        .write("(retract (b:2 :board/name \"Gone\")) (assert (b:2 :board/name \"Back\"))")
+        .await?;
+    page.poll(&replica).await?;
+    assert_eq!(page.value(), "{:html [:p \"Back\"]}");
+
+    let refused = refusal(&format!(
+        "{SCORES}\n{READ}\n(concept (?b :board/title {{:name ?n}}) (?b :board/card {{:name ?n :all ?a}}) (?a != #{{}}))"
+    ))?;
+    assert!(
+        matches!(
+            &refused,
+            Some(Error::Unsupported(_)) | Some(Error::Shape(ShapeError::Filtered { .. }))
+        ),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
 /// What a concept gathers in a field is read as any field is: by a rule
 /// whose value places it, and by a view showing the count beside its
 /// rows, `[:div [:p ?n] [:ul ... #{[:li ?x]}]]`, where adding a score is
