@@ -704,8 +704,11 @@ does this:
 ### 3.11 How a repetition is written: undecided, five candidates
 
 **Open, for the maintainer (2026-12-13).** `(... ROW)` is built and keeps
-working; it is not decided. The maintainer's lead candidate is the
-dictionary spread, `... {KEY ROW}`. Each column answers the same cases.
+working; it is not decided. The dictionary spread, `... {KEY ROW}`, is
+no longer the lead: a map suggests that one row overrides another at
+the same key, where positions let several stand together. The lead is
+one positional shape (see "Positional shape", the end of this section);
+the table below compares the earlier columns on the same cases.
 Facts below were read from the code on this branch, at the place named.
 
 The candidates, on the layered sidebar (`?layer :layer/label ?name
@@ -792,13 +795,65 @@ or `... {?id ROW}` elsewhere; the sidebar becomes `[:ul ... {?key
 fixtures: a reader change, a shape-analysis change to read the order
 from the dictionary key, and the fixtures.
 
-**Recommendation.** D, with (b) for equal keys and (c) available: it
-uses only what the notation has (`...` as spread, dictionaries for
-connected key and value, "order is by key"), names order where it is
-used, and is the built machinery. E stays until it is chosen. F is
-rejected for rows because its set semantics merge rows; S because `...
-?x` would mean two things; T because plain data cannot say it and
-sibling references are ambiguous.
+**Positional shape (the lead, 2026-12-13).** The semantics every
+spelling must hold: an ordered bag; several rows may share a position
+and none overrides another; ties stand in the order of the row's
+natural identity; a position change alone is a `move` of the same row;
+a row's identity is the match's natural identity, never its position.
+
+What the engine's positional relations are, from the code: a position
+is an ASCII string in plain byte order, a fractional index
+(`dialog_corpus::position`: a major byte, a base62 integer part and a
+fractional tail). A new position between two neighbours takes its tail
+from a bias derived from the member's identity, so one member inserted
+between the same neighbours on two replicas gets byte-identical
+positions, and two members disperse. "Colliding positions stay benign:
+the EAV key totals the order as `(position, member)`": several members
+may share a position, and they stand in the order of the member. That
+is the ordered bag above, ties by identity, which is the built shape
+path's order too (`RowKey`: order key, then identity). The analyzed
+read is `(:entry X key: ?p by: :position)`.
+
+| Spelling | Integer rank (`?rank`, derived) | Real position (positional relation) | Ties |
+|---|---|---|---|
+| A `[:ul ... (list ROW :by ?rank)]` | orders by the value | orders by the position | kept only where rows differ: `list` dedups equal (position, value) (`reduce.rs` `fold_positioned`), so rows need identity apart from the fold |
+| B `[:ul ... #{[?rank ROW]}]` | a set of pairs | as A | equal (position, row) pairs merge: set semantics, rejected |
+| C `[:ul ... #{ROW}]`, order from the entry that introduces the row's entity | no order syntax: a rank is no entry, so a derived rank cannot order (rows by identity) | orders by the entry | by identity |
+| D one positional shape in claim, read and value | `(at ?rank ROW)` | `(at ?pos ROW)` | by identity |
+| E `[:ul ... {?k ROW}]` | orders by key | orders by key | reads as one-per-key (the override the maintainer objects to) |
+
+D, the shape: `at` names "a member standing at a position", the same
+three places:
+
+- declared: `(claim (:sidebar/layers (at position entity)) :app.sidebar/layers)`,
+  a positional relation whose members are entities, stored as the
+  engine's positional relation (position as the attribute predicate,
+  `(position, member)` totalling the order);
+- read: `(cfg:sidebar :sidebar/layers (at ?pos ?layer))`, analyzed as
+  `(:entry ?layer key: ?pos by: :position)`; the member is the row's
+  identity, the position its order; a change of position alone a `move`;
+- built and spread: `[:ul ... (at ?pos [:li ?name])]`, one row per
+  match, ordered by `?pos` then the row's natural identity; ties kept.
+  `?pos` may be any ordered value: a real position, or a derived rank.
+
+Two replicas reordering concurrently converge: each move writes a new
+position derived from the neighbours and the member's identity; after a
+merge the stored `(position, member)` pairs total one order on both, and
+a member moved by both stands once, elected like any cardinality-one
+cell of its position (the positional fixture and the two-replica
+convergence test are stage 5's).
+
+**Recommendation.** D with A's ordered-bag semantics (rows keep the
+match's identity, never the fold's set semantics), A as the fallback
+spelling, B dropped (set semantics merge rows), C kept for "order by
+whatever entry introduces the entity" where no order is written, E
+rejected (it reads as override). This agrees with the coordinator's
+recommendation; the code adds one caution: `list` as built dedups equal
+(position, value), so A needs row identity defined by the match, which
+is D's rule anyway. Costs from here: a reader for `at` in three places,
+the claim spelling over the engine's positional relation (owed by stage
+5), the shape analysis reading order from `at` as it reads it from an
+entry today, and a mechanical rewrite of `(... ROW)` fixtures.
 
 ## 4. Cost
 
