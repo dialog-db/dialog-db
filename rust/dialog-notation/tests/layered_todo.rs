@@ -1008,6 +1008,12 @@ async fn replicas<'a>(
 
 /// The labels a session shows, each with the layer of its row: what the
 /// sidebar shows, in the order shown.
+fn shown_of<E: Writer>(at: &Session<'_, E>) -> Result<Vec<(String, String)>> {
+    shown(at)
+}
+
+/// The labels a session shows, each with the layer of its row: what the
+/// sidebar shows, in the order shown.
 fn shown<E: Writer>(at: &Session<'_, E>) -> Result<Vec<(String, String)>> {
     Ok(at
         .layers()?
@@ -1094,59 +1100,98 @@ async fn it_converges_when_two_replicas_reorder_at_once() -> Result<()> {
 }
 
 /// A layer two replicas move at once to two places, lowered here and
-/// raised there, stands at both positions once they sync. The sidebar
-/// shows it once, on both, at the lesser; its next move takes it off both.
-#[dialog_common::test]
-async fn it_shows_a_layer_moved_to_two_places_at_once_once_at_the_lesser() -> Result<()> {
+/// raised there, delivered in the order `there_first` says. Once they
+/// sync it stands at both positions, and on both replicas, and on each
+/// branch opened again, the sidebar shows it once, at the lesser; the
+/// title that wins follows that order (draft, shown above review, wins);
+/// and Down and Up move it from where it is shown, taking it off both
+/// positions.
+async fn moved_to_two_places(there_first: bool) -> Result<Vec<(String, String)>> {
     let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
     let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
     let (mut here, mut there) = replicas(&repo, &env).await?;
-    here.create("draft", 1.0).await?;
-    here.create("review", 2.0).await?;
+    let t = here.add("Milk", 1.0).await?;
+    here.create("draft", 2.0).await?;
+    here.create("review", 3.0).await?;
+    for (layer, title) in [("memory:draft", "Draft"), ("memory:review", "Review")] {
+        here.on_layer(layer, "edit").await?;
+        here.rename(&t, title).await?;
+    }
+    assert_eq!(here.titles()?, [pair("Review", "review")]);
     pull(&mut there, &here).await?;
     // There, a layer here has not seen goes on top, and review is raised
     // above it; here, review is lowered below draft.
-    there.create("final", 3.0).await?;
+    there.create("final", 4.0).await?;
     there.on_layer("memory:review", "raise").await?;
     assert_eq!(there.labels()?, ["Base", "draft", "final", "review"]);
     here.on_layer("memory:review", "lower").await?;
     assert_eq!(here.labels()?, ["Base", "review", "draft"]);
-    pull(&mut here, &there).await?;
-    pull(&mut there, &here).await?;
-    let at: Vec<String> = here
-        .ranks()
-        .await?
-        .into_iter()
+    match there_first {
+        true => {
+            pull(&mut there, &here).await?;
+            pull(&mut here, &there).await?;
+        }
+        false => {
+            pull(&mut here, &there).await?;
+            pull(&mut there, &here).await?;
+        }
+    }
+    let ranks = here.ranks().await?;
+    assert_eq!(ranks, there.ranks().await?, "one set of positions on both");
+    let at: Vec<String> = ranks
+        .iter()
         .filter(|(_, layer)| layer == "memory:review")
-        .map(|(at, _)| at)
+        .map(|(at, _)| at.clone())
         .collect();
     assert_eq!(at.len(), 2, "review stands at two positions: {at:?}");
+    let shown = ["Base", "review", "draft", "final"];
     for (name, session) in [("here", &here), ("there", &there)] {
-        assert_eq!(
-            session.labels()?,
-            ["Base", "review", "draft", "final"],
-            "{name} shows review once, at the lesser"
-        );
+        assert_eq!(session.labels()?, shown, "{name} shows review once");
         let row = session.page.row("layer", "data-layer", "memory:review")?;
         assert_eq!(
             session.page.attribute(row, "data-at"),
             Some(at[0].as_str()),
             "{name} shows review at its lesser position"
         );
+        assert_eq!(
+            session.titles()?,
+            [pair("Draft", "draft")],
+            "{name}: draft, shown above review, wins"
+        );
     }
-    // Review ranks by the greater of its positions, a concept's field
-    // electing by `max` (A3), so it is lowered from above final, which
-    // is below where the sidebar showed it. Raised or lowered, the move
-    // takes it off both.
+    for name in ["here", "there"] {
+        let branch = repo.branch(name).open().perform(&env).await?;
+        let reopened = Session::open(branch, false, &env).await?;
+        assert_eq!(reopened.labels()?, shown, "{name} opened again");
+        assert_eq!(reopened.titles()?, [pair("Draft", "draft")]);
+    }
+    let order = shown_of(&here)?;
+    // Down here and Up there, each from where review is shown, and each
+    // takes it off both positions.
     here.on_layer("memory:review", "lower").await?;
-    let at = here
-        .ranks()
-        .await?
-        .into_iter()
-        .filter(|(_, layer)| layer == "memory:review")
-        .count();
-    assert_eq!(at, 1, "the next move takes review off both positions");
-    assert_eq!(here.labels()?, ["Base", "draft", "review", "final"]);
+    assert_eq!(here.labels()?, ["review", "Base", "draft", "final"]);
+    there.on_layer("memory:review", "raise").await?;
+    assert_eq!(there.labels()?, ["Base", "draft", "review", "final"]);
+    assert_eq!(there.titles()?, [pair("Review", "review")]);
+    for session in [&mut here, &mut there] {
+        let at = session
+            .ranks()
+            .await?
+            .into_iter()
+            .filter(|(_, layer)| layer == "memory:review")
+            .count();
+        assert_eq!(at, 1, "the move takes review off both positions");
+    }
+    Ok(order)
+}
+
+/// [`moved_to_two_places`] in both delivery orders, which show one order.
+#[dialog_common::test]
+async fn it_shows_a_layer_moved_to_two_places_at_once_once_at_the_lesser() -> Result<()> {
+    assert_eq!(
+        moved_to_two_places(false).await?,
+        moved_to_two_places(true).await?
+    );
     Ok(())
 }
 

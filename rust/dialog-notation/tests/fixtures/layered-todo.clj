@@ -45,10 +45,10 @@
 
 ; A layer's rank: its position in the sidebar. A higher position ranks
 ; higher. Where moves made at once on two replicas left a layer at two
-; positions, it ranks by the greater, since a concept's field elects by
-; `max` (A3); the sidebar shows it once, at the lesser, and its next move
-; takes it off both.
-(concept (?layer :layer/rank {:at (max ?at)})
+; positions, it ranks by the lesser, where the sidebar shows it, once, so
+; which title wins and what Up and Down do follow the order shown; its
+; next move takes it off both.
+(concept (?layer :layer/rank {:at (min ?at)})
   (cfg:sidebar :sidebar/layer* {?at ?layer}))
 
 ; The highest position any layer has.

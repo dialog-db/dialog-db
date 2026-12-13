@@ -127,11 +127,12 @@ pub enum ShapeError {
     Malformed(String),
     /// A value the root shows that its subject does not determine: one
     /// subject would have several. The message names only what a head
-    /// accepts and runs: a concept electing by `(max ?x)`, a read of a
-    /// relation holding one value, a repeat.
+    /// accepts and runs: a concept electing by `(max ?x)` or `(min ?x)`,
+    /// a read of a relation holding one value, a repeat.
     #[error(
         "the relation holds one value a subject, and ?{0} can take several for one subject: \
-         elect the greatest in a concept's head, `(max ?{0})`, and read that concept; read ?{0} \
+         elect the greatest or the least in a concept's head, `(max ?{0})` or `(min ?{0})`, \
+         and read that concept; read ?{0} \
          of a relation that holds one value a subject; or show each as a row of a spread, \
          `[... #{{?{0}}}]`"
     )]

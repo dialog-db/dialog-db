@@ -163,6 +163,26 @@
                       (?winner = ?record))))}
          :name :max-field})
 
+; As above, a field written `(min ?rank)`: the concept reads the least
+; rank, `claim/min`.
+(deduce {:when   #{(expand (concept (?subject ?relation ?value)
+                             ... {?key ?attribute} ... ?premise))
+                   (:keyword ?relation)
+                   ({:relation ?relation :record ?value} syntax/min-field
+                    [?rank ?record ?ranks ?records])}
+         :assert #{(syntax (all
+                    (deduce* [(_ claim/many {:the ?ranks :of ?subject :is ?rank})
+                              (_ claim/many {:the ?records :of ?slot :is ?record})]
+                      ... ?premise
+                      ({:subject ?subject :rank ?rank} entity/from ?slot))
+                    (concept (?subject ?relation ?record)
+                      ... {?key ?attribute}
+                      (_ claim/min {:the ?ranks :of ?subject :is ?rank})
+                      ({:subject ?subject :rank ?rank} entity/from ?slot)
+                      (_ claim/one {:the ?records :of ?slot :is ?winner})
+                      (?winner = ?record))))}
+         :name :min-field})
+
 (deduce {:when   #{(expand (concept (?subject ?relation ?value)
                              ... {?key ?attribute} ... ?premise))
                    (:relation ?relation)}

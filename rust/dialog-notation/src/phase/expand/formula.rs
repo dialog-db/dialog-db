@@ -10,6 +10,7 @@
 //! | formula | gives |
 //! |---|---|
 //! | `syntax/view` | a view as the view whose head holds its markup ([`view`]) |
+//! | `syntax/min-field` | as `syntax/max-field`, a field `(min ?rank)` ([`min_field`]) |
 //! | `syntax/max-field` | a concept's head record that elects by a field, `{:rank (max ?rank) …}`: the rank variable, the record, and the attributes the election keeps its candidates under ([`max_field`]) |
 //!
 //! A pattern takes a form apart where its shape says where each part
@@ -22,7 +23,7 @@ use crate::syntax::Syntax;
 use super::super::member;
 
 /// The formulas a rule about syntax may name.
-pub(crate) const FORMULAS: [&str; 2] = [VIEW, MAX_FIELD];
+pub(crate) const FORMULAS: [&str; 3] = [VIEW, MAX_FIELD, MIN_FIELD];
 
 /// The formula that puts the markup of a view in its head.
 const VIEW: &str = "syntax/view";
@@ -31,12 +32,17 @@ const VIEW: &str = "syntax/view";
 /// (`prelude.clj`, `:max-field`).
 const MAX_FIELD: &str = "syntax/max-field";
 
+/// The formula that splits a head record electing by its least field
+/// (`prelude.clj`, `:min-field`).
+const MIN_FIELD: &str = "syntax/min-field";
+
 /// The formula `name` worked out over `input`: what it gives, `None`
 /// where it gives nothing.
 pub(crate) fn evaluate(name: &str, input: &Syntax) -> Result<Option<Syntax>, Error> {
     match name {
         VIEW => view(input),
         MAX_FIELD => max_field(input),
+        MIN_FIELD => min_field(input),
         other => Err(Error::Refused(format!(
             "{other} is no formula over syntax: the formulas are {}",
             FORMULAS
@@ -82,43 +88,69 @@ fn part<'a>(input: &'a Syntax, name: &str) -> Option<&'a Syntax> {
 /// any other. One with two is refused: which of two maxima orders the
 /// records is not said. So is a `max` of anything but one variable.
 fn max_field(input: &Syntax) -> Result<Option<Syntax>, Error> {
+    elected_field(input, "max")
+}
+
+/// `syntax/min-field`: as [`max_field`], a field written `(min ?rank)`,
+/// the record of the least rank elected.
+fn min_field(input: &Syntax) -> Result<Option<Syntax>, Error> {
+    elected_field(input, "min")
+}
+
+/// The field of `input`'s head record that elects its record by
+/// `elector`, `max` or `min`, split as [`max_field`] says; nothing where
+/// the record elects by no field or by the other elector. Two electing
+/// fields, of either elector, are refused: which orders the records is
+/// not said.
+fn elected_field(input: &Syntax, elector: &str) -> Result<Option<Syntax>, Error> {
     let Some(Syntax::Map(fields)) = part(input, "record") else {
         return Ok(None);
     };
-    let mut rank: Option<(Syntax, Syntax)> = None;
+    let electing = |value: &Syntax| matches!(value.applies(), Some("max" | "min"));
+    let mut rank: Option<(Syntax, Syntax, String)> = None;
     let mut record = fields.clone();
     for (key, value) in &mut record {
-        if value.applies() != Some("max") {
+        if !electing(value) {
             continue;
         }
-        let Some(variable @ Syntax::Variable(_)) = super::super::wrapped(value, "max") else {
+        let by = value.applies().unwrap_or_default().to_string();
+        let Some(variable @ Syntax::Variable(_)) = super::super::wrapped(value, &by) else {
             return Err(Error::Refused(format!(
                 ":{name} {value} elects by something other than one variable: a field elects \
-                 its record as `:{name} (max ?rank)`",
+                 its record as `:{name} ({by} ?rank)`",
                 name = member(key).unwrap_or_default()
             )));
         };
         let variable = variable.clone();
-        if let Some((first, _)) = &rank {
+        if let Some((first, _, _)) = &rank {
             return Err(Error::Refused(format!(
-                ":{} and :{} both elect by `max`: a record is elected by one field, and \
-                 which of two maxima orders the records is not said",
+                ":{} and :{} both elect: a record is elected by one field, `(max ?rank)` or \
+                 `(min ?rank)`, and which of the two orders the records is not said",
                 member(first).unwrap_or_default(),
                 member(key).unwrap_or_default()
             )));
         }
-        rank = Some((key.clone(), variable.clone()));
+        rank = Some((key.clone(), variable.clone(), by));
         *value = variable;
     }
-    let Some((_, rank)) = rank else {
+    let Some((_, rank, by)) = rank else {
         return Ok(None);
     };
+    if by != elector {
+        return Ok(None);
+    }
     let name = part(input, "relation")
         .and_then(Syntax::as_label)
         .ok_or_else(|| {
             Error::Refused("a record elected by a field is of a named relation".into())
         })?;
-    let domain = crate::syntax::derived("record election", name)?;
+    // The least and the greatest are kept apart, so two definitions of
+    // one relation electing by each add to no one set.
+    let election = match elector {
+        "max" => "record election",
+        _ => "record election by least",
+    };
+    let domain = crate::syntax::derived(election, name)?;
     Ok(Some(Syntax::Tuple(vec![
         rank,
         Syntax::Map(record),

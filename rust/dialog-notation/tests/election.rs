@@ -491,6 +491,82 @@ async fn a_field_elected_by_its_greatest_value_is_one_record_a_subject() -> Resu
     Ok(())
 }
 
+/// A field a concept elects by its least value, `(min ?rank)`, as it
+/// may by its greatest (A3, extended 2026-12-13, coordinator call, to
+/// confirm): one record a subject, the least-ranked candidate's, whole;
+/// read by a rule's head and a view's; and the same on two replicas that
+/// each wrote one candidate. A record electing by two fields, one by
+/// `max` and one by `min`, is refused.
+#[dialog_common::test]
+async fn a_field_elected_by_its_least_value_is_one_record_a_subject() -> Result<()> {
+    let least = r#"
+(claim (:todo/title text) :app.todo/title)
+(claim (:todo/rank integer) :app.todo/rank)
+(claim (:todo/shown {:title text}) :app.todo/shown)
+(claim (:todo/page {:html any}) :app.todo/page)
+(concept (?t :todo/first {:rank (min ?rank) :title ?title})
+  (?t :todo/title ?title :in ?layer)
+  (?layer :todo/rank ?rank))
+(rule (?t :todo/shown {:title ?title}) (?t :todo/first {:title ?title}))
+(view (?t :todo/page {:html [:p ?title]}) (?t :todo/first {:title ?title}))
+(assert (memory:a :todo/rank 1))
+(assert (memory:b :todo/rank 2))"#;
+    let mut replica = Replica::open(least).await?;
+    replica
+        .write(
+            r#"(assert (t:1 :todo/title "Base" :in memory:a))
+(assert (t:1 :todo/title "Draft" :in memory:b))"#,
+        )
+        .await?;
+    let rows = replica
+        .rows("(select (?t :todo/first {:title ?title}))")
+        .await?;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].contains("\"Base\""), "the least rank: {rows:?}");
+    assert_eq!(
+        replica
+            .rows("(select (t:1 :todo/shown {:title ?title}))")
+            .await?,
+        [r#"(app.todo t:1 shown: {:title "Base"})"#]
+    );
+    let mut page = replica.watch("(select (t:1 :todo/page ?v))")?;
+    page.poll(&replica).await?;
+    assert_eq!(page.value(), r#"{:html [:p "Base"]}"#);
+
+    let mut replicas = Replica::open_many(&["here", "there"], least).await?;
+    let (Some(mut there), Some(mut here)) = (replicas.pop(), replicas.pop()) else {
+        bail!("two replicas");
+    };
+    here.write(r#"(assert (t:1 :todo/title "Draft" :in memory:b))"#)
+        .await?;
+    there
+        .write(r#"(assert (t:1 :todo/title "Base" :in memory:a))"#)
+        .await?;
+    here.pull(&there).await?;
+    there.pull(&here).await?;
+    let select = "(select (?t :todo/first {:title ?title}))";
+    let (on_here, on_there) = (here.rows(select).await?, there.rows(select).await?);
+    assert_eq!(on_here, on_there, "one record on both");
+    assert!(
+        on_here.len() == 1 && on_here[0].contains("\"Base\""),
+        "{on_here:?}"
+    );
+
+    let refused = refusal(
+        r#"(claim (:todo/title text) :app.todo/title)
+(claim (:todo/rank integer) :app.todo/rank)
+(concept (?t :todo/odd {:hi (max ?rank) :lo (min ?low) :title ?title})
+  (?t :todo/title ?title :in ?layer)
+  (?layer :todo/rank ?rank)
+  (?layer :todo/rank ?low))"#,
+    )?;
+    assert!(
+        matches!(&refused, Some(Error::Refused(why)) if why.contains("both elect")),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
 /// A board's scores, many a board, and the relations the heads below
 /// write.
 const SCORES: &str = r#"
@@ -510,7 +586,8 @@ const SCORES: &str = r#"
 /// concept electing by `(max ?x)`, a read of a relation holding one
 /// value, and a repeat. Each runs in each head: the `(max ?x)` concept
 /// read in a rule's head and in a view's, and a repeat in a concept's, a
-/// rule's and a view's. `(min ?x)`, `(distinct ?x)`, `(count ?x)` and
+/// rule's and a view's. `(min ?x)` is named beside `(max ?x)`;
+/// `(distinct ?x)`, `(count ?x)` and
 /// `(list ?x by: ?k)` are not accepted in any of these heads, so the
 /// message does not name them.
 #[dialog_common::test]
@@ -527,10 +604,10 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
             "{head}: {refused:?}"
         );
         let message = refused.map(|error| error.to_string()).unwrap_or_default();
-        for named in ["(max ?x)", "[... #{?x}]"] {
+        for named in ["(max ?x)", "(min ?x)", "[... #{?x}]"] {
             assert!(message.contains(named), "{head}: names {named}: {message}");
         }
-        for unbuilt in ["(min ", "(distinct ", "(count ", "(list "] {
+        for unbuilt in ["(distinct ", "(count ", "(list "] {
             assert!(
                 !message.contains(unbuilt),
                 "{head}: does not name {unbuilt}: {message}"
@@ -541,6 +618,7 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
     let replica = Replica::open(&format!(
         "{SCORES}
 (concept (?b :board/top {{:best (max ?x)}}) (?b :board/name _) (?b :board/score* ?x))
+(concept (?b :board/low {{:best (min ?x)}}) (?b :board/name _) (?b :board/score* ?x))
 (rule (?b :board/best {{:best [... #{{?x}}]}}) (?b :board/name _) (?b :board/score* ?x))
 (view (?b :board/page {{:html [:ul ... #{{[:li ?x]}}]}}) (?b :board/name _) (?b :board/score* ?x))
 (rule (?b :board/shown {{:best ?y}}) (?b :board/top {{:best ?y}}))
@@ -553,6 +631,13 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
         .await?;
     assert_eq!(top.len(), 1, "one record a board: {top:?}");
     assert!(top[0].contains('3'), "the greatest score: {top:?}");
+    assert_eq!(
+        replica
+            .rows("(select (b:1 :board/low {:best ?best}))")
+            .await?,
+        ["(concept.board b:1 low: {:best 1})"],
+        "the least score"
+    );
     // The `(max ?x)` concept read in a rule's head and a view's: one
     // value a board, the greatest.
     assert_eq!(
