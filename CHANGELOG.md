@@ -31,8 +31,16 @@ What this changes for you:
 
 - `:on/click`, `:on-click` and `:onClick` are refused at check with the
   new `Error::EventKey`, naming the key to write, `:onclick`. A select
-  of a view still answers its handlers as `on/<kind>` events, the form
-  the view is kept in.
+  of a view answers each handler as an author writes it, `:onclick
+  (:todo/pick! {:item t:1})`, not as the `on/<kind>` event the view is
+  kept as.
+- An element of a view that mentions an optional field read `(option
+  ?x)` is drawn once where the field has a value and not at all where
+  it has none, on the page and in what a select answers alike (the
+  maintainer's rule of 2026-12-03). It was drawn empty, `<small></small>`.
+- A refusal of a handler whose command is undeclared, or whose fields
+  differ from the command's, is said at the handler as written, not at
+  the whole markup.
 - A handler in markup a rule or a query computes as a value, outside a
   `view`, is refused at check with the new `Error::Handler`, and nothing
   is installed. Nothing draws such markup, so the handler was accepted
