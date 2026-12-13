@@ -448,6 +448,75 @@ async fn a_field_elected_by_its_greatest_value_is_one_record_a_subject() -> Resu
     Ok(())
 }
 
+/// A board's scores, many a board, and the relations the heads below
+/// write.
+const SCORES: &str = r#"
+(claim (:board/name text) :app.board/name)
+(claim (:board/score* integer) :app.board/score)
+(claim (:board/best {:best any}) :app.board/best)
+(claim (:board/page {:html any}) :app.board/page)
+(assert (b:1 :board/name "Home"))
+(assert (b:1 :board/score* 1))
+(assert (b:1 :board/score* 3))"#;
+
+/// The remedies `ShapeError::Undetermined` names are the ones a head
+/// accepts, and each runs. A score of a board's many shown bare in a
+/// concept's, a plain rule's or a view's head is refused, naming a
+/// concept electing by `(max ?x)`, a read of a relation holding one
+/// value, and a repeat. `(min ?x)`, `(distinct ?x)`, `(count ?x)` and
+/// `(list ?x by: ?k)` are not accepted in any of these heads, so the
+/// message does not name them.
+#[dialog_common::test]
+async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Result<()> {
+    for head in [
+        "(concept (?b :board/top {:best ?x}) (?b :board/name _) (?b :board/score* ?x))",
+        "(rule (?b :board/best {:best ?x}) (?b :board/name _) (?b :board/score* ?x))",
+        "(rule (?b :board/page {:html [:p ?x]}) (?b :board/name _) (?b :board/score* ?x))",
+        "(view (?b :board/page {:html [:p ?x]}) (?b :board/name _) (?b :board/score* ?x))",
+    ] {
+        let refused = refusal(&format!("{SCORES}\n{head}"))?;
+        assert!(
+            matches!(&refused, Some(Error::Shape(ShapeError::Undetermined(hole))) if hole == "x"),
+            "{head}: {refused:?}"
+        );
+        let message = refused.map(|error| error.to_string()).unwrap_or_default();
+        for named in ["(max ?x)", "(... "] {
+            assert!(message.contains(named), "{head}: names {named}: {message}");
+        }
+        for unbuilt in ["(min ", "(distinct ", "(count ", "(list "] {
+            assert!(
+                !message.contains(unbuilt),
+                "{head}: does not name {unbuilt}: {message}"
+            );
+        }
+    }
+
+    let replica = Replica::open(&format!(
+        "{SCORES}
+(concept (?b :board/top {{:best (max ?x)}}) (?b :board/name _) (?b :board/score* ?x))
+(rule (?b :board/best {{:best (... ?x)}}) (?b :board/name _) (?b :board/score* ?x))
+(view (?b :board/page {{:html [:ul (... [:li ?x])]}}) (?b :board/name _) (?b :board/score* ?x))"
+    ))
+    .await?;
+    let top = replica
+        .rows("(select (b:1 :board/top {:best ?best}))")
+        .await?;
+    assert_eq!(top.len(), 1, "one record a board: {top:?}");
+    assert!(top[0].contains('3'), "the greatest score: {top:?}");
+
+    let mut best = replica.watch("(select (b:1 :board/best ?v))")?;
+    best.poll(&replica).await?;
+    assert_eq!(best.value(), "{:best [1 3]}", "a row a score");
+    let mut page = replica.watch("(select (b:1 :board/page ?v))")?;
+    page.poll(&replica).await?;
+    assert_eq!(
+        page.value(),
+        "{:html [:ul [:li 1] [:li 3]]}",
+        "a row a score"
+    );
+    Ok(())
+}
+
 /// Starred claim: a collection, every value kept; one row a value, the
 /// value part of the row's identity. A root that shows it is refused at
 /// the check.

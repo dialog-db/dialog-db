@@ -123,12 +123,14 @@ pub enum ShapeError {
     )]
     Malformed(String),
     /// A value the root shows that its subject does not determine: one
-    /// subject would have several.
+    /// subject would have several. The message names only what a head
+    /// accepts and runs: a concept electing by `(max ?x)`, a read of a
+    /// relation holding one value, a repeat.
     #[error(
         "the relation holds one value a subject, and ?{0} can take several for one subject: \
-         elect one in the head, `(max ?{0})` or `(min ?{0})`, gather them, `(distinct ?{0})`, \
-         read ?{0} of a relation that holds one value a subject, or show it in a repeat, a row \
-         of each"
+         elect the greatest in a concept's head, `(max ?{0})`, and read that concept; read ?{0} \
+         of a relation that holds one value a subject; or show each in a repeat, `(... ?{0})`, \
+         a row of each"
     )]
     Undetermined(String),
     /// A repeat whose rows two collections introduce, each a candidate

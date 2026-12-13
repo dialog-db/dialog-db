@@ -163,10 +163,14 @@ What this changes for you:
   concept's or a plain rule's as much as a view's, that shows a value
   its body leaves several of for one subject, a starred or `:many`
   relation's, a formula's over such a value, or a blank subject's, is
-  refused at check as `ShapeError::Undetermined`, naming the remedies:
-  `(max ?x)`, `(min ?x)`, `(distinct ?x)`, or a repeat. An aggregate in
-  the head, `(count ?t)`, `(list ?t by: ?k)`, gathers and is accepted.
-  Before, a concept elected one of the candidates silently.
+  refused at check as `ShapeError::Undetermined`, naming the remedies
+  these heads accept: a concept electing by `(max ?x)`, read in its
+  place; a read of a relation holding one value a subject; or a repeat,
+  `(... ?x)`, a row of each. `(min ?x)`, `(distinct ?x)`, `(count ?x)`
+  and `(list ?x by: ?k)` are not accepted in a concept's, a rule's or a
+  view's head, and the message does not name them. Before, the prelude
+  declared a concept's claim `:many`, so a read returned every
+  candidate, and a view over it failed at poll.
 - Breaking: a read of a relation holding one value a subject `:in
   ?layer` with nothing else binding the layer is refused at check,
   `Error::EveryLayer`, whatever order the premises are in: a read
