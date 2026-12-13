@@ -23,12 +23,16 @@ A handler's options may leave out `:assert` where they say what the page does wi
 What this changes for you:
 
 - `dialog_notation::view::Event::command` is `Option<String>`: `None` for a handler that posts nothing.
-- `dialog_html::Binding` has a new field, `posts`; the applier and `browser.rs` send a `Fired` only where it is `true`. A page built against an earlier applier must take the new one.
+- `dialog_html::Binding` has a new field, `posts`; the applier and `browser.rs` send a `Fired` only where it is `true`. The wire contract is version 4 (`dialog_html::wire::VERSION`, `applier.js`'s `VERSION`): a version 3 applier refuses a version 4 stream whole at its `Begin`, and a version 4 applier a version 3 one, so a page holding the old applier is told rather than sending back every event.
 - New: `dialog_html::Refused::Silent`, for a `Fired` of a binding that posts nothing.
 - Options that post nothing and set no flag, `{}` or `{:prevent-default false}`, are refused at check.
 - The layered todo example's host posts `(:page/begun! {})`, where the notebook declares it, before it sends a page the stream from `Begin` (`Host::begin`).
 
 Why: a native drag needs `preventDefault` on `dragover`, which fires many times a second; posting a command each time would commit each time. Nothing a replica stores changes.
+
+#### Compatibility and migration
+
+- Wire version 3 to 4: nothing a replica stores changes. A page must load the applier served with this release (`dialog_html::wire::APPLIER`); one that kept the version 3 applier refuses the stream at its `Begin` and draws nothing until it loads the new one.
 
 ### The layered todo orders its layers and todos on positional relations
 

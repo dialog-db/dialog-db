@@ -1,4 +1,4 @@
-// A page's applier of the wire contract, version 3 (`wire.rs`, "The
+// A page's applier of the wire contract, version 4 (`wire.rs`, "The
 // contract a page's applier keeps"): it applies the ops a `WireHost`
 // recorded to a mount root, and hands back a `Fired` for each bound event.
 // It knows nothing of what it draws: no view, command or row value reaches
@@ -8,10 +8,10 @@
 //   const applier = mount(root, (fired) => post(fired));
 //   applier.apply(ops); // throws, applying none, on a stream of another version
 //
-// Ops are as serde writes `WireOp` in JSON: `{"Begin": {"version": 3}}`,
+// Ops are as serde writes `WireOp` in JSON: `{"Begin": {"version": 4}}`,
 // `{"Create": {"id": 0, "node": {"Element": {...}}}}`, and so on.
 
-export const VERSION = 3;
+export const VERSION = 4;
 
 /**
  * What one read takes off an event, as a `Datum`. A number that is not

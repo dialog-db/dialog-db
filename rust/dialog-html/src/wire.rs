@@ -89,8 +89,12 @@ use super::{HtmlError, HtmlHost, HtmlNode};
 /// to be removed by a `Set`; a boolean in an `aria-` or `data-`
 /// attribute crosses as the text `true` or `false`. Version 3 gives an
 /// element's events as bindings, an id and what to read, and the page
-/// sends back what it read as a [`Fired`](crate::Fired).
-pub const VERSION: u32 = 3;
+/// sends back what it read as a [`Fired`](crate::Fired). Version 4 says
+/// in each binding whether the page sends its event back at all,
+/// `posts`: a handler that only prevents the default, `{:prevent-default
+/// true}` on `dragover`, posts nothing, which a version 3 applier would
+/// not read, and would send back every such event.
+pub const VERSION: u32 = 4;
 
 /// A page's applier of this contract, in JavaScript, for an embedder to
 /// serve as a module: `mount(root, fire)` gives an applier whose

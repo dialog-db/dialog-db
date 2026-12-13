@@ -242,6 +242,10 @@ holds, and problems 1 to 3 come back.
   on it, against the weight of a plain JS applier of the same rules.
 - **Wire version 3**, with a CHANGELOG entry and its compatibility
   bullet. A v2 applier refuses a v3 stream whole, by the version check.
+- **Wire version 4** (2026-12-13): a binding says whether the page sends
+  its event back, `posts`. A v3 applier refuses a v4 stream whole, and a
+  v4 applier a v3 one (`browser.rs`,
+  `it_refuses_a_stream_of_another_version_and_begins_with_an_empty_root`).
 
 ### What it does not close
 
