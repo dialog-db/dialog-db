@@ -52,7 +52,7 @@ fn checked(text: &str) -> Result<(Option<Error>, usize)> {
 /// nothing kept, or a document that runs.
 #[dialog_common::test]
 async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
-    let rows: [(&str, &str, Then); 12] = [
+    let rows: [(&str, &str, Then); 15] = [
         (
             "a notation formula in a shape's premises (was `Error::Unsupported` at watch): \
              a rule's premise asks only the engine's formulas, so the check refuses it \
@@ -123,6 +123,28 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
             r#"(rule (?p :app/page {:html [:p ?t]}) (?p :app/title ?t :in (max ?layer)))"#,
             Then::Refused(
                 |error| matches!(error, Error::Unbuilt(_, what) if what.contains("layer")),
+            ),
+        ),
+        (
+            "a claim of many values without a star (was many at the claim, one at the \
+             read): the star says how many a subject holds, so the check refuses it",
+            r#"(claim (:app/note {:text text}) {:the :demo.app/note :cardinality :many})"#,
+            Then::Refused(|error| matches!(error, Error::Cardinality(..))),
+        ),
+        (
+            "a positional relation without a star: a position holds every member \
+             written at it, as the engine keeps a sequence",
+            r#"(claim (:app/item {position entity}) :demo.app.item)"#,
+            Then::Refused(
+                |error| matches!(error, Error::UnstarredPosition(_, starred) if starred == ":app/item*"),
+            ),
+        ),
+        (
+            "a view with a starred head: a view holds one page a subject",
+            r#"(claim (:app/pages* {:html any}) :demo.app/pages)
+               (view (?p :app/pages* {:html [:p ?t]}) (?p :app/title ?t))"#,
+            Then::Refused(
+                |error| matches!(error, Error::StarredView(relation) if relation.contains("app/pages*")),
             ),
         ),
         (
