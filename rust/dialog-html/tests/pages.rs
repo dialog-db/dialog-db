@@ -372,8 +372,8 @@ async fn an_events_options_reach_its_binding_from_the_notation() -> Result<()> {
 }
 
 /// An event's options that post nothing and say nothing the page does
-/// with it bind nothing, and are refused at the check, nothing kept:
-/// `{}` and `{:prevent-default false}`.
+/// with it bind nothing, and are refused at the check as inert
+/// (`Error::Inert`), nothing kept: `{}` and `{:prevent-default false}`.
 #[dialog_common::test]
 fn an_event_that_posts_and_does_nothing_is_refused() -> Result<()> {
     for options in [
@@ -389,8 +389,8 @@ fn an_event_that_posts_and_does_nothing_is_refused() -> Result<()> {
             .refusals()
             .find_map(|diagnostic| diagnostic.refusal.clone());
         assert!(
-            matches!(&refusal, Some(dialog_notation::Error::Refused(why))
-                if why.contains("posting nothing")),
+            matches!(&refusal, Some(dialog_notation::Error::Inert(handler))
+                if handler.contains(options)),
             "{options}: {refusal:?}"
         );
         assert!(checked.steps().is_empty(), "{options}: nothing is kept");

@@ -137,6 +137,16 @@ pub enum ShapeError {
          `[... #{{?{0}}}]`"
     )]
     Undetermined(String),
+    /// A spread in a view's markup whose row is no element, the spread
+    /// as written: text a row reads, `[:p ... #{?title}]`, or a constant.
+    /// A page places each row at an element, so a row that is none would
+    /// stand nowhere; it is refused at the check rather than met when the
+    /// page is mounted.
+    #[error(
+        "{0}: in markup, each row a spread holds stands at an element, so its row is one, \
+         `[:ul ... #{{[:li ?title]}}]`; text a row reads goes inside it"
+    )]
+    Unelemented(String),
     /// A repeat whose rows two collections introduce, each a candidate
     /// for their order.
     #[error(
@@ -253,6 +263,7 @@ impl ShapeError {
         match self {
             ShapeError::Malformed(repeat) => ShapeError::Malformed(say(&repeat)),
             ShapeError::Ordered(repeat) => ShapeError::Ordered(say(&repeat)),
+            ShapeError::Unelemented(repeat) => ShapeError::Unelemented(say(&repeat)),
             ShapeError::Unkeyed(repeat, key) => ShapeError::Unkeyed(say(&repeat), key),
             ShapeError::Unread(repeat) => ShapeError::Unread(say(&repeat)),
             ShapeError::Crossed { premise } => ShapeError::Crossed {
@@ -284,6 +295,38 @@ impl ShapeError {
 impl From<ShapeError> for Error {
     fn from(error: ShapeError) -> Self {
         Error::Shape(error)
+    }
+}
+
+/// The first spread in `markup` a page could not place, refused: one
+/// whose row is no element, `[:tag …]`, since a page places each row at
+/// an element ([`ShapeError::Unelemented`]), and `...` before what is no
+/// spread of rows, `[:ul ... ?rows]` ([`ShapeError::Malformed`]).
+fn unplaceable(markup: &Syntax) -> Option<ShapeError> {
+    match markup {
+        _ if is_repeat(markup) => match spread::parts(markup) {
+            Some((row @ Syntax::Tuple(_), _)) => unplaceable(row),
+            _ => Some(ShapeError::Unelemented(spread::said(markup))),
+        },
+        Syntax::Application(_, operand) => operand
+            .items
+            .iter()
+            .chain(operand.terms.values())
+            .find_map(unplaceable),
+        Syntax::Tuple(items) => items.iter().enumerate().find_map(|(at, item)| match item {
+            Syntax::Reference(name) if name == crate::pattern::REST => {
+                let next = items
+                    .get(at + 1)
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                Some(ShapeError::Malformed(
+                    format!("... {next}").trim_end().to_string(),
+                ))
+            }
+            _ => unplaceable(item),
+        }),
+        Syntax::Map(entries) => entries.iter().find_map(|(_, value)| unplaceable(value)),
+        _ => None,
     }
 }
 
@@ -633,6 +676,9 @@ impl Shaped {
         };
         for (key, markup) in entries {
             if matches!(key, Syntax::Reference(name) if name == "html") {
+                if let Some(refused) = unplaceable(markup) {
+                    return Err(refused.into());
+                }
                 policies.of(super::policy::UI)?;
                 super::template(&unrepeated(markup), super::policy::UI, policies)
                     .map_err(|error| ShapeError::Template(error.to_string()))?;

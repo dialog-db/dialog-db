@@ -817,6 +817,112 @@ async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
     Ok(())
 }
 
+/// A spread in markup whose row is no element, text a row reads,
+/// `[:p ... #{?title}]` or `[:ul ... {?position ?title}]`, or a constant,
+/// would stand at no element of the page, so a mount of it could not
+/// place it: it is refused where it is checked, as a row that is no
+/// element, `ShapeError::Unelemented`, naming the spread, and nothing of
+/// the document is written. A constant row reads nothing, and is refused
+/// as unread, `ShapeError::Unread`. A spread of a variable, `[:ul ...
+/// ?rows]`, is no spread of rows, and refused as malformed,
+/// `ShapeError::Malformed`. The same rows each in an
+/// element, `[:p ... #{[:span ?title]}]`, are kept, and run: a select of
+/// the view answers, and a page of its subscription is mounted and drawn,
+/// a row each.
+#[dialog_common::test]
+async fn it_refuses_a_spread_in_markup_whose_row_is_no_element() -> Result<()> {
+    let claim = "(claim (:list/view {:html any}) {:the :app.list/view})";
+    let viewed = |markup: &str| {
+        format!(
+            "(view (?list :list/view {{:html ?view}})
+               (?list :list/name ?name)
+               (?list :list/item {{?position ?todo}})
+               (?todo :todo/title ?title)
+               (?view = [:section [:h1 ?name] {markup}]))"
+        )
+    };
+    for markup in ["[:p ... #{?title}]", "[:ul ... {?position ?title}]"] {
+        let text = viewed(markup);
+        let refused = refusals(&format!("{claim}\n{text}"))?;
+        assert!(
+            matches!(refused.as_slice(),
+                [Error::Shape(ShapeError::Unelemented(spread))] if spread.starts_with("... ")),
+            "{markup}: {refused:?}"
+        );
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let applied = submit(
+            &mut analyzer,
+            &branch,
+            &operator,
+            &format!("{TODO}\n{claim}\n{text}"),
+        )
+        .await;
+        assert!(
+            matches!(&applied, Err(ApplyError::Refused(diagnostic))
+                if matches!(diagnostic.refusal, Some(Error::Shape(ShapeError::Unelemented(_))))),
+            "{markup}: {applied:?}"
+        );
+        assert_eq!(
+            submit(
+                &mut analyzer,
+                &branch,
+                &operator,
+                "(select (dialog.rule/source of: ?r is: ?v))"
+            )
+            .await?
+            .0,
+            Vec::<String>::new(),
+            "{markup}: nothing written"
+        );
+    }
+    // A constant row reads nothing, and is refused before it is placed.
+    let refused = refusals(&format!("{claim}\n{}", viewed(r#"[:p ... #{"a task"}]"#)))?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Shape(ShapeError::Unread(_))]),
+        "{refused:?}"
+    );
+    let refused = refusals(&format!("{claim}\n{}", viewed("[:ul ... ?rows]")))?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Shape(ShapeError::Malformed(spread))]
+            if spread == "... ?rows"),
+        "[:ul ... ?rows]: {refused:?}"
+    );
+
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    submit(&mut analyzer, &branch, &operator, TODO).await?;
+    submit(
+        &mut analyzer,
+        &branch,
+        &operator,
+        &format!("{claim}\n{}", viewed("[:p ... #{[:span ?title]}]")),
+    )
+    .await?;
+    let (selected, _) = submit(&mut analyzer, &branch, &operator, SHOWN).await?;
+    assert_eq!(selected.len(), 1, "a select answers: {selected:?}");
+    let mut page = Page::open(&mut analyzer, &branch, &operator, SHOWN).await?;
+    page.frame(&branch, &operator).await?;
+    assert_eq!(
+        page.outline(),
+        [
+            "section",
+            "h1",
+            "Home",
+            "p",
+            "span",
+            "Buy milk",
+            "span",
+            "Call the plumber"
+        ]
+    );
+    Ok(())
+}
+
 /// A board's lists, kept as a shape, for the rules below to read.
 const BOARD_LISTS: &str = r#"
 (claim (:board/name text) :app.board/name)

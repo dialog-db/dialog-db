@@ -332,6 +332,7 @@ fn word(error: &Error) -> &'static str {
         Error::EveryLayer(..) => "every-layer",
         Error::StarredView(_) => "starred-view",
         Error::Unbuilt(..) => "unbuilt",
+        Error::Inert(_) => "inert",
     }
 }
 

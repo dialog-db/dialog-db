@@ -220,6 +220,16 @@ fn node(tree: &Syntax, policy: Option<&dyn Policy>) -> Result<Node, Error> {
                      (distinct ?rows))`, its variable put where it stands"
                 )));
             }
+            // `...` among an element's children before what is no spread
+            // of rows, `[:ul ... ?rows]`: a spread of rows is read before
+            // the template is, so one left here spreads nothing a page
+            // can place.
+            let rest = |child: &Syntax| matches!(child, Syntax::Reference(name) if name == crate::pattern::REST);
+            if let Some(at) = children.iter().position(rest) {
+                let next = children.get(at + 1).map(ToString::to_string);
+                let spread = next.map_or_else(|| "...".into(), |next| format!("... {next}"));
+                return Err(crate::view::shape::ShapeError::Malformed(spread).into());
+            }
             let mut element = Element {
                 tag,
                 attributes: Vec::new(),
@@ -423,12 +433,7 @@ fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
         }
         let Some(send) = send else {
             if !(prevent_default || stop_propagation) {
-                return Err(refused(format!(
-                    ":on/{kind} {value}: an event's options post the command under `:assert`, \
-                     `{{:assert (todo/add title: .target.value) :prevent-default true}}`, or, \
-                     posting nothing, say what the page does with the event, \
-                     `{{:prevent-default true}}`"
-                )));
+                return Err(Error::Inert(format!(":on/{kind} {value}")));
             }
             return Ok(Event {
                 kind: kind.to_string(),

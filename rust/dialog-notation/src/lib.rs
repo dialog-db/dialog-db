@@ -344,6 +344,7 @@ impl Error {
             Error::Unkeyed(a, label) => Error::Unkeyed(say(&a), label),
             Error::Unpositioned(a, key) => Error::Unpositioned(say(&a), say(&key)),
             Error::Unsupported(a) => Error::Unsupported(say(&a)),
+            Error::Inert(a) => Error::Inert(say(&a)),
             Error::Shape(refused) => Error::Shape(refused.said(say)),
             // The command, its field and the variable are shown as written.
             Error::Unfilled(a, b, c, d) => Error::Unfilled(a, b, c, d),
@@ -621,6 +622,15 @@ pub enum Error {
          command without it, or read ?{3} where every row has one"
     )]
     Unfilled(String, String, String, String),
+    /// An event's handler that posts nothing and says nothing the page
+    /// does with the event, the handler as written, `:on/dragover {}` or
+    /// `:on/dragover {:prevent-default false}`: it would bind an event
+    /// that does nothing.
+    #[error(
+        "{0}: a handler posting nothing says what the page does with the event, \
+         `{{:prevent-default true}}`; one that posts holds its send under `:assert`"
+    )]
+    Inert(String),
     /// A rule whose value is kept as a shape, and that cannot be: the
     /// refusal says which way (`design/views/differential-subscriptions.md`).
     #[error("{0}")]

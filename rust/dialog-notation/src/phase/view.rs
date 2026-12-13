@@ -455,11 +455,7 @@ fn handler(name: &str, value: &Syntax) -> Result<Syntax, Error> {
         // Posting nothing, a handler says what the page does with the
         // event: `{:prevent-default true}` on `dragover` lets a drop land.
         if !sent && !does {
-            return Err(Error::Refused(format!(
-                ":{name} {value}: a handler posting nothing says what the page does with the \
-                 event, `:{name} {{:prevent-default true}}`; one that posts holds its send \
-                 under `:assert`"
-            )));
+            return Err(Error::Inert(format!(":{name} {value}")));
         }
         return Ok(Syntax::Map(lowered));
     }
