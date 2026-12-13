@@ -160,6 +160,9 @@ fn shown(hole: &str, values: &[Option<Value>], ordered: bool) -> String {
     printed(one.as_ref())
 }
 
+/// The distinct values each hole of a group of rows holds.
+type Gathered = BTreeMap<String, Vec<Option<Value>>>;
+
 /// What the level at `depth` of `levels` holds, derived from the rows
 /// of its layer, `rows`: grouped by the keys of the level and every
 /// level above it, each hole the one value [`shown`] of what the group
@@ -176,8 +179,7 @@ fn derived(
         .iter()
         .flat_map(|level| &level.key)
         .collect();
-    let mut groups: BTreeMap<BTreeMap<String, String>, BTreeMap<String, Vec<Option<Value>>>> =
-        BTreeMap::new();
+    let mut groups: BTreeMap<BTreeMap<String, String>, Gathered> = BTreeMap::new();
     for row in rows {
         let key = keys
             .iter()
