@@ -14,6 +14,21 @@ says how to cut a release.
 
 ## Unreleased
 
+### `Live` keeps a select of facts or a concept standing; a fold no field takes is `Error::Unfolded`
+
+Pull request: https://github.com/dialog-db/dialog-db/pull/1025 (branch `feat/m1-legacy-removal`).
+
+`Live::standing` and `Live::select` take a `live::Kept`: the `Query` a select of facts or of a concept compiles to, or a `Selection`. A standing select of a concept lays nothing (the concept's rule is stored); a select of two reads or more lays its own report rule on the session overlay and holds it as a `Selection` did. A concept whose head gathers, `{:tags (distinct ?t)}`, is now read by fewer fields, `{:title ?x}`, and a member that may be missing beside a gathered one is left out where absent.
+
+What this changes for you:
+
+- `Live::standing(selection)` and `Live::select(&selection, env)` still compile; they also take a `Query` or `&Query` (`Step::Query`). `Standing::selection()` is replaced by `Standing::kept()`.
+- `(sum ?x)`, `(avg ?x)`, `(count-distinct ?x)`, `(list ?x)` and `(collect ?x)` where a value stands are refused as `Error::Unfolded`, which names what a field takes, instead of `Error::Refused`.
+- `(count ?x)` or `(distinct ?x)` in a select's read is refused naming the concept to write instead.
+- A select of a gathering concept by some of its fields answers each subject with those fields; it answered nothing.
+
+Why: keeping a select standing is a kept capability, and `Selection` goes with `query`; a refusal names what to write.
+
 ### A batch can undo the merges it noted, and a commit no longer copies its writes for a round-bound restart
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025).
