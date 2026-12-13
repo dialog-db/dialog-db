@@ -14,6 +14,48 @@ says how to cut a release.
 
 ## Unreleased
 
+### Rules run from the session and memory layers, and from no channel
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), as
+`design/notation-integration.md` §2 L0 says ("Where rules run from").
+
+Rules, deductive and inductive, run from the local session layers,
+`session:` and `session:<name>`, and the memory layers, the primary
+`memory:` and a declared `memory:<name>`, and from nowhere else. An
+inductive rule body held in a session layer or a durable layer now
+fires, in the commit that writes it and in every later commit while the
+layer holds it, as one in the primary always did; before, only the
+primary's inductive rules fired. A rule body written into a channel,
+`channel:` or `channel:<name>`, is the channel's data for its tick: it
+is not checked as a rule, never runs, and is no error.
+
+What this changes for you:
+
+- An inductive rule written `.at(session:<name>)`, `.at(session:)` or
+  `.at(memory:<name>)` fires. Before, it was held there and never fired.
+- A rule a peer brings into a durable layer fires on the next local
+  commit that touches what it watches, and derives as a deductive one
+  there already did. A body there that is no rule is inert and is
+  reported under `dialog.rule/invalid`, as one in the primary is.
+- A body that is no rule, written into a channel, is no longer refused
+  with `CommitError::InvalidRule`: the write lands as the channel's
+  data. One written into the primary, a session layer or a durable
+  layer is still refused.
+- `dialog.rule/invalid` also reports a body that is no rule held in a
+  session layer (one the host put there past any commit).
+
+Why: the maintainer, 2026-12-13: rules run only from the local session
+and memory layers. A rule a stack holds should run whichever of those
+layers holds it, and a channel carries one tick's messages, which must
+never install behaviour.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A v0.5.0 replica stored rules in the
+  primary alone, and they run as before. An inductive rule this release
+  holds in a durable layer is invisible to an older release, which
+  never fired one there.
+
 ### A stack records each session layer and channel it creates in its own `session:`
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), as
@@ -95,9 +137,9 @@ Where a stack reads its rules from:
   primary's overlay, `session:` and every `session:<name>`, the
   per-query overlay, and what a transaction stages into any layer but a
   channel.
-- Inductive rules: the primary alone, its committed triggers and the
-  commit's own writes into the primary, as before. An inductive rule
-  written into a session layer is held there and never fires.
+- Inductive rules: the same layers, the primary, the durable layers and
+  the session layers, never a channel (see "Rules run from the session
+  and memory layers, and from no channel" above).
 
 What this changes for you:
 

@@ -41,6 +41,14 @@ and `is`. A write with no layer named lands in the primary. A read with
 `in` left unbound reads every layer and binds each row's layer. A read
 with `in` bound reads that one layer.
 
+Rules, deductive and inductive, run from the session layers (`session:`,
+`session:<name>`) and the memory layers (the primary, `memory:`, and a
+declared `memory:<name>`), and from nowhere else. A rule body written
+into one of them runs in the dispatch that writes it and in every later
+one while the layer holds it. A rule body written into a channel is the
+channel's data for its tick: it is not checked as a rule, it does not
+run, and it is no error.
+
 A durable layer is the one layer still declared, with a fact in the
 primary's tree, and the primary says where it stands:
 
@@ -228,7 +236,8 @@ match stack.layer(&tab) {
 
 Every write through a stack is an [`Invocation`], and performing it runs
 one **dispatch**, the unit of publication. A dispatch runs the stack's
-rules to a fixed point over the primary and every layer, one round of
+rules to a fixed point over the primary and every layer (the rules
+themselves come from the session and memory layers, never a channel), one round of
 induction per **tick**. It routes each write to its layer and publishes
 the primary's share with one compare-and-swap against the head it began
 at. Each layer takes its share only once that publish has won, so no
