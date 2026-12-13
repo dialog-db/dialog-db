@@ -46,30 +46,30 @@
   {:the :app.list/name :cardinality :one})
 
 
-; ---- Queries ----
+; ---- Concepts ----
 
 ; A todo as one record, with all its tags. The due date is left out when
 ; there is none.
-(query (?todo :todo/card {:title ?title :status ?status :due (option ?due) :tags (distinct ?tags)})
+(concept (?todo :todo/card {:title ?title :status ?status :due (option ?due) :tags (distinct ?tags)})
   (?todo :todo/title ?title
          :todo/status ?status
-         :todo/due (option ?due)
-         :todo/tag* (distinct ?tags)))
+         :todo/due (option ?due))
+  (?todo :todo/tag* ?tags))
 
 ; The todos still to do.
-(query (?todo :todo/open {:title ?title})
+(concept (?todo :todo/open {:title ?title})
   (?todo :todo/title ?title :todo/status :todo))
 
 ; The todos of a list, with where each sits.
-(query (?list :list/entry {:position ?position :todo ?todo :title ?title})
+(concept (?list :list/entry* {:position ?position :todo ?todo :title ?title})
   (?list :list/item {?position ?todo})
   (?todo :todo/title ?title))
 
 ; How many todos of a list are still to do.
-(query (?list :list/remaining ?count)
+(concept (?list :list/remaining {:count (count ?todo)})
+  (?list :list/item {_ _})
   (?list :list/item {_ ?todo})
-  (?todo :todo/status :todo)
-  (?count count ?todo))
+  (?todo :todo/status :todo))
 
 
 ; ---- Commands ----
@@ -122,8 +122,8 @@
 ; ---- Pages ----
 ;
 ; A page is a view: the markup of a subject, kept as the shape of its
-; value. A view reads facts and the rules that derive them, and no
-; query, so each page reads what it shows itself.
+; value. A view reads facts and the rules that derive them, and each
+; page reads what it shows itself.
 
 ; A list and its todos, in the order of their positions, each a link to
 ; its page.

@@ -175,11 +175,13 @@ async fn it_reads_a_deduced_attribute_alike_through_a_concept_and_a_fact() -> Re
 /// The engine rules the grocery list installs: its concept and its
 /// toggle. Its view is kept as a shape and installs none.
 const GROCERY_RULES: usize = 2;
-/// The engine rules the todo list installs: its three `induce`s. A rule
-/// a fact it wrote made seven.
-const TODO_RULES: usize = 3;
+/// The engine rules the todo list installs: its three `induce`s and the
+/// `deduce`s of its two concepts that gather nothing, `:todo/open` and
+/// `:list/entry*` (the two that gather are kept as shapes). A rule a
+/// fact it wrote made seven.
+const TODO_RULES: usize = 5;
 /// The todo list's deductive rules.
-const TODO_DEDUCE: usize = 0;
+const TODO_DEDUCE: usize = 2;
 /// The todo list's inductive rules.
 const TODO_INDUCE: usize = 3;
 
