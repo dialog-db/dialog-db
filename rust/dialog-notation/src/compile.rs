@@ -1865,6 +1865,14 @@ fn shape(
                      {{:n ?n}})`"
                 )));
             }
+            Syntax::Application(..)
+                if matches!(
+                    node.applies(),
+                    Some("sum" | "avg" | "count-distinct" | "list" | "collect")
+                ) =>
+            {
+                return Err(Error::Unfolded(node.to_string()));
+            }
             Syntax::Application(..) => {
                 return Err(Error::Refused(format!(
                     "{node} where a value stands: a list is `[1 2 3]`, and a form as data \

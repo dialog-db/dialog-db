@@ -338,6 +338,7 @@ impl Error {
             // The parameter name is the head's, as written.
             Error::Unkeyed(a, label) => Error::Unkeyed(say(&a), label),
             Error::Unpositioned(a, key) => Error::Unpositioned(say(&a), say(&key)),
+            Error::Unfolded(a) => Error::Unfolded(say(&a)),
             Error::Unsupported(a) => Error::Unsupported(say(&a)),
             Error::Inert(a) => Error::Inert(say(&a)),
             Error::Shape(refused) => Error::Shape(refused.said(say)),
@@ -510,6 +511,16 @@ pub enum Error {
          or a variable bound to one"
     )]
     Unpositioned(String, String),
+    /// A fold no field takes where a value stands: `(sum ?x)`, `(avg
+    /// ?x)`, `(count-distinct ?x)`, `(list ?x)` or `(collect ?x)`, as
+    /// written. A concept's field gathers `(distinct ?x)` or `(count ?x)`
+    /// and elects `(max ?x)` or `(min ?x)`, and no other fold.
+    #[error(
+        "{0} is no fold a field takes: a concept's field gathers the set of the values, \
+         `(distinct ?x)`, or their count, `(count ?x)`, and elects one, `(max ?x)` or `(min ?x)`; \
+         a sum or a mean is a formula over what a field holds"
+    )]
+    Unfolded(String),
     /// A primitive form has no counterpart in Dialog-DB yet.
     #[error("not supported yet: {0}")]
     Unsupported(String),

@@ -1739,3 +1739,26 @@ async fn an_unstarred_concept_discriminated_by_a_head_constant_elects_then_narro
     }
     Ok(())
 }
+
+/// A fold no field takes, `(sum ?x)`, `(avg ?x)`, `(count-distinct
+/// ?x)`, `(list ?x)` or `(collect ?x)`, in a concept's field is refused
+/// at the check as `Error::Unfolded`, naming what a field takes: the set
+/// or the count of the values, or one elected. Nothing is kept of it.
+#[dialog_common::test]
+fn it_refuses_a_fold_no_field_takes_in_a_concepts_field() -> Result<()> {
+    for word in ["sum", "avg", "count-distinct", "list", "collect"] {
+        let text = format!(
+            "{SCORES}\n(concept (?b :board/folded {{:n ({word} ?x)}}) (?b :board/name _) (?b :board/score* ?x))"
+        );
+        let refused = refusal(&text)?;
+        assert!(
+            matches!(&refused, Some(Error::Unfolded(fold)) if *fold == format!("({word} ?x)")),
+            "{word}: {refused:?}"
+        );
+        let message = refused.map(|error| error.to_string()).unwrap_or_default();
+        for named in ["(distinct ?x)", "(count ?x)", "(max ?x)", "(min ?x)"] {
+            assert!(message.contains(named), "{word}: names {named}: {message}");
+        }
+    }
+    Ok(())
+}
