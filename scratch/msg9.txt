@@ -1,5 +1,0 @@
-fix(notation): a repeat's row is a value and keeps its record's written order
-
-The reader read `(... {:text ?it :done ?id})` as a call of terms, so a
-record row's fields came out sorted by name. A repeat now holds its row
-alone as a value; conformance expectations are back in authored order.

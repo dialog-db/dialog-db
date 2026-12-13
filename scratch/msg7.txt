@@ -1,4 +1,0 @@
-fix(notation): move a row a moved row carries where its order now puts it
-
-A card moved to another list in the transaction that renamed one of its
-items past another kept the item in its old place on every host.

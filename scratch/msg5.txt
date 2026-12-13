@@ -1,5 +1,0 @@
-fix(notation): give a premise two sibling repeats reach to each
-
-A premise two repeats beside each other both read was refused as
-crossed, which refused shapes a rule means plainly. Each repeat now
-reads it, its rows joined with the other's; ShapeError::Crossed is gone.

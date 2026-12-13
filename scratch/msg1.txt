@@ -1,5 +1,0 @@
-feat(notation)!: keep every view as a shape, whether it repeats or not
-
-A view that repeats nothing is a shape of its root alone: it stores no
-rule, a select answers its subscription's fold, and its handlers are
-events the page posts. The chat's hand-folded lists become repeats.
