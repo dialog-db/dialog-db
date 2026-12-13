@@ -39,7 +39,7 @@ pub struct Concept {
     /// What the comment right above it says.
     pub description: Option<String>,
     /// Whether it is a command: its head names no entity and its lines
-    /// are on the control layer.
+    /// are on the channel.
     pub command: bool,
     /// The variable its head names the entity by, for a concept.
     pub entity: Option<String>,
@@ -73,7 +73,7 @@ pub struct Line {
     /// `optional: true`: a read binds the field present or absent, and a
     /// write may leave it out.
     pub optional: bool,
-    /// `in:`, the layer: a label's name, `control` for `:control`, or
+    /// `in:`, the layer: a label's name, `channel` for `:channel`, or
     /// a variable as written, `?layer`.
     pub layer: Option<String>,
     /// The key, where the line is over a collection.
@@ -285,7 +285,7 @@ pub(crate) fn concept(
         && !lines.is_empty()
         && lines
             .iter()
-            .all(|line| line.layer.as_deref() == Some("control"));
+            .all(|line| line.layer.as_deref() == Some("channel"));
     // What a read of it compiles to: the descriptors Dialog-DB reads it
     // through.
     // The head is asked with what an elector in it chooses from: the

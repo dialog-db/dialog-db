@@ -307,7 +307,7 @@ fn word(error: &Error) -> &'static str {
         Error::Ambiguous(..) => "ambiguous",
         Error::Refused(_) => "refused",
         Error::Unplaced(_) => "unplaced",
-        Error::AliasRead(_) => "aliased",
+        Error::UnknownLayer(..) => "unknown-layer",
         Error::Unkeyed(..) => "unkeyed",
         Error::Unpositioned(..) => "unpositioned",
         Error::Unsupported(_) => "unsupported",

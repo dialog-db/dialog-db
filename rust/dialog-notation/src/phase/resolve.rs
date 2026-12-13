@@ -10,15 +10,17 @@
 //! (_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
 //! ```
 //!
-//! - The layer is the claim's, `:control` for a command; with none, a
-//!   read is of any layer, `_`, a write of an `induce` names `:active`,
-//!   the layer the stack has selected when its commit lands (the primary
-//!   with none selected, or outside a stack), and a deduction takes the
-//!   layer of what it was deduced from, `_`. A layer the author wrote is
-//!   kept: `:memory` pins a write to the primary.
+//! - The layer is the claim's, `:channel` for a command; with none, a
+//!   read is of any layer, `_`, a write of an `induce` names `:memory`,
+//!   the primary, where the engine puts a write that names no layer, and
+//!   a deduction takes the layer of what it was deduced from, `_`. A
+//!   layer the author wrote is kept.
 //! - A fact an `induce` asserts or retracts names one layer: `_` there is
-//!   refused, [`Error::Unplaced`]. A read names no `:active`, which holds
-//!   no facts, [`Error::AliasRead`].
+//!   refused, [`Error::Unplaced`]. A layer named by a constant is one
+//!   whose name says it is a layer, `memory:`, `session:` or `channel:`
+//!   or a name under one of them: any other names no layer, which the
+//!   engine refuses a rule for at install, and is refused here, read or
+//!   written, [`Error::UnknownLayer`].
 //! - The relation is `claim/one` or `claim/many`, as the claim's
 //!   cardinality says.
 //! - A read types a variable or a hole by the claim, `(boolean ?done)`;
@@ -52,7 +54,7 @@
 //!   ; resolves to
 //!   (induce {:when   #{({:relation :app.todo/create :payload {:list list:home
 //!                        :title "Buy milk" :position "a"}} entity/from ?invocation[0])}
-//!            :assert #{(:control claim/many
+//!            :assert #{(:channel claim/many
 //!                        {:the :app.todo/create :of ?invocation[0]
 //!                         :is {:list list:home :title "Buy milk" :position "a"}})}})
 //!   ```
@@ -66,7 +68,7 @@
 //!   ```clj
 //!   (?view = [:input {:onchange (?invocation :grocery/toggle {:item ?item})}])
 //!   ; resolves to
-//!   (?view = [:input {:onchange (:control claim/many
+//!   (?view = [:input {:onchange (:channel claim/many
 //!                                 {:the :demo.grocery/toggle :of ?invocation
 //!                                  :is {:item ?item}})}])
 //!   ```
@@ -217,6 +219,7 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
                         Error::Unplaced(member.form.to_string()),
                     ));
                 }
+                placed(&fact, member)?;
                 into.push(fact);
                 continue;
             }
@@ -230,6 +233,7 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
                 ));
             }
             let (fact, mut used) = fact(member, relations, role)?;
+            placed(&fact, member)?;
             used.produced = (set.into(), at);
             uses.push(used);
             into.push(fact);
@@ -244,7 +248,7 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
 /// assert when the event fires, a fact inside a value
 /// (`guide/src/definitions.md`, "Resolving and inlining", E3). It
 /// resolves through its claim as a fact a rule writes does: the write,
-/// `(:control claim/many {:the :demo.grocery/toggle :of ?invocation
+/// `(:channel claim/many {:the :demo.grocery/toggle :of ?invocation
 /// :is {:item ?item}})`, stands where the handler was written. What
 /// derives its entity, when it was written as a send, the expansion put
 /// in `:when` ([`super::expand`]). A refusal of a handler is said at the
@@ -399,12 +403,12 @@ pub(crate) fn premise(
     relations: &Relations,
 ) -> Result<(Premise, Option<Use>), Refusal> {
     if let Some(fact) = primitive_fact(member)? {
-        read(&fact, member)?;
+        placed(&fact, member)?;
         return Ok((Premise::Fact(Box::new(fact)), None));
     }
     if is_fact(&member.form) {
         let (fact, used) = fact(member, relations, Role::Read)?;
-        read(&fact, member)?;
+        placed(&fact, member)?;
         return Ok((Premise::Fact(Box::new(fact)), Some(used)));
     }
     if typed(&member.form).is_some() || formula_parts(&member.form).is_some() {
@@ -485,17 +489,21 @@ fn derivation(
     Ok((derived, Some(used)))
 }
 
-/// Whether `fact`, read as `member` was written, reads a layer there
-/// is: `:active` names where a write lands, bound when its commit lands,
-/// and holds no facts, so a read of it is refused here rather than when
-/// the rule runs ([`Error::AliasRead`]).
-fn read(fact: &Fact, member: &Member) -> Result<(), Refusal> {
-    match fact.layer.as_label() == Some(crate::primitive::ACTIVE) {
-        true => Err((
-            member.written(&[]),
-            Error::AliasRead(member.form.to_string()),
-        )),
-        false => Ok(()),
+/// Whether `fact`, read or written as `member` was written, names a
+/// layer there can be: a constant layer's name says it is one,
+/// `memory:`, `session:` or `channel:`, or a name under one of them.
+/// Any other names no layer: the engine refuses a rule naming one at
+/// install, so it is refused here, where the author wrote it
+/// ([`Error::UnknownLayer`]).
+fn placed(fact: &Fact, member: &Member) -> Result<(), Refusal> {
+    match &fact.layer {
+        Syntax::Constant(Value::Entity(layer)) if !crate::primitive::is_layer(layer.as_str()) => {
+            Err((
+                member.written(&[]),
+                Error::UnknownLayer(member.form.to_string(), layer.to_string()),
+            ))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -661,7 +669,7 @@ fn resolved(
     } else {
         match (&claim.layer, role) {
             (Some(layer), _) => keyword(layer),
-            (None, Role::Write) => keyword(crate::primitive::ACTIVE),
+            (None, Role::Write) => keyword(crate::primitive::MEMORY),
             (None, _) => Syntax::Blank,
         }
     };
@@ -987,6 +995,6 @@ pub(crate) fn body(
         return Ok(Err(Some(name.to_string())));
     }
     let (fact, _) = fact(member, relations, Role::Read)?;
-    read(&fact, member)?;
+    placed(&fact, member)?;
     Ok(Ok(fact))
 }

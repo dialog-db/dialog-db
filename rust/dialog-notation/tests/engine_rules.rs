@@ -282,9 +282,7 @@ async fn it_selects_written_and_deduced_facts_as_a_select_asks() -> Result<()> {
 /// A retraction of `_` retracts whatever the cell holds, and nothing
 /// else: the rule is one premise and one write, and an entity whose cell
 /// holds nothing is left as it was. The retraction names its layer,
-/// `:memory`: one of `_` in `:active`, what a short form writes into, is
-/// refused (`tests/layers.rs`,
-/// `it_refuses_a_retraction_of_a_whole_cell_in_active`).
+/// `:memory`, the one a short form writes into.
 #[dialog_common::test]
 async fn it_retracts_whatever_a_cell_holds() -> Result<()> {
     let text = "(claim (:grocery/name text) {:the :demo.grocery/name :cardinality :one})

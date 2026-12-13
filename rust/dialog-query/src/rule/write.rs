@@ -941,8 +941,9 @@ fn untyped(term: &Term<Any>) -> Option<&str> {
 /// no type and its own (no two writes of the list share one, and none is
 /// `this` or a key operand), and a collection's entry keyed by the
 /// value's key operand. Read back, the map gives these writes, each term
-/// as it was.
-fn as_fields(writes: &[Write]) -> bool {
+/// as it was. A map is spelled in the order of its keys, so such writes
+/// are spelled in the order of their values' variables' names.
+pub fn as_fields(writes: &[Write]) -> bool {
     writes.iter().enumerate().all(|(at, write)| {
         if write.fold.is_some() {
             return false;

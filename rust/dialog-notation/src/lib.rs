@@ -339,7 +339,7 @@ impl Error {
             Error::Subjectless(a) => Error::Subjectless(a),
             Error::Refused(a) => Error::Refused(say(&a)),
             Error::Unplaced(a) => Error::Unplaced(say(&a)),
-            Error::AliasRead(a) => Error::AliasRead(say(&a)),
+            Error::UnknownLayer(a, layer) => Error::UnknownLayer(say(&a), layer),
             // The parameter name is the head's, as written.
             Error::Unkeyed(a, label) => Error::Unkeyed(say(&a), label),
             Error::Unpositioned(a, key) => Error::Unpositioned(say(&a), say(&key)),
@@ -431,14 +431,14 @@ pub enum Error {
     Unfitting(String, Vec<String>),
     /// A handler built for a row that is not the command its rule built,
     /// the handler given as written: its entity is not the one its
-    /// payload derives, or it writes into a layer other than `:control`
+    /// payload derives, or it writes into a layer other than `:channel`
     /// or through a selector other than `claim/many`. A handler changed
     /// after the rule built it is not sent under an entity, or into a
     /// layer, of the changer's choosing.
     #[error(
         "{0} is a send whose entity is not the one its relation and payload derive, or that is \
          no command: a send's entity is derived, `(:relation {{…}})`, and it writes into \
-         `:control` through `claim/many`"
+         `:channel` through `claim/many`"
     )]
     Forged(String),
     /// A fact written with no entity, the fact given as written: of a
@@ -460,22 +460,23 @@ pub enum Error {
     Refused(String),
     /// A fact an `induce` asserts or retracts in the layer `_`, the fact
     /// given as written: `_` is any layer, which a read may take and a
-    /// write cannot land in.
+    /// write cannot land in. A write lands in one exact layer.
     #[error(
-        "{0} writes into the layer `_`, any layer, and a write lands in one: name `:active`, the \
-         layer the stack has selected, a layer, `:memory` or `:session`, or a variable a premise \
-         binds, `?layer`"
+        "{0} writes into the layer `_`, any layer, and a write lands in one: name a layer, \
+         `:memory` or `:session`, or a variable a premise binds, `?layer`"
     )]
     Unplaced(String),
-    /// A fact read in the layer `:active`, the fact given as written:
-    /// `:active` names where a write lands when its commit lands, and
-    /// holds no facts to read.
+    /// A fact read or written in a layer named by a constant whose name
+    /// says it is no layer, the fact as written and the name: a layer is
+    /// `memory:`, `session:` or `channel:`, or a name under one of them
+    /// (`memory:notes`, `session:tab`). Dialog-DB refuses a rule naming
+    /// any other at install, so it is refused when the document is
+    /// checked.
     #[error(
-        "{0} reads the layer `:active`, which names where a write lands and holds no facts: read \
-         a layer, `:memory` or `:session`, any layer, `_`, or bind the layer each row is in, \
-         `?layer`"
+        "{0} names the layer {1}, which is no layer: a layer is `:memory`, `:session` or \
+         `:channel`, or a name under one, `memory:notes`"
     )]
-    AliasRead(String),
+    UnknownLayer(String, String),
     /// A write of a keyed concept that binds no key: the form, and the
     /// parameter name of the head field that holds the key.
     #[error("{0} writes no key: a keyed collection is written at its key, `{1}:`")]

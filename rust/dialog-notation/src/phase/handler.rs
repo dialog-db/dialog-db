@@ -8,7 +8,7 @@
 //!
 //! ```clj
 //! (deduce {:when #{…
-//!                  (?view = [:li [:input {:onchange (:control claim/many
+//!                  (?view = [:li [:input {:onchange (:channel claim/many
 //!                                                     {:the :demo.grocery/toggle
 //!                                                      :of ?invocation
 //!                                                      :is {:item ?item}})}]])
@@ -24,7 +24,7 @@
 //! place that says how:
 //!
 //! ```clj
-//! {:in :control :claim :many :the :demo.grocery/toggle :of ?invocation :is {:item ?item}}
+//! {:in :channel :claim :many :the :demo.grocery/toggle :of ?invocation :is {:item ?item}}
 //! ```
 //!
 //! `:in` the layer, `:claim` the selector's cardinality, `:the`, `:of`
@@ -195,12 +195,12 @@ pub fn handlers(markup: &Syntax) -> Vec<Fact> {
 ///
 /// ```clj
 /// (induce {:when #{({:relation :demo.grocery/toggle :payload {:item item:1}} entity/from ?invocation)}
-///          :assert #{(:control claim/many {:the :demo.grocery/toggle :of ?invocation
+///          :assert #{(:channel claim/many {:the :demo.grocery/toggle :of ?invocation
 ///                                         :is {:item item:1}})}})
 /// ```
 ///
 /// A handler is a command, as a rule builds it: it writes into the
-/// control layer, through `claim/many`, and the entity it holds is the
+/// channel, through `claim/many`, and the entity it holds is the
 /// one its attribute and payload derive. One that is not, a handler
 /// changed after the rule built it, to another layer, another selector,
 /// another attribute or another payload, is refused as
@@ -213,7 +213,7 @@ pub fn send(handler: &Fact) -> Result<Definition, Error> {
         )));
     };
     let forged = || Error::Forged(handler.form().to_string());
-    if handler.layer.as_label() != Some(crate::primitive::CONTROL)
+    if handler.layer.as_label() != Some(crate::primitive::CHANNEL)
         || handler.selector != Selector::Many
     {
         return Err(forged());

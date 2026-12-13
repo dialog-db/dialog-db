@@ -36,7 +36,7 @@ fn variable(name: &str) -> Json {
 fn clear() -> Result<InductiveRule> {
     let descriptor: InduceDescriptor = serde_json::from_value(json!({
         "when": [{
-            "assert": { "with": { "target": { "the": CLEAR, "as": "entity:", "in": "control:" } } },
+            "assert": { "with": { "target": { "the": CLEAR, "as": "entity:", "in": "channel:" } } },
             "where": { "this": { "?": {} }, "target": variable("x") }
         }],
         "induce": {

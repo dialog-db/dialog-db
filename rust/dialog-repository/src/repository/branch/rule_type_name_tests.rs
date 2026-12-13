@@ -50,11 +50,11 @@ fn unhex(hex: &str) -> Vec<u8> {
 
 /// The toggle as the release before stored it lands on a branch, inert;
 /// `upgrade_rules` reinstalls it under the identity its named types give
-/// it, with the body this release writes, withdraws every rule fact from
+/// it, the loopback it reads renamed `channel:`, with the body this release writes, withdraws every rule fact from
 /// the entity it was under, and a command flips the item. A second
 /// upgrade finds nothing.
 async fn upgraded_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
-    let rule: InductiveRule = toggle(Some("control:"))?;
+    let rule: InductiveRule = toggle(Some("channel:"))?;
     let before: Entity = TOGGLE_ENTITY_BEFORE.parse()?;
     let bytes_before = unhex(TOGGLE_BEFORE);
     assert_ne!(rule.this(), before, "the toggle's identity moved");
@@ -269,7 +269,7 @@ async fn retracted_before_the_upgrade_scenario<S: PeerSpace>(
     peer: &Peer<S>,
     inductive: bool,
 ) -> Result<()> {
-    let toggle = toggle(Some("control:"))?;
+    let toggle = toggle(Some("channel:"))?;
     let bounded = demanding(serde_json::json!({
         "type": { "uint": {} }, ">=": { "natural:": "1180591620717411303424" }
     }))?;
@@ -313,9 +313,12 @@ async fn retracted_before_the_upgrade_scenario<S: PeerSpace>(
     arrive(&branch, session, changes).await?;
     branch.refresh(session).await?;
 
+    // The author retracts the toggle as they wrote it, reading the
+    // loopback the earlier release named `control:`.
+    let written = super::rule_layer_tests::toggle(Some("control:"))?;
     let transaction = branch.transaction();
     let transaction = if inductive {
-        transaction.retract(&toggle)
+        transaction.retract(&written)
     } else {
         transaction.retract(&bounded)
     };

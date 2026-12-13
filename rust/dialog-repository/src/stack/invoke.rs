@@ -61,10 +61,10 @@ type Body = Arc<dyn Fn(Attempt) -> Attempted>;
 /// stimulus, up to [`MAX_RERUNS`] times, and a [`Stack::transact`] body
 /// is run again first, reading the stack at the new head.
 ///
-/// A command is a row of [`control:`](crate::CONTROL), the built-in
+/// A command is a row of [`channel:`](crate::CHANNEL), the built-in
 /// [`Channel`]: one [`invoke`](Self::invoke)d, sent into the loopback's
 /// outside end as the dispatch starts, one written
-/// `.at(control_layer())`, and one a rule's head lands there in any
+/// `.at(channel_layer())`, and one a rule's head lands there in any
 /// tick. Each is the stimulus of the tick after the one that wrote it
 /// (the first tick, for one sent), marked there by its
 /// `dialog.command/invoked` row (see [`effect`](super::effect)), and
@@ -108,7 +108,7 @@ struct Staged {
 
 /// What one [`Invocation`] did: the head it left the primary at, the
 /// ticks its dispatch ran, the commands it landed on the outside end of
-/// [`control:`](crate::CONTROL) and the rows of the `control:` entity
+/// [`channel:`](crate::CHANNEL) and the rows of the `channel:` entity
 /// itself it landed there, the tick's own ([`tick`](Self::tick)). Its
 /// [`effect`](Self::effect) runs the stack's providers over those
 /// commands, as a separate step.
@@ -123,7 +123,7 @@ pub struct InvocationReport {
 
 impl Stack {
     /// Invoke `command` through the stack: send it into the loopback,
-    /// [`control:`](crate::CONTROL), and run a dispatch, which takes it
+    /// [`channel:`](crate::CHANNEL), and run a dispatch, which takes it
     /// with whatever else the stack's channels were sent. See
     /// [`Invocation`].
     pub fn invoke<C: Statement>(&self, command: C) -> Invocation {
@@ -251,7 +251,7 @@ impl Attempt {
     }
 
     /// Invoke `command` beside this attempt's writes: sent into the
-    /// loopback, [`control:`](crate::CONTROL), as [`Stack::invoke`]
+    /// loopback, [`channel:`](crate::CHANNEL), as [`Stack::invoke`]
     /// sends its own. Chainable.
     pub fn invoke<C: Statement>(&self, command: C) -> &Self {
         command.assert(&mut self.staged.lock().sent);
@@ -279,7 +279,7 @@ impl Invocation {
     }
 
     /// Invoke `command` too, in the same tick: sent into the loopback,
-    /// [`control:`](crate::CONTROL), as [`Stack::invoke`] sends its own.
+    /// [`channel:`](crate::CHANNEL), as [`Stack::invoke`] sends its own.
     pub fn invoke<C: Statement>(mut self, command: C) -> Self {
         command.assert(&mut self.sent);
         self
@@ -357,7 +357,7 @@ impl InvocationReport {
 
     /// A report of a dispatch that published: the primary left at
     /// `revision`, `ticks` run and `landed` on
-    /// [`control:`](crate::CONTROL), the `control:` entity's own rows
+    /// [`channel:`](crate::CHANNEL), the `channel:` entity's own rows
     /// the tick's and every other row a command's.
     pub(crate) fn published(
         stack: Stack,
@@ -390,19 +390,19 @@ impl InvocationReport {
     }
 
     /// The rows the dispatch landed on the outside end of
-    /// [`control:`](crate::CONTROL), grouped by command entity: the
+    /// [`channel:`](crate::CHANNEL), grouped by command entity: the
     /// commands it sent and the ones its rules dispatched, what the
     /// stack's providers read. A command's lifecycle rows
     /// (`dialog.command/*`, see [`effect`](super::effect)) are no command
-    /// and are left out, and so are the rows of the `control:` entity
+    /// and are left out, and so are the rows of the `channel:` entity
     /// itself, which are the tick's ([`tick`](Self::tick)).
     pub fn commands(&self) -> &[Fact] {
         &self.commands
     }
 
-    /// The rows of the [`control:`](crate::CONTROL) entity itself the
-    /// dispatch landed: the tick's own facts, who asked (`control:
-    /// tonk.session/client client:<id>`, written `.at(control_layer())`)
+    /// The rows of the [`channel:`](crate::CHANNEL) entity itself the
+    /// dispatch landed: the tick's own facts, who asked (`channel:
+    /// tonk.session/client client:<id>`, written `.at(channel_layer())`)
     /// and whatever else an embedder stamps on the loopback. They are no
     /// command: no provider claims them, no effect marks them
     /// `unhandled`, and each command of the tick carries them
@@ -442,7 +442,7 @@ impl Debug for InvocationReport {
 /// which is the durable layers' too. Reports the head it left the
 /// primary at, the ticks the winning attempt ran and the commands it
 /// landed. The publish that wins lands the dispatch's commands in the
-/// stack's `control:`, as every publish of a transaction through the
+/// stack's `channel:`, as every publish of a transaction through the
 /// stack does.
 async fn publish<Env: StackEnv>(
     stack: &Stack,

@@ -351,9 +351,9 @@ fn it_refuses_in_check_forms_every_forgery_compile_refuses() -> Result<()> {
         forged.push(ruled(None, malformed, "is"));
         forged.push(ruled(None, "xyz.a", &format!("{malformed}/is")));
     }
-    // A derived attribute concluded on the control layer.
+    // A derived attribute concluded on the channel.
     let derived =
-        parse("(rule (xyz.list ?l name: (:control ?n)) (xyz.list ?l name: ?n))")?.remove(0);
+        parse("(rule (xyz.list ?l name: (:channel ?n)) (xyz.list ?l name: ?n))")?.remove(0);
     forged.push(relabelled_relation(
         derived,
         "xyz.list",
@@ -361,8 +361,8 @@ fn it_refuses_in_check_forms_every_forgery_compile_refuses() -> Result<()> {
         "name",
         "is",
     ));
-    // A command into a derived attribute: its value on the control layer.
-    let issued = parse("(rule (assert (xyz.list ?l name: (:control ?n))) (xyz.list ?l name: ?n))")?
+    // A command into a derived attribute: its value on the channel.
+    let issued = parse("(rule (assert (xyz.list ?l name: (:channel ?n))) (xyz.list ?l name: ?n))")?
         .remove(0);
     forged.push(relabelled_relation(
         issued,

@@ -8,7 +8,8 @@
 //! natively, on the filesystem one.
 //!
 //! The layers are named: `session:a` and `session:b`, two session
-//! layers, and `memory:kept`, a durable one. No case uses `:active`.
+//! layers a write creates, and `memory:kept`, a durable one the document
+//! declares.
 
 use anyhow::{Context, Result};
 use dialog_notation::apply::Writer;
@@ -16,18 +17,16 @@ use dialog_notation::live::Live;
 use dialog_notation::{Analyzer, Answer, Checked, Selection, Step, Syntax, answer, check, stage};
 use dialog_repository::{Branch, CommitError, Revision, Stack};
 
-/// The claims every case reads, and the document's layers: two session
-/// layers and a durable one, declared in the primary, where the stack
-/// opened after builds them.
+/// The claims every case reads, and the document's durable layer,
+/// declared in the primary, where the stack opened after builds it. The
+/// two session layers need no declaration: a write into one creates it.
 const LAYERS: &str = r#"
 (claim (:note/text text) {:the :xyz.note/text :cardinality :one})
 (claim (:note/shown* text) {:the :xyz.note/shown :cardinality :many})
 (claim (:note/copy text) {:the :xyz.note/copy :cardinality :one})
 (claim (:note/picked* text) {:the :xyz.note/picked :cardinality :many})
 (claim (:note/layer entity) {:the :xyz.note/layer :cardinality :one})
-(induce {:assert #{(:memory claim/one {:the :dialog.layer/type :of session:a :is session:})
-                   (:memory claim/one {:the :dialog.layer/type :of session:b :is session:})
-                   (:memory claim/one {:the :dialog.layer/type :of memory:kept :is branch:})}})"#;
+(induce {:assert #{(:memory claim/one {:the :dialog.layer/type :of memory:kept :is branch:})}})"#;
 
 /// The branch, the stack over it, and the analyzer the documents are
 /// checked with.
@@ -627,7 +626,7 @@ const STAMPED: &str = r#"
 (command (:note/stamp {:note entity}) {:the :xyz.note/stamp})
 (claim (:note/row {:html any}) {:the :xyz.note/row})
 (deduce {:when   #{(session:a claim/one {:the :xyz.note/text :of ?n :is (text ?t)})
-                   (?view = [:li [:button {:onclick (:control claim/many
+                   (?view = [:li [:button {:onclick (:channel claim/many
                                                       {:the :xyz.note/stamp :of ?invocation
                                                        :is {:note ?n}})}]
                              ?t])
@@ -767,7 +766,8 @@ on_both!(
     it_keeps_a_session_write_out_of_the_primary_on_a_filesystem_stack
 );
 
-/// A write into a layer the stack does not hold is refused at commit as
+/// A write into a durable layer the stack does not hold, one the primary
+/// does not declare (`memory:nowhere`), is refused at commit as
 /// [`CommitError::UnboundLayer`], naming the layer, and nothing of the
 /// document is written: the primary does not move and the layer the same
 /// document also wrote holds nothing.
@@ -781,11 +781,11 @@ async fn refuses_a_write_into_a_layer_it_does_not_hold<E: Writer>(
         .try_write(&format!(
             "{}\n{}",
             text_into("session:a", "n:1", "here"),
-            text_into("session:nowhere", "n:1", "there")
+            text_into("memory:nowhere", "n:1", "there")
         ))
         .await?;
     assert!(
-        matches!(&refused, Err(CommitError::UnboundLayer { layer, .. }) if layer == "session:nowhere"),
+        matches!(&refused, Err(CommitError::UnboundLayer { layer, .. }) if layer == "memory:nowhere"),
         "{refused:?}"
     );
     assert_eq!(branch.revision(), before, "the primary does not move");
@@ -803,8 +803,8 @@ on_both!(
 );
 
 /// A read of a layer the stack does not hold answers no row and no
-/// error: what the engine does today, pinned. Whether such a read should
-/// be refused, as the write is, is the maintainer's to say.
+/// error: a session layer no write created yet reads as empty, and so
+/// does a durable layer the primary does not declare.
 async fn reads_nothing_of_a_layer_it_does_not_hold<E: Writer>(
     branch: &Branch,
     operator: &E,
@@ -814,6 +814,7 @@ async fn reads_nothing_of_a_layer_it_does_not_hold<E: Writer>(
         .write(&text_into("session:a", "n:1", "here"))
         .await?;
     assert!(layered.rows(&texts_in("session:nowhere")).await?.is_empty());
+    assert!(layered.rows(&texts_in("memory:nowhere")).await?.is_empty());
     Ok(())
 }
 

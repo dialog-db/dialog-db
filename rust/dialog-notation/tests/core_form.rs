@@ -34,11 +34,11 @@ const ITEMS: &str = r#"
 (concept (item/tag ?i tag: ?g)
   (xyz.item/tag of: ?i is: ?g as: :text cardinality: :many))
 (concept (item/add name: ?n)
-  (xyz.item.add/name of: ?c is: ?n as: :text in: :control cardinality: :one))
+  (xyz.item.add/name of: ?c is: ?n as: :text in: :channel cardinality: :one))
 (concept (item/retag item: ?i from: ?a to: ?b)
-  (xyz.item.retag/item of: ?c is: ?i as: :entity in: :control cardinality: :one)
-  (xyz.item.retag/from of: ?c is: ?a as: :text in: :control cardinality: :one)
-  (xyz.item.retag/to of: ?c is: ?b as: :text in: :control cardinality: :one))
+  (xyz.item.retag/item of: ?c is: ?i as: :entity in: :channel cardinality: :one)
+  (xyz.item.retag/from of: ?c is: ?a as: :text in: :channel cardinality: :one)
+  (xyz.item.retag/to of: ?c is: ?b as: :text in: :channel cardinality: :one))
 "#;
 
 /// The rules of the example, written with the forms over `do`: adding
