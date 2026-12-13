@@ -530,7 +530,7 @@ async fn it_expands_a_written_form_a_document_defines() -> Result<()> {
         .submit(&format!("{claims}\n{TOGGLE}\n{USE}"))
         .await?;
     notebook
-        .submit(r#"(item:1 :grocery/name "milk" :grocery/done false)"#)
+        .submit(r#"(assert (item:1 :grocery/name "milk" :grocery/done false))"#)
         .await?;
     notebook.submit("(:grocery/toggle {:item item:1})").await?;
     assert_eq!(
@@ -718,7 +718,7 @@ async fn it_runs_the_toggle() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(GROCERY).await?;
     notebook
-        .submit(r#"(item:1 :grocery/name "milk" :grocery/done false)"#)
+        .submit(r#"(assert (item:1 :grocery/name "milk" :grocery/done false))"#)
         .await?;
     notebook.submit("(:grocery/toggle {:item item:1})").await?;
     assert_eq!(
@@ -1039,7 +1039,7 @@ async fn it_tells_a_member_named_as_a_type_word_from_a_dictionary() -> Result<()
     let mut notebook = Notebook::open().await?;
     notebook.submit(&format!("{record}\n{dictionary}")).await?;
     notebook
-        .submit(r#"(doc:1 :doc/meta {:text "hello"}) (doc:1 :doc/index {"intro" doc:2})"#)
+        .submit(r#"(assert (doc:1 :doc/meta {:text "hello"})) (assert (doc:1 :doc/index {"intro" doc:2}))"#)
         .await?;
     assert_eq!(
         notebook
@@ -1129,7 +1129,7 @@ async fn it_takes_a_concepts_relation_from_a_claim_or_from_its_head() -> Result<
     notebook
         .submit(
             r#"(concept (?item :demo.grocery/entry {:name ?name}) (?item :grocery/name ?name))
-               (item:1 :grocery/name "milk")"#,
+               (assert (item:1 :grocery/name "milk"))"#,
         )
         .await?;
     assert_eq!(
@@ -1261,7 +1261,9 @@ async fn it_declares_one_claim_for_a_concept_that_reads_one_below_it() -> Result
     let mut notebook = Notebook::open().await?;
     notebook.submit(GROCERY).await?;
     notebook
-        .submit(&format!("{chain}\n(item:1 :grocery/name \"milk\")"))
+        .submit(&format!(
+            "{chain}\n(assert (item:1 :grocery/name \"milk\"))"
+        ))
         .await?;
     assert_eq!(
         notebook
@@ -1491,8 +1493,8 @@ async fn it_reads_two_entries_at_any_key_each_at_its_own() -> Result<()> {
     notebook.submit(LISTS).await?;
     notebook
         .submit(
-            r#"(list:1 :list/item {"a" item:1})
-               (list:2 :list/item {"b" item:2})"#,
+            r#"(assert (list:1 :list/item {"a" item:1}))
+               (assert (list:2 :list/item {"b" item:2}))"#,
         )
         .await?;
     // One read alone answers its entry.
@@ -1522,7 +1524,7 @@ async fn it_keeps_a_concepts_record_apart_from_the_authors_variables() -> Result
     notebook.submit(GROCERY).await?;
     notebook
         .submit(
-            r#"(item:1 :grocery/name "milk")
+            r#"(assert (item:1 :grocery/name "milk"))
                (concept (?i :grocery/card {:name ?n :other ?record-1})
                  (?i :grocery/name ?n)
                  (?record-1 = "x"))"#,
@@ -1543,8 +1545,8 @@ async fn it_reads_an_inequality_inside_unless() -> Result<()> {
     notebook.submit(GROCERY).await?;
     notebook
         .submit(
-            r#"(item:1 :grocery/name "milk")
-               (item:2 :grocery/name "eggs")
+            r#"(assert (item:1 :grocery/name "milk"))
+               (assert (item:2 :grocery/name "eggs"))
                (concept (?i :demo.q/milk {:name ?n})
                  (?i :grocery/name ?n)
                  (unless (?n != "milk")))"#,
