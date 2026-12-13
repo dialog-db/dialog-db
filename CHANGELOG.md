@@ -14,6 +14,51 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule on a branch with no stack never fails the commit; a rule keeps one set-aside report per reason, readable where the commit went
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` §2 L0 ("Where a set-aside is read") and §6 (calls table, 2026-12-13).
+
+On a branch with no stack, and through a snapshot, a rule whose head
+writes into `session:<name>`, `channel:<name>` or an undeclared
+`memory:<name>` no longer fails the commit that fires it. A bare branch
+holds the primary, its overlay as `session:` and the loopback
+`channel:`, and creates no other layer, so the firing is set aside whole
+and reported, as it is through a stack, and the commit lands. Every
+set-aside report is now read by a query of what the commit went through
+(a stack, a branch or a snapshot) in `session:`, and a rule keeps one
+report per reason instead of gaining one a commit.
+
+What this changes for you:
+
+- `CommitError::UnboundLayer` is no longer raised on a branch with no
+  stack for a rule's head into `session:<name>` or `channel:<name>`. The
+  commit lands, and `Branch::overlay()` (read as `session:` by
+  `Branch::query`) holds `dialog.rule/set-aside` of the rule. A write the
+  commit stages itself into such a layer, or into an undeclared
+  `memory:<name>`, is still refused with `UnboundLayer`.
+- A snapshot commit's rule head into any layer but the primary and
+  `session:` is set aside and reported in `Snapshot::overlay()`. Before,
+  it was dropped with no report.
+- A commit that sets a rule aside replaces that rule's earlier reports
+  with its own: the same bad rule firing over many commits leaves one
+  row per reason, not one a commit. A later commit in which the rule
+  lands leaves the report as it was. A report lives as long as the
+  session store holding it and is never synced.
+- A snapshot commit no longer returns an error after it landed because
+  its report could not be applied: the report is applied once the
+  commit has landed, and a failure (none is possible today) is logged.
+
+Why: what a rule derives never fails the commit that fires it, and a
+rule a peer wrote must not stop a bare branch committing
+(`.claude/rules/design-principles.md`). Setting data aside is visible
+only if the report can be read, and a report that grows with every
+commit is a leak.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes: the report lives in a session store
+  only, as before, and nothing is rewritten on upgrade.
+
 ### A batch can undo the merges it noted, and a commit no longer copies its writes for a round-bound restart
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025).
@@ -558,11 +603,12 @@ What this changes for you:
   no schema declared, which now makes the layer when it goes through a
   stack.
 - Still refused with `UnboundLayer`, and nothing of the commit written:
-  a `memory:<name>` the schema does not declare, and, through a branch
-  with no stack, a write into `session:<name>` or `channel:<name>`,
-  whether staged with `.at(..)` or written by a rule's head as the
-  commit fires it. A branch alone holds `session:`, its overlay, and the
-  loopback `channel:`, and no other session layer or channel.
+  a write the commit stages with `.at(..)` into a `memory:<name>` the
+  schema does not declare, and, through a branch with no stack, into
+  `session:<name>` or `channel:<name>`. A branch alone holds `session:`,
+  its overlay, and the loopback `channel:`, and no other session layer
+  or channel. A rule's head into one of these is set aside and
+  reported instead, and the commit lands.
 - A rule body written into a session layer or a channel is now judged as
   one written into the primary is: a body that is no rule is refused
   with `CommitError::InvalidRule`, and one naming a layer under no scheme
@@ -742,7 +788,7 @@ What this changes for you:
 - New: `CommitError::HeadKeyNotText`, the reason given for an entry keyed by a value of no text type. It replaces a `CommitError::Induction` message.
 - A commit whose rules do not settle within the round bound no longer fails with `CommitError::InductionDivergence` when the rules were installed by an earlier commit, this replica's or a peer's. The rules still deriving in the last round are set aside, their firings whole in every round, and the commit runs its rules again without them, so it lands with what it staged and what the other rules derived. A commit that installs a rule itself, and that rule does not settle, is still refused with `CommitError::InductionDivergence`.
 - A `dialog.layer/type` a durable layer's tree holds as data, which a peer's pointer can bring, is now reported by `Stack::set_aside`, naming the layer it was found in. Before, nothing read or reported it. It is still read by nothing: a stack declares its layers in the primary alone.
-- New: the attribute `dialog.rule/set-aside`, written into `session:` (the stack's own layer, or a bare branch's `Branch::overlay()`), of the rule, valued with why. It is not synced and does not outlive the session. A snapshot commit reports into the snapshot's own session overlay, `Snapshot::overlay()`.
+- New: the attribute `dialog.rule/set-aside`, written into `session:` (the stack's own layer, or a bare branch's `Branch::overlay()`), of the rule, valued with why. It is not synced and does not outlive the session. A snapshot commit reports into the snapshot's own session overlay, `Snapshot::overlay()`. A rule keeps one report per reason, replaced by the next commit that sets it aside.
 
 Why: data a replica did not write never makes its commits fail (`.claude/rules/design-principles.md`). Whether a derivation can be placed is the data's, not the rule's, so it cannot be refused where the rule is written. It is set aside and reported, following the rule-quarantine model.
 
