@@ -18,8 +18,7 @@
 ; name no document can write, so it never meets an author's variable.
 
 ; Asking is a rule whose head lands in the report. With no premise it
-; reads what it reports. A query, which collects, is defined with
-; `(query …)` and asked the same way; the walker reads both.
+; reads what it reports.
 (rule (syntax (rule (report ?head) ?head))
   (expand (select ?head)))
 (rule (syntax (rule (report ?head) ?premise ... ?more))

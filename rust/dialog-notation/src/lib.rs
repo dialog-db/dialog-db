@@ -140,15 +140,14 @@
 //!
 //! ## What a collection holds, and what is counted
 //!
-//! `(distinct ?x)` gathers the values a field takes across the rows into
-//! one value, and that value is a set: equal values are one. `(count ?x)`
-//! of it is the size of the set. It is the one function of a collection
-//! there is: `count-distinct`, `sum`, `min`, `max` and `avg` are not
-//! there yet, and a fold in a rule is refused, the notation's in a rule
-//! that writes and Dialog-DB's in a rule that derives. So of three items
-//! titled "same", "same" and "other", the titles are two, and the count
-//! of them is 2. To count the items, gather something that holds each,
-//! a record with the entity in it, and count that:
+//! A field of a concept's head gathers what its premises bind across
+//! their rows: `(distinct ?x)` the set of the values, equal values one,
+//! and `(count ?x)` how many distinct values there are. Beside them a
+//! field may elect one value, `(max ?x)` or `(min ?x)`;
+//! `count-distinct`, `sum`, `avg` and `list` are refused
+//! ([`Error::Unfolded`]). So of three items titled "same", "same" and
+//! "other", the titles are two, and the count of them is 2; counting the
+//! items counts each item once:
 //!
 //! ```
 //! # use dialog_notation::{Analyzer, apply, check};
@@ -159,24 +158,26 @@
 //! # let repo = test_repo(&operator, &profile).await;
 //! # let branch = repo.branch("main").open().perform(&operator).await?;
 //! let document = r#"
-//!   (concept (item ?t title: ?x)
-//!     (xyz.item/title of: ?t is: ?x as: :text cardinality: :one))
-//!   (assert (item item:1 title: "same"))
-//!   (assert (item item:2 title: "same"))
-//!   (assert (item item:3 title: "other"))
+//!   (claim (:list/name text) :xyz.list/name)
+//!   (claim (:item/title text) :xyz.item/title)
+//!   (claim (:list/item* entity) :xyz.list/item)
+//!   (claim (:list/titles {:all any :n any}) :xyz.list/titles)
+//!   (claim (:list/size {:items any}) :xyz.list/size)
+//!   (assert (list:a :list/name "chores"))
+//!   (assert (list:a :list/item* item:1))
+//!   (assert (list:a :list/item* item:2))
+//!   (assert (list:a :list/item* item:3))
+//!   (assert (item:1 :item/title "same"))
+//!   (assert (item:2 :item/title "same"))
+//!   (assert (item:3 :item/title "other"))
 //!
-//!   (query (item/titles is: ?all) (item _ title: (distinct ?all)))
-//!   (query (item/size is: ?s)
-//!     (item _ title: (distinct ?all))
-//!     (is ?s {:titles (count ?all)}))
-//!   (query (item/card ?t is: ?c) (item ?t title: ?x) (is ?c {:id ?t :title ?x}))
-//!   (query (item/count is: ?s)
-//!     (item/card _ is: (distinct ?cards))
-//!     (is ?s {:items (count ?cards)}))
+//!   (concept (?l :list/titles {:all (distinct ?x) :n (count ?x)})
+//!     (?l :list/name _) (?l :list/item* ?t) (?t :item/title ?x))
+//!   (concept (?l :list/size {:items (count ?t)})
+//!     (?l :list/name _) (?l :list/item* ?t))
 //!
-//!   (select (item/titles is: ?all))
-//!   (select (item/size is: ?s))
-//!   (select (item/count is: ?s))"#;
+//!   (select (?l :list/titles ?v))
+//!   (select (?l :list/size ?v))"#;
 //! # let checked = check(&mut Analyzer::new()?, document);
 //! # assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
 //! let applied = apply(&branch, &checked, &operator).await?;
@@ -187,25 +188,20 @@
 //! assert_eq!(
 //!     answers,
 //!     [
-//!         r#"(item/titles is: #{"other" "same"})"#,
-//!         "(item/size is: {:titles 2})",
-//!         "(item/count is: {:items 3})",
+//!         r#"(xyz.list list:a titles: {:all #{"other" "same"} :n 2})"#,
+//!         "(xyz.list list:a size: {:items 3})",
 //!     ]
 //! );
 //! # Ok(())
 //! # }
 //! ```
 //!
-//! Against Datomic, whose choices these follow and part from: an
-//! aggregate stands only where nothing is derived, in a query's answer
-//! as in Datomic's `:find`, never in a rule; what a read gathers is
-//! marked `(distinct ?x)`, Datomic's word, and is a set, as Datomic's
-//! `distinct` gives one. There is no `count` over the rows of
-//! a query, which in Datomic counts tuples and so counts a value once for
-//! each row it stands in, and no `:with` to keep a variable that tells
-//! rows apart: here a set merges equal answers, and entities are counted
-//! by gathering what holds each of them, as above. `(collect ?x)`, the
-//! word before `distinct`, is refused saying so.
+//! Against Datomic, whose choices these follow and part from: what a
+//! field gathers is marked `(distinct ?x)`, Datomic's word, and is a
+//! set, as Datomic's `distinct` gives one, and `(count ?x)` counts the
+//! distinct values, never the rows they stand in, so there is no `:with`
+//! to keep a variable that tells rows apart. `(collect ?x)`, the word
+//! before `distinct`, is refused saying so.
 
 mod analyze;
 #[cfg(feature = "repository")]
@@ -252,7 +248,6 @@ pub use diagnostic::{Diagnostic, LeftOut, Severity};
 pub use form::{Form, Part, read};
 pub use parse::{Parsed, parse, parse_document, parse_written};
 pub use print::print;
-pub use select::{Folded, Selection};
 /// What names a definition: for the tests.
 #[cfg(feature = "inspect")]
 pub use syntax::Signature;

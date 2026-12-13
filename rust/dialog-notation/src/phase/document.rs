@@ -21,7 +21,7 @@ use super::{Refusal, ask, is_fact, node_at, resolve};
 /// What the phases made of a document.
 #[derive(Debug, Default)]
 pub(crate) struct Phased {
-    /// The trees, each a `select` or a `query` in the agreed spelling
+    /// The trees, each a `select` in the agreed spelling
     /// given as the analyzer asks it.
     pub trees: Vec<Syntax>,
     /// The primitive forms each tree in the agreed spelling came to, by
@@ -47,13 +47,6 @@ impl Phased {
         self.refused
             .insert(at, Diagnostic::refused(Some(form), path, error));
     }
-}
-
-/// The relation a head `(?s :relation value)` names.
-fn named(head: &Syntax) -> Option<&str> {
-    head.operand()
-        .and_then(|operand| operand.items.first())
-        .and_then(Syntax::as_label)
 }
 
 /// The names of the `dialog` domain the prelude writes itself.
@@ -158,11 +151,11 @@ fn reserved(tree: &Syntax) -> Option<(Path, String)> {
 
 /// Whether `tree` is written in the agreed spelling: a claim, a rule
 /// about syntax, a form a rule about syntax of `rules` applies to, or a
-/// `select` or `query` the phases lower ([`ask::uses_facts`]).
+/// `select` the phases lower ([`ask::uses_facts`]).
 fn agreed(tree: &Syntax, rules: &Rules) -> bool {
     tree.applies() == Some("claim")
         || Rule::is(tree)
-        || (matches!(tree.applies(), Some("select" | "query")) && ask::uses_facts(tree))
+        || (tree.applies() == Some("select") && ask::uses_facts(tree))
         || matches!(rules.walk(tree), (steps, refused) if !steps.is_empty() || refused.is_some())
 }
 
@@ -201,8 +194,8 @@ fn define(trees: &[Syntax], rules: &mut Rules) -> (BTreeSet<usize>, Vec<(usize, 
     (defined, refused)
 }
 
-/// Declare into `relations` what `trees` declare: each claim, each query
-/// in the agreed spelling, and the claim each concept stands on
+/// Declare into `relations` what `trees` declare: each claim, and the
+/// claim each concept stands on
 /// ([`Relations::concept`]). Claims first, so a form may come before
 /// what it uses. What is refused is given back, by the tree. The forms
 /// are expanded by the prelude's rules and the rules about syntax
@@ -272,30 +265,6 @@ fn declare_with(
             },
             Err(refusal) => refused.push((at, refusal)),
         }
-    }
-    let head = |tree: &Syntax| {
-        tree.operand()
-            .and_then(|operand| operand.items.first())
-            .filter(|head| is_fact(head))
-            .cloned()
-    };
-    for (at, tree) in trees.iter().enumerate() {
-        let (Some("query"), Some(head)) = (tree.applies(), head(tree)) else {
-            continue;
-        };
-        let (Some(name), Some(value)) = (named(&head), head.operand().and_then(|o| o.items.get(1)))
-        else {
-            continue;
-        };
-        if !relations.claims(name).is_empty() {
-            let error = crate::Error::Refused(format!(
-                "{tree} computes `:{name}`, which a claim declares stored: a relation is \
-                 stored or computed, never both"
-            ));
-            refused.push((at, (vec![Segment::Item(0)], error)));
-            continue;
-        }
-        relations.declare_query(name, matches!(value, Syntax::Map(_)));
     }
     // What each concept or view declares: the claim it expands to, typed by
     // its body, or, with no `:the`, the claim of its name and signature
@@ -505,7 +474,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     // Each spread of rows a definition's value holds is read as the
     // repeat its shape reads, and a repeat written `(... ROW)` is
     // refused (`crate::view::shape::spread`). A rule about syntax is a
-    // template, and a query keeps its own spelling.
+    // template.
     for (at, tree) in trees.iter_mut().enumerate() {
         let about_syntax = tree
             .operand()

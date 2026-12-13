@@ -1,21 +1,14 @@
-//! What is asked: a `select`, and a `query`, in the agreed spelling.
-//! Neither is a definition of the design, so neither is expanded to a
-//! core form: each fact it reads is resolved by the resolve phase
+//! What is asked: a `select` in the agreed spelling. It is no
+//! definition of the design, so it is not expanded to a core form: each
+//! fact it reads is resolved by the resolve phase
 //! ([`super::resolve::body`]) and put as the engine reads it
-//! ([`super::compile::engine_read`]), and the analyzer's query machinery
-//! is given the `select` or the `query` over those reads.
+//! ([`super::compile::engine_read`]), and the select is given to the
+//! analyzer over those reads.
 //!
-//! A query's head, `(?t :todo/card {:title ?x})`, and a use of a query,
-//! are given to that machinery as it names a query, `(todo/card ?t is:
-//! ?r)`: a query has no primitive form (`guide/src/definitions.md` has
-//! none), and the machinery that answers one is the analyzer's.
-//!
-//! Two things a query says are given to that machinery as it says
-//! them: a count of the rows its premises match, `(?count count ?todo)`
-//! ([`counting`]); and the reads of one subject in one domain beside one
-//! that may be missing, read as one ([`together`]).
+//! The reads of one subject in one domain beside one that may be
+//! missing are read as one ([`together`]).
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use crate::Error;
@@ -24,7 +17,7 @@ use crate::written::{Path, Segment};
 
 use super::claim::Relations;
 use super::core::Member;
-use super::{Refusal, apply, formula_parts, is_fact, member, option};
+use super::{Refusal, apply, formula_parts, is_fact};
 
 /// Whether any part of `tree` is written as a fact or as a formula of
 /// the agreed spelling.
@@ -46,71 +39,31 @@ pub(crate) fn uses_facts(tree: &Syntax) -> bool {
     }
 }
 
-/// A `select` or a `query` in the agreed spelling, its facts resolved
-/// and put as the engine reads them; `None` for one that does not use
-/// it.
+/// A `select` in the agreed spelling, its facts resolved and put as the
+/// engine reads them; `None` for one that does not use it.
 pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Syntax>, Refusal> {
-    if !matches!(tree.applies(), Some("select" | "query")) || !uses_facts(tree) {
+    if tree.applies() != Some("select") || !uses_facts(tree) {
         return Ok(None);
     }
     let asking = Asking {
         relations,
-        fresh: Cell::new(0),
-        counts: RefCell::new(Vec::new()),
         keys: RefCell::new(super::compile::Keys::default()),
     };
     let operand = tree.operand().cloned().unwrap_or_default();
-    match tree.applies() {
-        Some("select") => {
-            let mut read = asking.premises(&operand.items, 0, &Path::new())?;
-            asking.uncounted("a select")?;
-            // A select reports its first part. A fact of several
-            // relations asked on its own reports its first relation and
-            // reads them all. A fact reported beside other premises is
-            // read too, as every other fact of a select is: `(select (?b
-            // :board/name ?n) (?b :board/score* ?x))` reads both and
-            // reports the name, and writing the report again as a
-            // premise reads it once more, which answers the same.
-            if (operand.items.len() == 1 || operand.items.first().is_some_and(is_fact))
-                && read.len() > 1
-                && let Some(first) = read.first().cloned()
-            {
-                read.insert(0, first);
-            }
-            Ok(Some(with(apply("select", read), &operand.terms)))
-        }
-        _ => {
-            let Some(head) = operand.items.first() else {
-                return Ok(None);
-            };
-            if !is_fact(head) {
-                let mut items = vec![head.clone()];
-                items.extend(asking.premises(&operand.items, 1, &Path::new())?);
-                asking.uncounted("a query whose head is no fact")?;
-                return Ok(Some(with(apply("query", items), &operand.terms)));
-            }
-            // What follows the head and is no premise is about the
-            // query: `:route/path "/todos"`.
-            let mut from = 1;
-            while from + 1 < operand.items.len()
-                && !matches!(operand.items[from], Syntax::Application(..))
-            {
-                from += 2;
-            }
-            let mut premises = asking.premises(&operand.items, from, &Path::new())?;
-            let counts = asking.counts.take();
-            let (head, answer) = asking.head(head)?;
-            for (at, count, counted) in counts {
-                premises = counting(premises, &head, &count, &counted)
-                    .map_err(|error| (at.clone(), error))?;
-            }
-            premises = repeats(premises).map_err(|error| (Path::new(), error))?;
-            premises.extend(answer);
-            let mut items = vec![head];
-            items.extend(premises);
-            Ok(Some(with(apply("query", items), &operand.terms)))
-        }
+    let mut read = asking.premises(&operand.items, 0, &Path::new())?;
+    // A select reports its first part. A fact of several relations asked
+    // on its own reports its first relation and reads them all. A fact
+    // reported beside other premises is read too, as every other fact of
+    // a select is: `(select (?b :board/name ?n) (?b :board/score* ?x))`
+    // reads both and reports the name, and writing the report again as a
+    // premise reads it once more, which answers the same.
+    if (operand.items.len() == 1 || operand.items.first().is_some_and(is_fact))
+        && read.len() > 1
+        && let Some(first) = read.first().cloned()
+    {
+        read.insert(0, first);
     }
+    Ok(Some(with(apply("select", read), &operand.terms)))
 }
 
 /// `tree` with `terms` as its named parts.
@@ -201,210 +154,14 @@ fn beside<'a>(other: &'a mut Syntax, read: &Syntax) -> Option<&'a mut BTreeMap<S
     together.then_some(&mut operand.terms)
 }
 
-/// `value`, the record a use of a query names, holding the members it
-/// does not name, `{:title ?x ... _}`: a use names the members it wants
-/// (`design/relations/haiku/guide.md`, "A record is read by naming the
-/// members you want"), as a read of a stored record does. A set, an
-/// entry `{?k ?v}` and a record that says what takes the rest are as
-/// written.
-fn open(value: Syntax) -> Syntax {
-    let Syntax::Map(mut entries) = value else {
-        return value;
-    };
-    let named = !entries.is_empty()
-        && entries.iter().all(|(key, _)| {
-            member(key).is_some()
-                && !matches!(key, Syntax::Reference(name) if name == crate::pattern::REST)
-        });
-    if named {
-        entries.push((
-            Syntax::Reference(crate::pattern::REST.into()),
-            Syntax::Blank,
-        ));
-    }
-    Syntax::Map(entries)
-}
-
-/// What `(distinct x)` or `(option x)` holds, or `x` itself.
-fn bare(written: &Syntax) -> Syntax {
-    super::wrapped(written, "distinct")
-        .or_else(|| option(written))
-        .cloned()
-        .unwrap_or_else(|| written.clone())
-}
-
 struct Asking<'a> {
     relations: &'a Relations,
-    fresh: Cell<usize>,
-    /// Each count a query's premises say, `(?count count ?todo)`, where
-    /// it is written: the variable it binds and the one it counts.
-    counts: RefCell<Vec<(Path, String, String)>>,
     /// The keys of its reads of an entry at any key, each its own
     /// ([`super::compile::Keys`]).
     keys: RefCell<super::compile::Keys>,
 }
 
-/// `premises`, a query's premises as the engine reads them, with the
-/// count `(?count count ?counted)` among them said as the analyzer's
-/// query machinery counts: the reads that name `?counted` are the rows
-/// counted, together, each of a value of `?counted` once, `(is ?count
-/// (count (distinct ?counted (and READ…))))`; what they say of the
-/// variables of `head`, the rest of their terms left out, is what each
-/// count is of, read beside the premises that do not name `?counted`.
-/// So a group with nothing counted has the count 0:
-///
-/// ```clj
-/// (query (?list :list/remaining ?count)
-///   (?list :list/item {_ ?todo}) (?todo :todo/status :todo) (?count count ?todo))
-/// ; is asked as
-/// (query (list/remaining ?list is: ?count)
-///   (app.list ?list entry: (… _ …))
-///   (is ?count (count (distinct ?todo (and (app.list ?list entry: (… ?todo …))
-///                                          (app.todo ?todo status: …))))))
-/// ```
-fn counting(
-    premises: Vec<Syntax>,
-    head: &Syntax,
-    count: &str,
-    counted: &str,
-) -> Result<Vec<Syntax>, Error> {
-    let names = |tree: &Syntax| {
-        let mut names = Vec::new();
-        tree.variables(&mut names);
-        names
-    };
-    let grouped: Vec<String> = names(head)
-        .into_iter()
-        .filter(|name| name != count)
-        .collect();
-    let (rows, mut kept): (Vec<Syntax>, Vec<Syntax>) = premises
-        .into_iter()
-        .partition(|premise| names(premise).iter().any(|name| name == counted));
-    if rows.is_empty() {
-        return Err(Error::Refused(format!(
-            "(?{count} count ?{counted}) counts ?{counted}, and no premise reads it"
-        )));
-    }
-    for row in &rows {
-        let group = blanked(row, &grouped);
-        if names(&group).iter().any(|name| grouped.contains(name)) && !kept.contains(&group) {
-            kept.push(group);
-        }
-    }
-    kept.push(apply(
-        "is",
-        vec![
-            Syntax::Variable(count.to_string()),
-            apply(
-                "count",
-                vec![apply(
-                    "distinct",
-                    vec![
-                        Syntax::Variable(counted.to_string()),
-                        apply(crate::expand::query::AND, rows),
-                    ],
-                )],
-            ),
-        ],
-    ));
-    Ok(kept)
-}
-
-/// `premises`, a query's premises, refused where markup in them repeats
-/// as the retired repeat did, `[:ul (... [:li ?title])]`: a query's
-/// value repeats nothing. Markup whose rows repeat is a view's, each row
-/// an element of a spread, which the refusal names.
-fn repeats(premises: Vec<Syntax>) -> Result<Vec<Syntax>, Error> {
-    if let Some(repeat) = premises.iter().find_map(retired) {
-        return Err(Error::Refused(format!(
-            "{repeat} is the retired repeat, and a query's value repeats nothing: markup whose \
-             rows repeat is a view's, each row an element of a spread, `(view (?l :list/page \
-             {{:html [:ul ... #{{[:li ?title]}}]}}) (?l :list/name _) (?l :list/entry* {{:title \
-             ?title}}))`"
-        )));
-    }
-    Ok(premises)
-}
-
-/// The first repeat written `(... X)` among the items of a tuple in
-/// `tree`, the retired repeat of markup.
-fn retired(tree: &Syntax) -> Option<Syntax> {
-    let rest = |item: &Syntax| {
-        matches!(item, Syntax::Application(operator, _)
-            if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST))
-    };
-    match tree {
-        Syntax::Tuple(items) => items
-            .iter()
-            .find(|item| rest(item))
-            .cloned()
-            .or_else(|| items.iter().find_map(retired)),
-        Syntax::Application(operator, operand) => retired(operator)
-            .or_else(|| operand.items.iter().find_map(retired))
-            .or_else(|| operand.terms.values().find_map(retired)),
-        Syntax::Map(entries) => entries.iter().find_map(|(_, value)| retired(value)),
-        _ => None,
-    }
-}
-
-/// `tree` with every variable but those of `kept` written `_`.
-fn blanked(tree: &Syntax, kept: &[String]) -> Syntax {
-    match tree {
-        Syntax::Variable(name) if !kept.contains(name) => Syntax::Blank,
-        Syntax::Application(operator, operand) => Syntax::Application(
-            Box::new(blanked(operator, kept)),
-            Parameters {
-                items: operand
-                    .items
-                    .iter()
-                    .map(|item| blanked(item, kept))
-                    .collect(),
-                terms: operand
-                    .terms
-                    .iter()
-                    .map(|(label, term)| (label.clone(), blanked(term, kept)))
-                    .collect(),
-            },
-        ),
-        Syntax::Tuple(items) => {
-            Syntax::Tuple(items.iter().map(|item| blanked(item, kept)).collect())
-        }
-        Syntax::Map(entries) => Syntax::Map(
-            entries
-                .iter()
-                .map(|(key, value)| (blanked(key, kept), blanked(value, kept)))
-                .collect(),
-        ),
-        other => other.clone(),
-    }
-}
-
 impl Asking<'_> {
-    /// Refuse the first count the premises said, where `what` has nothing
-    /// a count is grouped by: a count is of the rows a query's premises
-    /// match, for each answer of its head, a fact ([`counting`]).
-    fn uncounted(&self, what: &str) -> Result<(), Refusal> {
-        match self.counts.borrow().first() {
-            None => Ok(()),
-            Some((at, count, counted)) => Err((
-                at.clone(),
-                Error::Unsupported(format!(
-                    "(?{count} count ?{counted}) in {what}: a count is of the rows a query's \
-                     premises match, for each answer of its head, `(query (?l :list/size ?n) … \
-                     (?n count ?t))`"
-                )),
-            )),
-        }
-    }
-
-    /// A variable of the asking's own, `?record[1]`: tagged as the reader
-    /// never reads, so it is none of the author's.
-    fn fresh(&self, what: &str) -> String {
-        let next = self.fresh.get() + 1;
-        self.fresh.set(next);
-        crate::syntax::tagged(what, &next.to_string())
-    }
-
     /// The premises among `items` from `from`, as the analyzer reads
     /// them.
     fn premises(&self, items: &[Syntax], from: usize, base: &Path) -> Result<Vec<Syntax>, Refusal> {
@@ -414,22 +171,16 @@ impl Asking<'_> {
             if let Some((Syntax::Variable(count), "count", Syntax::Variable(counted))) =
                 formula_parts(item)
             {
-                // What `unless` holds matches no row, so nothing in it is
-                // counted: a count there would count the query's rows.
-                if !base.is_empty() {
-                    return Err((
-                        at,
-                        Error::Unsupported(format!(
-                            "(?{count} count ?{counted}) inside `unless`: a count is of the \
-                             rows a query's premises match, and what `unless` holds matches \
-                             none"
-                        )),
-                    ));
-                }
-                self.counts
-                    .borrow_mut()
-                    .push((at, count.clone(), counted.clone()));
-                continue;
+                // A count is a field of a concept, grouped by the rest of
+                // its record; a select has no record to group it by.
+                return Err((
+                    at,
+                    Error::Unsupported(format!(
+                        "(?{count} count ?{counted}) in a select: a count is a field of a \
+                         concept, `(concept (?l :list/size {{:n (count ?t)}}) (?l :list/item* \
+                         ?t))`, and the select reads that field"
+                    )),
+                ));
             }
             if is_fact(item) {
                 for one in super::read::split(item, &at)? {
@@ -464,79 +215,8 @@ impl Asking<'_> {
 
     /// A fact of one relation read, as the analyzer reads it.
     fn fact(&self, member: &Member) -> Result<Syntax, Refusal> {
-        match super::resolve::body(member, self.relations)? {
-            Ok(fact) => {
-                let fact = self.keys.borrow_mut().apart(&fact);
-                super::compile::engine_read(&fact).map_err(|error| (member.written(&[]), error))
-            }
-            Err(Some(query)) => {
-                let Syntax::Application(subject, operand) = &member.form else {
-                    return Ok(member.form.clone());
-                };
-                let value = open(operand.items.get(1).cloned().unwrap_or(Syntax::Blank));
-                Ok(Syntax::Application(
-                    Box::new(Syntax::Reference(query)),
-                    Parameters {
-                        items: vec![(**subject).clone()],
-                        terms: BTreeMap::from([("is".into(), value)]),
-                    },
-                ))
-            }
-            Err(None) => Ok(member.form.clone()),
-        }
-    }
-
-    /// The head a query in the agreed spelling is asked by, and what it
-    /// adds to its premises to answer it: `(query (?t :todo/card {:title
-    /// ?x}) …)` is `(query (todo/card ?t is: ?r) … (is ?r {:title ?x}))`.
-    fn head(&self, head: &Syntax) -> Result<(Syntax, Vec<Syntax>), Refusal> {
-        let refused = || {
-            (
-                vec![Segment::Item(0)],
-                Error::Refused(format!(
-                    "{head} is no head of a query: it is one relation of one subject, `(?t \
-                     :todo/card {{:title ?x}})`"
-                )),
-            )
-        };
-        let Syntax::Application(subject, operand) = head else {
-            return Err(refused());
-        };
-        let [relation, value] = operand.items.as_slice() else {
-            return Err(refused());
-        };
-        let name = relation.as_label().ok_or_else(refused)?.to_string();
-        let mut terms = BTreeMap::new();
-        let mut answer = Vec::new();
-        match value {
-            Syntax::Map(entries) => {
-                let record = Syntax::Variable(self.fresh("record"));
-                let entries = entries
-                    .iter()
-                    .map(|(key, member_value)| {
-                        let key = match member(key) {
-                            Some(name) if super::is_type_word(name) => super::keyword(name),
-                            _ => key.clone(),
-                        };
-                        (key, bare(member_value))
-                    })
-                    .collect();
-                answer.push(apply("is", vec![record.clone(), Syntax::Map(entries)]));
-                terms.insert("is".to_string(), record);
-            }
-            value => {
-                terms.insert("is".to_string(), bare(value));
-            }
-        }
-        Ok((
-            Syntax::Application(
-                Box::new(Syntax::Reference(name)),
-                Parameters {
-                    items: vec![(**subject).clone()],
-                    terms,
-                },
-            ),
-            answer,
-        ))
+        let fact = super::resolve::body(member, self.relations)?;
+        let fact = self.keys.borrow_mut().apart(&fact);
+        super::compile::engine_read(&fact).map_err(|error| (member.written(&[]), error))
     }
 }

@@ -311,7 +311,7 @@ fn two(chain: &[String], x: &Syntax, y: &Syntax) -> Error {
     ))
 }
 
-/// `definition`, a `(rule head …)` or a `(query head …)`, closed over its
+/// `definition`, a `(rule head …)` or a `(concept head …)`, closed over its
 /// body's equalities (see [`closed`]); a variable only an optional field
 /// binds is never tied.
 pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Error> {

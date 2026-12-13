@@ -1,27 +1,25 @@
-//! A selection or a view kept current on a branch, or on a stack over
-//! one: the driver that lays the rules the notation's queries read,
-//! subscribes to each query, polls them, and hands back the answers or
-//! the frames of a structured select's levels.
+//! A select or a view kept current on a branch, or on a stack over one:
+//! the driver that lays the rules the notation's selects read,
+//! subscribes to each, polls them, and hands back the answers or the
+//! frames of a structured select's levels.
 //!
-//! Nothing here evaluates a query. Each query a [`Selection`] or a
-//! structured select's level holds is a Dialog-DB subscription, the rows of its parts by
-//! [`Branch::subscribe`] and every read Dialog-DB folds by
-//! [`Branch::subscribe_fold`]; kept on a stack ([`Live::over`]), by
-//! [`Stack::subscription`] and [`Stack::fold_subscription`], which read
-//! the primary and every layer the stack holds, so a query that names a
-//! layer reads that layer. Their rules are laid on the primary's
-//! session overlay, where a subscription finds them and from which
-//! nothing is committed. What is put together from the rows, a call
-//! joined to the query it calls and a collection the lowering does not
-//! fold, is put together by [`Selection::answer`], as when the rows are asked once.
+//! Nothing here evaluates a select. The query a select of facts or of a
+//! concept compiles to, and each query a structured select's level
+//! holds, is a Dialog-DB subscription, by [`Branch::subscribe`] and,
+//! for a read Dialog-DB folds, [`Branch::subscribe_fold`]; kept on a
+//! stack ([`Live::over`]), by [`Stack::subscription`] and
+//! [`Stack::fold_subscription`], which read the primary and every layer
+//! the stack holds, so a query that names a layer reads that layer.
+//! Their rules are laid on the primary's session overlay, where a
+//! subscription finds them and from which nothing is committed.
 //!
 //! ```no_run
 //! # use dialog_notation::live::{Live, Reader};
-//! # use dialog_notation::Selection;
+//! # use dialog_notation::Query;
 //! # use dialog_notation::view::shape::Subscription;
 //! # async fn example<E: Reader>(
 //! #     branch: dialog_repository::Branch,
-//! #     selection: Selection,
+//! #     selection: Query,
 //! #     subscription: Subscription,
 //! #     env: &E,
 //! # ) -> Result<(), dialog_notation::live::LiveError> {
@@ -54,13 +52,10 @@ use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::Resolve;
 use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, PremiseQuery, PremiseRow};
-use dialog_query::{ConceptConclusion, ConceptQuery, DeductiveRule, Fold, FoldConclusion};
-use dialog_repository::{
-    Branch, Delta, Ephemeral, FoldSubscription, RemoteSite, Stack, Subscription,
-};
+use dialog_query::{ConceptConclusion, ConceptQuery, DeductiveRule};
+use dialog_repository::{Branch, Delta, Ephemeral, RemoteSite, Stack, Subscription};
 use dialog_search_tree::nodes;
 
-use crate::select::Selection;
 use crate::store::{LeftOut, Read as _, Rows};
 use crate::syntax::Syntax;
 use crate::view::leveled::Leveled;
@@ -319,17 +314,6 @@ impl Live {
         }
     }
 
-    /// A standing fold of `fold`, through the stack when there is one.
-    fn subscribe_fold<G: Application, Q: Application>(
-        &self,
-        fold: Fold<G, Q>,
-    ) -> FoldSubscription<G, Q> {
-        match &self.stack {
-            Some(stack) => stack.fold_subscription(fold),
-            None => self.branch.subscribe_fold(fold),
-        }
-    }
-
     /// The rows of `query` as the branch, or the stack, stands, each rule
     /// of `rules` laid over this read alone.
     async fn read<Q, E: Reader>(
@@ -472,11 +456,8 @@ impl Live {
         kept: impl Into<Kept>,
         env: &E,
     ) -> Result<Vec<Syntax>, LiveError> {
-        let kept = kept.into();
-        Ok(match &kept {
-            Kept::Selection(selection) => self.selected(selection, env).await?.rows,
-            Kept::Query(query) => self.asked_rows(query, env).await?.rows,
-        })
+        let Kept::Query(query) = kept.into();
+        Ok(self.asked_rows(&query, env).await?.rows)
     }
 
     /// The rows of the select `query` as the branch stands, asked once,
@@ -504,65 +485,6 @@ impl Live {
                 .rows
                 .iter()
                 .map(|row| query.row(row))
-                .collect::<Result<Vec<_>, _>>()?,
-            left_out: read.left_out,
-        })
-    }
-
-    /// [`select`](Self::select)'s answers, with what their reads left
-    /// out, each rule once.
-    pub(crate) async fn selected<E: Reader>(
-        &self,
-        selection: &Selection,
-        env: &E,
-    ) -> Result<Rows<Syntax>, LiveError> {
-        let mut left_out = Vec::new();
-        let mut results = Vec::new();
-        for (query, read) in selection.queries.iter().zip(selection.read()) {
-            if !read {
-                results.push(Vec::new());
-                continue;
-            }
-            let asked = self.asked(query, env).await?;
-            gather(&mut left_out, asked.left_out);
-            results.push(asked.rows);
-        }
-        let mut folded = Vec::new();
-        for fold in &selection.folds {
-            let read = self.read(fold.fold.clone(), &fold.rules, env).await?;
-            gather(&mut left_out, read.left_out);
-            folded.push(read.rows.iter().map(|row| fold.values(row)).collect());
-        }
-        Ok(Rows {
-            rows: selection.answer(&results, &folded)?,
-            left_out,
-        })
-    }
-
-    /// The rows of `query` as the branch stands, asked once, with what
-    /// the read left out.
-    async fn asked<E: Reader>(
-        &self,
-        query: &Query,
-        env: &E,
-    ) -> Result<Rows<BTreeMap<String, Value>>, LiveError> {
-        if let Some(asked) = &query.asked {
-            let read: Rows<PremiseRow> = self.read(asked.query.clone(), &[], env).await?;
-            return Ok(Rows {
-                rows: read
-                    .rows
-                    .iter()
-                    .map(|row| query.asked_values(row))
-                    .collect::<Result<Vec<_>, _>>()?,
-                left_out: read.left_out,
-            });
-        }
-        let read = self.conclusions(query, env).await?;
-        Ok(Rows {
-            rows: read
-                .rows
-                .iter()
-                .map(|row| query.values(row))
                 .collect::<Result<Vec<_>, _>>()?,
             left_out: read.left_out,
         })
@@ -597,11 +519,9 @@ impl Live {
         Ok((places, frame))
     }
 
-    /// What `kept` asks kept current: its rules laid, a subscription of
-    /// each query whose rows its answers read, and, for a selection, a
-    /// standing fold of each of `Selection::folds`. A select of facts or
-    /// of a concept is one query, whose report rule, where it has one, is
-    /// laid and held.
+    /// What `kept` asks kept current: a select of facts or of a concept,
+    /// one query, whose report rule, where it has one, is laid and held,
+    /// and a subscription of the query.
     pub fn standing(&self, kept: impl Into<Kept>) -> Result<Standing, LiveError> {
         let kept = kept.into();
         let mut lease = self.lease();
@@ -621,19 +541,12 @@ impl Live {
                 None
             });
         }
-        let mut folds = Vec::new();
-        for folded in kept.folds() {
-            self.lay(&mut lease, &folded.rules, None)?;
-            folds.push(self.subscribe_fold(folded.fold.clone()));
-        }
         Ok(Standing {
             rows: vec![Vec::new(); feeds.len()],
             asked_rows: vec![Vec::new(); asked.len()],
             asked,
-            folded: vec![Vec::new(); folds.len()],
             kept,
             feeds,
-            folds,
             moved: true,
             #[cfg(feature = "inspect")]
             failing: false,
@@ -665,47 +578,30 @@ fn applied<C: PartialEq>(rows: &mut Vec<C>, delta: Delta<C>) {
 }
 
 /// What a [`Standing`] keeps and [`Live::select`] asks once: a select
-/// of facts or of a concept, one [`Query`], or a [`Selection`].
+/// of facts or of a concept, one [`Query`].
 #[derive(Clone, Debug)]
 pub enum Kept {
     /// A select of facts or of a concept: one query, answered as its
     /// rows are.
     Query(Box<Query>),
-    /// A selection, its answers put together by [`Selection::answer`].
-    Selection(Box<Selection>),
 }
 
 impl Kept {
     /// Every query its answers read.
     fn queries(&self) -> &[Query] {
-        match self {
-            Kept::Query(query) => std::slice::from_ref(&**query),
-            Kept::Selection(selection) => &selection.queries,
-        }
+        let Kept::Query(query) = self;
+        std::slice::from_ref(&**query)
     }
 
     /// Whether each of [`queries`](Self::queries) is read.
     fn read(&self) -> Vec<bool> {
-        match self {
-            Kept::Query(_) => vec![true],
-            Kept::Selection(selection) => selection.read(),
-        }
-    }
-
-    /// The reads Dialog-DB folds.
-    fn folds(&self) -> &[crate::select::Folded] {
-        match self {
-            Kept::Query(_) => &[],
-            Kept::Selection(selection) => &selection.folds,
-        }
+        vec![true]
     }
 
     /// The derived attributes it names, by Dialog-DB's name for each.
     fn names(&self) -> &BTreeMap<String, String> {
-        match self {
-            Kept::Query(query) => &query.names,
-            Kept::Selection(selection) => selection.names(),
-        }
+        let Kept::Query(query) = self;
+        &query.names
     }
 }
 
@@ -721,36 +617,18 @@ impl From<&Query> for Kept {
     }
 }
 
-impl From<Selection> for Kept {
-    fn from(selection: Selection) -> Kept {
-        Kept::Selection(Box::new(selection))
-    }
-}
-
-impl From<&Selection> for Kept {
-    fn from(selection: &Selection) -> Kept {
-        Kept::Selection(Box::new(selection.clone()))
-    }
-}
-
 /// A select kept current on a branch. Made by [`Live::standing`].
 pub struct Standing {
     kept: Kept,
-    /// A subscription of each query the answers read, by its index in
-    /// [`Selection::queries`].
+    /// A subscription of the query the answers read.
     feeds: Vec<Option<Subscription<ConceptQuery>>>,
     /// The rows each one has reported.
     rows: Vec<Vec<ConceptConclusion>>,
     /// A subscription of each query asking a formula whose code is the
-    /// notation's, by its index in [`Selection::queries`]: such a query
-    /// is in `feeds` as `None`.
+    /// notation's: such a query is in `feeds` as `None`.
     asked: Vec<Option<Subscription<PremiseQuery>>>,
     /// The rows each one has reported.
     asked_rows: Vec<Vec<PremiseRow>>,
-    /// A standing fold of each of [`Selection::folds`].
-    folds: Vec<FoldSubscription<ConceptQuery, ConceptQuery>>,
-    /// The rows each one has reported.
-    folded: Vec<Vec<FoldConclusion>>,
     /// Whether rows moved since the answers were last given: kept across
     /// a poll that failed, so the next one gives them.
     moved: bool,
@@ -790,21 +668,14 @@ impl Standing {
         self.failing = true;
     }
 
-    /// The subscription of each query the answers read, by its index in
-    /// [`Selection::queries`]; `None` for one only a fold reads.
+    /// The subscription of the query the answers read; `None` for one
+    /// asking a formula whose code is the notation's.
     #[cfg(feature = "inspect")]
     pub fn feeds(&self) -> &[Option<Subscription<ConceptQuery>>] {
         &self.feeds
     }
 
-    /// The standing fold of each of [`Selection::folds`].
-    #[cfg(feature = "inspect")]
-    pub fn folds(&self) -> &[FoldSubscription<ConceptQuery, ConceptQuery>] {
-        &self.folds
-    }
-
-    /// Full evaluations of every query kept so far, the inner queries of
-    /// each fold among them.
+    /// Full evaluations of every query kept so far.
     #[cfg(feature = "inspect")]
     pub fn recomputes(&self) -> usize {
         self.feeds
@@ -817,11 +688,6 @@ impl Standing {
                 .iter()
                 .flatten()
                 .map(Subscription::recomputes)
-                .sum::<usize>()
-            + self
-                .folds
-                .iter()
-                .map(FoldSubscription::recomputes)
                 .sum::<usize>()
     }
 
@@ -855,14 +721,6 @@ impl Standing {
                 applied(rows, delta);
             }
         }
-        for (fold, rows) in self.folds.iter_mut().zip(&mut self.folded) {
-            if let Some(delta) = fold.poll(env).await?
-                && !delta.is_empty()
-            {
-                self.moved = true;
-                applied(rows, delta);
-            }
-        }
         if !self.moved {
             return Ok(None);
         }
@@ -872,45 +730,20 @@ impl Standing {
                 "the answers were made to fail".into(),
             )));
         }
-        let answers = match &self.kept {
-            Kept::Query(query) => match query.asked {
-                Some(_) => self
-                    .asked_rows
-                    .iter()
-                    .flatten()
-                    .map(|row| query.asked_row(row))
-                    .collect::<Result<Vec<_>, _>>()?,
-                None => self
-                    .rows
-                    .iter()
-                    .flatten()
-                    .map(|row| query.row(row))
-                    .collect::<Result<Vec<_>, _>>()?,
-            },
-            Kept::Selection(selection) => {
-                let results = selection
-                    .queries
-                    .iter()
-                    .zip(self.rows.iter().zip(&self.asked_rows))
-                    .map(|(query, (rows, asked))| match query.asked {
-                        Some(_) => asked
-                            .iter()
-                            .map(|row| query.asked_values(row))
-                            .collect::<Result<Vec<_>, _>>(),
-                        None => rows
-                            .iter()
-                            .map(|row| query.values(row))
-                            .collect::<Result<Vec<_>, _>>(),
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                let folded = selection
-                    .folds
-                    .iter()
-                    .zip(&self.folded)
-                    .map(|(fold, rows)| rows.iter().map(|row| fold.values(row)).collect())
-                    .collect::<Vec<Vec<BTreeMap<String, Value>>>>();
-                selection.answer(&results, &folded)?
-            }
+        let Kept::Query(query) = &self.kept;
+        let answers = match query.asked {
+            Some(_) => self
+                .asked_rows
+                .iter()
+                .flatten()
+                .map(|row| query.asked_row(row))
+                .collect::<Result<Vec<_>, _>>()?,
+            None => self
+                .rows
+                .iter()
+                .flatten()
+                .map(|row| query.row(row))
+                .collect::<Result<Vec<_>, _>>()?,
         };
         self.moved = false;
         Ok(Some(answers))

@@ -1269,13 +1269,7 @@ pub(crate) fn sends(
                 .map(|(key, entry)| (key.clone(), sent(entry, names, derivations)))
                 .collect(),
         ),
-        // A query's markup still writes its repeat `(... X)`, until the
-        // query goes.
-        Syntax::Application(operator, operand)
-            if crate::view::shape::spread::is_rows(value)
-                || matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST)
-                    && operand.terms.is_empty() =>
-        {
+        Syntax::Application(operator, operand) if crate::view::shape::spread::is_rows(value) => {
             Syntax::Application(
                 operator.clone(),
                 crate::syntax::Parameters {

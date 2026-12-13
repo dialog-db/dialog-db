@@ -410,12 +410,8 @@ fn within(
     // holds markup as an element does: a handler in its row is resolved
     // where it stands. What repeats it is the asking's (`super::ask`) or,
     // in a rule, refused where it is compiled.
-    // A query's markup still writes its repeat `(... X)`, until the
-    // query goes.
     if let Syntax::Application(operator, operand) = value
-        && (crate::view::shape::spread::is_rows(value)
-            || matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST)
-                && operand.terms.is_empty())
+        && crate::view::shape::spread::is_rows(value)
     {
         let items = operand
             .items
@@ -555,11 +551,7 @@ fn derivation(
     let (Some(relation_at), Some(payload_at)) = (get("relation"), get("payload")) else {
         return Ok((premise, None));
     };
-    let Some(short) = entries[relation_at]
-        .1
-        .as_label()
-        .filter(|label| relations.query(label).is_none())
-    else {
+    let Some(short) = entries[relation_at].1.as_label() else {
         return Ok((premise, None));
     };
     let attribute = short
@@ -625,9 +617,9 @@ pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
         },
         engine if ENGINE_FORMULAS.iter().any(|(known, _)| *known == engine) => Ok(()),
         "count" => Err(Error::Unsupported(format!(
-            "{tree} counts the rows its premises match: what is counted is a set a query \
-             gathers, `(?x :rel (distinct ?all))`, counted inside a record, `(is ?n {{:count \
-             (count ?all)}})`; a count of rows is a later step"
+            "{tree} counts the rows its premises match: a count of rows is a field of a concept, \
+             `(concept (?l :list/size {{:n (count ?t)}}) (?l :list/item* ?t))`, grouped by the \
+             rest of its record"
         ))),
         other => Err(Error::Unsupported(format!(
             "{tree} applies the formula {other}: the formulas are {}, `entity/from` and {}",
@@ -685,9 +677,9 @@ fn resolved(
         Some(subject) => subject,
         None if commanded => &Syntax::Blank,
         // A relation no claim declares is said to be that first.
-        None if relation.as_label().is_some_and(|name| {
-            relations.claims(name).is_empty() && relations.query(name).is_none()
-        }) =>
+        None if relation
+            .as_label()
+            .is_some_and(|name| relations.claims(name).is_empty()) =>
         {
             let name = relation.as_label().unwrap_or_default();
             return Err((
@@ -720,22 +712,6 @@ fn resolved(
             )),
         ));
     };
-    if relations.query(name).is_some() {
-        return Err((
-            member.written(&relation_at),
-            match role {
-                Role::Read => Error::Unsupported(format!(
-                    "{form} reads `:{name}`, a query: a query is asked in a `select` or read in \
-                     another query; a rule reads no query yet, since a query has no primitive \
-                     form"
-                )),
-                _ => Error::Refused(format!(
-                    "{form} writes `:{name}`, which a query computes: a query's answer is not \
-                     written"
-                )),
-            },
-        ));
-    }
     let claim = relations
         .fitting(name, subject, value)
         .map_err(|(part, error)| {
@@ -1105,20 +1081,10 @@ pub(crate) fn constant_type(constant: &Value) -> Type {
     }
 }
 
-/// Resolve the facts of a body that is asked, a `select`'s or a
-/// `query`'s: each relation of a fact read. A query named in it is
-/// given back as `Err(None)`, for the caller to read as a query.
-pub(crate) fn body(
-    member: &Member,
-    relations: &Relations,
-) -> Result<Result<Fact, Option<String>>, Refusal> {
-    if let Some((_, relation, _)) = fact_parts(&member.form)
-        && let Some(name) = relation.as_label()
-        && relations.query(name).is_some()
-    {
-        return Ok(Err(Some(name.to_string())));
-    }
+/// Resolve the facts of a body that is asked, a `select`'s: each
+/// relation of a fact read.
+pub(crate) fn body(member: &Member, relations: &Relations) -> Result<Fact, Refusal> {
     let (fact, _) = fact(member, relations, Role::Read)?;
     placed(&fact, member)?;
-    Ok(Ok(fact))
+    Ok(fact)
 }

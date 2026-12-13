@@ -1038,7 +1038,7 @@ mod tests {
     #[test]
     fn it_reads_three_dots_as_a_symbol() {
         let forms =
-            read("(query ?head ... ?more) {:author ?who ... ?others} (todo ?t ...)").unwrap();
+            read("(form ?head ... ?more) {:author ?who ... ?others} (todo ?t ...)").unwrap();
         assert_eq!(
             forms[0].bare(),
             vec![
@@ -1056,7 +1056,7 @@ mod tests {
         assert_eq!(
             forms.iter().map(Form::to_string).collect::<Vec<_>>(),
             vec![
-                "(query ?head ... ?more)",
+                "(form ?head ... ?more)",
                 "{:author ?who ... ?others}",
                 "(todo ?t ...)"
             ]

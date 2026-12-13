@@ -39,10 +39,10 @@
 //! `(induce {…})` or `(deduce {…})` with every fact primitive, and it
 //! compiles to the rules the written form it stands for compiles to.
 //!
-//! A `select` and a `query` are no definitions of the design, so they
-//! are not expanded: what they read is resolved by the resolve phase,
-//! fact by fact ([`resolve::body`]), and given to the query machinery
-//! of the analyzer as the reads Dialog-DB is asked ([`ask`]).
+//! A `select` is no definition of the design, so it is not expanded:
+//! what it reads is resolved by the resolve phase, fact by fact
+//! ([`resolve::body`]), and given to the analyzer as the reads
+//! Dialog-DB is asked ([`ask`]).
 
 pub mod claim;
 pub mod compile;
