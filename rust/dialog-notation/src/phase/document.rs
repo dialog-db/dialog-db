@@ -524,6 +524,19 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             Ok(read) => *tree = read,
             Err(error) => refused.push((at, (Vec::new(), error.into()))),
         }
+        // A head term a chain of the body's equalities ties to a constant
+        // is that constant, `{:display ?d}` with `(?d = :tui)` is
+        // `{:display :tui}`: every spelling is one rule, of one identity.
+        let agreed_head = tree
+            .operand()
+            .and_then(|operand| operand.items.first())
+            .is_some_and(is_fact);
+        if agreed_head && matches!(tree.applies(), Some("concept" | "rule")) {
+            match crate::expand::closure::closed_definition(tree) {
+                Ok(closed) => *tree = closed,
+                Err(error) => refused.push((at, (Vec::new(), error))),
+            }
+        }
     }
     // Every view is kept as a shape, its markup in its head.
     let mut kept = Vec::new();
