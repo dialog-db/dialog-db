@@ -306,7 +306,7 @@ async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()
             "{rule}: {refusal:?}"
         );
         let refused = notebook
-            .submit(&format!("(m:9 :message/k \"kept?\")\n{rule}"))
+            .submit(&format!("(assert (m:9 :message/k \"kept?\"))\n{rule}"))
             .await;
         assert!(
             matches!(
@@ -319,7 +319,7 @@ async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()
         );
     }
     notebook
-        .submit("(m:1 :message/n 7)\n(m:1 :message/k \"seven\")")
+        .submit("(assert (m:1 :message/n 7))\n(assert (m:1 :message/k \"seven\"))")
         .await?;
     let (rows, _) = notebook.submit("(select (?m :message/k ?k))").await?;
     assert_eq!(
@@ -376,7 +376,9 @@ async fn it_runs_a_write_between_numbers_of_any_size() -> Result<()> {
             ))
             .await?;
         notebook
-            .submit(&format!("(e:1 :a/n {value})\n(e:1 :c/t \"beside\")"))
+            .submit(&format!(
+                "(assert (e:1 :a/n {value}))\n(assert (e:1 :c/t \"beside\"))"
+            ))
             .await?;
         let (rows, _) = notebook
             .submit("(select (?x :b/n ?n))\n(select (?x :c/t ?t))")
