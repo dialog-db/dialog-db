@@ -104,7 +104,7 @@ fn it_keeps_no_shape_of_a_form_refused_after_it_was_foreseen() -> Result<()> {
   (?l :list/item* ?i)
   (?i :card/view {:html ?h})
   (?i :card/title ?t))
-(view (?s :card/view {:html ?h}) (?s :card/name ?n) (?h = [:p ?n]))"#;
+(view/html (?s :card/view {:html ?h}) (?s :card/name ?n) (?h = [:p ?n]))"#;
     let checked = check_forms(&mut analyzer, document);
     let refusals: Vec<Option<Error>> = checked
         .refusals()

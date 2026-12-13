@@ -344,7 +344,7 @@
 ; layer is told apart by itself, and stands at the position it holds,
 ; so raising or lowering it moves its row, which stays the row it was.
 ; Below them, a form names a new layer.
-(view (cfg:sidebar :todo/sidebar {:html ?html})
+(view/html (cfg:sidebar :todo/sidebar {:html ?html})
   (cfg:sidebar :sidebar/top _)
   (cfg:sidebar :sidebar/layer* ?layer)
   (?layer :layer/position ?at)
@@ -394,7 +394,7 @@
 ; from another layer, changes its row in place; the todos stand at the
 ; positions they hold, and one dragged onto another moves its row. Each
 ; can be removed from the list. Above them, a form adds one.
-(view (cfg:sidebar :todo/list {:html ?html})
+(view/html (cfg:sidebar :todo/list {:html ?html})
   (cfg:sidebar :sidebar/top _)
   (cfg:sidebar :todo/item* ?todo)
   (?todo :todo/position ?at)
@@ -433,7 +433,7 @@
 
 ; The page: a header, and the todos beside the layers. How it looks is
 ; the notebook's stylesheet, `layered-todo.css`, over these classes.
-(view (cfg:sidebar :todo/page {:html ?html})
+(view/html (cfg:sidebar :todo/page {:html ?html})
   (cfg:sidebar :todo/sidebar {:html ?sidebar})
   (cfg:sidebar :todo/list {:html ?list})
   (?html = [:div {:class "notebook"}

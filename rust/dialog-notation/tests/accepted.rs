@@ -71,7 +71,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         ),
         (
             "a root that reads nothing (was `LowerError::Empty`)",
-            r#"(view (app:main :app/page {:html [:h1 "Hi"]}))"#,
+            r#"(view/html (app:main :app/page {:html [:h1 "Hi"]}))"#,
             Then::Runs(
                 r#"(demo.app app:main page: {:html [:h1 "Hi"]})"#,
                 "<h1>Hi</h1>",
@@ -85,12 +85,12 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         (
             "an element the renderer refuses as a way to script (was `PlaceError::Template` \
              when drawn)",
-            r#"(view (app:main :app/page {:html [:script ?t]}) (app:main :app/title ?t))"#,
+            r#"(view/html (app:main :app/page {:html [:script ?t]}) (app:main :app/title ?t))"#,
             Then::Refused(|error| matches!(error, Error::Unsafe(_))),
         ),
         (
             "an element the renderer does not make (was `PlaceError::Template` when drawn)",
-            r#"(view (app:main :app/page {:html [:line ?t]}) (app:main :app/title ?t))"#,
+            r#"(view/html (app:main :app/page {:html [:line ?t]}) (app:main :app/title ?t))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Template(_)))),
         ),
         (
@@ -160,14 +160,14 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         (
             "a view with a starred head: a view holds one page a subject",
             r#"(claim (:app/pages* {:html any}) :demo.app/pages)
-               (view (?p :app/pages* {:html [:p ?t]}) (?p :app/title ?t))"#,
+               (view/html (?p :app/pages* {:html [:p ?t]}) (?p :app/title ?t))"#,
             Then::Refused(
                 |error| matches!(error, Error::StarredView(relation) if relation.contains("app/pages*")),
             ),
         ),
         (
             "a root whose holes its subject determines runs",
-            r#"(view (app:main :app/page {:html [:h1 ?t]}) (app:main :app/title ?t))"#,
+            r#"(view/html (app:main :app/page {:html [:h1 ?t]}) (app:main :app/title ?t))"#,
             Then::Runs(
                 r#"(demo.app app:main page: {:html [:h1 "Home"]})"#,
                 "<h1>Home</h1>",
@@ -229,7 +229,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
 fn it_reads_a_views_markup_under_a_renderer_or_refuses_it() -> Result<()> {
     for markup in ["[:h1 ?t]", "[:script ?t]"] {
         let document = format!(
-            "{CLAIMS}\n(view (app:main :app/page {{:html {markup}}}) (app:main :app/title ?t))"
+            "{CLAIMS}\n(view/html (app:main :app/page {{:html {markup}}}) (app:main :app/title ?t))"
         );
         let mut bare = Analyzer::new()?;
         let refused = check(&mut bare, &document)
@@ -241,7 +241,7 @@ fn it_reads_a_views_markup_under_a_renderer_or_refuses_it() -> Result<()> {
         );
     }
     let (refused, steps) = checked(&format!(
-        "{CLAIMS}\n(view (app:main :app/page {{:html [:script ?t]}}) (app:main :app/title ?t))"
+        "{CLAIMS}\n(view/html (app:main :app/page {{:html [:script ?t]}}) (app:main :app/title ?t))"
     ))?;
     assert!(matches!(&refused, Some(Error::Unsafe(_))), "{refused:?}");
     assert_eq!(steps, 0, "nothing is kept");

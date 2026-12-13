@@ -8,7 +8,7 @@
 ; row is told apart by the task, and stands at the position the task sits
 ; at, so a task moved moves its row. The list is drawn with no rows too.
 (claim (:list/view {:html any}) {:the :app.list/view})
-(view (?list :list/view {:html ?view})
+(view/html (?list :list/view {:html ?view})
   (?list :list/name ?name)
   (?list :list/item {?position ?todo})
   (?todo :todo/title ?title :todo/status ?status)

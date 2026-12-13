@@ -21,7 +21,7 @@ const APART: &str = r#"
     (claim (:todo/title text) :xyz.todo/title)
     (claim (:todo/author* text) :xyz.todo/author)
     (claim (:todo/apart {:html any}) :xyz.todo/apart)
-    (view (?t :todo/apart {:html ?line})
+    (view/html (?t :todo/apart {:html ?line})
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
       (?line = [:li {:title ?title} ... #{[:b ?name]} ... #{[:i ?name]}]))"#;
@@ -37,7 +37,7 @@ fn tree(depth: usize) -> String {
     let mut text = String::from(
         r#"(claim (:node/parent entity) :xyz.node/parent)
            (claim (:tree/view {:html any}) :xyz.tree/view)
-           (view (?n1 :tree/view {:html ?v})
+           (view/html (?n1 :tree/view {:html ?v})
              (?n1 :node/parent ?p)"#,
     );
     for level in 2..=depth {

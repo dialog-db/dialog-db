@@ -166,7 +166,7 @@ async fn it_writes_into_a_named_layer_and_reads_the_layer_back_on_a_filesystem_s
 const DRAFT_VIEW: &str = r#"
     (claim (:draft/text text :in :session) :xyz.draft/text)
     (claim (:draft/line {:html any}) :xyz.draft/line)
-    (view (?d :draft/line {:html ?line})
+    (view/html (?d :draft/line {:html ?line})
       (?d :draft/text ?x)
       (?line = [:p ?x]))"#;
 

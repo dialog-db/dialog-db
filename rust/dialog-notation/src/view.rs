@@ -4,7 +4,7 @@
 //! value (`design/views/differential-subscriptions.md`):
 //!
 //! ```clj
-//! (view (?l :todo/list {:html ?html})
+//! (view/html (?l :todo/list {:html ?html})
 //!   (?l :list/name _)
 //!   (?t :todo/title ?title)
 //!   (?html = [:ul ... #{[:li ?title]}]))

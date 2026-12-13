@@ -103,7 +103,7 @@ const PING: &str = r#"(command (:demo/ping {:n text}) {:the :demo.test/ping})
 (claim (:demo/button {:html any}) {:the :demo.test/button})
 (assert (?task :demo/heard* ?n) (?task :demo/ping {:n ?n}))
 (assert (:demo/ping {:n ?n}) (?x :demo/go ?n))
-(view (?x :demo/button {:html ?view})
+(view/html (?x :demo/button {:html ?view})
   (?x :demo/go ?n)
   (?view = [:button {:onclick (:demo/ping {:n ?n})}]))"#;
 

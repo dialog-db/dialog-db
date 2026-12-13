@@ -28,7 +28,7 @@ const CARDS: &str = r#"
     (claim (:card/item {:html any}) :xyz.card/item)
     (command (:card/rate {:card entity :title text :stars natural :tag entity :said text})
       :xyz.card/rate)
-    (view (?c :card/item {:html ?item})
+    (view/html (?c :card/item {:html ?item})
       (?c :card/title ?title)
       (?item = [:button {:title ?title
                          :onclick (:card/rate {:card ?c :title ?title :stars 3 :tag :work

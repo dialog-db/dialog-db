@@ -33,7 +33,7 @@ fn list(element: &str) -> String {
     format!(
         r#"
     (claim (:todo/list-page {{:html any}}) :app.todo/list-page)
-    (view (?l :todo/list-page {{:html ?page}})
+    (view/html (?l :todo/list-page {{:html ?page}})
       (?l :list/name ?name)
       (?t :todo/list ?l :todo/title ?title)
       (?page = [:ol {{:title ?name}} ... #{{[:{element} ?title]}}]))"#

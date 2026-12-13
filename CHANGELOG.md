@@ -14,6 +14,26 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a view is written `(view/html …)`, a display macro that expands to a concept
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (the notation paragraph, §6 calls table, 2026-12-13).
+
+A view is written with the display macro of its display, `(view/html (?p :todo/page {:html ?h}) premise… (?h = [:main …]))`. The macro checks the markup and the handlers at check time, with the same refusals as before (`Error::EventKey`, `EventRead`, `Handler`, `Inert`, `EventType`, `Unfilled`, `StarredView`), and expands to a `concept`; nothing after expansion treats a view as a kind of its own. A built-in macro is Rust behind the interface a rule about syntax has, `phase::Macro`, registered by the word it expands, so a host can supply the macro of another display.
+
+What this changes for you:
+
+- Write `(view/html …)` where you wrote `(view …)`. `(view …)` now fails as any form nothing defines does, `(frobnicate …)`; so does the older `(view ?x template)`, which was refused as `Error::Retired`.
+- A view's claim is of cardinality one, as any unstarred concept's: a view written with its relation in full, `(view/html (?p :demo.app/page {:html …}) …)`, declares `{:cardinality :one}` where it declared `:many`.
+- New: `phase::Macro`, `Rules::with_macro`, `Rules::builtin`, `Analyzer::with_macro`. `Rules::prelude()` returns the rules by value, the `view/html` macro among them; the prelude's `view` rules, its `:markup` rule and the formula `syntax/view` are gone.
+- A document may write no rule about syntax for a built-in macro's word, `view/html`.
+- The example host draws the select of its own display, the view whose value holds `{:html …}`, and leaves a select of another display's view to that display's host.
+
+Why: the maintainer decided a view is a macro for a concept that refuses the star, and that the macro keeps the compile-time checks of its display, so a second display is a second macro (2026-12-13).
+
+#### Compatibility and migration
+
+- A view's claim written in full changes from cardinality many to one. Nothing stored is rewritten: a view's value is kept as a shape and stores no facts, and dialog-notation did not exist in v0.5.0, so no released replica holds such a claim.
+
 ### Breaking: `query` is removed; `concept` is the one definition of a derived relation
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (§6, calls table, 2026-12-13).

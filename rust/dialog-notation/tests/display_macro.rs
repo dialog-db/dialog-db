@@ -280,3 +280,42 @@ fn a_handler_in_a_concept_no_display_checked_is_refused() -> Result<()> {
     assert_eq!(checked.steps().len(), 0);
     Ok(())
 }
+
+/// `view` is no word of the notation: a view is written by its display
+/// macro, `(view/html …)`, and `(view …)` fails as any form nothing
+/// defines does, `(frobnicate …)`: the same variant, and a message that
+/// differs only by the word written. Nothing of the document is kept.
+#[dialog_common::test]
+fn a_plain_view_fails_as_any_undefined_form_does() -> Result<()> {
+    let refused = |word: &str| -> Result<(Vec<Error>, usize)> {
+        let checked = check(
+            &mut analyzer()?,
+            &format!(
+                "(claim (:app/title text) :demo.app/title)
+                 (claim (:app/page {{:html any}}) :demo.app/page)
+                 ({word} (?p :app/page {{:html [:h1 ?t]}}) (?p :app/title ?t))"
+            ),
+        );
+        let refusals = checked
+            .refusals()
+            .filter_map(|diagnostic| diagnostic.refusal.clone())
+            .collect();
+        Ok((refusals, checked.steps().len()))
+    };
+    let (view, kept) = refused("view")?;
+    let (frobnicate, _) = refused("frobnicate")?;
+    let ([view], [frobnicate]) = (view.as_slice(), frobnicate.as_slice()) else {
+        panic!("one refusal each: {view:?} {frobnicate:?}");
+    };
+    assert_eq!(
+        std::mem::discriminant(view),
+        std::mem::discriminant(frobnicate),
+        "{view:?} against {frobnicate:?}"
+    );
+    assert_eq!(
+        view.to_string().replace("view", "frobnicate"),
+        frobnicate.to_string()
+    );
+    assert_eq!(kept, 0);
+    Ok(())
+}

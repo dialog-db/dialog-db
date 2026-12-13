@@ -715,7 +715,7 @@ fn named_as(word: &str) -> String {
 (concept (?d :doc/card {{:{word} ?t}})
   (?d :doc/meta {{:{word} ?t}}))
 (claim (:doc/row {{:{word} text :html any}}) {{:the :demo.doc/row}})
-(view (?d :doc/row {{:{word} ?t :html ?view}})
+(view/html (?d :doc/row {{:{word} ?t :html ?view}})
   (?d :doc/meta {{:{word} ?t}})
   (?view = [:button {{:onclick (:doc/say {{:{word} ?t}})}} ?t]))
 (concept (?d :doc/seen {{:{word} ?t}})

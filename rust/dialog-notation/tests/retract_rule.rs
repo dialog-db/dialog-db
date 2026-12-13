@@ -309,7 +309,7 @@ async fn it_moves_a_watched_view_over_a_retracted_rule() -> Result<()> {
     .await?;
     let asked = "(claim (:todo/loud-title text) :xyz.todo.loud/title)\n\
          (claim (:todo/shout {:html any}) :xyz.todo/shout)\n\
-         (view (?t :todo/shout {:html ?h}) (?t :todo/loud-title ?x) (?h = [:b ?x]))\n\
+         (view/html (?t :todo/shout {:html ?h}) (?t :todo/loud-title ?x) (?h = [:b ?x]))\n\
          (select (?t :todo/shout {:html ?h}))";
     let checked = check(
         &mut Analyzer::new()?.with_policies(dialog_html::policies()),

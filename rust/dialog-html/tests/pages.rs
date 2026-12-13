@@ -31,7 +31,7 @@ const NOTEBOOK: &str = r#"
 (assert (?item :item/title ?title) (_ :item/rename! {:item ?item :title ?title}))
 (assert (app:main :app/name "Items"))
 
-(view (app:main :app/list {:html ?html})
+(view/html (app:main :app/list {:html ?html})
   (app:main :app/name _)
   (?item :item/title ?title)
   (?html = [:ul {:class "items"}
@@ -39,14 +39,14 @@ const NOTEBOOK: &str = r#"
                     [:span {:class "title"} ?title]
                     [:input {:onchange (:item/rename! {:item ?item :title .target.value})}]]}]))
 
-(view (app:main :app/done {:html ?html})
+(view/html (app:main :app/done {:html ?html})
   (app:main :app/name _)
   (?item :item/done true)
   (?item :item/title ?title)
   (?html = [:ol {:class "done"}
              ... #{[:li {:data-item ?item} ?title]}]))
 
-(view (app:main :app/page {:html ?html})
+(view/html (app:main :app/page {:html ?html})
   (app:main :app/list {:html ?list})
   (app:main :app/done {:html ?done})
   (?html = [:main ?list ?done]))
@@ -339,7 +339,7 @@ const DROPPABLE: &str = r#"
 (assert (?item :item/title ?title) (_ :item/rename! {:item ?item :title ?title}))
 (assert (app:main :app/name "Items"))
 
-(view (app:main :app/page {:html ?html})
+(view/html (app:main :app/page {:html ?html})
   (app:main :app/name _)
   (?item :item/title ?title)
   (?html = [:ul

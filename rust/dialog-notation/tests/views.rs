@@ -96,11 +96,11 @@ fn refusals(text: &str) -> Result<Vec<(Vec<Segment>, Error)>> {
 /// primitive spelling and the handler stays the event it is.
 #[dialog_common::test]
 fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
-    let view = form(GROCERY, "view")?;
+    let view = form(GROCERY, "view/html")?;
     let step = phase::expand_once(&view)
         .map_err(|(_, error)| error)?
         .expect("a step");
-    assert_eq!(step.rule, "view");
+    assert_eq!(step.rule, "view/html");
     let [inlined] = step.forms().try_into().expect("one form");
     assert_eq!(
         inlined,
@@ -196,7 +196,7 @@ fn it_compiles_the_primitive_row_view_to_the_shape_of_the_written_one() -> Resul
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
-    let written = rules(&claims, &form(GROCERY, "view")?.to_string())?;
+    let written = rules(&claims, &form(GROCERY, "view/html")?.to_string())?;
     assert_eq!(written.len(), 1, "{written:?}");
     assert!(written[0].starts_with("shaped "), "{written:?}");
     let primitive = rules(
@@ -451,7 +451,7 @@ fn it_resolves_a_handler_of_a_renamed_command_to_the_same_attribute() -> Result<
             .expect("a core form");
         phase::resolve(&core, &relations(text)?).map_err(|(_, error)| error.into())
     };
-    let view = resolve(&renamed, &form(&renamed, "view")?)?;
+    let view = resolve(&renamed, &form(&renamed, "view/html")?)?;
     assert!(
         view.primitive
             .form()
@@ -504,7 +504,7 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
 -> Result<()> {
     let listing = |outside: &str| {
         format!(
-            r#"(view (?item :grocery/listing {{:html ?view}})
+            r#"(view/html (?item :grocery/listing {{:html ?view}})
                  {outside}
                  (?item :grocery/name ?name)
                  (?view = [:ul ... #{{[:li [:button {{:onclick (:grocery/toggle {{:item ?item}})}}]
@@ -578,7 +578,7 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
 /// and 63).
 #[dialog_common::test]
 async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()> {
-    let view = r#"(view (?item :grocery/card {:html ?view})
+    let view = r#"(view/html (?item :grocery/card {:html ?view})
                    (?item :grocery/name ?name :grocery/note (option ?note))
                    (?view = [:li ?name [:small ?note]]))"#;
     let (expanded, resolved) = phases(view)?;
@@ -655,7 +655,7 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
 #[dialog_common::test]
 async fn it_sends_a_handler_field_an_optional_read_leaves_empty_only_where_its_command_declares_it_optional()
 -> Result<()> {
-    let view = r#"(view (?item :grocery/card {:html ?view})
+    let view = r#"(view/html (?item :grocery/card {:html ?view})
                    (?item :grocery/name ?name :grocery/note (option ?note))
                    (?view = [:li {:onclick (:grocery/annotate! {:item ?item :note ?note})} ?name]))"#;
     let optional = "(command (:grocery/annotate! {:item entity :note (option text)}) \
@@ -733,7 +733,7 @@ async fn it_sends_a_handler_field_an_optional_read_leaves_empty_only_where_its_c
 #[dialog_common::test]
 async fn it_sends_a_required_field_a_required_read_binds_though_another_reads_it_optional()
 -> Result<()> {
-    let view = r#"(view (?item :grocery/card {:html ?view})
+    let view = r#"(view/html (?item :grocery/card {:html ?view})
                    (?item :grocery/name ?name :grocery/note (option ?note))
                    (?item :grocery/note ?note)
                    (?view = [:li {:onclick (:grocery/annotate! {:item ?item :note ?note})} ?name]))"#;
@@ -773,7 +773,7 @@ async fn it_sends_a_required_field_a_required_read_binds_though_another_reads_it
 fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
     let view = |handler: &str| {
         format!(
-            "(view (?item :grocery/row {{:html ?view}})
+            "(view/html (?item :grocery/row {{:html ?view}})
                (?item :grocery/item {{:name ?name :done ?done}})
                (?view = [:li [:input {{:onchange {handler}}}] ?name]))"
         )
@@ -801,7 +801,7 @@ fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
     // A view of a short name no claim declares infers its claim, as a
     // concept does (`tests/inferred.rs`); one whose record no claim of
     // its name has is refused naming it.
-    let line = "(view (?item :grocery/line {:html ?view})
+    let line = "(view/html (?item :grocery/line {:html ?view})
            (?item :grocery/name ?name)
            (?view = [:li ?name]))";
     assert!(refusals(line)?.is_empty());

@@ -17,7 +17,7 @@ const NOTEBOOK: &str = r#"
 (command (:item/rename! {:item entity :title text}) :app.item/rename)
 (command (:item/check! {:item entity :done boolean}) :app.item/check)
 
-(view (app:main :app/list {:html ?html})
+(view/html (app:main :app/list {:html ?html})
   (app:main :app/name _)
   (?item :item/title ?title)
   (?html = [:ul {:class "items"}
@@ -26,14 +26,14 @@ const NOTEBOOK: &str = r#"
                     [:input {:value ?title
                              :onchange (:item/rename! {:item ?item :title .target.value})}]]}]))
 
-(view (app:main :app/done {:html ?html})
+(view/html (app:main :app/done {:html ?html})
   (app:main :app/name _)
   (?item :item/done true)
   (?item :item/title ?title)
   (?html = [:ol {:class "done"}
              ... #{[:li {:data-item ?item} ?title]}]))
 
-(view (app:main :app/page {:html ?html})
+(view/html (app:main :app/page {:html ?html})
   (app:main :app/list {:html ?list})
   (app:main :app/done {:html ?done})
   (?html = [:main ?list ?done]))
@@ -108,7 +108,7 @@ fn an_agreed_view_with_a_repeat_checks_to_a_shape() -> Result<()> {
 fn a_view_with_no_repeat_is_a_shape_of_its_root() -> Result<()> {
     let notebook = r#"
 (claim (:app/name text) :app.app/name)
-(view (app:main :app/title {:html ?html})
+(view/html (app:main :app/title {:html ?html})
   (app:main :app/name ?name)
   (?html = [:h1 ?name]))
 "#;

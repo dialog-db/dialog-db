@@ -41,8 +41,8 @@ const ELSEWHERE: [&str; 3] = [
 /// Each place a view holds its markup: bound by `=`, or written in the
 /// head.
 const VIEWS: [&str; 2] = [
-    "(view (app:main :app/button {:html ?h}) (app:main :app/name ?n) (?h = [:button {KEY VALUE} ?n]))",
-    r#"(view (app:main :app/button {:html [:button {KEY VALUE} "x"]}))"#,
+    "(view/html (app:main :app/button {:html ?h}) (app:main :app/name ?n) (?h = [:button {KEY VALUE} ?n]))",
+    r#"(view/html (app:main :app/button {:html [:button {KEY VALUE} "x"]}))"#,
 ];
 
 /// Every spelling of a handler, by its key and its value.
@@ -199,14 +199,14 @@ fn it_refuses_an_undeclared_command_in_the_primitive_form_of_a_view() -> Result<
 fn it_reads_no_attribute_that_is_not_an_event_as_a_handler() -> Result<()> {
     let markup = r#"[:details {:open true :hidden true} [:form {:novalidate true} [:option {:selected true :content "x"} ?n]]]"#;
     for place in [
-        "(view (app:main :app/button {:html ?h}) (app:main :app/name ?n) (?h = MARKUP))",
+        "(view/html (app:main :app/button {:html ?h}) (app:main :app/name ?n) (?h = MARKUP))",
         "(rule (?i :item/button ?b) (?i :item/title ?n) (?b = MARKUP))",
     ] {
         let document = format!("{CLAIMS}\n{}", place.replace("MARKUP", markup));
         let refusals = refused(&document)?;
         assert!(refusals.is_empty(), "{document}: {refusals:?}");
     }
-    let view = r#"(view (app:main :app/button {:html ?h}) (app:main :app/name ?n) (?h = [:img {:onerror "alert(1)"} ?n]))"#;
+    let view = r#"(view/html (app:main :app/button {:html ?h}) (app:main :app/name ?n) (?h = [:img {:onerror "alert(1)"} ?n]))"#;
     let refusals = refused(&format!("{CLAIMS}\n{view}"))?;
     assert!(
         refusals.iter().any(|error| matches!(error,

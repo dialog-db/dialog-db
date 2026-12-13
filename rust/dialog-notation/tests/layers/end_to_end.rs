@@ -535,7 +535,7 @@ on_both!(
 const NOTE_VIEW: &str = r#"
 (claim (:memo/text text) :xyz.memo/text)
 (claim (:memo/line {:html any}) :xyz.memo/line)
-(view (?n :memo/line {:html ?line})
+(view/html (?n :memo/line {:html ?line})
   (?n :memo/text ?t :in session:a)
   (?line = [:p ?t]))
 (select (?n :memo/line {:html ?line}))"#;
@@ -645,7 +645,7 @@ on_both!(
 const STAMPED: &str = r#"
 (command (:note/stamp {:note entity}) {:the :xyz.note/stamp})
 (claim (:note/row {:html any}) {:the :xyz.note/row})
-(view (?n :note/row {:html ?view})
+(view/html (?n :note/row {:html ?view})
   (?n :note/text ?t :in session:a)
   (?view = [:li [:button {:onclick (:note/stamp {:note ?n})}] ?t]))
 (induce {:when   #{(_ :note/stamp {:note ?n})}

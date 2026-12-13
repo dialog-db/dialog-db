@@ -696,8 +696,7 @@ impl Rules {
             prelude,
             macros: Vec::new(),
         }
-        .with_macro(super::view::Html::default())
-        .with_macro(super::view::Html::plain())
+        .with_macro(super::view::Html)
     }
 
     /// `rules` alone, in the order given, each taken as a prelude's: a
@@ -1237,10 +1236,11 @@ pub(crate) fn unheld_handler(premise: &Syntax) -> Option<Error> {
 fn held_by_no_view(handler: String) -> Error {
     Error::Handler(
         handler,
-        "a handler binds an event only in a view's markup, `(view (?t :todo/row {:html ?row}) \
+        "a handler binds an event only in the markup of a display macro, which checks it, \
+         `(view/html (?t :todo/row {:html ?row}) \
          (?t :todo/title ?title) (?row = [:li {:onclick (:todo/pick! {:item ?t})} ?title]))`: \
-         markup a rule or a query computes as a value is drawn by nothing, so its handler \
-         would never fire"
+         markup a concept, a rule or a select computes as a value is checked by no display, \
+         so nothing says a page could bind its handler"
             .into(),
     )
 }

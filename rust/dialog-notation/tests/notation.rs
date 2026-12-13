@@ -681,7 +681,7 @@ async fn it_compiles_a_view_to_its_plan() -> Result<()> {
                       (claim (:todo/title text) :xyz.todo/title)
                       (claim (:todo/row {:html any}) :app.todo/row)
                       (assert (todo todo:1 title: "Buy milk"))
-                      (view (?t :todo/row {:html ?row}) (?t :todo/title ?title) (?row = [:li ?title]))
+                      (view/html (?t :todo/row {:html ?row}) (?t :todo/title ?title) (?row = [:li ?title]))
                       (select (?t :todo/row {:html ?row}))"#;
     let mut notebook = Notebook::open().await?;
     let (rows, diagnostics) = notebook.submit(document).await?;
@@ -3540,7 +3540,7 @@ fn the_table_without_its_views() -> Result<String> {
     let forms = dialog_notation::read(include_str!("fixtures/table.clj"))?;
     Ok(forms
         .iter()
-        .filter(|form| form.head() != Some("view"))
+        .filter(|form| form.head() != Some("view/html"))
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n"))

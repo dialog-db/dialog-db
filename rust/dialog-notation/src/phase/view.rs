@@ -47,28 +47,12 @@ pub(crate) const HTML: &str = "view/html";
 
 /// The display macro of HTML, `(view/html head attribute… premise…)`:
 /// the markup checked as a page reads it, and the form a `concept`.
-#[derive(Clone, Copy, Debug)]
-pub struct Html {
-    word: &'static str,
-}
-
-impl Default for Html {
-    fn default() -> Self {
-        Html { word: HTML }
-    }
-}
-
-impl Html {
-    /// The macro under the word `view`, the spelling every document
-    /// writes until it is ported to `view/html`.
-    pub(crate) fn plain() -> Self {
-        Html { word: "view" }
-    }
-}
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Html;
 
 impl Macro for Html {
     fn word(&self) -> &str {
-        self.word
+        HTML
     }
 
     fn expand(&self, form: &Syntax) -> Result<Syntax, Refusal> {

@@ -48,11 +48,11 @@ const CONCEPTS: &str = r#"
 /// own, the card placing each item in a repeat.
 const CARD: &str = r#"
     (claim (:todo/item {:html any}) :app.todo/item)
-    (view (?t :todo/item {:html ?item})
+    (view/html (?t :todo/item {:html ?item})
       (?t :todo/title ?title :todo/state ?s)
       (?item = [:li {:class ?s} ?title]))
     (claim (:list/card {:html any}) :app.list/card)
-    (view (?l :list/card {:html ?card})
+    (view/html (?l :list/card {:html ?card})
       (?l :list/name ?name)
       (?t :todo/list ?l)
       (?t :todo/item {:html ?item})
@@ -651,7 +651,7 @@ const TASKS: &str = r#"
 /// chip, and the row stays.
 const TAGGED: &str = r#"
     (claim (:task/row {:html any}) :app.task/row)
-    (view (?t :task/row {:html ?row})
+    (view/html (?t :task/row {:html ?row})
       (?t :task/title ?title)
       (?t :task/tag* ?g)
       (?row = [:li ?title ... #{[:span {:class "tag"} ?g]}]))"#;
@@ -659,7 +659,7 @@ const TAGGED: &str = r#"
 /// A row for each tag, the tag shown outside a repeat.
 const FLAT: &str = r#"
     (claim (:task/flat {:html any}) :app.task/flat)
-    (view (?t :task/flat {:html ?row})
+    (view/html (?t :task/flat {:html ?row})
       (?t :task/title ?title)
       (?t :task/tag* ?g)
       (?row = [:li ?title [:span {:class "tag"} ?g]]))"#;
@@ -815,12 +815,12 @@ const BOARD: &str = r#"
 
 const BOARD_VIEWS: &str = r#"
     (claim (:task/line {:html any}) :app.task/line)
-    (view (?t :task/line {:html ?line})
+    (view/html (?t :task/line {:html ?line})
       (?t :task/title ?title)
       (?t :task/tag* ?g)
       (?line = [:li ?title ... #{[:span {:class "tag"} ?g]}]))
     (claim (:shelf/card {:html any}) :app.shelf/card)
-    (view (?l :shelf/card {:html ?card})
+    (view/html (?l :shelf/card {:html ?card})
       (?l :shelf/name ?name)
       (?t :task/list ?l)
       (?t :task/line {:html ?line})
@@ -891,7 +891,7 @@ async fn it_maintains_a_view_nested_two_levels_deep() -> Result<()> {
 /// The list card with a count of what is open, and an item a to-do.
 const SUMMARY: &str = r#"
     (claim (:list/summary {:html any}) :app.list/summary)
-    (view (?l :list/summary {:html ?card})
+    (view/html (?l :list/summary {:html ?card})
       (?l :list/name ?name)
       (?t :todo/list ?l :todo/state :open)
       (?card = [:article
@@ -1263,7 +1263,7 @@ async fn it_renames_a_sheet_through_the_tables_page() -> Result<()> {
 async fn it_joins_the_parts_of_an_attribute_written_as_a_list() -> Result<()> {
     let link = r##"
         (claim (:list/link {:html any}) :app.list/link)
-        (view (?l :list/link {:html ?link})
+        (view/html (?l :list/link {:html ?link})
           (?l :list/name ?name)
           (?link = [:a {:href ["/lists/" ?name "#top"] :class "list"} ?name]))"##;
     let mut notebook = Notebook::open().await?;
@@ -1291,7 +1291,7 @@ async fn it_joins_the_parts_of_an_attribute_written_as_a_list() -> Result<()> {
 fn it_refuses_markup_that_collects_a_query_no_document_defines() {
     let board = r#"
         (claim (:list/board {:html any}) :app.list/board)
-        (view (?l :list/board {:html ?board})
+        (view/html (?l :list/board {:html ?board})
           (?l :list/name ?name)
           (?t :todo/list ?l)
           (?t :todo/missing {:html ?item})
@@ -1353,32 +1353,32 @@ async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
         (claim (:list/x {:html any}) :app.list/x)"#;
     let cases: [(&str, Refuses); 7] = [
         (
-            "(view todo :row [:li ?title] (todo ?t title: ?title))",
+            "(view/html todo :row [:li ?title] (todo ?t title: ?title))",
             |error| {
                 matches!(error, Error::Refused(why)
                 if why.starts_with("todo is no head of a view") && why.contains("{:html ?view}"))
             },
         ),
         (
-            "(view (?l :list/x {:html ?x}) (?l :list/name ?name) (?x = [:ul (view todo :item)]))",
+            "(view/html (?l :list/x {:html ?x}) (?l :list/name ?name) (?x = [:ul (view todo :item)]))",
             |error| {
                 matches!(error, Error::Refused(why)
                     if why.contains("(view todo :item) in a template"))
             },
         ),
         (
-            "(view (?l :list/x {:html ?x}) (?l :list/name ?name) (?x = [:ul {:view :row :of ?l}]))",
+            "(view/html (?l :list/x {:html ?x}) (?l :list/name ?name) (?x = [:ul {:view :row :of ?l}]))",
             |error| {
                 matches!(error, Error::Refused(why)
                     if why.contains("a view nested by reference"))
             },
         ),
         (
-            "(view (?l :list/x {:html ?x}) (?l :list/name ?name) (?x = [:h2 ?other]))",
+            "(view/html (?l :list/x {:html ?x}) (?l :list/name ?name) (?x = [:h2 ?other]))",
             |error| matches!(error, Error::Shape(ShapeError::Unbound(name)) if name == "other"),
         ),
         (
-            "(view (?l :list/x {:html ?x}) (?l :list/name ?name)
+            "(view/html (?l :list/x {:html ?x}) (?l :list/name ?name)
                (?x = [:h2 {:onclick (:todo/nothing! {:todo ?l})} ?name]))",
             |error| {
                 matches!(error, Error::Refused(why)
@@ -1386,7 +1386,7 @@ async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
             },
         ),
         (
-            "(view (?l :list/x {:html ?x}) (?l :list/name ?name)
+            "(view/html (?l :list/x {:html ?x}) (?l :list/name ?name)
                (?x = [:h2 {:onclick (:todo/toggle! {:todo ?l :done true})} ?name]))",
             |error| {
                 matches!(error, Error::Refused(why)
@@ -1395,7 +1395,7 @@ async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
             },
         ),
         (
-            "(view (?l :list/x {:html ?x}) (?l :list/name ?name) (?x = [:h2 {:hidden false} ?name]))",
+            "(view/html (?l :list/x {:html ?x}) (?l :list/name ?name) (?x = [:h2 {:hidden false} ?name]))",
             |error| {
                 matches!(error, Error::Refused(why)
                     if why.contains("an attribute that is not there is left out"))
@@ -1449,14 +1449,14 @@ const AUTHORS: &str = r#"
 const AUTHORED: &str = r#"
     ; Only the span holds the author: the span repeats.
     (claim (:todo/byline {:html any}) :app.todo/byline)
-    (view (?t :todo/byline {:html ?line})
+    (view/html (?t :todo/byline {:html ?line})
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
       (?line = [:li ?title ... #{[:span ?name]}]))
 
     ; The li holds it too, in an attribute: the li repeats.
     (claim (:todo/each {:html any}) :app.todo/each)
-    (view (?t :todo/each {:html ?line})
+    (view/html (?t :todo/each {:html ?line})
       (?t :todo/title _)
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
@@ -1464,7 +1464,7 @@ const AUTHORED: &str = r#"
 
     ; Two places apart hold it: each repeats, the li once.
     (claim (:todo/apart {:html any}) :app.todo/apart)
-    (view (?t :todo/apart {:html ?line})
+    (view/html (?t :todo/apart {:html ?line})
       (?t :todo/title _)
       (?t :todo/author* ?name)
       (?line = [:li ... #{[:b ?name]} ... #{[:i ?name]}]))"#;
@@ -1650,7 +1650,7 @@ const PEOPLE: &str = r#"
 const PEOPLE_VIEWS: &str = r#"
     ; The author is another entity, and the span shows its name.
     (claim (:todo/credits {:html any}) :app.todo/credits)
-    (view (?t :todo/credits {:html ?line})
+    (view/html (?t :todo/credits {:html ?line})
       (?t :todo/title ?title)
       (?t :todo/by* ?a)
       (?a :person/name ?name)
@@ -1658,7 +1658,7 @@ const PEOPLE_VIEWS: &str = r#"
 
     ; A label read by its claim of many values.
     (claim (:todo/labels {:html any}) :app.todo/labels)
-    (view (?t :todo/labels {:html ?line})
+    (view/html (?t :todo/labels {:html ?line})
       (?t :todo/title ?title)
       (?t :todo/label* ?label)
       (?line = [:li ?title ... #{[:em ?label]}]))
@@ -1668,7 +1668,7 @@ const PEOPLE_VIEWS: &str = r#"
       (?t :todo/title _)
       (?t :todo/label* ?label))
     (claim (:todo/top {:html any}) :app.todo/top)
-    (view (?t :todo/top {:html ?line})
+    (view/html (?t :todo/top {:html ?line})
       (?t :todo/title ?title)
       (?t :todo/top-label {:label ?label})
       (?line = [:li ?title [:em ?label]]))"#;
@@ -1799,12 +1799,12 @@ async fn it_shows_one_value_of_a_field_read_by_max() -> Result<()> {
 /// a subject, so the label is determined by the todo and shown once.
 const ELECTED: &str = r#"
     (claim (:todo/least {:html any}) :app.todo/least)
-    (view (?t :todo/least {:html ?line})
+    (view/html (?t :todo/least {:html ?line})
       (?t :todo/title ?title)
       (?t :todo/label* (min ?label))
       (?line = [:li ?title [:em ?label]]))
     (claim (:todo/greatest {:html any}) :app.todo/greatest)
-    (view (?t :todo/greatest {:html ?line})
+    (view/html (?t :todo/greatest {:html ?line})
       (?t :todo/title ?title)
       (?t :todo/label* (max ?label))
       (?line = [:li ?title [:em ?label]]))"#;
@@ -1858,7 +1858,7 @@ async fn it_refuses_the_whole_of_a_read_put_in_markup() -> Result<()> {
     let whole = r#"
         (claim (:list/x {:html any}) :app.list/x)
         (concept (?l :list/every {:todos [... #{?t}]}) (?l :list/name _) (?t :todo/list ?l))
-        (view (?l :list/x {:html ?x}) (?l :list/every {:todos ?all}) (?x = [:ul ?all]))"#;
+        (view/html (?l :list/x {:html ?x}) (?l :list/every {:todos ?all}) (?x = [:ul ?all]))"#;
     let refused = refusal(&[CONCEPTS], whole);
     assert!(
         matches!(&refused, Error::Shape(ShapeError::Unplaced { .. })),
