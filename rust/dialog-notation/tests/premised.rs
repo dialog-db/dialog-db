@@ -39,21 +39,21 @@ const LISTS: &str = include_str!("fixtures/paged-query-lists.clj");
 /// A notebook with blocks, a site on its index route and one on its
 /// page, beside the scratch notebook the sketch seeds.
 const NOTEBOOK_ROWS: &str = r#"
-    (assert (notebook/named notebook:1 title: "Plan"))
-    (assert (notebook/blocks notebook:1 key: "N5" block: block:b))
-    (assert (notebook/blocks notebook:1 key: "N1" block: block:a))
-    (assert (notebook/block block:b notebook: notebook:1 source: "Second"))
-    (assert (notebook/block block:a notebook: notebook:1 source: "First"))
-    (assert (notebook/index-route site:1 repo: "home" branch: "main"))
-    (assert (notebook/route site:2 entity: notebook:1 repo: "home" branch: "main"))"#;
+    (assert (notebook:1 :notebook/title "Plan"))
+    (assert (notebook:1 :notebook/at* {"N5" block:b}))
+    (assert (notebook:1 :notebook/at* {"N1" block:a}))
+    (assert (block:b :block/notebook notebook:1 :block/source "Second"))
+    (assert (block:a :block/notebook notebook:1 :block/source "First"))
+    (assert (site:1 :site/repo "home" :site/branch "main"))
+    (assert (site:2 :site/entity notebook:1 :site/repo "home" :site/branch "main"))"#;
 
 /// What changes after [`NOTEBOOK_ROWS`]: a block added at a key between
 /// two, another notebook with no block, and a block retracted.
 const NOTEBOOK_CHANGES: &str = r#"
-    (assert (notebook/blocks notebook:1 key: "N3" block: block:c))
-    (assert (notebook/block block:c notebook: notebook:1 source: "Third"))
-    (assert (notebook/named notebook:2 title: "Empty"))
-    (retract (notebook/block block:b notebook: notebook:1 source: "Second"))"#;
+    (assert (notebook:1 :notebook/at* {"N3" block:c}))
+    (assert (block:c :block/notebook notebook:1 :block/source "Third"))
+    (assert (notebook:2 :notebook/title "Empty"))
+    (retract (block:b :block/notebook notebook:1 :block/source "Second"))"#;
 
 /// Two lists of members, each paged by a window that compares the
 /// members' keys, through a rule that derives the lists.

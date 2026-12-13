@@ -1,8 +1,8 @@
 //! The notebook fixture's position rules, as tonk's notebook.yaml has
 //! them since tonk-labs/tonk#1393: an inserted block's position is a
-//! concept of its own, `block/inserted-position`, so the recursion over a
+//! relation of its own, `:block/inserted-at*`, so the recursion over a
 //! run of new blocks recurses through the new blocks alone, and no rule
-//! concluding `block/position` reads a position. And what the notebook
+//! concluding a placed block's position, `:block/at*`, reads a position. And what the notebook
 //! does with an insert, read through them.
 
 #![allow(deprecated)]
@@ -20,35 +20,29 @@ use session::Notebook;
 const CORE: &str = include_str!("fixtures/core.clj");
 const NOTEBOOK: &str = include_str!("fixtures/notebook.clj");
 
-/// Each rule of the fixture, as its head's name and the names its
-/// premises apply, `unless` among them.
+/// Each deduction of the fixture, as the relation its head concludes and
+/// the relations its premises read, `unless` among them.
 fn rules() -> Result<Vec<(String, Vec<String>)>> {
-    fn applied(tree: &Syntax, into: &mut Vec<String>) {
-        if let Some(name) = tree.applies() {
-            into.push(name.to_string());
-        }
-        if let Syntax::Application(_, operand) = tree {
-            for part in operand.items.iter().chain(operand.terms.values()) {
-                applied(part, into);
-            }
-        }
+    fn relations(tree: &Syntax) -> Vec<String> {
+        tree.to_string()
+            .split(|c: char| c.is_whitespace() || "(){}[]".contains(c))
+            .filter(|token| token.starts_with(':') && token.contains('/'))
+            .map(str::to_string)
+            .collect()
     }
     let mut rules = Vec::new();
     for form in parse(NOTEBOOK)? {
-        let (Some("rule"), Some(operand)) = (form.applies(), form.operand()) else {
+        let (Some("deduce"), Some(operand)) = (form.applies(), form.operand()) else {
             continue;
         };
         let Some((head, premises)) = operand.items.split_first() else {
             continue;
         };
-        let Some(concluded) = head.applies() else {
+        let Some(concluded) = relations(head).into_iter().next() else {
             continue;
         };
-        let mut read = Vec::new();
-        for premise in premises {
-            applied(premise, &mut read);
-        }
-        rules.push((concluded.to_string(), read));
+        let read = premises.iter().flat_map(relations).collect();
+        rules.push((concluded, read));
     }
     Ok(rules)
 }
@@ -58,7 +52,7 @@ fn it_reads_no_position_in_a_rule_concluding_a_position() -> Result<()> {
     let rules = rules()?;
     let concluding: Vec<&Vec<String>> = rules
         .iter()
-        .filter(|(head, _)| head == "block/position")
+        .filter(|(head, _)| head == ":block/at*")
         .map(|(_, read)| read)
         .collect();
     assert_eq!(concluding.len(), 1, "the placed rule alone: {concluding:?}");
@@ -66,13 +60,13 @@ fn it_reads_no_position_in_a_rule_concluding_a_position() -> Result<()> {
         assert!(
             !read
                 .iter()
-                .any(|name| name == "block/position" || name == "block/inserted-position"),
+                .any(|name| name == ":block/at*" || name == ":block/inserted-at*"),
             "{read:?}"
         );
     }
     let inserted = rules
         .iter()
-        .filter(|(head, _)| head == "block/inserted-position")
+        .filter(|(head, _)| head == ":block/inserted-at*")
         .count();
     assert_eq!(inserted, 6, "two tail rules and four chain rules");
     Ok(())
@@ -93,12 +87,10 @@ async fn notebook() -> Result<Notebook> {
 }
 
 /// The entries of `notebook`, as `(key, block)`, in key order: each row
-/// a select answers is the notebook with its entries, `key: block`.
+/// a select answers is the notebook with an entry, `key: block`.
 async fn entries(notebook: &mut Notebook, of: &str) -> Result<Vec<(String, String)>> {
     let rows = notebook
-        .submit(&format!(
-            "(select (notebook/blocks {of} key: ?k block: ?b))"
-        ))
+        .submit(&format!("(select ({of} :notebook/at* {{?k ?b}}))"))
         .await?
         .0;
     let mut entries = Vec::new();
@@ -121,7 +113,7 @@ async fn it_inserts_into_an_empty_notebook() -> Result<()> {
     let mut notebook = notebook().await?;
     notebook
         .submit(
-            r#"(assert (block/insert notebook: nb:empty source: "first" next: case:none prev: tonk:notebook/edge))"#,
+            r#"(:block/insert! {:notebook nb:empty :source "first" :next case:none :prev tonk:notebook/edge})"#,
         )
         .await?;
     let entries = entries(&mut notebook, "nb:empty").await?;
@@ -135,7 +127,7 @@ async fn it_inserts_between_two_placed_blocks() -> Result<()> {
     let scratch = "id:notebook/scratch";
     notebook
         .submit(&format!(
-            r#"(assert (block/insert notebook: {scratch} source: "between" next: {scratch}/3 prev: {scratch}/2))"#
+            r#"(:block/insert! {{:notebook {scratch} :source "between" :next {scratch}/3 :prev {scratch}/2}})"#
         ))
         .await?;
     let entries = entries(&mut notebook, scratch).await?;
@@ -160,7 +152,7 @@ async fn it_inserts_between_two_placed_blocks() -> Result<()> {
 #[dialog_common::test]
 async fn it_changes_nothing_with_the_same_insert_twice() -> Result<()> {
     let mut notebook = notebook().await?;
-    let insert = r#"(assert (block/insert notebook: nb:empty source: "once" next: case:none prev: tonk:notebook/edge))"#;
+    let insert = r#"(:block/insert! {:notebook nb:empty :source "once" :next case:none :prev tonk:notebook/edge})"#;
     notebook.submit(insert).await?;
     let once = entries(&mut notebook, "nb:empty").await?;
     notebook.submit(insert).await?;

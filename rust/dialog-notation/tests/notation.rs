@@ -3884,7 +3884,6 @@ async fn it_reports_a_formula_in_the_head_of_each_rows_own_values() -> Result<()
     Ok(())
 }
 
-// legacy-only: goes with the older pipeline
 /// What the notebook's commands write, on a branch: an edit writes the
 /// block's source, a move leaves the block under its new key alone, a
 /// placement too, a removal takes the block's entries and its own
@@ -3907,27 +3906,27 @@ async fn it_runs_the_notebooks_commands() -> Result<()> {
         "{diagnostics:?}"
     );
     let scratch = "id:notebook/scratch";
-    let keys = |block: &str| format!("(select (notebook/blocks {scratch} key: ?k block: {block}))");
+    let keys = |block: &str| format!("(select ({scratch} :notebook/at* {{?k {block}}}))");
 
     notebook
         .submit(&format!(
-            r#"(assert (block/edit subject: {scratch}/2 source: "edited" notebook: {scratch}))"#
+            r#"(:block/edit! {{:subject {scratch}/2 :source "edited" :notebook {scratch}}})"#
         ))
         .await?;
     assert_eq!(
         report(
             &mut notebook,
-            &format!("(select (notebook/block {scratch}/2 notebook: ?n source: ?s))")
+            &format!("(select ({scratch}/2 :notebook/block {{:notebook ?n :source ?s}}))")
         )
         .await?,
         [format!(
-            r#"(xyz.example.notebook.block {scratch}/2 notebook: {scratch} source: "edited")"#
+            r#"(concept.notebook {scratch}/2 block: {{:notebook {scratch} :source "edited"}})"#
         )]
     );
 
     notebook
         .submit(&format!(
-            r#"(assert (block/move subject: {scratch}/3 notebook: {scratch} from: "N9" key: "N7"))"#
+            r#"(:block/move! {{:subject {scratch}/3 :notebook {scratch} :from "N9" :key "N7"}})"#
         ))
         .await?;
     let moved = report(&mut notebook, &keys(&format!("{scratch}/3"))).await?;
@@ -3936,7 +3935,7 @@ async fn it_runs_the_notebooks_commands() -> Result<()> {
 
     notebook
         .submit(&format!(
-            r#"(assert (block/place subject: {scratch}/3 notebook: {scratch} key: "N8"))"#
+            r#"(:block/place! {{:subject {scratch}/3 :notebook {scratch} :key "N8"}})"#
         ))
         .await?;
     let placed = report(&mut notebook, &keys(&format!("{scratch}/3"))).await?;
@@ -3945,7 +3944,7 @@ async fn it_runs_the_notebooks_commands() -> Result<()> {
 
     notebook
         .submit(&format!(
-            r#"(assert (block/remove subject: {scratch}/2 notebook: {scratch} key: "N5"))"#
+            r#"(:block/remove! {{:subject {scratch}/2 :notebook {scratch} :key "N5"}})"#
         ))
         .await?;
     assert!(
@@ -3956,7 +3955,7 @@ async fn it_runs_the_notebooks_commands() -> Result<()> {
     assert!(
         report(
             &mut notebook,
-            &format!("(select (notebook/block {scratch}/2 notebook: ?n source: ?s))")
+            &format!("(select ({scratch}/2 :notebook/block {{:notebook ?n :source ?s}}))")
         )
         .await?
         .is_empty()
@@ -3964,12 +3963,12 @@ async fn it_runs_the_notebooks_commands() -> Result<()> {
 
     notebook
         .submit(&format!(
-            r#"(assert (block/insert notebook: {scratch} source: "tail" next: case:none prev: {scratch}/3))"#
+            r#"(:block/insert! {{:notebook {scratch} :source "tail" :next case:none :prev {scratch}/3}})"#
         ))
         .await?;
     let made = report(
         &mut notebook,
-        &format!(r#"(select (notebook/block ?b notebook: {scratch} source: "tail"))"#),
+        &format!(r#"(select (?b :notebook/block {{:notebook {scratch} :source "tail"}}))"#),
     )
     .await?;
     assert_eq!(made.len(), 1, "{made:?}");
@@ -3993,19 +3992,19 @@ async fn it_runs_the_notebooks_commands() -> Result<()> {
 const NOTEBOOK_REWRITES: [(&str, &str); 3] = [
     // The insert's `next` is the chain's, which is deduced from it.
     (
-        "(block/chain ?b next: ?x)\n  (block/insert of: ?b notebook: ?n source: ?s next: ?x prev: ?p)\n",
-        "(block/chain ?b next: ?x)\n  (block/insert of: ?b notebook: ?n source: ?s next: _ prev: ?p)\n",
+        "(?b :block/next* ?x)\n  (?b :block/insert! {:notebook ?n :source ?s :next ?x :prev ?p})\n",
+        "(?b :block/next* ?x)\n  (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})\n",
     ),
     // At the tail, as the chain's premise says.
     (
-        "(block/chain ?b next: case:none)\n  (block/insert of: ?b notebook: ?n source: ?s next: case:none prev: ?p)",
-        "(block/chain ?b next: case:none)\n  (block/insert of: ?b notebook: ?n source: ?s next: _ prev: ?p)",
+        "(?b :block/next* case:none)\n  (?b :block/insert! {:notebook ?n :source ?s :next case:none :prev ?p})",
+        "(?b :block/next* case:none)\n  (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})",
     ),
     // The fields the premise binds, retracted by value rather than each
-    // field's every claim: both are of cardinality one.
+    // field's every claim: both are of one value a block.
     (
-        "(rule (retract (notebook/block ?b))",
-        "(rule (retract (notebook/block ?b notebook: ?n source: ?s))",
+        "(retract (?b :block/notebook _ :block/source _)",
+        "(retract (?b :block/notebook ?n :block/source ?s)",
     ),
 ];
 
@@ -4027,23 +4026,23 @@ async fn notebook_after_commands(fixture: &str) -> Result<Vec<Vec<String>>> {
     let mut seen = Vec::new();
     for command in [
         format!(
-            r#"(assert (block/insert notebook: {scratch} source: "tail" next: case:none prev: {scratch}/3))"#
+            r#"(:block/insert! {{:notebook {scratch} :source "tail" :next case:none :prev {scratch}/3}})"#
         ),
         format!(
-            r#"(assert (block/insert notebook: {scratch} source: "middle" next: {scratch}/3 prev: {scratch}/2))"#
+            r#"(:block/insert! {{:notebook {scratch} :source "middle" :next {scratch}/3 :prev {scratch}/2}})"#
         ),
-        format!(r#"(assert (block/remove subject: {scratch}/2 notebook: {scratch} key: "N5"))"#),
+        format!(r#"(:block/remove! {{:subject {scratch}/2 :notebook {scratch} :key "N5"}})"#),
     ] {
         notebook.submit(&command).await?;
         let mut rows = report(
             &mut notebook,
-            &format!("(select (notebook/blocks {scratch} key: ?k block: ?b))"),
+            &format!("(select ({scratch} :notebook/at* {{?k ?b}}))"),
         )
         .await?;
         rows.extend(
             report(
                 &mut notebook,
-                &format!("(select (notebook/block ?b notebook: {scratch} source: ?s))"),
+                &format!("(select (?b :notebook/block {{:notebook {scratch} :source ?s}}))"),
             )
             .await?,
         );
@@ -4053,7 +4052,6 @@ async fn notebook_after_commands(fixture: &str) -> Result<Vec<Vec<String>>> {
     Ok(seen)
 }
 
-// legacy-only: goes with the older pipeline
 /// The notebook's rules written as tonk's YAML writes them answer what
 /// they answered as they were written before: the same entries and block
 /// facts after every command, so the rewrite changes the rules'

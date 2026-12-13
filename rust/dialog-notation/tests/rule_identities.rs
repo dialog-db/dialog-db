@@ -29,6 +29,13 @@
 //! `table-views.clj` restated, which keep their identities and are now
 //! table.clj's alone, and its concepts of a sheet, a cell, a column and a
 //! row read whole are four deductions.
+//! The notebook fixture's, core's with it, were recorded again when they
+//! were written in the agreed spelling: claims and commands for core's
+//! and the notebook's concepts and commands, `deduce` for the rules that
+//! derive a position, a chain or a stray entry, `assert` and `retract`
+//! for the rules over the commands, two `concept`s for a block and a
+//! route read whole, and the routes written once as `assert` with a
+//! premise.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -169,28 +176,31 @@ const BEFORE: &[(&str, &[&str])] = &[
     (
         "notebook",
         &[
-            "deduce rule:4ce4Jhw5pFhU8vku5YWGvQxJgPut3ucqC41HBQZ3Hs7r",
-            "deduce rule:BEL6h623fvjS9ZpCWWwbX8Y7ehxLeF46vZEN8AScDX3E",
-            "induce rule:5posAhkX9tSzcdGqapETNZ4eCKjfKe7gYw644C4m9ZUX",
-            "induce rule:Aim8PaAjQZs9ZUvYmu98wnzKiFU4T6RiJ2ujNPiG18sr",
-            "deduce rule:9M5k71i4Mdg5sXi5G7Tr4LyooSHbB2uuETBWGuHQyrHM",
-            "deduce rule:AKSZhDbMLCraw9YVaTNcfvSMYu6Hodic1mHTxajhxjE2",
-            "deduce rule:fCLUyfUMUY2TXxY6GWDQHrXEaZ4M1CiQMykwFRnJq4p",
-            "deduce rule:CxzSKdtuDymQJsXErFeTFKuzvutz7ARNCSrqHoqQEK5Q",
-            "deduce rule:5xPokEamMSTP2eto1TsXrwJdgcHxYCshYAaUuq6sdL1c",
-            "deduce rule:9vxQxwFRE9646UAy2GxMu1nW2yREonxy5uwEEP2hP4Gp",
-            "deduce rule:FMj6rS2UA1hJ7kMqhffB13feT3yPiVosDQ7WnAR42VXm",
-            "deduce rule:3LUc8MqizBYDZW1un8dUjSWQh4SNXSphbq2ZyzigYaTc",
-            "induce rule:5asXwBvUUaM9VzzpXGMybTZWdaNKqxjPU73CKWhjHh17",
-            "induce rule:4Kn6s1k5PFCi4AQdEGY8F9onPxnodHTN9tybFUMQ8ECT",
-            "induce rule:7XQ8THMbdrZTLRLoN58X6J1td6d1g88XVXuBXfGNdCG4",
-            "induce rule:Ardv3LriFwPpfvRg4b2qYA2DP7A6AjC2QUSwxdcQyi2u",
-            "induce rule:2zM1dTrhNXhR5RKooGS15cWKkwtzyCTZk9W57nEoEC87",
-            "induce rule:HzmeHsVbrDV6yHnSqhSWn52SkXReK7FwmkXCEjUHtMiP",
-            "induce rule:3Rqw3ancnc9bpgRvFndqT92i45KuDVN1Eizms9xacJsV",
-            "induce rule:Duq7Hm3vzHd2qWMudZVjrZbo576fup4Vu21YpgGfh8t7",
-            "induce rule:BMMnTwxFhkfSUFRRnBcWFN5vkF3XSbZjbP4eMHaPiNho",
-            "induce rule:D8FYZBruaaBg1mgyfKE82FMrcTvayb4pp4U2YrPyJUBF",
+            "deduce rule:FEkC5xDT14jW1aYXrEoJ1UpRGyojddftTGdRbvQghA8J",
+            "deduce rule:C23wsCUNdhmMfeWPPRtgCEBPPRYpy4XedjnEErGpJ1Lb",
+            "deduce rule:DVZbBePtBoG9JqCLPnEEJZ1vaPoxurj7PtaNP8rrZqBS",
+            "deduce rule:45LeKTtqQovpNufGfA2S8nFLVdLFAeGc3uT8K4Qh3k1q",
+            "deduce rule:DKeVEyaKMtHWeCwz7eww49ziqXdBbpgPnANentS6YSaV",
+            "induce rule:ByDjoKNNQ85bfj4cRL9ia7t2VVHp32aPQC3y9onGSGHK",
+            "induce rule:5qvmqTpnxwgZd235L2CBCnfYfdgVz1PZAaBaeEZf9adR",
+            "deduce rule:87WseMVYFy7mQybStja85W4iMFpmFrnVGLSXDvzu3rMG",
+            "deduce rule:5Unrt7KBeKTibDkfRNQWXyDCw43jh78K1mf6CRRUwSVg",
+            "deduce rule:4birXcpoBcQfsS3mZ1pLmXuiysmzUFBWPGs3AwszzHXe",
+            "deduce rule:8JNxdBjjVa9tsnXgtUbCex6k5jeqFJAKzjYPSPyvmyXN",
+            "deduce rule:DdYFimVMuEKKFVjDcEwUoEXbeLU9UdXMddgxU2kjzHyM",
+            "deduce rule:F1aBDofJqXH54i6cntwNN3V73AkFwphZLoYgBcrrAKZQ",
+            "deduce rule:6Qm3DzfjtdsJZvyvxjPPF6cdWUDiNVxb82QSdX7cKtRj",
+            "deduce rule:EexapWbczvMAaDxEjxDzEwoJKrQCRWAxtUZZqhc8bsUV",
+            "induce rule:D7m43375R2HSK4ZqPpJNXaQLbBd7AuKEdYQvixupJMVq",
+            "induce rule:4sszDE1oRM35bB2R5nyLzBZ9Xpw4M1SneThUyNbnwPPT",
+            "induce rule:3czgxZjQiY2FoEHRUjyeyeYvEgwDW3Mkb7sxPsTuGmDm",
+            "induce rule:Cm9wP194AQMaSJZmLSKJUCXZYnv3gm7edwaRhsRqCDP2",
+            "induce rule:BX4YPeSDGjNanr6q1usEcgomWfTpAgqZVCD9q8VFBXPM",
+            "induce rule:EMdj8wDAyZhDm6tA3Eu4TVXAeTcvjJD9HJYuoJ7fNZbZ",
+            "induce rule:91QSBvAa6KsrHiTgRSS9b8Boqb5yCsERqu1DAk3MKuh6",
+            "induce rule:3UkXqBhLiGKJ4SciqRuAKh6bhsXKaVXantuwet4FNDT6",
+            "induce rule:7X32rvrmdipJ8LJUgebifTPAAMpkGXkUmC2XdSTDVcRr",
+            "induce rule:23gC8VSgoCtj2wwm1uArhJd4e5M4UWBiVV1iPsibiL67",
         ],
     ),
     (
