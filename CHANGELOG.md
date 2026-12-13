@@ -232,10 +232,14 @@ What this changes for you:
 - Breaking: a read of a relation holding one value a subject `:in
   ?layer` with nothing else binding the layer is refused at check,
   `Error::EveryLayer`, whatever order the premises are in: a read
-  without a star is single-valued. Only a positive premise that is not
-  itself such a read in the layer binds it: two unstarred reads sharing
-  one free layer are refused, and so is a layer only an `unless` or
-  only the head names.
+  without a star is single-valued. Only a premise that produces the
+  layer binds it: a fact read naming it elsewhere than as its layer, a
+  formula's output from produced inputs, or an equality whose other side
+  is produced. A read's own `:in`, a starred read's included, a type
+  premise `(entity ?layer)`, an equality between two free layers, an
+  `unless` and the head bind nothing. So `(?t :todo/tag* _ :in ?layer)
+  (?t :todo/status ?s :in ?layer)` is refused: the engine would answer
+  the status of every layer holding a tag, one row a layer.
 - A `view` whose relation is starred is refused at check,
   `Error::StarredView`: a page is one tree a subject. A tree a subject
   holds several of is a concept or rule whose head holds it.

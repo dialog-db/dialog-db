@@ -119,25 +119,32 @@ pub(crate) fn compile_with(
 }
 
 /// Refuse a read of a relation holding one value a subject `:in` a layer
-/// variable no other premise binds, whatever order the premises are
-/// written in ([`Error::EveryLayer`]): a read without a star is
-/// single-valued, elected across layers, or the value of the one layer
-/// something else names. A layer is bound only by a premise that must
-/// hold and is not itself such a read `:in` it: two single-valued reads
-/// in one free layer bind each other to nothing, a premise that must not
-/// hold binds nothing, and a head that names the layer is what the rule
-/// concludes, not what it reads. Accepted, any of these would leave the
-/// layer to range over every layer the stack holds, one row a layer,
-/// which is the reading of "every layer's value of an unstarred claim"
-/// that is not built (`design/notation-integration.md` §3).
+/// variable no premise produces, whatever order the premises are written
+/// in ([`Error::EveryLayer`]): a read without a star is single-valued,
+/// elected across layers, or the value of the one layer something else
+/// names.
+///
+/// A variable is produced by a fact read in any place but its layer (its
+/// subject, its value, a field), by a formula or a resolver whose inputs
+/// are all produced, and by an equality one side of which is produced or
+/// constant. Nothing else produces one: a read's own `:in`, a starred
+/// read's included, ranges over every layer holding a match; a type
+/// premise, an order or inequality, and an equality between two free
+/// variables only check; a premise that must not hold binds nothing; and
+/// a head that names the layer is what the rule concludes, not what it
+/// reads. Accepted, any of these would leave the layer to range over
+/// every layer the stack holds, one row a layer, which is the reading of
+/// "every layer's value of an unstarred claim" that is not built
+/// (`design/notation-integration.md` §3).
 fn one_layer(
     definition: &Definition,
     functional: &std::collections::BTreeSet<String>,
 ) -> Result<(), Error> {
+    use std::collections::BTreeSet;
     let variables = |form: &Syntax| {
         let mut found = Vec::new();
         form.variables(&mut found);
-        found
+        found.into_iter().collect::<BTreeSet<String>>()
     };
     // The single-valued read `fact` names its layer by.
     let read_in = |fact: &Fact| match (&fact.layer, &fact.the) {
@@ -148,31 +155,53 @@ fn one_layer(
         }
         _ => None,
     };
-    for (at, premise) in definition.when.iter().enumerate() {
+    // What a fact read produces: every variable it names, but its layer.
+    let mut produced: BTreeSet<String> = BTreeSet::new();
+    for premise in &definition.when {
+        if let Premise::Fact(fact) = premise {
+            produced.extend(variables(
+                &Fact {
+                    layer: Syntax::Blank,
+                    ..(**fact).clone()
+                }
+                .form(),
+            ));
+        }
+    }
+    // Then what formulas, resolvers and equalities produce from it, until
+    // nothing more is.
+    loop {
+        let before = produced.len();
+        for premise in &definition.when {
+            match premise {
+                Premise::Formula { input, output, .. }
+                | Premise::Resolver { input, output, .. }
+                    if variables(input).is_subset(&produced) =>
+                {
+                    produced.extend(variables(output));
+                }
+                Premise::Constraint { left, name, right } if name == "=" => {
+                    let (left, right) = (variables(left), variables(right));
+                    if left.is_subset(&produced) || right.is_subset(&produced) {
+                        produced.extend(left);
+                        produced.extend(right);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if produced.len() == before {
+            break;
+        }
+    }
+    for premise in &definition.when {
         let Premise::Fact(fact) = premise else {
             continue;
         };
-        let Some((layer, relation)) = read_in(fact) else {
-            continue;
-        };
-        let bound = definition
-            .when
-            .iter()
-            .enumerate()
-            .filter(|(other, _)| *other != at)
-            .map(|(_, other)| match other {
-                // Another single-valued read in a free layer binds it
-                // only where it names it elsewhere than as its layer.
-                Premise::Fact(other) if read_in(other).is_some() => Fact {
-                    layer: Syntax::Blank,
-                    ..(**other).clone()
-                }
-                .form(),
-                other => other.form(),
-            })
-            .any(|form| variables(&form).contains(&layer));
-        if !bound {
-            return Err(Error::EveryLayer(relation.clone(), layer.clone()));
+        if let Some((layer, relation)) = read_in(fact)
+            && !produced.contains(&layer)
+        {
+            return Err(Error::EveryLayer(relation, layer));
         }
     }
     Ok(())

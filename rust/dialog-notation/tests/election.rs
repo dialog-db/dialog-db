@@ -323,6 +323,45 @@ fn an_unstarred_claim_read_in_a_free_layer_is_refused() -> Result<()> {
     Ok(())
 }
 
+/// Only a premise that produces the layer binds it: a fact read naming it
+/// elsewhere than as its layer, a formula's output, or an equality whose
+/// other side is produced. A type premise, a check-only equality between
+/// two free layers, and a starred read's own `:in` produce nothing: a
+/// starred read in a free layer ranges over every layer holding a match,
+/// so `(?t :todo/tag* _ :in ?layer) (?t :todo/status ?s :in ?layer)`
+/// would read the status of every layer holding a tag, one row a layer,
+/// "every layer's value of an unstarred claim" through a side door. Each
+/// is refused, `Error::EveryLayer`.
+#[dialog_common::test]
+fn only_a_premise_producing_the_layer_binds_it() -> Result<()> {
+    let tags = format!("{STATUS}\n(claim (:todo/tag* text) :app.todo/tag)");
+    for body in [
+        "(entity ?layer) (?t :todo/status ?s :in ?layer)",
+        "(?t :todo/status ?s :in ?layer) (?t :todo/route ?r :in ?other) (?layer = ?other)",
+        "(?t :todo/tag* _ :in ?layer) (?t :todo/status ?s :in ?layer)",
+        "(?t :todo/status ?s :in ?layer) (?t :todo/tag* _ :in ?layer)",
+    ] {
+        let refused = refusal(&format!(
+            "{tags}\n(concept (?t :todo/seen* {{:status ?s}}) {body})"
+        ))?;
+        assert!(
+            matches!(&refused, Some(Error::EveryLayer(relation, _))
+                if relation == "app.todo/status" || relation == "app.todo/route"),
+            "{body}: {refused:?}"
+        );
+    }
+    for body in [
+        "(?t :todo/route ?r) (?layer = ?r) (?t :todo/status ?s :in ?layer)",
+        "(?t :todo/status ?s :in ?layer) (?r = ?layer) (?t :todo/route ?r)",
+    ] {
+        let refused = refusal(&format!(
+            "{tags}\n(concept (?t :todo/seen* {{:status ?s}}) {body})"
+        ))?;
+        assert!(refused.is_none(), "{body}: {refused:?}");
+    }
+    Ok(())
+}
+
 /// Unstarred claim, read `:in ?layer` with the layer bound by another
 /// premise (L8): the one value of that layer, so it is determined by the
 /// subject once the routing read is; the row is the todo's, and a route
