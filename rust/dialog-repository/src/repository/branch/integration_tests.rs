@@ -2886,12 +2886,42 @@ async fn session_of<S: PeerSpace>(peer: &Peer<S>) -> Result<Peer<S, dialog_peer:
         .await?)
 }
 
-/// [`Layered`] over `s3`, its profile opened at `location` on `storage`.
+/// [`Layered`] over `s3`, its profile opened at `location` on `storage`,
+/// the author's rows written in four commits.
 async fn layered<S: PeerSpace>(
     seed: &Seed,
     s3: &S3Address,
     storage: &Storage<S>,
     location: &Location,
+) -> Result<Layered<S>> {
+    layered_in(seed, s3, storage, location, 4).await
+}
+
+/// How many commits [`layered_spread`] writes the author's rows in.
+const SPREAD: usize = 20;
+
+/// [`layered`] with the author's rows written in [`SPREAD`] commits, so
+/// the layer's tree holds that many revision records and they span more
+/// than one leaf: a replica that opens a stack over the layer reads the
+/// leaf where the layer's rule and declaration ranges begin, which in a
+/// layer of a few commits also holds every revision record.
+async fn layered_spread<S: PeerSpace>(
+    seed: &Seed,
+    s3: &S3Address,
+    storage: &Storage<S>,
+    location: &Location,
+) -> Result<Layered<S>> {
+    layered_in(seed, s3, storage, location, SPREAD).await
+}
+
+/// [`Layered`] over `s3`, its profile opened at `location` on `storage`,
+/// the author's four hundred rows written in `commits` commits.
+async fn layered_in<S: PeerSpace>(
+    seed: &Seed,
+    s3: &S3Address,
+    storage: &Storage<S>,
+    location: &Location,
+    commits: usize,
 ) -> Result<Layered<S>> {
     use crate::{LayerDeclaration, LayerType};
     use dialog_corpus::{Changes, Statement as _};
@@ -2927,9 +2957,9 @@ async fn layered<S: PeerSpace>(
         .perform(&operator)
         .await?;
     let author = main.stack().perform(&operator).await?;
-    for round in 0..4 {
+    for round in 0..commits {
         let mut bulk = Changes::new();
-        for at in 0..100 {
+        for at in 0..400 / commits {
             noted(
                 &format!("doc:bulk-{round}-{at}").parse()?,
                 &format!("bulk {round} {at} ").repeat(8),
@@ -3004,17 +3034,22 @@ impl<S: PeerSpace> Layered<S> {
 /// record through that leaf, and fetched it when the replica had never
 /// held it.
 ///
-/// The keys here derive from a seed under which the replica does not
-/// hold that leaf (4 of the first 1000 seeds give that layout, and each
-/// of the 4 fetched), and the test asserts that layout before relying on
-/// it.
+/// A replica holds the leaf where the layer's rule and declaration
+/// ranges begin, since a stack reads both: the rules there run, and a
+/// declaration there is reported as set aside. In a layer of a few
+/// commits that leaf holds every revision record too, so the fixture is
+/// [`layered_spread`], whose records span more leaves. The keys here
+/// derive from a seed under which the replica does not hold the leaf its
+/// record routes to (6 of the first 1000 seeds give that layout over
+/// [`layered_spread`], and none over [`layered`]), and the test asserts
+/// that layout before relying on it.
 #[dialog_common::test]
 async fn it_writes_a_durable_layer_again_from_its_own_blocks(s3: S3Address) -> Result<()> {
-    let seed = Seed::new(415);
+    let seed = Seed::new(3);
     let _entropy = seed.entropy();
     let storage = test_storage().await;
     let location = Location::profile(seed.name("layered"));
-    let layered = layered(&seed, &s3, &storage, &location).await?;
+    let layered = layered_spread(&seed, &s3, &storage, &location).await?;
 
     layered.write("first").await?;
     let layer = layered
@@ -3047,19 +3082,21 @@ async fn it_writes_a_durable_layer_again_from_its_own_blocks(s3: S3Address) -> R
 /// restart, so the fetches counted are those of the open and the write
 /// together: a replica that restarts offline opens its stack and writes.
 ///
-/// The keys here derive from a seed under which the replica, after its
-/// first write, does not hold the leaf a lookup of its layer revision's
-/// record starts at, and the test asserts that layout before relying on
-/// it. A restart reads nothing, so it holds no more after it.
+/// The keys here derive from the seed of
+/// [`it_writes_a_durable_layer_again_from_its_own_blocks`], over its
+/// fixture, under which the replica, after its first write, does not hold
+/// the leaf a lookup of its layer revision's record starts at, and the
+/// test asserts that layout before relying on it. A restart reads
+/// nothing, so it holds no more after it.
 #[dialog_common::test]
 async fn it_writes_a_durable_layer_after_a_restart_from_its_own_blocks(
     s3: S3Address,
 ) -> Result<()> {
-    let seed = Seed::new(415);
+    let seed = Seed::new(3);
     let _entropy = seed.entropy();
     let storage = test_storage().await;
     let location = Location::profile(seed.name("layered"));
-    let before = layered(&seed, &s3, &storage, &location).await?;
+    let before = layered_spread(&seed, &s3, &storage, &location).await?;
     before.write("first").await?;
     let layer = before
         .follower
