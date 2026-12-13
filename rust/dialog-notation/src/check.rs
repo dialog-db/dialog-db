@@ -385,7 +385,8 @@ fn compiled_under(
     if !shaped && let Some(relation) = crate::view::shape::reads(tree, analyzer.shapes()) {
         return Err(Error::Unsupported(format!(
             "{relation} is kept as a shape, its value structured: a select reads it alone, \
-             `(select (?s :rel ?value))`, and no rule reads or writes it yet"
+             whole or by its fields, `(select (?s :rel ?value))`, and no premise of a rule, a \
+             concept or a view reads it yet"
         )));
     }
     for step in &mut steps {

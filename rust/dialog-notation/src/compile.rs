@@ -1855,6 +1855,16 @@ fn shape(
                 };
                 Pattern::Term(typed_member(word, named.map(|named| named.to_string()))?)
             }
+            // What is gathered is a concept's: a read asks for the field
+            // a concept gathers it in.
+            Syntax::Application(..) if matches!(node.applies(), Some("count" | "distinct")) => {
+                return Err(Error::Refused(format!(
+                    "{node} gathers values, which a concept does in a field of its head and a \
+                     read does not: define a concept that gathers them, `(concept (?s \
+                     :domain/name {{:n {node}}}) …)`, and read its field, `(?s :domain/name \
+                     {{:n ?n}})`"
+                )));
+            }
             Syntax::Application(..) => {
                 return Err(Error::Refused(format!(
                     "{node} where a value stands: a list is `[1 2 3]`, and a form as data \
