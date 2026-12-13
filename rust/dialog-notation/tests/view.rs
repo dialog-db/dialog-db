@@ -898,50 +898,73 @@ const SUMMARY: &str = r#"
                  [:h2 ?name]
                  [:p (count ?t) " open"]]))"#;
 
-/// A view that shows a count is refused where it is defined: a count is
-/// no level of the engine's nested fold, and a view is kept by its
-/// levels alone. The refusal names the count and says what to do
-/// instead.
+/// A view that shows a count beside what it reads: the count is a
+/// number of the card's row, `0` for a list with nothing open and `1`
+/// once a to-do is open (`design/views/differential-subscriptions.md`,
+/// §3.6). Until 2026-12-13 it was refused where it was defined, naming a
+/// count in a query of its own; `query` is gone and a view or a concept
+/// counts in its own value.
 #[dialog_common::test]
-fn it_refuses_a_view_that_shows_a_count() {
-    let refused = refusal(&[CONCEPTS], SUMMARY);
-    assert!(
-        matches!(&refused, Error::Unsupported(why)
-            if why.contains("(count ?t)") && why.contains("count it in a query of its own")),
-        "{refused:?}"
-    );
-}
-
-/// What the refusal says to do: the count in a query of its own,
-/// selected beside the view, is kept and answered, `0` for a list with
-/// nothing open and `1` once a to-do is open.
-#[dialog_common::test]
-async fn it_counts_in_a_query_of_its_own() -> Result<()> {
-    const OPEN: &str = r#"
-        (query (list/open ?l is: ?n)
-          (list ?l name: ?name)
-          (todo (distinct ?open) list: ?l state: :open ...)
-          (is ?n (count ?open)))"#;
+async fn it_shows_a_count_in_a_view() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     write(&mut notebook, CONCEPTS).await?;
     write(
         &mut notebook,
-        &format!("{OPEN}\n(assert (list list:home name: \"Home\"))"),
+        &format!("{SUMMARY}\n(assert (list:home :list/name \"Home\"))"),
     )
     .await?;
     let (answers, _) = notebook
-        .submit("(select (list/open list:home is: ?n))")
+        .submit("(select (list:home :list/summary {:html ?card}))")
         .await?;
-    assert_eq!(answers, ["(list/open list:home is: 0)"]);
+    assert_eq!(
+        answers,
+        [r#"(app.list list:home summary: {:html [:article [:h2 "Home"] [:p 0 " open"]]})"#]
+    );
     write(
         &mut notebook,
-        r#"(assert (todo todo:1 list: list:home title: "Buy milk" state: :open))"#,
+        r#"(assert (todo:1 :todo/list list:home :todo/title "Buy milk" :todo/state :open))"#,
     )
     .await?;
     let (answers, _) = notebook
-        .submit("(select (list/open list:home is: ?n))")
+        .submit("(select (list:home :list/summary {:html ?card}))")
         .await?;
-    assert_eq!(answers, ["(list/open list:home is: 1)"]);
+    assert_eq!(
+        answers,
+        [r#"(app.list list:home summary: {:html [:article [:h2 "Home"] [:p 1 " open"]]})"#]
+    );
+    Ok(())
+}
+
+/// What a query of its own counted, a concept counts in a field: `0` for
+/// a list with nothing open and `1` once a to-do is open. Ported from
+/// `it_counts_in_a_query_of_its_own` when `query` went (2026-12-13).
+#[dialog_common::test]
+async fn it_counts_in_a_concepts_field() -> Result<()> {
+    const OPEN: &str = r#"
+        (claim (:list/open {:n any}) :app.list/open)
+        (concept (?l :list/open {:n (count ?open)})
+          (?l :list/name _)
+          (?open :todo/list ?l :todo/state :open))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, CONCEPTS).await?;
+    write(
+        &mut notebook,
+        &format!("{OPEN}\n(assert (list:home :list/name \"Home\"))"),
+    )
+    .await?;
+    let (answers, _) = notebook
+        .submit("(select (list:home :list/open {:n ?n}))")
+        .await?;
+    assert_eq!(answers, ["(app.list list:home open: {:n 0})"]);
+    write(
+        &mut notebook,
+        r#"(assert (todo:1 :todo/list list:home :todo/title "Buy milk" :todo/state :open))"#,
+    )
+    .await?;
+    let (answers, _) = notebook
+        .submit("(select (list:home :list/open {:n ?n}))")
+        .await?;
+    assert_eq!(answers, ["(app.list list:home open: {:n 1})"]);
     Ok(())
 }
 

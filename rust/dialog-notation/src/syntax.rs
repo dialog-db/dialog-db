@@ -1224,7 +1224,22 @@ impl Syntax {
     pub fn form(&self) -> Form {
         match self {
             // A spread of rows as the check reads it is written as the
-            // spread it was, `[... {?at ROW}]` where it stands alone.
+            // spread it was, `[... {?at ROW}]` where it stands alone, and
+            // a gathering as it was written, `(distinct ?x)`.
+            Syntax::Application(_, operand)
+                if crate::view::shape::spread::Gather::of(self).is_some() =>
+            {
+                let word = crate::view::shape::spread::Gather::of(self)
+                    .map_or("", crate::view::shape::spread::Gather::word);
+                Form::Application(
+                    Box::new(Form::symbol(word)),
+                    operand
+                        .items
+                        .iter()
+                        .map(|item| Part::Bare(item.form()))
+                        .collect(),
+                )
+            }
             Syntax::Application(..) if crate::view::shape::spread::is_rows(self) => {
                 Form::Vector(spread_forms(self))
             }
@@ -1275,9 +1290,13 @@ impl Syntax {
             Syntax::Tuple(items) => Form::Vector(
                 items
                     .iter()
-                    .flat_map(|item| match crate::view::shape::spread::is_rows(item) {
-                        true => spread_forms(item),
-                        false => vec![item.form()],
+                    .flat_map(|item| {
+                        match crate::view::shape::spread::is_rows(item)
+                            && crate::view::shape::spread::Gather::of(item).is_none()
+                        {
+                            true => spread_forms(item),
+                            false => vec![item.form()],
+                        }
                     })
                     .collect(),
             ),

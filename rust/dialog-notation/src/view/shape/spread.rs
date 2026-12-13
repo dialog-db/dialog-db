@@ -31,14 +31,88 @@ use super::ShapeError;
 /// The operator of a repeat node: a name no text reads as.
 pub(crate) const ROWS: &str = "spread ...";
 
+/// What a field gathers of the rows of its own level, written `(distinct
+/// ?x)` or `(count ?x)` where a value stands
+/// (`design/views/differential-subscriptions.md`, §3.6): the set of the
+/// values `?x` takes across the rows, or how many there are. Its rows
+/// are a level, as a spread's are, and none is placed: the value of the
+/// field is one value of the row above, replaced whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gather {
+    /// `(distinct ?x)`: the set of the values, `#{}` for none.
+    Distinct,
+    /// `(count ?x)`: how many distinct values, 0 for none.
+    Count,
+}
+
+impl Gather {
+    /// The word an author writes it with.
+    pub fn word(self) -> &'static str {
+        match self {
+            Gather::Distinct => "distinct",
+            Gather::Count => "count",
+        }
+    }
+
+    /// The operator of its node: a name no text reads as.
+    fn operator(self) -> &'static str {
+        match self {
+            Gather::Distinct => "gather distinct",
+            Gather::Count => "gather count",
+        }
+    }
+
+    /// The gathering `tree` is the node of, where it is one.
+    pub(crate) fn of(tree: &Syntax) -> Option<Self> {
+        let Syntax::Application(operator, _) = tree else {
+            return None;
+        };
+        let Syntax::Reference(name) = &**operator else {
+            return None;
+        };
+        [Gather::Distinct, Gather::Count]
+            .into_iter()
+            .find(|gather| gather.operator() == name)
+    }
+
+    /// The node of `(word ?x)` written where a value stands, where `tree`
+    /// is one.
+    fn written(tree: &Syntax) -> Option<Syntax> {
+        let Syntax::Application(operator, operand) = tree else {
+            return None;
+        };
+        let gather = match &**operator {
+            Syntax::Reference(word) if word == "distinct" => Gather::Distinct,
+            Syntax::Reference(word) if word == "count" => Gather::Count,
+            _ => return None,
+        };
+        match (operand.items.as_slice(), operand.terms.is_empty()) {
+            ([Syntax::Variable(_)], true) => Some(Syntax::Application(
+                Box::new(Syntax::Reference(gather.operator().into())),
+                operand.clone(),
+            )),
+            _ => None,
+        }
+    }
+
+    /// The name of the hole of the row above that holds what it gathers
+    /// of `of`: the gathering as written, which no variable is named.
+    pub fn hole(self, of: &str) -> String {
+        format!("({} ?{of})", self.word())
+    }
+}
+
 /// Whether `tree` is `...`.
 fn dots(tree: &Syntax) -> bool {
     matches!(tree, Syntax::Reference(name) if name == crate::pattern::REST)
 }
 
-/// Whether `tree` is the operator of a repeat node.
+/// Whether `tree` is the operator of a repeat node, a spread's or a
+/// gathering's.
 fn rows(tree: &Syntax) -> bool {
-    matches!(tree, Syntax::Reference(name) if name == ROWS)
+    matches!(tree, Syntax::Reference(name) if name == ROWS
+        || name == Gather::Distinct.operator()
+        || name == Gather::Count.operator())
 }
 
 /// Whether `tree` is a repeat node.
@@ -92,8 +166,11 @@ fn node(next: &Syntax) -> Option<Syntax> {
 }
 
 /// The spread a repeat node is, as an author writes it: `... {?at ROW}`
-/// or `... #{ROW}`.
+/// or `... #{ROW}`, or the gathering, `(distinct ?x)`.
 pub(crate) fn said(tree: &Syntax) -> String {
+    if let (Some(gather), Some((row, _))) = (Gather::of(tree), parts(tree)) {
+        return format!("({} {row})", gather.word());
+    }
     match parts(tree) {
         Some((row, Some(key))) => format!("... {{?{key} {row}}}"),
         Some((row, None)) => format!("... #{{{row}}}"),
@@ -108,7 +185,10 @@ pub(crate) fn said(tree: &Syntax) -> String {
 /// alone is that spread's vector. A repeat written `(... ROW)`, the
 /// retired spelling, is refused here, `ShapeError::Malformed`, and so is
 /// `...` followed by a map that is no spread of rows: one of several
-/// entries, or of one under a key that is no variable.
+/// entries, or of one under a key that is no variable. A gathering,
+/// `(distinct ?x)` or `(count ?x)`, where a value stands, a field's value
+/// or a tuple's part, is read as its node ([`Gather`]); a fact's whole
+/// value, `:is (count ?t)`, is not a field and stays as it is.
 pub(crate) fn collapsed(tree: &Syntax) -> Result<Syntax, ShapeError> {
     Ok(match tree {
         _ if retired(tree) => return Err(ShapeError::Malformed(tree.to_string())),
@@ -129,7 +209,10 @@ pub(crate) fn collapsed(tree: &Syntax) -> Result<Syntax, ShapeError> {
                     at += 2;
                     continue;
                 }
-                kept.push(collapsed(item)?);
+                kept.push(match Gather::written(item) {
+                    Some(gathered) => gathered,
+                    None => collapsed(item)?,
+                });
                 at += 1;
             }
             Syntax::Tuple(kept)
@@ -137,7 +220,18 @@ pub(crate) fn collapsed(tree: &Syntax) -> Result<Syntax, ShapeError> {
         Syntax::Map(entries) => Syntax::Map(
             entries
                 .iter()
-                .map(|(key, value)| Ok((key.clone(), collapsed(value)?)))
+                .map(|(key, value)| {
+                    // A fact's whole value, `:is (count ?t)`, is the
+                    // fold of a rule's head (`select.rs`), not a field.
+                    let whole = matches!(key, Syntax::Reference(name) if name == "is");
+                    Ok((
+                        key.clone(),
+                        match Gather::written(value).filter(|_| !whole) {
+                            Some(gathered) => gathered,
+                            None => collapsed(value)?,
+                        },
+                    ))
+                })
                 .collect::<Result<_, ShapeError>>()?,
         ),
         Syntax::Application(operator, operand) => Syntax::Application(

@@ -162,6 +162,7 @@ fn it_places_the_paged_list_as_one_chain_of_two_levels() -> Result<()> {
             parent: None,
             shared: 0,
             order,
+            gathered: None,
         },
     ] = places.chains()
     else {

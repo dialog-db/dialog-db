@@ -589,9 +589,12 @@ const SCORES: &str = r#"
 /// and a repeat. Each runs in each head: the `(max ?x)` concept read in
 /// a rule's head and in a view's, the `(max ?x)` read in a rule's
 /// premises and a view's, and a repeat in a concept's, a rule's and a
-/// view's. `(min ?x)` is named beside `(max ?x)`; `(distinct ?x)`,
-/// `(count ?x)` and `(list ?x by: ?k)` are not accepted in any of these
-/// heads, so the message does not name them. A spread is named as each
+/// view's. `(min ?x)` is named beside `(max ?x)`. What the values gather
+/// into is named too, and accepted where the message is raised: their
+/// count, `(count ?x)`, in every head, and their set, `(distinct ?x)`,
+/// in every head but markup, where a set is refused,
+/// `ShapeError::Unspread`; `(list ?x by: ?k)` is not accepted in any of
+/// these heads, so the message does not name it. A spread is named as each
 /// place takes it, and each is accepted where the message is raised:
 /// in markup an element a row, `[:ul ... #{[:li ?x]}]` (a spread of the
 /// bare value there is refused, `ShapeError::Unelemented`), and
@@ -635,12 +638,36 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
                 "{elsewhere}: {refused:?}"
             );
         }
-        for unbuilt in ["(distinct ", "(count ", "(list "] {
-            assert!(
-                !message.contains(unbuilt),
-                "{head}: does not name {unbuilt}: {message}"
-            );
+        // What the values gather into is named, and accepted where the
+        // message is raised: the count anywhere, the set outside markup;
+        // in markup a set is refused, `ShapeError::Unspread`, naming the
+        // spread and the count.
+        for named in ["(count ?x)", "(distinct ?x)"] {
+            assert!(message.contains(named), "{head}: names {named}: {message}");
         }
+        let gathered = |word: &str| match head.contains(":html") {
+            true => head.replace("[:p ?x]", &format!("[:p ({word} ?x)]")),
+            false => head.replace("?x})", &format!("({word} ?x)}})")),
+        };
+        assert_eq!(
+            refusal(&format!("{SCORES}\n{}", gathered("count")))?,
+            None,
+            "{}",
+            gathered("count")
+        );
+        let set = refusal(&format!("{SCORES}\n{}", gathered("distinct")))?;
+        match head.contains(":html") {
+            true => assert!(
+                matches!(&set, Some(Error::Shape(ShapeError::Unspread(said))) if said == "(distinct ?x)"),
+                "{}: {set:?}",
+                gathered("distinct")
+            ),
+            false => assert_eq!(set, None, "{}", gathered("distinct")),
+        }
+        assert!(
+            !message.contains("(list "),
+            "{head}: does not name (list: {message}"
+        );
     }
 
     let replica = Replica::open(&format!(
@@ -1304,5 +1331,215 @@ async fn a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_fails_whe
         polled.as_ref().is_err_and(unordered),
         "accepted at check, the subscription fails at its poll: {polled:?}"
     );
+    Ok(())
+}
+
+/// A board's scores gathered in a concept's field
+/// (`design/views/differential-subscriptions.md`, §3.6): their set,
+/// `(distinct ?x)`, `#{}` for a board with none, and how many there are,
+/// `(count ?x)`, 0 for none; a board with no score is still an answer.
+/// The select answers what a subscription's edits fold to, before and
+/// after a score is added and one taken away, and each change is a `set`
+/// of each field, whole: what is gathered is no row of the value.
+#[dialog_common::test]
+async fn it_gathers_a_set_and_a_count_of_a_field_in_a_concepts_head() -> Result<()> {
+    let mut replica = Replica::open(&format!(
+        "{SCORES}
+(claim (:board/scores {{:all any :n any}}) :app.board/scores)
+(assert (b:2 :board/name \"Away\"))
+(concept (?b :board/scores {{:all (distinct ?x) :n (count ?x)}})
+  (?b :board/name _) (?b :board/score* ?x))"
+    ))
+    .await?;
+    assert_eq!(
+        replica.rows("(select (?b :board/scores ?v))").await?,
+        [
+            "(app.board b:1 scores: {:all #{1 3} :n 2})",
+            "(app.board b:2 scores: {:all #{} :n 0})"
+        ]
+    );
+    let mut watched = replica.watch("(select (b:1 :board/scores ?v))")?;
+    watched.poll(&replica).await?;
+    assert_eq!(watched.value(), "{:all #{1 3} :n 2}");
+    let steps = [
+        (
+            "(assert (b:1 :board/score* 7))",
+            "{:all #{1 3 7} :n 3}",
+            ["(set [:all] #{1 3 7})", "(set [:n] 3)"],
+        ),
+        (
+            "(retract (b:1 :board/score* 1))",
+            "{:all #{3 7} :n 2}",
+            ["(set [:all] #{3 7})", "(set [:n] 2)"],
+        ),
+    ];
+    for (write, value, sets) in steps {
+        replica.write(write).await?;
+        let edits = watched.poll(&replica).await?;
+        assert!(set_in_place(&edits), "{write}: {edits:?}");
+        let said: Vec<String> = edits
+            .iter()
+            .flat_map(|edit| watched.subscription.shaped.said(edit))
+            .collect();
+        assert_eq!(said, sets, "{write}: one set of each field");
+        assert_eq!(watched.value(), value, "{write}");
+        assert_eq!(
+            replica.rows("(select (b:1 :board/scores ?v))").await?,
+            [format!("(app.board b:1 scores: {value})")],
+            "{write}: the select answers what the edits fold to"
+        );
+    }
+    Ok(())
+}
+
+/// What a concept gathers in a field is read as any field is: by a rule
+/// whose value places it, and by a view showing the count beside its
+/// rows, `[:div [:p ?n] [:ul ... #{[:li ?x]}]]`, where adding a score is
+/// one `add` of its row and one `set` of the count
+/// (`design/views/differential-subscriptions.md`, §3.6). A set placed in
+/// markup, by the view's own `(distinct ?x)` or through the concept's
+/// field, is refused at the check, `ShapeError::Unspread`: markup draws
+/// no set as text.
+#[dialog_common::test]
+async fn it_reads_what_a_concept_gathers_in_a_rule_and_a_view() -> Result<()> {
+    const GATHERED: &str = r#"
+(claim (:board/scores {:all any :n any}) :app.board/scores)
+(claim (:board/all {:all any}) :app.board/all)
+(claim (:board/counted {:html any}) :app.board/counted)
+(concept (?b :board/scores {:all (distinct ?x) :n (count ?x)})
+  (?b :board/name _) (?b :board/score* ?x))"#;
+    let mut replica = Replica::open(&format!(
+        "{SCORES}
+{GATHERED}
+(assert (b:2 :board/name \"Away\"))
+(rule (?b :board/all {{:all ?s}}) (?b :board/scores {{:all ?s :n _}}))
+(view (?b :board/counted {{:html [:div [:p ?n] [:ul ... #{{[:li ?x]}}]]}})
+  (?b :board/scores {{:all _ :n ?n}}) (?b :board/score* ?x))"
+    ))
+    .await?;
+    assert_eq!(
+        replica.rows("(select (?b :board/all ?v))").await?,
+        [
+            "(app.board b:1 all: {:all #{1 3}})",
+            "(app.board b:2 all: {:all #{}})"
+        ]
+    );
+    let mut page = replica.watch("(select (b:1 :board/counted ?v))")?;
+    page.poll(&replica).await?;
+    assert_eq!(page.value(), "{:html [:div [:p 2] [:ul [:li 1] [:li 3]]]}");
+    replica.write("(assert (b:1 :board/score* 7))").await?;
+    let edits = page.poll(&replica).await?;
+    let said: Vec<String> = edits
+        .iter()
+        .flat_map(|edit| page.subscription.shaped.said(edit))
+        .collect();
+    assert_eq!(
+        said.len(),
+        2,
+        "one add of the row and one set of the count: {said:?}"
+    );
+    assert!(
+        said[0].starts_with("(add ") && said[1].starts_with("(set "),
+        "{said:?}"
+    );
+    assert_eq!(
+        page.value(),
+        "{:html [:div [:p 3] [:ul [:li 1] [:li 3] [:li 7]]]}"
+    );
+    assert_eq!(
+        replica.rows("(select (b:1 :board/counted ?v))").await?,
+        [format!("(app.board b:1 counted: {})", page.value())]
+    );
+
+    for markup in [
+        "(view (?b :board/set {:html [:p (distinct ?x)]}) (?b :board/name _) (?b :board/score* ?x))",
+        "(view (?b :board/set {:html [:p ?s]}) (?b :board/scores {:all ?s :n _}))",
+    ] {
+        let refused = refusal(&format!(
+            "{SCORES}\n{GATHERED}\n(claim (:board/set {{:html any}}) :app.board/set)\n{markup}"
+        ))?;
+        assert!(
+            matches!(&refused, Some(Error::Shape(ShapeError::Unspread(_)))),
+            "{markup}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A concept asked with some fields given and others asked
+/// (`track-concept.md` C10, the maintainer 2026-12-13: "I expect to be
+/// able to parametrize concept queries"): the premises bind every field,
+/// and the asker narrows. Asked by a select, with the subject given or
+/// not, with every field given (the subject or nothing), by another
+/// concept's premise, by a view under subscription (a row enters and
+/// leaves as its field starts and stops matching), and on a field that
+/// gathers, `{:n 2}` of a `(count ?x)`.
+#[dialog_common::test]
+async fn it_answers_a_concept_asked_with_fields_given() -> Result<()> {
+    let mut replica = Replica::open(&format!(
+        "{SCORES}
+(claim (:todo/title text) :app.todo/title)
+(claim (:todo/status [:todo :done]) :app.todo/status)
+(claim (:todo/open {{:title text}}) :app.todo/open)
+(claim (:todo/rows {{:html any}}) :app.todo/rows)
+(claim (:board/scores {{:all any :n any}}) :app.board/scores)
+(concept (?t :todo/item {{:status ?s :title ?title}}) (?t :todo/title ?title) (?t :todo/status ?s))
+(concept (?t :todo/open {{:title ?x}}) (?t :todo/item {{:status :todo :title ?x}}))
+(view (?b :todo/rows {{:html [:ul ... #{{[:li ?x]}}]}})
+  (?b :board/name _) (?t :todo/item {{:status :todo :title ?x}}))
+(concept (?b :board/scores {{:all (distinct ?x) :n (count ?x)}})
+  (?b :board/name _) (?b :board/score* ?x))
+(assert (t:1 :todo/title \"a\" :todo/status :todo))
+(assert (t:2 :todo/title \"b\" :todo/status :done))"
+    ))
+    .await?;
+    let a = r#"(concept.todo t:1 item: {:status :todo :title "a"})"#;
+    for (select, answers) in [
+        (
+            "(select (?todo :todo/item {:status :todo :title ?t}))",
+            vec![a],
+        ),
+        ("(select (t:1 :todo/item {:status ?s :title ?t}))", vec![a]),
+        (
+            r#"(select (?todo :todo/item {:status :todo :title "a"}))"#,
+            vec![a],
+        ),
+        (
+            r#"(select (t:1 :todo/item {:status :todo :title "a"}))"#,
+            vec![a],
+        ),
+        (
+            r#"(select (t:2 :todo/item {:status :todo :title "b"}))"#,
+            vec![],
+        ),
+        (
+            "(select (?t :todo/open ?v))",
+            vec![r#"(app.todo t:1 open: {:title "a"})"#],
+        ),
+        (
+            "(select (?b :board/scores {:all ?a :n 2}))",
+            vec!["(app.board b:1 scores: {:all #{1 3} :n 2})"],
+        ),
+        ("(select (?b :board/scores {:all ?a :n 5}))", vec![]),
+    ] {
+        assert_eq!(replica.rows(select).await?, answers, "{select}");
+    }
+    let mut rows = replica.watch("(select (b:1 :todo/rows ?v))")?;
+    rows.poll(&replica).await?;
+    assert_eq!(rows.value(), r#"{:html [:ul [:li "a"]]}"#);
+    for (write, value) in [
+        (
+            "(assert (t:2 :todo/status :todo))",
+            r#"{:html [:ul [:li "a"] [:li "b"]]}"#,
+        ),
+        (
+            "(assert (t:1 :todo/status :done))",
+            r#"{:html [:ul [:li "b"]]}"#,
+        ),
+    ] {
+        replica.write(write).await?;
+        rows.poll(&replica).await?;
+        assert_eq!(rows.value(), value, "{write}");
+    }
     Ok(())
 }
