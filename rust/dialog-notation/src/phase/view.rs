@@ -73,6 +73,14 @@ pub(crate) fn shaped(tree: &Syntax) -> Result<Option<Syntax>, Refusal> {
     let Some(head) = items.first() else {
         return Ok(None);
     };
+    if let Some((_, relation, _)) = fact_parts(head)
+        && relation.to_string().ends_with('*')
+    {
+        return Err((
+            vec![Segment::Item(0)],
+            Error::StarredView(relation.to_string()),
+        ));
+    }
     // The attributes written after the head, each a key and its value.
     let mut from = 1;
     while from + 1 < items.len() && !matches!(items[from], Syntax::Application(..)) {

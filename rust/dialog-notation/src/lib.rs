@@ -346,6 +346,8 @@ impl Error {
             Error::Shape(refused) => Error::Shape(refused.said(say)),
             // The command, its field and the variable are shown as written.
             Error::Unfilled(a, b, c, d) => Error::Unfilled(a, b, c, d),
+            Error::EveryLayer(relation, layer) => Error::EveryLayer(relation, layer),
+            Error::StarredView(relation) => Error::StarredView(relation),
             // A reserved name is what the document or the tree wrote,
             // and is shown as it wrote it.
             Error::Reserved(a) => Error::Reserved(a),
@@ -528,6 +530,24 @@ pub enum Error {
          the attribute its facts are kept under is written without it, `:app.todo/tag`"
     )]
     Starred(String),
+    /// A view whose head's relation is starred: a page is one tree a
+    /// subject, so a view's relation holds one. A tree a subject holds
+    /// several of is a concept or a rule whose head holds the tree.
+    #[error(
+        "{0} is starred, and a view's relation holds one page a subject: name it without the \
+         star, or write a concept or a rule whose head holds the tree, which holds every one"
+    )]
+    StarredView(String),
+    /// A read of a relation holding one value a subject `:in` a layer
+    /// variable nothing else binds: the relation and the variable. A read
+    /// without a star is single-valued, elected across layers or read in
+    /// the one layer another premise or the caller binds.
+    #[error(
+        "{0} holds one value a subject, and its read `:in ?{1}` names a layer nothing else \
+         binds: read it bare for the value elected across layers, bind ?{1} by another premise \
+         to read that layer's, or read a relation that holds many for every layer's value"
+    )]
+    EveryLayer(String, String),
     /// A claim that says its layer twice, in its head and after it, as
     /// two layers: the claim, and the two.
     #[error("{0} says `:in {1}` in its head and `:in {2}` after it: say its layer once")]

@@ -130,42 +130,30 @@ const LAYERED: &str = r#"
 (claim (:todo/title text) :app.todo/title)
 (claim (:todo/view {:html any}) :app.todo/view)"#;
 
-/// A cardinality-one read `:in` a layer a variable names elects one value
-/// a layer, not one a subject: a root that shows it is refused.
+/// A cardinality-one read `:in` a layer a variable nothing else binds is
+/// refused, at a root as in a repeat: a read without a star is
+/// single-valued (`election.rs`,
+/// `an_unstarred_claim_read_in_a_free_layer_is_refused`).
 #[dialog_common::test]
-fn it_refuses_a_root_showing_a_read_in_a_layer_it_does_not_fix() -> Result<()> {
-    let (refused, steps) = refusal(&format!(
-        "{LAYERED}
-(rule (?t :todo/view {{:html [:p ?title]}})
-  (?t :todo/title ?title :in ?layer))"
-    ))?;
-    assert!(
-        matches!(&refused, Some(Error::Shape(ShapeError::Undetermined(hole))) if hole == "title"),
-        "{refused:?}"
-    );
-    assert_eq!(steps, 0, "nothing is kept");
-    Ok(())
-}
-
-/// In a repeat, such a read is told apart by the todo and the layer: one
-/// row a layer that holds a title, its title one value of the two, set in
-/// place when it changes.
-#[dialog_common::test]
-fn it_tells_rows_apart_by_a_read_in_a_layer_it_does_not_fix() -> Result<()> {
-    let shaped = shaped(
-        &format!(
-            "{LAYERED}
-(claim (:list/todo* entity) :app.list/todo)
+fn it_refuses_a_read_in_a_layer_nothing_binds() -> Result<()> {
+    for rule in [
+        "(rule (?t :todo/view {:html [:p ?title]})
+  (?t :todo/title ?title :in ?layer))",
+        "(claim (:list/todo* entity) :app.list/todo)
 (claim (:list/view any) :app.list/view)
 (claim (:list/name text) :app.list/name)
-(rule (?l :list/view {{:titles (... {{:title ?title}})}})
+(rule (?l :list/view {:titles (... {:title ?title})})
   (?l :list/name _)
   (?l :list/todo* ?t)
-  (?t :todo/title ?title :in ?layer))"
-        ),
-        "list/view",
-    )?;
-    assert_eq!(shaped.parts[1].identity, ["t", "layer"]);
+  (?t :todo/title ?title :in ?layer))",
+    ] {
+        let (refused, steps) = refusal(&format!("{LAYERED}\n{rule}"))?;
+        assert!(
+            matches!(&refused, Some(Error::EveryLayer(_, layer)) if layer == "layer"),
+            "{refused:?}"
+        );
+        assert_eq!(steps, 0, "nothing is kept");
+    }
     Ok(())
 }
 
@@ -402,6 +390,30 @@ fn it_refuses_a_ranked_sentinel_it_does_not_elect_by() -> Result<()> {
   (?d :doc/local-card {:state ?state :title ?t}))",
     )?;
     assert!(matches!(&refused, Some(Error::Refused(_))), "{refused:?}");
+    assert_eq!(steps, 0, "nothing is kept");
+    Ok(())
+}
+
+/// No implicit winner within one definition, for any rule head, not only
+/// a view's (the maintainer, 2026-12-13): a concept of one value a board
+/// that sums one of its many scores would give one board several
+/// candidates, and is refused at the check, naming the remedies.
+#[dialog_common::test]
+fn it_refuses_a_concept_head_one_definition_gives_several_candidates() -> Result<()> {
+    let (refused, steps) = refusal(&format!(
+        "{SCORES}
+(concept (?b :app.board/total {{:sum ?s}})
+  (?b :board/score* ?x)
+  ({{:of ?x :with 1}} math/sum ?s))"
+    ))?;
+    assert!(
+        matches!(&refused, Some(Error::Shape(ShapeError::Undetermined(hole))) if hole == "s"),
+        "{refused:?}"
+    );
+    assert!(
+        refused.is_some_and(|error| error.to_string().contains("(max ?s)")),
+        "the refusal names an election"
+    );
     assert_eq!(steps, 0, "nothing is kept");
     Ok(())
 }

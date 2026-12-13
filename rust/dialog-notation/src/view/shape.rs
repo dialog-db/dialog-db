@@ -125,8 +125,9 @@ pub enum ShapeError {
     /// A value the root shows that its subject does not determine: one
     /// subject would have several.
     #[error(
-        "the value is one of each subject, and shows ?{0}, which its subject does not determine: \
-         read it of a relation that holds one value a subject, or show it in a repeat, one row \
+        "the relation holds one value a subject, and ?{0} can take several for one subject: \
+         elect one in the head, `(max ?{0})` or `(min ?{0})`, gather them, `(distinct ?{0})`, \
+         read ?{0} of a relation that holds one value a subject, or show it in a repeat, a row \
          of each"
     )]
     Undetermined(String),
@@ -1305,6 +1306,54 @@ fn determined(
         if fixed.len() == before {
             return fixed;
         }
+    }
+}
+
+/// The first variable of `value`, the head value of a rule of a relation
+/// holding one value a subject `subject`, that `premises` do not
+/// determine from the subject: one definition would give one subject
+/// several candidates for it. A head that elects, `(max ?rank)` or
+/// `(min ?rank)`, picks one whole candidate itself, and has none; an
+/// aggregate gathers what it holds into one value.
+pub(crate) fn undetermined(
+    subject: &Syntax,
+    value: &Syntax,
+    premises: &[Syntax],
+    functional: &dyn Fn(&str) -> bool,
+) -> Option<String> {
+    if elects(value) {
+        return None;
+    }
+    let fixed: BTreeSet<String> = names(subject).into_iter().collect();
+    let fixed = determined(&fixed, premises, functional);
+    let mut shown = Vec::new();
+    bare(value, &mut shown);
+    shown.into_iter().find(|name| !fixed.contains(name))
+}
+
+/// The variables of `tree` outside any application: an aggregate,
+/// `(count ?todo)`, `(list ?title by: ?k)`, gathers its variables into
+/// one value a subject.
+fn bare(tree: &Syntax, into: &mut Vec<String>) {
+    match tree {
+        Syntax::Variable(name) => into.push(name.clone()),
+        Syntax::Map(entries) => entries.iter().for_each(|(_, value)| bare(value, into)),
+        Syntax::Tuple(items) => items.iter().for_each(|item| bare(item, into)),
+        _ => {}
+    }
+}
+
+/// Whether `tree` holds an election, `(max ?x)` or `(min ?x)`.
+fn elects(tree: &Syntax) -> bool {
+    match tree {
+        Syntax::Application(operator, operand) => {
+            matches!(&**operator, Syntax::Reference(word) if word == "max" || word == "min")
+                || operand.items.iter().any(elects)
+                || operand.terms.values().any(elects)
+        }
+        Syntax::Map(entries) => entries.iter().any(|(_, value)| elects(value)),
+        Syntax::Tuple(items) => items.iter().any(elects),
+        _ => false,
     }
 }
 

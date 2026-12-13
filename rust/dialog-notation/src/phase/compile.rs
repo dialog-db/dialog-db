@@ -87,6 +87,7 @@ pub(crate) fn compile_with(
         _ => None,
     };
     let name = definition.key("name").cloned();
+    one_layer(definition, functional)?;
     if let Some(shaped) = shaped(definition, shapes, functional)? {
         return Ok(Compiled {
             steps: vec![Step::Shaped(Box::new(shaped))],
@@ -108,12 +109,91 @@ pub(crate) fn compile_with(
              markup there as it is expanded"
         )));
     }
+    singular(definition, functional)?;
     let steps = rules(&sent(definition)?, description.as_deref())?;
     Ok(Compiled {
         steps,
         name,
         description,
     })
+}
+
+/// Refuse a read of a relation holding one value a subject `:in` a layer
+/// variable no other premise and no head binds, whatever order the
+/// premises are written in ([`Error::EveryLayer`]): a read without a star
+/// is single-valued, elected across layers, or the value of the one layer
+/// something else names.
+fn one_layer(
+    definition: &Definition,
+    functional: &std::collections::BTreeSet<String>,
+) -> Result<(), Error> {
+    let variables = |form: &Syntax| {
+        let mut found = Vec::new();
+        form.variables(&mut found);
+        found
+    };
+    for (at, premise) in definition.when.iter().enumerate() {
+        let Premise::Fact(fact) = premise else {
+            continue;
+        };
+        let (Syntax::Variable(layer), The::Attribute(relation)) = (&fact.layer, &fact.the) else {
+            continue;
+        };
+        if fact.selector != Selector::One && !functional.contains(relation) {
+            continue;
+        }
+        let bound = definition
+            .when
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != at)
+            .map(|(_, other)| other.form())
+            .chain(definition.unless.iter().map(Premise::form))
+            .chain(definition.assert.iter().map(Fact::form))
+            .chain(definition.retract.iter().map(Fact::form))
+            .any(|form| variables(&form).contains(layer));
+        if !bound {
+            return Err(Error::EveryLayer(relation.clone(), layer.clone()));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse a deduction of a relation holding one value a subject whose
+/// one definition would give a subject several candidates: a head field
+/// its premises do not determine from the subject is
+/// [`ShapeError::Undetermined`](crate::view::shape::ShapeError), as it is
+/// for a view, which is such a rule. Its candidates would be several
+/// winners of one definition, where the author meant one: an election or
+/// an aggregate in the head says which.
+fn singular(
+    definition: &Definition,
+    functional: &std::collections::BTreeSet<String>,
+) -> Result<(), Error> {
+    if definition.kind != Kind::Deduce {
+        return Ok(());
+    }
+    let mut keys = Keys::default();
+    let mut premises = Vec::new();
+    for premise in &definition.when {
+        premises.push(match premise {
+            Premise::Fact(fact) => engine_read(&keys.apart(fact))?,
+            other => engine_premise(other)?,
+        });
+    }
+    for fact in &definition.assert {
+        if fact.selector != Selector::One {
+            continue;
+        }
+        if let Some(hole) =
+            crate::view::shape::undetermined(&fact.of, &fact.is, &premises, &|relation| {
+                functional.contains(relation)
+            })
+        {
+            return Err(crate::view::shape::ShapeError::Undetermined(hole).into());
+        }
+    }
+    Ok(())
 }
 
 /// The steps the primitive form `form` compiles to, its `description:`

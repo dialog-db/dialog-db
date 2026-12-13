@@ -260,40 +260,41 @@ async fn an_unstarred_claim_read_bare_elects_one_value_across_layers() -> Result
     Ok(())
 }
 
-/// Unstarred claim, read `:in ?layer` with the layer free: one value a
-/// subject and layer, so one row a layer that holds one, the layer part
-/// of the row's identity; a status changed in a layer is a `set` of that
-/// layer's row.
+/// Unstarred claim, read `:in ?layer` with the layer free: refused at the
+/// check, whatever order the premises are written in, since a read
+/// without a star is single-valued (the maintainer, 2026-12-13). Bound by
+/// another premise, written before or after it, the read is accepted. A
+/// starred read of the unstarred claim, for every layer's value, does not
+/// exist: the star belongs to the relation's declaration, and a read of
+/// `:todo/status*` is refused as misnamed, `Error::Misnamed`.
 #[dialog_common::test]
-async fn an_unstarred_claim_read_in_a_free_layer_elects_one_value_a_layer() -> Result<()> {
-    let mut replica = Replica::open(&format!(
-        "{STATUS}
-(rule (?b :board/view {{:name ?n :todos (... {{:status ?s}})}})
-  (?b :board/name ?n)
-  (?b :board/todo* ?t)
-  (?t :todo/status ?s :in ?layer))"
-    ))
-    .await?;
-    replica
-        .write(r#"(assert (t:1 :todo/status "todo" :in memory:a))"#)
-        .await?;
-    replica
-        .write(r#"(assert (t:1 :todo/status "done" :in memory:b))"#)
-        .await?;
-    let rows = replica
-        .rows("(select (?t :todo/status ?s :in ?layer))")
-        .await?;
-    assert_eq!(rows.len(), 2, "one row a layer: {rows:?}");
-    assert!(rows.iter().any(|row| row.contains("\"todo\"")), "{rows:?}");
-    assert!(rows.iter().any(|row| row.contains("\"done\"")), "{rows:?}");
-    let mut watched = replica.watch("(select (b:1 :board/view ?v))")?;
-    assert_eq!(watched.identity(), ["t", "layer"]);
-    watched.poll(&replica).await?;
-    replica
-        .write(r#"(assert (t:1 :todo/status "later" :in memory:a))"#)
-        .await?;
-    let edits = watched.poll(&replica).await?;
-    assert!(set_in_place(&edits), "{edits:?}");
+fn an_unstarred_claim_read_in_a_free_layer_is_refused() -> Result<()> {
+    for body in [
+        "(?b :board/todo* ?t) (?t :todo/status ?s :in ?layer)",
+        "(?t :todo/status ?s :in ?layer) (?b :board/todo* ?t)",
+    ] {
+        let refused = refusal(&format!(
+            "{STATUS}\n(rule (?b :board/view {{:name ?n :todos (... {{:status ?s}})}}) (?b :board/name ?n) {body})"
+        ))?;
+        assert!(
+            matches!(&refused, Some(Error::EveryLayer(relation, layer))
+                if relation == "app.todo/status" && layer == "layer"),
+            "{body}: {refused:?}"
+        );
+    }
+    for body in [
+        "(?t :todo/route ?layer) (?t :todo/status ?s :in ?layer)",
+        "(?t :todo/status ?s :in ?layer) (?t :todo/route ?layer)",
+    ] {
+        let refused = refusal(&format!(
+            "{STATUS}\n(rule (?b :board/view {{:name ?n :todos (... {{:status ?s}})}}) (?b :board/name ?n) (?b :board/todo* ?t) {body})"
+        ))?;
+        assert!(refused.is_none(), "{body}: {refused:?}");
+    }
+    let starred = refusal(&format!(
+        "{STATUS}\n(rule (?b :board/view {{:name ?n :todos (... {{:status ?s}})}}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status* ?s :in ?layer))"
+    ))?;
+    assert!(matches!(&starred, Some(Error::Misnamed(..))), "{starred:?}");
     Ok(())
 }
 
@@ -659,5 +660,46 @@ async fn an_optional_read_of_one_value_a_subject_is_determined() -> Result<()> {
     replica.write(r#"(assert (t:1 :todo/note "oat"))"#).await?;
     let edits = watched.poll(&replica).await?;
     assert!(set_in_place(&edits), "{edits:?}");
+    Ok(())
+}
+
+/// A view's relation holds one page a subject: a starred view is refused
+/// at the check, `Error::StarredView` (the maintainer, 2026-12-13). A tree
+/// a subject holds several of is a concept whose head holds it, which
+/// runs on the same shape machinery as a view, a repeat and all, through
+/// select and subscribe, unstarred or starred: all `view` adds is the
+/// page's reading of its markup.
+#[dialog_common::test]
+async fn a_view_holds_one_page_and_a_tree_head_follows_the_star() -> Result<()> {
+    let refused = refusal(
+        r#"(claim (:board/name text) :app.board/name)
+(claim (:board/pages* {:html any}) :app.board/pages)
+(view (?b :board/pages* {:html ?h}) (?b :board/name ?n) (?h = [:p ?n]))"#,
+    )?;
+    assert!(
+        matches!(&refused, Some(Error::StarredView(relation)) if relation.contains("board/pages*")),
+        "{refused:?}"
+    );
+    let replica = Replica::open(
+        r#"
+(claim (:board/name text) :app.board/name)
+(claim (:board/tag* text) :app.board/tag)
+(claim (:board/tree any) :app.board/tree)
+(rule (?b :board/tree {:name ?n :tags (... {:tag ?g})})
+  (?b :board/name ?n)
+  (?b :board/tag* ?g))
+(assert (b:1 :board/name "Home"))
+(assert (b:1 :board/tag* "x"))
+(assert (b:1 :board/tag* "y"))"#,
+    )
+    .await?;
+    let mut watched = replica.watch("(select (b:1 :board/tree ?v))")?;
+    watched.poll(&replica).await?;
+    let tree = r#"{:name "Home" :tags [{:tag "x"} {:tag "y"}]}"#;
+    assert_eq!(watched.value(), tree);
+    assert_eq!(
+        replica.rows("(select (b:1 :board/tree ?v))").await?,
+        [format!("(app.board b:1 tree: {tree})")]
+    );
     Ok(())
 }

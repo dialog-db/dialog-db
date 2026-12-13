@@ -291,6 +291,37 @@ For session participation, prototype an immutable local write stamp that advance
 
 Each valid body can contribute one candidate per subject to an unstarred concept. Elect a whole candidate across definitions. With a ranked sentinel use its variant rank first. For equal rank, or in the absence of a sentinel, use Dialog’s regular election and tiebreaker. Losing candidates still matter when the winner is retracted. A starred concept can expose the distinct records.
 
+### A4. One name defined two ways
+
+**Open, for the maintainer (2026-12-13).** One relation name can arrive
+with two meanings, and two replicas can each write one; they meet only
+after a merge, where nothing can be refused.
+
+| Case | Example |
+|---|---|
+| A claim and a concept of one name | `(claim (:todo/summary text) …)` here, `(concept (?t :todo/summary {:title ?x}) …)` there |
+| A stored relation and a view (a shape) | a rule stores `:todo/summary`; a view keeps it as a shape |
+| Two types | `(claim (:todo/summary text) …)` here, `(claim (:todo/summary integer) …)` there |
+| Two definitions, one name, same type | A1: already defined (both are sources, one elected) |
+
+Local authorship can still be refused at check, where the author can
+act: that is where `ShapeError::Stored` and the type clashes live. The
+merged state needs a defined, working meaning.
+
+| Option | Reads | Typed reads | Views | Subscriptions open before the merge |
+|---|---|---|---|---|
+| Co-exist: every definition is a source of the relation, as A1 makes two concepts | a read sees facts of every source; unstarred elects one whole candidate by A1 | a typed read keeps the candidates of its type and skips the others, as a scan skips a value of another type | a shape over a name that is also stored reads the shape's premises and the stored facts as two sources | keep running; a new source appears as new candidates |
+| Deterministic winner: one definition wins by a total order (the newer installation by standing, then the rule identity) | only the winner's | the winner's type | the winner | the loser's subscriptions see their relation change meaning; they keep running but answer the winner's rows |
+
+Recommendation: co-exist, consistent with A1/A2 ("one relation, several
+sources, one elected value a subject") and with "data never breaks a
+working system": nothing that ran stops running, and a typed read keeps
+its type. The check reports the conflict to a local author ("`:todo/summary`
+is also a concept on this branch"), never refuses what arrived. Not
+built until he chooses; today the merged state is pinned by a test of two
+peers (`check_state.rs`, `it_breaks_neither_a_shape_nor_a_rule_it_did_not_know_reads_it`):
+both still open and read.
+
 ### What a read elects, and what it determines
 
 **Decided, 2026-12-13.** The maintainer's statement of 2026-12-13: a relation without `*` has one winner per subject, decided across layers by last, then the regular tie-break, as ordinary facts are; an author picks another strategy explicitly. This settles L9's interpretation. One row per read form: what the read elects one value over, how a tie breaks, and so whether, for a view's row, the value is **determined** by the variables already fixed (and so not part of the row's identity: a change of it is a `set` in place) or is identity (a second value is a second row). Whatever the table says, data never makes a subscription fail. `design/views/differential-subscriptions.md` §3.1 applies this table and does not restate it. Each test is in `rust/dialog-notation/tests/`.
@@ -298,7 +329,7 @@ Each valid body can contribute one candidate per subject to an unstarred concept
 | Read form | Elects one value over | Tie-break | Determines its value? | Test |
 |---|---|---|---|---|
 | Unstarred claim, bare, `(?t :todo/status ?s)` | the subject, across every layer the read sees | last, then the regular tie-break. Today a durable layer's claims stand by that layer's own edition: there is no common standing across layers until L14's mechanism is chosen, so claims at equal editions in two layers fall to the tie-break | yes, from `?t` | `election.rs` `an_unstarred_claim_read_bare_elects_one_value_across_layers`; two replicas: `an_unstarred_claim_written_by_two_replicas_elects_one_value_on_both` |
-| Unstarred claim, `:in ?layer` with the layer free | the subject and the layer: one row a layer | last within the layer, then the regular tie-break | no: the layer is identity, the value is determined from `?t` and `?layer` | `election.rs` `an_unstarred_claim_read_in_a_free_layer_elects_one_value_a_layer`; root refused: `determined.rs` `it_refuses_a_root_showing_a_read_in_a_layer_it_does_not_fix` |
+| Unstarred claim, `:in ?layer` with the layer free | refused at check, `Error::EveryLayer`, whatever order the premises are in (the layer counts as bound where another premise, the head or the caller binds it): a read without `*` is single-valued (the maintainer, 2026-12-13). An unstarred claim cannot be read starred today (`:todo/status*` is `Error::Misnamed`); every layer's value is read through a starred relation declared for it, and a spelling for "every layer's value of an unstarred claim" is a proposal for the maintainer below | — | — | `election.rs` `an_unstarred_claim_read_in_a_free_layer_is_refused`; `determined.rs` `it_refuses_a_read_in_a_layer_nothing_binds` |
 | Unstarred claim, `:in ?layer` bound by another premise (L8) | the subject in that one layer | last within the layer, then the regular tie-break | yes, once the routing read fixes `?layer` | `election.rs` `an_unstarred_claim_read_in_a_bound_layer_elects_that_layers_value` |
 | A concept field `(max ?rank)` (A3) | the subject, across every candidate of every definition | greatest by Dialog's scalar order, then the ordinary cardinality-one election | yes, the whole record | `election.rs` `a_field_elected_by_its_greatest_value_is_one_record_a_subject`; view: `conformance.rs` `it_sets_an_elected_title_in_place_when_it_is_renamed_or_its_layer_hidden` |
 | `:in (max ?layer)` | not built: it needs layers to carry a variant to rank by | — | refused at check | `election.rs` `a_field_elected_by_its_greatest_value_is_one_record_a_subject` |
@@ -309,12 +340,14 @@ Each valid body can contribute one candidate per subject to an unstarred concept
 | Starred concept | nothing: a collection of every record | — | no: the record is identity | `election.rs` `a_starred_concept_is_a_collection_of_every_record` |
 | Keyed collection entry, `(?l :list/item {?k ?t})` | nothing: a collection of entries; the key orders the row | a member under two keys stands once, at its least key, on every replica | no: `?t` is identity, `?k` its order; a key change alone is a `move` | `determined.rs` `it_stands_a_member_under_two_keys_at_its_least`, `it_stands_a_member_written_under_two_keys_at_its_least`; `conformance.rs` `it_moves_a_row_whose_key_changes_alone` |
 | Positional relation entry | as a keyed entry, ordered by position | stage 5 | stage 5 | stage 5 |
-| Formula, `(?x boolean/not ?y)`, a record formula, `coalesce` | — | — | its output, once every input is determined; never its inputs | `determined.rs` `it_refuses_a_root_showing_a_formula_over_an_undetermined_input`, `it_tells_rows_apart_by_the_input_of_a_formula_they_show`, `it_keeps_a_row_for_each_score_a_formula_sums` |
+| Formula, `(?x boolean/not ?y)`, a record formula, `coalesce` | — | — | its output, once every input is determined; never its inputs. A head field of a relation holding one value a subject that one definition leaves undetermined, the two-score board `(?b :board/score* ?x) ({:of ?x :with 1} math/sum ?s)` showing `?s`, is refused at check for any rule head, concept or view alike (`ShapeError::Undetermined`, naming `(max ?s)`, `(min ?s)`, `(distinct ?s)` or a repeat): no implicit winner within a definition | `determined.rs` `it_refuses_a_root_showing_a_formula_over_an_undetermined_input`, `it_refuses_a_concept_head_one_definition_gives_several_candidates`, `it_tells_rows_apart_by_the_input_of_a_formula_they_show`, `it_keeps_a_row_for_each_score_a_formula_sums` |
 | Equality, `(?b = ?a)` | — | — | either side, from the other | `determined.rs` `it_determines_one_side_of_an_equality_from_the_other` |
 | Blank subject, `(_ :todo/title ?t)` | every subject's value: one a subject, but no subject is fixed | — | no; root refused, `Undetermined` | `determined.rs` `it_refuses_a_root_showing_a_read_of_a_blank_subject` |
 | Optional read, `(?t :todo/note (option ?n))` | as the read it wraps, or nothing | as the read it wraps | as the read it wraps: one value or none | `election.rs` `an_optional_read_of_one_value_a_subject_is_determined` |
 
-The check-time refusals among these rows are rows of `accepted.rs` too.
+The check-time refusals among these rows are rows of `accepted.rs` too. A `view`'s relation holds one page a subject: a starred view is refused, `Error::StarredView`; a tree a subject holds several of is a concept or rule whose head holds the tree, on the same shape machinery (`election.rs` `a_view_holds_one_page_and_a_tree_head_follows_the_star`).
+
+**Proposal for the maintainer: every layer's value of an unstarred claim.** Today the star belongs to the declaration, so the only way to read one value a layer is a second, starred claim of the same attribute, which is a second declaration of one attribute. The smallest addition: let a read name a layer variable with `*` on the read alone, `(?t :todo/status* ?s :in ?layer)`, meaning "this relation's value in every layer, one row a layer", accepted only together with `:in ?layer`. Not built; flagged.
 
 ### A1. No sentinel
 
@@ -401,6 +434,10 @@ Each of these was decided by the supervising session so that work could proceed.
 | 2026-12-13 | An analyzer that does not know the rules another analyzer on the branch installed, or rules a pull brought, breaks nothing: it is the check's view, and the branch reads every stored rule (`tests/check_state.rs`, two analyzers on one branch). | Load every stored rule into each analyzer on open. | Verified, not assumed; loading is a cost with nothing it fixes today. |
 | 2026-12-13 | L9's interpretation of the layer coordinate is decided, with the election table of §3: a relation without `*` has one winner a subject, decided across layers by last and then the regular tie-break; `:in ?layer` free elects one a subject and layer; bound, the one of that layer. Another strategy is the author's to pick explicitly (`(max ?rank)`; `:in (max ?layer)` once layers carry a variant). | Keep it "proposed" and let each consumer interpret it. | The maintainer's statement of 2026-12-13, "so I don't have to relitigate again"; each row now names its test. |
 | 2026-12-13 | The election table states the maintainer's rule, last across layers; the engine keeps its present standing, each durable layer's own edition, and the table says so in the bare row. No cross-layer standing is built on this branch. | Build a common standing for durable layers under one primary now (L14's "design to evaluate"). | L14 records that no mechanism is selected and lists six cases any mechanism must pass; choosing one is a storage decision for the maintainer, not a side effect of milestone 1. Determination does not depend on it: one value a subject either way, and the tests pin that an edit in the winner's layer wins and is a `set` in place. |
+| 2026-12-13 | No implicit winner within one definition: a head field of a relation holding one value a subject that the body leaves undetermined is refused at check, for every rule head (concept, rule, view), naming `(max ?x)`, `(min ?x)`, `(distinct ?x)` or a repeat. Stored data that gives one slot two values still meets the regular election of stored facts, never a failure. | Let the root elect one candidate, or build starred views to hold them all (the coordinator's earlier message). | The maintainer, 2026-12-13: views must not be special, and an author who meant one value says how to pick it. |
+| 2026-12-13 | A read of an unstarred relation `:in ?layer` with the layer bound by nothing is refused at check, `Error::EveryLayer`; L9's middle row is withdrawn. | Elect one value a subject and layer (L9 as proposed). | The maintainer, 2026-12-13: a read without `*` is always single-valued. |
+| 2026-12-13 | A `view` with a starred head is refused at check, `Error::StarredView`; a tree a subject holds several of is a concept or rule whose head holds the tree. | Mount a starred view as a root level of several trees. | The maintainer, 2026-12-13. `view` then adds only the page's reading of its markup. |
+| 2026-12-13 | The coordinator's 2026-12-12/13 rows that made `(... X)` the decided repetition form and removed implicit repetition (§3.2 of `differential-subscriptions.md`) are reopened: the form is undecided (`differential-subscriptions.md` §3.11 compares the candidates), `(... X)` keeps working meanwhile, and stage 5's "cardinality-many only as written repeats" is on hold. | Keep `(... X)` as decided. | The maintainer never decided `(... X)`; his earlier rule (human.md, 2026-12) borrowed Tonk's repeated parts. |
 
 ### Release gates
 

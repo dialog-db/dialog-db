@@ -701,6 +701,105 @@ does this:
 - an event from a page that has not applied every op is refused as
   `Behind`.
 
+### 3.11 How a repetition is written: undecided, five candidates
+
+**Open, for the maintainer (2026-12-13).** `(... ROW)` is built and keeps
+working; it is not decided. The maintainer's lead candidate is the
+dictionary spread, `... {KEY ROW}`. Each column answers the same cases.
+Facts below were read from the code on this branch, at the place named.
+
+The candidates, on the layered sidebar (`?layer :layer/label ?name
+:layer/rank ?rank`):
+
+| | Spelling |
+|---|---|
+| D, dictionary spread (lead) | `[:ul ... {?rank [:li ?name]}]`; unordered, `[:ul ... #{[:li ?name]}]` |
+| F, spread of a fold | `[:ul ... (list [:li ?name] by: ?rank)]`, `[:ul ... (distinct [:li ?name])]` |
+| E, explicit repeat (built) | `[:ul (... [:li ?name])]`, order from a keyed or positional entry |
+| S, spread of one row | `[:ul ... [:li ?name]]`: splice one ROW per match |
+| T, Tonk's implicit rule | `[:ul [:li ?name]]`: a many-valued hole repeats the lowest element holding all its references; `[:li {:data-for ?layer} …]` moves it outward (`design/views/examples.md`, (a) and (b)) |
+
+**Facts from the code.**
+
+- `list` is spelled `(list ?t by: ?position)` (`primitive.rs`,
+  `LIST`, "the one fold that takes a `by:`"); `:by` is not read. On the
+  keyword-based notation the consistent spelling is `:by`, `(list ROW
+  :by ?rank)`; either is a one-line reader change. Recommended: `:by`.
+- `list` keeps one entry per distinct (position, value), not per match:
+  `reduce.rs` `fold_positioned` sorts by position then value identity
+  and lists "an input held at one position twice … once"; without
+  positions it dedups by value identity. `distinct` is a set of values.
+  So two layers both named "Draft" at one rank are one entry under F:
+  a fold's set semantics would merge two rows. Under F a row's identity
+  must be defined apart from the fold (the match's undetermined
+  variables, as for E and D), or two rows collapse.
+- `count` counts matches; a fold groups by the write's entity and the
+  other head values (`rule/write.rs`, `Fold`), which in a level is the
+  enclosing row's identity.
+- Order today: a row introduced by a keyed entry `(?l :list/item {?k
+  ?t})` is identified by `?t` and ordered by `?k`; a key change alone is
+  a `move` (`shape.rs`, `assign`; `conformance.rs`
+  `it_moves_a_row_whose_key_changes_alone`). Rows at one order key stand
+  in the order of their identity (`leveled.rs`, `RowKey`). One member
+  under two keys stands once, at its least key (`determined.rs`).
+- A value `{?k ?v}` in a head today is a keyed collection's entry, the
+  dictionary relation (`(claim (:list/item {text entity}) …)`), and
+  `{... ?entries}` spreads a map in syntax rules; nothing reads `{?k
+  ROW}` in a value as a one-entry map.
+
+**The cases.**
+
+| Case | D `... {K ROW}` | F `... (list ROW :by K)` | E `(... ROW)` | S `... ROW` | T implicit |
+|---|---|---|---|---|---|
+| Flat list | `[:ul ... {?rank [:li ?name]}]` | `[:ul ... (list [:li ?name] :by ?rank)]` | `[:ul (... [:li ?name])]` + a keyed entry for order | `[:ul ... [:li ?name]]` | `[:ul [:li ?name]]` |
+| Identity of a row | the match's undetermined variables (`?layer`); the key is position only, so a key change alone is a `move` | as D, but only if identity is defined apart from the fold; the fold alone merges equal (key, row) | natural identity, as built | as E | as E |
+| Order | by key, then identity | by `:by`, then value: merges equal pairs | the introducing entry's key, else identity | identity, unless a dictionary or entry orders it | identity, or `data-…` entry |
+| Same key twice (two layers at rank 1 after concurrent reorders) | (a) strict dictionary: one entry per key, elected, the other row vanishes; (b) both stay, by key then identity; (c) a composite key `{[?rank ?layer] ROW}`. Recommended (b), (c) available: it is what the built shape path already does for rows at one order key, and data never removes a row an author did not remove | merged when the rows are equal, else both | both, by key then identity | — | — |
+| Nested three deep | `... {?k [:li ?t ... {?j [:span ?x]}]}`: each spread a level over the variables its row ranges over that the enclosing level does not determine | as D | as built | as D | each undetermined variable's lowest containing element; needs the determination analysis to know what "many" is |
+| Sibling repeats | two spreads under one parent: two chains | as D | as built | as D | two variables with disjoint lowest elements; one variable referenced in two siblings repeats their parent (LCA) — `examples.md` (a) says the opposite for `[:li [:b ?n] [:i ?n]]`, an inconsistency to settle |
+| Empty level | the parent stands with no children | as D | as built | as D | as D |
+| Row grouping several variables | `{?k [:li ?a ?b]}`: identity is every undetermined variable of the row's match; a cross product of unconnected variables is warned at check | as D, plus the same warning when ROW and `:by` are not connected through the body | as built | as D | two variables at one element make one level of their pair; unconnected, a cross product: warn |
+| Wrapper element referencing no variable | `[:ul [:div ... {…}]]` fine | fine | fine | fine | cannot repeat it without an attribute reference |
+| Plain data, no element | `{:items [... {?k {:text ?t}}]}` is a vector of rows in key order; `{:items {?k {:text ?t}}}` without the spread is the dictionary itself | `{:items [... (list …)]}` vs `{:items (list …)}`: one value (a list), so the spread adds nothing; ambiguous | `{:items (... {:text ?t})}` as built | `{:items [... {:text ?t}]}` | no element to repeat: a field must become a sequence, which needs a marker; T cannot say it |
+| Row is one variable | `... {?k ?row}` | `... (list ?row :by ?k)` | `(... ?row)` | `... ?row` collides with spreading a built collection `?row` | `[:ul ?row]` collides with showing a list value |
+| Spread of a built collection beside a repetition | `... ?rows` splices a value; `... {…}` and `... #{…}` build from matches: told apart by syntax | `... (list …)` builds; `... ?rows` splices: consistent ("splice the sequence this evaluates to") | `(... ?list)` repeats a row; `... ?list` would splice: two meanings of `...` | `... ?x` is both: the conflict | n/a |
+| Read side (destructuring) | `{?k ?v}` reads an entry, `{... ?entries}` the rest: the same shapes as written | as today | unrelated | `?first ... ?more` reads a sequence; S writes one per match: different | n/a |
+| What the check refuses | a key not bound by the row's match; a cross product (warn); `#{ROW}` whose row holds a control writing a hole of the row (warn: its identity is its value, so an edit is remove + add and loses focus; use D) | a fold whose row and `:by` are unconnected (warn); `{:html (distinct ?h)}` where one value is expected | as built (`Malformed`, `Ordered`, …) | ambiguity with a built list | sibling and cross-product ambiguities |
+
+**Set semantics, `... #{ROW}`.** Two matches with equal rows are one
+row: the row's identity is its value. A content change is a remove and
+an add, so an input inside such a row loses focus on edit; the check
+warns when a set row holds a control whose handler writes a hole of the
+row, and points at `... {KEY ROW}`.
+
+**Incremental.** D, F, E and S are all one level of the leveled
+subscription: rows by natural identity, the key as order, a key change
+alone a `move`. A spread of a fold is "a fold beside rows" (§3.6) only
+if it is folded whole; to keep it as rows the fold's set semantics must
+give way to the match's identity, which is D's rule. So D and E are the
+same machinery; F needs identity defined apart from the fold.
+
+**One mechanism for order.** `... {?key ROW}` over a stored collection's
+own key, `(cfg:sidebar :sidebar/at {?key ?layer})`, and over any other
+value, `?rank`, are one rule: the key is the order, the entity the
+identity, as the built entry rule already is.
+
+**Migration.** Every `(... ROW)` on the branch becomes `... {K ROW}`
+where an entry introduces the row (K the entry's key) and `... #{ROW}`
+or `... {?id ROW}` elsewhere; the sidebar becomes `[:ul ... {?key
+[:li …]}]` over `(cfg:sidebar :sidebar/at {?key ?layer})`, or over
+`?rank` with no stored collection at all. A mechanical rewrite of the
+fixtures: a reader change, a shape-analysis change to read the order
+from the dictionary key, and the fixtures.
+
+**Recommendation.** D, with (b) for equal keys and (c) available: it
+uses only what the notation has (`...` as spread, dictionaries for
+connected key and value, "order is by key"), names order where it is
+used, and is the built machinery. E stays until it is chosen. F is
+rejected for rows because its set semantics merge rows; S because `...
+?x` would mean two things; T because plain data cannot say it and
+sibling references are ambiguous.
+
 ## 4. Cost
 
 | Example | Engine work per change | Edits |

@@ -111,9 +111,7 @@ What this changes for you:
   either side from the other. A read of a blank subject, a read `:in
   ?layer` over a layer nothing determines, an order or an inequality,
   and an entry determine nothing. So over `(?t :todo/title ?title)` a
-  row is `?t`, and a rename is an `Edit::Set` in place; over `(?t
-  :todo/title ?title :in ?layer)` a row is `?t ?layer`, one a layer, and
-  a rename in a layer is a `set` of that row. What each read form elects
+  row is `?t`, and a rename is an `Edit::Set` in place. What each read form elects
   and determines is one table, `design/notation-integration.md` §3.
 - What would fail when a shape is selected or subscribed to is refused
   at the check instead: its levels are laid out there
@@ -146,11 +144,21 @@ What this changes for you:
   `ShapeError::Malformed`. Order a repeat by keeping its rows in a keyed
   collection, as the layered todo sidebar keeps its layers in
   `:sidebar/at {text entity}`.
-- A value one of each subject that shows a value its subject does not
-  determine, a starred or `:many` relation's outside any repeat, a
-  formula's over such a value, a read `:in ?layer`'s or a blank
-  subject's, is refused at check as `ShapeError::Undetermined`: it would
-  hold several values for one subject. Show it in a repeat.
+- Breaking: a rule head of a relation holding one value a subject, a
+  concept's or a plain rule's as much as a view's, that shows a value
+  its body leaves several of for one subject, a starred or `:many`
+  relation's, a formula's over such a value, or a blank subject's, is
+  refused at check as `ShapeError::Undetermined`, naming the remedies:
+  `(max ?x)`, `(min ?x)`, `(distinct ?x)`, or a repeat. An aggregate in
+  the head, `(count ?t)`, `(list ?t by: ?k)`, gathers and is accepted.
+  Before, a concept elected one of the candidates silently.
+- Breaking: a read of a relation holding one value a subject `:in
+  ?layer` with nothing else binding the layer is refused at check,
+  `Error::EveryLayer`, whatever order the premises are in: a read
+  without a star is single-valued.
+- A `view` whose relation is starred is refused at check,
+  `Error::StarredView`: a page is one tree a subject. A tree a subject
+  holds several of is a concept or rule whose head holds it.
 - Breaking: `mount::Chain` has a new public field, `order`, the holes
   each level's rows are ordered by, empty for rows that stand in the
   order of their identity. A struct literal of `Chain` outside the
