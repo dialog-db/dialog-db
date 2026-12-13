@@ -408,11 +408,12 @@ impl Kept {
     /// Under a shape the check determines every other hole from the row's
     /// identity by what the engine elects (a cardinality-one read, a
     /// formula of determined inputs, an equality), so the fold holds one
-    /// value, the one a select reads: what two replicas wrote to a cardinality-one claim is elected before it is
-    /// folded. Several there would be a determination the engine did not
-    /// keep, so a debug build fails on it, and a release build shows the
-    /// one the engine's election at equal standing elects, the same on
-    /// every replica, rather than fail a subscription on data.
+    /// value, the one a select reads: what two replicas wrote to a
+    /// cardinality-one claim is elected before it is folded. Where data
+    /// still gives several (a claim of the same attribute another session
+    /// or a peer declared otherwise), the hole shows the one the engine's
+    /// election at equal standing elects, the same on every replica: data
+    /// never fails a subscription, nor panics one.
     fn one(
         &self,
         hole: &str,
@@ -426,11 +427,6 @@ impl Kept {
             .ok()
             .flatten()
             .ok_or_else(|| LowerError::Held(format!("?{hole} is folded to {values:?}, no list")))?;
-        debug_assert!(
-            ordered || items.len() <= 1,
-            "?{hole} holds {} values under a shape the check determined: {items:?}",
-            items.len()
-        );
         Ok(chosen(hole, items, !ordered))
     }
 
