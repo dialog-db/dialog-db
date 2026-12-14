@@ -947,6 +947,35 @@ pub(crate) fn concept_members(
     members
 }
 
+/// The type the facts among `premises` give each variable they read, by
+/// the claim each fact fits in `relations`, where they give it one type;
+/// a variable two facts read as two types, or none reads, is not among
+/// them. What a view's handler sends is typed by it at check.
+pub(crate) fn variable_types(
+    premises: &[Syntax],
+    relations: &Relations,
+) -> std::collections::BTreeMap<String, Type> {
+    let written: Vec<Member> = premises
+        .iter()
+        .map(|premise| Member::at(premise.clone(), Vec::new()))
+        .collect();
+    let mut types: std::collections::BTreeMap<String, Option<Type>> = Default::default();
+    for (name, kind, _) in claimed(&written, relations) {
+        types
+            .entry(name)
+            .and_modify(|known| {
+                if known.as_ref() != Some(&kind) {
+                    *known = None;
+                }
+            })
+            .or_insert(Some(kind));
+    }
+    types
+        .into_iter()
+        .filter_map(|(name, kind)| Some((name, kind?)))
+        .collect()
+}
+
 /// The type each variable the facts of `written` read holds, by the
 /// claim each fact fits in `relations`: a variable a fact's value is,
 /// the claim's value; one a record's member is, the member's. A fact

@@ -126,19 +126,21 @@
          :assert #{(refusal ?head "is a head of `deduce*` not in a list: `(deduce* [(?a :rel v) (?b :rel v)] premise…)` takes its heads in a list")}
          :name   :deduce*})
 
-; A concept whose head binds a field to markup an `=` among its
-; premises writes, `(concept (?p :app/page {:html ?h}) … (?h = [:h1
-; ?t]))`, holds the markup in its head, `{:html [:h1 ?t]}`, and the
-; premise goes (`syntax/markup`): written by hand or by a display macro,
-; `(view/html …)`, it is one concept, whose value is kept as a shape.
-; The field bound to markup twice is refused.
+; A concept whose head's field is a variable an `=` among its premises
+; binds to a list written out, `(concept (?p :app/page {:html ?h}) …
+; (?h = [:h1 ?t]))`, holds the list in its head, `{:html [:h1 ?t]}`, and
+; the list is put wherever else the variable is written; the premise
+; goes (`syntax/bound`). Whatever the field is named, written by hand or
+; by a display macro, `(view/html …)`, it is one concept, and one whose
+; value holds markup is kept as a shape. The field bound twice is
+; refused, and so is a premise reading it where the list cannot stand.
 (deduce {:when   #{(expand (concept (?subject ?relation ?value)
                              ... {?key ?attribute} ... ?premise))
                    ({:head (?subject ?relation ?value) :body [... ?premise]}
-                    syntax/markup
+                    syntax/bound
                     {:head ?head :body [... ?rest]})}
          :assert #{(syntax (concept ?head ... {?key ?attribute} ... ?rest))}
-         :name   :markup})
+         :name   :bound})
 
 ; A concept derives its relation, named by it. Written in full, a dotted
 ; domain and a name, the relation is the attribute, and the concept

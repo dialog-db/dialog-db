@@ -379,7 +379,7 @@ where their tests move:
 | `dialog_html::markup::Markup` drawing a whole value, and the handler-as-`entity/from` invocation facts it serves (deleted in stage 5; a handler in markup no view holds is refused at check, `Error::Handler`) | `dialog-html/tests/markup.rs` is deleted with it; the value reads in `tests/views.rs`, `tests/chat.rs` and `tests/commands.rs` → their subscription forms |
 | `:html/render` (`phase/ask.rs`, `RENDER`; deleted in stage 5) | The `:html/render` queries of `tests/pages.rs`, `tests/phases.rs` and the `chat.clj` and `haiku-todo.clj` fixtures → views |
 | `Watched::poll`, its `Maintainer` and `Patch` (`view/tree.rs`), with `Plan`, `Step::View`, `Live::watch_plan`, `Answer`, `Rendered` and `compile_with` (deleted in stage 5) | `tests/paged_query.rs`, `tests/live.rs`, `tests/layers.rs` and `tests/send.rs` → `Live::watch` and a value host. `Live`'s one-shot render and `Answer::Rendered` become the select's fold; `Live::once` draws a subscription once |
-| The legacy query-view spelling `(query (n ?x is: ?row) … (view/html ?row …))` (refused at check since stage 5, `Error::Retired`, naming the `view` form) | `tests/view.rs`, `tests/levels.rs`, `tests/places.rs`, `tests/lower.rs`, and `dialog-html`'s `html.rs`, `wire.rs`, `events.rs` and `browser.rs` → `view`/rule forms |
+| The legacy query-view spelling `(query (n ?x is: ?row) … (view/html ?row …))` (refused at check since stage 5; with `query` and plain `view` removed, it fails as any form nothing defines does, and `Error::Retired` is gone) | `tests/view.rs`, `tests/levels.rs`, `tests/places.rs`, `tests/lower.rs`, and `dialog-html`'s `html.rs`, `wire.rs`, `events.rs` and `browser.rs` → `view`/rule forms |
 
 ### Accepted is kept
 

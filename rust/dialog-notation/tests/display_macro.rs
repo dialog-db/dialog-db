@@ -604,7 +604,7 @@ async fn a_concept_binding_its_markup_by_a_premise_draws_as_the_view_does() -> R
 }
 
 /// Markup bound twice to one head field, `(?h = [:h1 …]) (?h = [:h2
-/// …])`, is refused at check, `Error::MarkupTwice`, in a concept and in a
+/// …])`, is refused at check, `Error::BoundTwice`, in a concept and in a
 /// view alike, and nothing of the document is kept.
 #[dialog_common::test]
 fn it_refuses_markup_bound_twice_in_a_concept_and_a_view() -> Result<()> {
@@ -616,7 +616,7 @@ fn it_refuses_markup_bound_twice_in_a_concept_and_a_view() -> Result<()> {
             "({head} (?p :app/title ?t) (?h = [:h1 ?t]) (?h = [:h2 ?t]))"
         ))?;
         assert!(
-            matches!(refusals.as_slice(), [(Error::MarkupTwice(name, first, second), _)]
+            matches!(refusals.as_slice(), [(Error::BoundTwice(name, first, second), _)]
                 if name == "h" && first.contains(":h1") && second.contains(":h2")),
             "{head}: {refusals:?}"
         );
@@ -677,31 +677,221 @@ fn it_refuses_a_macro_for_a_word_already_expanded() -> Result<()> {
 
 /// A view's head holds its markup itself, or a variable a premise binds
 /// to it; the macro puts it under `:html`. A head written with a record,
-/// `{:html …}`, with or without other fields, is refused at check,
-/// `Error::Retired`, with a message showing the direct form, and nothing
-/// of the document is kept; so is a head whose value is no markup.
+/// `{:html …}`, with or without other fields, or a set, is no markup: it
+/// is refused at check, `Error::Refused`, with a message showing the
+/// direct form, and nothing of the document is kept; so is a head whose
+/// value is text.
 #[dialog_common::test]
 fn it_refuses_a_views_head_written_with_a_record() -> Result<()> {
     for head in [
         "(?p :app/page {:html [:h1 ?t]})",
         "(?p :app/page {:html ?h})",
         r#"(?p :app/page {:html [:h1 ?t] :side "x"})"#,
+        "(?p :app/page #{[:h1 ?t]})",
+        r#"(?p :app/page "text")"#,
     ] {
         let refusals = refusals_of(&format!(
             "(view/html {head} (?p :app/title ?t) (?h = [:h1 ?t]))"
         ))?;
         assert!(
-            matches!(refusals.as_slice(), [(Error::Retired(written, instead), path)]
-                if written.contains(":app/page")
-                    && instead.contains("(view/html (?p :todo/page [:main …])")
+            matches!(refusals.as_slice(), [(Error::Refused(why), path)]
+                if why.contains("is no markup")
+                    && why.contains("(view/html (?p :todo/page [:main …])")
                     && path.ends_with(&[Segment::Item(0), Segment::Item(1)])),
             "{head}: {refusals:?}"
         );
     }
-    let refusals = refusals_of(r#"(view/html (?p :app/page "text") (?p :app/title ?t))"#)?;
+    Ok(())
+}
+
+/// A view whose head holds a variable no premise binds to markup, bound
+/// by a value, by another variable, read from a fact, bound by nothing,
+/// or bound only under `unless`, would be a query that draws nothing: it
+/// is refused at check by the macro, `Error::Unmarked`, naming the
+/// variable, at the head's value, and nothing of the document is kept.
+#[dialog_common::test]
+fn it_refuses_a_view_whose_head_variable_no_premise_binds_to_markup() -> Result<()> {
+    for premises in [
+        r#"(?p :app/title ?t) (?h = "x")"#,
+        "(?p :app/title ?t) (?h = ?t)",
+        "(?p :app/title ?h)",
+        "(?p :app/title ?t)",
+        "(?p :app/title ?t) (unless (?h = [:h1 ?t]))",
+    ] {
+        let refusals = refusals_of(&format!("(view/html (?p :app/page ?h) {premises})"))?;
+        assert!(
+            matches!(refusals.as_slice(), [(Error::Unmarked(head, variable), path)]
+                if head.contains(":app/page") && variable == "h"
+                    && path.ends_with(&[Segment::Item(0), Segment::Item(1)])),
+            "{premises}: {refusals:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A document may name no rule about syntax by the name of a rule of the
+/// prelude, `:command` or `:concept`, nor `:all`: a step is said by the
+/// name of the rule that took it, and the analyzer would read the rule's
+/// steps as the prelude's (a claim the rule wrote as a command's). It is
+/// refused at check, `Error::Builtin`, and nothing is kept.
+#[dialog_common::test]
+fn a_document_names_no_rule_by_a_prelude_rules_name() -> Result<()> {
+    for name in ["command", "concept", "all", "bound"] {
+        let refusals = refusals_of(&format!(
+            r#"(deduce {{:when #{{(expand (frob ?r ?the))}}
+                        :assert #{{(syntax (claim (?r {{:page entity}}) {{:the ?the :cardinality :many}}))}}
+                        :name :{name}}})
+               (frob :app/go! :demo.app/go)"#
+        ))?;
+        assert!(
+            matches!(refusals.as_slice(), [(Error::Builtin(taken, why), _), ..]
+                if taken == name && why.contains("prelude")),
+            "{name}: {refusals:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A claim an expansion writes many with no star, the mark the prelude's
+/// `command` writes, is a command whatever the rule that wrote it is
+/// called: a view's handler may post it, and the page draws and fires it.
+#[dialog_common::test]
+async fn a_claim_a_document_rule_writes_as_a_command_is_a_command() -> Result<()> {
+    let document = format!(
+        r#"{PAGES}
+           (deduce {{:when #{{(expand (frob ?r ?the))}}
+                     :assert #{{(syntax (claim (?r {{:page entity}}) {{:the ?the :cardinality :many :in :channel}}))}}
+                     :name :frob}})
+           (frob :app/go! :demo.app/go)
+           (assert (app:main :app/title "Home"))
+           (view/html (?p :app/page [:h1 {{:onclick (:app/go! {{:page ?p}})}} ?t]) (?p :app/title ?t))"#
+    );
+    let checked = check(&mut analyzer()?, &document);
+    let refusals: Vec<Error> = checked
+        .refusals()
+        .filter_map(|said| said.refusal.clone())
+        .collect();
+    assert!(refusals.is_empty(), "{refusals:?}");
+    let mut notebook = Notebook::open_analyzed(analyzer()?).await?;
+    let (_, said) = notebook.submit(&document).await?;
+    assert!(said.is_empty(), "{said:?}");
+    let mut page = notebook
+        .page(
+            "(select (app:main :app/page {:html ?h}))",
+            dialog_html::StringHost::default(),
+        )
+        .await?;
+    notebook.frame(&mut page).await?;
+    assert_eq!(page.html.host().html(), "<h1>Home</h1>");
+    Ok(())
+}
+
+/// Every word the notation itself gives meaning, a form, `option`, a
+/// constraint, an elector or an aggregator, is refused as a macro's word
+/// by `Analyzer::with_macro`, `Error::Builtin`, and replaces nothing.
+#[dialog_common::test]
+fn it_refuses_a_macro_for_a_word_the_notation_gives_meaning() -> Result<()> {
+    #[derive(Debug)]
+    struct Named(&'static str);
+    impl Macro for Named {
+        fn word(&self) -> &str {
+            self.0
+        }
+        fn expand(&self, form: &Syntax) -> Result<Syntax, Refusal> {
+            Ok(form.clone())
+        }
+    }
+    for word in [
+        "claim", "select", "all", "induce", "deduce", "syntax", "expand", "refusal", "unless",
+        "option", "=", "<", "max", "min", "last", "count", "sum", "distinct", "collect",
+    ] {
+        let refused = Analyzer::new()?.with_macro(Named(word));
+        assert!(
+            matches!(&refused, Err(Error::Builtin(taken, why))
+                if taken == word && why.contains("gives meaning")),
+            "{word}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
+/// What a handler sends is typed against the command's field at check: a
+/// variable the view's premises read as text, sent where the command
+/// takes an entity, is refused, `Error::Mistyped`, and a value written
+/// in the send that the field holds none of, `Error::EventType`; nothing
+/// is kept. The entity the view reads is accepted.
+#[dialog_common::test]
+fn it_types_what_a_handler_sends_against_the_commands_field() -> Result<()> {
+    let refusals = refusals_of(
+        "(view/html (?p :app/page [:h1 {:onclick (:app/open! {:page ?t})} ?t]) (?p :app/title ?t))",
+    )?;
     assert!(
-        matches!(refusals.as_slice(), [(Error::Refused(why), _)] if why.contains("no markup")),
+        matches!(refusals.as_slice(), [(Error::Mistyped(mistyped), _)]
+            if mistyped.variable == "?t" && mistyped.declared == "entity"
+                && mistyped.bound == "text" && mistyped.write.contains("app/open!")),
         "{refusals:?}"
     );
+    let refusals = refusals_of(
+        r#"(view/html (?p :app/page [:h1 {:onclick (:app/open! {:page "x"})} ?t]) (?p :app/title ?t))"#,
+    )?;
+    assert!(
+        matches!(refusals.as_slice(), [(Error::EventType(handler, sent, field), _)]
+            if handler.contains(":page") && sent == "text" && field == "entity"),
+        "{refusals:?}"
+    );
+    let refusals = refusals_of(
+        "(view/html (?p :app/page [:h1 {:onclick (:app/open! {:page ?p})} ?t]) (?p :app/title ?t))",
+    )?;
+    assert!(refusals.is_empty(), "{refusals:?}");
+    Ok(())
+}
+
+/// The claim a concept's or a view's relation needs, where the claim
+/// declared holds another record, is suggested as an unstarred concept's
+/// claim is: one value a subject, with no `:cardinality :many`, which a
+/// document may not write for an unstarred name.
+#[dialog_common::test]
+fn it_suggests_a_claim_of_one_value_for_a_views_relation() -> Result<()> {
+    for definition in [
+        "(view/html (?p :app/strip [:p ?t]) (?p :app/title ?t))",
+        "(concept (?p :app/strip {:other ?t}) (?p :app/title ?t))",
+    ] {
+        let refusals = refusals_of(&format!(
+            "(claim (:app/strip {{:side text}}) :demo.app/strip)\n{definition}"
+        ))?;
+        assert!(
+            matches!(refusals.as_slice(), [(Error::Refused(why), _)]
+                if why.contains("(claim (:app/strip") && !why.contains(":cardinality :many")),
+            "{definition}: {refusals:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A rule about syntax whose template writes a concept holding a handler
+/// is a template: it is not read as a primitive `deduce` and is accepted
+/// as written; a form that uses it is refused, `Error::Handler`, as the
+/// concept written out is, and nothing is kept. One whose template writes
+/// the handler inside a view is accepted, and so is its use.
+#[dialog_common::test]
+fn a_rule_about_syntax_writing_a_handler_is_refused_where_it_is_used() -> Result<()> {
+    let rule = r#"(deduce {:when   #{(expand (panel ?p))}
+                         :assert #{(syntax (concept (?p :app/aside {:html [:h1 {:onclick (:app/open! {:page ?p})} "x"]})
+                                               (?p :app/title ?t)))}
+                         :name   :panel})"#;
+    let alone = refusals_of(rule)?;
+    assert!(alone.is_empty(), "{alone:?}");
+    let refusals = refusals_of(&format!("{rule}\n(panel app:main)"))?;
+    assert!(
+        matches!(refusals.as_slice(), [(Error::Handler(handler, _), _)] if handler.contains(":onclick")),
+        "{refusals:?}"
+    );
+    let view = r#"(deduce {:when   #{(expand (panel ?p))}
+                         :assert #{(syntax (view/html (?p :app/aside [:h1 {:onclick (:app/open! {:page ?p})} ?t])
+                                               (?p :app/title ?t)))}
+                         :name   :panel})
+                  (panel app:main)"#;
+    let refusals = refusals_of(view)?;
+    assert!(refusals.is_empty(), "{refusals:?}");
     Ok(())
 }

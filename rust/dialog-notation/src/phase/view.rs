@@ -12,8 +12,9 @@
 //! Its head holds the markup itself, `[:ul …]`, or a variable a premise
 //! binds to it, as here; the macro puts it under the key its driver
 //! recognises, `{:html …}`, which a select reads, `(select (cfg:list
-//! :todo/list {:html ?h}))`. A head written with a record is refused,
-//! `Error::Retired`. It expands to the concept whose premise binds the
+//! :todo/list {:html ?h}))`. A head written with a record is refused as
+//! no markup, and a variable no premise binds to markup,
+//! `Error::Unmarked`. It expands to the concept whose premise binds the
 //! markup, each handler lowered to the event of a template,
 //! `(concept (cfg:list :todo/list {:html ?html}) (?todo :todo/title
 //! ?title) (?html = [:ul ... #{[:li {:on/click (todo/pick! item: ?todo)}
@@ -37,7 +38,7 @@
 //! posts, and the types of a command's fields are nothing a pattern says,
 //! and the last needs the claims the document declares.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
 use crate::syntax::{Parameters, Syntax};
@@ -79,9 +80,9 @@ impl Macro for Html {
         if let Some((at, error)) = stray {
             return Err((vec![Segment::Item(at)], error));
         }
-        // The markup stays where it is written: a concept puts markup an
-        // `=` binds to a field of its head in the head
-        // (`syntax/markup`), a concept written by hand as much as this.
+        // The markup stays where it is written: a concept puts a list an
+        // `=` binds a field of its head to in the head (`syntax/bound`),
+        // a concept written by hand as much as this.
         Ok(Syntax::Application(
             Box::new(Syntax::Reference("concept".into())),
             operand,
@@ -102,9 +103,11 @@ impl Macro for Html {
 /// `?h`, with the value put under the key its driver recognises,
 /// `(?p :todo/page {:html MARKUP})`, which a select reads, `(select (?p
 /// :todo/page {:html ?h}))`. A head written with a record, `{:html …}`,
-/// with or without other fields, is refused, `Error::Retired`, showing
-/// the direct form; so is a value that is no markup, and a head that is
-/// no fact.
+/// with or without other fields, is refused as a value that is no markup
+/// is, showing the direct form, and so is a head that is no fact. A
+/// variable no premise binds to markup, bound by nothing, to a value or
+/// another variable, or only under `unless`, is refused,
+/// [`Error::Unmarked`]: the view would draw nothing.
 fn keyed(view: &Syntax) -> Result<Syntax, Refusal> {
     let direct = "a view's head holds its markup itself, `(view/html (?p :todo/page [:main …]) \
                   premise…)`, or a variable a premise binds to it, `(view/html (?p :todo/page \
@@ -137,15 +140,24 @@ fn keyed(view: &Syntax) -> Result<Syntax, Refusal> {
     };
     let at_value = vec![Segment::Item(0), Segment::Item(1)];
     match value {
-        Syntax::Tuple(_) | Syntax::Variable(_) => {}
-        Syntax::Map(_) => {
-            return Err((
-                at_value,
-                Error::Retired(
-                    head.map(Syntax::to_string).unwrap_or_default(),
-                    direct.into(),
-                ),
-            ));
+        Syntax::Tuple(_) => {}
+        Syntax::Variable(variable) => {
+            // The markup a premise binds the variable to: one `=` among
+            // the premises, after the attributes written after the head.
+            let mut from = 1;
+            while from + 1 < operand.items.len() && operand.items[from].as_label().is_some() {
+                from += 2;
+            }
+            let premises = operand.items.get(from..).unwrap_or_default();
+            if let Ok(None) = super::expand::formula::bound_at(variable, premises) {
+                return Err((
+                    at_value,
+                    Error::Unmarked(
+                        head.map(Syntax::to_string).unwrap_or_default(),
+                        variable.clone(),
+                    ),
+                ));
+            }
         }
         other => {
             return Err((
@@ -216,43 +228,17 @@ fn html_of(value: &Syntax) -> Option<&str> {
 
 /// Where among `premises` the one constraint that binds the field
 /// `:html` of the head's record `value` to markup is, `(?html = [:ul
-/// …])`; `None` where none does, or the field is no variable. Two
-/// constraints binding it where either is markup are refused,
-/// [`Error::MarkupTwice`], said at the second by its index: a field holds
-/// one tree. The same for a concept and for the view a display macro
-/// expands to one (`syntax/markup`).
+/// …])`; `None` where none does, or the field is no variable. A second
+/// binding of it is refused as a concept's is, [`Error::BoundTwice`]
+/// (`super::expand::formula::bound_at`): the view expands to that
+/// concept.
 pub(crate) fn markup_at(
     value: &Syntax,
     premises: &[Syntax],
 ) -> Result<Option<usize>, (usize, Error)> {
-    let Some(html) = html_of(value) else {
-        return Ok(None);
-    };
-    let found: Vec<(usize, &Syntax, &Syntax)> = premises
-        .iter()
-        .enumerate()
-        .filter_map(|(at, premise)| match formula_parts(premise) {
-            Some((Syntax::Variable(left), "=", right)) if left == html => {
-                Some((at, premise, right))
-            }
-            _ => None,
-        })
-        .collect();
-    match found.as_slice() {
-        [] => Ok(None),
-        [(at, _, Syntax::Tuple(_))] => Ok(Some(*at)),
-        [_] => Ok(None),
-        [(_, first, _), (at, second, _), ..]
-            if found
-                .iter()
-                .any(|(_, _, right)| matches!(right, Syntax::Tuple(_))) =>
-        {
-            Err((
-                *at,
-                Error::MarkupTwice(html.to_string(), first.to_string(), second.to_string()),
-            ))
-        }
-        _ => Ok(None),
+    match html_of(value) {
+        Some(html) => super::expand::formula::bound_at(html, premises),
+        None => Ok(None),
     }
 }
 
@@ -508,12 +494,19 @@ pub(crate) fn commands(
         }
     }
     optional.retain(|name| !required.contains(name));
+    let premises = tree
+        .operand()
+        .map(|operand| &operand.items[1..])
+        .unwrap_or_default();
+    let types = super::resolve::variable_types(premises, relations);
     match entries.iter().find(|(key, _)| member(key) == Some("html")) {
-        Some((_, markup)) => posted(markup, relations, &optional).map_err(|(inside, error)| {
-            let mut path = place.clone();
-            path.extend(inside);
-            (path, error)
-        }),
+        Some((_, markup)) => {
+            posted(markup, relations, &optional, &types).map_err(|(inside, error)| {
+                let mut path = place.clone();
+                path.extend(inside);
+                (path, error)
+            })
+        }
         None => Ok(()),
     }
 }
@@ -550,7 +543,7 @@ pub(crate) fn primitive_commands(tree: &Syntax, relations: &Relations) -> Result
     let mut found = Vec::new();
     markups(tree, &mut found);
     for markup in found {
-        posted(markup, relations, &BTreeSet::new())?;
+        posted(markup, relations, &BTreeSet::new(), &BTreeMap::new())?;
     }
     Ok(())
 }
@@ -607,6 +600,7 @@ fn posted(
     markup: &Syntax,
     relations: &Relations,
     optional: &BTreeSet<String>,
+    types: &BTreeMap<String, Type>,
 ) -> Result<(), (Vec<Segment>, Error)> {
     let node = crate::view::shape(&crate::view::shape::unrepeated(markup))
         .map_err(|error| (Vec::new(), error))?;
@@ -662,11 +656,44 @@ fn posted(
             // claim: a read the field's type holds none of is refused
             // here, not when the event fires.
             for (label, input) in &event.fields {
-                let crate::view::Input::Path(steps) = input else {
-                    continue;
-                };
                 let Some((_, field)) = claim.iter().find(|(field, _)| field == label) else {
                     continue;
+                };
+                // A value written in the send is of its own type, and a
+                // variable of the type the view's premises read it as:
+                // one the field holds none of is refused here, not when
+                // the page posts it.
+                let steps = match input {
+                    crate::view::Input::Path(steps) => steps,
+                    crate::view::Input::Value(value) => {
+                        if field.kind.misfit(value).is_some() {
+                            return Err(at(Error::EventType(
+                                format!(
+                                    ":on{} fills :{label} of {command} with `{value}`",
+                                    event.kind
+                                ),
+                                constant_kind(value).to_string(),
+                                field.kind.form().to_string(),
+                            )));
+                        }
+                        continue;
+                    }
+                    crate::view::Input::Variable(name) => {
+                        if let Some(bound) = types.get(name)
+                            && !holds(&field.kind, bound)
+                        {
+                            return Err(at(Error::Mistyped(Box::new(crate::Mistyped {
+                                write: format!(
+                                    ":on{} (:{command} {{:{label} ?{name}}})",
+                                    event.kind
+                                ),
+                                variable: format!("?{name}"),
+                                declared: field.kind.form().to_string(),
+                                bound: bound.form().to_string(),
+                            }))));
+                        }
+                        continue;
+                    }
                 };
                 let read = event_read_type(steps);
                 if !read_fits(read, &field.kind) {
@@ -729,6 +756,36 @@ fn posted(
         ))));
     }
     Ok(())
+}
+
+/// Whether a field of type `field` holds a value of type `bound`, the
+/// type a view's premises read the variable it is filled with as: one is
+/// any, both are numbers, or one says no less than the other.
+fn holds(field: &Type, bound: &Type) -> bool {
+    let number = |kind: &Type| {
+        matches!(kind, Type::Word(word)
+            if matches!(crate::primitive::sized(word).0, "natural" | "integer" | "float"))
+    };
+    matches!(field, Type::Any)
+        || matches!(bound, Type::Any)
+        || (number(field) && number(bound))
+        || super::claim::refines(field, bound)
+        || super::claim::refines(bound, field)
+}
+
+/// What the page sends for a value written in a send: text, a number, a
+/// boolean, or a keyword or entity.
+fn constant_kind(value: &Syntax) -> &'static str {
+    use dialog_corpus::Value;
+    match value {
+        Syntax::Constant(Value::String(_)) => "text",
+        Syntax::Constant(Value::Boolean(_)) => "a boolean",
+        Syntax::Constant(Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_)) => {
+            "a number"
+        }
+        Syntax::Constant(Value::Entity(_)) => "a keyword or an entity",
+        _ => "a value",
+    }
 }
 
 /// What the page reads at the event path `steps`: `.checked` a boolean,

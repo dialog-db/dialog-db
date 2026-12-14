@@ -701,9 +701,10 @@ const TYPE_WORDS: [&str; 22] = [
 /// A document whose every place a record's member is named names one
 /// `:{word}`: a claim's record type, a command's payload, a send written
 /// in a handler, a read of the command in a rule, a concept's head, a
-/// view's premise, and a concept's head that reads another concept. A
-/// view's head holds its markup alone, which the macro puts under
-/// `:html`.
+/// view's premise, a concept's head that reads another concept, and a
+/// concept written by hand whose head holds its markup under `:html`
+/// beside the member. A view's head holds its markup alone, which the
+/// macro puts under `:html`.
 fn named_as(word: &str) -> String {
     format!(
         r#"(claim (:doc/meta {{:{word} text :title text}})
@@ -721,7 +722,11 @@ fn named_as(word: &str) -> String {
   (?d :doc/meta {{:{word} ?t}})
   (?view = [:button {{:onclick (:doc/say {{:{word} ?t}})}} ?t]))
 (concept (?d :doc/seen {{:{word} ?t}})
-  (?d :doc/card {{:{word} ?t}}))"#
+  (?d :doc/card {{:{word} ?t}}))
+(claim (:doc/panel {{:{word} text :html any}}) {{:the :demo.doc/panel}})
+(concept (?d :doc/panel {{:{word} ?t :html ?view}})
+  (?d :doc/meta {{:{word} ?t}})
+  (?view = [:p ?t]))"#
     )
 }
 
@@ -776,6 +781,15 @@ async fn it_keeps_a_member_named_as_a_type_word_in_every_place() -> Result<()> {
                 "{word}: {read}: {answered:?}"
             );
         }
+        // The concept whose head holds markup beside the member answers
+        // both, the member as written.
+        let read = format!("(select (?d :doc/panel {{:{word} ?t :html ?h}}))");
+        let answered = rows(&mut notebook, &read).await?;
+        assert!(
+            matches!(answered.as_slice(), [one]
+                if one.contains(&format!(r#":{word} "hi""#)) && one.contains(r#"[:p "hi"]"#)),
+            "{word}: {read}: {answered:?}"
+        );
         let mut page = notebook
             .page(
                 "(select (?d :doc/row {:html ?h}))",

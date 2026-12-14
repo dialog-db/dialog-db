@@ -16,7 +16,7 @@
 //! | `(retract head attribute… premise…)` | `(induce {:when #{premise…} :retract #{head} …})` | `retract` |
 //! | `(assert* [head…] …)`, `(retract* [head…] …)` | the same with every head | `assert*`, `retract*` |
 //! | `(deduce head attribute… premise…)`, `(deduce* [head…] …)` | `(deduce {:when #{premise…} :assert #{head…} …})` | `deduce`, `deduce*` |
-//! | `(concept (?s :rel {:html ?h}) premise… (?h = [:h1 …]))`, the head's `:html` bound to markup by one `=` | `(concept (?s :rel {:html [:h1 …]}) premise…)`, the markup in the head (`syntax/markup`); bound twice, refused `Error::MarkupTwice` | `markup` |
+//! | `(concept (?s :rel {:f ?h}) premise… (?h = [:h1 …]))`, a head field bound to a list by one `=`, whatever the field | `(concept (?s :rel {:f [:h1 …]}) premise…)`, the list in the head and put wherever else `?h` is written (`syntax/bound`); bound twice, refused `Error::BoundTwice`; read where the list cannot stand, `Error::Unsubstituted` | `bound` |
 //! | `(concept (?s :rel {:rank (max ?rank) …}) premise…)`, one field of the head's record `(max ?var)` | `(deduce* …)` keeping every candidate record of each subject and its rank, many-valued, and the concept reading the candidate of the greatest rank (`claim/max`) as the whole record: design A3 | `max-field` |
 //! | `(concept (?s :rel {:at (min ?at) …}) premise…)`, one field of the head's record `(min ?var)` | as `max-field`, the concept reading the candidate of the least rank (`claim/min`) as the whole record: design A3, extended 2026-12-13 | `min-field` |
 //! | `(concept head attribute… premise…)` | `(deduce {… :name relation})`, and the claim of a relation written in full | `concept` |
@@ -729,6 +729,29 @@ fn locate(core: &mut Core, written: &Syntax, read: &Syntax) {
     }
 }
 
+/// Whether `word` is one the notation itself gives meaning, which no
+/// macro may expand: a form of its own (`claim`, `select`, `all`,
+/// `induce`, `syntax`, `expand`, `refusal`, `unless`, …,
+/// [`crate::syntax::FORMS`]), `option`, a constraint (`=`, `<`, …), an
+/// elector or an aggregator (`max`, `count`, `distinct`, …), or a formula
+/// the notation computes. The prelude's rules' words are refused beside
+/// these, by [`Rules::with_macro`]. `view`, which the notation no longer
+/// defines, is not among them.
+fn notation_word(word: &str) -> bool {
+    let primitive = crate::primitive::PICKS
+        .iter()
+        .chain(crate::primitive::ELECTORS.iter())
+        .chain(crate::primitive::FOLDS.iter())
+        .chain(crate::primitive::CARDINALITIES.iter())
+        .chain(super::primitive::CONSTRAINTS.iter())
+        .chain(formula::FORMULAS.iter())
+        .chain(["option", crate::primitive::RETIRED].iter())
+        .any(|known| *known == word);
+    primitive
+        || (word != "view" && crate::syntax::FORMS.contains(&word))
+        || super::formula_name(word)
+}
+
 impl Rules {
     /// The prelude's rules alone, and the built-in macro of the HTML
     /// display, `view/html` ([`super::view::Html`]).
@@ -765,9 +788,21 @@ impl Rules {
     /// A macro for a word a rule about syntax kept here expands, or one
     /// a built-in macro registered before expands, `view/html`, is
     /// refused, [`Error::Builtin`]: it would take every form of the word
-    /// from the rule, or silently replace the macro.
+    /// from the rule, or silently replace the macro. So is one for a word
+    /// the notation itself gives meaning, `claim`, `select`, `all`, `=`,
+    /// `max`, `count`, … ([`notation_word`]).
     pub fn with_macro(mut self, expander: impl Macro + 'static) -> Result<Rules, Error> {
         let word = expander.word().to_string();
+        if notation_word(&word) {
+            return Err(Error::Builtin(
+                word.clone(),
+                format!(
+                    "`{word}` is a word the notation itself gives meaning, a form, a formula, a \
+                     constraint, an elector or an aggregator: a macro for it would take that \
+                     meaning, so register the display's macro under a word of its own"
+                ),
+            ));
+        }
         if self.builtin(&word).is_some() {
             return Err(Error::Builtin(
                 word.clone(),
@@ -922,6 +957,36 @@ impl Rules {
                 Error::Refused(format!(
                     "{form} is a rule about syntax for `{word}`, a written form of the prelude"
                 )),
+            ));
+        }
+        // A step is said by the name of the rule that took it, and the
+        // prelude's by theirs: a rule named by one, or `:all`, the word
+        // of the form that stands for several, would read as it.
+        if rule.name == "all"
+            || self.rules[..self.prelude]
+                .iter()
+                .any(|kept| kept.name == rule.name)
+        {
+            let at_name = form
+                .operand()
+                .and_then(|operand| match operand.items.first() {
+                    Some(Syntax::Map(entries)) => entries
+                        .iter()
+                        .position(|(key, _)| super::member(key) == Some("name"))
+                        .map(|at| vec![Segment::Item(0), Segment::Value(at)]),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            return Err((
+                at_name,
+                Error::Builtin(
+                    rule.name.clone(),
+                    format!(
+                        "{form} is a rule about syntax named `:{name}`, the name of a rule of \
+                         the prelude: name it after the word it expands, `:{word}`",
+                        name = rule.name
+                    ),
+                ),
             ));
         }
         Ok(rule)

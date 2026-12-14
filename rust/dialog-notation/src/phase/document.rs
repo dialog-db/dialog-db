@@ -238,8 +238,6 @@ struct Made {
     /// A built-in macro: the form is what the macro gave, its display's
     /// markup checked by it.
     by_macro: bool,
-    /// The prelude's `command`: the form is a command's claim.
-    by_command: bool,
 }
 
 /// What a tree is on its way through `rules`, form by form.
@@ -289,7 +287,6 @@ fn traced<'r>(tree: &Syntax, rules: &'r Rules) -> Traced<'r> {
         }
         let stamp = |mut from: Made| {
             from.by_macro |= step.builtin;
-            from.by_command |= !step.builtin && step.rule == "command";
             from
         };
         let after = forms_of(&step.form).len();
@@ -347,16 +344,17 @@ fn claim(tree: &Syntax, rules: &Rules) -> Option<Syntax> {
     written_claim(tree, rules).map(|(claim, _)| claim)
 }
 
-/// [`claim`], and whether the prelude's `command` wrote it: a premise
-/// may read a command's relation with no subject.
+/// [`claim`], and whether an expansion wrote it: one written many with
+/// no star is a command's, which a premise may read with no subject.
 fn written_claim(tree: &Syntax, rules: &Rules) -> Option<(Syntax, bool)> {
     if tree.applies() == Some("claim") {
         return Some((tree.clone(), false));
     }
     let steps = rules.steps(tree).ok()?;
     let last = steps.last()?.form.clone();
-    let command = steps.iter().any(|step| step.rule == "command");
-    (last.applies() == Some("claim")).then_some((last, command))
+    // An expansion wrote it: many with no star, it is a command's,
+    // whatever rule wrote it ([`Claim::read_as`]).
+    (last.applies() == Some("claim")).then_some((last, true))
 }
 
 /// [`declare`], expanding by `rules`.
@@ -430,15 +428,6 @@ fn infer(
     let mut heads: Vec<(String, Syntax, Type)> = Vec::new();
     for &at in deriving {
         let tree = &trees[at];
-        // The claims the prelude's `command` wrote on the way: a handler
-        // may post them, a rule about syntax that declares a command
-        // beside a view as much as a `command` written alone.
-        let commands: Vec<Syntax> = traced(tree, rules)
-            .forms
-            .into_iter()
-            .filter(|(form, made)| made.by_command && form.applies() == Some("claim"))
-            .map(|(form, _)| form)
-            .collect();
         let Expanded { cores, claims } = match rules.expanded_all(tree) {
             Ok(Some(expanded)) => expanded,
             Ok(None) => continue,
@@ -455,8 +444,12 @@ fn infer(
                 .any(|core| owned(&claims, core).as_ref() == Some(claim))
         }) {
             match Relations::own(claim) {
+                // Many with no star, it is a command's, whatever rule wrote
+                // it: a handler may post it, a rule about syntax that
+                // declares a command beside a view as much as a `command`
+                // written alone ([`Claim::read_as`]).
                 Ok(mut declared) => {
-                    declared.command = commands.contains(claim);
+                    declared.command = declared.marks_command();
                     relations.declare(declared)
                 }
                 Err((_, error)) => refused.push((at, (vec![Segment::Item(0)], error))),
@@ -571,9 +564,9 @@ fn declare_concept(
         None if !relations.has_concept(name, &Type::Record(members.clone())) => {
             Err(crate::Error::Refused(format!(
                 "{tree} derives `:{name}`, and no claim of `:{name}` with its record is \
-                 declared: declare a claim for it, `(claim (:{name} {}) {{:the \
-                 :domain.name/{} :cardinality :many}})`, or write the relation in full \
-                 in its head, `:domain.name/{}`",
+                 declared: declare a claim for it, `(claim (:{name} {}) \
+                 :domain.name/{})`, or write the relation in full in its head, \
+                 `:domain.name/{}`",
                 Type::Record(members.clone()).form(),
                 name.rsplit('/').next().unwrap_or(name),
                 name.rsplit('/').next().unwrap_or(name)
@@ -651,8 +644,11 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     // by the macro ([`super::Macro`]).
     let mut kept = Vec::new();
     let mut primitives = Vec::new();
+    // A rule about syntax is a template, spelled as a primitive `deduce`
+    // is: what its template writes is checked where a form uses it.
     let primitive = |tree: &Syntax| {
         tree.applies() == Some("deduce")
+            && !Rule::is(tree)
             && tree.operand().is_some_and(|operand| {
                 operand.items.is_empty() || matches!(operand.items.first(), Some(Syntax::Map(_)))
             })
@@ -661,13 +657,15 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
         if refused.iter().any(|(held, _)| *held == at) {
             continue;
         }
-        // A rule about syntax is a template: what it matches is not read.
-        let template = tree.applies() == Some("rule")
-            && tree
-                .operand()
-                .and_then(|operand| operand.items.first())
-                .and_then(Syntax::applies)
-                .is_some_and(|word| matches!(word, "syntax" | "warning"));
+        // A rule about syntax is a template: what it matches is not read,
+        // and what it writes is checked where a form uses it.
+        let template = Rule::is(tree)
+            || tree.applies() == Some("rule")
+                && tree
+                    .operand()
+                    .and_then(|operand| operand.items.first())
+                    .and_then(Syntax::applies)
+                    .is_some_and(|word| matches!(word, "syntax" | "warning"));
         let traced = traced(tree, rules);
         if let Some(refusal) = traced.refused.clone() {
             refused.push((at, refusal));

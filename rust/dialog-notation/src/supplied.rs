@@ -341,14 +341,15 @@ fn word(error: &Error) -> &'static str {
         Error::Unfilled(..) => "unfilled",
         Error::EveryLayer(..) => "every-layer",
         Error::StarredView(_) => "starred-view",
-        Error::Retired(..) => "retired",
         Error::EventKey(..) => "event-key",
         Error::EventRead(..) => "event-read",
         Error::Handler(..) => "handler",
         Error::Unbuilt(..) => "unbuilt",
         Error::Inert(_) => "inert",
         Error::Builtin(..) => "builtin",
-        Error::MarkupTwice(..) => "markup-twice",
+        Error::BoundTwice(..) => "bound-twice",
+        Error::Unsubstituted(..) => "unsubstituted",
+        Error::Unmarked(..) => "unmarked",
     }
 }
 
