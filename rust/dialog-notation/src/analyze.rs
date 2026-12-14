@@ -383,10 +383,16 @@ mod tests {
         let [several, unknown] = refusals.as_slice() else {
             panic!("two refusals: {:?}", analysis.diagnostics);
         };
+        // `(all …)` is no form: a name nothing defines, as `frobnicate`.
         assert!(
-            matches!(&several.refusal, Some(Error::Refused(why)) if why.contains("a rule for each"))
+            matches!(&several.refusal, Some(Error::Unknown(said)) if said.starts_with("(all ")),
+            "{several:?}"
         );
-        assert_eq!(several.path, vec![Segment::Item(1), Segment::Item(0)]);
+        assert_eq!(
+            several.path,
+            vec![Segment::Item(1), Segment::Item(0)],
+            "{several:?}"
+        );
         assert_eq!(
             written.span(&several.path).map(|span| span.start),
             Some(Point { line: 3, column: 6 })

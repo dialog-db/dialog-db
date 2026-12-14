@@ -413,6 +413,18 @@ pub struct Mistyped {
     pub bound: String,
 }
 
+impl Mistyped {
+    /// The claim's type with its article, `an entity`, `a text`.
+    fn a_declared(&self) -> String {
+        let vowel = self
+            .declared
+            .chars()
+            .next()
+            .is_some_and(|first| "aeiou".contains(first));
+        format!("{} {}", if vowel { "an" } else { "a" }, self.declared)
+    }
+}
+
 /// A write of a listed type from a variable its premises read as a
 /// wider type ([`Error::Unlisted`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -648,10 +660,10 @@ pub enum Error {
     /// claim gives it: the write as written, the variable, the claim's
     /// type and the type the premises read.
     #[error(
-        "{} writes {}, which its premises read as {}, where its claim takes {}: no {} is a {}, \
-         so the rule would conclude nothing; bind {} from a {}, or declare the claim's type",
-        .0.write, .0.variable, .0.bound, .0.declared, .0.bound, .0.declared, .0.variable,
-        .0.declared
+        "{} writes {}, which its premises read as {}, where its claim takes {}: no {} is {}, \
+         so the rule would conclude nothing; bind {} from {}, or declare the claim's type",
+        .0.write, .0.variable, .0.bound, .0.declared, .0.bound, .0.a_declared(), .0.variable,
+        .0.a_declared()
     )]
     Mistyped(Box<Mistyped>),
     /// A handler that fills a command's field with what the page reads

@@ -495,7 +495,7 @@ pub fn declarable(name: &str) -> bool {
 /// fails when the notation defines a word this lacks, or this holds one
 /// it does not define. A concept, a command or a query declared under one would
 /// shadow what the notation means by it, so none may be.
-pub const FORMS: [&str; 37] = [
+pub const FORMS: [&str; 36] = [
     "concept",
     "claim",
     "deduce",
@@ -510,7 +510,6 @@ pub const FORMS: [&str; 37] = [
     "once",
     "is",
     "this",
-    "all",
     "when",
     "view",
     "rows",
@@ -1062,8 +1061,9 @@ impl Syntax {
         self.applies().is_some_and(|name| match named(name) {
             Named::Domain | Named::Derived => true,
             // The notation's own relations, `dialog.n.query.row`, are
-            // read in the trees it gives.
-            Named::Reserved => !name.contains('/'),
+            // read in the trees it gives; what holds several trees is
+            // none ([`crate::expand::ALL`]).
+            Named::Reserved => !name.contains('/') && name != crate::expand::ALL,
             _ => false,
         })
     }

@@ -759,7 +759,7 @@ fn head(node: &Syntax) -> Result<Head, Error> {
         control(node, &read)?;
         return Ok(Head::Derive(read));
     }
-    if node.applies() == Some("all") {
+    if node.applies() == Some(crate::expand::ALL) {
         return Err(Error::Refused(format!(
             "{node} is several heads, and a primitive rule has one"
         )));
@@ -1080,9 +1080,10 @@ mod tests {
         assert!(
             matches!(Rule::parse(&none), Err(Error::Refused(why)) if why.contains("has no head"))
         );
-        let several = forms(
-            "(rule (all (assert (xyz.a ?a n: ?n)) (retract (xyz.b ?a n: ?n))) (xyz.c ?a n: ?n))",
-        )
+        let several = forms(&format!(
+            "(rule ({} (assert (xyz.a ?a n: ?n)) (retract (xyz.b ?a n: ?n))) (xyz.c ?a n: ?n))",
+            crate::expand::ALL
+        ))
         .unwrap()
         .remove(0);
         assert!(

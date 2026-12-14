@@ -158,7 +158,9 @@ use crate::rules::transient_attr;
 use crate::{Branch, CommitError, RemoteSite, Revision, Transient};
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
+use dialog_corpus::Instruction;
 use dialog_corpus::tree::CorpusNode;
+use dialog_corpus::tree::is_reserved;
 use dialog_corpus::{Changes, Entity, Relation as CorpusRelation, Selector, Statement as _, Value};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import, Put};
@@ -176,6 +178,7 @@ use dialog_query::rule::{DeductiveRule, InductiveRule};
 use dialog_query::{AttributeStatement, Cardinality, ConceptDescriptor};
 use dialog_search_tree::nodes;
 use futures_util::TryStreamExt as _;
+use futures_util::stream;
 use serde_json::Value as Json;
 
 use crate::CHANNEL;
@@ -552,6 +555,8 @@ impl UpgradeRules<'_> {
 
         let mut upgraded = RulesUpgraded::default();
         let mut transaction = branch.transaction();
+        // What the upgrade withdraws past the gate, as machinery.
+        let mut withdrawn: Vec<Instruction> = Vec::new();
         let mut conclusions: Vec<ConceptDescriptor> = Vec::new();
         let mut decoded = Vec::with_capacity(sources.len());
         // The entities that keep a body the upgrade leaves as it is: one
@@ -717,6 +722,15 @@ impl UpgradeRules<'_> {
                     if !fact.the.as_str().starts_with("dialog.rule/") {
                         continue;
                     }
+                    // A fact under `dialog.rule/` that is no rule's
+                    // storage, `dialog.rule/x`, which v0.5.0 let an
+                    // application write and a peer can, is no
+                    // application's to retract: the upgrade withdraws it
+                    // as machinery, past the gate.
+                    if is_reserved(fact.the.as_str()) {
+                        withdrawn.push(Instruction::Retract(fact));
+                        continue;
+                    }
                     transaction = transaction.retract(statement(fact.the, fact.of, fact.is));
                 }
             }
@@ -762,6 +776,15 @@ impl UpgradeRules<'_> {
         // Built from what this upgrade read: a lost race fails, for the
         // caller to upgrade again over the new head.
         upgraded.revision = Some(transaction.commit().publish().once(env).await?);
+        if !withdrawn.is_empty() {
+            upgraded.revision = Some(
+                branch
+                    .commit(stream::iter(withdrawn))
+                    .machinery()
+                    .perform(env)
+                    .await?,
+            );
+        }
         Ok(upgraded)
     }
 }

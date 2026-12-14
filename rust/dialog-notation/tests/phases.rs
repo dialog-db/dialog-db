@@ -479,6 +479,90 @@ fn it_refuses_all_as_any_name_nothing_defines() -> Result<()> {
     Ok(())
 }
 
+/// `(all …)` is refused as a name nothing defines is in every place it
+/// can be written: alone, as a write's head or premise, in a `select`'s
+/// report or premise, and as a `rule`'s head. The same variant, the same
+/// words (the name aside), at the same path and span; nothing is written.
+/// The other name is `zap`, of `all`'s length, so the spans compare;
+/// `frobnicate` refuses alike (`it_refuses_all_as_any_name_nothing_defines`).
+#[dialog_common::test]
+async fn all_is_refused_as_a_name_nothing_defines_is_in_every_position() -> Result<()> {
+    let fact = "(item:1 :grocery/done true)";
+    let other = "(item:2 :grocery/done true)";
+    let read = "(?i :grocery/done ?d)";
+    // Each refusal's variant, words, path and span.
+    type Said = (String, String, Vec<Segment>, String);
+    let diagnosed = |text: &str| -> Result<Vec<Said>> {
+        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let claims: String = forms(GROCERY)?
+            .iter()
+            .filter(|form| matches!(form.applies(), Some("claim" | "command")))
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let checked = check(&mut analyzer, &claims);
+        anyhow::ensure!(checked.refusals().next().is_none());
+        let checked = check(&mut analyzer, text);
+        Ok(checked
+            .refusals()
+            .map(|diagnostic| {
+                let variant = format!("{:?}", diagnostic.refusal)
+                    .split('(')
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .join("(");
+                (
+                    variant,
+                    diagnostic.message.clone(),
+                    diagnostic.path.clone(),
+                    format!("{:?}", diagnostic.span),
+                )
+            })
+            .collect())
+    };
+    for written in [
+        format!("(NAME (assert {fact}))"),
+        format!("(assert (NAME {fact} {other}))"),
+        format!("(assert {fact} (NAME {other}))"),
+        format!("(select (NAME {read} {read}))"),
+        format!("(select {read} (NAME {read}))"),
+        format!("(rule (NAME {fact} {other}) {read})"),
+    ] {
+        let all = diagnosed(&written.replace("NAME", "all"))?;
+        let unknown = diagnosed(&written.replace("NAME", "zap"))?;
+        assert_eq!(all.len(), 1, "{written}: {all:?}");
+        assert_eq!(
+            all,
+            unknown
+                .iter()
+                .map(|(variant, message, path, span)| (
+                    variant.replace("zap", "all"),
+                    message.replace("zap", "all"),
+                    path.clone(),
+                    span.clone()
+                ))
+                .collect::<Vec<_>>(),
+            "{written}"
+        );
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(GROCERY).await?;
+        let given = notebook
+            .submit(&written.replace("NAME", "all"))
+            .await
+            .map_err(|error| error.downcast::<Error>());
+        assert!(
+            matches!(&given, Err(Ok(Error::Unknown(_) | Error::Refused(_)))),
+            "{written}: {given:?}"
+        );
+        assert_eq!(
+            notebook.submit(&format!("(select {read})")).await?.0,
+            Vec::<String>::new(),
+            "{written}: nothing is written"
+        );
+    }
+    Ok(())
+}
+
 /// A rule about syntax concluding several `(syntax …)` drops none: a
 /// member that is no core form, a word nothing defines, a constant or a
 /// `select`, is refused as the single conclusion is, `Error::Refused`
@@ -1561,7 +1645,8 @@ fn it_refuses_a_handler_in_a_concepts_markup() -> Result<()> {
 
 // legacy-only: goes with the older pipeline
 /// A user's rule about syntax that expands a premise of `unless` to
-/// nothing, `(all)`, is refused, not a panic.
+/// `(all)` is refused, not a panic: `all` is no form, a name nothing
+/// defines (the maintainer, 2026-12-13).
 #[dialog_common::test]
 fn it_refuses_an_unless_that_expands_to_nothing() -> Result<()> {
     let text = "(concept (item ?t title: ?x)
@@ -1577,7 +1662,7 @@ fn it_refuses_an_unless_that_expands_to_nothing() -> Result<()> {
         .filter_map(|diagnostic| diagnostic.refusal.clone())
         .collect();
     assert!(
-        matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("nothing")),
+        matches!(refused.as_slice(), [Error::Unknown(said)] if said == "(all)"),
         "{refused:?}"
     );
     Ok(())

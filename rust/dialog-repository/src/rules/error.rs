@@ -21,6 +21,7 @@ use dialog_corpus::tree::is_reserved;
 use dialog_corpus::{
     Cardinality, Change, Changes, DialogCorpusError, Entity, Relation, Selector, Update as _, Value,
 };
+use dialog_query::attribute::The;
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
 use dialog_query::session::Quarantine;
 use dialog_query::{DeductiveRule, InductiveRule, Term};
@@ -61,6 +62,15 @@ pub enum RuleError {
         /// What the analysis refused.
         reason: String,
     },
+    /// The rule is deductive and concludes an attribute of the reserved
+    /// `dialog.` namespace an application may not write
+    /// ([`dialog_corpus::tree::is_reserved`]): what it concludes every
+    /// reader of the relation would see, a branch's reports of its rules
+    /// (`dialog.rule/invalid`) among them, so it answers nothing.
+    Reserved {
+        /// The attribute it concludes.
+        attribute: String,
+    },
     /// The rule compiles, and closes a cycle through an absence test with
     /// the other rules the branch holds, which has no stratified meaning:
     /// the program analysis sets it aside.
@@ -81,6 +91,7 @@ impl RuleError {
             RuleError::Forged => "forged",
             RuleError::Undecodable { .. } => "undecodable",
             RuleError::IllTyped { .. } => "ill-typed",
+            RuleError::Reserved { .. } => "reserved",
             RuleError::Cycle { .. } => "cycle",
         }
     }
@@ -133,6 +144,11 @@ impl Display for RuleError {
             RuleError::Undecodable { reason } | RuleError::IllTyped { reason } => {
                 f.write_str(reason)
             }
+            RuleError::Reserved { attribute } => write!(
+                f,
+                "the rule concludes {attribute}, which Dialog-DB keeps for itself, so it answers \
+                 nothing"
+            ),
             RuleError::Cycle { concept, cycle } => {
                 write!(f, "concluding {concept} closes a cycle through")?;
                 for concept in cycle {
@@ -168,7 +184,16 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
         return Err(RuleError::Newer { format });
     }
     let deductive = match hydrate_deductive(stamp) {
-        Ok(rule) if rule.stored_as(entity) => return Ok(Hydrated::Deductive(rule)),
+        Ok(rule) if rule.stored_as(entity) => {
+            // A deduction into the reserved namespace would forge what
+            // every reader of it sees: it is no rule here, whoever wrote
+            // it, and a peer's is set aside and reported as any invalid
+            // rule is.
+            if let Some(attribute) = reserved_conclusion(&rule) {
+                return Err(RuleError::Reserved { attribute });
+            }
+            return Ok(Hydrated::Deductive(rule));
+        }
         other => other,
     };
     let inductive = match InductiveRule::read_stamped(stamp) {
@@ -194,6 +219,25 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
         }
         (Err(BodyError::Undecodable(reason)), Err(_)) => Err(RuleError::Undecodable { reason }),
     }
+}
+
+/// The namespace the notation derives its own relations under.
+const NOTATION: &str = "dialog.n.";
+
+/// The first attribute `rule` concludes that an application may not write
+/// ([`is_reserved`]); a keyed collection's entries are judged by their
+/// domain, under a name no carve-out holds. The notation's own derived
+/// relations, under `dialog.n.` (a query's rows, a derived attribute),
+/// are concluded by the rules it builds and stored by none, and are not
+/// asked.
+fn reserved_conclusion(rule: &DeductiveRule) -> Option<String> {
+    rule.concluded().into_iter().find_map(|field| {
+        let attribute = match field.the() {
+            The::Relation(relation) => relation.to_string(),
+            The::Collection { domain, .. } => format!("{domain}/_"),
+        };
+        (is_reserved(&attribute) && !attribute.starts_with(NOTATION)).then_some(attribute)
+    })
 }
 
 /// Refuse a commit writing a rule body that is no rule here: every

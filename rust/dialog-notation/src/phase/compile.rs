@@ -236,11 +236,12 @@ fn one_layer(
 /// ([`Error::DialogOwned`]), as the engine's own predicate says: what the
 /// check accepts, the commit takes. An entry keyed by a variable writes
 /// any attribute of its domain, and is refused where the domain holds
-/// any the engine keeps. A deduction concludes and writes nothing.
+/// any the engine keeps. A deduction's head is held to the same: what it
+/// concludes every reader of the relation sees, so one concluding
+/// `dialog.rule/invalid` would forge the reports a branch answers of its
+/// rules. In every layer, a session layer's included, where a branch keeps
+/// what it set aside (`dialog.rule/set-aside`).
 fn dialog_owned(definition: &Definition) -> Result<(), Error> {
-    if definition.kind != Kind::Induce {
-        return Ok(());
-    }
     for fact in definition.assert.iter().chain(&definition.retract) {
         let attribute = match &fact.the {
             The::Attribute(attribute) => attribute.clone(),
@@ -254,7 +255,11 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
             The::Entry { domain, .. } => format!("{domain}/_"),
             The::Variable(_) => continue,
         };
-        if dialog_corpus::tree::is_reserved(&attribute) {
+        // What the notation derives under its own namespace, a field a
+        // concept elects, is its own rule's conclusion, and stored by none.
+        let notation = definition.kind == Kind::Deduce
+            && attribute.starts_with(concat!(crate::syntax::namespaced!(), "."));
+        if dialog_corpus::tree::is_reserved(&attribute) && !notation {
             return Err(Error::DialogOwned(attribute));
         }
     }

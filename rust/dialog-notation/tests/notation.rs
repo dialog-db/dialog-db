@@ -832,6 +832,90 @@ async fn it_refuses_a_command_written_through_another_claim_or_concluded() -> Re
     Ok(())
 }
 
+/// A case a listing does not list is refused however the variable written
+/// into the listing is bound, `Error::Unlisted`, and nothing is written:
+/// through an equality with a variable read as a wider type, through a
+/// formula's output, and by what a `deduce` concludes. A variable an
+/// equality ties to a listed case, or to one read through the listing,
+/// is taken. A type no value of which is the claim's says so in words an
+/// author reads, "no text is an entity".
+#[dialog_common::test]
+async fn it_refuses_an_unlisted_case_through_an_equality_a_formula_or_a_deduction() -> Result<()> {
+    let claims = r#"(claim (:k/lvl [:low :mid :high]) :xyz.k/lvl)
+        (claim (:k/d [:low :mid :high]) :xyz.k/d)
+        (claim (:k/raw keyword) :xyz.k/raw)
+        (claim (:k/name text) :xyz.k/name)
+        (claim (:k/ref entity) :xyz.k/ref)"#;
+    let lvl = "(select (?t :k/lvl ?v))";
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(claims).await?;
+    notebook
+        .submit("(assert (x:1 :k/raw :huge)) (assert (x:1 :k/name \"n\"))")
+        .await?;
+    for (text, variable, bound) in [
+        (
+            "(assert (?t :k/lvl ?l) (?t :k/raw ?r) (?l = ?r))",
+            "?l",
+            "keyword",
+        ),
+        (
+            "(assert (?t :k/lvl ?l) (?t :k/raw ?r) ({:relation :xyz.k/raw :payload ?r} entity/from ?l))",
+            "?l",
+            "entity",
+        ),
+        ("(deduce (?t :k/d ?l) (?t :k/raw ?l))", "?l", "keyword"),
+    ] {
+        let refused = notebook
+            .submit(text)
+            .await
+            .map_err(|error| error.downcast::<Error>());
+        assert!(
+            matches!(&refused, Err(Ok(Error::Unlisted(unlisted)))
+                if unlisted.variable == variable && unlisted.bound == bound
+                    && unlisted.listing == "[:low :mid :high]"),
+            "{text}: {refused:?}"
+        );
+        assert_eq!(
+            report(&mut notebook, lvl).await?,
+            Vec::<String>::new(),
+            "{text}: nothing is written"
+        );
+        assert_eq!(
+            report(&mut notebook, "(select (?t :k/d ?v))").await?,
+            Vec::<String>::new(),
+            "{text}: nothing is concluded"
+        );
+    }
+    // Tied to a listed case: taken.
+    notebook
+        .submit("(assert (?t :k/lvl ?l) (?t :k/raw ?r) (?l = :mid))")
+        .await?;
+    assert_eq!(
+        report(&mut notebook, lvl).await?,
+        vec!["(xyz.k x:1 lvl: :mid)"]
+    );
+    // Tied to a variable read through the listing: taken.
+    notebook
+        .submit("(deduce (?t :k/d ?l) (?t :k/lvl ?m) (?l = ?m))")
+        .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (?t :k/d ?v))").await?,
+        vec!["(xyz.k x:1 d: :mid)"]
+    );
+    // The type mismatch says its article.
+    let mistyped = notebook
+        .submit("(assert (?t :k/ref ?n) (?t :k/name ?n))")
+        .await
+        .map_err(|error| error.downcast::<Error>());
+    assert!(
+        matches!(&mistyped, Err(Ok(error @ Error::Mistyped(_)))
+            if error.to_string().contains("no text is an entity")
+                && error.to_string().contains("from an entity")),
+        "{mistyped:?}"
+    );
+    Ok(())
+}
+
 /// A view, selected, checks to its subscription, which nothing writes:
 /// a document that defines and selects one is written, and the select
 /// answered with the view's value, its rendering left to whoever draws it.
@@ -2707,9 +2791,9 @@ async fn it_finds_a_rule_by_what_the_comment_above_it_says() -> Result<()> {
 }
 
 // legacy-only: goes with the older pipeline
-/// A rule has one head. Two written as one rule are refused, and
-/// nothing the document says is written, the fact beside the rule
-/// included.
+/// A rule has one head. Two written as one rule through `(all …)` are
+/// refused, `all` being a name nothing defines, and nothing the document
+/// says is written, the fact beside the rule included.
 #[dialog_common::test]
 async fn it_refuses_to_assert_and_retract_from_one_rule() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -2724,7 +2808,7 @@ async fn it_refuses_to_assert_and_retract_from_one_rule() -> Result<()> {
         .await
         .map_err(|error| error.downcast::<Error>());
     assert!(
-        matches!(&refused, Err(Ok(Error::Refused(why))) if why.contains("a rule for each")),
+        matches!(&refused, Err(Ok(Error::Unknown(form))) if form.starts_with("(all ")),
         "{refused:?}"
     );
     assert_eq!(
@@ -4763,6 +4847,22 @@ async fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result
         (
             "(induce {:when #{(?t :t/n ?n)} :assert #{(?t :meta/description ?n)}})",
             "dialog.meta/description",
+        ),
+        // A deduction is held to the same: what it concludes every reader
+        // of the relation sees, a branch's reports of its rules included.
+        (
+            "(deduce (?t :meta/description ?n) (?t :t/n ?n))",
+            "dialog.meta/description",
+        ),
+        (
+            "(claim (:rule/invalid* text) :dialog.rule/invalid)
+             (deduce (?t :rule/invalid* ?n) (?t :t/n ?n))",
+            "dialog.rule/invalid",
+        ),
+        (
+            "(claim (:rule/aside* text) {:the :dialog.rule/set-aside :in :session})
+             (deduce (?t :rule/aside* ?n) (?t :t/n ?n))",
+            "dialog.rule/set-aside",
         ),
     ] {
         let document = format!("{claims} {text}");

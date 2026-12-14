@@ -104,6 +104,13 @@ const POSITION: &str = "dialog/position";
 /// with premises: it runs once and is not installed.
 pub const ONCE: &str = "once";
 
+/// What the older pipeline's own templates hold several trees in: a name
+/// under the notation's own namespace, which no document writes (a form
+/// naming it is refused, [`Error::Reserved`]). `(all …)` is no form: a
+/// written one is a name nothing defines, as `(frobnicate …)` is, in
+/// every place (the maintainer, 2026-12-13).
+pub(crate) const ALL: &str = crate::syntax::namespaced!("all");
+
 /// The words that make a rule's head a write or an answer.
 const HEAD_WORDS: [&str; 3] = ["assert", "retract", "report"];
 
@@ -555,7 +562,7 @@ fn elect(template: &mut Syntax, chosen: &BTreeMap<String, String>) {
         return;
     };
     match &**operator {
-        Syntax::Reference(word) if word == "all" => {
+        Syntax::Reference(word) if word == ALL => {
             for member in &mut operand.items {
                 elect(member, chosen);
             }
@@ -1054,7 +1061,7 @@ fn lines(template: Syntax) -> Result<Syntax, Error> {
         _ if other => template,
         (false, _) => template,
         (true, 1) => reads.remove(0),
-        (true, _) => apply("all", reads),
+        (true, _) => apply(ALL, reads),
     })
 }
 
@@ -1520,7 +1527,7 @@ impl Clauses {
 
 /// The trees a tree stands for: itself, or what `(all …)` holds.
 fn members(tree: Syntax) -> Vec<Syntax> {
-    if tree.applies() == Some("all") {
+    if tree.applies() == Some(ALL) {
         items(&tree).iter().cloned().flat_map(members).collect()
     } else {
         vec![tree]
@@ -2161,7 +2168,10 @@ impl Expander {
     /// A walker that knows the core forms.
     pub fn new() -> Result<Self, Error> {
         let mut expander = Expander::default();
-        expander.submit(PRELUDE)?;
+        // The prelude's patterns over several trees are written `(all
+        // …)`, and match the name the templates hold several in ([`ALL`]),
+        // which no text says.
+        expander.submit(&PRELUDE.replace("(syntax (all ", &format!("(syntax ({ALL} ")))?;
         expander.prelude_read = true;
         Ok(expander)
     }
@@ -2650,7 +2660,11 @@ impl Expander {
     /// Refuse a tree of a document that names what the notation names
     /// itself, about the part that does.
     fn written(&mut self, tree: &Syntax) -> Result<(), Error> {
-        self.unreserved(tree)?;
+        // The prelude is the notation's own, and names the name its
+        // templates hold several trees in ([`ALL`]).
+        if self.prelude_read {
+            self.unreserved(tree)?;
+        }
         if let Some(part) = collected_as_before(tree) {
             let part = part.clone();
             return self.about(&part, |_| {
@@ -3808,13 +3822,13 @@ impl Expander {
                 let call = tree.clone();
                 return self.about(&call, |this| Err(this.read_where_rows_are(&call)));
             }
-            if word.as_deref() == Some("all") {
+            if word.as_deref() == Some(ALL) {
                 let each = items(&tree)
                     .iter()
                     .cloned()
                     .map(|member| self.application(member, position))
                     .collect::<Result<Vec<_>, _>>()?;
-                return Ok(apply("all", each));
+                return Ok(apply(ALL, each));
             }
             // `(dialog/position ?b after: ?lo before: ?hi is: ?at)`, the
             // formula a position key is made by, as the design writes it:
@@ -3972,7 +3986,7 @@ impl Expander {
                 return Ok(if each.len() == 1 {
                     each.remove(0)
                 } else {
-                    apply("all", each)
+                    apply(ALL, each)
                 });
             }
             let asked = tree;
@@ -4065,20 +4079,11 @@ impl Expander {
         self.path.clear();
         retired(&tree)?;
         let written = tree.clone();
-        // `(all form…)` is no form a document writes: a rule about syntax
-        // that stands for several concludes several `(syntax …)` (the
-        // maintainer, 2026-12-13). Written, it is a name nothing defines.
-        // The older pipeline's own templates still answer `(all …)`, which
-        // goes with that pipeline.
-        if written.applies() == Some("all") {
-            return self.about(&written, |_| Err(Error::Unknown(written.to_string())));
-        }
         while tree.applies() != Some("rule") {
             // A call stands in a rule, a query or a write. Alone at the
             // top level it says nothing to do.
             if tree.is_read()
                 || tree.is_formula()
-                || tree.applies() == Some("all")
                 || tree
                     .applies()
                     .is_some_and(|word| Kind::of(word) == Kind::Attribute)
@@ -4099,12 +4104,6 @@ impl Expander {
                     let Some((first, rest)) = operand.items.split_first() else {
                         return Err(Error::Refused(format!("{tree} takes an application")));
                     };
-                    // A written head `(all …)` is a name nothing defines,
-                    // as at the top level.
-                    if tree == written && first.applies() == Some("all") {
-                        let head = first.clone();
-                        return self.about(&written, |_| Err(Error::Unknown(head.to_string())));
-                    }
                     let mut parts = vec![apply(word, vec![first.clone()])];
                     let mut terms = operand.terms.clone();
                     // A write at the top level reads as a rule does, its
@@ -4156,7 +4155,7 @@ impl Expander {
         // `(all …)` is what a template answers when a tree stands for
         // several. Nobody writes it: several premises are written one
         // after another, and several heads are a rule each.
-        let several = |part: &Syntax| part.applies() == Some("all");
+        let several = |part: &Syntax| part.applies() == Some(ALL);
         if let Some(head) = &written.head
             && (several(head)
                 || (head
@@ -4337,13 +4336,17 @@ mod tests {
                 "(rule (xyz.out ?a) (ping ?a))",
                 2,
             ),
-            (
-                "(rule (syntax (all (echo ?x) (xyz.a ?x))) (expand (echo ?x)))",
-                "(rule (xyz.out ?a) (echo ?a))",
-                1,
-            ),
             ("(rule (syntax (again)) (expand (again)))", "(again)", 1),
         ];
+        // A template of several written `(all …)` is no form: `all` is a
+        // name nothing defines, refused where the use reaches it.
+        assert!(matches!(
+            expanded_soon(
+                "(rule (syntax (all (echo ?x) (xyz.a ?x))) (expand (echo ?x)))",
+                "(rule (xyz.out ?a) (echo ?a))"
+            ),
+            Err(Error::Unknown(said)) if said.starts_with("(all ")
+        ));
         for (setup, text, through) in cycles {
             match expanded_soon(setup, text) {
                 Err(Error::Cycle(form, definitions)) => {
@@ -4839,9 +4842,9 @@ mod tests {
     }
 
     /// Nothing but its place tells a head from a premise, so a write
-    /// after the first part is refused. A rule has one head: `(all …)`
-    /// in its place is refused too, and both refusals say to write a
-    /// rule for each.
+    /// after the first part is refused, saying to write a rule for each.
+    /// `(all …)` in a head's or a premise's place is no form, a name
+    /// nothing defines (the maintainer, 2026-12-13).
     #[test]
     fn it_refuses_a_second_head_however_it_is_written() {
         let among = expanded(
@@ -4862,10 +4865,10 @@ mod tests {
             "(rule (assert (all (xyz.todo ?t list: ?to) (xyz.seen ?t at: ?to)))
                (xyz.move ?t to: ?to from: ?from))",
         ] {
+            // `(all …)` is no form: a name nothing defines.
             let several = expanded("", written);
             assert!(
-                matches!(&several, Err(Error::Refused(why))
-                    if why.contains("is several heads") && why.contains("a rule for each")),
+                matches!(&several, Err(Error::Unknown(said)) if said.starts_with("(all ")),
                 "{several:?}"
             );
         }
@@ -4887,7 +4890,7 @@ mod tests {
                (all (xyz.todo ?t list: ?to) (xyz.seen ?t at: ?to)))",
         );
         assert!(
-            matches!(&premise, Err(Error::Refused(why)) if why.contains("is not a premise")),
+            matches!(&premise, Err(Error::Unknown(said)) if said.starts_with("(all ")),
             "{premise:?}"
         );
         // The two rules that say it.
@@ -6428,12 +6431,15 @@ mod tests {
             (rule (syntax (peel ?h {?k ?v ... ?said} ... ?rest))
               (expand (peel ?h {... ?said} ?k ?v ... ?rest))
               (:keyword ?k))
-            (rule (syntax (all (xyz.meta ?h about: {... ?said}) ?p ... ?rest))
+            (rule (syntax (xyz.meta ?h about: {... ?said}))
               (expand (peel ?h {... ?said} ?p ... ?rest))
               (:application ?p))";
+        // `(all …)` is no form (the maintainer, 2026-12-13): the peel
+        // concludes the one read, and the use writes the next premise
+        // beside it.
         let rules = expanded(
             setup,
-            r#"(rule (xyz.out ?a) (peel ?a {} :name :x :doc "d" (xyz.seen ?a at: 1)))"#,
+            r#"(rule (xyz.out ?a) (peel ?a {} :name :x :doc "d" (xyz.end ?a)) (xyz.seen ?a at: 1))"#,
         )
         .unwrap();
         assert_eq!(rules.len(), 1, "{rules:?}");

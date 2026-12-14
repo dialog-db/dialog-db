@@ -4080,11 +4080,14 @@ mod tests {
     /// compiled of them.
     #[test]
     fn it_refuses_a_rule_of_several_heads() {
-        let refused = steps(
-            "(rule (all (assert (xyz.counter ?c count: (:last (:natural (+ ?n : 1)))))
+        // Several heads are what the older templates hold in the name
+        // no text says, [`crate::expand::ALL`].
+        let refused = steps(&format!(
+            "(rule ({} (assert (xyz.counter ?c count: (:last (:natural (+ ?n : 1)))))
                         (retract (xyz.counter ?c stale: ?n)))
                (xyz.counter ?c count: (:last (:natural ?n))))",
-        );
+            crate::expand::ALL
+        ));
         assert!(
             matches!(&refused, Err(Error::Refused(why)) if why.contains("a primitive rule has one")),
             "{:?}",
