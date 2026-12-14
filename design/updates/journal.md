@@ -797,3 +797,28 @@ are two attributes and both answer, each read seeing the one its terms
 fit; refuse two types of one identifier in one document at the check;
 after a pull, keep both and answer a query listing identifiers held
 under more than one type.
+
+**His position on defaults, same day.** Today's election stays, made
+clear in docs. What still bothers him: "for claims cardinality many is
+the right default where I think for concepts cardinality one is. So
+ideally those defaults are what you get if you're sloppy and engine
+steers you into right direction"; a read of a claim could carry a clear
+marker, "not just (max ?t) / (min ?t) / (distinct ?t) / (total ?t) but
+we also have to specify (last ?t) and maybe even (each ?t)"; a concept
+with many is rare but datalog gives products by default, and
+"`:my/mode*` instead of `:my/model` seems somewhat inconsistent with
+claims". On two types of one name: "what if one type is superset of the
+other and some query with cardinality one pulls subset that both
+satisfy ? … implicit election again … is dissatisfying".
+
+**Coordinator's suggestions, to confirm; after milestone 1.** No star
+anywhere: the mode is a word at the place that reads or concludes
+(`last`, `max`, `min`, `distinct`, `count`, `each`); a bare variable
+reading a claim is `each`, as in Datalog; a concept's head must
+determine one record a subject (the existing undetermined-head check),
+so a sloppy concept is asked for an elector or an explicit `each`. Open
+inside it: a write that replaces, as against one that adds. Two types:
+a read resolves by the reading document's own declaration, never by
+which stored values fit, so no read spans two types and nothing is
+elected; one document declaring an identifier under two types is
+refused at the check; a reader wanting both declares a union type.
