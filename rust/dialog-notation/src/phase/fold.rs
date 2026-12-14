@@ -62,6 +62,10 @@ pub(crate) struct Lifted {
     /// reports it: by Dialog-DB's domain of the fold, the domain and the
     /// name of the relation folded, `app.board` and `score`.
     pub answers: Vec<(String, String, String)>,
+    /// Each place of a definition's head a premise's `distinct` binds:
+    /// the relation as written and the member, none for the whole value.
+    /// What is there is a set, `#{1 3}`, as a head's `distinct` gives.
+    pub sets: Vec<(String, Vec<String>)>,
 }
 
 /// The aggregator a read's term applies and the variable it binds:
@@ -314,6 +318,7 @@ pub(crate) fn lift(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted
         claims: Vec::new(),
         rules: Vec::new(),
         answers: Vec::new(),
+        sets: Vec::new(),
     };
     let mut premises: Vec<Syntax> = Vec::new();
     // Each variable a fold binds, with the read that binds it.
@@ -513,6 +518,23 @@ pub(crate) fn lift(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted
         // a branch holding no rule deriving it sets the definition
         // aside and reports it, never answering `0` for every subject.
     }
+    // A head field holding what a premise's `distinct` binds holds a set.
+    let distinct: Vec<&String> = binding
+        .iter()
+        .filter(|(_, premise)| {
+            fact_parts(premise).is_some_and(|(_, _, value)| {
+                let term = match &value {
+                    Syntax::Map(entries) if entries.len() == 1 => entries[0].1.clone(),
+                    other => other.clone(),
+                };
+                matches!(aggregator(&term), Some(("distinct", _)))
+            })
+        })
+        .map(|(name, _)| name)
+        .collect();
+    if matches!(at, Premises::Items(1)) && !distinct.is_empty() {
+        lifted.sets = head_sets(tree, &distinct);
+    }
     let mut operand = operand;
     match at {
         Premises::Items(from) => {
@@ -539,6 +561,44 @@ pub(crate) fn lift(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted
     };
     lifted.tree = Syntax::Application(operator.clone(), operand);
     Ok(Some(lifted))
+}
+
+/// Each place of the head of the definition `tree` that holds a set: a
+/// field whose value is `(distinct ?x)`, or a variable of `distinct`, a
+/// premise's `distinct` binds. The relation as written, and the member,
+/// none for the whole value.
+pub(crate) fn head_sets(tree: &Syntax, distinct: &[&String]) -> Vec<(String, Vec<String>)> {
+    let mut found = Vec::new();
+    if !matches!(tree.applies(), Some("concept" | "view" | "deduce")) {
+        return found;
+    }
+    let Some(head) = tree.operand().and_then(|operand| operand.items.first()) else {
+        return found;
+    };
+    let Some((_, relation_name, value)) = fact_parts(head) else {
+        return found;
+    };
+    let Some(named) = relation_name.as_label() else {
+        return found;
+    };
+    let held = |term: &Syntax| match term {
+        Syntax::Variable(name) => distinct.contains(&name),
+        other => matches!(aggregator(other), Some(("distinct", _))),
+    };
+    match &value {
+        Syntax::Map(entries) => {
+            for (key, term) in entries {
+                if held(term)
+                    && let Some(member) = super::member(key)
+                {
+                    found.push((named.to_string(), vec![member.to_string()]));
+                }
+            }
+        }
+        term if held(term) => found.push((named.to_string(), Vec::new())),
+        _ => {}
+    }
+    found
 }
 
 /// `tree` with the variable `name` replaced by `value`.

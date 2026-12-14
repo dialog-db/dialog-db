@@ -742,8 +742,8 @@ async fn folds_what_a_premise_reads_whatever_binds_it<E: Writer>(
         (
             "(select (?b :p/two ?v))",
             &[
-                "(app.p b:1 two: {:n 2 :s [1 3]})",
-                "(app.p b:3 two: {:n 1 :s [5]})",
+                "(app.p b:1 two: {:n 2 :s #{1 3}})",
+                "(app.p b:3 two: {:n 1 :s #{5}})",
             ],
         ),
         ("(select (?b :p/ne ?v))", &["(app.p b:1 ne: {:n 2})"]),
@@ -766,9 +766,9 @@ async fn folds_what_a_premise_reads_whatever_binds_it<E: Writer>(
         (
             "(select (?b :p/nm3 ?v))",
             &[
-                "(app.p b:1 nm3: {:n [1 3]})",
-                "(app.p b:2 nm3: {:n []})",
-                "(app.p b:3 nm3: {:n [5]})",
+                "(app.p b:1 nm3: {:n #{1 3}})",
+                "(app.p b:2 nm3: {:n #{}})",
+                "(app.p b:3 nm3: {:n #{5}})",
             ],
         ),
         ("(select (?b :p/flag ?v))", &["(app.p b:1 flag: \"big\")"]),
@@ -815,4 +815,68 @@ async fn it_folds_what_a_premise_reads_whatever_binds_it_on_a_filesystem_branch(
 #[cfg(not(target_arch = "wasm32"))]
 mod support {
     pub mod filesystem;
+}
+
+/// A premise's `distinct` binds what a head's `distinct` gives (C33
+/// item 2): a set, `#{1 3}`, and `#{}` for a group of none. A concept
+/// gathering in its head and one folding in a premise answer alike; a
+/// select reporting the fold answers a set; a `deduce` folding its head
+/// answers a set; and a select kept standing answers sets as each write
+/// moves a group, an emptied group `#{}`.
+#[dialog_common::test]
+async fn it_binds_a_set_where_a_premise_folds_distinct_as_a_head_does() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut replica = Replica::new(operator, branch)?;
+    replica.write(SCORES).await?;
+    replica
+        .write(
+            "(concept (?b :p/head {:all (distinct ?x)}) (?b :board/name _) (?b :board/score* ?x))
+(claim (:p/body {:all any}) :app.p/body)
+(concept (?b :p/body {:all ?s}) (?b :board/name _) (?b :board/score* (distinct ?s)))
+(claim (:p/kept any) :app.p/kept)
+(deduce (?b :p/kept (distinct ?x)) (?b :board/score* ?x))",
+        )
+        .await?;
+    let sets = ["#{1 3}", "#{}", "#{5}"];
+    let head = replica.rows("(select (?b :p/head ?v))").await?;
+    let body = replica.rows("(select (?b :p/body ?v))").await?;
+    for ((head, body), set) in head.iter().zip(&body).zip(sets) {
+        assert!(head.contains(&format!("{{:all {set}}}")), "{head}");
+        assert!(body.contains(&format!("{{:all {set}}}")), "{body}");
+    }
+    assert_eq!((head.len(), body.len()), (3, 3));
+    assert_eq!(
+        replica
+            .rows("(select (?b :board/score* (distinct ?s)) (?b :board/name ?m))")
+            .await?,
+        [
+            "(app.board b:1 score: #{1 3})",
+            "(app.board b:2 score: #{})",
+            "(app.board b:3 score: #{5})"
+        ]
+    );
+    assert_eq!(
+        replica.rows("(select (?b :p/kept ?v))").await?,
+        ["(app.p b:1 kept: #{1 3})", "(app.p b:3 kept: #{5})"]
+    );
+    let live: dialog_notation::live::Live = (&replica.branch).into();
+    let mut standing = live.standing(kept(&replica.analyzer, "(select (?b :p/body ?v))")?)?;
+    let mut answered = Vec::new();
+    assert_eq!(
+        polled(&mut standing, &replica.operator, &mut answered).await?,
+        body
+    );
+    replica.write("(retract (b:3 :board/score* 5))").await?;
+    replica.write("(assert (b:2 :board/score* 4))").await?;
+    assert_eq!(
+        polled(&mut standing, &replica.operator, &mut answered).await?,
+        [
+            "(app.p b:1 body: {:all #{1 3}})",
+            "(app.p b:2 body: {:all #{4}})",
+            "(app.p b:3 body: {:all #{}})"
+        ]
+    );
+    Ok(())
 }

@@ -939,6 +939,11 @@ pub struct Relations {
     /// answered as, by Dialog-DB's domain of the fold
     /// ([`crate::phase::fold`]): the domain and the name folded.
     folded: BTreeMap<String, (String, String)>,
+    /// Each place of a relation's value a definition fills with what a
+    /// premise's `distinct` binds, by the attribute: the member, none for
+    /// the whole value. A set is kept as a list, so it is answered as the
+    /// set it is by this.
+    sets: BTreeMap<String, std::collections::BTreeSet<Vec<String>>>,
 }
 
 impl Relations {
@@ -1025,6 +1030,17 @@ impl Relations {
     /// as the relation folded, `domain` and `name`.
     pub(crate) fn answer_fold(&mut self, fold: String, domain: String, name: String) {
         self.folded.insert(fold, (domain, name));
+    }
+
+    /// Answer the place `path` of the value of `attribute` as a set.
+    pub(crate) fn answer_set(&mut self, attribute: String, path: Vec<String>) {
+        self.sets.entry(attribute).or_default().insert(path);
+    }
+
+    /// The places of each relation's value answered as a set
+    /// ([`answer_set`](Self::answer_set)).
+    pub(crate) fn sets(&self) -> &BTreeMap<String, std::collections::BTreeSet<Vec<String>>> {
+        &self.sets
     }
 
     /// What each fold is answered as ([`answer_fold`](Self::answer_fold)).

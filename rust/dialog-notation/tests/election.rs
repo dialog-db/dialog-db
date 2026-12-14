@@ -1611,8 +1611,8 @@ async fn an_aggregator_read_in_a_premise_folds_in_a_select_a_concept_a_deduce_an
         (
             "(select (?b :board/tally ?v))",
             &[
-                "(app.board b:1 tally: {:all [1 3] :n 2})",
-                "(app.board b:2 tally: {:all [] :n 0})",
+                "(app.board b:1 tally: {:all #{1 3} :n 2})",
+                "(app.board b:2 tally: {:all #{} :n 0})",
             ],
         ),
         (
@@ -1625,7 +1625,7 @@ async fn an_aggregator_read_in_a_premise_folds_in_a_select_a_concept_a_deduce_an
         ),
         (
             "(select (?b :board/set ?s))",
-            &["(app.board b:1 set: [1 3])"],
+            &["(app.board b:1 set: #{1 3})"],
         ),
         ("(select (?b :board/top ?x))", &["(app.board b:1 top: 3)"]),
         (

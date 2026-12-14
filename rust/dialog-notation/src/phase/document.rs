@@ -493,6 +493,16 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
         if refused.iter().any(|(held, _)| *held == at) {
             continue;
         }
+        // A head's own `distinct` holds a set too.
+        for (named, path) in super::fold::head_sets(tree, &[]) {
+            let attribute = declared
+                .claims(&named)
+                .first()
+                .map(|claim| claim.the.clone());
+            if let Some(attribute) = attribute {
+                relations.answer_set(attribute, path);
+            }
+        }
         match super::fold::lift(tree, &declared) {
             Ok(Some(lifted)) => {
                 for (fold, domain, name) in lifted.answers {
@@ -502,6 +512,15 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                     match Claim::read_as(claim, false) {
                         Ok(claim) => relations.declare(claim),
                         Err(refusal) => refused.push((at, refusal)),
+                    }
+                }
+                for (named, path) in lifted.sets {
+                    let attribute = declared
+                        .claims(&named)
+                        .first()
+                        .map(|claim| claim.the.clone());
+                    if let Some(attribute) = attribute {
+                        relations.answer_set(attribute, path);
                     }
                 }
                 *tree = lifted.tree;

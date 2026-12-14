@@ -388,7 +388,15 @@ pub struct Query {
     /// Each variable of the form the query was compiled from, with the
     /// variable the premises bind it as.
     variables: BTreeMap<String, String>,
+    /// Each field whose value, or a member of it, is a set kept as a
+    /// list: what a `distinct` folds, answered as `#{1 3}`. The field's
+    /// label, and the member, none for the whole value.
+    pub(crate) sets: Vec<(String, Vec<String>)>,
 }
+
+/// The places of each relation's value answered as a set, by the
+/// attribute: a member, or none for the whole value.
+pub(crate) type Sets = BTreeMap<String, std::collections::BTreeSet<Vec<String>>>;
 
 /// What `Query::premised` gives: the premises a query's rows come from,
 /// the variable they bind each of the form's variables as, and the
@@ -419,7 +427,26 @@ impl Query {
         if let Some((domain, name)) = folded.get(&self.domain) {
             self.domain = domain.clone();
             if let [(label, _, _)] = self.fields.as_mut_slice() {
+                // What a `distinct` folds is a set, as a head's is.
+                if label == "distinct" {
+                    self.sets.push((name.clone(), Vec::new()));
+                }
                 *label = name.clone();
+            }
+        }
+    }
+
+    /// Answer as a set each place of a field's value `sets` names for
+    /// the relation the field reads.
+    pub(crate) fn answer_sets(&mut self, sets: &Sets) {
+        for (label, _, _) in &self.fields {
+            if let Some(paths) = sets.get(&format!("{}/{}", self.domain, label)) {
+                for path in paths {
+                    let place = (label.clone(), path.clone());
+                    if !self.sets.contains(&place) {
+                        self.sets.push(place);
+                    }
+                }
             }
         }
     }
@@ -800,9 +827,12 @@ impl Query {
         // An entry of a collection is said under its key, as the
         // attribute it is: `(xyz.example.notebook notebook:1 N1: block:a)`.
         for (label, key, slot) in &self.fields {
-            let Some(value) = fill(slot)? else {
+            let Some(mut value) = fill(slot)? else {
                 continue;
             };
+            for (_, path) in self.sets.iter().filter(|(set, _)| set == label) {
+                value = as_set(value, path);
+            }
             let label = match key.as_ref().map(present).transpose()? {
                 Some(Syntax::Constant(Value::String(key))) => key,
                 Some(other) => other.to_string(),
@@ -817,6 +847,24 @@ impl Query {
             Box::new(Syntax::Reference(self.domain.clone())),
             operand,
         ))
+    }
+}
+
+/// `value` with the list at `path`, a member's name each step, said as
+/// the set it keeps: `[1 3]` as `#{1 3}`, `[]` as `#{}`.
+fn as_set(value: Syntax, path: &[String]) -> Syntax {
+    match (value, path.split_first()) {
+        (Syntax::Tuple(items), None) => crate::view::shape::set_of(items.into_iter()),
+        (Syntax::Map(entries), Some((member, rest))) => Syntax::Map(
+            entries
+                .into_iter()
+                .map(|(key, entry)| match &key {
+                    Syntax::Reference(name) if name == member => (key, as_set(entry, rest)),
+                    _ => (key, entry),
+                })
+                .collect(),
+        ),
+        (value, _) => value,
     }
 }
 
@@ -3678,6 +3726,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                     names: BTreeMap::new(),
                     premises,
                     variables: scope.names,
+                    sets: Vec::new(),
                 })));
             }
         }
@@ -3887,6 +3936,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
             asked: Some(asked),
             names: BTreeMap::new(),
             variables,
+            sets: Vec::new(),
         })));
     }
     let written = scope.rule("deduce", concept, None);
@@ -3903,6 +3953,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
         names: BTreeMap::new(),
         premises,
         variables,
+        sets: Vec::new(),
     })))
 }
 

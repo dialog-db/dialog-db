@@ -252,7 +252,7 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
             }
         }
     }
-    let laid = lay_folds(&mut steps, &mut forms, &trial.folded());
+    let laid = lay_folds(&mut steps, &mut forms, &trial.folded(), &trial.sets());
     stored.retain(|(origin, _, rules)| {
         !rules
             .iter()
@@ -296,6 +296,7 @@ fn lay_folds(
     steps: &mut Vec<Step>,
     forms: &mut Vec<usize>,
     folded: &BTreeMap<String, (String, String)>,
+    sets: &crate::compile::Sets,
 ) -> BTreeSet<(usize, dialog_corpus::Entity)> {
     let mut entities = BTreeSet::new();
     let asking: BTreeSet<usize> = steps
@@ -327,6 +328,7 @@ fn lay_folds(
     for (step, origin) in kept_steps.iter_mut().zip(&kept_forms) {
         if let Step::Query(query) = step {
             query.answer_folds(folded);
+            query.answer_sets(sets);
         }
         let Some(rules) = moved.get(origin) else {
             continue;
@@ -646,6 +648,7 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
         &mut checked.steps,
         &mut checked.step_forms,
         &analyzer.folded(),
+        &analyzer.sets(),
     );
     checked.repeats = analysis
         .repeats

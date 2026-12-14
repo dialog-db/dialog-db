@@ -2747,7 +2747,7 @@ pub(crate) fn as_gathered(gather: spread::Gather, held: Option<&Value>) -> Synta
 }
 
 /// The set of `members`, in the order given; `#{}` where there is none.
-fn set_of(members: impl Iterator<Item = Syntax>) -> Syntax {
+pub(crate) fn set_of(members: impl Iterator<Item = Syntax>) -> Syntax {
     let entries: Vec<(Syntax, Syntax)> = members
         .map(|member| (Syntax::Reference(String::new()), member))
         .collect();
