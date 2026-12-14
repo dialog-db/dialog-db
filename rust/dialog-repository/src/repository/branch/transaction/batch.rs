@@ -189,7 +189,7 @@ pub struct TransactionBatch {
 /// read hides such a fact, and the commit's retraction of it lands
 /// nothing in the tree, which never held it: the publish retracts it
 /// from the overlay, so the overlay's row does not come back.
-fn overlay_retractions(changes: &Staged, overlay: &Ephemeral) -> Vec<Fact> {
+pub(super) fn overlay_retractions(changes: &Staged, overlay: &Ephemeral) -> Vec<Fact> {
     let mut retracted = Vec::new();
     for (the, of, change) in changes.log() {
         let Change::Retract(value) = change else {
@@ -212,7 +212,10 @@ fn overlay_retractions(changes: &Staged, overlay: &Ephemeral) -> Vec<Fact> {
 
 /// Retract `facts` from the session overlay, once the publish that
 /// retracted them landed.
-fn retract_from_overlay(overlay: &Ephemeral, facts: Vec<Fact>) -> Result<(), CommitError> {
+pub(super) fn retract_from_overlay(
+    overlay: &Ephemeral,
+    facts: Vec<Fact>,
+) -> Result<(), CommitError> {
     if facts.is_empty() {
         return Ok(());
     }
@@ -1083,7 +1086,7 @@ fn merge_shares(shares: &mut Vec<(Entity, Changes)>, more: Vec<(Entity, Changes)
 /// layer the stack, `registry`, does not hold yet is created by the
 /// first share of it; a share of any other layer the stack does not
 /// hold was refused or dropped at commit, so none is left over here.
-fn apply_shares(
+pub(super) fn apply_shares(
     memories: &[(Entity, Ephemeral)],
     registry: Option<&Registry>,
     ticks: Vec<Vec<(Entity, Changes)>>,
@@ -1265,7 +1268,7 @@ fn refuse_nan<'a>(changes: impl Iterator<Item = &'a Change>) -> Result<(), Commi
 /// writes first, then each induction round's that wrote a layer. The
 /// tree never holds a fact placed on a memory layer.
 #[allow(clippy::too_many_arguments)]
-async fn mint_link<Env>(
+pub(super) async fn mint_link<Env>(
     view: View<'_>,
     line: impl FnOnce(&Did, &Did) -> (Entity, Origin),
     changes: Staged,
@@ -1340,15 +1343,19 @@ where
     // overlay as `session:`. A write named for a name that is no layer is
     // dropped, one named for any other layer is refused before anything
     // is settled or minted, and one named for `memory:` is the
-    // primary's.
+    // primary's. A durable layer set aside, its pointer naming a revision
+    // this replica cannot read, is not held: a write into it would build
+    // on nothing and drop what the pointer names.
     let held: Vec<Entity> = stack
         .iter()
         .flat_map(|stack| {
-            stack
-                .memories
-                .iter()
-                .map(|(layer, _)| layer.clone())
-                .chain(stack.durables.iter().map(|durable| durable.layer.clone()))
+            stack.memories.iter().map(|(layer, _)| layer.clone()).chain(
+                stack
+                    .durables
+                    .iter()
+                    .filter(|durable| !durable.aside)
+                    .map(|durable| durable.layer.clone()),
+            )
         })
         .chain(once(session_layer()))
         .collect();
@@ -1519,21 +1526,28 @@ where
         ))
         .await?;
     }
-    // A link may write a durable layer's pointer itself rather than by a
-    // write into the layer, as a sync's merge does: the layer then stands
-    // where the tree the link mints points it, read back below. A link
-    // that writes none pays a probe of two cells per durable layer.
+    // The durable layers' pointers are the stack's to write, as machinery,
+    // past the refusal of a `dialog.` relation the link's own writes and
+    // its rules meet: a sync's merge names them (`StackContext::pointers`),
+    // and so does each layer the link writes into, below. A layer the
+    // sync's merge repoints then stands where the tree the link mints
+    // points it, read back below. A link that writes none pays a probe of
+    // two cells per durable layer.
+    let mut pointers = match &stack {
+        Some(stack) => stack.pointers.clone(),
+        None => Changes::new(),
+    };
     let repointed: Vec<&DurableLayer> = stack
         .iter()
         .flat_map(|stack| stack.durables.iter())
-        .filter(|durable| writes_pointer(&changes, &durable.layer))
+        .filter(|durable| writes_pointer(&pointers, &durable.layer))
         .collect();
     let mut durables = match &stack {
         Some(stack) => {
             Box::pin(mint_durables(
                 &stack.durables,
                 &mut ticks,
-                &mut changes,
+                &mut pointers,
                 staged,
                 &operator,
                 env,
@@ -1555,7 +1569,10 @@ where
         Vec::new()
     };
     let previous = view.revision().cloned();
-    let machinery = store_assets(&view, changes.take_assets(), env).await?;
+    let mut machinery = store_assets(&view, changes.take_assets(), env).await?;
+    if !pointers.is_empty() {
+        machinery.extend(pointers.into_instructions());
+    }
     let rule_cache = view.rule_cache();
     let outcome = Mint {
         view,
@@ -1677,7 +1694,7 @@ async fn held_only_by_deduction(
 /// tick, the trees it minted for durable layers, by layer, the
 /// commands it dispatched itself, how many ticks its induction ran, and
 /// the layer declarations it wrote into the primary.
-type Link = (
+pub(super) type Link = (
     Outcome,
     Changes,
     Vec<Vec<(Entity, Changes)>>,
@@ -1692,14 +1709,15 @@ type Link = (
 /// the tree an earlier link of the chain minted for it (`staged`), or on
 /// the one the primary pointed it at when the dispatch began. The writes
 /// are settled against the layer as a commit on it would settle them.
-/// Each layer a write moved gets its pointer facts in `changes`, the
-/// primary's writes, naming the tree it was minted at. Answers the minted
+/// Each layer a write moved gets its pointer facts in `pointers`, which
+/// the primary's commit writes as machinery, naming the tree it was
+/// minted at. Answers the minted
 /// revisions, by layer, `staged` among them. Nothing is published: the
 /// primary's commit is what names them.
 async fn mint_durables<Env>(
     durables: &[DurableLayer],
     ticks: &mut Vec<Vec<(Entity, Changes)>>,
-    changes: &mut Changes,
+    pointers: &mut Changes,
     mut staged: Vec<(Entity, Option<Revision>)>,
     operator: &Capability<Operator>,
     env: &Env,
@@ -1763,7 +1781,7 @@ where
                     layer: &layer,
                     revision: &minted,
                 }
-                .assert(changes);
+                .assert(pointers);
                 minted
             }
             None => match base {

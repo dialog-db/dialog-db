@@ -4,8 +4,8 @@
 //! outside the gathered ones binds correlates; one first bound in a
 //! gathered premise is its own. An empty source gives `#{}`. The entries
 //! of a keyed collection are gathered as the records of a concept
-//! answering each (a keyed spread, `[... {?k ROW}]`, is in
-//! `tests/keyed.rs`); a map value, `(distinct {?k ?b})`,
+//! answering each, or spread in the order of their keys,
+//! `[... {?k {:key ?k :block ?b}}]`; a map value, `(distinct {?k ?b})`,
 //! went with `query` (`track-concept.md` C14).
 
 #![allow(deprecated)]

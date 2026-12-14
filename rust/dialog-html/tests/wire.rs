@@ -28,10 +28,10 @@ const NOTEBOOKS: &str = r#"
     (claim (:card/title text) :xyz.card/title)
     (claim (:card/item {:html any}) :xyz.card/item)
     (claim (:notebook/cards {:html any}) :xyz.notebook/cards)
-    (view (?c :card/item {:html ?item})
+    (view/html (?c :card/item ?item)
       (?c :card/title ?title)
       (?item = [:li {:title ?title} ?title]))
-    (view (?n :notebook/cards {:html ?view})
+    (view/html (?n :notebook/cards ?view)
       (?n :notebook/name ?name)
       (?c :card/notebook ?n)
       (?c :card/item {:html ?item})
@@ -358,7 +358,7 @@ fn it_sends_an_attribute_that_is_not_there_as_none() -> Result<()> {
     const DONE: &str = r#"
         (claim (:todo/done boolean) :xyz.todo/done)
         (claim (:todo/item {:html any}) :xyz.todo/item)
-        (view (?t :todo/item {:html ?item})
+        (view/html (?t :todo/item ?item)
           (?t :todo/done ?done)
           (?item = [:input {:type "checkbox" :checked ?done :aria-checked ?done}]))"#;
     let places = places(DONE, "(select (?t :todo/item {:html ?item}))")?;

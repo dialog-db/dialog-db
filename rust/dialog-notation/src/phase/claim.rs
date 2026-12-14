@@ -449,13 +449,14 @@ impl Claim {
         Claim::read_as(tree, false)
     }
 
-    /// [`Claim::read`], of a claim the prelude's `command` wrote where
-    /// `command` says so: a command's claim is many with no star, each
-    /// invocation a fact, and is not refused for it
-    /// ([`Claim::unstarred_many`]).
-    pub(crate) fn read_as(tree: &Syntax, command: bool) -> Result<Claim, Refusal> {
+    /// [`Claim::read`], of a claim an expansion wrote where `expanded`
+    /// says so. A claim an expansion writes many with no star is a
+    /// command's, the mark the prelude's `command` writes, whatever rule
+    /// wrote it: each invocation a fact, and not refused for it
+    /// ([`Claim::unstarred_many`]). Written by a document, it is refused.
+    pub(crate) fn read_as(tree: &Syntax, expanded: bool) -> Result<Claim, Refusal> {
         let (mut claim, name_at) = Claim::declared(tree)?;
-        claim.command = command;
+        claim.command = expanded && claim.marks_command();
         if let Some((domain, name)) = claim
             .name
             .split_once('/')
@@ -837,6 +838,13 @@ impl Claim {
         self.name.ends_with('*')
     }
 
+    /// Whether the claim is written as an expansion writes a command's,
+    /// many with no star: the mark of a command, which a document may not
+    /// write itself ([`Claim::unstarred_many`]).
+    pub(crate) fn marks_command(&self) -> bool {
+        !self.starred() && self.cardinality == Cardinality::Many
+    }
+
     /// The refusal of a claim whose name has no star and which says
     /// `:cardinality :many`: a relation of many values a subject is named
     /// with a `*`, a claim of a record as much as one of a scalar. A
@@ -941,20 +949,10 @@ fn head(name: &str, value: &Type) -> Syntax {
     )
 }
 
-/// A query in the agreed spelling: a relation computed when asked, and
-/// never written. Not a form of the design; kept so a use of one is
-/// told from a use of a claim.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Query {
-    /// Whether its value is a record of fields.
-    pub record: bool,
-}
-
 /// The relations declared so far: what a short name may refer to.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Relations {
     claims: BTreeMap<String, Vec<Claim>>,
-    queries: BTreeMap<String, Query>,
 }
 
 impl Relations {
@@ -1008,11 +1006,6 @@ impl Relations {
         self.claims.retain(|_, claims| !claims.is_empty());
     }
 
-    /// Declare the query `name`.
-    pub fn declare_query(&mut self, name: &str, record: bool) {
-        self.queries.insert(name.to_string(), Query { record });
-    }
-
     /// The attribute of every claim of cardinality one: a relation a read
     /// of which the engine elects one value a subject of. An unstarred
     /// concept's claim is one (it elects one whole candidate across its
@@ -1055,11 +1048,6 @@ impl Relations {
     /// The claims of the short name `name`, every signature.
     pub fn claims(&self, name: &str) -> &[Claim] {
         self.claims.get(name).map(Vec::as_slice).unwrap_or_default()
-    }
-
-    /// The query of the short name `name`.
-    pub fn query(&self, name: &str) -> Option<&Query> {
-        self.queries.get(name)
     }
 
     /// The refusal of a use of `name`, which no claim declares: one

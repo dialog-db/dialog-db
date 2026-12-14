@@ -46,8 +46,9 @@ use dialog_repository::{Branch, Stack};
 pub enum HostError {
     /// The notation was refused where it was checked: what it said.
     Refused(String),
-    /// The document selects no view, or more than one: a page is one view,
-    /// which composes the others.
+    /// The document selects no view of this host's display, HTML's, or
+    /// more than one: a page is one view, which composes the others. A
+    /// select of another display's view is that display's host's.
     Views(usize),
     /// The event came from a page holding another stream than this one:
     /// one from before the host started, or before the stream was
@@ -91,8 +92,8 @@ impl std::fmt::Display for HostError {
             HostError::Refused(said) => write!(f, "{said}"),
             HostError::Views(count) => write!(
                 f,
-                "the document selects {count} views, and a page is one view, which composes the \
-                 others"
+                "the document selects {count} html views, and a page is one view, which composes \
+                 the others"
             ),
             HostError::Stream { held, now } => write!(
                 f,
@@ -300,11 +301,18 @@ impl Host {
             dialog_notation::apply(&branch, &checked, env).await?;
         }
         let stack = branch.stack().perform(env).await?;
+        // The select of this host's display: a view whose value holds its
+        // markup under `:html`, as `view/html` writes it. A select of
+        // another display's view, `{:tui …}`, is left to that display.
         let selected: Vec<Subscription> = checked
             .steps()
             .iter()
             .filter_map(|step| match step {
-                Step::Subscribed(subscription) => Some((**subscription).clone()),
+                Step::Subscribed(subscription)
+                    if dialog_notation::view::shape::is_view(&subscription.shaped.value) =>
+                {
+                    Some((**subscription).clone())
+                }
                 _ => None,
             })
             .collect();

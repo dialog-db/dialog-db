@@ -26,6 +26,7 @@ use dialog_corpus::{
 };
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::{
     AttributeQuery, DeductiveRule, InductiveRule, Proposition, Relation, Term, the,
@@ -36,9 +37,13 @@ use serde_json::{Value as Json, json};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
+use crate::placement::{branch_revision_attr, branch_tree_attr, revision_entity, tree_value};
 use crate::rules::error::set_aside_attr;
 use crate::rules::source_attr;
-use crate::{Branch, CommitError, Ephemeral, LayerDeclaration, LayerType, Stack, session_layer};
+use crate::{
+    Branch, CommitError, Ephemeral, LayerDeclaration, LayerType, Stack, TreeReference,
+    session_layer,
+};
 
 fn var(name: &str) -> Json {
     json!({ "?": { "name": name } })
@@ -309,6 +314,277 @@ async fn refuses_reserved_install_scenario<S: PeerSpace>(
             .perform(session)
             .await?;
     }
+    Ok(())
+}
+
+/// The pointer facts of `memory:notes`, naming the revision `revision`
+/// in the tree `tree`, as a primary holds them.
+fn pointer(revision: Value, tree: &TreeReference) -> Changes {
+    let mut changes = Changes::new();
+    changes.associate(
+        branch_revision_attr(),
+        entity("memory:notes"),
+        revision,
+        Cardinality::One,
+    );
+    changes.associate(
+        branch_tree_attr(),
+        entity("memory:notes"),
+        tree_value(tree),
+        Cardinality::One,
+    );
+    changes
+}
+
+/// `doc/note` of `doc` as `text`, into `memory:notes`.
+fn note_in_layer(doc: &str, text: &str) -> impl dialog_corpus::Statement + use<> {
+    the!("doc/note")
+        .of(entity(doc))
+        .is(text.to_string())
+        .at(entity("memory:notes"))
+}
+
+/// What `stack` reads of `doc/note`, through `memory:notes` when `layer`,
+/// as `of value`, sorted.
+async fn notes_read<S: PeerSpace>(
+    stack: &Stack,
+    session: &Peer<S, Session>,
+    layer: bool,
+) -> Result<Vec<String>> {
+    let mut query = AttributeQuery::from(
+        Term::<Relation>::from(Relation::from(
+            "doc/note".parse::<dialog_corpus::Relation>()?,
+        ))
+        .of(Term::<Entity>::var("e"))
+        .is(Term::<String>::var("v")),
+    );
+    if layer {
+        query = query.with_layer(Term::Constant(Value::Entity(entity("memory:notes"))));
+    }
+    let claims: Vec<dialog_query::Claim> = stack
+        .query()
+        .select(query)
+        .perform(session)
+        .try_vec()
+        .await?;
+    let mut rows: Vec<String> = claims
+        .iter()
+        .map(|claim| format!("{} {:?}", claim.of, claim.is))
+        .collect();
+    rows.sort();
+    Ok(rows)
+}
+
+/// A durable layer's pointer, `dialog.branch/revision` and
+/// `dialog.branch/tree`, is the stack's to write: neither an application
+/// nor a rule may move it. A commit staging one, through a stack or on a
+/// branch alone, is refused with `ReservedRelation`, and nothing is
+/// written; a rule this replica writes whose head writes one into the
+/// primary is refused at the commit writing it, nothing written.
+async fn refuses_pointer_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let branch = planted(session, peer, Changes::new()).await?;
+    let stack = branch.stack().perform(session).await?;
+    stack
+        .assert(note_in_layer("doc:1", "one"))
+        .perform(session)
+        .await?;
+    let moved = stack
+        .pointed(&entity("memory:notes"))
+        .expect("the layer moved");
+    branch.refresh(session).await?;
+    let head = branch.revision();
+    let before = stored(&branch, session, "dialog.branch/tree").await?;
+
+    let through_stack = stack
+        .transaction()
+        .assert(pointer(revision_entity(&moved), &moved.tree))
+        .commit()
+        .publish()
+        .perform(session)
+        .await;
+    assert!(
+        matches!(
+            &through_stack,
+            Err(CommitError::Fact(DialogCorpusError::ReservedRelation(said)))
+                if said.contains("dialog.branch/")
+        ),
+        "{through_stack:?}"
+    );
+    let alone = branch
+        .transaction()
+        .assert(pointer(revision_entity(&moved), &moved.tree))
+        .commit()
+        .publish()
+        .perform(session)
+        .await;
+    assert!(
+        matches!(
+            &alone,
+            Err(CommitError::Fact(DialogCorpusError::ReservedRelation(said)))
+                if said.contains("dialog.branch/")
+        ),
+        "{alone:?}"
+    );
+    assert_eq!(branch.revision(), head, "nothing written");
+    assert_eq!(
+        stored(&branch, session, "dialog.branch/tree").await?,
+        before
+    );
+
+    for the in ["dialog.branch/revision", "dialog.branch/tree"] {
+        let rule = copying("assert!", the, None)?;
+        let installed = rule.this();
+        let committed = branch
+            .transaction()
+            .assert(rule)
+            .assert(ping("cmd:1", "doc:a"))
+            .commit()
+            .publish()
+            .perform(session)
+            .await;
+        assert!(
+            matches!(
+                &committed,
+                Err(CommitError::Fact(DialogCorpusError::ReservedRelation(said)))
+                    if said.contains(&installed.to_string()) && said.contains(the)
+            ),
+            "{committed:?}"
+        );
+        assert_eq!(branch.revision(), head, "nothing written");
+    }
+    Ok(())
+}
+
+/// A peer's rule deriving a durable layer's pointer, of the layer's own
+/// entity, never moves the layer: on a branch alone and through a stack
+/// each match is set aside and reported, the commit firing it lands, the
+/// pointer stays where the stack put it, and a stack opened afterwards
+/// reads the layer as before.
+async fn peer_pointer_rule_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let revision = copying("assert!", "dialog.branch/revision", None)?;
+    let tree = copying("assert!", "dialog.branch/tree", None)?;
+    let mut rules = Changes::new();
+    revision.clone().assert(&mut rules);
+    tree.clone().assert(&mut rules);
+    let branch = planted(session, peer, rules).await?;
+    let stack = branch.stack().perform(session).await?;
+    stack
+        .assert(note_in_layer("doc:1", "one"))
+        .perform(session)
+        .await?;
+    let pointers = stored(&branch, session, "dialog.branch/tree").await?;
+
+    // The pinged entity is the layer's own, so each rule's head names
+    // the layer's pointer.
+    branch
+        .transaction()
+        .assert(ping("memory:notes", "doc:a"))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    for rule in [&revision, &tree] {
+        let said = reasons(branch.overlay(), &rule.this());
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("Reserved"), "{said:?}");
+    }
+    stack
+        .assert(ping("memory:notes", "doc:b"))
+        .perform(session)
+        .await?;
+    for rule in [&revision, &tree] {
+        let said = reasons(&own(&stack), &rule.this());
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("Reserved"), "{said:?}");
+    }
+    assert_eq!(
+        stored(&branch, session, "log/seen").await?,
+        vec![seen("memory:notes", "doc:b")],
+        "the well-behaved rule beside them derives"
+    );
+    assert_eq!(
+        stored(&branch, session, "dialog.branch/tree").await?,
+        pointers
+    );
+    let reopened = branch.stack().perform(session).await?;
+    assert_eq!(
+        notes_read(&reopened, session, true).await?,
+        vec![format!(
+            "{} {:?}",
+            entity("doc:1"),
+            Value::String("one".into())
+        )]
+    );
+    Ok(())
+}
+
+/// A pointer a peer syncs as plain data that names a revision this
+/// replica cannot read (a tree it does not hold) never stops a stack
+/// from opening: the layer is set aside and reported by
+/// `Stack::set_aside`, reads as empty, and refuses a write with
+/// `UnboundLayer`, nothing written; the primary answers as before.
+async fn unreadable_pointer_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let branch = planted(session, peer, Changes::new()).await?;
+    let nowhere = TreeReference::from([7u8; 32]);
+    arrive(
+        &branch,
+        session,
+        pointer(Value::Entity(entity("revision:nowhere")), &nowhere),
+    )
+    .await?;
+    branch.refresh(session).await?;
+
+    let stack = branch.stack().perform(session).await?;
+    let aside = stack.set_aside();
+    assert!(
+        aside
+            .iter()
+            .any(|aside| aside.layer == entity("memory:notes")
+                && aside.reason.contains("cannot read")),
+        "{aside:?}"
+    );
+    let unrelated = vec![format!(
+        "{} {:?}",
+        entity("doc:other"),
+        Value::String("unrelated".into())
+    )];
+    assert_eq!(
+        notes_read(&stack, session, false).await?,
+        unrelated,
+        "the primary answers as before"
+    );
+    assert!(notes_read(&stack, session, true).await?.is_empty());
+
+    let head = branch.revision();
+    let refused = stack
+        .assert(note_in_layer("doc:1", "one"))
+        .perform(session)
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(CommitError::UnboundLayer { layer, .. }) if *layer == "memory:notes"
+        ),
+        "{refused:?}"
+    );
+    branch.refresh(session).await?;
+    assert_eq!(branch.revision(), head, "nothing written");
+
+    // A write into the primary lands beside it.
+    stack
+        .assert(the!("doc/note").of(entity("doc:2")).is("two".to_string()))
+        .perform(session)
+        .await?;
+    assert_eq!(notes_read(&stack, session, false).await?.len(), 2);
     Ok(())
 }
 
@@ -904,6 +1180,27 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 refuses_reserved_install_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_refuses_writing_a_durable_layers_pointer() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                refuses_pointer_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_sets_aside_a_peers_rule_deriving_a_durable_layers_pointer() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                peer_pointer_rule_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_opens_a_stack_whose_pointer_names_a_tree_it_cannot_read() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                unreadable_pointer_scenario(&session, &peer).await
             }
 
             #[dialog_common::test]

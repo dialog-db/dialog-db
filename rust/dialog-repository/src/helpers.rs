@@ -925,11 +925,11 @@ pub(crate) async fn prune_unreachable<Env: RegistryEnv>(
 /// Land `changes` on `branch` as facts that arrive from elsewhere, a
 /// replica on another release or another implementation: through the
 /// machinery's commit, which neither refuses a rule body that does not
-/// compile here, nor induces, nor settles successions, as a pull lands
-/// what another replica wrote, past the gate on the namespace Dialog-DB
-/// reserves, which a pull does not pass either. What a test of foreign
-/// or older data writes with; a transaction refuses a rule body that is
-/// no rule here.
+/// compile here, nor induces, nor settles successions, nor refuses a
+/// reserved `dialog.` relation (a durable layer's pointer, say), as a
+/// pull lands what another replica wrote. What a test of foreign or
+/// older data writes with; a transaction refuses a rule body that is no
+/// rule here, and a `dialog.` relation an application writes.
 #[cfg(test)]
 pub(crate) async fn arrive<Env>(
     branch: &Branch,

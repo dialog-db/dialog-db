@@ -388,8 +388,11 @@ async fn two_revisions(
 }
 
 /// Case 2a: a dispatch through the stack that writes the primary's
-/// pointer facts of a durable layer back at an earlier revision (what a
-/// sync's merge writes, with no write into the layer itself).
+/// pointer facts of a durable layer back at an earlier revision, as the
+/// stack's machinery (what a sync's merge writes, with no write into the
+/// layer itself). The same facts staged as an application's write are
+/// refused, `ReservedRelation`, and nothing is written: only the stack
+/// moves a layer.
 #[dialog_common::test]
 async fn q2_a_pointer_rewritten_by_a_dispatch_through_the_stack() -> Result<()> {
     let (operator, _repo, branch) = primary(&[(notes(), LayerType::Branch)], &[]).await?;
@@ -402,18 +405,32 @@ async fn q2_a_pointer_rewritten_by_a_dispatch_through_the_stack() -> Result<()> 
         spell(&reader.poll(), claims),
         asserting(&[row(&doc, "two")])
     );
+    let mut repointed = Changes::new();
+    Pointer {
+        layer: &notes(),
+        revision: &one,
+    }
+    .assert(&mut repointed);
+    Pointer {
+        layer: &notes(),
+        revision: &two,
+    }
+    .retract(&mut repointed);
 
-    stack
-        .assert(Pointer {
-            layer: &notes(),
-            revision: &one,
-        })
-        .retract(Pointer {
-            layer: &notes(),
-            revision: &two,
-        })
-        .perform(&operator)
-        .await?;
+    let head = branch.revision();
+    let refused = stack.assert(repointed.clone()).perform(&operator).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(crate::CommitError::Fact(
+                dialog_corpus::DialogCorpusError::ReservedRelation(_)
+            ))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(branch.revision(), head, "nothing written");
+
+    stack.pointing(repointed).perform(&operator).await?;
     assert_eq!(
         fresh_claims(&stack, &operator, titles(None)).await?,
         vec![row(&doc, "one")],

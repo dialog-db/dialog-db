@@ -23,7 +23,8 @@ use dialog_corpus::{
 };
 use dialog_query::attribute::The;
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
-use dialog_query::session::Quarantine;
+use dialog_query::session::{Quarantine, QuarantineReason};
+use dialog_query::types::Type;
 use dialog_query::{DeductiveRule, InductiveRule, Term};
 
 use crate::placement::{declaration, is_discovery, refuse_layered_declarations};
@@ -80,6 +81,22 @@ pub enum RuleError {
         /// The concepts of the cycle it closed, sorted.
         cycle: Vec<Entity>,
     },
+    /// The rule compiles, and types a relation another rule the branch
+    /// holds derives otherwise than that rule, which stands before it:
+    /// the program analysis sets it aside, and the rule standing first
+    /// types the relation on every replica holding both.
+    Unlike {
+        /// The concept the rule concludes.
+        concept: Entity,
+        /// The relation the two rules type differently.
+        relation: String,
+        /// The rule standing first, which types the relation.
+        kept: Entity,
+        /// The type the kept rule gives the relation.
+        expected: Type,
+        /// The type this rule gives it.
+        found: Type,
+    },
 }
 
 impl RuleError {
@@ -93,25 +110,28 @@ impl RuleError {
             RuleError::IllTyped { .. } => "ill-typed",
             RuleError::Reserved { .. } => "reserved",
             RuleError::Cycle { .. } => "cycle",
+            RuleError::Unlike { .. } => "unlike",
         }
     }
 
     /// Whether the error depends on which other rules the branch holds:
-    /// a cycle does, and lifts once a rule of it is retracted. Every
-    /// other kind is the rule's own, fixed for its bytes under this
-    /// release.
+    /// a cycle does, and lifts once a rule of it is retracted, and so
+    /// does a relation typed otherwise, once the rule standing before it
+    /// is. Every other kind is the rule's own, fixed for its bytes under
+    /// this release.
     pub fn depends_on_other_rules(&self) -> bool {
-        matches!(self, RuleError::Cycle { .. })
+        matches!(self, RuleError::Cycle { .. } | RuleError::Unlike { .. })
     }
 
     /// The reason `dialog.rule/invalid` answers for a rule's own error,
     /// spelled as that relation always spelled it: a body that does not
-    /// compile reads as undecodable there. `None` for a cycle, which that
-    /// relation does not list.
+    /// compile reads as undecodable there. `None` for a cycle and a
+    /// relation typed otherwise, which depend on the other rules and
+    /// which that relation does not list.
     pub(crate) fn invalid_reason(&self) -> Option<String> {
         match self {
             RuleError::IllTyped { reason } => Some(format!("undecodable: {reason}")),
-            RuleError::Cycle { .. } => None,
+            RuleError::Cycle { .. } | RuleError::Unlike { .. } => None,
             own => Some(own.to_string()),
         }
     }
@@ -119,9 +139,23 @@ impl RuleError {
 
 impl From<&Quarantine> for RuleError {
     fn from(quarantine: &Quarantine) -> Self {
-        RuleError::Cycle {
-            concept: quarantine.concept.clone(),
-            cycle: quarantine.cycle.clone(),
+        match &quarantine.reason {
+            QuarantineReason::Cycle { cycle, .. } => RuleError::Cycle {
+                concept: quarantine.concept.clone(),
+                cycle: cycle.clone(),
+            },
+            QuarantineReason::Unlike {
+                relation,
+                kept,
+                expected,
+                found,
+            } => RuleError::Unlike {
+                concept: quarantine.concept.clone(),
+                relation: relation.clone(),
+                kept: kept.clone(),
+                expected: *expected,
+                found: *found,
+            },
         }
     }
 }
@@ -156,6 +190,17 @@ impl Display for RuleError {
                 }
                 f.write_str(" with an absence test, so the rule is set aside")
             }
+            RuleError::Unlike {
+                concept,
+                relation,
+                kept,
+                expected,
+                found,
+            } => write!(
+                f,
+                "concluding {concept}, the rule types {relation} as {found:?}, and {kept}, which \
+                 stands before it, types it as {expected:?}, so the rule is set aside"
+            ),
         }
     }
 }

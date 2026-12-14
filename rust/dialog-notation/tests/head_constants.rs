@@ -3,22 +3,19 @@
 //! can't not support it and we should fix support for it"). Each test
 //! states the standard behaviour: a rule whose head holds a constant
 //! concludes it; several rules of one head are a union; an ask with a
-//! constant selects; an ask with a variable binds it. A query has one
-//! body (the maintainer, 2026-12-02): its head's constants are part of
-//! its signature, so two definitions whose heads differ by a constant
-//! are two queries, and a later definition of the same signature
-//! supersedes the earlier. An ask is answered by the one definition it
-//! fits, and one that fits several is refused (`tests/signature.rs` has
-//! the rest). A rule is a rule, a query is a query: nothing here is a
-//! feature of views.
-
+//! constant selects; an ask with a variable binds it. Definitions of one
+//! concept name are sources of one relation (A1): a constant in their
+//! heads tells them apart, a read giving it answers the definitions it
+//! fits, and one leaving it free answers them all (`tests/signature.rs`
+//! has the rest). A rule is a rule, a concept is a concept: nothing here
+//! is a feature of views.
 #![allow(deprecated)]
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, Step, check};
+use dialog_notation::{Analyzer, Step, check};
 use dialog_query::DeductiveRule;
 
 #[path = "support/session.rs"]
@@ -130,195 +127,118 @@ async fn it_unites_the_rules_of_one_head_that_differ_by_a_constant() -> Result<(
 }
 
 /// The query of (c): a parameter name for each thing, for the terminal.
-const TUI: &str = r#"
-    (query (thing/label ?x is: ?l display: :tui)
-      (thing/kind ?x is: ?l))
+/// The claim of a thing's size, which a concept reads, and the kind of
+/// a small thing, `:small`, as a concept.
+const KIND: &str = r#"
+    (claim (:thing/size integer) :xyz.thing/size)
+    (concept (?x :thing/kind {:is :small})
+      (?x :thing/size ?n)
+      (?n < 10))
 "#;
 
-/// (c) A constant on a head's parameter name that is no attribute's value, a
-/// query's parameter, asked with that constant, with a variable, with
-/// another constant, and left out.
+/// The concept of (c): a label for each thing, for the terminal.
+const TUI: &str = r#"
+    (concept (?x :thing/label* {:display :tui :label ?l})
+      (?x :thing/kind {:is ?l}))
+"#;
+
+/// (c) A constant on a concept's field that is no attribute's value,
+/// read with that constant, with a variable, with another constant, and
+/// left out.
 #[dialog_common::test]
-async fn it_answers_a_querys_head_constant_however_it_is_asked() -> Result<()> {
-    let mut notebook = holding(&format!("{SMALL}{TUI}")).await?;
+async fn it_answers_a_concepts_head_constant_however_it_is_read() -> Result<()> {
+    let mut notebook = holding(&format!("{KIND}{TUI}")).await?;
+    let small = "(concept.thing thing:a label: {:display :tui :label :small})";
     assert_eq!(
         report(
             &mut notebook,
-            "(select (thing/label ?x is: ?l display: :tui))"
+            "(select (?x :thing/label* {:display :tui :label ?l}))"
         )
         .await?,
-        vec!["(thing/label thing:a display: :tui is: :small)"]
+        vec![small]
     );
     assert_eq!(
         report(
             &mut notebook,
-            "(select (thing/label ?x is: ?l display: ?d))"
+            "(select (?x :thing/label* {:display ?d :label ?l}))"
         )
         .await?,
-        vec!["(thing/label thing:a display: :tui is: :small)"]
+        vec![small]
     );
     assert_eq!(
         report(
             &mut notebook,
-            "(select (thing/label ?x is: ?l display: :gui))"
+            "(select (?x :thing/label* {:display :gui :label ?l}))"
         )
         .await?,
         Vec::<String>::new()
     );
     assert_eq!(
-        report(&mut notebook, "(select (thing/label ?x is: ?l))").await?,
-        vec!["(thing/label thing:a is: :small)"]
+        report(&mut notebook, "(select (?x :thing/label* {:label ?l}))").await?,
+        vec![small]
     );
     Ok(())
 }
 
-/// The second definition of (d): the parameter name for the browser is the size.
-const GUI: &str = r#"
-    (query (thing/label ?x is: ?l display: :gui)
-      (xyz.thing/size of: ?x is: ?l as: :integer cardinality: :one))
-"#;
-
-/// What refuses `text` in `notebook`, as the analyzer refuses it.
-async fn refusal(notebook: &mut Notebook, text: &str) -> Result<Error> {
-    match notebook.submit(text).await {
-        Ok(answered) => Err(anyhow::anyhow!("{text} answered {answered:?}")),
-        Err(error) => error.downcast::<Error>().map_err(anyhow::Error::msg),
-    }
-}
-
-/// Whether `refused` is the refusal of a call of `thing/label` that
-/// fits both its definitions, naming each display.
-fn fits_both(refused: &Error) -> bool {
-    matches!(refused, Error::Several(_, heads, write)
-        if heads.len() == 2
-            && write.contains("`display: :tui`")
-            && write.contains("`display: :gui`"))
-}
-
-/// The asks of (d), and what each answers when both definitions stand:
-/// each display its own query's rows, and an ask that leaves the display
-/// a variable fits both and is refused, naming them.
-async fn asks_both(notebook: &mut Notebook) -> Result<()> {
-    assert_eq!(
-        report(notebook, "(select (thing/label ?x is: ?l display: :tui))").await?,
-        vec!["(thing/label thing:a display: :tui is: :small)"]
-    );
-    assert_eq!(
-        report(notebook, "(select (thing/label ?x is: ?l display: :gui))").await?,
-        vec![
-            "(thing/label thing:a display: :gui is: 3)",
-            "(thing/label thing:b display: :gui is: 30)"
-        ]
-    );
-    let refused = refusal(notebook, "(select (thing/label ?x is: ?l display: ?d))").await?;
-    assert!(fits_both(&refused), "{refused:?}");
-    Ok(())
-}
-
-/// (d) Two definitions of one name whose heads differ by a constant are
-/// two signatures, and stand side by side as two queries, in one
-/// document.
-#[dialog_common::test]
-async fn it_keeps_two_definitions_of_a_query_in_one_document() -> Result<()> {
-    let mut notebook = holding(&format!("{SMALL}{TUI}{GUI}")).await?;
-    asks_both(&mut notebook).await
-}
-
-/// (d), across documents: the second is of another signature, and does
-/// not replace the first.
-#[dialog_common::test]
-async fn it_keeps_two_definitions_of_a_query_across_documents() -> Result<()> {
-    let mut notebook = holding(&format!("{SMALL}{TUI}")).await?;
-    notebook.submit(GUI).await?;
-    asks_both(&mut notebook).await
-}
-
-/// (e) An ask's constant on a head's parameter name selects, also where the head
-/// has no entity: two windows asked apart answer apart.
+/// (e) A read's constant on a concept's subject selects, also where the
+/// subject is no thing: two windows read apart answer apart.
 #[dialog_common::test]
 async fn it_selects_by_an_asks_constant_on_a_label() -> Result<()> {
     let mut notebook = holding(
         r#"
         (assert (xyz.window/width of: window:1 is: 1 as: :integer cardinality: :one))
         (assert (xyz.window/width of: window:2 is: 2 as: :integer cardinality: :one))
-        (query (window/page window: ?w is: ?p)
-          (xyz.window/width of: ?w is: ?p as: :integer cardinality: :one))
+        (claim (:window/width integer) :xyz.window/width)
+        (concept (?w :window/page ?p)
+          (?w :window/width ?p))
         "#,
     )
     .await?;
     assert_eq!(
-        report(
-            &mut notebook,
-            "(select (window/page window: window:2 is: ?p))"
-        )
-        .await?,
-        vec!["(window/page is: 2 window: window:2)"]
+        report(&mut notebook, "(select (window:2 :window/page ?p))").await?,
+        vec!["(concept.window window:2 page: 2)"]
     );
     assert_eq!(
-        report(
-            &mut notebook,
-            "(select (window/page window: window:1 is: ?p))"
-        )
-        .await?,
-        vec!["(window/page is: 1 window: window:1)"]
+        report(&mut notebook, "(select (window:1 :window/page ?p))").await?,
+        vec!["(concept.window window:1 page: 1)"]
     );
     Ok(())
 }
 
-/// (e) A head parameter that the body only compares is bound by the
-/// ask's constant: a bound is the query's own parameter.
-#[dialog_common::test]
-async fn it_binds_a_compared_parameter_by_the_asks_constant() -> Result<()> {
-    let mut notebook = holding(
-        r#"
-        (query (thing/under ?x below: ?limit is: ?n)
-          (xyz.thing/size of: ?x is: ?n as: :integer cardinality: :one)
-          (< ?n : ?limit))
-        "#,
-    )
-    .await?;
-    assert_eq!(
-        report(&mut notebook, "(select (thing/under ?x below: 10 is: ?n))").await?,
-        vec!["(thing/under thing:a below: 10 is: 3)"]
-    );
-    assert_eq!(
-        report(&mut notebook, "(select (thing/under ?x below: 100 is: ?n))").await?,
-        vec![
-            "(thing/under thing:a below: 100 is: 3)",
-            "(thing/under thing:b below: 100 is: 30)"
-        ]
-    );
-    Ok(())
-}
+/// The card of (f) and of (d) through a read: a concept passing its own
+/// `:display ?d` down to the label it reads.
+const CARD: &str = r#"
+    (concept (?x :thing/card* {:display ?d :card {:label ?l}})
+      (?x :thing/label* {:display ?d :label ?l}))
+"#;
 
-/// (f) A head variable bound only by a call to a definition whose head
-/// has a constant there: the parent's `display: ?d` is the child's
-/// constant, or the asker's.
+/// (f) A head variable bound only by a read of a concept whose head has
+/// a constant there: the card's `:display ?d` is the label's constant,
+/// or the reader's.
 #[dialog_common::test]
 async fn it_threads_a_head_constant_through_a_call() -> Result<()> {
-    let mut notebook = holding(&format!(
-        "{SMALL}{TUI}
-        (query (thing/card ?x is: ?c display: ?d)
-          (thing/label ?x is: ?l display: ?d)
-          (is ?c {{:label ?l}}))"
-    ))
-    .await?;
-    assert_eq!(
-        report(&mut notebook, "(select (thing/card ?x is: ?c display: ?d))").await?,
-        vec!["(thing/card thing:a display: :tui is: {:label :small})"]
-    );
+    let mut notebook = holding(&format!("{KIND}{TUI}{CARD}")).await?;
+    let small = "(concept.thing thing:a card: {:card {:label :small} :display :tui})";
     assert_eq!(
         report(
             &mut notebook,
-            "(select (thing/card ?x is: ?c display: :tui))"
+            "(select (?x :thing/card* {:display ?d :card ?c}))"
         )
         .await?,
-        vec!["(thing/card thing:a display: :tui is: {:label :small})"]
+        vec![small]
     );
     assert_eq!(
         report(
             &mut notebook,
-            "(select (thing/card ?x is: ?c display: :gui))"
+            "(select (?x :thing/card* {:display :tui :card ?c}))"
+        )
+        .await?,
+        vec![small]
+    );
+    assert_eq!(
+        report(
+            &mut notebook,
+            "(select (?x :thing/card* {:display :gui :card ?c}))"
         )
         .await?,
         Vec::<String>::new()
@@ -358,9 +278,8 @@ fn it_stores_a_rule_with_a_head_constant_as_it_is() -> Result<()> {
     Ok(())
 }
 
-/// Two definitions of `thing/label`, written as `word` (`rule` or
-/// `query`), both for `thing:a`: the terminal's parameter name `:small` and the
-/// browser's, the size 3.
+/// Two rules of `thing/label`, written as `word`, both for `thing:a`:
+/// the terminal's parameter name `:small` and the browser's, the size 3.
 fn one_entity(word: &str) -> String {
     format!(
         "{SMALL}
@@ -410,45 +329,6 @@ async fn it_reads_a_plain_field_of_two_rules_as_independent_attributes() -> Resu
     Ok(())
 }
 
-/// (b), one entity, queries: the same as rules. The ask's constant
-/// selects one definition's row, not a field of the other's.
-#[dialog_common::test]
-async fn it_selects_one_of_two_queries_for_one_entity_by_a_constant() -> Result<()> {
-    let mut notebook = holding(&one_entity("query")).await?;
-    assert_eq!(
-        report(
-            &mut notebook,
-            "(select (thing/label thing:a is: ?l display: :tui))"
-        )
-        .await?,
-        vec!["(thing/label thing:a display: :tui is: :small)"]
-    );
-    Ok(())
-}
-
-/// (b), one entity, queries: each display's ask answers its own query's
-/// row, never a field of one crossed with a field of the other, and an
-/// ask that leaves the display a variable fits both and is refused.
-#[dialog_common::test]
-async fn it_answers_each_of_two_queries_for_one_entity_by_its_own_constant() -> Result<()> {
-    let mut notebook = holding(&one_entity("query")).await?;
-    assert_eq!(
-        report(
-            &mut notebook,
-            "(select (thing/label thing:a is: ?l display: :gui))"
-        )
-        .await?,
-        vec!["(thing/label thing:a display: :gui is: 3)"]
-    );
-    let refused = refusal(
-        &mut notebook,
-        "(select (thing/label thing:a is: ?l display: ?d))",
-    )
-    .await?;
-    assert!(fits_both(&refused), "{refused:?}");
-    Ok(())
-}
-
 /// (e) with a view: a view's subject is its head's parameter, and an
 /// ask's constant there selects as it does for a query with no view
 /// (spike finding 4): two windows asked apart answer apart.
@@ -460,7 +340,7 @@ async fn it_selects_a_views_rows_by_an_asks_constant_on_a_label() -> Result<()> 
         (assert (xyz.window/width of: window:2 is: 2 as: :integer cardinality: :one))
         (claim (:window/width integer) :xyz.window/width)
         (claim (:window/shown {:html any}) :xyz.window/shown)
-        (view (?w :window/shown {:html ?v})
+        (view/html (?w :window/shown ?v)
           (?w :window/width ?n)
           (?v = [:p ?n]))
         "#,
@@ -482,193 +362,50 @@ async fn it_selects_a_views_rows_by_an_asks_constant_on_a_label() -> Result<()> 
     Ok(())
 }
 
-/// (d), one signature: two definitions whose heads are the same, name,
-/// parameter names and constant, are one query, and the later
-/// supersedes the earlier: the ask answers the later one's rows alone,
-/// and the document is told so of the earlier form, without refusing.
-#[dialog_common::test]
-async fn it_answers_the_later_of_two_definitions_of_one_signature() -> Result<()> {
-    let mut notebook = Notebook::open_with(session::renderers()).await?;
-    notebook.submit(SIZES).await?;
-    let (_, diagnostics) = notebook
-        .submit(&format!(
-            "{SMALL}{TUI}
-            (query (thing/label ?x is: ?l display: :tui)
-              (xyz.thing/size of: ?x is: ?l as: :integer cardinality: :one)
-              (< ?l : 10))"
-        ))
-        .await?;
-    assert!(
-        matches!(diagnostics.as_slice(), [warning]
-            if warning.refusal.is_none() && warning.message.contains("superseded")),
-        "{diagnostics:?}"
-    );
-    assert_eq!(
-        report(
-            &mut notebook,
-            "(select (thing/label ?x is: ?l display: :tui))"
-        )
-        .await?,
-        vec!["(thing/label thing:a display: :tui is: 3)"]
-    );
-    Ok(())
-}
-
 /// (d), a definition written again as it was is the same definition,
 /// as a rule written twice is one rule: its answers are not doubled.
 #[dialog_common::test]
 async fn it_keeps_a_definition_written_twice_once() -> Result<()> {
-    let mut notebook = holding(&format!("{SMALL}{TUI}")).await?;
+    let mut notebook = holding(&format!("{KIND}{TUI}")).await?;
     notebook.submit(TUI).await?;
     assert_eq!(
         report(
             &mut notebook,
-            "(select (thing/label ?x is: ?l display: ?d))"
+            "(select (?x :thing/label* {:display ?d :label ?l}))"
         )
         .await?,
-        vec!["(thing/label thing:a display: :tui is: :small)"]
+        vec!["(concept.thing thing:a label: {:display :tui :label :small})"]
     );
     Ok(())
 }
 
-/// (d) through a call: a query whose call of a two-signature query
-/// leaves the display a head parameter of its own is answered by the
-/// definition the ask's display chooses. Asked with the display a
-/// variable, the call fits both and is refused, naming them: one call
-/// ranging over several definitions, chosen per row, is not built.
-#[dialog_common::test]
-async fn it_answers_a_called_query_by_the_definition_the_ask_chooses() -> Result<()> {
-    let mut notebook = holding(&format!(
-        "{SMALL}{TUI}{GUI}
-        (query (thing/card ?x is: ?c display: ?d)
-          (thing/label ?x is: ?l display: ?d)
-          (is ?c {{:label ?l}}))"
-    ))
-    .await?;
-    let refused = refusal(&mut notebook, "(select (thing/card ?x is: ?c display: ?d))").await?;
-    assert!(fits_both(&refused), "{refused:?}");
-    assert_eq!(
-        report(
-            &mut notebook,
-            "(select (thing/card ?x is: ?c display: :gui))"
-        )
-        .await?,
-        vec![
-            "(thing/card thing:a display: :gui is: {:label 3})",
-            "(thing/card thing:b display: :gui is: {:label 30})"
-        ]
-    );
-    assert_eq!(
-        report(
-            &mut notebook,
-            "(select (thing/card ?x is: ?c display: :tui))"
-        )
-        .await?,
-        vec!["(thing/card thing:a display: :tui is: {:label :small})"]
-    );
-    Ok(())
-}
-
-/// (d), a query and a concept of one name are still refused naming
-/// both: a second definition is one of the same kind.
-#[dialog_common::test]
-async fn it_refuses_a_query_named_as_a_concept_beside_it() -> Result<()> {
-    let checked = check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
-        &format!(
-            "{SIZES}{TUI}
-            (concept (thing/label ?x is: ?l)
-              (xyz.thing/label of: ?x is: ?l as: :text cardinality: :one))"
-        ),
-    );
-    assert!(
-        checked
-            .diagnostics()
-            .iter()
-            .any(|diagnostic| diagnostic.message.contains("defined twice")),
-        "{:?}",
-        checked.diagnostics()
-    );
-    Ok(())
-}
-
-/// An ask's constant on a field the body builds, `(is ?d :tui)`, checks
-/// what was built rather than being put into the body: `(is :tui :tui)`
-/// is no condition. Answered as a variable there would be, then matched.
+/// A read's constant on a field the premises build, `(?d = :tui)`,
+/// checks what was built: read with `:tui` it answers, read with
+/// another constant nothing.
 #[dialog_common::test]
 async fn it_checks_an_asks_constant_on_a_field_the_body_builds() -> Result<()> {
     let mut notebook = holding(&format!(
-        "{SMALL}
-        (query (thing/label ?x is: ?l display: ?d)
-          (thing/kind ?x is: ?l)
-          (is ?d :tui))"
+        "{KIND}
+        (concept (?x :thing/label* {{:display ?d :label ?l}})
+          (?x :thing/kind {{:is ?l}})
+          (?d = :tui))"
     ))
     .await?;
     assert_eq!(
         report(
             &mut notebook,
-            "(select (thing/label ?x is: ?l display: :tui))"
+            "(select (?x :thing/label* {:display :tui :label ?l}))"
         )
         .await?,
-        vec!["(thing/label thing:a display: :tui is: :small)"]
+        vec!["(concept.thing thing:a label: {:display :tui :label :small})"]
     );
     assert_eq!(
         report(
             &mut notebook,
-            "(select (thing/label ?x is: ?l display: :gui))"
+            "(select (?x :thing/label* {:display :gui :label ?l}))"
         )
         .await?,
         Vec::<String>::new()
-    );
-    Ok(())
-}
-
-/// To-dos on a list, for threading a head parameter through a parent
-/// that collects.
-const TODOS: &str = r#"
-    (concept (todo ?t title: ?title list: ?l)
-      (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one)
-      (xyz.todo/list of: ?t is: ?l as: :entity cardinality: :one))
-    (assert (todo todo:1 title: "Milk" list: list:1))
-    (assert (todo todo:2 title: "Bread" list: list:1))
-"#;
-
-/// A head parameter the ask gives is bound by the ask: a parent whose
-/// collecting read names it, `display: ?d`, is defined, and asked with
-/// `display: :tui` collects the `:tui` definition's rows alone. Asked
-/// with no `display:`, nothing binds it, and it is refused naming it.
-#[dialog_common::test]
-async fn it_threads_an_asked_head_parameter_through_a_collecting_read() -> Result<()> {
-    let mut notebook = Notebook::open_with(session::renderers()).await?;
-    notebook
-        .submit(&format!(
-            r#"{TODOS}
-            (query (todo/item ?t display: :tui is: ?r list: ?l)
-              (todo ?t title: ?title list: ?l)
-              (is ?r {{:tui ?title}}))
-            (query (todo/item ?t display: :gui is: ?r list: ?l)
-              (todo ?t title: ?title list: ?l)
-              (is ?r {{:gui ?title}}))
-            (query (todo/items ?l is: ?all display: ?d)
-              (todo/item _ display: ?d is: (distinct ?rows) list: ?l)
-              (is ?all {{:rows ?rows}}))"#
-        ))
-        .await?;
-    assert_eq!(
-        report(
-            &mut notebook,
-            "(select (todo/items list:1 is: ?all display: :tui))"
-        )
-        .await?,
-        vec![r#"(todo/items list:1 display: :tui is: {:rows #{{:tui "Bread"} {:tui "Milk"}}})"#]
-    );
-    let unbound = notebook
-        .submit("(select (todo/items list:1 is: ?all))")
-        .await
-        .map_err(|error| error.downcast::<Error>());
-    assert!(
-        matches!(&unbound, Err(Ok(Error::Refused(why))) if why.contains("?d")),
-        "{unbound:?}"
     );
     Ok(())
 }
@@ -693,11 +430,11 @@ async fn it_lays_out_only_the_asked_lists_rows_through_a_view_it_spreads() -> Re
             (todo:2 :todo/title "Bread" :todo/list list:1)
             (todo:3 :todo/title "Sweep" :todo/list list:2)
             (claim (:todo/row {:html any}) :xyz.todo/row)
-            (view (?t :todo/row {:html ?r})
+            (view/html (?t :todo/row ?r)
               (?t :todo/title ?title)
               (?r = [:li ?title]))
             (claim (:todo/page {:html any}) :xyz.todo/page)
-            (view (?l :todo/page {:html ?page})
+            (view/html (?l :todo/page ?page)
               (?l :list/name _)
               (?t :todo/list ?l)
               (?t :todo/row {:html ?row})

@@ -17,7 +17,6 @@
 //! | `(report A)` with any other premises | a [`DeductiveRule`] deriving the report, and a [`ConceptQuery`] of it |
 //! | `(report A)` whose premises ask `syntax/read` | a [`PremiseQuery`] of them, and no rule: a rule cannot hold it ([`crate::supplied`]) |
 //! | `description: "…"` on a rule Dialog-DB keeps | a [`ConceptStatement`] asserting `syntax.meta/description` of the rule's entity |
-//! | `(dialog.n.select …)`, a query asked | a [`Selection`](crate::select::Selection): the [`ConceptQuery`]s its rows come from, put together in memory; nothing written |
 //!
 //! A primitive rule has one head, as a Dialog-DB rule has. What Dialog-DB
 //! has no counterpart for comes back as [`Error::Unsupported`], never as
@@ -86,9 +85,6 @@ pub enum Step {
     /// frame of its subscription, and kept by the same levels. Nothing of
     /// it is written.
     Subscribed(Box<crate::view::shape::Subscription>),
-    /// A query asked: the Dialog-DB queries its rows come from, and how
-    /// they are put together into its answers. Nothing of it is written.
-    Select(Box<crate::select::Selection>),
     /// A stored rule to retract, by its entity: every `dialog.rule/*`
     /// fact stored under it, as stored. A rule is read from the branch
     /// when the document is applied, so one stored in an earlier body
@@ -411,6 +407,27 @@ pub(crate) struct Asked {
 /// Read by the repository driver alone (`apply`).
 #[cfg(feature = "repository")]
 impl Query {
+    /// The parameter names of the select's answer that a row may have
+    /// absent: each field of the relation it reads that the relation
+    /// holds optionally, `{:is (option ?x)}`, in the order of their
+    /// names. What a reader of the plan sees of a member that can be
+    /// absent.
+    pub fn optional(&self) -> Vec<String> {
+        let mut optional: Vec<String> = self
+            .select
+            .predicate
+            .with()
+            .iter()
+            .filter(|(_, field)| field.is_optional())
+            .map(|(name, _)| name.to_string())
+            .collect();
+        optional.sort();
+        optional
+    }
+}
+
+#[cfg(feature = "repository")]
+impl Query {
     /// What a read of this query left out, said in the author's terms:
     /// the relation the rule concludes by the name it was written with,
     /// never its `on:` index.
@@ -477,11 +494,6 @@ impl Step {
         match self {
             Step::Query(query) => query.names = names.clone(),
             Step::Write(write) => write.query.names = names.clone(),
-            Step::Select(selection) => {
-                for query in &mut selection.queries {
-                    query.names = names.clone();
-                }
-            }
             _ => {}
         }
     }
@@ -492,7 +504,6 @@ impl Step {
         let queries: Vec<&Query> = match self {
             Step::Query(query) => vec![query],
             Step::Write(write) => vec![&write.query],
-            Step::Select(selection) => selection.queries.iter().collect(),
             _ => Vec::new(),
         };
         queries
@@ -1021,8 +1032,8 @@ fn writes_reserved(form: &Syntax) -> Option<Result<Error, Error>> {
     {
         return Some(Ok(Error::Refused(format!(
             "`{}` is Dialog-DB's own: an attribute under `dialog.` is the database's to write, \
-             but for the facts of rules, concepts, layers, commands and providers and a \
-             branch's revision and tree; read it, and write your own domain, `xyz.…`",
+             but for the facts of rules, concepts, layers, commands and providers; read it, \
+             and write your own domain, `xyz.…`",
             field.attribute
         ))));
     }
@@ -1055,7 +1066,15 @@ fn writes_reserved(form: &Syntax) -> Option<Result<Error, Error>> {
 }
 
 /// Whether Dialog-DB refuses to commit a write of `attribute` from an
-/// application: the engine's own predicate, so the two cannot part.
+/// application: one under `dialog.`, but for the facts of rules,
+/// concepts, layers, commands, providers and a page's path parameters.
+/// A durable layer's pointer, `dialog.branch/revision` and
+/// `dialog.branch/tree`, is among the refused: the stack alone writes
+/// it. The very test the commit applies,
+/// [`dialog_corpus::tree::is_reserved`];
+/// `it_refuses_the_writes_into_dialog_that_dialog_db_refuses`
+/// (`tests/notation.rs`) commits each on a real branch and fails when
+/// the two part.
 fn writes_into_dialog(attribute: &str) -> bool {
     dialog_corpus::tree::is_reserved(attribute)
 }
@@ -1103,11 +1122,6 @@ fn compiled_under(
     // the primitive forms.
     if matches!(form.applies(), Some("deduce" | "induce")) {
         return crate::phase::compile::compiled_with(form, shapes, functional);
-    }
-    if form.applies() == Some(crate::select::SELECTED) {
-        return Ok(vec![Step::Select(Box::new(
-            crate::select::Selection::compile(form)?,
-        ))]);
     }
     if form.applies() == Some(UNRULED) {
         return match form.operand().map(|operand| operand.items.as_slice()) {

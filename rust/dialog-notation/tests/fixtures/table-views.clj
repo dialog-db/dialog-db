@@ -93,7 +93,7 @@
 ; One sheet's row.
 (claim (:table/sheet-row {:html any}) :xyz.tonk.table.view/sheet-row)
 
-(view (?s :table/sheet-row {:html ?row})
+(view/html (?s :table/sheet-row ?row)
   (?s :sheet/table ?table :sheet/name ?name :sheet/order ?order)
   (?row = [:div {:class "table-sheet-row"
                  :subject ?s
@@ -119,7 +119,7 @@
 ; One cell's row.
 (claim (:table/cell-row {:html any}) :xyz.tonk.table.view/cell-row)
 
-(view (?c :table/cell-row {:html ?row})
+(view/html (?c :table/cell-row ?row)
   (?c :cell/sheet ?sheet :cell/at ?at :cell/content ?content)
   (?row = [:div {:class "table-cell-row"
                  :subject ?c
@@ -132,7 +132,7 @@
 ; One sized column's row.
 (claim (:table/column-row {:html any}) :xyz.tonk.table.view/column-row)
 
-(view (?k :table/column-row {:html ?row})
+(view/html (?k :table/column-row ?row)
   (?k :column/sheet ?sheet :column/at ?at :column/width ?width)
   (?row = [:div {:class "table-column-row"
                  :subject ?k
@@ -144,7 +144,7 @@
 ; One sized row's row.
 (claim (:table/rowsize-row {:html any}) :xyz.tonk.table.view/rowsize-row)
 
-(view (?r :table/rowsize-row {:html ?row})
+(view/html (?r :table/rowsize-row ?row)
   (?r :row/sheet ?sheet :row/at ?at :row/height ?height)
   (?row = [:div {:class "table-rowsize-row"
                  :subject ?r
@@ -159,7 +159,7 @@
 ; The live grid, and under it the four sets of rows it reads.
 (claim (:table/ui {:html any}) :xyz.tonk.table.view/ui)
 
-(view (?t :table/ui {:html ?ui})
+(view/html (?t :table/ui ?ui)
   (?t :table/name ?name)
   (?s :table/sheet-row {:html ?sheets})
   (?c :table/cell-row {:html ?cells})
@@ -182,6 +182,6 @@
 ; Every workbook, each its page, in one directory.
 (claim (:table/directory {:html any}) :xyz.tonk.table.view/directory)
 
-(view (tonk:table/directory :table/directory {:html ?directory})
+(view/html (tonk:table/directory :table/directory ?directory)
   (?t :table/ui {:html ?tables})
   (?directory = [:div {:class "table-directory"} ... #{?tables}]))

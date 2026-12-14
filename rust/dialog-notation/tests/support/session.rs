@@ -136,6 +136,20 @@ impl Notebook {
         Ok(opened)
     }
 
+    /// A notebook whose analyzer is `analyzer`: one given a display
+    /// macro of its own.
+    #[allow(dead_code)]
+    pub async fn open_analyzed(analyzer: Analyzer) -> Result<Self> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        Ok(Notebook {
+            operator,
+            branch,
+            analyzer,
+        })
+    }
+
     /// A notebook whose analyzer reads views under `policies`.
     #[allow(dead_code)]
     pub async fn open_with(policies: dialog_notation::view::policy::Policies) -> Result<Self> {

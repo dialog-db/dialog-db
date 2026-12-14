@@ -1683,10 +1683,6 @@ const RULE_STORAGE: [&str; 6] = [
 /// - `dialog.concept/*` (concept markers) and `dialog.layer/*` (the layers
 ///   a schema declares): a marker or a declaration only ever selects a
 ///   behaviour for facts the writer could have written anyway;
-/// - `dialog.branch/revision` and `dialog.branch/tree`: the pointer a
-///   primary holds to the revision, and its tree, a durable layer of its
-///   schema stands at, which names a tree the writer could have minted
-///   anyway;
 /// - `dialog.command/*`, the rows a stack writes of a command's life
 ///   (invoked, answered, failed, unhandled, progress), and
 ///   `dialog.provider/*`, the commands a stack's providers serve: they
@@ -1705,8 +1701,6 @@ pub fn is_reserved(the: &str) -> bool {
         && !the.starts_with("dialog.command/")
         && !the.starts_with("dialog.provider/")
         && !the.starts_with("dialog.site.param/")
-        && the != "dialog.branch/revision"
-        && the != "dialog.branch/tree"
 }
 
 /// Which attribute namespaces an instruction stream may write.

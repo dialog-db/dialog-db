@@ -578,7 +578,7 @@ async fn a_field_elected_by_its_least_value_is_one_record_a_subject() -> Result<
   (?t :todo/title ?title :in ?layer)
   (?layer :todo/rank ?rank))
 (deduce (?t :todo/shown {:title ?title}) (?t :todo/first {:title ?title}))
-(view (?t :todo/page {:html [:p ?title]}) (?t :todo/first {:title ?title}))
+(view/html (?t :todo/page [:p ?title]) (?t :todo/first {:title ?title}))
 (assert (memory:a :todo/rank 1))
 (assert (memory:b :todo/rank 2))"#;
     let mut replica = Replica::open(least).await?;
@@ -676,8 +676,10 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
         "(concept (?b :board/top {:best ?x}) (?b :board/name _) (?b :board/score* ?x))",
         "(deduce (?b :board/best {:best ?x}) (?b :board/name _) (?b :board/score* ?x))",
         "(deduce (?b :board/page {:html [:p ?x]}) (?b :board/name _) (?b :board/score* ?x))",
-        "(view (?b :board/page {:html [:p ?x]}) (?b :board/name _) (?b :board/score* ?x))",
+        "(view/html (?b :board/page [:p ?x]) (?b :board/name _) (?b :board/score* ?x))",
     ] {
+        // A markup head: `{:html [:p ?x]}` in a rule, `[:p ?x]` in a view.
+        let markup = head.contains("[:p ?x]");
         let refused = refusal(&format!("{SCORES}\n{head}"))?;
         assert!(
             matches!(&refused, Some(Error::Shape(ShapeError::Undetermined(hole))) if hole == "x"),
@@ -694,7 +696,7 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
         }
         // The spread the message names for the place ?x stands in is
         // accepted there.
-        let (spread, elsewhere) = match head.contains(":html") {
+        let (spread, elsewhere) = match markup {
             true => (
                 head.replace("[:p ?x]", "[:ul ... #{[:li ?x]}]"),
                 head.replace("[:p ?x]", "[:ul ... #{?x}]"),
@@ -716,7 +718,7 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
         for named in ["(count ?x)", "(distinct ?x)"] {
             assert!(message.contains(named), "{head}: names {named}: {message}");
         }
-        let gathered = |word: &str| match head.contains(":html") {
+        let gathered = |word: &str| match markup {
             true => head.replace("[:p ?x]", &format!("[:p ({word} ?x)]")),
             false => head.replace("?x})", &format!("({word} ?x)}})")),
         };
@@ -727,7 +729,7 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
             gathered("count")
         );
         let set = refusal(&format!("{SCORES}\n{}", gathered("distinct")))?;
-        match head.contains(":html") {
+        match markup {
             true => assert!(
                 matches!(&set, Some(Error::Shape(ShapeError::Unspread(said))) if said == "(distinct ?x)"),
                 "{}: {set:?}",
@@ -741,7 +743,7 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
         );
         // Each gathered remedy accepted runs: the board's two scores, 1
         // and 3, counted and gathered into their set.
-        let words: &[(&str, &str)] = match head.contains(":html") {
+        let words: &[(&str, &str)] = match markup {
             true => &[("count", "[:p 2]")],
             false => &[("count", "2"), ("distinct", "#{1 3}")],
         };
@@ -756,7 +758,7 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
             let select = format!("(select (b:1 {relation} ?v))");
             let mut watched = replica.watch(&select)?;
             watched.poll(&replica).await?;
-            let field = match head.contains(":html") {
+            let field = match markup {
                 true => ":html",
                 false => ":best",
             };
@@ -776,12 +778,12 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
 (concept (?b :board/top {{:best (max ?x)}}) (?b :board/name _) (?b :board/score* ?x))
 (concept (?b :board/low {{:best (min ?x)}}) (?b :board/name _) (?b :board/score* ?x))
 (deduce (?b :board/best {{:best [... #{{?x}}]}}) (?b :board/name _) (?b :board/score* ?x))
-(view (?b :board/page {{:html [:ul ... #{{[:li ?x]}}]}}) (?b :board/name _) (?b :board/score* ?x))
+(view/html (?b :board/page [:ul ... #{{[:li ?x]}}]) (?b :board/name _) (?b :board/score* ?x))
 (deduce (?b :board/shown {{:best ?y}}) (?b :board/top {{:best ?y}}))
-(view (?b :board/top-page {{:html [:p ?y]}}) (?b :board/top {{:best ?y}}))
+(view/html (?b :board/top-page [:p ?y]) (?b :board/top {{:best ?y}}))
 (concept (?b :board/every {{:best [... #{{?x}}]}}) (?b :board/name _) (?b :board/score* ?x))
 (deduce (?b :board/high {{:best ?x}}) (?b :board/name _) (?b :board/score* (max ?x)))
-(view (?b :board/high-page {{:html [:p ?x]}}) (?b :board/name _) (?b :board/score* (max ?x)))"
+(view/html (?b :board/high-page [:p ?x]) (?b :board/name _) (?b :board/score* (max ?x)))"
     ))
     .await?;
     let top = replica
@@ -1181,7 +1183,7 @@ async fn a_view_holds_one_page_and_a_tree_head_follows_the_star() -> Result<()> 
     let refused = refusal(
         r#"(claim (:board/name text) :app.board/name)
 (claim (:board/pages* {:html any}) :app.board/pages)
-(view (?b :board/pages* {:html ?h}) (?b :board/name ?n) (?h = [:p ?n]))"#,
+(view/html (?b :board/pages* ?h) (?b :board/name ?n) (?h = [:p ?n]))"#,
     )?;
     assert!(
         matches!(&refused, Some(Error::StarredView(relation)) if relation.contains("board/pages*")),
@@ -1401,7 +1403,7 @@ async fn a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_fails_whe
 (claim (:app/layer entity) :app.app/layer)
 (claim (:todo/page {:html any}) :app.todo/page)
 (deduce (?t :todo/card {:title ?title :rank ?r}) (?t :todo/title ?title) (?t :todo/rank ?r))
-(view (?t :todo/page {:html [:p ?title]})
+(view/html (?t :todo/page [:p ?title])
   (cfg:main :app/layer ?l)
   (?t :todo/card {:title ?title} :in ?l))"#,
     )
@@ -1456,13 +1458,13 @@ async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<
 (claim (:todo/plain {:html any}) :app.todo/plain)
 (claim (:todo/placed {:title text}) :app.todo/placed)
 (deduce (?t :todo/card {:title ?title :rank ?r}) (?t :todo/title ?title) (?t :todo/rank ?r))
-(view (?t :todo/page {:html [:p ?title]})
+(view/html (?t :todo/page [:p ?title])
   (cfg:main :app/layer ?l)
   (?t :todo/card {:title ?title} :in ?l))
 (concept (?t :todo/placed {:title ?title})
   (cfg:main :app/layer ?l)
   (?t :todo/card {:title ?title} :in ?l))
-(view (?t :todo/plain {:html [:h1 ?title]}) (?t :todo/title ?title))"#,
+(view/html (?t :todo/plain [:h1 ?title]) (?t :todo/title ?title))"#,
     )
     .await?;
     let mut plain = replica.watch("(select (t:1 :todo/plain ?v))")?;
@@ -1659,7 +1661,7 @@ async fn a_concept_reads_another_that_gathers_by_its_fields() -> Result<()> {
 (concept (?b :board/home {{:name ?n}}) (?b :board/card {{:name \"Home\"}}) (?b :board/name ?n))
 (concept (?b :board/other {{:name ?n}}) (?b :board/card {{:name ?n}}) (?n != \"Home\"))
 (concept (?b :board/set {{:all ?s}}) (?b :board/card {{:all ?s}}))
-(view (?b :board/titled {{:html [:p ?n]}}) (?b :board/card {{:name ?n}}) (?n != \"Gone\"))"
+(view/html (?b :board/titled [:p ?n]) (?b :board/card {{:name ?n}}) (?n != \"Gone\"))"
     ))
     .await?;
     assert_eq!(
@@ -1732,7 +1734,7 @@ async fn it_reads_what_a_concept_gathers_in_a_rule_and_a_view() -> Result<()> {
 {GATHERED}
 (assert (b:2 :board/name \"Away\"))
 (deduce (?b :board/all {{:all ?s}}) (?b :board/scores {{:all ?s :n _}}))
-(view (?b :board/counted {{:html [:div [:p ?n] [:ul ... #{{[:li ?x]}}]]}})
+(view/html (?b :board/counted [:div [:p ?n] [:ul ... #{{[:li ?x]}}]])
   (?b :board/scores {{:all _ :n ?n}}) (?b :board/score* ?x))"
     ))
     .await?;
@@ -1771,8 +1773,8 @@ async fn it_reads_what_a_concept_gathers_in_a_rule_and_a_view() -> Result<()> {
     );
 
     for markup in [
-        "(view (?b :board/set {:html [:p (distinct ?x)]}) (?b :board/name _) (?b :board/score* ?x))",
-        "(view (?b :board/set {:html [:p ?s]}) (?b :board/scores {:all ?s :n _}))",
+        "(view/html (?b :board/set [:p (distinct ?x)]) (?b :board/name _) (?b :board/score* ?x))",
+        "(view/html (?b :board/set [:p ?s]) (?b :board/scores {:all ?s :n _}))",
     ] {
         let refused = refusal(&format!(
             "{SCORES}\n{GATHERED}\n(claim (:board/set {{:html any}}) :app.board/set)\n{markup}"
@@ -1804,7 +1806,7 @@ async fn it_answers_a_concept_asked_with_fields_given() -> Result<()> {
 (claim (:board/scores {{:all any :n any}}) :app.board/scores)
 (concept (?t :todo/item {{:status ?s :title ?title}}) (?t :todo/title ?title) (?t :todo/status ?s))
 (concept (?t :todo/open {{:title ?x}}) (?t :todo/item {{:status :todo :title ?x}}))
-(view (?b :todo/rows {{:html [:ul ... #{{[:li ?x]}}]}})
+(view/html (?b :todo/rows [:ul ... #{{[:li ?x]}}])
   (?b :board/name _) (?t :todo/item {{:status :todo :title ?x}}))
 (concept (?b :board/scores {{:all (distinct ?x) :n (count ?x)}})
   (?b :board/name _) (?b :board/score* ?x))

@@ -3,8 +3,7 @@
 //! [`check`](crate::check()) gives, beside what a document compiles to,
 //! its declarations in the order written: each concept and command,
 //! with the comment above it, its lines as written and the comment
-//! above each, and the Dialog-DB descriptor a read of it compiles to;
-//! and each query, by its name, with whether its answer is markup.
+//! above each, and the Dialog-DB descriptor a read of it compiles to.
 
 use dialog_query::{AttributeDescriptor, ConceptDescriptor};
 
@@ -20,15 +19,6 @@ use crate::written::{Segment, Written};
 pub enum Declaration {
     /// A concept or a command.
     Concept(Concept),
-    /// A query, and the comment above it.
-    Query {
-        /// What the comment right above the query says.
-        description: Option<String>,
-        /// Its name: `todo/row`.
-        name: String,
-        /// Whether its answer is markup: its body says `(view ?x …)`.
-        markup: bool,
-    },
 }
 
 /// A concept or a command, as declared.
@@ -333,17 +323,4 @@ pub(crate) fn concept(
         lines,
         descriptors,
     }))
-}
-
-/// The query a tree defines, with the comment above it.
-pub(crate) fn query(tree: &Syntax, origin: usize, written: &Written) -> Option<Declaration> {
-    let operand = tree.operand()?;
-    let (head, body) = operand.items.split_first()?;
-    Some(Declaration::Query {
-        description: said(written, &[Segment::Item(origin)]),
-        name: head.applies()?.to_string(),
-        markup: body
-            .iter()
-            .any(|condition| condition.applies() == Some("view")),
-    })
 }

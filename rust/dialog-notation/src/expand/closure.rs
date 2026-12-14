@@ -37,6 +37,20 @@ pub(crate) fn closed(
     for premise in body {
         premise.variables(&mut order);
     }
+    let layers: BTreeSet<String> = body
+        .iter()
+        .filter_map(|premise| match premise {
+            Syntax::Application(_, operand) => match operand
+                .terms
+                .get("in")
+                .or_else(|| crate::phase::applied_layer(premise))
+            {
+                Some(Syntax::Variable(name)) => Some(name.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
     let mut classes = Classes::default();
     let mut consumed = vec![false; body.len()];
     for (at, premise) in body.iter().enumerate() {
@@ -87,10 +101,14 @@ pub(crate) fn closed(
                 }
                 continue;
             }
+            // A head parameter keeps its name; otherwise a variable
+            // naming a read's layer does, so a refusal of that read's
+            // layer names the variable its author wrote there.
             None => Syntax::Variable(
                 heads
                     .first()
                     .map(|name| (*name).clone())
+                    .or_else(|| members.iter().find(|name| layers.contains(*name)).cloned())
                     .unwrap_or_else(|| members[0].clone()),
             ),
         };
@@ -311,7 +329,7 @@ fn two(chain: &[String], x: &Syntax, y: &Syntax) -> Error {
     ))
 }
 
-/// `definition`, a `(rule head …)` or a `(query head …)`, closed over its
+/// `definition`, a `(rule head …)` or a `(concept head …)`, closed over its
 /// body's equalities (see [`closed`]); a variable only an optional field
 /// binds is never tied.
 pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Error> {

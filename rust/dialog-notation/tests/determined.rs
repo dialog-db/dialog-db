@@ -437,7 +437,7 @@ const PARAMS: &str = r#"
 /// `Undetermined`, nothing kept.
 #[dialog_common::test]
 async fn it_determines_the_member_of_one_entry_of_an_unstarred_collection() -> Result<()> {
-    const PAGE: &str = "(view (?s :site/page {:html ?h})
+    const PAGE: &str = "(view/html (?s :site/page ?h)
   (?s :site/param {:list ?l})
   (?l :item/title ?t)
   (?h = [:main ?t]))";
