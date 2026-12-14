@@ -180,6 +180,69 @@ async fn it_answers_a_concepts_head_constant_however_it_is_read() -> Result<()> 
     Ok(())
 }
 
+/// The second definition of (d): the label for the browser says the
+/// thing is sized, a keyword as the terminal's label is, so the two
+/// definitions give one record (`Error::Unlike` refuses two that type
+/// `:label` apart).
+const GUI: &str = r#"
+    (concept (?x :thing/label* {:display :gui :label ?l})
+      (?x :thing/size _)
+      (?l = :sized))
+"#;
+
+/// The reads of (d), and what each answers when both definitions stand:
+/// each display its own definition's rows, and a read that leaves the
+/// display a variable both definitions' rows.
+async fn asks_both(notebook: &mut Notebook) -> Result<()> {
+    let small = "(concept.thing thing:a label: {:display :tui :label :small})";
+    let sized = [
+        "(concept.thing thing:a label: {:display :gui :label :sized})",
+        "(concept.thing thing:b label: {:display :gui :label :sized})",
+    ];
+    assert_eq!(
+        report(
+            notebook,
+            "(select (?x :thing/label* {:display :tui :label ?l}))"
+        )
+        .await?,
+        vec![small]
+    );
+    assert_eq!(
+        report(
+            notebook,
+            "(select (?x :thing/label* {:display :gui :label ?l}))"
+        )
+        .await?,
+        sized
+    );
+    assert_eq!(
+        report(
+            notebook,
+            "(select (?x :thing/label* {:display ?d :label ?l}))"
+        )
+        .await?,
+        vec![sized[0], small, sized[1]]
+    );
+    Ok(())
+}
+
+/// (d) Two definitions of one starred name whose heads differ by a
+/// constant are two sources of one relation, side by side, in one
+/// document.
+#[dialog_common::test]
+async fn it_keeps_two_definitions_of_a_concept_in_one_document() -> Result<()> {
+    let mut notebook = holding(&format!("{KIND}{TUI}{GUI}")).await?;
+    asks_both(&mut notebook).await
+}
+
+/// (d), across documents: the second does not replace the first.
+#[dialog_common::test]
+async fn it_keeps_two_definitions_of_a_concept_across_documents() -> Result<()> {
+    let mut notebook = holding(&format!("{KIND}{TUI}")).await?;
+    notebook.submit(GUI).await?;
+    asks_both(&mut notebook).await
+}
+
 /// (e) A read's constant on a concept's subject selects, also where the
 /// subject is no thing: two windows read apart answer apart.
 #[dialog_common::test]
