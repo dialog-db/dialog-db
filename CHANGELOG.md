@@ -94,6 +94,38 @@ What this changes for you:
 
 Why: keeping a select standing is a kept capability, and `Selection` goes with `query`; a refusal names what to write.
 
+### A synced rule typing a relation otherwise than the rule standing before it is set aside
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` §6 (calls table, 2026-12-13, coordinator, to confirm).
+
+Two rules deriving one relation and typing it differently (a `{:v integer}` head and a `{:v text}` head, say) could both reach a replica from peers, where the notation's check, which refuses a local author with `Error::Unlike`, never ran. Both were installed and a read of the relation met values of two types. The program analysis now keeps the rule standing first, by when it was installed (lower edition, then lower version hash) and then by rule id, and sets aside each later one that types the relation otherwise. Every replica holding both keeps the same one.
+
+What this changes for you:
+
+- `dialog_query::session::Quarantine` holds its reason in a new `reason: QuarantineReason` field, `Cycle { cycle, tested }` or `Unlike { relation, kept, expected, found }`; its `cycle` and `tested` fields are gone (`Quarantine::tested()` reads the latter).
+- `RuleError::Unlike` is new: such a rule is answered under `dialog.rule/error` as `unlike: …`, naming the relation, the rule kept and both types, and listed under `dialog.rule/quarantined`. It depends on the other rules (`depends_on_other_rules`), and lifts once the rule standing before it is retracted.
+- The rule answers nothing for that relation; its heads into other relations, and every other rule and fact, answer as before.
+
+Why: data a replica did not write must never break it, and replicas holding the same rules must answer alike (`.claude/rules/design-principles.md`).
+
+#### Compatibility and migration
+
+- Nothing stored changes, and nothing is rewritten. A replica already holding two such rules sets the later one aside when it next reads the relation; an older release still evaluates both.
+
+### A snapshot commit lands what it writes into `session:`, and refuses a write into a layer it does not hold
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` §2 L0 ("What an unknown name does, by operation").
+
+A snapshot commit accepted a write staged `.at(session:)` or `.at(session:<name>)`, and a rule head into `session:`, returned `Ok`, and landed the facts nowhere: neither in the snapshot's overlay nor in its tree. A snapshot commit now mints its link as a bare branch's commit does, with the snapshot's overlay as its `session:`.
+
+What this changes for you:
+
+- A write a snapshot transaction stages into `session:`, and what a rule derives into `session:` through it, land in the snapshot's overlay (`Snapshot::overlay`) once the commit lands, read by `Snapshot::query`. A retraction it stages of a fact the overlay holds retracts it there.
+- A write a snapshot transaction stages into `session:<name>`, `channel:<name>` or an undeclared `memory:<name>` is refused with `CommitError::UnboundLayer`, and nothing is written, as on a bare branch. A write into the loopback `channel:` is a dispatched command, as on a branch.
+- `Transaction<&Snapshot>::query` reads a staged `session:` write over the snapshot's overlay, as the commit lands it.
+
+Why: what a commit accepts must run (`.claude/rules/design-principles.md`).
+
 ### A rule's bad match is set aside alone; a rule writing a reserved `dialog.` attribute is refused where it is written
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` §2 L0 ("What a rule's firing can meet") and §6 (calls table, 2026-12-13).
@@ -145,6 +177,7 @@ What this changes for you:
 - Two or three replicas that sync in any order, one at a time or all pulling each other at once round after round, end with the layer at one revision (one revision entity, one tree) reading the same values, and stay there. Before, replicas that pulled each other at once each replayed their own writes and ended on different trees electing different values each round, and three replicas syncing in turn could lose a replica's writes (a note `a` wrote was gone from every replica after `a, b, c, a, b`).
 - A pull that leaves the pointer naming one revision through two claims (two replicas that both moved it there) writes nothing. Before, it retracted both and wrote the pointer again, which made each round of a mutual sync commit to the primary.
 - Revisions that are rival merges of one history (every revision one holds that another has not seen is a merge) are not merged again: the greatest version stands, which every replica chooses alike. This is the branch pull's rival-merge rule for any number of sides and merges.
+- A replica merging three or more sides builds its merges on the side that holds the revision it pointed the layer at before the pull. Before, when another replica's merge had already seen that revision, the first merge could be built on any side, so it was minted on the replica's own line over a tree that never held the replica's latest revision; the next merge then screened that revision's writes out as seen and removed, and they were gone on every replica (four replicas each writing once, one merging the four, two writing again, the first syncing: its first note vanished). `merge_history_tests.rs` pins that schedule on fixed seeds and a property over 200 seeds, on both providers.
 
 Why: a layer the maintainer declares durable is synced data, and data two replicas wrote must converge as the primary's does: "layers should converge or we have a problem that declaration doesn't solve".
 

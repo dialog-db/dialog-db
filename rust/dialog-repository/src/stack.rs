@@ -921,6 +921,9 @@ mod write_pair_tests;
 mod convergence_tests;
 
 #[cfg(test)]
+mod merge_history_tests;
+
+#[cfg(test)]
 mod variable_layer_tests;
 
 #[cfg(test)]

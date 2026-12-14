@@ -848,7 +848,9 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
 /// named one has seen is dropped. When the rest are rival merges of one
 /// history ([`rivals`]), the greatest version stands, which every
 /// replica chooses alike. Otherwise they are merged one into the next
-/// ([`merge_two`]), ours first: each claim keeps the version that wrote
+/// ([`merge_two`]), starting from the one that holds `ours`, so no merge
+/// minted on this replica's line claims a revision of that line its tree
+/// does not hold: each claim keeps the version that wrote
 /// it, so a contested single-valued cell elects what the
 /// cardinality-one election picks of the claims, by edition and then
 /// the tie-break, whichever replica merges, in whatever order.
@@ -911,18 +913,36 @@ pub(crate) async fn merge<Env: MintEnv + TreeEnv>(
         }
     }
     kept.sort_by_key(|(revision, _)| revision.entity().to_string());
+    // The side the merges build on: the one that holds the revision this
+    // replica pointed the layer at before the pull. A merge is minted on
+    // this replica's own line, and its context then claims every revision
+    // of that line up to its edition, since one origin's revisions form a
+    // chain. Built on a side that does not hold the replica's latest
+    // revision, it would claim a history its tree does not hold, and the
+    // next merge would screen that revision's claims out as seen and
+    // removed. When the claims hold that revision nowhere, it joins them
+    // as a side of its own.
+    let first = match ours {
+        None => 0,
+        Some(ours) => match kept
+            .iter()
+            .position(|(_, context)| context.observes(&ours.version()))
+        {
+            Some(first) => first,
+            None => {
+                let history = TreeHistory::from_root(subject.clone(), ours.tree.hash(), store);
+                let context = full_context(ours, &contexts, &subject, &store, &history).await?;
+                kept.push((ours.clone(), context));
+                kept.len() - 1
+            }
+        },
+    };
     let merged = if kept.len() > 1 && rivals(&kept, &subject, store).await? {
         kept.into_iter()
             .map(|(revision, _)| revision)
             .max_by_key(Revision::version)
             .expect("more than one side")
     } else {
-        // Ours first, so the merge integrates onto the tree this replica
-        // holds.
-        let first = kept
-            .iter()
-            .position(|(revision, _)| Some(revision.entity()) == ours.map(Revision::entity))
-            .unwrap_or(0);
         let mut acc = kept.remove(first);
         for next in kept {
             acc = Box::pin(merge_two(durables, lineage, acc, next, &contexts, env)).await?;
