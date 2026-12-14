@@ -32,14 +32,15 @@
 //!   `(option ?x)` reads a member that may be missing.
 //! - A keyed collection's entry is a relation of the collection's
 //!   domain at the key: `{:domain :app.list.item :name ?position}`.
-//! - Every fact names its entity. A send, a command written as its name
-//!   and its payload, is gone by the time a form gets here: the
-//!   expansion wrote it as a fact of the invocation and the derivation
-//!   of that entity (`prelude.clj`, [`super::expand`]). A premise that
-//!   reads a command may leave its entity out, `(:todo/toggle! {:item
-//!   ?todo})`, read as `(_ :todo/toggle! {:item ?todo})`; any other fact
-//!   still written with no entity is refused, [`Error::Subjectless`], or
-//!   [`Error::Undeclared`] where no claim declares its relation.
+//! - Every fact names its entity. A send, a fact of any claim written
+//!   as its relation and its value, a command's among them, is gone by
+//!   the time a form gets here: the expansion wrote it as a fact of the
+//!   invocation and the derivation of that entity (`prelude.clj`,
+//!   [`super::expand`]). A premise may leave its entity out, `(:todo/toggle!
+//!   {:item ?todo})`, read as `(_ :todo/toggle! {:item ?todo})`, of any
+//!   claim; any other fact still written with no entity, a retract, is
+//!   refused, [`Error::Subjectless`], or [`Error::Undeclared`] where no
+//!   claim declares its relation.
 //! - The derivation of an invocation, `({:relation :todo/create
 //!   :payload {…}} entity/from ?invocation)`, names its relation by its
 //!   short name; it resolves to the attribute of the claim the payload
@@ -54,7 +55,7 @@
 //!   ; resolves to
 //!   (induce {:when   #{({:relation :app.todo/create :payload {:list list:home
 //!                        :title "Buy milk" :position "a"}} entity/from ?invocation[0])}
-//!            :assert #{(:channel claim/many
+//!            :assert #{(:channel claim/one
 //!                        {:the :app.todo/create :of ?invocation[0]
 //!                         :is {:list list:home :title "Buy milk" :position "a"}})}})
 //!   ```
@@ -68,7 +69,7 @@
 //!   ```clj
 //!   (?view = [:input {:onchange (?invocation :grocery/toggle {:item ?item})}])
 //!   ; resolves to
-//!   (?view = [:input {:onchange (:channel claim/many
+//!   (?view = [:input {:onchange (:channel claim/one
 //!                                 {:the :demo.grocery/toggle :of ?invocation
 //!                                  :is {:item ?item}})}])
 //!   ```
@@ -580,7 +581,7 @@ fn unlisted(asserted: &[Member], when: &[Premise], relations: &Relations) -> Opt
 /// assert when the event fires, a fact inside a value
 /// (`guide/src/definitions.md`, "Resolving and inlining", E3). It
 /// resolves through its claim as a fact a rule writes does: the write,
-/// `(:channel claim/many {:the :demo.grocery/toggle :of ?invocation
+/// `(:channel claim/one {:the :demo.grocery/toggle :of ?invocation
 /// :is {:item ?item}})`, stands where the handler was written. What
 /// derives its entity, when it was written as a send, the expansion put
 /// in `:when` ([`super::expand`]). A refusal of a handler is said at the
@@ -832,9 +833,10 @@ pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
         },
         engine if ENGINE_FORMULAS.iter().any(|(known, _)| *known == engine) => Ok(()),
         "count" => Err(Error::Unsupported(format!(
-            "{tree} counts the rows its premises match: a count of rows is a field of a concept, \
-             `(concept (?l :list/size {{:n (count ?t)}}) (?l :list/item* ?t))`, grouped by the \
-             rest of its record"
+            "{tree} counts the rows its premises match: a count of rows is a read's term, \
+             `(?l :list/item* (count ?n))`, binding ?n to how many items ?l has, or a field of a \
+             concept, `(concept (?l :list/size {{:n (count ?t)}}) (?l :list/item* ?t))`, \
+             grouped by the rest of its record"
         ))),
         other => Err(Error::Unsupported(format!(
             "{tree} applies the formula {other}: the formulas are {}, `entity/from` and {}",
@@ -880,14 +882,13 @@ fn resolved(
     let value = &value;
     // Every fact names its entity: a send was written as a fact of its
     // invocation where it was expanded, and one left with none is no
-    // fact, but for a premise that reads a command, `(:todo/toggle!
-    // {:item ?todo})`, which reads as `(_ :todo/toggle! {:item ?todo})`:
-    // whatever its invocation.
+    // fact, but for a premise, `(:todo/toggle! {:item ?todo})`, which
+    // reads as `(_ :todo/toggle! {:item ?todo})` of any claim: whatever
+    // its subject.
     let commanded = role == Role::Read
-        && relation.as_label().is_some_and(|name| {
-            let claims = relations.claims(name);
-            !claims.is_empty() && claims.iter().all(|claim| claim.command)
-        });
+        && relation
+            .as_label()
+            .is_some_and(|name| !relations.claims(name).is_empty());
     let subject = match subject {
         Some(subject) => subject,
         None if commanded => &Syntax::Blank,

@@ -1558,25 +1558,253 @@ async fn it_gathers_a_set_and_a_count_of_a_field_in_a_concepts_head() -> Result<
     Ok(())
 }
 
-/// What is gathered is gathered in a concept's field. A read that
-/// gathers, `(select (?b :board/best {:best (count ?x)}) …)`, is refused
-/// at the check naming what to write instead, a concept gathering it and
-/// a read of its field. A rule or a concept whose premises compare a
-/// gathered field, `(?n > 1)` of a concept's `(count ?x)`, is refused at
-/// the check as `Error::Unsupported`: a gathering concept is kept as the
-/// shape of its value, which a select reads whole and no premise reads
-/// yet (a known gap, `design/notation-integration.md` §6).
+/// The boards, scores folded in premises (`track-concept.md` C22): a
+/// concept, a `deduce` and a view reading `(count ?n)` and `(distinct ?s)`
+/// as a read's term, and `(max ?x)` and `(min ?x)` beside them.
+const FOLDED: &str = r#"
+(assert (b:2 :board/name "Away"))
+(claim (:board/tally {:n any :all any}) :app.board/tally)
+(concept (?b :board/tally {:n ?n :all ?s})
+  (?b :board/name _) (?b :board/score* (count ?n)) (?b :board/score* (distinct ?s)))
+(concept (?b :board/busy {:n ?n})
+  (?b :board/name _) (?b :board/score* (count ?n)) (?n > 1))
+(claim (:board/many natural) :app.board/many)
+(deduce (?b :board/many ?n) (?b :board/name _) (?b :board/score* (count ?n)))
+(claim (:board/set any) :app.board/set)
+(deduce (?b :board/set (distinct ?x)) (?b :board/score* ?x))
+(claim (:board/top integer) :app.board/top)
+(deduce (?b :board/top ?x) (?b :board/score* (max ?x)))
+(claim (:board/edge {:low integer}) :app.board/edge)
+(concept (?b :board/edge {:low ?x}) (?b :board/score* (min ?x)))
+(claim (:board/tally-page {:html any}) :app.board/tally-page)
+(view/html (?b :board/tally-page ?h)
+  (?b :board/name ?m) (?b :board/score* (count ?n)) (?b :board/score* (max ?x))
+  (?h = [:p ?m " " ?n " " ?x]))
+(claim (:board/count-page {:html any}) :app.board/count-page)
+(view/html (?b :board/count-page ?h)
+  (?b :board/name ?m) (?b :board/score* (count ?n))
+  (?h = [:p ?m " " ?n]))"#;
+
+/// An aggregator is a read's term in a premise as an elector is
+/// (`track-concept.md` C22): `(?b :board/score* (count ?n))` binds `?n`
+/// to how many scores `?b` has, and `(distinct ?s)` binds the set of
+/// their distinct values, each folded by a stored rule
+/// (`dialog_notation::phase::fold`). Where another premise binds the
+/// board, a board with no score is a group: `0` and `#{}`, and the board
+/// stays. It runs from a select, a concept (comparing the count), a
+/// `deduce` and a view; two aggregators over one read stand together;
+/// a select reporting a fold first answers it as the relation folded,
+/// for the boards that hold a value.
 #[dialog_common::test]
-async fn it_refuses_a_gather_outside_a_concepts_field_naming_what_to_write() -> Result<()> {
-    let read = refusal(&format!(
-        "{SCORES}\n(select (?b :board/best {{:best (count ?x)}}) (?b :board/score* ?x))"
-    ))?;
-    assert!(
-        matches!(&read, Some(Error::Refused(message))
-            if message.contains("(concept (?s :domain/name {:n (count ?x)})")
-                && message.contains("(?s :domain/name {:n ?n})")),
-        "{read:?}"
+async fn an_aggregator_read_in_a_premise_folds_in_a_select_a_concept_a_deduce_and_a_view()
+-> Result<()> {
+    let replica = Replica::open(&format!("{SCORES}\n{FOLDED}")).await?;
+    let cases: [(&str, &[&str]); 9] = [
+        (
+            "(select (?b :board/score* (count ?n)))",
+            &["(app.board b:1 score: 2)"],
+        ),
+        (
+            "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n = 0))",
+            &["(app.board b:2 name: \"Away\")"],
+        ),
+        (
+            "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n > 1))",
+            &["(app.board b:1 name: \"Home\")"],
+        ),
+        (
+            "(select (?b :board/tally ?v))",
+            &[
+                "(app.board b:1 tally: {:all #{1 3} :n 2})",
+                "(app.board b:2 tally: {:all #{} :n 0})",
+            ],
+        ),
+        (
+            "(select (?b :board/busy ?v))",
+            &["(concept.board b:1 busy: {:n 2})"],
+        ),
+        (
+            "(select (?b :board/many ?n))",
+            &["(app.board b:1 many: 2)", "(app.board b:2 many: 0)"],
+        ),
+        (
+            "(select (?b :board/set ?s))",
+            &["(app.board b:1 set: #{1 3})"],
+        ),
+        ("(select (?b :board/top ?x))", &["(app.board b:1 top: 3)"]),
+        (
+            "(select (?b :board/edge ?v))",
+            &["(app.board b:1 edge: {:low 1})"],
+        ),
+    ];
+    for (select, expected) in cases {
+        assert_eq!(replica.rows(select).await?, expected, "{select}");
+    }
+    let mut page = replica.watch("(select (b:2 :board/count-page {:html ?h}))")?;
+    page.poll(&replica).await?;
+    assert_eq!(page.value(), "{:html [:p \"Away\" \" \" 0]}");
+    let mut page = replica.watch("(select (b:1 :board/tally-page {:html ?h}))")?;
+    page.poll(&replica).await?;
+    assert_eq!(page.value(), "{:html [:p \"Home\" \" \" 2 \" \" 3]}");
+    Ok(())
+}
+
+/// A fold read in a premise is kept current as any derived value is: a
+/// view's subscription and a select kept standing move with each score
+/// added and taken away, and answer what a select asked afresh answers
+/// (`design/notation-integration.md` §4).
+#[dialog_common::test]
+async fn a_fold_read_in_a_premise_is_kept_current_under_subscription() -> Result<()> {
+    let mut replica = Replica::open(&format!("{SCORES}\n{FOLDED}")).await?;
+    let mut page = replica.watch("(select (b:2 :board/count-page {:html ?h}))")?;
+    page.poll(&replica).await?;
+    let select = "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n > 1))";
+    let query = check(&mut replica.analyzer.clone(), select)
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Query(query) => Some((**query).clone()),
+            _ => None,
+        })
+        .context("a select of facts")?;
+    assert_eq!(
+        query.laid.len(),
+        1,
+        "the fold is laid over the select alone"
     );
+    let mut standing = Live::over(replica.stack.clone()).standing(query)?;
+    let mut answered: Vec<String> = Vec::new();
+    if let Some(rows) = standing.poll(&replica.operator).await? {
+        answered = rows.iter().map(ToString::to_string).collect();
+    }
+    let steps = [
+        (
+            "(assert (b:2 :board/score* 7))",
+            "{:html [:p \"Away\" \" \" 1]}",
+        ),
+        (
+            "(assert (b:2 :board/score* 9))",
+            "{:html [:p \"Away\" \" \" 2]}",
+        ),
+        (
+            "(retract (b:2 :board/score* 7))",
+            "{:html [:p \"Away\" \" \" 1]}",
+        ),
+    ];
+    for (write, value) in steps {
+        replica.write(write).await?;
+        page.poll(&replica).await?;
+        assert_eq!(page.value(), value, "{write}");
+        // A poll that moved nothing answers as the one before it.
+        if let Some(rows) = standing.poll(&replica.operator).await? {
+            answered = rows.iter().map(ToString::to_string).collect();
+        }
+        answered.sort();
+        assert_eq!(
+            answered,
+            replica.rows(select).await?,
+            "{write}: standing as asked"
+        );
+        assert_eq!(
+            replica
+                .rows("(select (b:2 :board/count-page {:html ?h}))")
+                .await?,
+            [format!("(app.board b:2 count-page: {value})")],
+            "{write}: the select answers what the edits fold to"
+        );
+    }
+    Ok(())
+}
+
+/// What an aggregator folds is the one read it stands in. One variable
+/// folded by two reads is refused at the check, `Error::Twofold`, and
+/// nothing of the document is staged. A fold of a record's member is
+/// accepted (C31 item 5; it runs in `premise_folds.rs`
+/// `it_folds_what_a_premise_reads_whatever_binds_it_*`).
+#[dialog_common::test]
+async fn it_refuses_an_aggregator_over_two_reads_and_accepts_one_over_a_records_member()
+-> Result<()> {
+    for (text, twofold) in [
+        (
+            format!(
+                "{SCORES}\n(select (?b :board/name ?m) (?b :board/score* (count ?n)) \
+                 (?b :board/name (count ?n)))"
+            ),
+            true,
+        ),
+        (
+            format!("{SCORES}\n(select (?b :board/best {{:best (count ?n)}}))"),
+            false,
+        ),
+    ] {
+        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let checked = check(&mut analyzer, &text);
+        let refused = checked
+            .refusals()
+            .find_map(|diagnostic| diagnostic.refusal.clone());
+        match twofold {
+            true => assert!(
+                matches!(&refused, Some(Error::Twofold(first, second))
+                    if first.contains(":board/score*") && second.contains(":board/name")),
+                "{refused:?}"
+            ),
+            false => assert!(refused.is_none(), "{refused:?}"),
+        }
+        if twofold {
+            assert!(checked.steps().is_empty(), "nothing staged: {text}");
+        }
+    }
+    Ok(())
+}
+
+/// A `deduce` folding `(distinct ?x)` is a stored rule (a change to what
+/// a replica stores: `Aggregator::Distinct` is read back now): it encodes
+/// and decodes to itself, and a peer that pulls it, and never checked
+/// the document, answers it.
+#[dialog_common::test]
+async fn a_stored_distinct_fold_round_trips_and_answers_on_a_peer() -> Result<()> {
+    let rule = "(claim (:board/set any) :app.board/set)
+(deduce (?b :board/set (distinct ?x)) (?b :board/score* ?x))";
+    let mut analyzer = Analyzer::new()?;
+    let checked = check(&mut analyzer, &format!("{SCORES}\n{rule}"));
+    let deduced = checked
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Deduce(rule) => Some((**rule).clone()),
+            _ => None,
+        })
+        .context("a stored rule")?;
+    let decoded =
+        dialog_query::DeductiveRule::decode(&deduced.encode()).map_err(anyhow::Error::msg)?;
+    assert_eq!(decoded.this(), deduced.this());
+    assert!(decoded.same(&deduced), "decodes to itself");
+    let mut replicas = Replica::open_many(&["here", "there"], SCORES).await?;
+    let (Some(mut there), Some(mut here)) = (replicas.pop(), replicas.pop()) else {
+        bail!("two replicas");
+    };
+    here.write(rule).await?;
+    there.pull(&here).await?;
+    // The peer declares the relation to read it, and installs nothing.
+    there
+        .write("(claim (:board/set any) :app.board/set)")
+        .await?;
+    assert_eq!(
+        there.rows("(select (?b :board/set ?s))").await?,
+        ["(app.board b:1 set: #{1 3})"]
+    );
+    Ok(())
+}
+
+/// A premise comparing a field another concept gathers in its head,
+/// `(?n > 1)` of a concept's `{:n (count ?x)}`, is still refused at the
+/// check, `Error::Unsupported`: a concept gathering in its head is kept
+/// as the shape of its value, which no premise reads (a known gap,
+/// `design/notation-integration.md` §6). The same comparison read as a
+/// fold in the premise, `(?b :board/score* (count ?n)) (?n > 1)`, runs
+/// (`an_aggregator_read_in_a_premise_folds_in_a_select_a_concept_a_deduce_and_a_view`).
+#[dialog_common::test]
+async fn a_premise_reading_a_field_a_concept_gathers_in_its_head_is_refused() -> Result<()> {
     let compared = refusal(&format!(
         "{SCORES}
 (concept (?b :board/counted {{:n (count ?x)}}) (?b :board/name _) (?b :board/score* ?x))

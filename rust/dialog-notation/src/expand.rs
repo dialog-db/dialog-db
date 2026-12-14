@@ -1683,16 +1683,11 @@ fn valid(tree: &Syntax) -> Result<(), Box<(Syntax, Error)>> {
                 .iter()
                 .chain(operand.terms.values())
                 .try_for_each(valid)?;
-            // A view called in a template names its concept and its view
-            // first, `(view todo :item list: ?l)`: after those two, a part
-            // with no parameter name is the entity it is called for, as `of:` is.
-            let called = usize::from(tree.applies() == Some("view")) * 2;
             let named = operand
                 .items
                 .iter()
                 .take_while(|item| !matches!(item, Syntax::Reference(name) if name == REST))
-                .count()
-                .saturating_sub(called);
+                .count();
             if !operand.terms.is_empty() && named > 1 {
                 return refuse(format!(
                     "{tree} has {named} parts with no parameter name beside its named parts: the \
@@ -2112,7 +2107,11 @@ impl Expander {
                         continue;
                     }
                     refused.remove(&at);
-                    done.insert(at, primitive.clone());
+                    let mut primitive = primitive.clone();
+                    if let Some(folds) = relations.folds.get(&at) {
+                        primitive.splice(0..0, folds.iter().cloned());
+                    }
+                    done.insert(at, primitive);
                     continue;
                 }
                 self.tree = at;
@@ -2145,6 +2144,10 @@ impl Expander {
                 match expanded {
                     Ok(()) => {
                         refused.remove(&at);
+                        // The rules of its folding reads come first.
+                        if let Some(folds) = relations.folds.get(&at) {
+                            rules.splice(0..0, folds.iter().cloned());
+                        }
                         done.insert(at, rules);
                     }
                     Err(error) => {
@@ -2202,11 +2205,21 @@ impl Expander {
         }
         // A rule, a concept or a query written again installs nothing
         // new, and is kept once. A write written again writes again: a
-        // document is a sequence, so each is kept in its place.
+        // document is a sequence, so each is kept in its place. The rule
+        // of a fold a form reads is that form's own, though another form
+        // reads it too (`crate::phase::fold`): a select lays it over its
+        // read alone and a definition stores it, so each form is given
+        // it, and `check` installs it once.
         let mut primitives = Vec::new();
         for (at, rules) in done {
+            let folds = relations.folds.get(&at);
             for rule in rules {
+                let own_fold = folds.is_some_and(|folds| folds.contains(&rule));
                 match primitives.iter().position(|kept| *kept == rule) {
+                    Some(first) if own_fold && self.origin[first] != at => {
+                        primitives.push(rule);
+                        self.origin.push(at);
+                    }
                     Some(first) if !writes(&rule) => {
                         let earlier = self.origin[first];
                         if earlier != at && !self.repeats.contains(&(at, earlier)) {
@@ -5728,7 +5741,7 @@ mod tests {
     #[test]
     fn it_lists_every_word_the_notation_defines_in_forms() {
         use std::collections::BTreeSet;
-        let files: [(&str, &str); 50] = [
+        let files: [(&str, &str); 51] = [
             ("analyze.rs", include_str!("analyze.rs")),
             ("apply.rs", include_str!("apply.rs")),
             ("check.rs", include_str!("check.rs")),
@@ -5756,6 +5769,7 @@ mod tests {
             ("phase/document.rs", include_str!("phase/document.rs")),
             ("phase/engine.rs", include_str!("phase/engine.rs")),
             ("phase/expand.rs", include_str!("phase/expand.rs")),
+            ("phase/fold.rs", include_str!("phase/fold.rs")),
             (
                 "phase/expand/builtin.rs",
                 include_str!("phase/expand/builtin.rs"),

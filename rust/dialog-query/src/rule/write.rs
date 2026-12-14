@@ -109,7 +109,8 @@ pub struct Write {
 }
 
 /// A write's value as a fold over the matches of its group: `count`, how
-/// many matches bind the value, or `list`, the values in the order of the
+/// many matches bind the value, `distinct`, the distinct values (see
+/// [`Aggregator::Distinct`]), or `list`, the values in the order of the
 /// positions `by` reads beside them (see [`Aggregator::List`]).
 ///
 /// Stored beside the value it folds, `{"is": ?todo, "fold": {"apply":
@@ -130,6 +131,14 @@ impl Fold {
     pub fn count() -> Self {
         Fold {
             apply: Aggregator::Count,
+            by: None,
+        }
+    }
+
+    /// The distinct values of the group's matches.
+    pub fn distinct() -> Self {
+        Fold {
+            apply: Aggregator::Distinct,
             by: None,
         }
     }
@@ -301,7 +310,11 @@ impl Write {
                 (Aggregator::List, _) => {
                     return refuse("a list orders by a position, a variable the body binds");
                 }
-                _ => return refuse("a write folds by `count` or `list`"),
+                (Aggregator::Distinct, None) => {}
+                (Aggregator::Distinct, Some(_)) => {
+                    return refuse("a set of distinct values orders by no position");
+                }
+                _ => return refuse("a write folds by `count`, `distinct` or `list`"),
             }
             if !matches!(
                 &self.is,
@@ -863,6 +876,10 @@ pub struct Deduce {
     pub unless: Vec<Proposition>,
     /// The facts concluded.
     pub assert: Vec<Write>,
+    /// The relations the rule reads that only a rule derives (see
+    /// [`DeductiveRule::needing`]). Empty for nearly every rule, and then
+    /// not written.
+    pub needs: Vec<String>,
 }
 
 /// The stored form of an inductive rule: `{ "induce": { "assert":
@@ -886,6 +903,10 @@ pub struct Induce {
     pub assert: Vec<Write>,
     /// The facts a match retracts.
     pub retract: Vec<Write>,
+    /// The relations the rule reads that only a rule derives (see
+    /// [`DeductiveRule::needing`]). Empty for nearly every rule, and then
+    /// not written.
+    pub needs: Vec<String>,
 }
 
 /// A list of writes as it is written: a map of fields when every write
@@ -1082,6 +1103,8 @@ struct DeduceOut<'a, P: Serialize> {
     when: &'a [P],
     #[serde(skip_serializing_if = "<[P]>::is_empty")]
     unless: &'a [P],
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    needs: &'a [String],
 }
 
 /// What an inductive rule is written as, borrowed.
@@ -1091,6 +1114,8 @@ struct InduceOut<'a, P: Serialize> {
     when: &'a [P],
     #[serde(skip_serializing_if = "<[P]>::is_empty")]
     unless: &'a [P],
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    needs: &'a [String],
 }
 
 #[derive(Serialize)]
@@ -1131,23 +1156,25 @@ impl<'de> Visitor<'de> for FieldOrList {
     }
 }
 
-/// A deduction as it is read: `deduce`, `when` and `unless`, and no
-/// other key. A `retract` beside them is refused as
+/// A deduction as it is read: `deduce`, `when`, `unless` and `needs`,
+/// and no other key. A `retract` beside them is refused as
 /// [`TypeError::RetractInDeduction`], from JSON as from a stored body,
 /// and any other key as unknown, named.
 struct DeduceIn {
     deduce: Read,
     when: Vec<Proposition>,
     unless: Vec<Proposition>,
+    needs: Vec<String>,
 }
 
 /// The keys of a deduction.
-const DEDUCE_KEYS: &[&str] = &["deduce", "when", "unless"];
+const DEDUCE_KEYS: &[&str] = &["deduce", "when", "unless", "needs"];
 
 enum DeduceKey {
     Deduce,
     When,
     Unless,
+    Needs,
 }
 
 impl<'de> Deserialize<'de> for DeduceKey {
@@ -1165,6 +1192,7 @@ impl<'de> Deserialize<'de> for DeduceKey {
                     "deduce" => Ok(DeduceKey::Deduce),
                     "when" => Ok(DeduceKey::When),
                     "unless" => Ok(DeduceKey::Unless),
+                    "needs" => Ok(DeduceKey::Needs),
                     "retract" => Err(E::custom(TypeError::RetractInDeduction)),
                     other => Err(E::unknown_field(other, DEDUCE_KEYS)),
                 }
@@ -1188,6 +1216,7 @@ impl<'de> Deserialize<'de> for DeduceIn {
                 let mut deduce = None;
                 let mut when = None;
                 let mut unless = None;
+                let mut needs = None;
                 while let Some(key) = map.next_key::<DeduceKey>()? {
                     match key {
                         DeduceKey::Deduce if deduce.is_some() => {
@@ -1204,12 +1233,17 @@ impl<'de> Deserialize<'de> for DeduceIn {
                             return Err(de::Error::duplicate_field("unless"));
                         }
                         DeduceKey::Unless => unless = Some(map.next_value()?),
+                        DeduceKey::Needs if needs.is_some() => {
+                            return Err(de::Error::duplicate_field("needs"));
+                        }
+                        DeduceKey::Needs => needs = Some(map.next_value()?),
                     }
                 }
                 Ok(DeduceIn {
                     deduce: deduce.ok_or_else(|| de::Error::missing_field("deduce"))?,
                     when: when.ok_or_else(|| de::Error::missing_field("when"))?,
                     unless: unless.unwrap_or_default(),
+                    needs: needs.unwrap_or_default(),
                 })
             }
         }
@@ -1224,6 +1258,8 @@ struct InduceIn {
     when: Vec<Proposition>,
     #[serde(default)]
     unless: Vec<Proposition>,
+    #[serde(default)]
+    needs: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -1241,6 +1277,7 @@ impl Serialize for DeduceDescriptor {
             deduce: Spelled(&self.deduce.assert),
             when: &self.deduce.when,
             unless: &self.deduce.unless,
+            needs: &self.deduce.needs,
         }
         .serialize(serializer)
     }
@@ -1252,12 +1289,14 @@ impl<'de> Deserialize<'de> for DeduceDescriptor {
             deduce,
             when,
             unless,
+            needs,
         } = DeduceIn::deserialize(deserializer)?;
         Ok(DeduceDescriptor {
             deduce: Deduce {
                 when,
                 unless,
                 assert: deduce.0,
+                needs,
             },
         })
     }
@@ -1272,6 +1311,7 @@ impl Serialize for InduceDescriptor {
             },
             when: &self.induce.when,
             unless: &self.induce.unless,
+            needs: &self.induce.needs,
         }
         .serialize(serializer)
     }
@@ -1283,6 +1323,7 @@ impl<'de> Deserialize<'de> for InduceDescriptor {
             induce,
             when,
             unless,
+            needs,
         } = InduceIn::deserialize(deserializer)?;
         Ok(InduceDescriptor {
             induce: Induce {
@@ -1290,6 +1331,7 @@ impl<'de> Deserialize<'de> for InduceDescriptor {
                 unless,
                 assert: induce.assert.0,
                 retract: induce.retract.0,
+                needs,
             },
         })
     }
@@ -1303,12 +1345,14 @@ pub(crate) enum Borrowed<'a> {
         when: Vec<&'a Proposition>,
         unless: Vec<&'a Proposition>,
         assert: &'a [Write],
+        needs: &'a [String],
     },
     Induce {
         when: Vec<&'a Proposition>,
         unless: Vec<&'a Proposition>,
         assert: &'a [Write],
         retract: &'a [Write],
+        needs: &'a [String],
     },
 }
 
@@ -1319,10 +1363,12 @@ impl Serialize for Borrowed<'_> {
                 when,
                 unless,
                 assert,
+                needs,
             } => DeduceOut {
                 deduce: Spelled(assert),
                 when,
                 unless,
+                needs,
             }
             .serialize(serializer),
             Borrowed::Induce {
@@ -1330,6 +1376,7 @@ impl Serialize for Borrowed<'_> {
                 unless,
                 assert,
                 retract,
+                needs,
             } => InduceOut {
                 induce: InduceHeadOut {
                     assert: Spelled(assert),
@@ -1337,6 +1384,7 @@ impl Serialize for Borrowed<'_> {
                 },
                 when,
                 unless,
+                needs,
             }
             .serialize(serializer),
         }
@@ -1345,7 +1393,12 @@ impl Serialize for Borrowed<'_> {
 
 impl<'a> Borrowed<'a> {
     /// A body of `kind` making `writes` from `premises`.
-    pub(crate) fn new(kind: RuleKind, writes: &'a Writes, premises: &'a [Premise]) -> Self {
+    pub(crate) fn new(
+        kind: RuleKind,
+        writes: &'a Writes,
+        premises: &'a [Premise],
+        needs: &'a [String],
+    ) -> Self {
         let mut when = Vec::with_capacity(premises.len());
         let mut unless = Vec::new();
         for premise in premises {
@@ -1359,12 +1412,14 @@ impl<'a> Borrowed<'a> {
                 when,
                 unless,
                 assert: &writes.assert,
+                needs,
             },
             RuleKind::Inductive => Borrowed::Induce {
                 when,
                 unless,
                 assert: &writes.assert,
                 retract: &writes.retract,
+                needs,
             },
         }
     }
@@ -1405,6 +1460,7 @@ impl DeduceDescriptor {
                 when,
                 unless,
                 assert: writes,
+                needs: Vec::new(),
             },
         }
     }
@@ -1415,8 +1471,9 @@ impl DeduceDescriptor {
             when,
             unless,
             assert,
+            needs,
         } = self.deduce;
-        DeductiveRule::deduce(assert, premises(when, unless))
+        DeductiveRule::deduce(assert, premises(when, unless))?.needing(needs)
     }
 }
 
@@ -1430,6 +1487,7 @@ impl InduceDescriptor {
                 unless,
                 assert: writes.assert,
                 retract: writes.retract,
+                needs: Vec::new(),
             },
         }
     }
@@ -1441,8 +1499,9 @@ impl InduceDescriptor {
             unless,
             assert,
             retract,
+            needs,
         } = self.induce;
-        InductiveRule::induce(Writes { assert, retract }, premises(when, unless))
+        InductiveRule::induce(Writes { assert, retract }, premises(when, unless))?.needing(needs)
     }
 }
 

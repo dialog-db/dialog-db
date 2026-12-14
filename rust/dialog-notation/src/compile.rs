@@ -351,6 +351,11 @@ pub struct Query {
     /// The rule deriving the report, when the premises are more than
     /// one read. It is laid over the branch for this query alone.
     pub rule: Option<DeductiveRule>,
+    /// The rules of the folds the premises read in an aggregator's
+    /// place, `(?b :board/score* (count ?n))` (`crate::phase::fold`):
+    /// laid over the branch for this query alone, as [`rule`](Self::rule)
+    /// is.
+    pub laid: Vec<DeductiveRule>,
     /// What to select.
     pub select: ConceptQuery,
     /// The relation a row is answered as: a derived attribute by the name
@@ -406,6 +411,30 @@ pub(crate) struct Asked {
 
 /// Read by the repository driver alone (`apply`).
 #[cfg(feature = "repository")]
+impl Query {
+    /// Answer a report of a fold's relation as the relation folded, by
+    /// `folded` ([`crate::phase::Relations::folded`]): `(app.board b:1
+    /// score: 2)`, not the name the notation keeps the fold under.
+    pub(crate) fn answer_folds(&mut self, folded: &BTreeMap<String, (String, String)>) {
+        if let Some((domain, name)) = folded.get(&self.domain) {
+            self.domain = domain.clone();
+            if let [(label, _, _)] = self.fields.as_mut_slice() {
+                *label = name.clone();
+            }
+        }
+    }
+
+    /// Every rule laid over the branch for this query: the folds its
+    /// premises read, then the rule deriving its report. Borrowed where
+    /// no fold is laid, as for nearly every query.
+    pub fn rules(&self) -> std::borrow::Cow<'_, [DeductiveRule]> {
+        match self.laid.is_empty() {
+            true => std::borrow::Cow::Borrowed(self.rule.as_slice()),
+            false => self.laid.iter().chain(&self.rule).cloned().collect(),
+        }
+    }
+}
+
 impl Query {
     /// The parameter names of the select's answer that a row may have
     /// absent: each field of the relation it reads that the relation
@@ -813,9 +842,8 @@ fn label(key: &str) -> bool {
         })
 }
 
-/// A value, as the tree that says it. A list is said as `[a b]`: the data
-/// model has one sequence, and `[ ]` is how it is written where a value
-/// stands.
+/// A value, as the tree that says it. A list is said as `[a b]`, and a
+/// set as `#{a b}`.
 pub(crate) fn written(value: &Value) -> Syntax {
     match value {
         // A map has no order. It is said by its keys in the order of
@@ -843,6 +871,11 @@ pub(crate) fn written(value: &Value) -> Syntax {
                 .collect();
             entries.sort_by_key(|(key, _)| key.to_string());
             Syntax::Map(entries)
+        }
+        // A set is said as one, `#{1 3}`, its members in the order it
+        // keeps them.
+        Value::Composite(composite) if composite.is_set() => {
+            crate::view::shape::set_of(composite.items().map(|member| written(&member)))
         }
         Value::Composite(composite) => {
             Syntax::Tuple(composite.items().map(|item| written(&item)).collect())
@@ -1341,10 +1374,13 @@ pub(crate) fn rule_of(
                     field.attribute
                 )));
             }
-            if apply != "count" && apply != crate::primitive::LIST {
+            if apply != "count"
+                && apply != crate::primitive::LIST
+                && apply != crate::primitive::DISTINCT
+            {
                 return Err(Error::Unsupported(format!(
-                    "{} folds by {apply}: a deduction folds by `count`, or by `list` ordered by \
-                     a position",
+                    "{} folds by {apply}: a deduction folds by `count`, by `distinct`, or by \
+                     `list` ordered by a position",
                     field.attribute
                 )));
             }
@@ -1474,9 +1510,11 @@ pub(crate) fn rule_of(
     let body = Json::Object(body);
     let mut steps = vec![match kind {
         Kind::Deduce => {
+            let needs = folds_read(&body);
             let mut descriptor: dialog_query::rule::DeduceDescriptor =
                 serde_json::from_value(body).map_err(|error| refused("the rule", error))?;
             descriptor.deduce.when.extend(patterns);
+            descriptor.deduce.needs = needs;
             Step::Deduce(Box::new(
                 descriptor
                     .compile()
@@ -1484,9 +1522,11 @@ pub(crate) fn rule_of(
             ))
         }
         Kind::Induce => {
+            let needs = folds_read(&body);
             let mut descriptor: dialog_query::rule::InduceDescriptor =
                 serde_json::from_value(body).map_err(|error| refused("the rule", error))?;
             descriptor.induce.when.extend(patterns);
+            descriptor.induce.needs = needs;
             Step::Induce(Box::new(
                 descriptor
                     .compile()
@@ -1731,36 +1771,31 @@ fn shape(
             Syntax::Variable(variable) => name(Some(variable)).into(),
             Syntax::Blank => name(None).into(),
             Syntax::Constant(value) => value.clone().into(),
-            // A set, a map with no names, is kept in a record as a list:
-            // its members in the order of their values, each once. A
-            // list is matched member by member, in order, and a set has
-            // none, so a set of anything but constants is refused: it
-            // would be matched against one order of what is stored and
-            // miss every other.
+            // A set, a map with no names, is a value Dialog-DB keeps as a
+            // set: its members each once, in an order of its own. A set
+            // has no order to match its members in one by one, so a set
+            // of anything but constants is refused, and a set of
+            // constants is the value it is.
             Syntax::Map(entries) if crate::select::is_set(node) => {
                 // The empty set, `#{}`, has no member.
-                let mut members: Vec<&Syntax> = if crate::select::is_empty_set(node) {
+                let members: Vec<&Syntax> = if crate::select::is_empty_set(node) {
                     Vec::new()
                 } else {
                     entries.iter().map(|(_, member)| member).collect()
                 };
-                if let Some(member) = members
-                    .iter()
-                    .find(|member| !matches!(member, Syntax::Constant(_)))
-                {
-                    return Err(Error::Unsupported(format!(
-                        "{node}: a set whose member {member} is not a constant: a stored set is \
-                         a list in the order of its members, and a pattern over it would match \
-                         one order of them"
-                    )));
+                let mut values = Vec::with_capacity(members.len());
+                for member in members {
+                    let Syntax::Constant(value) = member else {
+                        return Err(Error::Unsupported(format!(
+                            "{node}: a set whose member {member} is not a constant: a set has \
+                             no order to match its members in one by one"
+                        )));
+                    };
+                    values.push(value.clone());
                 }
-                members.sort_by(|a, b| crate::select::order(a, b));
-                members.dedup();
-                ListPattern::new(
-                    members
-                        .into_iter()
-                        .map(|member| walk(member, name, open))
-                        .collect::<Result<Vec<_>, Error>>()?,
+                Value::Composite(
+                    dialog_corpus::Composite::set(values)
+                        .map_err(|error| refused("the set", error))?,
                 )
                 .into()
             }
@@ -1852,14 +1887,13 @@ fn shape(
                 };
                 Pattern::Term(typed_member(word, named.map(|named| named.to_string()))?)
             }
-            // What is gathered is a concept's: a read asks for the field
-            // a concept gathers it in.
+            // An aggregator folds the whole value a read gives, or a
+            // field of a concept's head: anywhere else, it is refused.
             Syntax::Application(..) if matches!(node.applies(), Some("count" | "distinct")) => {
                 return Err(Error::Refused(format!(
-                    "{node} gathers values, which a concept does in a field of its head and a \
-                     read does not: define a concept that gathers them, `(concept (?s \
-                     :domain/name {{:n {node}}}) …)`, and read its field, `(?s :domain/name \
-                     {{:n ?n}})`"
+                    "{node} folds where no read's whole value stands: an aggregator is a \
+                     read's term, `(?s :domain/name {node})`, or a field of a concept's head, \
+                     `(concept (?s :domain/name {{:n {node}}}) …)`"
                 )));
             }
             Syntax::Application(..)
@@ -2500,7 +2534,7 @@ impl Scope {
                 Ok(result)
             }
             Term::Fold { apply, .. } => Err(Error::Refused(format!(
-                "({apply} …) is a fold, and stands only in a field of a head that derives: what it makes is never written, and is no value a premise can ask for"
+                "({apply} …) is a fold, and stands in a field of a head that derives, or as the term of a read in a premise, `(?s :rel ({apply} ?n))`, which binds ?n: not here"
             ))),
             _ => Err(Error::Refused("not a term".into())),
         }
@@ -3631,6 +3665,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                 let premises = vec![DialogPremise::Assert(Proposition::Concept(select.clone()))];
                 return Ok(Step::Query(Box::new(Query {
                     rule: None,
+                    laid: Vec::new(),
                     select,
                     domain: read.written.clone().unwrap_or_else(|| read.domain.clone()),
                     entity,
@@ -3839,6 +3874,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
         let asked = asked(scope, concept, patterns, read, &entity, &plain)?;
         return Ok(Step::Query(Box::new(Query {
             rule: None,
+            laid: Vec::new(),
             select,
             domain: read.written.clone().unwrap_or_else(|| read.domain.clone()),
             entity,
@@ -3854,6 +3890,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
     let premises = premises(written.clone(), patterns.clone(), Vec::new())?;
     Ok(Step::Query(Box::new(Query {
         rule: Some(deductive(written, patterns, read)?),
+        laid: Vec::new(),
         select,
         domain: read.written.clone().unwrap_or_else(|| read.domain.clone()),
         entity,
@@ -3932,6 +3969,50 @@ fn asked(
         formula: names[0],
         premises,
     })
+}
+
+/// The relations of folds a rule's body reads (`crate::phase::fold`):
+/// each a relation only the rule the notation stores beside the rule
+/// derives, so the rule needs it derived
+/// (`dialog_query::DeductiveRule::needing`, and an `induce`'s alike,
+/// `InductiveRule::needing`), and a branch holding no rule deriving it,
+/// one a peer removed, sets the rule aside and says so rather than
+/// reading the fold as a group of none, or firing as if it were one. A relation of
+/// that family is written by the notation alone, never by a document.
+fn folds_read(body: &Json) -> Vec<String> {
+    fn walk(value: &Json, found: &mut Vec<String>) {
+        match value {
+            Json::Object(entries) => {
+                for (key, entry) in entries {
+                    let named = match entry {
+                        Json::String(name) => Some(name),
+                        Json::Object(inner) => match inner.get("symbol:") {
+                            Some(Json::String(name)) => Some(name),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if key == "the"
+                        && let Some(name) = named
+                        && crate::phase::fold::is_folded(name)
+                        && !found.contains(name)
+                    {
+                        found.push(name.clone());
+                    }
+                    walk(entry, found);
+                }
+            }
+            Json::Array(items) => items.iter().for_each(|item| walk(item, found)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for part in ["when", "unless"] {
+        if let Some(premises) = body.get(part) {
+            walk(premises, &mut found);
+        }
+    }
+    found
 }
 
 #[cfg(test)]
@@ -4186,7 +4267,7 @@ mod tests {
             assert!(
                 matches!(
                     steps(written),
-                    Err(Error::Refused(said)) if said.contains("stands only in a field of a head that derives")
+                    Err(Error::Refused(said)) if said.contains("stands in a field of a head that derives, or as the term of a read")
                 ),
                 "{written}"
             );

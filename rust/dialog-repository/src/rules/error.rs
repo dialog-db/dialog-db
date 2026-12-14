@@ -72,6 +72,16 @@ pub enum RuleError {
         /// The attribute it concludes.
         attribute: String,
     },
+    /// The rule needs a relation derived (see
+    /// [`DeductiveRule::needing`](dialog_query::DeductiveRule::needing)),
+    /// and no rule the branch holds derives it: a rule the notation stores
+    /// beside it, say, that a peer removed. It is set aside rather than
+    /// read as if the relation held nothing, and lifts once a rule
+    /// deriving the relation is installed again.
+    Needs {
+        /// The relation needed.
+        relation: String,
+    },
     /// The rule compiles, and closes a cycle through an absence test with
     /// the other rules the branch holds, which has no stratified meaning:
     /// the program analysis sets it aside.
@@ -109,29 +119,33 @@ impl RuleError {
             RuleError::Undecodable { .. } => "undecodable",
             RuleError::IllTyped { .. } => "ill-typed",
             RuleError::Reserved { .. } => "reserved",
+            RuleError::Needs { .. } => "needs",
             RuleError::Cycle { .. } => "cycle",
             RuleError::Unlike { .. } => "unlike",
         }
     }
 
     /// Whether the error depends on which other rules the branch holds:
-    /// a cycle does, and lifts once a rule of it is retracted, and so
-    /// does a relation typed otherwise, once the rule standing before it
-    /// is. Every other kind is the rule's own, fixed for its bytes under
-    /// this release.
+    /// a cycle does, and lifts once a rule of it is retracted; so does a
+    /// relation typed otherwise, once the rule standing before it is, and
+    /// a relation needed, once a rule derives it. Every other kind is the
+    /// rule's own, fixed for its bytes under this release.
     pub fn depends_on_other_rules(&self) -> bool {
-        matches!(self, RuleError::Cycle { .. } | RuleError::Unlike { .. })
+        matches!(
+            self,
+            RuleError::Cycle { .. } | RuleError::Unlike { .. } | RuleError::Needs { .. }
+        )
     }
 
     /// The reason `dialog.rule/invalid` answers for a rule's own error,
     /// spelled as that relation always spelled it: a body that does not
-    /// compile reads as undecodable there. `None` for a cycle and a
-    /// relation typed otherwise, which depend on the other rules and
-    /// which that relation does not list.
+    /// compile reads as undecodable there. `None` for a cycle, a
+    /// relation typed otherwise and a relation needed, which depend on
+    /// the other rules and which that relation does not list.
     pub(crate) fn invalid_reason(&self) -> Option<String> {
         match self {
             RuleError::IllTyped { reason } => Some(format!("undecodable: {reason}")),
-            RuleError::Cycle { .. } | RuleError::Unlike { .. } => None,
+            RuleError::Cycle { .. } | RuleError::Unlike { .. } | RuleError::Needs { .. } => None,
             own => Some(own.to_string()),
         }
     }
@@ -182,6 +196,11 @@ impl Display for RuleError {
                 f,
                 "the rule concludes {attribute}, which Dialog-DB keeps for itself, so it answers \
                  nothing"
+            ),
+            RuleError::Needs { relation } => write!(
+                f,
+                "the rule reads {relation}, which only a rule derives, and no rule here \
+                 derives it, so the rule is set aside"
             ),
             RuleError::Cycle { concept, cycle } => {
                 write!(f, "concluding {concept} closes a cycle through")?;

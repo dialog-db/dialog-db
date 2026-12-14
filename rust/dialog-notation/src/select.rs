@@ -7,8 +7,6 @@
 //! `(count ?x)` (`design/notation-integration.md`, "What `query` could
 //! say").
 
-use std::cmp::Ordering;
-
 use crate::syntax::Syntax;
 
 /// The relation the retired query's conditions were reported in: a name
@@ -53,15 +51,4 @@ pub fn is_empty_set(tree: &Syntax) -> bool {
         entries.as_slice(),
         [(Syntax::Reference(name), Syntax::Blank)] if name.is_empty()
     ))
-}
-
-/// The order of two values: by value where both are constants that
-/// compare, and by how they are written otherwise.
-pub fn order(a: &Syntax, b: &Syntax) -> Ordering {
-    if let (Syntax::Constant(a), Syntax::Constant(b)) = (a, b)
-        && let Some(ordering) = a.partial_cmp(b)
-    {
-        return ordering;
-    }
-    a.to_string().cmp(&b.to_string())
 }

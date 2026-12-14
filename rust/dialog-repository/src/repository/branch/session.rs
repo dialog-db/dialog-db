@@ -2918,8 +2918,18 @@ impl<'a> QueryEnv<'a> {
             if !seen.insert(entity.clone()) {
                 continue;
             }
-            if let Err(error) = self.judged(&entity, &bytes) {
-                errors.push((entity, error));
+            match self.judged(&entity, &bytes) {
+                Err(error) => errors.push((entity, error)),
+                Ok(Hydrated::Deductive(rule)) => {
+                    if let Some(relation) = self.unmet(rule.needs()).await? {
+                        errors.push((entity, RuleError::Needs { relation }));
+                    }
+                }
+                Ok(Hydrated::Inductive(rule)) => {
+                    if let Some(relation) = self.unmet(rule.needs()).await? {
+                        errors.push((entity, RuleError::Needs { relation }));
+                    }
+                }
             }
         }
         for quarantine in self.quarantined().await? {
@@ -3082,8 +3092,71 @@ impl<'a> QueryEnv<'a> {
     /// three read fresh. Each rule comes with when it was installed: a
     /// committed rule at the standing of the commit indexing it, any
     /// other as pending, newer than every commit.
+    ///
+    /// A rule needing a relation derived that no rule here derives (see
+    /// [`DeductiveRule::needing`]) is set aside, as a rule that does not
+    /// compile is: reported in `skipped`, and not evaluated.
     #[tracing::instrument(skip_all, name = "resolve_rules")]
     async fn resolve_rules(
+        &self,
+        index: Index,
+        key: &Entity,
+        skipped: &mut Vec<Entry>,
+    ) -> Result<Vec<(DeductiveRule, Installed)>, EvaluationError> {
+        let gathered = self.gather_rules(index, key, skipped).await?;
+        // Nearly every rule needs nothing derived: those are taken as
+        // gathered, with nothing asked and nothing copied.
+        if gathered.iter().all(|(rule, _)| rule.needs().is_empty()) {
+            return Ok(gathered);
+        }
+        let mut resolved = Vec::with_capacity(gathered.len());
+        for (rule, installed) in gathered {
+            match self.unmet(rule.needs()).await? {
+                None => resolved.push((rule, installed)),
+                Some(relation) => skipped.push(Entry::RuleSkipped {
+                    rule: rule.this(),
+                    concludes: key.clone(),
+                    reason: RuleError::Needs { relation },
+                }),
+            }
+        }
+        Ok(resolved)
+    }
+
+    /// The first relation of `needs`, what a rule needs derived, that no
+    /// rule here derives: none of a built-in, and no rule the layers hold
+    /// under the relation's `derives` key that this release reads. A rule
+    /// deriving it is counted whatever it needs itself, so what rules need
+    /// is read one step deep and a peer's rules needing each other in a
+    /// ring cannot make this walk without end. A deductive rule's needs
+    /// and an inductive rule's are asked alike.
+    pub(crate) async fn unmet(&self, needs: &[String]) -> Result<Option<String>, EvaluationError> {
+        for need in needs {
+            let Some(on) = need
+                .parse::<CorpusRelation>()
+                .ok()
+                .and_then(|the| on_entity(&the))
+            else {
+                return Ok(Some(need.clone()));
+            };
+            if builtin_derives(&on) {
+                continue;
+            }
+            if self
+                .gather_rules(Index::Deriving, &on, &mut Vec::new())
+                .await?
+                .is_empty()
+            {
+                return Ok(Some(need.clone()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Every rule under `index` at `key` this release reads, as
+    /// [`resolve_rules`](Self::resolve_rules) finds them, before what
+    /// each needs derived is asked.
+    async fn gather_rules(
         &self,
         index: Index,
         key: &Entity,

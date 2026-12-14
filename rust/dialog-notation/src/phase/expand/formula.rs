@@ -238,6 +238,22 @@ fn put(premise: &Syntax, variable: &str, list: &Syntax, binding: &Syntax) -> Res
     let filled = |tree: &Syntax| crate::view::shape::filled(tree, &given);
     let is = |tree: &Syntax| matches!(tree, Syntax::Variable(name) if name == variable);
     if let Some((left, "=", right)) = formula_parts(premise) {
+        // `(?h = ?t)` where the list holds `?t`, `[:h1 ?t]`, would bind
+        // `?t` to a list holding itself, which no value is: the field is
+        // bound a second time, to what its list can never be.
+        let other = match (left, right) {
+            (other, side) | (side, other) if is(side) && !is(other) => Some(other),
+            _ => None,
+        };
+        if let Some(Syntax::Variable(name)) = other
+            && mentions(list, name)
+        {
+            return Err(Error::BoundTwice(
+                variable.to_string(),
+                binding.to_string(),
+                premise.to_string(),
+            ));
+        }
         match (left, right) {
             (left, other @ Syntax::Variable(_)) if is(left) && !is(other) => {
                 return Ok(apply_parts(other.clone(), "=", list.clone()));

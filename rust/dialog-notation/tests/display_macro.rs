@@ -733,34 +733,36 @@ fn it_refuses_a_view_whose_head_variable_no_premise_binds_to_markup() -> Result<
 /// prelude, `:command` or `:concept`, nor `:all`: a step is said by the
 /// name of the rule that took it, and the analyzer would read the rule's
 /// steps as the prelude's (a claim the rule wrote as a command's). It is
-/// refused at check, `Error::Builtin`, and nothing is kept.
+/// refused at check, `Error::Builtin`, its word is then defined by
+/// nothing, so its use is `Error::Unknown`, and nothing is kept.
 #[dialog_common::test]
 fn a_document_names_no_rule_by_a_prelude_rules_name() -> Result<()> {
     for name in ["command", "concept", "all", "bound"] {
         let refusals = refusals_of(&format!(
             r#"(deduce {{:when #{{(expand (frob ?r ?the))}}
-                        :assert #{{(syntax (claim (?r {{:page entity}}) {{:the ?the :cardinality :many}}))}}
+                        :assert #{{(syntax (claim (?r {{:page entity}} :in :channel) {{:the ?the}}))}}
                         :name :{name}}})
                (frob :app/go! :demo.app/go)"#
         ))?;
         assert!(
-            matches!(refusals.as_slice(), [(Error::Builtin(taken, why), _), ..]
-                if taken == name && why.contains("prelude")),
+            matches!(refusals.as_slice(), [(Error::Builtin(taken, why), _), (Error::Unknown(used), _)]
+                if taken == name && why.contains("prelude") && used.starts_with("(frob ")),
             "{name}: {refusals:?}"
         );
     }
     Ok(())
 }
 
-/// A claim an expansion writes many with no star, the mark the prelude's
-/// `command` writes, is a command whatever the rule that wrote it is
-/// called: a view's handler may post it, and the page draws and fires it.
+/// A claim an expansion writes in the channel, as the prelude's `command`
+/// writes it, is a command whatever the rule that wrote it is called: a
+/// view's handler may post it, the page draws it, and fired it posts the
+/// command, which is accepted.
 #[dialog_common::test]
 async fn a_claim_a_document_rule_writes_as_a_command_is_a_command() -> Result<()> {
     let document = format!(
         r#"{PAGES}
            (deduce {{:when #{{(expand (frob ?r ?the))}}
-                     :assert #{{(syntax (claim (?r {{:page entity}}) {{:the ?the :cardinality :many :in :channel}}))}}
+                     :assert #{{(syntax (claim (?r {{:page entity}} :in :channel) {{:the ?the}}))}}
                      :name :frob}})
            (frob :app/go! :demo.app/go)
            (assert (app:main :app/title "Home"))
@@ -783,6 +785,16 @@ async fn a_claim_a_document_rule_writes_as_a_command_is_a_command() -> Result<()
         .await?;
     notebook.frame(&mut page).await?;
     assert_eq!(page.html.host().html(), "<h1>Home</h1>");
+    let sent = page
+        .html
+        .fired(&dialog_html::Fired {
+            binding: 0,
+            data: Vec::new(),
+        })?
+        .text()?;
+    assert_eq!(sent, "(:app/go! {:page app:main})");
+    let (_, said) = notebook.submit(&sent).await?;
+    assert!(said.is_empty(), "{said:?}");
     Ok(())
 }
 
@@ -843,6 +855,60 @@ fn it_types_what_a_handler_sends_against_the_commands_field() -> Result<()> {
         "(view/html (?p :app/page [:h1 {:onclick (:app/open! {:page ?p})} ?t]) (?p :app/title ?t))",
     )?;
     assert!(refusals.is_empty(), "{refusals:?}");
+    Ok(())
+}
+
+/// A variable a handler sends that no fact reads is typed by what binds
+/// it: an `=` to a value, an `=` to another typed variable, or a formula
+/// whose result it is. Sent where the command takes an entity, each is
+/// refused at check, `Error::Mistyped`, naming the type it is bound as,
+/// and nothing is kept (`track-concept.md` C35 item 1): accepted, the
+/// page would draw a button whose post is refused.
+#[dialog_common::test]
+fn it_types_a_sent_variable_by_what_binds_it_other_than_a_fact() -> Result<()> {
+    for (binds, bound) in [
+        (r#"(?n = "x")"#, "text"),
+        (r#"(?m = "x") (?n = ?m)"#, "text"),
+        ("(?n = 5)", "natural"),
+        ("(?n = true)", "boolean"),
+        ("(?t text/upper-case ?n)", "text"),
+        ("(?t text/length ?n)", "natural"),
+    ] {
+        let refusals = refusals_of(&format!(
+            "(view/html (?p :app/page [:h1 {{:onclick (:app/open! {{:page ?n}})}} ?t]) \
+             (?p :app/title ?t) {binds})"
+        ))?;
+        assert!(
+            matches!(refusals.as_slice(), [(Error::Mistyped(mistyped), _)]
+                if mistyped.variable == "?n" && mistyped.declared == "entity"
+                    && mistyped.bound == bound && mistyped.write.contains("app/open!")),
+            "{binds}: {refusals:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The core form a view expands to, a primitive `deduce` whose head
+/// holds markup, types what its handler sends as a view does: by the
+/// facts of its premises and by what else binds a variable. Sent where
+/// the command takes an entity, each is refused at check,
+/// `Error::Mistyped`, and nothing is kept (`track-concept.md` C35 item
+/// 1).
+#[dialog_common::test]
+fn it_types_what_a_primitive_deduce_sends_against_the_commands_field() -> Result<()> {
+    for (binds, sent) in [("", "?t"), (r#"(?n = "x")"#, "?n")] {
+        let refusals = refusals_of(&format!(
+            "(deduce {{:when #{{(?p :app/title ?t) {binds}}}
+                      :assert #{{(?p :app/page {{:html [:h1 {{:on/click (app/open! page: \
+             {sent})}} ?t]}})}}}})"
+        ))?;
+        assert!(
+            matches!(refusals.as_slice(), [(Error::Mistyped(mistyped), _)]
+                if mistyped.variable == sent && mistyped.declared == "entity"
+                    && mistyped.bound == "text"),
+            "{binds}: {refusals:?}"
+        );
+    }
     Ok(())
 }
 

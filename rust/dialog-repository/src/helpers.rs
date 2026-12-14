@@ -130,7 +130,6 @@ use base58::ToBase58 as _;
 use dialog_credentials::Credential;
 #[cfg(test)]
 use dialog_effects::archive::prelude::DEFAULT_CATALOG;
-#[cfg(test)]
 use dialog_effects::blob::Import as BlobImport;
 use dialog_effects::blob::Read as BlobRead;
 #[cfg(test)]
@@ -277,16 +276,11 @@ where
     Ok(delegations)
 }
 
-#[cfg(test)]
-#[cfg(test)]
 use dialog_capability::Fork;
-#[cfg(test)]
 use dialog_effects::archive::Put;
-#[cfg(test)]
 use dialog_effects::authority::{Attest, Identify};
 #[cfg(test)]
 use dialog_effects::blob::Write;
-#[cfg(test)]
 use dialog_effects::memory::{Publish, Resolve};
 #[cfg(test)]
 use dialog_network::Network;
@@ -929,10 +923,12 @@ pub(crate) async fn prune_unreachable<Env: RegistryEnv>(
 /// reserved `dialog.` relation (a durable layer's pointer, say), as a
 /// pull lands what another replica wrote. What a test of foreign or
 /// older data writes with; a transaction refuses a rule body that is no
-/// rule here, and a `dialog.` relation an application writes.
-#[cfg(test)]
-pub(crate) async fn arrive<Env>(
-    branch: &Branch,
+/// rule here, and a `dialog.` relation an application writes. It grants
+/// nothing a pull from such a peer does not; an embedder must not call
+/// it.
+#[doc(hidden)]
+pub async fn arrive<Env>(
+    branch: &crate::Branch,
     env: &Env,
     changes: dialog_corpus::Changes,
 ) -> Result<crate::Revision, crate::CommitError>

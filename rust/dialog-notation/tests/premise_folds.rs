@@ -1,0 +1,1622 @@
+//! An aggregator read in a premise, `(?b :board/score* (count ?n))`
+//! (`design/notation-integration.md`, "Electors and aggregators";
+//! `dialog_notation::phase::fold`): what a fold answers does not depend
+//! on which other forms read it, on another replica's claims, or on a
+//! rule a peer removed.
+//!
+//! Each case runs on the volatile provider and, natively, on the
+//! filesystem one (`.claude/rules/authority-tests.md`); in the browser a
+//! peer is kept in IndexedDB, and the volatile case covers the web.
+
+use anyhow::{Result, bail};
+use dialog_notation::apply::Writer;
+use dialog_notation::{Analyzer, ApplyError, Checked, Error, Step, apply, check, check_forms};
+use dialog_peer::helpers::{test_repo, test_session_with_peer};
+use dialog_repository::Branch;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+/// Boards: two with a name, b:1 with two scores, b:2 with none, b:3
+/// with one.
+const SCORES: &str = r#"
+(claim (:board/name text) :app.board/name)
+(claim (:board/score* integer) :app.board/score)
+(assert (b:1 :board/name "Home"))
+(assert (b:2 :board/name "Away"))
+(assert (b:3 :board/name "Solo"))
+(assert (b:1 :board/score* 1))
+(assert (b:1 :board/score* 3))
+(assert (b:3 :board/score* 5))"#;
+
+/// A branch, the operator it is applied through, and the analyzer of
+/// what was written to it.
+struct Replica<E> {
+    operator: E,
+    branch: Branch,
+    analyzer: Analyzer,
+}
+
+impl<E: Writer> Replica<E> {
+    fn new(operator: E, branch: Branch) -> Result<Self> {
+        Ok(Replica {
+            operator,
+            branch,
+            analyzer: Analyzer::new()?.with_policies(dialog_html::policies()),
+        })
+    }
+
+    /// `text` checked and applied: the rows each form answers, a list a
+    /// form, each sorted.
+    async fn write(&mut self, text: &str) -> Result<Vec<Vec<String>>> {
+        let checked = check(&mut self.analyzer, text);
+        if let Some(refused) = checked.refusals().next() {
+            bail!("{text}: {}", refused.message);
+        }
+        let applied = apply(&self.branch, &checked, &self.operator).await?;
+        let mut forms = Vec::new();
+        for form in applied.answers.forms {
+            let mut rows: Vec<String> = form.answered?.iter().map(ToString::to_string).collect();
+            rows.sort();
+            forms.push(rows);
+        }
+        Ok(forms)
+    }
+
+    /// The rows `select` answers, sorted; nothing of it is kept.
+    async fn rows(&self, select: &str) -> Result<Vec<String>> {
+        let mut analyzer = self.analyzer.clone();
+        let checked = check(&mut analyzer, select);
+        if let Some(refused) = checked.refusals().next() {
+            bail!("{select}: {}", refused.message);
+        }
+        let applied = apply(&self.branch, &checked, &self.operator).await?;
+        let mut rows = Vec::new();
+        for form in applied.answers.forms {
+            rows.extend(form.answered?.iter().map(ToString::to_string));
+        }
+        rows.sort();
+        Ok(rows)
+    }
+}
+
+/// What pulls one branch into another: a peer of either provider.
+trait Pulls {
+    /// `branch` pulls `from`.
+    async fn pulls(&self, branch: &Branch, from: &Branch) -> Result<()>;
+}
+
+macro_rules! pulls {
+    ($operator:ty) => {
+        impl Pulls for $operator {
+            async fn pulls(&self, branch: &Branch, from: &Branch) -> Result<()> {
+                branch.set_upstream(from).perform(self).await?;
+                branch
+                    .pull(dialog_repository::Download::MinimalRanges)
+                    .perform(self)
+                    .await?;
+                Ok(())
+            }
+        }
+    };
+}
+
+pulls!(dialog_peer::Peer<dialog_storage::provider::storage::VolatileSpace, dialog_peer::Session>);
+#[cfg(not(target_arch = "wasm32"))]
+pulls!(dialog_peer::Peer<dialog_storage::provider::storage::NativeSpace, dialog_peer::Session>);
+
+impl<E: Writer + Pulls> Replica<E> {
+    /// This replica pulls `from`.
+    async fn pull(&self, from: &Replica<E>) -> Result<()> {
+        self.operator.pulls(&self.branch, &from.branch).await
+    }
+}
+
+/// The counts each board's tally answers, as `b:N n` text.
+const TALLIES: [&str; 3] = [
+    "(app.p b:1 tally: {:n 2})",
+    "(app.p b:2 tally: {:n 0})",
+    "(app.p b:3 tally: {:n 1})",
+];
+
+/// A fold two forms of one document read is given to each (C31 item 1).
+/// A select laying the fold and a concept storing it, in either order:
+/// the select answers its boards and the concept every board's count;
+/// two selects of one fold each answer. A later document reading the
+/// fold the concept stored answers as well.
+async fn shares_a_fold_between_forms<E: Writer>(operator: E, branch: Branch) -> Result<()> {
+    let mut replica = Replica::new(operator, branch)?;
+    replica
+        .write(&format!(
+            "{SCORES}\n(claim (:p/tally {{:n any}}) :app.p/tally)\n\
+             (claim (:p/again {{:n any}}) :app.p/again)"
+        ))
+        .await?;
+    let select = "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n > 1))";
+    let busy = ["(app.board b:1 name: \"Home\")"];
+    // Two selects of one fold, while nothing stores it.
+    let answers = replica
+        .write(&format!(
+            "{select}\n(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n = 0))"
+        ))
+        .await?;
+    assert_eq!(
+        answers,
+        [busy.to_vec(), vec!["(app.board b:2 name: \"Away\")"]],
+        "each select is laid the fold"
+    );
+    let tally = "(concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+    // The select first, then the concept.
+    let answers = replica.write(&format!("{select}\n{tally}")).await?;
+    assert_eq!(answers, [busy.to_vec()], "the select answers");
+    assert_eq!(
+        replica.rows("(select (?b :p/tally ?v))").await?,
+        TALLIES,
+        "the concept the select's fold was laid beside is stored with it"
+    );
+    // The concept first, then the select.
+    let again = "(concept (?b :p/again {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+    let answers = replica.write(&format!("{again}\n{select}")).await?;
+    assert_eq!(answers, [busy.to_vec()], "the select answers");
+    assert_eq!(
+        replica.rows("(select (?b :p/again ?v))").await?,
+        TALLIES.map(|row| row.replace("tally", "again")),
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_shares_a_fold_between_forms_on_a_volatile_branch() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    shares_a_fold_between_forms(operator, branch).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_shares_a_fold_between_forms_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = support::filesystem::branch(root.path()).await?;
+    shares_a_fold_between_forms(operator, branch).await
+}
+
+/// What a document's steps make of a fold two forms read, checked
+/// whole and form by form alike: the select lays the fold's rule over its
+/// read, and the concept stores it, once, in either order; two selects
+/// each lay it.
+#[dialog_common::test]
+fn it_gives_each_form_reading_a_fold_its_rule() -> Result<()> {
+    let select = "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n > 1))";
+    let tally = "(claim (:p/tally {:n any}) :app.p/tally)\n\
+                 (concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+    // Each query's laid rules, and the rules stored, by entity.
+    let made = |checked: &Checked| {
+        let mut laid = Vec::new();
+        let mut stored = Vec::new();
+        for step in checked.steps() {
+            match step {
+                Step::Query(query) => laid.push(query.laid.len()),
+                Step::Deduce(rule) => stored.push(rule.this()),
+                _ => {}
+            }
+        }
+        (laid, stored)
+    };
+    for whole in [true, false] {
+        let checking = |text: &str| -> Result<Checked> {
+            let mut analyzer = Analyzer::new()?;
+            let checked = match whole {
+                true => check(&mut analyzer, text),
+                false => check_forms(&mut analyzer, text),
+            };
+            if let Some(refused) = checked.refusals().next() {
+                bail!("{text}: {}", refused.message);
+            }
+            Ok(checked)
+        };
+        for text in [
+            format!("{SCORES}\n{select}\n{tally}"),
+            format!("{SCORES}\n{tally}\n{select}"),
+        ] {
+            let (laid, stored) = made(&checking(&text)?);
+            assert_eq!(laid, [1], "{text}: the select lays the fold");
+            let mut once = stored.clone();
+            once.dedup();
+            once.sort();
+            assert_eq!(
+                stored.len(),
+                2,
+                "{text}: the fold and the concept, each once"
+            );
+            assert_eq!(once.len(), 2, "{text}");
+        }
+        let (laid, stored) = made(&checking(&format!(
+            "{SCORES}\n{select}\n(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n = 0))"
+        ))?);
+        assert_eq!(laid, [1, 1], "each select lays the fold");
+        assert!(stored.is_empty(), "a select stores nothing");
+    }
+    Ok(())
+}
+
+/// Two replicas claiming one written name, `:board/score*`, for two
+/// attributes fold two relations (C31 item 2): each stores a concept
+/// counting `:board/score*`, and after each pulls the other every answer
+/// is as it was before, the concepts' and a select's alike.
+async fn keeps_folds_of_two_claims_apart<E: Writer + Pulls + Clone>(
+    operator: E,
+    here: Branch,
+    there: Branch,
+) -> Result<()> {
+    const NAMES: &str = r#"
+(claim (:board/name text) :app.board/name)
+(assert (b:1 :board/name "Home"))
+(assert (b:2 :board/name "Away"))
+(assert (b:3 :board/name "Solo"))"#;
+    let mut here = Replica::new(operator.clone(), here)?;
+    let mut there = Replica::new(operator, there)?;
+    here.write(&format!(
+        "{SCORES}
+(claim (:p/tally {{:n any}}) :app.p/tally)
+(concept (?b :p/tally {{:n ?n}}) (?b :board/name _) (?b :board/score* (count ?n)))"
+    ))
+    .await?;
+    there
+        .write(&format!(
+            "{NAMES}
+(claim (:board/score* integer) :app.other/points)
+(assert (b:1 :board/score* 10))
+(assert (b:2 :board/score* 20))
+(assert (b:2 :board/score* 21))
+(assert (b:2 :board/score* 22))
+(claim (:p/pts {{:n any}}) :app.p/pts)
+(concept (?b :p/pts {{:n ?n}}) (?b :board/name _) (?b :board/score* (count ?n)))"
+        ))
+        .await?;
+    let ones = "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n = 1))";
+    async fn answers<E: Writer>(
+        replica: &Replica<E>,
+        concept: &str,
+        ones: &str,
+    ) -> Result<(Vec<String>, Vec<String>)> {
+        Ok((
+            replica
+                .rows(&format!("(select (?b :p/{concept} ?v))"))
+                .await?,
+            replica.rows(ones).await?,
+        ))
+    }
+    let before = (
+        answers(&here, "tally", ones).await?,
+        answers(&there, "pts", ones).await?,
+    );
+    assert_eq!(before.0.0, TALLIES);
+    assert_eq!(
+        before.1.0,
+        [
+            "(app.p b:1 pts: {:n 1})",
+            "(app.p b:2 pts: {:n 3})",
+            "(app.p b:3 pts: {:n 0})"
+        ]
+    );
+    there.pull(&here).await?;
+    here.pull(&there).await?;
+    let after = (
+        answers(&here, "tally", ones).await?,
+        answers(&there, "pts", ones).await?,
+    );
+    assert_eq!(after, before, "each replica answers as before the pulls");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_keeps_folds_of_two_claims_apart_on_a_volatile_branch() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let here = repo.branch("here").open().perform(&operator).await?;
+    let there = repo.branch("there").open().perform(&operator).await?;
+    keeps_folds_of_two_claims_apart(operator, here, there).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_folds_of_two_claims_apart_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, mut branches) =
+        support::filesystem::branches(root.path(), &["here", "there"]).await?;
+    let (Some(there), Some(here)) = (branches.pop(), branches.pop()) else {
+        bail!("two branches");
+    };
+    keeps_folds_of_two_claims_apart(operator, here, there).await
+}
+
+/// The entity of the rule the notation stores for the fold `text`, a
+/// definition reading one, derives by: the first rule it installs.
+fn fold_rule(analyzer: &Analyzer, text: &str) -> Result<dialog_corpus::Entity> {
+    let checked = check(&mut analyzer.clone(), text);
+    checked
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.this()),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow::anyhow!("{text} stores a fold"))
+}
+
+/// The rule the notation stores for the definition `text`, beside the
+/// rule of its fold, and the relation of the fold it needs derived.
+fn needing_rule(analyzer: &Analyzer, text: &str) -> Result<(dialog_corpus::Entity, String)> {
+    let checked = check(&mut analyzer.clone(), text);
+    checked
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Deduce(rule) if !rule.needs().is_empty() => {
+                Some((rule.this(), rule.needs().join(" ")))
+            }
+            _ => None,
+        })
+        .ok_or_else(|| anyhow::anyhow!("{text} stores a rule needing its fold"))
+}
+
+/// The query `select` compiles to, to keep standing.
+fn kept(analyzer: &Analyzer, select: &str) -> Result<dialog_notation::Query> {
+    check(&mut analyzer.clone(), select)
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Query(query) => Some((**query).clone()),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow::anyhow!("{select} asks"))
+}
+
+/// The rows a standing select answers as of its last poll that moved,
+/// sorted.
+async fn polled<E: dialog_notation::live::Reader>(
+    standing: &mut dialog_notation::live::Standing,
+    operator: &E,
+    answered: &mut Vec<String>,
+) -> Result<Vec<String>> {
+    if let Some(rows) = standing.poll(operator).await? {
+        *answered = rows.iter().map(ToString::to_string).collect();
+        answered.sort();
+    }
+    Ok(answered.clone())
+}
+
+/// What `store` says it left out of `select`, and the rows it answers.
+async fn left_out_of<S, E>(
+    store: &S,
+    analyzer: &Analyzer,
+    operator: &E,
+    select: &str,
+) -> Result<(Vec<String>, Vec<dialog_notation::LeftOut>)>
+where
+    S: dialog_notation::store::Read<E> + dialog_common::ConditionalSync,
+    for<'a> &'a S: Into<dialog_notation::live::Live>,
+    E: dialog_notation::live::Reader,
+{
+    let checked = check(&mut analyzer.clone(), select);
+    let answers = dialog_notation::apply::answer(store, &checked, operator).await;
+    let mut rows = Vec::new();
+    let mut left = Vec::new();
+    for form in answers.forms {
+        rows.extend(form.answered?.iter().map(ToString::to_string));
+        left.extend(form.left_out);
+    }
+    rows.sort();
+    Ok((rows, left))
+}
+
+/// Whether `left` says the rule `rule` was set aside for needing
+/// `relation` derived.
+fn needs_left_out(
+    left: &[dialog_notation::LeftOut],
+    rule: &dialog_corpus::Entity,
+    relation: &str,
+) -> bool {
+    left.iter().any(|left| {
+        matches!(left, dialog_notation::LeftOut::Rule { rule: found, reason, .. }
+            if found == rule && reason.starts_with("needs:") && reason.contains(relation))
+    })
+}
+
+/// Every fact `rule` is stored as, retracted through a transaction of
+/// the branch as a peer's data arrives, with no check of the notation's.
+async fn retracted_as_a_peer<E: Writer>(
+    branch: &Branch,
+    operator: &E,
+    rule: &dialog_corpus::Entity,
+) -> Result<()> {
+    use dialog_notation::store::Read as _;
+    use dialog_query::Term;
+    let query = dialog_query::attribute::query::all::AttributeQueryAll::new(
+        Term::var("the"),
+        Term::from(rule.clone()),
+        Term::var("is"),
+        Term::var("cause"),
+    );
+    let stored = branch.read(query, &[], operator).await?;
+    let facts: Vec<_> = stored
+        .rows
+        .into_iter()
+        .filter(|claim| claim.the().to_string().starts_with("dialog.rule/"))
+        .collect();
+    branch
+        .transact(|mut transaction| {
+            let facts = facts.clone();
+            async move {
+                for claim in facts {
+                    transaction = transaction.retract(dialog_query::AttributeStatement {
+                        the: claim.the.clone(),
+                        of: claim.of.clone(),
+                        is: claim.is.clone(),
+                        cardinality: Some(dialog_query::Cardinality::Many),
+                    });
+                }
+                Ok::<_, anyhow::Error>(transaction)
+            }
+        })
+        .perform(operator)
+        .await?;
+    branch.refresh(operator).await?;
+    Ok(())
+}
+
+/// A definition reading a fold never answers from a missing fold rule
+/// (C31 item 3). The author's `(retract rule:…)` of the rule the
+/// notation stored for the fold is refused when it is applied,
+/// `ApplyError::Generated`, and nothing is retracted. A peer can take the
+/// rule away (its facts retracted as data, not through the check): the
+/// replica that pulls it still opens and answers every other read as
+/// before, a select folding the same read included, and the concept
+/// answers nothing, never `0` for each board as an empty group would.
+/// It is set aside visibly (C33 item 1): its rule needs the fold's
+/// relation derived (`DeductiveRule::needing`), so a select reports it
+/// left out, `needs:` naming the fold's relation, on the branch and on a
+/// stack over it, and `dialog.rule/error` answers it with the same
+/// reason; a select kept standing lets its rows go. Storing the concept
+/// again stores the rule again, and it answers, through the stack and
+/// standing as well, and nothing is reported.
+async fn never_answers_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
+    operator: E,
+    here: Branch,
+    there: Branch,
+) -> Result<()> {
+    let tally = "(claim (:p/tally {:n any}) :app.p/tally)
+(concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+    let mut here = Replica::new(operator.clone(), here)?;
+    here.write(SCORES).await?;
+    let rule = fold_rule(&here.analyzer, tally)?;
+    here.write(tally).await?;
+    let retract = format!("(retract {rule})");
+    let checked = check(&mut here.analyzer.clone(), &retract);
+    let refused = apply(&here.branch, &checked, &here.operator).await;
+    assert!(
+        matches!(&refused, Err(ApplyError::Generated(entity)) if *entity == rule),
+        "{refused:?}"
+    );
+    assert_eq!(
+        here.rows("(select (?b :p/tally ?v))").await?,
+        TALLIES,
+        "nothing was retracted"
+    );
+    let mut there = Replica::new(operator, there)?;
+    there.pull(&here).await?;
+    there
+        .write(
+            "(claim (:board/name text) :app.board/name)\n\
+                 (claim (:board/score* integer) :app.board/score)\n\
+                 (claim (:p/tally {:n any}) :app.p/tally)",
+        )
+        .await?;
+    assert_eq!(there.rows("(select (?b :p/tally ?v))").await?, TALLIES);
+    let names = "(select (?b :board/name ?m))";
+    let ones = "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n = 1))";
+    let (named, one) = (there.rows(names).await?, there.rows(ones).await?);
+    assert_eq!(one, ["(app.board b:3 name: \"Solo\")"]);
+    let (definition, needed) = needing_rule(&here.analyzer, tally)?;
+    assert!(needed.starts_with("dialog.n.f."), "{needed}");
+    let errors = "(select (dialog.rule/error of: ?r is: ?v))";
+    assert!(
+        !there
+            .rows(errors)
+            .await?
+            .iter()
+            .any(|row| row.contains("needs:")),
+        "nothing is set aside while the fold rule is there"
+    );
+    // A select kept standing answers as a select asked anew, at each
+    // step.
+    let live: dialog_notation::live::Live = (&there.branch).into();
+    let mut standing = live.standing(kept(&there.analyzer, "(select (?b :p/tally ?v))")?)?;
+    let mut answered = Vec::new();
+    assert_eq!(
+        polled(&mut standing, &there.operator, &mut answered).await?,
+        TALLIES
+    );
+
+    retracted_as_a_peer(&here.branch, &here.operator, &rule).await?;
+    there.pull(&here).await?;
+    assert_eq!(
+        there.rows("(select (?b :p/tally ?v))").await?,
+        Vec::<String>::new(),
+        "no count is answered from a missing fold rule"
+    );
+    let select = "(select (?b :p/tally ?v))";
+    let (rows, left) = left_out_of(&there.branch, &there.analyzer, &there.operator, select).await?;
+    assert!(rows.is_empty(), "{rows:?}");
+    assert!(needs_left_out(&left, &definition, &needed), "{left:?}");
+    assert_eq!(
+        polled(&mut standing, &there.operator, &mut answered).await?,
+        Vec::<String>::new(),
+        "a standing select lets the set-aside rows go"
+    );
+    let stack = there.branch.stack().perform(&there.operator).await?;
+    let (rows, left) = left_out_of(&stack, &there.analyzer, &there.operator, select).await?;
+    assert!(rows.is_empty(), "{rows:?}");
+    assert!(
+        needs_left_out(&left, &definition, &needed),
+        "through a stack: {left:?}"
+    );
+    let reported: Vec<String> = there
+        .rows(errors)
+        .await?
+        .into_iter()
+        .filter(|row| row.contains(&definition.to_string()))
+        .collect();
+    assert!(
+        matches!(reported.as_slice(), [row] if row.contains("needs:") && row.contains(&needed)),
+        "{reported:?}"
+    );
+    assert_eq!(
+        there.rows(names).await?,
+        named,
+        "other reads answer as before"
+    );
+    assert_eq!(there.rows(ones).await?, one, "a select lays its own fold");
+
+    there.write(tally).await?;
+    assert_eq!(
+        there.rows("(select (?b :p/tally ?v))").await?,
+        TALLIES,
+        "storing the concept again repairs it"
+    );
+    assert_eq!(
+        polled(&mut standing, &there.operator, &mut answered).await?,
+        TALLIES,
+        "and a standing select answers them again"
+    );
+    let stack = there.branch.stack().perform(&there.operator).await?;
+    let (rows, left) = left_out_of(&stack, &there.analyzer, &there.operator, select).await?;
+    assert_eq!(rows, TALLIES, "through a stack");
+    assert!(left.is_empty(), "{left:?}");
+    assert!(
+        !there
+            .rows(errors)
+            .await?
+            .iter()
+            .any(|row| row.contains("needs:")),
+        "nothing is set aside once the fold rule is back"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_never_answers_from_a_missing_fold_rule_on_a_volatile_branch() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let here = repo.branch("here").open().perform(&operator).await?;
+    let there = repo.branch("there").open().perform(&operator).await?;
+    never_answers_from_a_missing_fold_rule(operator, here, there).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_never_answers_from_a_missing_fold_rule_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, mut branches) =
+        support::filesystem::branches(root.path(), &["here", "there"]).await?;
+    let (Some(there), Some(here)) = (branches.pop(), branches.pop()) else {
+        bail!("two branches");
+    };
+    never_answers_from_a_missing_fold_rule(operator, here, there).await
+}
+
+/// A fold rule a peer took away arrives again by sync: the peer stores
+/// the definition again, which stores its fold's rule again, and the
+/// replica that only pulls, never checking the definition, answers
+/// every board's count again, and `dialog.rule/error` answers nothing.
+async fn need_arrives_again_by_sync<E: Writer + Pulls + Clone>(
+    operator: E,
+    here: Branch,
+    there: Branch,
+) -> Result<()> {
+    let tally = "(claim (:p/tally {:n any}) :app.p/tally)
+(concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+    let mut here = Replica::new(operator.clone(), here)?;
+    here.write(SCORES).await?;
+    let rule = fold_rule(&here.analyzer, tally)?;
+    let (definition, needed) = needing_rule(&here.analyzer, tally)?;
+    here.write(tally).await?;
+    let mut there = Replica::new(operator, there)?;
+    there.pull(&here).await?;
+    there
+        .write(
+            "(claim (:board/name text) :app.board/name)\n\
+             (claim (:board/score* integer) :app.board/score)\n\
+             (claim (:p/tally {:n any}) :app.p/tally)",
+        )
+        .await?;
+    let select = "(select (?b :p/tally ?v))";
+    assert_eq!(there.rows(select).await?, TALLIES);
+    retracted_as_a_peer(&here.branch, &here.operator, &rule).await?;
+    there.pull(&here).await?;
+    let (rows, left) = left_out_of(&there.branch, &there.analyzer, &there.operator, select).await?;
+    assert!(rows.is_empty(), "{rows:?}");
+    assert!(needs_left_out(&left, &definition, &needed), "{left:?}");
+
+    // The peer stores the definition again; the replica only pulls.
+    here.write(tally).await?;
+    there.pull(&here).await?;
+    let (rows, left) = left_out_of(&there.branch, &there.analyzer, &there.operator, select).await?;
+    assert_eq!(rows, TALLIES, "the counts return by sync");
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(
+        there
+            .rows("(select (dialog.rule/error of: ?r is: ?v))")
+            .await?,
+        Vec::<String>::new(),
+        "no rule is reported"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_answers_a_fold_whose_rule_arrives_again_by_sync_on_a_volatile_branch() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let here = repo.branch("here").open().perform(&operator).await?;
+    let there = repo.branch("there").open().perform(&operator).await?;
+    need_arrives_again_by_sync(operator, here, there).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_answers_a_fold_whose_rule_arrives_again_by_sync_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, mut branches) =
+        support::filesystem::branches(root.path(), &["here", "there"]).await?;
+    let (Some(there), Some(here)) = (branches.pop(), branches.pop()) else {
+        bail!("two branches");
+    };
+    need_arrives_again_by_sync(operator, here, there).await
+}
+
+/// A count joined with a value read at another kind of number is
+/// refused at the check (C31 item 4), as Dialog-DB refuses a variable
+/// read at two kinds of number, `(?b :board/limit ?n) (?b :board/cap
+/// ?n)` of an integer and a natural: `Error::Refused`, naming both reads,
+/// and nothing of the document is staged. Read so in a select, a
+/// concept, or through an equality, `(?n = ?l)`. The same join with a
+/// natural answers, and an integer of another size is an integer.
+async fn joins_a_count_only_with_a_natural<E: Writer>(operator: E, branch: Branch) -> Result<()> {
+    let mut replica = Replica::new(operator, branch)?;
+    replica
+        .write(&format!(
+            "{SCORES}
+(claim (:board/limit integer) :app.board/limit)
+(claim (:board/cap natural) :app.board/cap)
+(claim (:p/full {{:n integer}}) :app.p/full)
+(claim (:p/capped {{:n natural}}) :app.p/capped)
+(assert (b:1 :board/limit 2))
+(assert (b:1 :board/cap 2))"
+        ))
+        .await?;
+    for text in [
+        "(select (?b :board/limit ?n) (?b :board/score* (count ?n)))",
+        "(select (?b :board/name ?m) (?b :board/limit ?n) (?b :board/score* (count ?n)))",
+        "(select (?b :board/name ?m) (?b :board/limit ?l) (?b :board/score* (count ?n)) (?n = ?l))",
+        "(concept (?b :p/full {:n ?n}) (?b :board/limit ?n) (?b :board/score* (count ?n)))",
+    ] {
+        let mut analyzer = replica.analyzer.clone();
+        let checked = check(&mut analyzer, text);
+        let refused = checked
+            .refusals()
+            .find_map(|diagnostic| diagnostic.refusal.clone());
+        assert!(
+            matches!(&refused, Some(Error::Refused(message))
+                if message.contains("is a count, a natural")
+                    && message.contains("(?b :board/limit ")
+                    && message.contains("as integer")),
+            "{text}: {refused:?}"
+        );
+        assert!(checked.steps().is_empty(), "nothing staged: {text}");
+    }
+    assert_eq!(
+        replica
+            .rows("(select (?b :board/name ?m) (?b :board/cap ?n) (?b :board/score* (count ?n)))")
+            .await?,
+        ["(app.board b:1 name: \"Home\")"]
+    );
+    replica
+        .write("(concept (?b :p/capped {:n ?n}) (?b :board/cap ?n) (?b :board/score* (count ?n)))")
+        .await?;
+    assert_eq!(
+        replica.rows("(select (?b :p/capped ?v))").await?,
+        ["(app.p b:1 capped: {:n 2})"]
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_joins_a_count_only_with_a_natural_on_a_volatile_branch() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    joins_a_count_only_with_a_natural(operator, branch).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_joins_a_count_only_with_a_natural_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = support::filesystem::branch(root.path()).await?;
+    joins_a_count_only_with_a_natural(operator, branch).await
+}
+
+/// A fold reads what it reads whatever else binds its subject (C31
+/// items 5 and 6): two folds on one subject and nothing else, a fold
+/// beside a formula that only tests the subject, an author's variables
+/// named `?held` and `?none`, a premised write, a record's member, and a
+/// select reporting a fold before what binds its subject, which answers
+/// as the swapped order does, the empty group included, and a constant
+/// subject alone, whose group is `0`.
+async fn folds_what_a_premise_reads_whatever_binds_it<E: Writer>(
+    operator: E,
+    branch: Branch,
+) -> Result<()> {
+    let mut replica = Replica::new(operator, branch)?;
+    replica
+        .write(&format!(
+            "{SCORES}
+(claim (:board/pick* {{:v integer}}) :app.board/pick)
+(assert (b:1 :board/pick* {{:v 4}}))
+(assert (b:1 :board/pick* {{:v 6}}))
+(claim (:p/two {{:n natural :s any}}) :app.p/two)
+(claim (:p/ne {{:n natural}}) :app.p/ne)
+(claim (:p/nm1 {{:n any}}) :app.p/nm1)
+(claim (:p/nm2 {{:n any}}) :app.p/nm2)
+(claim (:p/nm3 {{:n any}}) :app.p/nm3)
+(claim (:p/flag text) :app.p/flag)"
+        ))
+        .await?;
+    replica
+        .write(
+            "(concept (?b :p/two {:n ?n :s ?s}) (?b :board/score* (count ?n)) (?b :board/score* (distinct ?s)))
+(concept (?b :p/ne {:n ?n}) (?b != b:3) (?b :board/score* (count ?n)))
+(concept (?held :p/nm1 {:n ?n}) (?held :board/name _) (?held :board/score* (count ?n)))
+(concept (?b :p/nm2 {:n ?held}) (?b :board/name _) (?b :board/score* (count ?held)))
+(concept (?b :p/nm3 {:n ?none}) (?b :board/name _) (?b :board/score* (distinct ?none)))
+(assert (?b :p/flag \"big\") (?b :board/name _) (?b :board/score* (count ?n)) (?n > 1))",
+        )
+        .await?;
+    let cases: [(&str, &[&str]); 9] = [
+        (
+            "(select (?b :p/two ?v))",
+            &[
+                "(app.p b:1 two: {:n 2 :s #{1 3}})",
+                "(app.p b:3 two: {:n 1 :s #{5}})",
+            ],
+        ),
+        ("(select (?b :p/ne ?v))", &["(app.p b:1 ne: {:n 2})"]),
+        (
+            "(select (?b :p/nm1 ?v))",
+            &[
+                "(app.p b:1 nm1: {:n 2})",
+                "(app.p b:2 nm1: {:n 0})",
+                "(app.p b:3 nm1: {:n 1})",
+            ],
+        ),
+        (
+            "(select (?b :p/nm2 ?v))",
+            &[
+                "(app.p b:1 nm2: {:n 2})",
+                "(app.p b:2 nm2: {:n 0})",
+                "(app.p b:3 nm2: {:n 1})",
+            ],
+        ),
+        (
+            "(select (?b :p/nm3 ?v))",
+            &[
+                "(app.p b:1 nm3: {:n #{1 3}})",
+                "(app.p b:2 nm3: {:n #{}})",
+                "(app.p b:3 nm3: {:n #{5}})",
+            ],
+        ),
+        ("(select (?b :p/flag ?v))", &["(app.p b:1 flag: \"big\")"]),
+        (
+            "(select (?b :board/name ?m) (?b :board/pick* {:v (count ?n)}) (?n = 2))",
+            &["(app.board b:1 name: \"Home\")"],
+        ),
+        (
+            "(select (?b :board/score* (count ?n)) (?b :board/name ?m))",
+            &[
+                "(app.board b:1 score: 2)",
+                "(app.board b:2 score: 0)",
+                "(app.board b:3 score: 1)",
+            ],
+        ),
+        (
+            "(select (b:2 :board/score* (count ?n)))",
+            &["(app.board b:2 score: 0)"],
+        ),
+    ];
+    for (select, expected) in cases {
+        assert_eq!(replica.rows(select).await?, expected, "{select}");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_folds_what_a_premise_reads_whatever_binds_it_on_a_volatile_branch() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    folds_what_a_premise_reads_whatever_binds_it(operator, branch).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_folds_what_a_premise_reads_whatever_binds_it_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = support::filesystem::branch(root.path()).await?;
+    folds_what_a_premise_reads_whatever_binds_it(operator, branch).await
+}
+
+/// A fold read inside `unless` (C33 item 3): `(unless (?b :board/score*
+/// (count ?l)))` holds of a board whose count of scores is `?l`, a board
+/// with no score counting `0`, so the board whose limit is its count is
+/// left out, the empty group included; in a select and a concept alike.
+/// A fold in the map form of `deduce` answers as the short form does.
+/// Two folds on one subject and nothing else range over the subjects
+/// holding a value of the relation folded, with the concept's claim
+/// typing each fold `any`.
+async fn folds_in_unless_and_in_the_map_form<E: Writer>(operator: E, branch: Branch) -> Result<()> {
+    let mut replica = Replica::new(operator, branch)?;
+    replica
+        .write(&format!(
+            "{SCORES}
+(claim (:board/limit natural) :app.board/limit)
+(assert (b:1 :board/limit 2))
+(assert (b:2 :board/limit 0))
+(assert (b:3 :board/limit 2))
+(claim (:p/off {{:m any}}) :app.p/off)
+(claim (:p/dm natural) :app.p/dm)
+(claim (:p/both {{:n any :s any}}) :app.p/both)"
+        ))
+        .await?;
+    replica
+        .write(
+            "(concept (?b :p/off {:m ?m}) (?b :board/name ?m) (?b :board/limit ?l) (unless (?b :board/score* (count ?l))))
+(deduce {:when #{(?b :board/name _) (?b :board/score* (count ?n))} :assert #{(?b :p/dm ?n)}})
+(concept (?b :p/both {:n ?n :s ?s}) (?b :board/score* (count ?n)) (?b :board/score* (distinct ?s)))",
+        )
+        .await?;
+    let cases: [(&str, &[&str]); 4] = [
+        (
+            "(select (?b :board/name ?m) (?b :board/limit ?l) (unless (?b :board/score* (count ?l))))",
+            &["(app.board b:3 name: \"Solo\")"],
+        ),
+        (
+            "(select (?b :p/off ?v))",
+            &["(app.p b:3 off: {:m \"Solo\"})"],
+        ),
+        (
+            "(select (?b :p/dm ?v))",
+            &[
+                "(app.p b:1 dm: 2)",
+                "(app.p b:2 dm: 0)",
+                "(app.p b:3 dm: 1)",
+            ],
+        ),
+        (
+            "(select (?b :p/both ?v))",
+            &[
+                "(app.p b:1 both: {:n 2 :s #{1 3}})",
+                "(app.p b:3 both: {:n 1 :s #{5}})",
+            ],
+        ),
+    ];
+    for (select, expected) in cases {
+        assert_eq!(replica.rows(select).await?, expected, "{select}");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_folds_in_unless_and_in_the_map_form_on_a_volatile_branch() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    folds_in_unless_and_in_the_map_form(operator, branch).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_folds_in_unless_and_in_the_map_form_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = support::filesystem::branch(root.path()).await?;
+    folds_in_unless_and_in_the_map_form(operator, branch).await
+}
+
+/// A premised write reading a fold, an `induce`, never fires from a
+/// missing fold rule (C33 item 3): its rule needs the fold's relation
+/// derived, as a definition's does. While the fold rule is there a board
+/// with no score is flagged as its count is `0`; once a peer takes the
+/// fold rule away, a new board is not flagged, the rule is set aside on
+/// the commit that would have fired it, `dialog.rule/set-aside` saying it
+/// needs the fold's relation, and `dialog.rule/error` answers it with the
+/// same reason. Writing the document again stores the fold rule again,
+/// and the board is flagged.
+async fn never_fires_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
+    operator: E,
+    here: Branch,
+    there: Branch,
+) -> Result<()> {
+    let flag = "(claim (:p/flag text) :app.p/flag)
+(assert (?b :p/flag \"empty\") (?b :board/name _) (?b :board/score* (count ?n)) (?n = 0))";
+    let flags = "(select (?b :p/flag ?v))";
+    let mut here = Replica::new(operator.clone(), here)?;
+    here.write(SCORES).await?;
+    let rule = fold_rule(&here.analyzer, flag)?;
+    let (induced, needed) = check(&mut here.analyzer.clone(), flag)
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Induce(rule) => Some((rule.this(), rule.needs().join(" "))),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow::anyhow!("{flag} stores an induce"))?;
+    assert!(needed.starts_with("dialog.n.f."), "{needed}");
+    here.write(flag).await?;
+    assert_eq!(here.rows(flags).await?, ["(app.p b:2 flag: \"empty\")"]);
+
+    let mut there = Replica::new(operator, there)?;
+    there.pull(&here).await?;
+    there
+        .write(
+            "(claim (:board/name text) :app.board/name)\n\
+             (claim (:board/score* integer) :app.board/score)\n\
+             (claim (:p/flag text) :app.p/flag)",
+        )
+        .await?;
+    there.write("(assert (b:4 :board/name \"New\"))").await?;
+    let before = ["(app.p b:2 flag: \"empty\")", "(app.p b:4 flag: \"empty\")"];
+    assert_eq!(there.rows(flags).await?, before);
+
+    retracted_as_a_peer(&here.branch, &here.operator, &rule).await?;
+    there.pull(&here).await?;
+    there.write("(assert (b:5 :board/name \"Late\"))").await?;
+    assert_eq!(
+        there.rows(flags).await?,
+        before,
+        "no board is flagged from a missing fold rule"
+    );
+    assert!(
+        there
+            .rows("(select (?b :board/name ?m))")
+            .await?
+            .contains(&"(app.board b:5 name: \"Late\")".to_string()),
+        "the commit lands"
+    );
+    let reported = |rows: Vec<String>| -> Vec<String> {
+        rows.into_iter()
+            .filter(|row| row.contains(&induced.to_string()))
+            .collect()
+    };
+    let aside = reported(
+        there
+            .rows("(select (dialog.rule/set-aside of: ?r is: ?v))")
+            .await?,
+    );
+    assert!(
+        matches!(aside.as_slice(), [row] if row.contains("needs") && row.contains(&needed)),
+        "{aside:?}"
+    );
+    let errors = reported(
+        there
+            .rows("(select (dialog.rule/error of: ?r is: ?v))")
+            .await?,
+    );
+    assert!(
+        matches!(errors.as_slice(), [row] if row.contains("needs:") && row.contains(&needed)),
+        "{errors:?}"
+    );
+
+    there.write(flag).await?;
+    assert_eq!(
+        there.rows(flags).await?,
+        [
+            "(app.p b:2 flag: \"empty\")",
+            "(app.p b:4 flag: \"empty\")",
+            "(app.p b:5 flag: \"empty\")"
+        ],
+        "writing it again repairs it"
+    );
+    assert!(
+        reported(
+            there
+                .rows("(select (dialog.rule/error of: ?r is: ?v))")
+                .await?
+        )
+        .is_empty(),
+        "nothing is reported once the fold rule is back"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_never_fires_from_a_missing_fold_rule_on_a_volatile_branch() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let here = repo.branch("here").open().perform(&operator).await?;
+    let there = repo.branch("there").open().perform(&operator).await?;
+    never_fires_from_a_missing_fold_rule(operator, here, there).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_never_fires_from_a_missing_fold_rule_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, mut branches) =
+        support::filesystem::branches(root.path(), &["here", "there"]).await?;
+    let (Some(there), Some(here)) = (branches.pop(), branches.pop()) else {
+        bail!("two branches");
+    };
+    never_fires_from_a_missing_fold_rule(operator, here, there).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod support {
+    pub mod filesystem;
+}
+
+/// What a premise's `distinct` binds is a set wherever it is read, as
+/// Dialog-DB keeps it: a set value. The concept folding it answers
+/// `#{1 3}`, and so do a concept and a `deduce` copying it, a view
+/// drawing it and a replica that pulls it and only claims the relation,
+/// never having read the definition. A set literal finds it in any
+/// order, the empty set finds a group of none, and a list finds nothing:
+/// a list is not a set.
+async fn shows_a_distinct_as_a_set_everywhere<E: Writer + Pulls + Clone>(
+    operator: E,
+    here: Branch,
+    there: Branch,
+) -> Result<()> {
+    let mut here = Replica::new(operator.clone(), here)?;
+    here.write(SCORES).await?;
+    here.write(
+        "(claim (:p/body {:all any}) :app.p/body)
+(concept (?b :p/body {:all ?s}) (?b :board/name _) (?b :board/score* (distinct ?s)))
+(claim (:p/again {:all any}) :app.p/again)
+(concept (?b :p/again {:all ?a}) (?b :p/body {:all ?a}))
+(claim (:p/copy any) :app.p/copy)
+(deduce (?b :p/copy ?a) (?b :p/body {:all ?a}))
+(claim (:p/page {:html any}) :app.p/page)
+(view/html (?b :p/page ?h) (?b :board/name ?m) (?b :board/score* (distinct ?s))
+  (?h = [:p ?m \" \" ?s]))",
+    )
+    .await?;
+    let bodies = [
+        "(app.p b:1 body: {:all #{1 3}})",
+        "(app.p b:2 body: {:all #{}})",
+        "(app.p b:3 body: {:all #{5}})",
+    ];
+    assert_eq!(here.rows("(select (?b :p/body ?v))").await?, bodies);
+    assert_eq!(
+        here.rows("(select (?b :p/again ?v))").await?,
+        [
+            "(app.p b:1 again: {:all #{1 3}})",
+            "(app.p b:2 again: {:all #{}})",
+            "(app.p b:3 again: {:all #{5}})",
+        ],
+        "a concept copying it"
+    );
+    assert_eq!(
+        here.rows("(select (?b :p/copy ?v))").await?,
+        [
+            "(app.p b:1 copy: #{1 3})",
+            "(app.p b:2 copy: #{})",
+            "(app.p b:3 copy: #{5})",
+        ],
+        "a deduce copying it"
+    );
+    assert_eq!(
+        here.rows("(select (b:1 :p/page ?v))").await?,
+        ["(app.p b:1 page: {:html [:p \"Home\" \" \" #{1 3}]})"],
+        "a view drawing it"
+    );
+    let home = ["(app.p b:1 body: {:all #{1 3}})"];
+    for select in [
+        "(select (?b :p/body {:all #{1 3}}))",
+        "(select (?b :p/body {:all #{3 1}}))",
+    ] {
+        assert_eq!(here.rows(select).await?, home, "{select}");
+    }
+    assert_eq!(
+        here.rows("(select (?b :board/name ?m) (?b :p/body {:all ?a}) (?a = #{3 1}))")
+            .await?,
+        ["(app.board b:1 name: \"Home\")"]
+    );
+    assert_eq!(
+        here.rows("(select (?b :p/body {:all #{}}))").await?,
+        ["(app.p b:2 body: {:all #{}})"]
+    );
+    for select in [
+        "(select (?b :p/body {:all [1 3]}))",
+        "(select (?b :board/name ?m) (?b :p/body {:all ?a}) (?a = [1 3]))",
+        "(select (?b :p/body {:all #{1}}))",
+    ] {
+        assert_eq!(here.rows(select).await?, Vec::<String>::new(), "{select}");
+    }
+
+    let mut there = Replica::new(operator, there)?;
+    there.pull(&here).await?;
+    there
+        .write(
+            "(claim (:board/name text) :app.board/name)\n\
+             (claim (:p/body {:all any}) :app.p/body)",
+        )
+        .await?;
+    assert_eq!(
+        there.rows("(select (?b :p/body ?v))").await?,
+        bodies,
+        "a replica that only claims it"
+    );
+    assert_eq!(
+        there.rows("(select (?b :p/body {:all #{}}))").await?,
+        ["(app.p b:2 body: {:all #{}})"]
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_shows_a_distinct_as_a_set_everywhere_on_a_volatile_branch() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let here = repo.branch("here").open().perform(&operator).await?;
+    let there = repo.branch("there").open().perform(&operator).await?;
+    shows_a_distinct_as_a_set_everywhere(operator, here, there).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_shows_a_distinct_as_a_set_everywhere_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, mut branches) =
+        support::filesystem::branches(root.path(), &["here", "there"]).await?;
+    let (Some(there), Some(here)) = (branches.pop(), branches.pop()) else {
+        bail!("two branches");
+    };
+    shows_a_distinct_as_a_set_everywhere(operator, here, there).await
+}
+
+/// A premise's `distinct` binds what a head's `distinct` gives (C33
+/// item 2): a set, `#{1 3}`, and `#{}` for a group of none. A concept
+/// gathering in its head and one folding in a premise answer alike; a
+/// select reporting the fold answers a set; a `deduce` folding its head
+/// answers a set; and a select kept standing answers sets as each write
+/// moves a group, an emptied group `#{}`.
+#[dialog_common::test]
+async fn it_binds_a_set_where_a_premise_folds_distinct_as_a_head_does() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut replica = Replica::new(operator, branch)?;
+    replica.write(SCORES).await?;
+    replica
+        .write(
+            "(concept (?b :p/head {:all (distinct ?x)}) (?b :board/name _) (?b :board/score* ?x))
+(claim (:p/body {:all any}) :app.p/body)
+(concept (?b :p/body {:all ?s}) (?b :board/name _) (?b :board/score* (distinct ?s)))
+(claim (:p/kept any) :app.p/kept)
+(deduce (?b :p/kept (distinct ?x)) (?b :board/score* ?x))",
+        )
+        .await?;
+    let sets = ["#{1 3}", "#{}", "#{5}"];
+    let head = replica.rows("(select (?b :p/head ?v))").await?;
+    let body = replica.rows("(select (?b :p/body ?v))").await?;
+    for ((head, body), set) in head.iter().zip(&body).zip(sets) {
+        assert!(head.contains(&format!("{{:all {set}}}")), "{head}");
+        assert!(body.contains(&format!("{{:all {set}}}")), "{body}");
+    }
+    assert_eq!((head.len(), body.len()), (3, 3));
+    assert_eq!(
+        replica
+            .rows("(select (?b :board/score* (distinct ?s)) (?b :board/name ?m))")
+            .await?,
+        [
+            "(app.board b:1 score: #{1 3})",
+            "(app.board b:2 score: #{})",
+            "(app.board b:3 score: #{5})"
+        ]
+    );
+    assert_eq!(
+        replica.rows("(select (?b :p/kept ?v))").await?,
+        ["(app.p b:1 kept: #{1 3})", "(app.p b:3 kept: #{5})"]
+    );
+    let live: dialog_notation::live::Live = (&replica.branch).into();
+    let mut standing = live.standing(kept(&replica.analyzer, "(select (?b :p/body ?v))")?)?;
+    let mut answered = Vec::new();
+    assert_eq!(
+        polled(&mut standing, &replica.operator, &mut answered).await?,
+        body
+    );
+    replica.write("(retract (b:3 :board/score* 5))").await?;
+    replica.write("(assert (b:2 :board/score* 4))").await?;
+    assert_eq!(
+        polled(&mut standing, &replica.operator, &mut answered).await?,
+        [
+            "(app.p b:1 body: {:all #{1 3}})",
+            "(app.p b:2 body: {:all #{4}})",
+            "(app.p b:3 body: {:all #{}})"
+        ]
+    );
+    Ok(())
+}
+
+/// Each fold a read cannot make is refused at the check with its own
+/// variant, and nothing of the document is staged (C31 item 7): a fold
+/// in a layer a variable names, `Error::Unsupported`; a fold of a keyed
+/// collection at a key another premise reads, a fold of no subject, and
+/// an aggregator over a constant, `(count 2)`, `Error::Refused`, each
+/// naming what to write.
+#[dialog_common::test]
+fn it_refuses_each_fold_it_cannot_make_and_stages_nothing() -> Result<()> {
+    let base = format!(
+        "{SCORES}
+(claim (:nb/name text) :app.nb/name)
+(claim (:nb/block* {{text entity}}) :app.nb.block)"
+    );
+    type Expected = fn(&Error) -> bool;
+    let cases: [(&str, Expected); 4] = [
+        (
+            "(select (?b :board/name ?m) (?b :board/score* (count ?n) :in ?l))",
+            |error| matches!(error, Error::Unsupported(message) if message.contains("in the layer ?l")),
+        ),
+        (
+            "(select (?n :nb/name ?k) (?n :nb/block* {?k (count ?c)}))",
+            |error| matches!(error, Error::Refused(message) if message.contains("folds the entries at ?k")),
+        ),
+        (
+            "(select (_ :board/score* (count ?n)))",
+            |error| matches!(error, Error::Refused(message) if message.contains("folds the values of no subject")),
+        ),
+        (
+            "(select (?b :board/name ?m) (?b :board/score* (count 2)))",
+            |error| matches!(error, Error::Refused(message) if message.contains("an aggregator in a read binds a variable")),
+        ),
+    ];
+    for (select, expected) in cases {
+        let mut analyzer = Analyzer::new()?;
+        let declared = check(&mut analyzer, &base);
+        if let Some(refused) = declared.refusals().next() {
+            bail!("{}", refused.message);
+        }
+        let checked = check(&mut analyzer, select);
+        let refused = checked
+            .refusals()
+            .find_map(|diagnostic| diagnostic.refusal.clone());
+        assert!(
+            refused.as_ref().is_some_and(expected),
+            "{select}: {refused:?}"
+        );
+        assert!(checked.steps().is_empty(), "nothing staged: {select}");
+    }
+    Ok(())
+}
+
+/// A select kept standing over a concept folding in a premise lets a
+/// group empty by retraction (C31 item 7): the board whose one score is
+/// retracted answers `0`, and another board's row is the row it was.
+async fn empties_a_group_under_subscription<E: Writer>(operator: E, branch: Branch) -> Result<()> {
+    let mut replica = Replica::new(operator, branch)?;
+    replica
+        .write(&format!(
+            "{SCORES}
+(claim (:p/tally {{:n any}}) :app.p/tally)
+(concept (?b :p/tally {{:n ?n}}) (?b :board/name _) (?b :board/score* (count ?n)))"
+        ))
+        .await?;
+    let live: dialog_notation::live::Live = (&replica.branch).into();
+    let mut standing = live.standing(kept(&replica.analyzer, "(select (?b :p/tally ?v))")?)?;
+    let mut answered = Vec::new();
+    assert_eq!(
+        polled(&mut standing, &replica.operator, &mut answered).await?,
+        TALLIES
+    );
+    replica.write("(retract (b:3 :board/score* 5))").await?;
+    assert_eq!(
+        polled(&mut standing, &replica.operator, &mut answered).await?,
+        [TALLIES[0], TALLIES[1], "(app.p b:3 tally: {:n 0})"],
+        "b:3's group is empty, and b:1's row is untouched"
+    );
+    assert_eq!(
+        replica.rows("(select (?b :p/tally ?v))").await?,
+        answered,
+        "as a select asked anew"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_empties_a_group_under_subscription_on_a_volatile_branch() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    empties_a_group_under_subscription(operator, branch).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_empties_a_group_under_subscription_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = support::filesystem::branch(root.path()).await?;
+    empties_a_group_under_subscription(operator, branch).await
+}
+
+/// A concept folding in a premise, stored on the filesystem, answers
+/// after the replica is opened again from its directory, by an analyzer
+/// that only declares the claims, and keeps answering as data moves
+/// (C31 item 7). Native only: the filesystem provider is the native
+/// one, and a peer reads the same concept on both providers in
+/// `it_never_answers_from_a_missing_fold_rule_*`.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_answers_a_premise_fold_after_the_replica_is_opened_again() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let tally = "(claim (:p/tally {:n any}) :app.p/tally)
+(concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+    {
+        let (operator, branch) = store::open(root.path()).await?;
+        let mut replica = Replica::new(operator, branch)?;
+        replica.write(&format!("{SCORES}\n{tally}")).await?;
+        assert_eq!(replica.rows("(select (?b :p/tally ?v))").await?, TALLIES);
+    }
+    let (operator, branch) = store::open(root.path()).await?;
+    let mut replica = Replica::new(operator, branch)?;
+    replica
+        .write(
+            "(claim (:board/name text) :app.board/name)\n\
+             (claim (:board/score* integer) :app.board/score)\n\
+             (claim (:p/tally {:n any}) :app.p/tally)",
+        )
+        .await?;
+    assert_eq!(replica.rows("(select (?b :p/tally ?v))").await?, TALLIES);
+    replica.write("(assert (b:2 :board/score* 4))").await?;
+    assert_eq!(
+        replica.rows("(select (?b :p/tally ?v))").await?,
+        [TALLIES[0], "(app.p b:2 tally: {:n 1})", TALLIES[2]]
+    );
+    Ok(())
+}
+
+/// A replica opened again from its directory with the rule of a fold
+/// taken away by a peer sets the definition reading the fold aside:
+/// Dialog-DB reports the rule skipped, `RuleError::Needs` naming the
+/// fold's relation, and the definition answers nothing. Native only:
+/// the filesystem provider is the native one, and a pulled replica sets
+/// it aside on both providers in `it_never_answers_from_a_missing_fold_rule_*`.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_sets_aside_a_fold_reader_when_opened_again_without_its_rule() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let tally = "(claim (:p/tally {:n any}) :app.p/tally)
+(concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+    let (definition, needed) = {
+        let (operator, branch) = store::open(root.path()).await?;
+        let mut replica = Replica::new(operator, branch)?;
+        replica.write(SCORES).await?;
+        let rule = fold_rule(&replica.analyzer, tally)?;
+        let needing = needing_rule(&replica.analyzer, tally)?;
+        replica.write(tally).await?;
+        assert_eq!(replica.rows("(select (?b :p/tally ?v))").await?, TALLIES);
+        retracted_as_a_peer(&replica.branch, &replica.operator, &rule).await?;
+        needing
+    };
+    let (operator, branch) = store::open(root.path()).await?;
+    let mut replica = Replica::new(operator, branch)?;
+    replica
+        .write(
+            "(claim (:board/name text) :app.board/name)\n\
+             (claim (:board/score* integer) :app.board/score)\n\
+             (claim (:p/tally {:n any}) :app.p/tally)",
+        )
+        .await?;
+    let query = kept(&replica.analyzer, "(select (?b :p/tally ?v))")?;
+    let mut layer = replica.branch.query();
+    for rule in query.rules().iter() {
+        layer = layer.with(rule.clone());
+    }
+    let (rows, report) = layer
+        .select(query.select.clone())
+        .perform(&replica.operator)
+        .try_report()
+        .await?;
+    assert!(rows.is_empty(), "no count is answered: {rows:?}");
+    let entries = report.entries();
+    assert!(
+        entries.iter().any(|entry| matches!(
+            entry,
+            dialog_repository::Entry::RuleSkipped {
+                rule,
+                reason: dialog_repository::RuleError::Needs { relation },
+                ..
+            } if *rule == definition && *relation == needed
+        )),
+        "{entries:?}"
+    );
+    assert_eq!(
+        replica.rows("(select (?b :board/name ?m))").await?.len(),
+        3,
+        "other reads answer as before"
+    );
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../examples/layered_todo/store.rs"]
+mod store;
+
+/// The rule a peer stored for a fold, its body replaced by bytes that
+/// are no rule (a malformed generated rule), is set aside on the replica
+/// that pulls it (C31 item 7): the replica opens, other reads answer as
+/// before, the definition reading the fold answers nothing and is
+/// reported left out as needing the fold's relation, and `dialog.rule/error`
+/// answers the malformed rule.
+async fn sets_aside_a_malformed_fold_rule<E: Writer + Pulls + Clone>(
+    operator: E,
+    here: Branch,
+    there: Branch,
+) -> Result<()> {
+    use dialog_notation::store::Read as _;
+    use dialog_query::Term;
+    let tally = "(claim (:p/tally {:n any}) :app.p/tally)
+(concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+    let mut here = Replica::new(operator.clone(), here)?;
+    here.write(SCORES).await?;
+    let rule = fold_rule(&here.analyzer, tally)?;
+    let (definition, needed) = needing_rule(&here.analyzer, tally)?;
+    here.write(tally).await?;
+    // The rule's body, replaced as a peer's data arrives.
+    let query = dialog_query::attribute::query::all::AttributeQueryAll::new(
+        Term::var("the"),
+        Term::from(rule.clone()),
+        Term::var("is"),
+        Term::var("cause"),
+    );
+    let stored = here.branch.read(query, &[], &here.operator).await?;
+    let sources: Vec<_> = stored
+        .rows
+        .into_iter()
+        .filter(|claim| claim.the().to_string() == "dialog.rule/source")
+        .collect();
+    assert!(!sources.is_empty(), "the fold rule has a body");
+    // Landed as a pull lands what another replica wrote: a transaction
+    // of this release refuses a body that is no rule.
+    let mut changes = dialog_corpus::Changes::new();
+    {
+        use dialog_corpus::Statement as _;
+        for claim in sources {
+            dialog_query::AttributeStatement {
+                the: claim.the.clone(),
+                of: claim.of.clone(),
+                is: claim.is.clone(),
+                cardinality: Some(dialog_query::Cardinality::Many),
+            }
+            .retract(&mut changes);
+            dialog_query::AttributeStatement {
+                the: claim.the.clone(),
+                of: claim.of.clone(),
+                is: dialog_corpus::Value::Bytes(b"no rule".to_vec()),
+                cardinality: Some(dialog_query::Cardinality::Many),
+            }
+            .assert(&mut changes);
+        }
+    }
+    dialog_repository::arrive(&here.branch, &here.operator, changes).await?;
+    here.branch.refresh(&here.operator).await?;
+
+    let mut there = Replica::new(operator, there)?;
+    there.pull(&here).await?;
+    there
+        .write(
+            "(claim (:board/name text) :app.board/name)\n\
+             (claim (:board/score* integer) :app.board/score)\n\
+             (claim (:p/tally {:n any}) :app.p/tally)",
+        )
+        .await?;
+    assert_eq!(
+        there.rows("(select (?b :board/name ?m))").await?,
+        [
+            "(app.board b:1 name: \"Home\")",
+            "(app.board b:2 name: \"Away\")",
+            "(app.board b:3 name: \"Solo\")"
+        ],
+        "the replica opens and other reads answer"
+    );
+    let select = "(select (?b :p/tally ?v))";
+    let (rows, left) = left_out_of(&there.branch, &there.analyzer, &there.operator, select).await?;
+    assert!(rows.is_empty(), "{rows:?}");
+    assert!(needs_left_out(&left, &definition, &needed), "{left:?}");
+    let errors = there
+        .rows("(select (dialog.rule/error of: ?r is: ?v))")
+        .await?;
+    assert!(
+        errors.iter().any(|row| row.contains(&rule.to_string())),
+        "the malformed rule is reported: {errors:?}"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_sets_aside_a_malformed_fold_rule_on_a_volatile_branch() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let here = repo.branch("here").open().perform(&operator).await?;
+    let there = repo.branch("there").open().perform(&operator).await?;
+    sets_aside_a_malformed_fold_rule(operator, here, there).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_sets_aside_a_malformed_fold_rule_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, mut branches) =
+        support::filesystem::branches(root.path(), &["here", "there"]).await?;
+    let (Some(there), Some(here)) = (branches.pop(), branches.pop()) else {
+        bail!("two branches");
+    };
+    sets_aside_a_malformed_fold_rule(operator, here, there).await
+}
+
+/// A document reading no fold pays for none (C31 item 8): a select lays
+/// no rule, and the rules it is asked with are its own report rule,
+/// borrowed, not copied.
+#[dialog_common::test]
+fn it_borrows_the_rules_of_a_select_where_nothing_folds() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    let checked = check(
+        &mut analyzer,
+        &format!("{SCORES}\n(select (?b :board/name ?m) (?b :board/score* ?s))"),
+    );
+    if let Some(refused) = checked.refusals().next() {
+        bail!("{}", refused.message);
+    }
+    let query = checked
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Query(query) => Some(query),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow::anyhow!("a select"))?;
+    assert!(query.laid.is_empty());
+    assert!(matches!(query.rules(), std::borrow::Cow::Borrowed(_)));
+    Ok(())
+}

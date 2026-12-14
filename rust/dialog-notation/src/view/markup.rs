@@ -211,17 +211,6 @@ fn node(tree: &Syntax, policy: Option<&dyn Policy>) -> Result<Node, Error> {
                 Some((Syntax::Map(entries), children)) => (entries.as_slice(), children),
                 _ => (&[][..], rest),
             };
-            // A map that names a view is how a view was nested by
-            // reference, `[:ul {:view :row :of ?t}]`.
-            if map
-                .iter()
-                .any(|(key, _)| matches!(key, Syntax::Reference(name) if name == "view"))
-            {
-                return Err(refused(format!(
-                    "{tree}: a view nested by reference is a query collected, `(todo/row _ is: \
-                     (distinct ?rows))`, its variable put where it stands"
-                )));
-            }
             // `...` among an element's children before what is no spread
             // of rows, `[:ul ... ?rows]`: a spread of rows is read before
             // the template is, so one left here spreads nothing a page
@@ -261,19 +250,6 @@ fn node(tree: &Syntax, policy: Option<&dyn Policy>) -> Result<Node, Error> {
                 }
             }
             Node::Element(element)
-        }
-        Syntax::Map(_) => {
-            return Err(refused(format!(
-                "{tree} in a template: a view nested by reference is a query collected, \
-                 `(todo/row _ is: (distinct ?rows))`, its variable put where it stands"
-            )));
-        }
-        Syntax::Application(..) if tree.applies() == Some("view") => {
-            return Err(refused(format!(
-                "{tree} in a template: a view is a query whose answer is markup, and one in a \
-                 template is that query collected, `(todo/chip ?t is: (distinct ?chips))`, its \
-                 variable put where it stands"
-            )));
         }
         Syntax::Application(..)
             if matches!(

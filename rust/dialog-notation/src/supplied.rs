@@ -318,6 +318,7 @@ fn word(error: &Error) -> &'static str {
         Error::Unkeyed(..) => "unkeyed",
         Error::Unpositioned(..) => "unpositioned",
         Error::Unfolded(..) => "unfolded",
+        Error::Twofold(..) => "twofold",
         Error::Unsupported(_) => "unsupported",
         Error::Reserved(_) => "reserved",
         Error::Clash(..) => "clash",

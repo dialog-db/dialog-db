@@ -915,8 +915,10 @@ subscription's edits, after every change, every fixture) growing with it.
    Built last: `Markup`, `:html/render`, `Watched::poll` with its
    `Maintainer` and `Patch`, `Plan`, `Step::View`, `Answer::Rendered` and
    `Live::watch_plan` are deleted, so a view has one rendering path; the
-   legacy query-view spelling is refused, `Error::Retired`, naming the
-   `view` form; a handler in markup no view holds is refused,
+   legacy query-view spelling was refused, `Error::Retired`, naming the
+   `view` form (since `query` and plain `view` were removed it fails as
+   any form nothing defines does, and `Error::Retired` is gone); a
+   handler in markup no view holds is refused,
    `Error::Handler`. Not built in this stage: counts beside rows (§3.6)
    and implicit repetition of a cardinality-many field (§3, on hold).
 6. **Recursion** (§3.7): adjacency, or a recursive call per node, as the

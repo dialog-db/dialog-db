@@ -430,7 +430,7 @@ async fn sends_into_the_primary_through_a_stack<E: Writer>(
         .form()
         .to_string();
     assert!(
-        written.contains("(:channel claim/many {:the :xyz.chat/post"),
+        written.contains("(:channel claim/one {:the :xyz.chat/post"),
         "{written}"
     );
 

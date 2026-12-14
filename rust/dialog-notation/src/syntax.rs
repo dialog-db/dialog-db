@@ -508,7 +508,6 @@ pub const FORMS: [&str; 31] = [
     "once",
     "this",
     "when",
-    "view",
     "expand",
     "syntax",
     "warning",

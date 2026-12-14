@@ -71,6 +71,37 @@ pub(crate) fn closed(
         }
         consumed[at] = true;
     }
+    // A variable bound to a list written out that holds a variable tied
+    // to it, `(?h = [:h1 ?t])` beside `(?h = ?t)`, would be a list
+    // holding itself, which no value is: it is bound twice.
+    for premise in body {
+        let Some((Syntax::Variable(bound), "=", list @ Syntax::Tuple(_))) =
+            crate::phase::formula_parts(premise)
+        else {
+            continue;
+        };
+        let mut held = Vec::new();
+        list.variables(&mut held);
+        if !held
+            .iter()
+            .any(|name| name != bound && classes.tied(name, bound))
+        {
+            continue;
+        }
+        let tying = body.iter().zip(&consumed).find_map(|(other, consumed)| {
+            let (Syntax::Variable(a), Syntax::Variable(b)) = equated(other)? else {
+                return None;
+            };
+            (*consumed && classes.tied(a, bound) && classes.tied(b, bound)).then_some(other)
+        });
+        if let Some(tying) = tying {
+            return Err(Error::BoundTwice(
+                bound.clone(),
+                premise.to_string(),
+                tying.to_string(),
+            ));
+        }
+    }
     // What each tied variable becomes.
     let mut becomes: BTreeMap<String, Syntax> = BTreeMap::new();
     for (root, members) in classes.members(&order) {
@@ -287,6 +318,12 @@ impl Classes {
                 Ok(())
             }
         }
+    }
+
+    /// Whether `a` and `b` are tied, one class: a variable no equality
+    /// names is in none.
+    fn tied(&mut self, a: &str, b: &str) -> bool {
+        self.parent.contains_key(a) && self.parent.contains_key(b) && self.root(a) == self.root(b)
     }
 
     fn constant(&self, root: &str) -> Option<&Syntax> {

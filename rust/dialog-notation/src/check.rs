@@ -231,7 +231,7 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
             && let rules = installed(steps)
             && !rules.is_empty()
         {
-            stored.push((tree.clone(), rules));
+            stored.push((*origin, tree.clone(), rules));
         }
         analyzed.push(tree);
         match compiled {
@@ -252,6 +252,12 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
             }
         }
     }
+    let laid = lay_folds(&mut steps, &mut forms, trial.folded());
+    stored.retain(|(origin, _, rules)| {
+        !rules
+            .iter()
+            .any(|rule| laid.contains(&(*origin, rule.clone())))
+    });
     for (origin, error) in clashes(steps.iter().zip(forms.iter().copied()), &trees) {
         checked.diagnostics.push(Diagnostic::refused(
             trees.get(origin).cloned(),
@@ -264,7 +270,7 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
         spell(diagnostic, &names(&analysis.analyzed));
     }
     if checked.refusals().next().is_none() {
-        for (tree, rules) in stored {
+        for (_, tree, rules) in stored {
             trial.keep_stored(&tree, rules);
         }
         unruled(&steps, &mut trial);
@@ -275,6 +281,83 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
         *analyzer = trial;
     }
     checked
+}
+
+/// Lay the rules of the folds a select or a write with premises reads
+/// (`crate::phase::fold`) over its read alone: each is a rule `steps`
+/// would install, of the form, by `forms`, that asks or writes, and is
+/// moved into the query's [`laid`](crate::Query::laid). A select stores
+/// nothing. Every form reading a fold is given its rule
+/// (`Expander::check`), so a rule a definition stores and a select lays
+/// is stored by the one and laid by the other, in either order; one two
+/// definitions store is installed once. Answers each rule moved or
+/// dropped, by the form it was of.
+fn lay_folds(
+    steps: &mut Vec<Step>,
+    forms: &mut Vec<usize>,
+    folded: &BTreeMap<String, (String, String)>,
+) -> BTreeSet<(usize, dialog_corpus::Entity)> {
+    let mut entities = BTreeSet::new();
+    // What a select reports of a fold, where the analyzer has met one.
+    if !folded.is_empty() {
+        for step in steps.iter_mut() {
+            if let Step::Query(query) = step {
+                query.answer_folds(folded);
+            }
+        }
+    }
+    let asking: BTreeSet<usize> = steps
+        .iter()
+        .zip(forms.iter())
+        .filter(|(step, _)| matches!(step, Step::Query(_) | Step::Write(_)))
+        .map(|(_, origin)| *origin)
+        .collect();
+    // A document whose forms that ask install no rule, and that installs
+    // no rule twice, the document of nearly every check, moves nothing.
+    let mut seen = BTreeSet::new();
+    let moves = steps
+        .iter()
+        .zip(forms.iter())
+        .any(|(step, origin)| match step {
+            Step::Deduce(rule) => asking.contains(origin) || !seen.insert(rule.this()),
+            _ => false,
+        });
+    if !moves {
+        return entities;
+    }
+    let mut moved: BTreeMap<usize, Vec<dialog_query::DeductiveRule>> = BTreeMap::new();
+    let mut installing: BTreeSet<dialog_corpus::Entity> = BTreeSet::new();
+    let mut kept_steps = Vec::with_capacity(steps.len());
+    let mut kept_forms = Vec::with_capacity(forms.len());
+    for (step, origin) in std::mem::take(steps).into_iter().zip(std::mem::take(forms)) {
+        match step {
+            Step::Deduce(rule) if asking.contains(&origin) => {
+                entities.insert((origin, rule.this()));
+                moved.entry(origin).or_default().push(*rule);
+            }
+            // A rule two forms store is installed once.
+            Step::Deduce(rule) if !installing.insert(rule.this()) => {
+                entities.insert((origin, rule.this()));
+            }
+            step => {
+                kept_steps.push(step);
+                kept_forms.push(origin);
+            }
+        }
+    }
+    for (step, origin) in kept_steps.iter_mut().zip(&kept_forms) {
+        let Some(rules) = moved.get(origin) else {
+            continue;
+        };
+        match step {
+            Step::Query(query) => query.laid.extend(rules.iter().cloned()),
+            Step::Write(write) => write.query.laid.extend(rules.iter().cloned()),
+            _ => {}
+        }
+    }
+    *steps = kept_steps;
+    *forms = kept_forms;
+    entities
 }
 
 /// The entities of the rules `steps` install on a branch.
@@ -507,11 +590,29 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
             }
         }
     }
+    // A form that asks lays the rules of its folds over its read alone
+    // (`lay_folds`): nothing of it is kept on the branch.
+    let asking: BTreeSet<usize> = compiled
+        .iter()
+        .filter(|(_, _, steps)| {
+            steps
+                .iter()
+                .any(|step| matches!(step, Step::Query(_) | Step::Write(_)))
+        })
+        .map(|(origin, _, _)| *origin)
+        .collect();
     for (origin, tree, steps) in &compiled {
         if refused.contains(origin) {
             continue;
         }
-        let rules = installed(steps);
+        let rules: Vec<_> = steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::Deduce(rule) if !asking.contains(origin) => Some(rule.this()),
+                Step::Induce(rule) => Some(rule.this()),
+                _ => None,
+            })
+            .collect();
         if !rules.is_empty() {
             analyzer.keep_stored(tree, rules);
         }
@@ -559,6 +660,11 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
             .extend(std::iter::repeat_n(origin, steps.len()));
         checked.steps.extend(steps);
     }
+    lay_folds(
+        &mut checked.steps,
+        &mut checked.step_forms,
+        analyzer.folded(),
+    );
     checked.repeats = analysis
         .repeats
         .iter()
@@ -951,6 +1057,7 @@ mod tests {
             Error::Unkeyed(..) => "unkeyed",
             Error::Unpositioned(..) => "unpositioned",
             Error::Unfolded(..) => "unfolded",
+            Error::Twofold(..) => "twofold",
             Error::Unsupported(_) => "unsupported",
             Error::Reserved(_) => "reserved",
             Error::Clash(..) => "clash",

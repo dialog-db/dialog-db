@@ -10,7 +10,7 @@
 //!
 //! | written | expands to | rule |
 //! |---|---|---|
-//! | `(command (:todo/create {field type…}) {:the attribute})`, or the attribute bare, `(command (:todo/create {…}) attribute)`, or the layer ending the head, `(command (:todo/create {…} :in layer) attribute)` | `(claim (:todo/create {…}) {:the attribute :cardinality :many :in :channel})`, the layer the head says in place of `:channel` | `command` |
+//! | `(command (:todo/create {field type…}) {:the attribute})`, or the attribute bare, `(command (:todo/create {…}) attribute)`, or the layer ending the head, `(command (:todo/create {…} :in layer) attribute)` | `(claim (:todo/create {…} :in :channel) {:the attribute})`, the layer the head says in place of `:channel` | `command` |
 //! | a fact on its own, `(item:1 :grocery/done false)` | `(assert fact)` | `fact` |
 //! | `(assert head attribute… premise…)` | `(induce {:when #{premise…} :assert #{head} attribute…})` | `assert` |
 //! | `(retract head attribute… premise…)` | `(induce {:when #{premise…} :retract #{head} …})` | `retract` |
@@ -22,7 +22,7 @@
 //! | `(concept head attribute… premise…)` | `(deduce {… :name relation})`, and the claim of a relation written in full | `concept` |
 //! | `(view/html head attribute… premise…)` | `(concept head attribute… premise…)`, its markup in its head and each handler in it the event a page posts, checked as a page reads them: a built-in macro, not a rule about syntax ([`builtin`], `phase/view.rs`) | `view/html` |
 //! | `(rule fact premise…)`, `(rule (assert fact) …)`, `(rule (retract fact) …)` | `(deduce …)`, `(induce …)` | `rule` |
-//! | a send, `(:todo/create {…})`, among the heads | the fact of its invocation, `(?invocation :todo/create {…})`, and `({:relation :todo/create :payload {…}} entity/from ?invocation)` among the premises | `send` |
+//! | a send, a fact of any claim written with no subject, `(:todo/create {…})` or `(:note/text "x")`, among the heads | the fact of its invocation, `(?invocation :todo/create {…})`, and `({:relation :todo/create :payload {…}} entity/from ?invocation)` among the premises | `send` |
 //! | `(unless premise…)` among the premises | the premises in `:unless` | `unless` |
 //! | `(?a != ?b)` among the premises | `(?a = ?b)` in `:unless`: the engine has no "not equal" | `unequal` |
 //!
@@ -760,8 +760,7 @@ fn locate(core: &mut Core, written: &Syntax, read: &Syntax) {
 /// [`crate::syntax::FORMS`]), `option`, a constraint (`=`, `<`, …), an
 /// elector or an aggregator (`max`, `count`, `distinct`, …), or a formula
 /// the notation computes. The prelude's rules' words are refused beside
-/// these, by [`Rules::with_macro`]. `view`, which the notation no longer
-/// defines, is not among them.
+/// these, by [`Rules::with_macro`].
 fn notation_word(word: &str) -> bool {
     let primitive = crate::primitive::PICKS
         .iter()
@@ -772,9 +771,7 @@ fn notation_word(word: &str) -> bool {
         .chain(formula::FORMULAS.iter())
         .chain(["option", crate::primitive::RETIRED].iter())
         .any(|known| *known == word);
-    primitive
-        || (word != "view" && crate::syntax::FORMS.contains(&word))
-        || super::formula_name(word)
+    primitive || crate::syntax::FORMS.contains(&word) || super::formula_name(word)
 }
 
 impl Rules {

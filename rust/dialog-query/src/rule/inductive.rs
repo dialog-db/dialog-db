@@ -136,6 +136,21 @@ impl InductiveRule {
         self.conclusion().apply(parameters)
     }
 
+    /// This rule needing each relation `needs` names derived, as
+    /// [`DeductiveRule::needing`](crate::DeductiveRule::needing) says.
+    pub fn needing(self, needs: Vec<String>) -> Result<Self, TypeError> {
+        match self.analysis.needing(needs)? {
+            None => Ok(self),
+            Some(analysis) => Ok(InductiveRule { analysis }),
+        }
+    }
+
+    /// The relations this rule needs derived, sorted: none for nearly
+    /// every rule.
+    pub fn needs(&self) -> &[String] {
+        self.analysis.needs()
+    }
+
     /// The rule's canonical spelling, taken as it compiled: an inductive
     /// rule is always one its writer compiles.
     fn spelling(&self) -> &Arc<Identity> {
@@ -156,9 +171,13 @@ impl InductiveRule {
     /// The rule's identity, from its canonical spelling.
     fn identity(&self) -> Entity {
         let identity = self.spelling();
-        let reference =
-            reference::writes_rule("induce", self.canonical_writes(), &identity.premises)
-                .expect(SPELLED);
+        let reference = reference::writes_rule(
+            "induce",
+            self.canonical_writes(),
+            &identity.premises,
+            &identity.needs,
+        )
+        .expect(SPELLED);
         identity::entity("rule:", reference)
     }
 
@@ -180,6 +199,7 @@ impl InductiveRule {
             RuleKind::Inductive,
             self.canonical_writes(),
             &spelling.premises,
+            &spelling.needs,
         );
         body::encode_writes(&body).expect(SPELLED)
     }

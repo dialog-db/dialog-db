@@ -335,6 +335,7 @@ impl Error {
             Error::Unkeyed(a, label) => Error::Unkeyed(say(&a), label),
             Error::Unpositioned(a, key) => Error::Unpositioned(say(&a), say(&key)),
             Error::Unfolded(a) => Error::Unfolded(say(&a)),
+            Error::Twofold(a, b) => Error::Twofold(say(&a), say(&b)),
             Error::Unsupported(a) => Error::Unsupported(say(&a)),
             Error::Inert(a) => Error::Inert(say(&a)),
             Error::Builtin(word, why) => Error::Builtin(word, say(&why)),
@@ -485,13 +486,13 @@ pub enum Error {
     /// A handler built for a row that is not the command its rule built,
     /// the handler given as written: its entity is not the one its
     /// payload derives, or it writes into a layer other than `:channel`
-    /// or through a selector other than `claim/many`. A handler changed
+    /// or through a selector other than `claim/one`. A handler changed
     /// after the rule built it is not sent under an entity, or into a
     /// layer, of the changer's choosing.
     #[error(
         "{0} is a send whose entity is not the one its relation and payload derive, or that is \
          no command: a send's entity is derived, `(:relation {{…}})`, and it writes into \
-         `:channel` through `claim/many`"
+         `:channel` through `claim/one`"
     )]
     Forged(String),
     /// A deduction whose head concludes a fact of a command's attribute,
@@ -505,15 +506,14 @@ pub enum Error {
          it for as long as its premises hold"
     )]
     Concluded(String),
-    /// A fact written with no entity, the fact given as written: of a
-    /// relation that is no command, or a send where a rule retracts. A
-    /// send writes; a rule reads a command as a fact of its invocation,
-    /// and may leave the invocation out.
+    /// A fact written with no entity, the fact given as written: a send
+    /// where a rule retracts. A send writes; a rule reads a fact as a
+    /// fact of its subject, and may leave the subject out.
     #[error(
         "{0} names no entity: a fact names the entity it is of, `(?e :relation value)`; a send, \
-         `(:relation {{…}})`, is written where a rule writes, in a handler or as data, and a \
-         rule reads a command as a fact of its invocation, `(?invocation :relation {{…}})`, or \
-         of any, `(:relation {{…}})`"
+         `(:relation value)`, is written where a rule writes, in a handler or as data, the fact \
+         of the entity its relation and value derive, and a rule reads a fact of its subject, \
+         `(?e :relation value)`, or of any, `(:relation value)`"
     )]
     Subjectless(String),
     /// Two rules say different things about a form.
@@ -564,6 +564,15 @@ pub enum Error {
          a sum or a mean is a formula over what a field holds"
     )]
     Unfolded(String),
+    /// One variable bound by aggregators in two reads, `(?b :board/score*
+    /// (count ?n))` and `(?b :board/tag* (count ?n))`: what an aggregator
+    /// folds is the one read it stands in.
+    #[error(
+        "{1} folds into a variable {0} folds into too: an aggregator folds the one read it \
+         stands in, so give each its own, `(count ?n)` and `(count ?m)`, and compare them, \
+         `(?n = ?m)`"
+    )]
+    Twofold(String, String),
     /// A primitive form has no counterpart in Dialog-DB yet.
     #[error("not supported yet: {0}")]
     Unsupported(String),
@@ -798,7 +807,9 @@ pub enum Error {
     Builtin(String, String),
     /// A head field bound by more than one `=` among a concept's
     /// premises, one of them to a list written out, `(?h = [:h1 …]) (?h
-    /// = [:h2 …])`: the variable and the first two bindings as written.
+    /// = [:h2 …])`, or bound to a list and equated to a variable the
+    /// list holds, `(?h = [:h1 ?t]) (?h = ?t)`, which would make a list
+    /// hold itself: the variable and the first two bindings as written.
     /// A field of a head holds one value, and the list is put wherever
     /// the variable is written ([`Error::Unsubstituted`]), so which one
     /// it holds would depend on the order they are written in.

@@ -582,7 +582,9 @@ impl Value {
             Value::Symbol(_) => ValueDataType::Symbol,
             Value::Composite(composite) => match composite.kind() {
                 CompositeKind::Map => ValueDataType::Map,
-                CompositeKind::List => ValueDataType::List,
+                // A set is typed as the list it is kept as, in its members'
+                // order, each once.
+                CompositeKind::List | CompositeKind::Set => ValueDataType::List,
             },
         }
     }
@@ -1548,7 +1550,8 @@ pub enum ValueDataType {
     /// A record, the sub-band of the map whose every key is an attribute:
     /// `composite:record`. Types a slot, never a key.
     CompositeRecord = 24,
-    /// A list: `composite:list`. Types a slot, never a key.
+    /// A list: `composite:list`, and a set, a list kept in its members'
+    /// order, each once. Types a slot, never a key.
     List = 25,
 }
 
@@ -1823,7 +1826,7 @@ impl ValueDataType {
         match self {
             ValueDataType::Map => composite.is_map(),
             ValueDataType::CompositeRecord => composite.is_record(),
-            ValueDataType::List => composite.is_list(),
+            ValueDataType::List => composite.is_list() || composite.is_set(),
             _ => true,
         }
     }

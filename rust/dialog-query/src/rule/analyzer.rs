@@ -27,7 +27,7 @@
 //! [`DeductiveRule::apply`](crate::DeductiveRule), which binds
 //! concrete values into the head.
 
-use crate::attribute::The;
+use crate::attribute::{Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::constraint::Constraint;
 use crate::corpus::Type as ValueType;
@@ -248,6 +248,50 @@ pub struct Authored {
 }
 
 impl AnalyzedRule {
+    /// The relations this rule needs derived (see
+    /// [`DeductiveRule::needing`](crate::DeductiveRule::needing)): none
+    /// for a rule the engine writes for itself.
+    pub(crate) fn needs(&self) -> &[String] {
+        self.canonical
+            .as_ref()
+            .map(|identity| identity.needs.as_slice())
+            .unwrap_or_default()
+    }
+
+    /// This analysis with its rule needing each relation `needs` names
+    /// derived, sorted and each once; `None` when it needs just those
+    /// already. Each is a relation's name, `domain/name`, and only a rule
+    /// its writer compiles, whose head is a set of writes, needs any.
+    pub(crate) fn needing(&self, mut needs: Vec<String>) -> Result<Option<Self>, TypeError> {
+        needs.sort();
+        needs.dedup();
+        if needs.as_slice() == self.needs() {
+            return Ok(None);
+        }
+        for need in &needs {
+            need.parse::<Relation>()
+                .map_err(|_| TypeError::InvalidAttributeSyntax {
+                    actual: need.clone(),
+                })?;
+        }
+        let Some(identity) = self
+            .canonical
+            .as_ref()
+            .filter(|identity| identity.writes.is_some())
+        else {
+            return Err(TypeError::TypeInference {
+                reason: "only a rule whose head is a set of writes needs a relation derived"
+                    .to_string(),
+            });
+        };
+        let mut analysis = self.clone();
+        analysis.canonical = Some(Arc::new(Identity {
+            needs,
+            ..(**identity).clone()
+        }));
+        Ok(Some(analysis))
+    }
+
     /// Build a partial, *unanalyzed* rule for display only, used to
     /// embed an in-progress rule in a compile error. Carries the
     /// conclusion and premises but an empty type env and graph; such a
