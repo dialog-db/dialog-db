@@ -4367,6 +4367,12 @@ async fn it_refuses_the_writes_into_dialog_that_dialog_db_refuses() -> Result<()
             engine,
             "{attribute}: {refusals:?} against {committed:?}"
         );
+        // A durable layer's pointer is the stack's to move: no
+        // application and no rule writes `dialog.branch/…` (R-H1).
+        assert!(
+            domain != "dialog.branch" || engine,
+            "{attribute} is the stack's own: {committed:?}"
+        );
         if engine {
             assert_eq!(refusals.len(), 1, "{attribute}: {refusals:?}");
             assert!(

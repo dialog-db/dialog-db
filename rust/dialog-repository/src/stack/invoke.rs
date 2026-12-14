@@ -85,6 +85,10 @@ pub struct Invocation {
     changes: Changes,
     sent: Changes,
     body: Option<Body>,
+    /// The pointer facts of durable layers the dispatch writes into the
+    /// primary as machinery (see [`Stack::repointing`]): what a sync's
+    /// merge names. Empty for any dispatch an embedder makes.
+    pointers: Changes,
 }
 
 /// One run of a [`Stack::transact`] body: what it reads the stack
@@ -204,6 +208,18 @@ impl Stack {
             changes: Changes::new(),
             sent: Changes::new(),
             body: None,
+            pointers: Changes::new(),
+        }
+    }
+
+    /// A dispatch writing `pointers`, the pointer facts of durable
+    /// layers, into the primary as machinery: what a sync's merge of a
+    /// layer two replicas moved names, past the commit's refusal of a
+    /// `dialog.` relation an application or a rule writes.
+    pub(crate) fn pointing(&self, pointers: Changes) -> Invocation {
+        Invocation {
+            pointers,
+            ..self.invocation()
         }
     }
 
@@ -306,6 +322,7 @@ impl Invocation {
             changes,
             sent,
             body,
+            pointers,
         } = self;
         let channels = stack.channels();
         let taken: Vec<(Channel, Changes)> = channels
@@ -328,6 +345,7 @@ impl Invocation {
             &changes,
             &transients,
             &received,
+            &pointers,
             env,
         ))
         .await;
@@ -450,6 +468,7 @@ async fn publish<Env: StackEnv>(
     changes: &Changes,
     transients: &Changes,
     received: &Changes,
+    pointers: &Changes,
     env: &Env,
 ) -> Result<InvocationReport, CommitError> {
     let mut reruns = 0;
@@ -462,7 +481,7 @@ async fn publish<Env: StackEnv>(
         // reads that head or a later one, and either way the publish
         // compares against the pinned one, so a write computed from a
         // read never lands on a head the read did not see.
-        let transaction = stack.receiving(received.clone());
+        let transaction = stack.repointing(received.clone(), pointers.clone());
         let mut changes = changes.clone();
         let mut transients = transients.clone();
         if let Some(body) = body {

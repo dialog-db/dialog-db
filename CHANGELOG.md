@@ -14,6 +14,25 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: only the stack moves a durable layer's pointer; a pointer naming a tree a replica cannot read sets the layer aside
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` §2 L0 ("What a rule's firing can meet", "A pointer a replica cannot read") and §6 (calls table, 2026-12-14).
+
+A durable layer `memory:<name>` stands where the primary's `dialog.branch/revision` and `dialog.branch/tree` facts of its entity point it. Those two attributes were exempt from the reserved `dialog.` namespace, so an application's commit or a rule could write them. Through a stack a rule writing them failed every commit ("the tree … holds no record of the revision …"); on a branch with no stack it landed a pointer after which `Branch::stack` could not open. The exemption is gone: the stack writes the pointers itself, as machinery past the commit gate, and nothing an application or a rule writes may name them. A peer can still sync the two facts as plain data, so the read side tolerates them: a pointer whose revision or tree this replica cannot read sets that layer aside, and the stack opens with every other layer answering.
+
+What this changes for you:
+
+- A commit staging `dialog.branch/revision` or `dialog.branch/tree` (asserted or retracted, `placement::Pointer` among them) is refused with `CommitError::Fact(DialogCorpusError::ReservedRelation)`, and writes nothing. A sync's merge, and a write into a durable layer, still move its pointer.
+- A rule this replica writes whose head names either attribute into the primary is refused at the commit writing it, `ReservedRelation`; a peer's such rule is set aside per match and reported under `dialog.rule/set-aside`. The notation's check refuses the write too ("`dialog.branch/tree` is Dialog-DB's own").
+- `dialog_corpus::tree::is_reserved` returns `true` for `dialog.branch/revision` and `dialog.branch/tree`.
+- A stack whose primary points a durable layer at a revision or a tree it cannot read opens; the layer is listed by `Stack::set_aside` (a `SetAsideLayer` whose reason says it cannot read the tree), reads nothing, a write staged into it is refused with `CommitError::UnboundLayer`, and what a rule derives into it is set aside. A sync's merge skips such a claim and leaves it standing.
+
+Why: layers are written under the `dialog.` namespace, which nothing an application or a rule writes may name, so rules cannot move pointers; and data a peer wrote must not stop a replica opening (`.claude/rules/design-principles.md`).
+
+#### Compatibility and migration
+
+- Nothing stored changes, and nothing is rewritten. Pointers the stack wrote before stay as they are and read as before. A pointer an application or a rule wrote earlier that names a tree this replica can read is used as before; one naming a tree it cannot read now sets the layer aside where the stack failed to open. A stored rule whose head writes a pointer stays stored and its firings are set aside. An older release reads what this one writes; it would still accept an application's pointer write.
+
 ### A synced rule typing a relation otherwise than the rule standing before it is set aside
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` §6 (calls table, 2026-12-13, coordinator, to confirm).

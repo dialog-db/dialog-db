@@ -418,10 +418,16 @@ impl Layout {
             })
             .collect();
         let kept = layers.iter().all(|layer| held.layers().contains(layer));
+        let aside = pinned
+            .aside
+            .into_iter()
+            .filter(|aside| layers.contains(&aside.layer))
+            .collect();
         let durables = Durables::new(&self.primary, layers, &self.profile).carrying(&held);
         durables.set(Pinned {
             at: if kept { pinned.at } else { None },
             revisions,
+            aside,
         });
         *held = Arc::new(durables);
     }

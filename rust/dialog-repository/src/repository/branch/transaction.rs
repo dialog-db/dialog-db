@@ -151,6 +151,12 @@ pub(crate) struct StackContext {
     /// sent, each named for its channel: stimulus of the first tick, read
     /// as rows of the channel, landing nowhere.
     pub(crate) received: Changes,
+    /// The durable layers' pointer facts the stack itself writes into the
+    /// primary beside the transaction's writes, as machinery: what a
+    /// sync's merge of a layer two replicas moved names. Nothing an
+    /// application or a rule writes may name a `dialog.` relation, so a
+    /// pointer is never one of the transaction's own writes.
+    pub(crate) pointers: Changes,
     /// The stack's mark that a poll of its subscriptions is scheduled:
     /// set by a publish that moved the primary or wrote into a memory
     /// layer.

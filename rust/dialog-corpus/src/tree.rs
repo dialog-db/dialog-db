@@ -1661,11 +1661,11 @@ pub fn selector_range(
 /// semantic rather than positional: rules are content-addressed, so a
 /// forged rule fact fails the hydration check upstream and is inert, and a
 /// marker or a declaration only ever selects a behaviour for facts the
-/// writer could have written anyway. So are two attributes,
-/// `dialog.branch/revision` and `dialog.branch/tree`: the pointer a
-/// primary holds to the revision, and its tree, a durable layer of its
-/// schema stands at, which names a tree the writer could have minted
-/// anyway. So are `dialog.command/*`, the rows a stack writes of a
+/// writer could have written anyway. `dialog.branch/revision` and
+/// `dialog.branch/tree`, the pointer a primary holds to the revision a
+/// durable layer stands at, and its tree, are not: a stack writes them
+/// as machinery, and nothing an application or a rule writes may move a
+/// layer. Carved out too are `dialog.command/*`, the rows a stack writes of a
 /// command's life (invoked, answered, failed, unhandled, progress), and
 /// `dialog.provider/*`, the commands a stack's providers serve: they
 /// record what this process did and can do, and a rule copies them where
@@ -1682,8 +1682,6 @@ pub fn is_reserved(the: &str) -> bool {
         && !the.starts_with("dialog.command/")
         && !the.starts_with("dialog.provider/")
         && !the.starts_with("dialog.site.param/")
-        && the != "dialog.branch/revision"
-        && the != "dialog.branch/tree"
 }
 
 /// Which attribute namespaces an instruction stream may write.
