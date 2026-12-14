@@ -245,3 +245,70 @@ fn it_installs_one_rule_of_definitions_apart_only_by_a_redundant_chain() -> Resu
     }
     Ok(())
 }
+
+/// The rule of `definition`, beside claims of a todo's title and count
+/// and a configured layer, or the first refusal.
+fn layered(definition: &str) -> Result<Vec<DeductiveRule>, Error> {
+    let claims = "(claim (:todo/title text) :app.todo/title)
+(claim (:todo/count natural) :app.todo/count)
+(claim (:app/layer entity) :app.cfg/layer)";
+    let checked = check(
+        &mut Analyzer::new().map_err(|error| Error::Refused(format!("{error}")))?,
+        &format!("{claims}\n{definition}"),
+    );
+    if let Some(refused) = checked.refusals().next() {
+        return Err(refused
+            .refusal
+            .clone()
+            .unwrap_or_else(|| Error::Refused(refused.message.clone())));
+    }
+    Ok(checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Deduce(rule) => Some((**rule).clone()),
+            _ => None,
+        })
+        .collect())
+}
+
+/// A read's layer an equality ties to another variable (C31 item 10,
+/// the fix of 240c1c231): where no head parameter is of the class, the
+/// variable standing as the read's layer names it, so a refusal of that
+/// read names the layer as its author wrote it, `?l` and not `?v`,
+/// whichever side of the equality it is on. And the name the class is
+/// kept under is no part of the rule: a layer tied through an equality
+/// to the variable a premise binds, either way round, or named by
+/// another name, is one rule of one identity.
+#[dialog_common::test]
+fn it_names_a_reads_layer_as_written_and_keeps_one_identity_whatever_names_it() -> Result<()> {
+    for body in ["(?l = ?v)", "(?v = ?l)"] {
+        let refused = layered(&format!(
+            "(concept (?t :p/x {{:n ?n}}) (?t :todo/count ?n) (?t :todo/title ?v :in ?l) {body})"
+        ));
+        assert!(
+            matches!(&refused, Err(Error::EveryLayer(relation, layer))
+                if relation == "app.todo/title" && layer == "l"),
+            "{body}: {refused:?}"
+        );
+    }
+    let identity = |definition: &str| -> Result<Vec<String>> {
+        Ok(layered(definition)
+            .map_err(|error| anyhow::anyhow!("{definition}: {error}"))?
+            .iter()
+            .map(|rule| rule.this().to_string())
+            .collect())
+    };
+    let plain = identity(
+        "(concept (?t :p/y {:title ?v}) (cfg:main :app/layer ?l) (?t :todo/title ?v :in ?l))",
+    )?;
+    assert_eq!(plain.len(), 1);
+    for definition in [
+        "(concept (?t :p/y {:title ?v}) (cfg:main :app/layer ?k) (?k = ?l) (?t :todo/title ?v :in ?l))",
+        "(concept (?t :p/y {:title ?v}) (cfg:main :app/layer ?l) (?l = ?k) (?t :todo/title ?v :in ?k))",
+        "(concept (?t :p/y {:title ?v}) (cfg:main :app/layer ?a) (?t :todo/title ?v :in ?a))",
+    ] {
+        assert_eq!(identity(definition)?, plain, "{definition}");
+    }
+    Ok(())
+}
