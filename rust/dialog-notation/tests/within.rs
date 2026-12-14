@@ -132,7 +132,8 @@ const FOLDED: &str = r#"
 /// The read whose term is `(distinct ?b)` is folded by Dialog-DB, by one
 /// stored rule beside the outline's: what a select reads in a premise is
 /// folded by one rule laid over it alone. A notebook with no block is a
-/// group the title binds, `[]`, and two keys of one block are one value.
+/// group the title binds, `#{}`, and two keys of one block are one
+/// value: the set a `distinct` gives, as the outline holds it.
 #[dialog_common::test]
 async fn it_asks_dialog_db_to_fold_a_read_named_by_distinct() -> Result<()> {
     let text = format!("{NOTEBOOKS}{FOLDED}");
@@ -161,9 +162,9 @@ async fn it_asks_dialog_db_to_fold_a_read_named_by_distinct() -> Result<()> {
     assert_eq!(
         outline(FOLDED).await?,
         vec![
-            r#"(concept.nb nb:1 outline: {:blocks [block:a block:b] :title "Field notes"})"#,
-            r#"(concept.nb nb:2 outline: {:blocks [block:a] :title "Shared"})"#,
-            r#"(concept.nb nb:3 outline: {:blocks [] :title "Untitled"})"#,
+            r#"(concept.nb nb:1 outline: {:blocks #{block:a block:b} :title "Field notes"})"#,
+            r#"(concept.nb nb:2 outline: {:blocks #{block:a} :title "Shared"})"#,
+            r#"(concept.nb nb:3 outline: {:blocks #{} :title "Untitled"})"#,
         ]
     );
     Ok(())

@@ -125,12 +125,6 @@ impl Analyzer {
         self.expander.relations.folded()
     }
 
-    /// The places of each relation's value answered as a set
-    /// ([`crate::phase::Relations::sets`]).
-    pub(crate) fn sets(&self) -> &crate::compile::Sets {
-        self.expander.relations.sets()
-    }
-
     /// Keep `tree`, the analyzed tree of a rule kept on a branch as the
     /// rules `rules`.
     pub(crate) fn keep_stored(

@@ -690,8 +690,7 @@ async fn it_answers_a_fold_whose_rule_arrives_again_by_sync_on_a_volatile_branch
 /// On the filesystem provider; the volatile case covers the web.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_answers_a_fold_whose_rule_arrives_again_by_sync_on_a_filesystem_branch() -> Result<()>
-{
+async fn it_answers_a_fold_whose_rule_arrives_again_by_sync_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (operator, mut branches) =
         support::filesystem::branches(root.path(), &["here", "there"]).await?;
@@ -1092,6 +1091,127 @@ async fn it_never_fires_from_a_missing_fold_rule_on_a_filesystem_branch() -> Res
 #[cfg(not(target_arch = "wasm32"))]
 mod support {
     pub mod filesystem;
+}
+
+/// What a premise's `distinct` binds is a set wherever it is read, as
+/// Dialog-DB keeps it: a set value. The concept folding it answers
+/// `#{1 3}`, and so do a concept and a `deduce` copying it, a view
+/// drawing it and a replica that pulls it and only claims the relation,
+/// never having read the definition. A set literal finds it in any
+/// order, the empty set finds a group of none, and a list finds nothing:
+/// a list is not a set.
+async fn shows_a_distinct_as_a_set_everywhere<E: Writer + Pulls + Clone>(
+    operator: E,
+    here: Branch,
+    there: Branch,
+) -> Result<()> {
+    let mut here = Replica::new(operator.clone(), here)?;
+    here.write(SCORES).await?;
+    here.write(
+        "(claim (:p/body {:all any}) :app.p/body)
+(concept (?b :p/body {:all ?s}) (?b :board/name _) (?b :board/score* (distinct ?s)))
+(claim (:p/again {:all any}) :app.p/again)
+(concept (?b :p/again {:all ?a}) (?b :p/body {:all ?a}))
+(claim (:p/copy any) :app.p/copy)
+(deduce (?b :p/copy ?a) (?b :p/body {:all ?a}))
+(claim (:p/page {:html any}) :app.p/page)
+(view (?b :p/page {:html ?h}) (?b :board/name ?m) (?b :board/score* (distinct ?s))
+  (?h = [:p ?m \" \" ?s]))",
+    )
+    .await?;
+    let bodies = [
+        "(app.p b:1 body: {:all #{1 3}})",
+        "(app.p b:2 body: {:all #{}})",
+        "(app.p b:3 body: {:all #{5}})",
+    ];
+    assert_eq!(here.rows("(select (?b :p/body ?v))").await?, bodies);
+    assert_eq!(
+        here.rows("(select (?b :p/again ?v))").await?,
+        [
+            "(app.p b:1 again: {:all #{1 3}})",
+            "(app.p b:2 again: {:all #{}})",
+            "(app.p b:3 again: {:all #{5}})",
+        ],
+        "a concept copying it"
+    );
+    assert_eq!(
+        here.rows("(select (?b :p/copy ?v))").await?,
+        [
+            "(app.p b:1 copy: #{1 3})",
+            "(app.p b:2 copy: #{})",
+            "(app.p b:3 copy: #{5})",
+        ],
+        "a deduce copying it"
+    );
+    assert_eq!(
+        here.rows("(select (b:1 :p/page ?v))").await?,
+        ["(app.p b:1 page: {:html [:p \"Home\" \" \" #{1 3}]})"],
+        "a view drawing it"
+    );
+    let home = ["(app.p b:1 body: {:all #{1 3}})"];
+    for select in [
+        "(select (?b :p/body {:all #{1 3}}))",
+        "(select (?b :p/body {:all #{3 1}}))",
+    ] {
+        assert_eq!(here.rows(select).await?, home, "{select}");
+    }
+    assert_eq!(
+        here.rows("(select (?b :board/name ?m) (?b :p/body {:all ?a}) (?a = #{3 1}))")
+            .await?,
+        ["(app.board b:1 name: \"Home\")"]
+    );
+    assert_eq!(
+        here.rows("(select (?b :p/body {:all #{}}))").await?,
+        ["(app.p b:2 body: {:all #{}})"]
+    );
+    for select in [
+        "(select (?b :p/body {:all [1 3]}))",
+        "(select (?b :board/name ?m) (?b :p/body {:all ?a}) (?a = [1 3]))",
+        "(select (?b :p/body {:all #{1}}))",
+    ] {
+        assert_eq!(here.rows(select).await?, Vec::<String>::new(), "{select}");
+    }
+
+    let mut there = Replica::new(operator, there)?;
+    there.pull(&here).await?;
+    there
+        .write(
+            "(claim (:board/name text) :app.board/name)\n\
+             (claim (:p/body {:all any}) :app.p/body)",
+        )
+        .await?;
+    assert_eq!(
+        there.rows("(select (?b :p/body ?v))").await?,
+        bodies,
+        "a replica that only claims it"
+    );
+    assert_eq!(
+        there.rows("(select (?b :p/body {:all #{}}))").await?,
+        ["(app.p b:2 body: {:all #{}})"]
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_shows_a_distinct_as_a_set_everywhere_on_a_volatile_branch() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let here = repo.branch("here").open().perform(&operator).await?;
+    let there = repo.branch("there").open().perform(&operator).await?;
+    shows_a_distinct_as_a_set_everywhere(operator, here, there).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_shows_a_distinct_as_a_set_everywhere_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, mut branches) =
+        support::filesystem::branches(root.path(), &["here", "there"]).await?;
+    let (Some(there), Some(here)) = (branches.pop(), branches.pop()) else {
+        bail!("two branches");
+    };
+    shows_a_distinct_as_a_set_everywhere(operator, here, there).await
 }
 
 /// A premise's `distinct` binds what a head's `distinct` gives (C33

@@ -14,6 +14,26 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a set is a value Dialog-DB keeps, and a `distinct` gives one wherever it is read
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (§3 "Electors and aggregators"; calls table, review A4 of 2026-12-14).
+
+A composite is a map, a list or now a set, `Composite::set`: its members each once, kept in the order a key's values are, `{"set": [...]}` in JSON. What `distinct` folds, `Aggregator::Distinct`, is a set, and the notation keeps a set literal, `#{1 3}`, as one. So a premise's `(distinct ?s)` reads as `#{1 3}` wherever its value goes: the concept that folds it, a concept or a `deduce` copying it, a view drawing it, and a replica that pulled the facts and only claims the relation. Before, a set was kept as a list, and only an analyzer that had read the defining document answered it as a set; the others answered `[1 3]`.
+
+What this changes for you:
+
+- `Composite::set`, `Composite::is_set` and `CompositeKind::Set` are new. A set's identity is the merkle `set` of its members' references under a type of its own, `composite-set:` (`dialog_corpus::identity::SET`), so a set held under a key is not the key holding each member.
+- A set is typed as a list: `ValueDataType::List` (`composite:list`) holds lists and sets, and a set's `data_type()` is `List`.
+- `Aggregator::Distinct` gives a set, the empty set for a group with no present input; before, a list.
+- In the notation, `(?b :p/body {:all #{3 1}})` finds the set `#{1 3}`, and a list, `[1 3]`, no longer finds it. `(assert (x s:1 :v #{5 1}))` stores a set, answered `#{1 5}`; before, the list `[1 5]`. A set with a variable member is still refused, `Error::Unsupported`.
+- `Relations::answer_set` and the answer-time rewriting of lists into sets are gone.
+
+Why: what `distinct` gives is a set, and a reader that never saw the definition must read it as one (review of 831eceb43..8bf75dd29, finding A4).
+
+#### Compatibility and migration
+
+- A set is a composite of a new kind, its body's head kind `3`, in layout 0. v0.5.0 reads no such kind and refuses the bytes as malformed, so a fact holding a set does not decode there. Nothing stored is rewritten: a list v0.5.0 or an earlier build wrote stays a list and is answered as one. Facts that a `distinct` fold derives are derived again by this release, so they are sets once its rules run; no release stored notation sets, so nothing need be run.
+
 ### Breaking: a rule may need a relation derived, and a branch with no rule deriving it sets the rule aside and says so
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (§3 "Electors and aggregators"; calls table, C33 item 1).
@@ -46,7 +66,7 @@ What this changes for you:
 - One variable folded by two reads is refused at check, `Error::Twofold` (new); a fold of a record's member, `Error::Unsupported`, naming the read of the whole value; a keyed collection folded without its key, naming `{_ (distinct ?b)}`.
 - `Query::laid` and `Query::rules()` are new: the fold rules a select lays beside its report rule.
 - A fold of a record's member, `(?b :board/pick* {:v (count ?n)})`, is accepted (it was `Error::Unsupported`); a premised `assert` or `retract` may fold; two folds on one subject with no other binder, or beside a formula like `(?b != b:2)`, answer instead of being refused; an author's `?held` or `?none` is the author's own.
-- A premise's `distinct` is answered as a set, `#{1 3}`, `#{}` for a group of none, as a head's is; a `deduce` whose head folds by `distinct` is answered as a set too. Before, both answered a list, `[1 3]`, `[]`.
+- A premise's `distinct` binds a set, `#{1 3}`, `#{}` for a group of none, as a head's does; a `deduce` whose head folds by `distinct` gives a set too. Before, both answered a list, `[1 3]`, `[]`.
 - A select reporting a fold before what binds its subject answers every subject, a group of none with `0` or `#{}`, as the swapped order does; `(select (b:2 :board/score* (count ?n)))` answers `0`.
 - `(retract rule:…)` of a rule the notation stored for a fold is refused when applied, `ApplyError::Generated` (new). A stored definition reading a fold answers nothing where a peer removed the fold's rule, instead of `0` or `[]` for each subject.
 - A count joined with a value read at another kind of number, `(?b :board/limit ?n) (?b :board/score* (count ?n))` with `:board/limit` an `integer`, is refused at check (`Error::Refused`), as a variable read at two kinds of number is; a count is a `natural`.

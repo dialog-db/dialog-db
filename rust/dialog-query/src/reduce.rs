@@ -147,9 +147,9 @@ pub enum Aggregator {
     Top,
     /// The set of distinct present values in the group, compared by
     /// identity as [`Aggregator::CountDistinct`] compares them, as a
-    /// composite list in the order of those identities. One number held
-    /// as two types is listed once, as the narrowest of them.
-    /// The empty list over a group whose inputs are all absent. A
+    /// composite set ([`Composite::set`]). One number held as two types
+    /// is held once, as the narrowest of them.
+    /// The empty set over a group whose inputs are all absent. A
     /// deduction stores it as a write's fold (`Fold`), as a premise's
     /// `(distinct ?s)` reads it; a folding query gives it too.
     Distinct,
@@ -194,7 +194,7 @@ impl Aggregator {
 
     /// Whether this fold gives a value over a group with no present
     /// input: `count` and `count-distinct` give 0, `sum` 0 and
-    /// `distinct` the empty list. `min`, `max`, `avg`, `last` and `top`
+    /// `distinct` the empty set. `min`, `max`, `avg`, `last` and `top`
     /// have nothing to give, and are absent there.
     pub fn has_identity(self) -> bool {
         match self {
@@ -265,7 +265,8 @@ impl Aggregator {
         let optional = input.is_optional();
         Some(match self {
             Aggregator::Count | Aggregator::CountDistinct => Type::from(ValueType::UnsignedInt),
-            // A list, never optional: the empty list is its identity.
+            // A list or a set, typed as a list, never optional: the
+            // empty one is its identity.
             Aggregator::Distinct | Aggregator::List => Type::from(ValueType::List),
             Aggregator::Sum => {
                 let integers = Primitive::singleton(ValueType::UnsignedInt)
@@ -906,8 +907,8 @@ fn fold_values(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>,
                     }
                 }
             }
-            Composite::list(distinct.into_values())
-                .map(|list| Some(Value::Composite(list)))
+            Composite::set(distinct.into_values())
+                .map(|set| Some(Value::Composite(set)))
                 .map_err(|error| fault(entry, error.to_string()))
         }
         // A list without positions is in the order of its identities.
@@ -1487,9 +1488,8 @@ mod tests {
     }
 
     /// `distinct` folds a group to the set of its present values, a
-    /// composite list in the order of their bytes, each value once,
-    /// whatever order the rows came in; a group whose inputs are all
-    /// absent folds to the empty list.
+    /// composite set, each value once, whatever order the rows came in;
+    /// a group whose inputs are all absent folds to the empty set.
     #[dialog_common::test]
     async fn it_folds_a_group_to_the_set_of_its_values() {
         let base = [
@@ -1519,18 +1519,18 @@ mod tests {
         let eng = find(&outputs[0], "dept", &dept("eng"));
         assert_eq!(
             present(eng, "values"),
-            Value::Composite(Composite::list([dept("a"), dept("b")]).unwrap())
+            Value::Composite(Composite::set([dept("b"), dept("a")]).unwrap())
         );
         let ops = find(&outputs[0], "dept", &dept("ops"));
         assert_eq!(
             present(ops, "values"),
-            Value::Composite(Composite::list([]).unwrap())
+            Value::Composite(Composite::set([]).unwrap())
         );
     }
 
-    /// `distinct` lists one number held as two types once, as its
+    /// `distinct` holds one number held as two types once, as its
     /// narrowest type, as `count-distinct` counts it once, whatever order
-    /// the rows came in; numbers are listed in numeric order.
+    /// the rows came in; numbers are kept in numeric order.
     #[dialog_common::test]
     async fn it_lists_one_number_held_as_two_types_once() {
         let base = [
@@ -1563,7 +1563,7 @@ mod tests {
             assert_eq!(
                 present(eng, "values"),
                 Value::Composite(
-                    Composite::list([
+                    Composite::set([
                         Value::SignedInt(-1),
                         Value::Float(2.5),
                         Value::UnsignedInt(3),

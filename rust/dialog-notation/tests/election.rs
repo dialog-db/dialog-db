@@ -1718,7 +1718,8 @@ async fn a_fold_read_in_a_premise_is_kept_current_under_subscription() -> Result
 /// accepted (C31 item 5; it runs in `premise_folds.rs`
 /// `it_folds_what_a_premise_reads_whatever_binds_it_*`).
 #[dialog_common::test]
-async fn it_refuses_an_aggregator_over_two_reads_and_accepts_one_over_a_records_member() -> Result<()> {
+async fn it_refuses_an_aggregator_over_two_reads_and_accepts_one_over_a_records_member()
+-> Result<()> {
     for (text, twofold) in [
         (
             format!(
@@ -1786,7 +1787,7 @@ async fn a_stored_distinct_fold_round_trips_and_answers_on_a_peer() -> Result<()
         .await?;
     assert_eq!(
         there.rows("(select (?b :board/set ?s))").await?,
-        ["(app.board b:1 set: [1 3])"]
+        ["(app.board b:1 set: #{1 3})"]
     );
     Ok(())
 }

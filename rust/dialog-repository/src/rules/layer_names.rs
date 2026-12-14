@@ -1272,6 +1272,9 @@ fn composite_part(composite: &Composite) -> Part<'static> {
     };
     match composite.kind() {
         CompositeKind::List => Part::List(composite.items().map(value).collect()),
+        // A set has no place a member stands at to unify by: it is one
+        // constant.
+        CompositeKind::Set => Part::Constant(Cow::Owned(Value::Composite(composite.clone()))),
         CompositeKind::Map => Part::Map(
             composite
                 .entries()
