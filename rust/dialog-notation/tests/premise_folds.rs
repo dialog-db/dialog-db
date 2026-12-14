@@ -10,7 +10,7 @@
 
 use anyhow::{Result, bail};
 use dialog_notation::apply::Writer;
-use dialog_notation::{Analyzer, ApplyError, Checked, Step, apply, check, check_forms};
+use dialog_notation::{Analyzer, ApplyError, Checked, Error, Step, apply, check, check_forms};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 
@@ -479,6 +479,79 @@ async fn it_never_answers_from_a_missing_fold_rule_on_a_filesystem_branch() -> R
         bail!("two branches");
     };
     never_answers_from_a_missing_fold_rule(operator, here, there).await
+}
+
+/// A count joined with a value read at another kind of number is
+/// refused at the check (C31 item 4), as Dialog-DB refuses a variable
+/// read at two kinds of number, `(?b :board/limit ?n) (?b :board/cap
+/// ?n)` of an integer and a natural: `Error::Refused`, naming both reads,
+/// and nothing of the document is staged. Read so in a select, a
+/// concept, or through an equality, `(?n = ?l)`. The same join with a
+/// natural answers, and an integer of another size is an integer.
+async fn joins_a_count_only_with_a_natural<E: Writer>(operator: E, branch: Branch) -> Result<()> {
+    let mut replica = Replica::new(operator, branch)?;
+    replica
+        .write(&format!(
+            "{SCORES}
+(claim (:board/limit integer) :app.board/limit)
+(claim (:board/cap natural) :app.board/cap)
+(claim (:p/full {{:n integer}}) :app.p/full)
+(claim (:p/capped {{:n natural}}) :app.p/capped)
+(assert (b:1 :board/limit 2))
+(assert (b:1 :board/cap 2))"
+        ))
+        .await?;
+    for text in [
+        "(select (?b :board/limit ?n) (?b :board/score* (count ?n)))",
+        "(select (?b :board/name ?m) (?b :board/limit ?n) (?b :board/score* (count ?n)))",
+        "(select (?b :board/name ?m) (?b :board/limit ?l) (?b :board/score* (count ?n)) (?n = ?l))",
+        "(concept (?b :p/full {:n ?n}) (?b :board/limit ?n) (?b :board/score* (count ?n)))",
+    ] {
+        let mut analyzer = replica.analyzer.clone();
+        let checked = check(&mut analyzer, text);
+        let refused = checked
+            .refusals()
+            .find_map(|diagnostic| diagnostic.refusal.clone());
+        assert!(
+            matches!(&refused, Some(Error::Refused(message))
+                if message.contains("is a count, a natural")
+                    && message.contains("(?b :board/limit ")
+                    && message.contains("as integer")),
+            "{text}: {refused:?}"
+        );
+        assert!(checked.steps().is_empty(), "nothing staged: {text}");
+    }
+    assert_eq!(
+        replica
+            .rows("(select (?b :board/name ?m) (?b :board/cap ?n) (?b :board/score* (count ?n)))")
+            .await?,
+        ["(app.board b:1 name: \"Home\")"]
+    );
+    replica
+        .write("(concept (?b :p/capped {:n ?n}) (?b :board/cap ?n) (?b :board/score* (count ?n)))")
+        .await?;
+    assert_eq!(
+        replica.rows("(select (?b :p/capped ?v))").await?,
+        ["(app.p b:1 capped: {:n 2})"]
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_joins_a_count_only_with_a_natural_on_a_volatile_branch() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    joins_a_count_only_with_a_natural(operator, branch).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_joins_a_count_only_with_a_natural_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = support::filesystem::branch(root.path()).await?;
+    joins_a_count_only_with_a_natural(operator, branch).await
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -109,6 +109,69 @@ fn bound_by(variable: &str, others: &[&Syntax]) -> bool {
     })
 }
 
+/// A read among `others` of `variable`, or of a variable an equality
+/// ties to it, at a kind of number other than `kind`'s, with the type it
+/// reads: `(?b :board/limit ?n)` of an integer, beside a count's `?n`.
+fn mistyped(
+    variable: &str,
+    kind: &str,
+    others: &[&Syntax],
+    relations: &Relations,
+) -> Option<(String, String)> {
+    let class = |word: &str| crate::primitive::sized(word).0.to_string();
+    let numeric = |word: &str| matches!(class(word).as_str(), "natural" | "integer" | "float");
+    // The variables an equality ties to `variable`, and itself.
+    let mut tied = vec![variable.to_string()];
+    for premise in others {
+        if let Some((Syntax::Variable(left), "=", Syntax::Variable(right))) =
+            super::formula_parts(premise)
+        {
+            if left == variable {
+                tied.push(right.clone());
+            } else if right == variable {
+                tied.push(left.clone());
+            }
+        }
+    }
+    let is_tied = |value: &Syntax| matches!(value, Syntax::Variable(name) if tied.contains(name));
+    for premise in others {
+        if premise.applies() == Some("unless") || folds(premise) {
+            continue;
+        }
+        let Some((Some(_), relation, value)) = fact_parts(premise) else {
+            continue;
+        };
+        let Some(claim) = relation
+            .as_label()
+            .and_then(|name| relations.claims(name).first())
+        else {
+            continue;
+        };
+        let words: Vec<&str> = match (&value, &claim.value) {
+            (Syntax::Map(entries), super::claim::Type::Record(members)) => entries
+                .iter()
+                .filter(|(_, value)| is_tied(value))
+                .filter_map(|(key, _)| {
+                    let name = super::member(key)?;
+                    members
+                        .iter()
+                        .find(|(known, _)| known == name)
+                        .and_then(|(_, field)| field.kind.word())
+                })
+                .collect(),
+            (value, kind) if is_tied(value) => kind.word().into_iter().collect(),
+            _ => Vec::new(),
+        };
+        if let Some(word) = words
+            .into_iter()
+            .find(|word| numeric(word) && class(word) != class(kind))
+        {
+            return Some((premise.to_string(), word.to_string()));
+        }
+    }
+    None
+}
+
 /// The relation a fold derives, of the read `read` names: a hash of what
 /// it reads as resolved, the attribute its claim keeps it under
 /// (`claim.the`), the star, the key and the layer, and the aggregator's
@@ -295,6 +358,20 @@ pub(crate) fn lift(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted
             .filter(|(other, _)| *other != index)
             .map(|(_, premise)| premise)
             .collect();
+        // What a fold makes is typed as any value: a count is a natural,
+        // and a read of the variable at another kind of number would
+        // match no count, as Dialog-DB refuses a variable read at two
+        // kinds of number.
+        if identity != "any"
+            && let Some((read, word)) = mistyped(out, identity, &others, relations)
+        {
+            return Err(refuse(Error::Refused(format!(
+                "Dialog-DB refuses the rule: ?{out} is a count, a {identity}, by {premise}, \
+                 and {read} reads it as {word}: no {identity} is of type {word}, so it would match \
+                 nothing; declare that claim's type `{identity}`, or read the count into a \
+                 variable of its own"
+            ))));
+        }
         // The key of an entry folded is the read's own: a key a premise
         // outside it names would make a group of each key.
         let key = match key {
