@@ -33,8 +33,8 @@ const SEND: &str = "(:item/check! {:item app:main :done true})";
 /// VALUE` in it: a value an `=` binds, a head written with markup, a
 /// concept's head.
 const ELSEWHERE: [&str; 3] = [
-    "(rule (?i :item/button ?b) (?i :item/title ?t) (?b = [:button {KEY VALUE} ?t]))",
-    r#"(rule (app:main :app/button {:html [:button {KEY VALUE} "x"]}) (app:main :app/name _))"#,
+    "(deduce (?i :item/button ?b) (?i :item/title ?t) (?b = [:button {KEY VALUE} ?t]))",
+    r#"(deduce (app:main :app/button {:html [:button {KEY VALUE} "x"]}) (app:main :app/name _))"#,
     "(concept (?i :item/widget {:html [:button {KEY VALUE} ?t]}) (?i :item/title ?t))",
 ];
 
@@ -202,7 +202,7 @@ fn it_reads_no_attribute_that_is_not_an_event_as_a_handler() -> Result<()> {
     let markup = r#"[:details {:open true :hidden true} [:form {:novalidate true} [:option {:selected true :content "x"} ?n]]]"#;
     for place in [
         "(view (app:main :app/button {:html ?h}) (app:main :app/name ?n) (?h = MARKUP))",
-        "(rule (?i :item/button ?b) (?i :item/title ?n) (?b = MARKUP))",
+        "(deduce (?i :item/button ?b) (?i :item/title ?n) (?b = MARKUP))",
     ] {
         let document = format!("{CLAIMS}\n{}", place.replace("MARKUP", markup));
         let refusals = refused(&document)?;

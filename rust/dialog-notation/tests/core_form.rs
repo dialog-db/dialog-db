@@ -92,6 +92,7 @@ fn definitions(fixture: &str) -> usize {
     fixture.matches("(rule (syntax").count()
 }
 
+// legacy-only: goes with the older pipeline
 /// Each effect of a `do` is a rule of its own over the same premises,
 /// whichever shape it is written in, and each form over it is the `do`
 /// it stands for: `assert*` a rule for each fact, the keyword pairs
@@ -135,6 +136,7 @@ fn it_expands_the_core_form_and_the_forms_over_it_to_a_rule_for_each_effect() ->
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// A form over `do` that writes keyword pairs after its effects hands
 /// them to the `do` as keys, whatever the keywords: a `do` that keeps
 /// them, here as a struct it asserts, is given `:name` and `:doc`.
@@ -159,6 +161,7 @@ fn it_hands_the_keyword_pairs_after_the_effects_to_the_do_as_keys() -> Result<()
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// The two shapes take as many rules about syntax as each other, but
 /// one: the shape with a key for each kind of effect needs no rule to
 /// make a deduction its fact.
@@ -168,6 +171,7 @@ fn it_counts_the_rules_each_shape_takes() {
     assert_eq!(definitions(KEYS), 9);
 }
 
+// legacy-only: goes with the older pipeline
 /// The example run on a branch: adding an item names it and tags it new
 /// through `assert*`, `derive` and `derive*` derive what they say, and
 /// retagging it, a `do` that asserts the new tag and retracts the old,

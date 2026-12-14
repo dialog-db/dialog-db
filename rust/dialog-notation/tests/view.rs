@@ -7,9 +7,8 @@
 //! drawn afresh from the branch, `Live::once`, and the value folded is
 //! the select asked again.
 //!
-//! The documents write through the concepts in the spelling they were
-//! written in, which a view does not read, so each attribute a view reads
-//! is declared as a claim of its own over the same attribute.
+//! The documents declare each attribute a view reads as a claim and
+//! write its facts.
 
 #![allow(deprecated)]
 
@@ -31,14 +30,8 @@ use session::Notebook;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// A list with a name, and its to-dos, each with a title and a state,
-/// written through concepts, and the claims a view reads them by.
+/// and the claims a view reads them by.
 const CONCEPTS: &str = r#"
-    (concept (list ?l name: ?name)
-      (xyz.list/name of: ?l is: ?name as: :text cardinality: :one))
-    (concept (todo ?t list: ?l title: ?title state: ?s)
-      (xyz.todo/list of: ?t is: ?l as: :entity cardinality: :one)
-      (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one)
-      (xyz.todo/state of: ?t is: ?s as: [:open :done] cardinality: :one))
     (claim (:list/name text) :xyz.list/name)
     (claim (:todo/list entity) :xyz.todo/list)
     (claim (:todo/title text) :xyz.todo/title)
@@ -409,7 +402,7 @@ async fn the_card_through_its_changes() -> Result<(Vec<Stepped>, Vec<Evaluated>)
 async fn the_card_asked(asked: bool) -> Result<(Vec<Stepped>, Vec<Evaluated>)> {
     let mut notebook = Notebook::open().await?;
     write(&mut notebook, CONCEPTS).await?;
-    write(&mut notebook, r#"(assert (list list:home name: "Home"))"#).await?;
+    write(&mut notebook, r#"(assert (list:home :list/name "Home"))"#).await?;
     let mut card = Page::new(
         &notebook,
         &[CONCEPTS, CARD],
@@ -433,7 +426,7 @@ async fn the_card_asked(asked: bool) -> Result<(Vec<Stepped>, Vec<Evaluated>)> {
 
     write(
         &mut notebook,
-        r#"(assert (todo todo:1 list: list:home title: "Buy milk" state: :open))"#,
+        r#"(assert (todo:1 :todo/list list:home :todo/title "Buy milk" :todo/state :open))"#,
     )
     .await?;
     let added = card.step(&notebook).await?;
@@ -454,7 +447,7 @@ async fn the_card_asked(asked: bool) -> Result<(Vec<Stepped>, Vec<Evaluated>)> {
     }
     log.push(added);
 
-    write(&mut notebook, r#"(assert (list list:home name: "Chores"))"#).await?;
+    write(&mut notebook, r#"(assert (list:home :list/name "Chores"))"#).await?;
     let renamed = card.step(&notebook).await?;
     assert_eq!(renamed.edits, ["set list:home"]);
     assert_eq!(renamed.ops, [r#"text "Chores""#]);
@@ -471,7 +464,7 @@ async fn the_card_asked(asked: bool) -> Result<(Vec<Stepped>, Vec<Evaluated>)> {
 
     write(
         &mut notebook,
-        r#"(assert (todo todo:1 list: list:home title: "Buy oat milk" state: :open))"#,
+        r#"(assert (todo:1 :todo/list list:home :todo/title "Buy oat milk" :todo/state :open))"#,
     )
     .await?;
     let retitled = card.step(&notebook).await?;
@@ -490,7 +483,7 @@ async fn the_card_asked(asked: bool) -> Result<(Vec<Stepped>, Vec<Evaluated>)> {
 
     write(
         &mut notebook,
-        r#"(assert (todo todo:1 list: list:home title: "Buy oat milk" state: :done))"#,
+        r#"(assert (todo:1 :todo/list list:home :todo/title "Buy oat milk" :todo/state :done))"#,
     )
     .await?;
     let completed = card.step(&notebook).await?;
@@ -509,7 +502,7 @@ async fn the_card_asked(asked: bool) -> Result<(Vec<Stepped>, Vec<Evaluated>)> {
 
     write(
         &mut notebook,
-        r#"(assert (todo todo:2 list: list:home title: "Call mum" state: :open))"#,
+        r#"(assert (todo:2 :todo/list list:home :todo/title "Call mum" :todo/state :open))"#,
     )
     .await?;
     let second = card.step(&notebook).await?;
@@ -532,7 +525,7 @@ async fn the_card_asked(asked: bool) -> Result<(Vec<Stepped>, Vec<Evaluated>)> {
 
     write(
         &mut notebook,
-        r#"(retract (todo todo:2 list: list:home title: "Call mum" state: :open))"#,
+        r#"(retract (todo:2 :todo/list list:home :todo/title "Call mum" :todo/state :open))"#,
     )
     .await?;
     let removed = card.step(&notebook).await?;
@@ -550,7 +543,7 @@ async fn the_card_asked(asked: bool) -> Result<(Vec<Stepped>, Vec<Evaluated>)> {
 
     write(
         &mut notebook,
-        r#"(retract (todo todo:1 list: list:home title: "Buy oat milk" state: :done))"#,
+        r#"(retract (todo:1 :todo/list list:home :todo/title "Buy oat milk" :todo/state :done))"#,
     )
     .await?;
     let emptied = card.step(&notebook).await?;
@@ -572,7 +565,7 @@ async fn the_card_asked(asked: bool) -> Result<(Vec<Stepped>, Vec<Evaluated>)> {
     );
 
     // A write that touches no level gives no edit.
-    write(&mut notebook, r#"(assert (list list:work name: "Work"))"#).await?;
+    write(&mut notebook, r#"(assert (list:work :list/name "Work"))"#).await?;
     assert_eq!(card.step(&notebook).await?, Stepped::default());
     Ok((log, card.evaluated))
 }
@@ -637,13 +630,8 @@ async fn it_evaluates_each_level_of_the_card_whole_once() -> Result<()> {
     Ok(())
 }
 
-/// Tasks with a title, and tags of many values, written through
-/// concepts, and the claims a view reads them by.
+/// Tasks with a title, and tags of many values, and the claims a view reads them by.
 const TASKS: &str = r#"
-    (concept (task ?t title: ?title)
-      (xyz.task/title of: ?t is: ?title as: :text cardinality: :one))
-    (concept (task/tag ?t tag: ?g)
-      (xyz.task/tag of: ?t is: ?g as: :text cardinality: :many))
     (claim (:task/title text) :xyz.task/title)
     (claim (:task/tag* text) {:the :xyz.task/tag :cardinality :many})"#;
 
@@ -675,10 +663,10 @@ async fn it_maintains_a_row_whose_chips_are_collected() -> Result<()> {
     write(&mut notebook, TASKS).await?;
     write(
         &mut notebook,
-        r#"(assert (task task:1 title: "Buy milk"))
-           (assert (task/tag task:1 tag: "errand"))
-           (assert (task/tag task:1 tag: "home"))
-           (assert (task task:2 title: "Call mum"))"#,
+        r#"(assert (task:1 :task/title "Buy milk"))
+           (assert (task:1 :task/tag* "errand"))
+           (assert (task:1 :task/tag* "home"))
+           (assert (task:2 :task/title "Call mum"))"#,
     )
     .await?;
     let mut rows = Page::new(
@@ -692,19 +680,19 @@ async fn it_maintains_a_row_whose_chips_are_collected() -> Result<()> {
         r#"<li>Buy milk<span class="tag">errand</span><span class="tag">home</span></li><li>Call mum</li>"#
     );
 
-    write(&mut notebook, r#"(assert (task/tag task:2 tag: "phone"))"#).await?;
+    write(&mut notebook, r#"(assert (task:2 :task/tag* "phone"))"#).await?;
     let tagged = rows.step(&notebook).await?;
     assert_eq!(tagged.edits, ["insert task:2/phone"]);
     assert_eq!(kind(&tagged), ["insert"]);
     write(
         &mut notebook,
-        r#"(assert (task task:1 title: "Buy oat milk"))"#,
+        r#"(assert (task:1 :task/title "Buy oat milk"))"#,
     )
     .await?;
     let renamed = rows.step(&notebook).await?;
     assert_eq!(renamed.edits, ["set task:1"]);
     assert_eq!(renamed.ops, [r#"text "Buy oat milk""#]);
-    write(&mut notebook, r#"(retract (task/tag task:1 tag: "home"))"#).await?;
+    write(&mut notebook, r#"(retract (task:1 :task/tag* "home"))"#).await?;
     let untagged = rows.step(&notebook).await?;
     assert_eq!(untagged.edits, ["remove task:1/home"]);
     assert_eq!(kind(&untagged), ["remove"]);
@@ -731,8 +719,8 @@ async fn it_drives_a_view_with_a_collected_part_as_the_layers_do() -> Result<()>
     write(&mut notebook, TASKS).await?;
     write(
         &mut notebook,
-        r#"(assert (task task:1 title: "Buy milk"))
-           (assert (task/tag task:1 tag: "errand"))"#,
+        r#"(assert (task:1 :task/title "Buy milk"))
+           (assert (task:1 :task/tag* "errand"))"#,
     )
     .await?;
     let mut page = Page::new(
@@ -748,32 +736,32 @@ async fn it_drives_a_view_with_a_collected_part_as_the_layers_do() -> Result<()>
     // and each chip first, `garden` before `home`.
     let steps: Vec<(&str, &str, &[&str])> = vec![
         (
-            r#"(assert (task task:3 title: "Water plants"))"#,
+            r#"(assert (task:3 :task/title "Water plants"))"#,
             "insert task:3",
             &["after task:1"],
         ),
         (
-            r#"(assert (task/tag task:3 tag: "home"))"#,
+            r#"(assert (task:3 :task/tag* "home"))"#,
             "insert task:3/home",
             &["first"],
         ),
         (
-            r#"(assert (task/tag task:3 tag: "garden"))"#,
+            r#"(assert (task:3 :task/tag* "garden"))"#,
             "insert task:3/garden",
             &["first"],
         ),
         (
-            r#"(retract (task/tag task:3 tag: "garden"))"#,
+            r#"(retract (task:3 :task/tag* "garden"))"#,
             "remove task:3/garden",
             &[],
         ),
         (
-            r#"(retract (task/tag task:3 tag: "home"))"#,
+            r#"(retract (task:3 :task/tag* "home"))"#,
             "remove task:3/home",
             &[],
         ),
         (
-            r#"(retract (task task:3 title: "Water plants"))"#,
+            r#"(retract (task:3 :task/title "Water plants"))"#,
             "remove task:3",
             &[],
         ),
@@ -801,13 +789,6 @@ async fn it_drives_a_view_with_a_collected_part_as_the_layers_do() -> Result<()>
 /// A board of lists, its lists each a card of lines, each line with its
 /// chips: a view nested two levels below its root.
 const BOARD: &str = r#"
-    (concept (task ?t list: ?l title: ?title)
-      (xyz.task/list of: ?t is: ?l as: :entity cardinality: :one)
-      (xyz.task/title of: ?t is: ?title as: :text cardinality: :one))
-    (concept (task/tag ?t tag: ?g)
-      (xyz.task/tag of: ?t is: ?g as: :text cardinality: :many))
-    (concept (shelf ?l name: ?name)
-      (xyz.shelf/name of: ?l is: ?name as: :text cardinality: :one))
     (claim (:task/list entity) :xyz.task/list)
     (claim (:task/title text) :xyz.task/title)
     (claim (:task/tag* text) {:the :xyz.task/tag :cardinality :many})
@@ -836,9 +817,9 @@ async fn it_maintains_a_view_nested_two_levels_deep() -> Result<()> {
     write(&mut notebook, BOARD).await?;
     write(
         &mut notebook,
-        r#"(assert (shelf list:home name: "Home"))
-           (assert (task task:1 list: list:home title: "Buy milk"))
-           (assert (task/tag task:1 tag: "errand"))"#,
+        r#"(assert (list:home :shelf/name "Home"))
+           (assert (task:1 :task/list list:home :task/title "Buy milk"))
+           (assert (task:1 :task/tag* "errand"))"#,
     )
     .await?;
     let mut card = Page::new(
@@ -855,22 +836,22 @@ async fn it_maintains_a_view_nested_two_levels_deep() -> Result<()> {
     // task:2 after task:1.
     let steps: Vec<(&str, &str, &[&str])> = vec![
         (
-            r#"(assert (task/tag task:1 tag: "shop"))"#,
+            r#"(assert (task:1 :task/tag* "shop"))"#,
             "insert list:home/task:1/shop",
             &["after errand"],
         ),
         (
-            r#"(assert (task task:1 list: list:home title: "Buy oat milk"))"#,
+            r#"(assert (task:1 :task/list list:home :task/title "Buy oat milk"))"#,
             "set list:home/task:1",
             &[],
         ),
         (
-            r#"(assert (task task:2 list: list:home title: "Call mum"))"#,
+            r#"(assert (task:2 :task/list list:home :task/title "Call mum"))"#,
             "insert list:home/task:2",
             &["after task:1"],
         ),
         (
-            r#"(retract (task/tag task:1 tag: "errand"))"#,
+            r#"(retract (task:1 :task/tag* "errand"))"#,
             "remove list:home/task:1/errand",
             &[],
         ),
@@ -1268,7 +1249,7 @@ async fn it_joins_the_parts_of_an_attribute_written_as_a_list() -> Result<()> {
           (?link = [:a {:href ["/lists/" ?name "#top"] :class "list"} ?name]))"##;
     let mut notebook = Notebook::open().await?;
     write(&mut notebook, CONCEPTS).await?;
-    write(&mut notebook, r#"(assert (list list:home name: "home"))"#).await?;
+    write(&mut notebook, r#"(assert (list:home :list/name "home"))"#).await?;
     let mut shown = Page::new(
         &notebook,
         &[CONCEPTS, link],
@@ -1312,8 +1293,8 @@ async fn it_renders_a_view_asked_once() -> Result<()> {
     write(&mut notebook, CARD).await?;
     write(
         &mut notebook,
-        r#"(assert (list list:home name: "Home"))
-           (assert (todo todo:1 list: list:home title: "Buy milk" state: :open))"#,
+        r#"(assert (list:home :list/name "Home"))
+           (assert (todo:1 :todo/list list:home :todo/title "Buy milk" :todo/state :open))"#,
     )
     .await?;
     let (report, _) = notebook
@@ -1435,13 +1416,8 @@ fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
     Ok(())
 }
 
-/// To-dos with a title and authors of many values, written through
-/// concepts, and the claims a view reads them by.
+/// To-dos with a title and authors of many values, and the claims a view reads them by.
 const AUTHORS: &str = r#"
-    (concept (todo ?t title: ?title)
-      (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one))
-    (concept (todo/author ?t name: ?name)
-      (xyz.todo/author of: ?t is: ?name as: :text cardinality: :many))
     (claim (:todo/title text) :xyz.todo/title)
     (claim (:todo/author* text) {:the :xyz.todo/author :cardinality :many})"#;
 
@@ -1469,16 +1445,16 @@ const AUTHORED: &str = r#"
       (?t :todo/author* ?name)
       (?line = [:li ... #{[:b ?name]} ... #{[:i ?name]}]))"#;
 
-/// A branch with the authors' concepts, and "Buy milk" by `authors`,
+/// A branch with the authors' claims, and "Buy milk" by `authors`,
 /// written in that order, one commit each.
 async fn authored(authors: &[&str]) -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;
     write(&mut notebook, AUTHORS).await?;
-    write(&mut notebook, r#"(assert (todo todo:1 title: "Buy milk"))"#).await?;
+    write(&mut notebook, r#"(assert (todo:1 :todo/title "Buy milk"))"#).await?;
     for author in authors {
         write(
             &mut notebook,
-            &format!(r#"(assert (todo/author todo:1 name: "{author}"))"#),
+            &format!(r#"(assert (todo:1 :todo/author* "{author}"))"#),
         )
         .await?;
     }
@@ -1503,11 +1479,7 @@ async fn it_repeats_a_span_per_author() -> Result<()> {
         view.html(),
         "<li>Buy milk<span>Ann</span><span>Bo</span></li>"
     );
-    write(
-        &mut notebook,
-        r#"(retract (todo/author todo:1 name: "Bo"))"#,
-    )
-    .await?;
+    write(&mut notebook, r#"(retract (todo:1 :todo/author* "Bo"))"#).await?;
     let stepped = view.step(&notebook).await?;
     assert_eq!(stepped.edits, ["remove todo:1/Bo"]);
     assert_eq!(view.html(), "<li>Buy milk<span>Ann</span></li>");
@@ -1556,7 +1528,7 @@ async fn it_never_shows_one_author_for_several() -> Result<()> {
     ] {
         write(
             &mut notebook,
-            &format!(r#"({change} (todo/author todo:1 name: "{name}"))"#),
+            &format!(r#"({change} (todo:1 :todo/author* "{name}"))"#),
         )
         .await?;
         view.step(&notebook).await?;
@@ -1628,20 +1600,9 @@ async fn it_renders_the_same_for_both_orders_of_the_author_rows() -> Result<()> 
 }
 
 /// To-dos by authors who are entities with a name each, labels of many
-/// values, and titles written as many, written through concepts; the
-/// claims a view reads them by, the label's of many values and the
-/// title's of one.
+/// values, and the claims a view reads them by, the label's of many
+/// values and the title's of one.
 const PEOPLE: &str = r#"
-    (concept (todo ?t title: ?title)
-      (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one))
-    (concept (todo/by ?t author: ?a)
-      (xyz.todo/by of: ?t is: ?a as: :entity cardinality: :many))
-    (concept (person ?p name: ?name)
-      (xyz.person/name of: ?p is: ?name as: :text cardinality: :one))
-    (concept (todo/label ?t label: ?label)
-      (xyz.todo/label of: ?t is: ?label as: :text cardinality: :many))
-    (concept (todo/titles ?t title: ?title)
-      (xyz.todo/title of: ?t is: ?title as: :text cardinality: :many))
     (claim (:todo/title text) :xyz.todo/title)
     (claim (:todo/by* entity) {:the :xyz.todo/by :cardinality :many})
     (claim (:person/name text) :xyz.person/name)
@@ -1686,13 +1647,13 @@ async fn people(text: &str) -> Result<Notebook> {
 #[dialog_common::test]
 async fn it_repeats_a_span_per_author_entity_with_its_own_name() -> Result<()> {
     let notebook = people(
-        r#"(assert (todo todo:1 title: "Buy milk"))
-           (assert (todo/by todo:1 author: person:1))
-           (assert (todo/by todo:1 author: person:2))
-           (assert (todo/by todo:1 author: person:3))
-           (assert (person person:1 name: "Ann"))
-           (assert (person person:2 name: "Bob"))
-           (assert (person person:3 name: "Ann"))"#,
+        r#"(assert (todo:1 :todo/title "Buy milk"))
+           (assert (todo:1 :todo/by* person:1))
+           (assert (todo:1 :todo/by* person:2))
+           (assert (todo:1 :todo/by* person:3))
+           (assert (person:1 :person/name "Ann"))
+           (assert (person:2 :person/name "Bob"))
+           (assert (person:3 :person/name "Ann"))"#,
     )
     .await?;
     let mut view = Page::new(
@@ -1715,9 +1676,9 @@ async fn it_repeats_a_span_per_author_entity_with_its_own_name() -> Result<()> {
 #[dialog_common::test]
 async fn it_repeats_a_field_read_through_its_starred_claim() -> Result<()> {
     let notebook = people(
-        r#"(assert (todo todo:1 title: "Buy milk"))
-           (assert (todo/label todo:1 label: "home"))
-           (assert (todo/label todo:1 label: "soon"))"#,
+        r#"(assert (todo:1 :todo/title "Buy milk"))
+           (assert (todo:1 :todo/label* "home"))
+           (assert (todo:1 :todo/label* "soon"))"#,
     )
     .await?;
     let mut view = Page::new(
@@ -1731,16 +1692,17 @@ async fn it_repeats_a_field_read_through_its_starred_claim() -> Result<()> {
 }
 
 /// A field read under cardinality one where the store holds two values
-/// (written through a concept that reads it as many): the read gives
+/// (written by a primitive rule as two claims of many): the read gives
 /// one, the cell's newest claim, so the view shows one `li` with one
 /// title. Which of two claims of one commit is the newer is the engine's
 /// to say, not the view's.
 #[dialog_common::test]
 async fn it_shows_one_title_where_two_are_stored_and_one_is_read() -> Result<()> {
     let notebook = people(
-        r#"(assert (todo/titles todo:1 title: "Buy milk"))
-           (assert (todo/titles todo:1 title: "Buy bread"))
-           (assert (todo/label todo:1 label: "home"))"#,
+        r#"(induce {:when   #{(todo:1 :todo/label* "home")}
+                    :assert #{(:memory claim/many {:the :xyz.todo/title :of todo:1 :is "Buy milk"})
+                              (:memory claim/many {:the :xyz.todo/title :of todo:1 :is "Buy bread"})}})
+           (assert (todo:1 :todo/label* "home"))"#,
     )
     .await?;
     let mut view = Page::new(
@@ -1768,10 +1730,10 @@ async fn it_shows_one_title_where_two_are_stored_and_one_is_read() -> Result<()>
 /// so nothing repeats.
 async fn labels_read(asked: &str) -> Result<String> {
     let notebook = people(
-        r#"(assert (todo todo:1 title: "Buy milk"))
-           (assert (todo/label todo:1 label: "soon"))
-           (assert (todo/label todo:1 label: "home"))
-           (assert (todo/label todo:1 label: "work"))"#,
+        r#"(assert (todo:1 :todo/title "Buy milk"))
+           (assert (todo:1 :todo/label* "soon"))
+           (assert (todo:1 :todo/label* "home"))
+           (assert (todo:1 :todo/label* "work"))"#,
     )
     .await?;
     let mut notebook = notebook;
@@ -1813,21 +1775,17 @@ const ELECTED: &str = r#"
 /// "apple", the least, and the view as its subscription keeps it.
 async fn elected_read(asked: &str) -> Result<(String, String)> {
     let mut notebook = people(
-        r#"(assert (todo todo:1 title: "Buy milk"))
-           (assert (todo/label todo:1 label: "soon"))
-           (assert (todo/label todo:1 label: "home"))
-           (assert (todo/label todo:1 label: "work"))"#,
+        r#"(assert (todo:1 :todo/title "Buy milk"))
+           (assert (todo:1 :todo/label* "soon"))
+           (assert (todo:1 :todo/label* "home"))
+           (assert (todo:1 :todo/label* "work"))"#,
     )
     .await?;
     write(&mut notebook, ELECTED).await?;
     let mut view = Page::new(&notebook, &[PEOPLE, ELECTED], asked)?;
     view.step(&notebook).await?;
     let first = view.html();
-    write(
-        &mut notebook,
-        r#"(assert (todo/label todo:1 label: "apple"))"#,
-    )
-    .await?;
+    write(&mut notebook, r#"(assert (todo:1 :todo/label* "apple"))"#).await?;
     view.step(&notebook).await?;
     Ok((first, view.html()))
 }

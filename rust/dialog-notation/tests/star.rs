@@ -69,6 +69,7 @@ fn it_reads_a_claims_layer_in_its_head_and_its_attribute_bare() -> Result<()> {
     let shown = "(claim (:todo/title text) {:the :app.todo/title :in :memory})";
     let expected = the_claim(shown, "todo/title")?;
     for written in [
+        // legacy-only: goes with the older pipeline
         "(claim (entity :todo/title text :in :memory) :app.todo/title)",
         "(claim (:todo/title text :in :memory) :app.todo/title)",
         "(claim (:todo/title text :in :memory) {:the :app.todo/title})",
@@ -308,10 +309,12 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
 
     // As data.
     notebook
-        .submit(r#"(todo:1 :todo/title "Buy milk") (todo:1 :todo/tag* "home")"#)
+        .submit(r#"(assert (todo:1 :todo/title "Buy milk")) (assert (todo:1 :todo/tag* "home"))"#)
         .await?;
     notebook
-        .submit(r#"(todo:1 :todo/title "Buy oat milk") (todo:1 :todo/tag* "shop")"#)
+        .submit(
+            r#"(assert (todo:1 :todo/title "Buy oat milk")) (assert (todo:1 :todo/tag* "shop"))"#,
+        )
         .await?;
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/title ?title))").await?,
@@ -399,7 +402,9 @@ async fn it_reads_a_command_premise_with_no_subject() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook.submit(&format!("{claims}\n{bare}")).await?;
     assert!(said.is_empty(), "{said:?}");
-    notebook.submit("(todo:1 :todo/status :todo)").await?;
+    notebook
+        .submit("(assert (todo:1 :todo/status :todo))")
+        .await?;
     notebook.submit("(:todo/done! {:todo todo:1})").await?;
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/status ?s))").await?,
@@ -643,7 +648,7 @@ async fn it_filters_on_the_elected_record_after_the_election() -> Result<()> {
 /// `attribute`.
 async fn rules_reading(notebook: &mut Notebook, attribute: &str) -> Result<Vec<String>> {
     let rows = notebook
-        .submit("(select (dialog.rule/reads of: ?r is: ?v))")
+        .submit("(claim (:rule/reads* any) {:the :dialog.rule/reads :cardinality :many}) (select (?r :rule/reads* ?v))")
         .await?
         .0;
     let mut rules: Vec<String> = rows
