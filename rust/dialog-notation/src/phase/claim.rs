@@ -449,13 +449,14 @@ impl Claim {
         Claim::read_as(tree, false)
     }
 
-    /// [`Claim::read`], of a claim the prelude's `command` wrote where
-    /// `command` says so: a command's claim is many with no star, each
-    /// invocation a fact, and is not refused for it
-    /// ([`Claim::unstarred_many`]).
-    pub(crate) fn read_as(tree: &Syntax, command: bool) -> Result<Claim, Refusal> {
+    /// [`Claim::read`], of a claim an expansion wrote where `expanded`
+    /// says so. A claim an expansion writes many with no star is a
+    /// command's, the mark the prelude's `command` writes, whatever rule
+    /// wrote it: each invocation a fact, and not refused for it
+    /// ([`Claim::unstarred_many`]). Written by a document, it is refused.
+    pub(crate) fn read_as(tree: &Syntax, expanded: bool) -> Result<Claim, Refusal> {
         let (mut claim, name_at) = Claim::declared(tree)?;
-        claim.command = command;
+        claim.command = expanded && claim.marks_command();
         if let Some((domain, name)) = claim
             .name
             .split_once('/')
@@ -825,6 +826,13 @@ impl Claim {
     /// Whether its name ends in `*`: it holds many values a subject.
     pub fn starred(&self) -> bool {
         self.name.ends_with('*')
+    }
+
+    /// Whether the claim is written as an expansion writes a command's,
+    /// many with no star: the mark of a command, which a document may not
+    /// write itself ([`Claim::unstarred_many`]).
+    pub(crate) fn marks_command(&self) -> bool {
+        !self.starred() && self.cardinality == Cardinality::Many
     }
 
     /// The refusal of a claim whose name has no star and which says

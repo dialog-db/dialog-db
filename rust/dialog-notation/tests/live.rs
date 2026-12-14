@@ -158,7 +158,7 @@ const ROW: &str = r#"
     (claim (:task/title text) :xyz.task/title)
     (claim (:task/tag* text) :xyz.task/tag)
     (claim (:task/row {:html any}) :xyz.task/row)
-    (view (?t :task/row {:html ?row})
+    (view/html (?t :task/row ?row)
       (?t :task/title ?title)
       (?t :task/tag* ?g)
       (?row = [:li ?title ... #{[:span {:class "tag"} ?g]}]))
@@ -285,13 +285,13 @@ async fn it_meets_no_evaluation_error_from_data_a_views_premises_cannot_use() ->
     for (definitions, data) in [
         (
             "(claim (:item/v any) :app.item/v)
-             (view (?i :item/page {:html ?p})
+             (view/html (?i :item/page ?p)
                (?i :item/v ?v) ({:of ?v :with 1} math/sum ?w) (?p = [:b ?w]))",
             r#"(assert (item:1 :item/v "seven")) (assert (item:2 :item/v 7))"#,
         ),
         (
             "(claim (:item/n integer) :app.item/v)
-             (view (?i :item/page {:html ?p})
+             (view/html (?i :item/page ?p)
                (?i :item/n ?v) ({:of ?v :with 1} math/sum ?w) (?p = [:b ?w]))",
             r#"(claim (:item/raw text) :app.item/raw)
                (assert (item:2 :item/n 7))"#,

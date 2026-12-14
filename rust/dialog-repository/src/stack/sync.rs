@@ -158,7 +158,7 @@ impl SyncStack<'_> {
         // stack then holds the layers where the merged pointers name
         // them: a dispatch reads back the pointers it writes itself.
         if !merged.is_empty() || stack.unrecorded() {
-            Box::pin(stack.assert(merged).perform(env)).await?;
+            Box::pin(stack.pointing(merged).perform(env)).await?;
         }
         if !primary.pushes().is_empty() {
             Box::pin(primary.push().pointing(layers).perform(env)).await?;

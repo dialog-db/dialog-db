@@ -1115,7 +1115,7 @@ async fn shows_a_distinct_as_a_set_everywhere<E: Writer + Pulls + Clone>(
 (claim (:p/copy any) :app.p/copy)
 (deduce (?b :p/copy ?a) (?b :p/body {:all ?a}))
 (claim (:p/page {:html any}) :app.p/page)
-(view (?b :p/page {:html ?h}) (?b :board/name ?m) (?b :board/score* (distinct ?s))
+(view/html (?b :p/page ?h) (?b :board/name ?m) (?b :board/score* (distinct ?s))
   (?h = [:p ?m \" \" ?s]))",
     )
     .await?;

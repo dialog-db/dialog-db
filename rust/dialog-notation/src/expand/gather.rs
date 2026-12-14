@@ -1,5 +1,5 @@
-//! The refusals of the old spelling's `(distinct …)` and of the retired
-//! `(view …)` form, where the walker meets them.
+//! The refusals of the old spelling's `(distinct …)`, where the walker
+//! meets them.
 //!
 //! A concept in the agreed spelling gathers a field, `(concept (?t
 //! :todo/card {:tags (distinct ?g)}) …)`, and the phases compile it
@@ -42,22 +42,9 @@ fn collects_in(tree: &Syntax) -> Vec<&Syntax> {
     found
 }
 
-/// What the retired `(view ?x template)` is refused with: a view is a
-/// rule whose value is markup, `view` with a head and the markup bound
-/// by an equality (`design/views/differential-subscriptions.md`, §1).
-pub(crate) fn retired_view(tree: &Syntax) -> Error {
-    Error::Retired(
-        tree.to_string(),
-        "a view is written `(view (?t :todo/row {:html ?row}) (?t :todo/title ?title) (?row = \
-         [:li ?title]))`, its relation declared `(claim (:todo/row {:html any}) \
-         :app.todo/row)`, and selected `(select (?t :todo/row {:html ?row}))`"
-            .into(),
-    )
-}
-
 impl Expander {
-    /// The refusals of a `(distinct …)` where nothing gathers it and of
-    /// the retired `(view …)`. `None` for any other tree.
+    /// The refusals of a `(distinct …)` where nothing gathers it. `None`
+    /// for any other tree.
     pub(super) fn gather_refusals(&mut self, tree: &Syntax) -> Result<Option<Vec<Syntax>>, Error> {
         match tree.applies() {
             Some("select") => {
@@ -73,7 +60,6 @@ impl Expander {
                 }
                 Ok(None)
             }
-            Some("view") => Err(retired_view(tree)),
             Some(word @ ("rule" | "concept" | "assert" | "retract")) => {
                 let word = word.to_string();
                 // A write's head that collects is a write of the whole.

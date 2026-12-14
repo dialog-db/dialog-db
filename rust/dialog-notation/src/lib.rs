@@ -337,12 +337,15 @@ impl Error {
             Error::Twofold(a, b) => Error::Twofold(say(&a), say(&b)),
             Error::Unsupported(a) => Error::Unsupported(say(&a)),
             Error::Inert(a) => Error::Inert(say(&a)),
+            Error::Builtin(word, why) => Error::Builtin(word, say(&why)),
+            Error::BoundTwice(name, a, b) => Error::BoundTwice(name, say(&a), say(&b)),
+            Error::Unsubstituted(name, a, b) => Error::Unsubstituted(name, say(&a), say(&b)),
+            Error::Unmarked(head, name) => Error::Unmarked(say(&head), name),
             Error::Shape(refused) => Error::Shape(refused.said(say)),
             // The command, its field and the variable are shown as written.
             Error::Unfilled(a, b, c, d) => Error::Unfilled(a, b, c, d),
             Error::EveryLayer(relation, layer) => Error::EveryLayer(relation, layer),
             Error::StarredView(relation) => Error::StarredView(relation),
-            Error::Retired(form, instead) => Error::Retired(say(&form), instead),
             // The key, the read and the handler are shown as written.
             Error::EventKey(key, instead) => Error::EventKey(key, instead),
             Error::EventRead(read, instead) => Error::EventRead(read, instead),
@@ -646,11 +649,6 @@ pub enum Error {
          star, or write a concept or a rule whose head holds the tree, which holds every one"
     )]
     StarredView(String),
-    /// A spelling the notation has retired, the form as written, and
-    /// what to write in its place. It is refused where it is written,
-    /// never read as something close: what the check accepts runs.
-    #[error("{0} is retired: {1}")]
-    Retired(String, String),
     /// An event handler's key not spelled as HTML spells it, `:on/click`,
     /// `:on-click` or `:onClick`: the key as written, and the key to
     /// write, `:onclick` (`design/views/event-bindings.md`, §1). A page
@@ -723,6 +721,49 @@ pub enum Error {
          `{{:prevent-default true}}`; one that posts holds its send under `:assert`"
     )]
     Inert(String),
+    /// A word a built-in macro expands, or would, taken by something
+    /// else that expands it: the word, and why. A host's macro for a word
+    /// a rule about syntax already expands, or a built-in macro already
+    /// registered expands (`Analyzer::with_macro`); a document's rule
+    /// about syntax for a built-in macro's word, or named by it. The
+    /// macro is tried first, so the other would never apply, or a step
+    /// it took would be read as the macro's.
+    #[error("{1}")]
+    Builtin(String, String),
+    /// A head field bound by more than one `=` among a concept's
+    /// premises, one of them to a list written out, `(?h = [:h1 …]) (?h
+    /// = [:h2 …])`: the variable and the first two bindings as written.
+    /// A field of a head holds one value, and the list is put wherever
+    /// the variable is written ([`Error::Unsubstituted`]), so which one
+    /// it holds would depend on the order they are written in.
+    #[error(
+        "?{0} is bound twice, by {1} and by {2}: a field of a head holds one value, so bind it \
+         once"
+    )]
+    BoundTwice(String, String, String),
+    /// A head field bound by `=` to a list written out, `(?h = [:h1
+    /// ?t])`, read by a premise where the list cannot be put in its
+    /// place: the variable, the binding and the premise, as written. The
+    /// list is put wherever the variable is written, in the head, a
+    /// fact's value, another `=` and under `unless`; anywhere else the
+    /// premise would read a variable nothing binds.
+    #[error(
+        "?{0} is bound to a list by {1}, and {2} reads it where the list cannot stand: the \
+         list is put wherever ?{0} is written, in the head, in a fact's value, in another `=` \
+         and under `unless`, so read it there, or bind a variable of its own, `(?g = ?{0})`"
+    )]
+    Unsubstituted(String, String, String),
+    /// A view of `view/html` whose head holds a variable no premise binds
+    /// to markup, `(view/html (?p :app/page ?h) (?h = "x"))`: the head as
+    /// written and the variable. Bound by nothing, to a value or another
+    /// variable, or only under `unless`, the view is a query that draws
+    /// nothing.
+    #[error(
+        "{0} holds ?{1}, which no premise binds to markup: a view's head holds its markup, \
+         `(view/html (?p :todo/page [:main …]) premise…)`, or a variable one `=` among its \
+         premises binds to it, `(?{1} = [:main …])`, outside any `unless`"
+    )]
+    Unmarked(String, String),
     /// A rule whose value is kept as a shape, and that cannot be: the
     /// refusal says which way (`design/views/differential-subscriptions.md`).
     #[error("{0}")]

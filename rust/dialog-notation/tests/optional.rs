@@ -232,7 +232,7 @@ async fn it_refuses_a_head_saying_what_only_an_optional_field_binds() -> Result<
 fn it_counts_what_a_view_template_says_as_read() {
     let text = format!(
         "{ACCOUNTS}{FIELDS}\n(claim (:account/row {{:html any}}) :xyz.account/row)\n\
-         (view (?a :account/row {{:html ?row}})\n  \
+         (view/html (?a :account/row ?row)\n  \
          (?a :account/name ?n)\n  \
          (?a :account/retired-at (option ?r))\n  \
          (?row = [:li {{:title ?r}} ?n]))\n"
@@ -346,7 +346,7 @@ const BLOCKS: &str = r#"
 /// A view of `BLOCKS` whose row is `ROW`.
 fn blocks(row: &str) -> String {
     format!(
-        r#"(view (app:main :app/blocks {{:html ?h}})
+        r#"(view/html (app:main :app/blocks ?h)
              (app:main :app/name _)
              (?b :blk/name ?l)
              (?b :blk/tag (option ?t))

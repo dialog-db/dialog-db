@@ -919,11 +919,13 @@ pub(crate) async fn prune_unreachable<Env: RegistryEnv>(
 /// Land `changes` on `branch` as facts that arrive from elsewhere, a
 /// replica on another release or another implementation: through the
 /// machinery's commit, which neither refuses a rule body that does not
-/// compile here, nor induces, nor settles successions, as a pull lands
-/// what another replica wrote. What a test of foreign or older data
-/// writes with; a transaction refuses a rule body that is no rule here.
-/// It grants nothing a pull from such a peer does not; an embedder must
-/// not call it.
+/// compile here, nor induces, nor settles successions, nor refuses a
+/// reserved `dialog.` relation (a durable layer's pointer, say), as a
+/// pull lands what another replica wrote. What a test of foreign or
+/// older data writes with; a transaction refuses a rule body that is no
+/// rule here, and a `dialog.` relation an application writes. It grants
+/// nothing a pull from such a peer does not; an embedder must not call
+/// it.
 #[doc(hidden)]
 pub async fn arrive<Env>(
     branch: &crate::Branch,
@@ -954,6 +956,7 @@ where
     use futures_util::stream::iter;
     branch
         .commit(iter(changes.into_instructions()))
+        .machinery()
         .perform(env)
         .await
 }

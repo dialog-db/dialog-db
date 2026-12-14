@@ -65,8 +65,9 @@
 //!
 //! What is deliberately *not* here yet (see `notes/inductive-rules.md`):
 //! the per-head trigger footprint and alpha-discrimination caches that
-//! keep hot-attribute fan-out flat, delta-restricted body evaluation,
-//! and the `retract!` head polarity.
+//! keep hot-attribute fan-out flat, and delta-restricted body
+//! evaluation. A `retract!` head is here: its firing retracts what it
+//! names (`Polarity::Retract`).
 
 use dialog_corpus::tree::CorpusNode;
 use dialog_effects::archive::Load as ArchiveLoad;

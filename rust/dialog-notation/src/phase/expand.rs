@@ -16,11 +16,11 @@
 //! | `(retract head attribute… premise…)` | `(induce {:when #{premise…} :retract #{head} …})` | `retract` |
 //! | `(assert* [head…] …)`, `(retract* [head…] …)` | the same with every head | `assert*`, `retract*` |
 //! | `(deduce head attribute… premise…)`, `(deduce* [head…] …)` | `(deduce {:when #{premise…} :assert #{head…} …})` | `deduce`, `deduce*` |
+//! | `(concept (?s :rel {:f ?h}) premise… (?h = [:h1 …]))`, a head field bound to a list by one `=`, whatever the field | `(concept (?s :rel {:f [:h1 …]}) premise…)`, the list in the head and put wherever else `?h` is written (`syntax/bound`); bound twice, refused `Error::BoundTwice`; read where the list cannot stand, `Error::Unsubstituted` | `bound` |
 //! | `(concept (?s :rel {:rank (max ?rank) …}) premise…)`, one field of the head's record `(max ?var)` | `(deduce* …)` keeping every candidate record of each subject and its rank, many-valued, and the concept reading the candidate of the greatest rank (`claim/max`) as the whole record: design A3 | `max-field` |
 //! | `(concept (?s :rel {:at (min ?at) …}) premise…)`, one field of the head's record `(min ?var)` | as `max-field`, the concept reading the candidate of the least rank (`claim/min`) as the whole record: design A3, extended 2026-12-13 | `min-field` |
 //! | `(concept head attribute… premise…)` | `(deduce {… :name relation})`, and the claim of a relation written in full | `concept` |
-//! | `(view head attribute… premise…)`, its markup spreading rows, `... {?k X}` or `... #{X}` | the view whose head holds its markup, each handler in it the event a page posts: one rule, kept as the shape of its value (`view/shape.rs`) | `repeat` |
-//! | `(view head attribute… premise…)` | the same as `concept`, the markup an `=` constraint | `view` |
+//! | `(view/html head attribute… premise…)` | `(concept head attribute… premise…)`, its markup in its head and each handler in it the event a page posts, checked as a page reads them: a built-in macro, not a rule about syntax ([`builtin`], `phase/view.rs`) | `view/html` |
 //! | `(rule fact premise…)`, `(rule (assert fact) …)`, `(rule (retract fact) …)` | `(deduce …)`, `(induce …)` | `rule` |
 //! | a send, `(:todo/create {…})`, among the heads | the fact of its invocation, `(?invocation :todo/create {…})`, and `({:relation :todo/create :payload {…}} entity/from ?invocation)` among the premises | `send` |
 //! | `(unless premise…)` among the premises | the premises in `:unless` | `unless` |
@@ -82,35 +82,49 @@
 //!    `it_receives_one_invocation_from_data_a_rule_and_a_handler`
 //!    (`tests/commands.rs`): the handler, the send a rule concludes and
 //!    the send as data derive one entity.
-//! 5. **A formula over syntax**, `(input syntax/view output)` among a
-//!    rule's premises, computes what a pattern cannot say ([`formula`]):
-//!    finding the premise that binds a view's markup, whether the markup
-//!    repeats, and what each handler in it posts. The rule that asks it,
-//!    `repeat` in the prelude, says what the form becomes; the formula
-//!    only takes the form apart. Pinned by
-//!    `it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup`
-//!    (`tests/lists.rs`). `syntax/max-field` likewise finds the one
+//! 5. **A formula over syntax**, `(input syntax/max-field output)`
+//!    among a rule's premises, computes what a pattern cannot say
+//!    ([`formula`]): `syntax/max-field` finds the one
 //!    `(max ?var)` field of a concept head's record for `max-field`, and
 //!    `syntax/min-field` the one `(min ?var)` field for `min-field`; each
 //!    refuses a second electing field, of either kind; pinned by `it_refuses_a_record_elected_by_two_fields`
 //!    (`tests/star.rs`).
-//! 6. **A handler no view holds**, a send or an options map under an
-//!    `on<kind>` key of markup a rule or a query computes as a value,
-//!    is refused where it is written, `Error::Handler`
-//!    ([`unheld_handler`]): nothing draws such markup, so its handler
-//!    would never fire. A view's markup holds its handlers as the events
-//!    a page posts ([`super::view`]), lowered before this, and the page
-//!    binds them. Pinned by `a_handler_in_markup_no_view_holds_is_refused`
+//! 6. **A handler no display macro holds**, a send or an options map
+//!    under an `on<kind>` key of markup a concept, a rule or a select
+//!    computes as a value, is refused where it is written,
+//!    `Error::Handler` ([`unheld_handler`]): no display checked it, so
+//!    nothing says a page could bind it. A display macro's markup holds
+//!    its handlers as the events a page posts ([`super::view`]), lowered
+//!    before this, and the page binds them. Pinned by
+//!    `a_handler_in_markup_no_view_holds_is_refused`
 //!    (`tests/view_shapes.rs`) and `it_refuses_a_handler_in_a_querys_markup`
 //!    (`tests/phases.rs`).
+//! 7. **A built-in macro** ([`builtin`]), a display macro above all,
+//!    `view/html`: what its display reads of markup and handlers, and
+//!    the commands and the field types a handler's send needs, no
+//!    pattern says, so it is Rust behind the interface a rule has, tried
+//!    before the rules for a form of its word. A step it takes says so
+//!    ([`Expansion::builtin`]). Pinned by
+//!    `it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup`
+//!    (`tests/lists.rs`) and the tests of `tests/display_macro.rs`.
+//! 8. **One of `(all form…)` that is `(all form…)` itself** stands for
+//!    its forms in its place, a step of its own, `all`: a pattern takes
+//!    one form, and `(all …)` is never inside another, so each form it
+//!    holds is reached by the steps after, a display macro's view among
+//!    them. Pinned by
+//!    `it_keeps_a_display_macros_refusal_wherever_the_macro_is_reached`
+//!    (`tests/display_macro.rs`).
 //!
 //! Nothing of what each written form means is here: take the prelude's
 //! rule for a word away and that word expands to nothing
 //! (`it_expands_nothing_the_prelude_has_no_rule_for`, `tests/phases.rs`).
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
+pub mod builtin;
 pub(crate) mod formula;
+
+pub use builtin::Macro;
 
 use crate::Error;
 use crate::pattern::{Binding, Bindings, Order, fill_in, matches_in};
@@ -178,6 +192,7 @@ impl Bound {
                     past,
                     through: vec![rule.to_string()],
                 })),
+                builtin: false,
             })),
         }
     }
@@ -361,6 +376,7 @@ impl Rule {
             Box::new(Refused {
                 part: form.clone(),
                 error,
+                builtin: false,
             })
         };
         let Some(mut bindings) = matches_in(form, &self.pattern, Bindings::new(), Order::Written)
@@ -427,16 +443,19 @@ fn test(premise: &Member) -> Result<(String, Syntax), String> {
 }
 
 /// The rules about syntax a form is expanded by: the prelude's, and
-/// after them those a document defined.
+/// after them those a document defined; and the built-in macros, each
+/// tried before them for the forms of its word ([`Macro`]).
 #[derive(Clone, Debug)]
 pub struct Rules {
     rules: Vec<Rule>,
     /// How many of them are the prelude's.
     prelude: usize,
+    /// The built-in macros, by the word each expands.
+    macros: Vec<Arc<dyn Macro>>,
 }
 
 /// The prelude's rules, read once.
-static PRELUDE_RULES: LazyLock<Rules> = LazyLock::new(|| {
+static PRELUDE_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     let mut rules = Vec::new();
     for form in crate::parse(PRELUDE).expect("the prelude reads") {
         match Rule::read(&form) {
@@ -445,13 +464,12 @@ static PRELUDE_RULES: LazyLock<Rules> = LazyLock::new(|| {
             Err((_, error)) => panic!("{error}"),
         }
     }
-    let prelude = rules.len();
-    Rules { rules, prelude }
+    rules
 });
 
 impl Default for Rules {
     fn default() -> Self {
-        Rules::prelude().clone()
+        Rules::prelude()
     }
 }
 
@@ -475,6 +493,11 @@ pub struct Expansion {
     /// one: a `concept` of a relation written in full expands to the
     /// claim of it and the `deduce` that derives it.
     pub declares: Option<Syntax>,
+    /// Whether a built-in macro took the step ([`Macro`]): its `rule` is
+    /// then the macro's word. A rule about syntax a document names after
+    /// a macro's word is refused ([`Rules::define`]), and this, not the
+    /// name, says which steps a macro took.
+    pub builtin: bool,
 }
 
 impl Expansion {
@@ -493,16 +516,43 @@ struct Step {
     form: Syntax,
     rule: String,
     path: Path,
+    builtin: bool,
 }
 
 /// What a rule refused, and why: the part is said where it was written.
+/// A refusal of a built-in macro says so.
 struct Refused {
     part: Syntax,
     error: Error,
+    builtin: bool,
+}
+
+/// Every step a form took on its way to its core form, and, where it was
+/// refused, why, and whether a built-in macro refused it
+/// ([`Rules::walked`]).
+pub(crate) struct Walk {
+    /// The steps it took, in order.
+    pub steps: Vec<Expansion>,
+    /// What refused the step after the last, said where it was written.
+    pub refused: Option<Refusal>,
+    /// Whether a built-in macro refused it: what its display checks.
+    pub by_macro: bool,
+}
+
+/// The way to `part` in `written`, a form as written, where it is
+/// written there as it stands: what a step made of a part of it, a
+/// form a rule about syntax passed through as it took it, is found;
+/// what a step made anew is not.
+pub(crate) fn placed(written: &Syntax, part: &Syntax) -> Option<Path> {
+    let read = facts(written);
+    parts_of(&read)
+        .into_iter()
+        .find(|(_, node)| *node == part)
+        .map(|(path, _)| written_path(written, &path))
 }
 
 /// The forms `form` stands for, where it is `(all form…)`.
-fn several(form: &Syntax) -> Option<&[Syntax]> {
+pub(crate) fn several(form: &Syntax) -> Option<&[Syntax]> {
     match (form.applies(), form.operand()) {
         (Some("all"), Some(operand)) if operand.terms.is_empty() => Some(&operand.items),
         _ => None,
@@ -679,17 +729,112 @@ fn locate(core: &mut Core, written: &Syntax, read: &Syntax) {
     }
 }
 
+/// Whether `word` is one the notation itself gives meaning, which no
+/// macro may expand: a form of its own (`claim`, `select`, `all`,
+/// `induce`, `syntax`, `expand`, `refusal`, `unless`, …,
+/// [`crate::syntax::FORMS`]), `option`, a constraint (`=`, `<`, …), an
+/// elector or an aggregator (`max`, `count`, `distinct`, …), or a formula
+/// the notation computes. The prelude's rules' words are refused beside
+/// these, by [`Rules::with_macro`]. `view`, which the notation no longer
+/// defines, is not among them.
+fn notation_word(word: &str) -> bool {
+    let primitive = crate::primitive::PICKS
+        .iter()
+        .chain(crate::primitive::ELECTORS.iter())
+        .chain(crate::primitive::FOLDS.iter())
+        .chain(crate::primitive::CARDINALITIES.iter())
+        .chain(super::primitive::CONSTRAINTS.iter())
+        .chain(formula::FORMULAS.iter())
+        .chain(["option", crate::primitive::RETIRED].iter())
+        .any(|known| *known == word);
+    primitive
+        || (word != "view" && crate::syntax::FORMS.contains(&word))
+        || super::formula_name(word)
+}
+
 impl Rules {
-    /// The prelude's rules alone.
-    pub fn prelude() -> &'static Rules {
-        &PRELUDE_RULES
+    /// The prelude's rules alone, and the built-in macro of the HTML
+    /// display, `view/html` ([`super::view::Html`]).
+    pub fn prelude() -> Rules {
+        let rules = PRELUDE_RULES.clone();
+        let prelude = rules.len();
+        Rules {
+            rules,
+            prelude,
+            macros: Vec::new(),
+        }
+        .with_macro(super::view::Html)
+        .expect("the prelude has no rule for `view/html`")
     }
 
     /// `rules` alone, in the order given, each taken as a prelude's: a
-    /// set of written forms other than the agreed spelling's.
+    /// set of written forms other than the agreed spelling's. No built-in
+    /// macro is among them.
     pub fn of(rules: Vec<Rule>) -> Rules {
         let prelude = rules.len();
-        Rules { rules, prelude }
+        Rules {
+            rules,
+            prelude,
+            macros: Vec::new(),
+        }
+    }
+
+    /// These rules, and the built-in macro `expander` for the forms of its
+    /// word: a host's display macro, `view/tui`, registered beside
+    /// `view/html`. It is tried before every rule about syntax, and a
+    /// document may write no rule about syntax for its word, nor name one
+    /// by it.
+    ///
+    /// A macro for a word a rule about syntax kept here expands, or one
+    /// a built-in macro registered before expands, `view/html`, is
+    /// refused, [`Error::Builtin`]: it would take every form of the word
+    /// from the rule, or silently replace the macro. So is one for a word
+    /// the notation itself gives meaning, `claim`, `select`, `all`, `=`,
+    /// `max`, `count`, … ([`notation_word`]).
+    pub fn with_macro(mut self, expander: impl Macro + 'static) -> Result<Rules, Error> {
+        let word = expander.word().to_string();
+        if notation_word(&word) {
+            return Err(Error::Builtin(
+                word.clone(),
+                format!(
+                    "`{word}` is a word the notation itself gives meaning, a form, a formula, a \
+                     constraint, an elector or an aggregator: a macro for it would take that \
+                     meaning, so register the display's macro under a word of its own"
+                ),
+            ));
+        }
+        if self.builtin(&word).is_some() {
+            return Err(Error::Builtin(
+                word.clone(),
+                format!(
+                    "`{word}` is expanded by a built-in macro already registered: a word has one \
+                     macro, so register the second display's under a word of its own"
+                ),
+            ));
+        }
+        if self
+            .rules
+            .iter()
+            .any(|kept| kept.word() == Some(word.as_str()))
+        {
+            return Err(Error::Builtin(
+                word.clone(),
+                format!(
+                    "`{word}` is expanded by a rule about syntax, which a macro for it would \
+                     take every form from: register the macro under a word of its own"
+                ),
+            ));
+        }
+        self.macros.push(Arc::new(expander));
+        Ok(self)
+    }
+
+    /// The built-in macro of `word`, where one is registered.
+    pub fn builtin(&self, word: &str) -> Option<&dyn Macro> {
+        self.macros
+            .iter()
+            .find(|kept| kept.word() == word)
+            .map(|kept| kept.as_ref())
     }
 
     /// The rules, in the order they are tried: the prelude's, then a
@@ -766,6 +911,43 @@ impl Rules {
                 )),
             ));
         };
+        if self.builtin(word).is_some() {
+            return Err((
+                at_pattern(),
+                Error::Builtin(
+                    word.to_string(),
+                    format!(
+                        "{form} is a rule about syntax for `{word}`, a built-in macro, which \
+                         is tried first: the rule would never apply"
+                    ),
+                ),
+            ));
+        }
+        // A step is said by the name of the rule that took it, and a
+        // macro's by its word: a rule named by one would read as it.
+        if self.builtin(&rule.name).is_some() {
+            let at_name = form
+                .operand()
+                .and_then(|operand| match operand.items.first() {
+                    Some(Syntax::Map(entries)) => entries
+                        .iter()
+                        .position(|(key, _)| super::member(key) == Some("name"))
+                        .map(|at| vec![Segment::Item(0), Segment::Value(at)]),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            return Err((
+                at_name,
+                Error::Builtin(
+                    rule.name.clone(),
+                    format!(
+                        "{form} is a rule about syntax named `:{name}`, the word of a built-in \
+                         macro: name it after the word it expands, `:{word}`",
+                        name = rule.name
+                    ),
+                ),
+            ));
+        }
         if self.rules[..self.prelude]
             .iter()
             .any(|kept| kept.word() == Some(word))
@@ -775,6 +957,36 @@ impl Rules {
                 Error::Refused(format!(
                     "{form} is a rule about syntax for `{word}`, a written form of the prelude"
                 )),
+            ));
+        }
+        // A step is said by the name of the rule that took it, and the
+        // prelude's by theirs: a rule named by one, or `:all`, the word
+        // of the form that stands for several, would read as it.
+        if rule.name == "all"
+            || self.rules[..self.prelude]
+                .iter()
+                .any(|kept| kept.name == rule.name)
+        {
+            let at_name = form
+                .operand()
+                .and_then(|operand| match operand.items.first() {
+                    Some(Syntax::Map(entries)) => entries
+                        .iter()
+                        .position(|(key, _)| super::member(key) == Some("name"))
+                        .map(|at| vec![Segment::Item(0), Segment::Value(at)]),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            return Err((
+                at_name,
+                Error::Builtin(
+                    rule.name.clone(),
+                    format!(
+                        "{form} is a rule about syntax named `:{name}`, the name of a rule of \
+                         the prelude: name it after the word it expands, `:{word}`",
+                        name = rule.name
+                    ),
+                ),
             ));
         }
         Ok(rule)
@@ -790,7 +1002,12 @@ impl Rules {
             Box::new(Refused {
                 part: part.clone(),
                 error,
+                builtin: false,
             })
+        };
+        let by_macro = |mut refusal: Box<Refused>| {
+            refusal.builtin = true;
+            refusal
         };
         let mut sites: Vec<(Path, &Syntax)> = vec![(Path::new(), form)];
         if let Some(each) = several(form) {
@@ -802,6 +1019,50 @@ impl Rules {
         }
         let tag = fresh(form);
         for (path, site) in sites {
+            // One of `(all form…)` that is `(all form…)` itself stands for
+            // its forms, each in its place: `(all …)` is never inside
+            // another, so every form is reached by the steps after.
+            if let (Some(inner), [Segment::Item(at)]) = (several(site), path.as_slice()) {
+                let mut parts = several(form).map(<[Syntax]>::to_vec).unwrap_or_default();
+                parts.splice(*at..=*at, inner.iter().cloned());
+                return Ok(Some(Step {
+                    form: super::apply("all", parts),
+                    rule: "all".into(),
+                    path,
+                    builtin: false,
+                }));
+            }
+            // A built-in macro of the site's word takes the step.
+            if let Some(expander) = site.applies().and_then(|word| self.builtin(word)) {
+                let made = expander.expand(site).map_err(|(inside, error)| {
+                    by_macro(refused(
+                        super::node_at(site, &inside).unwrap_or(site),
+                        error,
+                    ))
+                })?;
+                let word = expander.word().to_string();
+                let made = bound.hold(made, site, &word).map_err(by_macro)?;
+                let made = printed(made).map_err(|error| by_macro(refused(site, error)))?;
+                let whole = match path.as_slice() {
+                    [] => made,
+                    [Segment::Item(at)] => {
+                        let mut parts = several(form).map(<[Syntax]>::to_vec).unwrap_or_default();
+                        let made = several(&made)
+                            .map(<[Syntax]>::to_vec)
+                            .unwrap_or_else(|| vec![made]);
+                        parts.splice(*at..=*at, made);
+                        super::apply("all", parts)
+                    }
+                    _ => unreachable!("a site is the form or one of `(all …)`"),
+                };
+                let whole = bound.hold(whole, site, &word).map_err(by_macro)?;
+                return Ok(Some(Step {
+                    form: whole,
+                    rule: word,
+                    path,
+                    builtin: true,
+                }));
+            }
             let mut applied = None;
             for rule in &self.rules {
                 if let Some(bindings) = rule.applies(site, &tag, bound)? {
@@ -855,6 +1116,7 @@ impl Rules {
                 form: whole,
                 rule: rule.name.clone(),
                 path,
+                builtin: false,
             }));
         }
         Ok(None)
@@ -868,26 +1130,32 @@ impl Rules {
     /// ([`Bound`]).
     pub fn expand_once(&self, form: &Syntax) -> Result<Option<Expansion>, Refusal> {
         self.once(form, form, &Bound::of(form))
+            .map_err(|refused| refused.0)
     }
 
     /// One step at `form`, a step on the way from `written`: what is
     /// refused, and each member of the core form, is said where it was
-    /// written in `written`. A step past `bound` is refused.
+    /// written in `written`, with whether a built-in macro refused it. A
+    /// step past `bound` is refused.
     fn once(
         &self,
         form: &Syntax,
         written: &Syntax,
         bound: &Bound,
-    ) -> Result<Option<Expansion>, Refusal> {
+    ) -> Result<Option<Expansion>, Box<(Refusal, bool)>> {
         let read = facts(written);
-        let step = self
-            .step(&facts(form), bound)
-            .map_err(|refused| (self.blame(written, &read, &refused.part), refused.error))?;
+        let step = self.step(&facts(form), bound).map_err(|refused| {
+            Box::new((
+                (self.blame(written, &read, &refused.part), refused.error),
+                refused.builtin,
+            ))
+        })?;
         Ok(step.map(
             |Step {
                  form: made,
                  rule,
                  path,
+                 builtin,
              }| {
                 let (core, declares) = parts(&made);
                 let core = core.and_then(|core| {
@@ -901,6 +1169,7 @@ impl Rules {
                     path,
                     core,
                     declares,
+                    builtin,
                 }
             },
         ))
@@ -931,25 +1200,43 @@ impl Rules {
     /// Every step `form` takes, as [`steps`](Self::steps) gives them,
     /// and, where it is refused, the steps it took before and why.
     pub(crate) fn walk(&self, form: &Syntax) -> (Vec<Expansion>, Option<Refusal>) {
+        let Walk { steps, refused, .. } = self.walked(form);
+        (steps, refused)
+    }
+
+    /// [`walk`](Self::walk), saying too whether a built-in macro refused
+    /// the form, wherever on the way it reached the macro.
+    pub(crate) fn walked(&self, form: &Syntax) -> Walk {
         let bound = Bound::of(form);
         let mut steps: Vec<Expansion> = Vec::new();
         let mut seen = vec![facts(form)];
         let mut at = form.clone();
+        let refused = |steps, refusal, by_macro| Walk {
+            steps,
+            refused: Some(refusal),
+            by_macro,
+        };
         loop {
-            let step = match self.once(&at, form, &bound) {
+            let step = match self.once(&at, form, &bound).map_err(|refused| *refused) {
                 Ok(Some(step)) => step,
-                Ok(None) => return (steps, None),
+                Ok(None) => {
+                    return Walk {
+                        steps,
+                        refused: None,
+                        by_macro: false,
+                    };
+                }
                 // Past the bound is said of the form as written, through
                 // every rule on the way.
-                Err((path, Error::Endless(mut endless))) => {
+                Err(((path, Error::Endless(mut endless)), by_macro)) => {
                     let mut through: Vec<String> =
                         steps.iter().map(|step| step.rule.clone()).collect();
                     through.append(&mut endless.through);
                     endless.form = form.to_string();
                     endless.through = through;
-                    return (steps, Some((path, Error::Endless(endless))));
+                    return refused(steps, (path, Error::Endless(endless)), by_macro);
                 }
-                Err(refusal) => return (steps, Some(refusal)),
+                Err((refusal, by_macro)) => return refused(steps, refusal, by_macro),
             };
             let through = || {
                 steps
@@ -960,7 +1247,7 @@ impl Rules {
             };
             if seen.contains(&step.form) {
                 let error = Error::Cycle(form.to_string(), through());
-                return (steps, Some((Path::new(), error)));
+                return refused(steps, (Path::new(), error), false);
             }
             if steps.len() >= STEPS {
                 let error = Error::Endless(Box::new(crate::Endless {
@@ -968,7 +1255,7 @@ impl Rules {
                     past: format!("{STEPS} steps"),
                     through: through(),
                 }));
-                return (steps, Some((Path::new(), error)));
+                return refused(steps, (Path::new(), error), false);
             }
             seen.push(step.form.clone());
             at = step.form.clone();
@@ -1162,10 +1449,11 @@ pub(crate) fn unheld_handler(premise: &Syntax) -> Option<Error> {
 fn held_by_no_view(handler: String) -> Error {
     Error::Handler(
         handler,
-        "a handler binds an event only in a view's markup, `(view (?t :todo/row {:html ?row}) \
+        "a handler binds an event only in the markup of a display macro, which checks it, \
+         `(view/html (?t :todo/row ?row) \
          (?t :todo/title ?title) (?row = [:li {:onclick (:todo/pick! {:item ?t})} ?title]))`: \
-         markup a rule or a query computes as a value is drawn by nothing, so its handler \
-         would never fire"
+         markup a concept, a rule or a select computes as a value is checked by no display, \
+         so nothing says a page could bind its handler"
             .into(),
     )
 }
@@ -1357,6 +1645,13 @@ pub fn expand_once(form: &Syntax) -> Result<Option<Expansion>, Refusal> {
 }
 
 /// Every step of the prelude's rules `form` takes ([`Rules::steps`]).
+///
+/// The rules are the prelude's and its one built-in macro, `view/html`
+/// ([`Rules::prelude`]): a macro a host registers with
+/// [`Analyzer::with_macro`](crate::Analyzer::with_macro) is not known
+/// here, and no macro's [`Macro::check`] is asked, so the command a
+/// handler posts and the types it sends are not checked. What
+/// [`crate::check`] accepts is the analyzer's.
 pub fn steps(form: &Syntax) -> Result<Vec<Expansion>, Refusal> {
     Rules::prelude().steps(form)
 }
@@ -1368,12 +1663,26 @@ pub fn declared(form: &Syntax) -> Result<Option<Syntax>, Refusal> {
 
 /// `form` expanded by the prelude's rules until none applies: its core
 /// form ([`Rules::expand`]).
+///
+/// The rules are the prelude's and its one built-in macro, `view/html`
+/// ([`Rules::prelude`]): a macro a host registers with
+/// [`Analyzer::with_macro`](crate::Analyzer::with_macro) is not known
+/// here, and no macro's [`Macro::check`] is asked, so the command a
+/// handler posts and the types it sends are not checked. What
+/// [`crate::check`] accepts is the analyzer's.
 pub fn expand(form: &Syntax) -> Result<Option<Core>, Refusal> {
     Rules::prelude().expand(form)
 }
 
 /// `form` expanded by the prelude's rules until none applies: each core
 /// form it stands for ([`Rules::expand_all`]).
+///
+/// The rules are the prelude's and its one built-in macro, `view/html`
+/// ([`Rules::prelude`]): a macro a host registers with
+/// [`Analyzer::with_macro`](crate::Analyzer::with_macro) is not known
+/// here, and no macro's [`Macro::check`] is asked, so the command a
+/// handler posts and the types it sends are not checked. What
+/// [`crate::check`] accepts is the analyzer's.
 pub fn expand_all(form: &Syntax) -> Result<Vec<Core>, Refusal> {
     Rules::prelude().expand_all(form)
 }

@@ -1030,6 +1030,56 @@ async fn it_runs_the_interaction_table_on_a_volatile_stack() -> Result<()> {
     Ok(())
 }
 
+/// A second display's view of the todos beside the page's, and its
+/// select: what a `view/tui` would expand to, a concept whose value is
+/// the markup of its display under `:tui`.
+const SECOND_DISPLAY: &str = r#"
+(concept (cfg:sidebar :tui/list {:tui [:list ... {?at [:line ?title]}]})
+  (cfg:sidebar :todo/item* ?todo)
+  (?todo :todo/position ?at)
+  (?todo :todo/visible-title {:layer ?layer :title ?title}))
+(select (?screen :tui/list {:tui ?tui}))"#;
+
+/// The host draws the select of its own display's view, the one whose
+/// value holds `{:html …}`, and leaves a second display's select to
+/// that display's host, written before or after its own (C19 F). Two
+/// selects of its own display are still refused, `HostError::Views`.
+#[dialog_common::test]
+async fn it_draws_its_displays_view_and_leaves_another_displays() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    for (name, document) in [
+        ("after", format!("{NOTEBOOK}\n{SECOND_DISPLAY}")),
+        ("before", format!("{SECOND_DISPLAY}\n{NOTEBOOK}")),
+    ] {
+        let branch = repo.branch(name).open().perform(&env).await?;
+        let host = Host::open(branch, &document, true, &env).await?;
+        let mut page = Page::default();
+        let ops = page.sync(&host)?;
+        ensure!(
+            matches!(ops.first(), Some(WireOp::Begin { .. })),
+            "{name}: the page is sent its stream from its Begin"
+        );
+        ensure!(
+            page.all("notebook").len() == 1 && page.all("todos").len() == 1,
+            "{name}: the page drawn is the html view's"
+        );
+    }
+    let branch = repo.branch("two").open().perform(&env).await?;
+    let two = format!("{NOTEBOOK}\n(select (?list :todo/list {{:html ?html}}))");
+    let refused = Host::open(branch, &two, true, &env).await.err();
+    ensure!(
+        matches!(
+            refused
+                .as_ref()
+                .and_then(|error| error.downcast_ref::<HostError>()),
+            Some(HostError::Views(2))
+        ),
+        "two selects of the page's display: {refused:?}"
+    );
+    Ok(())
+}
+
 /// The environment of a replica of the tests, which pulls.
 type Replica =
     dialog_peer::Peer<dialog_storage::provider::storage::VolatileSpace, dialog_peer::Session>;

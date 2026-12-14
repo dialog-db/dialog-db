@@ -1479,7 +1479,7 @@ fn closed(pattern: &Syntax) -> Syntax {
 }
 
 /// `tree` with each variable `bound` names put in.
-fn filled(tree: &Syntax, bound: &BTreeMap<String, Syntax>) -> Syntax {
+pub(crate) fn filled(tree: &Syntax, bound: &BTreeMap<String, Syntax>) -> Syntax {
     match tree {
         Syntax::Variable(name) => bound.get(name).cloned().unwrap_or_else(|| tree.clone()),
         Syntax::Application(operator, operand) => Syntax::Application(

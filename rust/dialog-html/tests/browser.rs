@@ -30,10 +30,10 @@ const NOTEBOOKS: &str = r#"
     (claim (:card/title text) :xyz.card/title)
     (claim (:card/item {:html any}) :xyz.card/item)
     (claim (:notebook/cards {:html any}) :xyz.notebook/cards)
-    (view (?c :card/item {:html ?item})
+    (view/html (?c :card/item ?item)
       (?c :card/title ?title)
       (?item = [:li [:input {:name ?title}]]))
-    (view (?n :notebook/cards {:html ?view})
+    (view/html (?n :notebook/cards ?view)
       (?n :notebook/name ?name)
       (?c :card/notebook ?n)
       (?c :card/item {:html ?item})
@@ -317,10 +317,10 @@ fn it_keeps_what_was_typed_for_one_document_when_the_site_goes_to_another() -> R
         (claim (:doc/title text) :xyz.doc/title)
         (claim (:doc/ui {:html any}) :xyz.doc/ui)
         (claim (:site/page {:html any}) :xyz.site/page)
-        (view (?d :doc/ui {:html ?v})
+        (view/html (?d :doc/ui ?v)
           (?d :doc/title ?t)
           (?v = [:article [:input {:value ?t}]]))
-        (view (?s :site/page {:html ?p})
+        (view/html (?s :site/page ?p)
           (?s :site/at ?d)
           (?d :doc/ui {:html ?ui})
           (?p = [:main ?ui]))"#,
@@ -549,7 +549,7 @@ fn it_draws_once_as_text_the_tree_the_page_draws() -> Result<(), JsValue> {
     const VOID: &str = r#"
         (claim (:note/text text) :xyz.note/text)
         (claim (:note/item {:html any}) :xyz.note/item)
-        (view (?n :note/item {:html ?item})
+        (view/html (?n :note/item ?item)
           (?n :note/text ?text)
           (?item = [:p ?text [:br] [:img {:src "/a.png" :alt ?text}] [:input {:value ?text}] "end"]))"#;
     let places = places_of(VOID, "(select (?n :note/item {:html ?item}))")?;
@@ -602,7 +602,7 @@ fn ticked(touched: bool) -> Result<(), JsValue> {
     const DONE: &str = r#"
         (claim (:todo/done boolean) :xyz.todo/done)
         (claim (:todo/item {:html any}) :xyz.todo/item)
-        (view (?t :todo/item {:html ?item})
+        (view/html (?t :todo/item ?item)
           (?t :todo/done ?done)
           (?item = [:input {:type "checkbox" :checked ?done}]))"#;
     let places = places_of(DONE, "(select (?t :todo/item {:html ?item}))")?;
@@ -888,7 +888,7 @@ const RATED: &str = r#"
     (claim (:card/title text) :xyz.card/title)
     (claim (:card/item {:html any}) :xyz.card/item)
     (command (:card/rate {:card entity :title text :stars natural :said text}) :xyz.card/rate)
-    (view (?c :card/item {:html ?item})
+    (view/html (?c :card/item ?item)
       (?c :card/title ?title)
       (?item = [:button {:title ?title
                          :onclick (:card/rate {:card ?c :title ?title :stars 3

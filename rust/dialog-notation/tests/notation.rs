@@ -681,7 +681,7 @@ async fn it_compiles_a_view_to_its_plan() -> Result<()> {
                       (claim (:todo/title text) :xyz.todo/title)
                       (claim (:todo/row {:html any}) :app.todo/row)
                       (assert (todo todo:1 title: "Buy milk"))
-                      (view (?t :todo/row {:html ?row}) (?t :todo/title ?title) (?row = [:li ?title]))
+                      (view/html (?t :todo/row ?row) (?t :todo/title ?title) (?row = [:li ?title]))
                       (select (?t :todo/row {:html ?row}))"#;
     let mut notebook = Notebook::open().await?;
     let (rows, diagnostics) = notebook.submit(document).await?;
@@ -3540,7 +3540,7 @@ fn the_table_without_its_views() -> Result<String> {
     let forms = dialog_notation::read(include_str!("fixtures/table.clj"))?;
     Ok(forms
         .iter()
-        .filter(|form| form.head() != Some("view"))
+        .filter(|form| form.head() != Some("view/html"))
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n"))
@@ -4345,6 +4345,12 @@ async fn it_refuses_the_writes_into_dialog_that_dialog_db_refuses() -> Result<()
             !refusals.is_empty(),
             engine,
             "{attribute}: {refusals:?} against {committed:?}"
+        );
+        // A durable layer's pointer is the stack's to move: no
+        // application and no rule writes `dialog.branch/…` (R-H1).
+        assert!(
+            domain != "dialog.branch" || engine,
+            "{attribute} is the stack's own: {committed:?}"
         );
         if engine {
             assert_eq!(refusals.len(), 1, "{attribute}: {refusals:?}");
