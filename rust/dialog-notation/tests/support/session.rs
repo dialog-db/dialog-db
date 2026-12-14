@@ -136,6 +136,20 @@ impl Notebook {
         Ok(opened)
     }
 
+    /// A notebook whose analyzer is `analyzer`: one given a display
+    /// macro of its own.
+    #[allow(dead_code)]
+    pub async fn open_analyzed(analyzer: Analyzer) -> Result<Self> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        Ok(Notebook {
+            operator,
+            branch,
+            analyzer,
+        })
+    }
+
     /// A notebook whose analyzer reads views under `policies`.
     #[allow(dead_code)]
     pub async fn open_with(policies: dialog_notation::view::policy::Policies) -> Result<Self> {
@@ -198,6 +212,25 @@ impl Notebook {
         // in, and never deduplicated: an answer given twice is seen twice.
         report.sort();
         Ok((report, applied.diagnostics))
+    }
+
+    /// The select `text` of facts or of a concept, checked by what was
+    /// submitted so far, as the query [`Live`](dialog_notation::live::Live)
+    /// keeps standing or asks once.
+    #[allow(dead_code)]
+    pub fn select(&mut self, text: &str) -> Result<dialog_notation::Query> {
+        let checked = check(&mut self.analyzer.clone(), text);
+        if let Some(refused) = checked.refusals().next() {
+            anyhow::bail!("{}", refused.message);
+        }
+        checked
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                dialog_notation::Step::Query(query) => Some((**query).clone()),
+                _ => None,
+            })
+            .ok_or_else(|| anyhow::anyhow!("not a select of facts or a concept: {text}"))
     }
 
     /// The select `text` of a view, checked by what was submitted so far,

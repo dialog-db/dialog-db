@@ -349,7 +349,7 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
                 ));
                 transaction.assert(Transient(concept.clone()))
             }
-            Step::Query(_) | Step::Select(_) | Step::Subscribed(_) => {
+            Step::Query(_) | Step::Subscribed(_) => {
                 did.push(Did::Asked);
                 transaction
             }
@@ -490,16 +490,6 @@ where
                 Ok(read) => (Ok(read.rows), read.left_out, &query.names),
                 Err(error) => (Err(error), Vec::new(), &query.names),
             },
-            Step::Select(selection) => {
-                let names = selection
-                    .queries
-                    .first()
-                    .map_or(&no_names, |query| &query.names);
-                match live.selected(selection, env).await {
-                    Ok(read) => (Ok(read.rows), read.left_out, names),
-                    Err(error) => (Err(error), Vec::new(), names),
-                }
-            }
             Step::Subscribed(subscription) => match subscription.answer(&live, env).await {
                 Ok(rows) => (Ok(rows), Vec::new(), &no_names),
                 Err(error) => (Err(error), Vec::new(), &no_names),

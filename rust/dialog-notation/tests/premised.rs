@@ -91,12 +91,12 @@ const TABLE_CHANGES: &str = r#"
     (assert (table/row row:1 sheet: sheet:1 at: "1" height: "20"))
     (retract (table/cell cell:1 sheet: sheet:1 at: "A1" content: "3"))"#;
 
-/// The relation of each `(view …)` of `text`: `:notebook/ui` of `(view
+/// The relation of each `(view/html …)` of `text`: `:notebook/ui` of `(view
 /// (?n :notebook/ui {:html ?ui}) …)`.
 fn relations(text: &str) -> Result<Vec<String>> {
     Ok(dialog_notation::parse(text)?
         .iter()
-        .filter(|form| form.applies() == Some("view"))
+        .filter(|form| form.applies() == Some("view/html"))
         .filter_map(|form| {
             let head = form.operand()?.items.first()?;
             let relation = head.operand()?.items.first()?;

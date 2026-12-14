@@ -126,7 +126,7 @@ kind, its options and its reads. The keeper builds the command from the
 binding's row values and literals, and from the reads filled by
 `Fired`. The page never sees the command.
 
-**Built.** A `(view …)` is a rule kept as a shape. `events` and
+**Built.** A `(view/html …)` is a rule kept as a shape. `events` and
 `handler` in `src/phase/view.rs` read each `:on<kind>` handler and lower
 it to the binding the shape keeps; `posted` checks its command and
 fields. `src/view/markup.rs` turns the binding into a `Binding` and

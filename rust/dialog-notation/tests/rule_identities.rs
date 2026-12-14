@@ -36,7 +36,7 @@ const HAND_WRITTEN: &str = r#"(claim (:list/rows any) {:the :app.list/rows :card
                    (?row = [:li [:span ?status] ?title])}
          :assert #{(?list :list/rows (list ?row by: ?position))}})
 (claim (:list/view {:html any}) {:the :app.list/view})
-(view (?list :list/view {:html ?view})
+(view/html (?list :list/view ?view)
   (?list :list/rows ?rows)
   (?view = [:ul ?rows]))
 (command (:todo/remove {:list entity :position text}) {:the :app.todo/remove})
@@ -129,6 +129,8 @@ const BEFORE: &[(&str, &[&str])] = &[
     (
         "haiku-todo",
         &[
+            "deduce rule:FzhLNQ5B8AnbxwQKpt2XcZXtBvgYDRcfiFtxfbyZhu45",
+            "deduce rule:87jM99si9XA8Nu69y6vuSLWyC6xCPN8btKbaL4yuohfZ",
             "induce rule:Fdg35hJPQABeJTuWsCi8USBP916qyjAiRBoDBb1MJLTG",
             "induce rule:CgJ7H65qpgDBgNYz8aqe5oHSxgGJ7ptJa6N5Cw5KuYq8",
             "induce rule:BfxPbqmjX7N4kkUBvX8h6TZE9hax1nbvtzzFSt8pSZ56",
@@ -137,6 +139,8 @@ const BEFORE: &[(&str, &[&str])] = &[
     (
         "haiku-todo, hand-written list",
         &[
+            "deduce rule:FzhLNQ5B8AnbxwQKpt2XcZXtBvgYDRcfiFtxfbyZhu45",
+            "deduce rule:87jM99si9XA8Nu69y6vuSLWyC6xCPN8btKbaL4yuohfZ",
             "induce rule:Fdg35hJPQABeJTuWsCi8USBP916qyjAiRBoDBb1MJLTG",
             "induce rule:CgJ7H65qpgDBgNYz8aqe5oHSxgGJ7ptJa6N5Cw5KuYq8",
             "induce rule:BfxPbqmjX7N4kkUBvX8h6TZE9hax1nbvtzzFSt8pSZ56",

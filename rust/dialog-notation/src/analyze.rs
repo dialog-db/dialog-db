@@ -95,6 +95,26 @@ impl Analyzer {
         self
     }
 
+    /// This analyzer, expanding the forms of `expander`'s word by it: a
+    /// display macro a host supplies, `view/tui`, beside the `view/html`
+    /// every analyzer knows ([`crate::phase::Macro`]). A form of that
+    /// word is checked by it and expanded to what it gives, a `concept`
+    /// for a display macro; nothing after expansion asks which macro it
+    /// was.
+    ///
+    /// A macro for a word the prelude's rules about syntax expand, or a
+    /// built-in macro already registered expands, `view/html`, is
+    /// refused, [`Error::Builtin`], and nothing is registered: it would
+    /// take every form of the word from the rule, or silently replace
+    /// the macro ([`crate::phase::Rules::with_macro`]).
+    pub fn with_macro(
+        mut self,
+        expander: impl crate::phase::Macro + 'static,
+    ) -> Result<Self, Error> {
+        self.expander.agreed = self.expander.agreed.clone().with_macro(expander)?;
+        Ok(self)
+    }
+
     /// The policies it reads views under.
     pub(crate) fn policies(&self) -> &crate::view::policy::Policies {
         &self.expander.policies

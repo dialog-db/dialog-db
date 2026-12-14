@@ -178,6 +178,11 @@ impl Places {
         };
         let mut repeats = BTreeMap::new();
         for (part, shape) in shaped.parts.iter().enumerate() {
+            // A gathered part's rows stand nowhere: the row above holds
+            // what it gathers as a hole.
+            if shape.gather.is_some() {
+                continue;
+            }
             let at_path = path(part)?;
             let markup = element_at(&template, &at_path)
                 .ok_or_else(|| PlaceError::Unplaced {
@@ -199,6 +204,7 @@ impl Places {
             let cut = shape
                 .children
                 .iter()
+                .filter(|child| shaped.parts[**child].gather.is_none())
                 .map(|child| {
                     let inner = path(*child)?;
                     inner
@@ -221,6 +227,7 @@ impl Places {
                     nested: shape
                         .children
                         .iter()
+                        .filter(|child| shaped.parts[**child].gather.is_none())
                         .map(|child| owners[*child].clone())
                         .collect(),
                 },
@@ -277,6 +284,13 @@ fn locate(
     forms: &mut Vec<Option<Syntax>>,
 ) {
     match tree {
+        // What a row gathers is a part with no place: a hole of its row.
+        _ if super::shape::spread::Gather::of(tree).is_some() => {
+            if let Some(form) = forms.get_mut(*count) {
+                *form = Some(tree.clone());
+            }
+            *count += 1;
+        }
         Syntax::Application(_, operand) if super::shape::spread::is_rows(tree) => {
             if let Some(path) = paths.get_mut(*count) {
                 *path = element.clone();

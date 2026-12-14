@@ -141,6 +141,24 @@ pub struct Chain {
     /// of their keys alone. A row whose order changes moves, and stays
     /// the row it was.
     pub order: Vec<Vec<String>>,
+    /// What the row above gathers of the rows of its last level, where
+    /// it does: those rows are no receiver's, and the row above holds
+    /// their set or count as one hole, set whole as they come and go
+    /// (`design/views/differential-subscriptions.md`, §3.6).
+    pub gathered: Option<Gathered>,
+}
+
+/// What a row gathers of the rows of a level below it: the set of the
+/// values a hole of theirs takes, or how many there are, held as a hole
+/// of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gathered {
+    /// The hole of the rows gathered.
+    pub of: String,
+    /// The hole of the row above that holds what is gathered.
+    pub hole: String,
+    /// Whether it holds how many there are rather than their set.
+    pub count: bool,
 }
 
 /// One step of a key path: the chain whose level the row is of, by its
@@ -334,6 +352,9 @@ pub struct Mount {
     /// The order of each row held whose level is ordered
     /// ([`Chain::order`]).
     orders: BTreeMap<Path, RowKey>,
+    /// What each row held last said it gathers, by the chain gathered
+    /// ([`Chain::gathered`]).
+    gathers: BTreeMap<(Path, usize), Option<Value>>,
 }
 
 /// The paths at or under `path`, in order.
@@ -458,6 +479,7 @@ impl Mount {
             rows: BTreeMap::new(),
             standing: HashMap::new(),
             orders: BTreeMap::new(),
+            gathers: BTreeMap::new(),
         })
     }
 
@@ -877,7 +899,149 @@ impl Mount {
         for (path, holes) in sets {
             edits.push(Edit::Set { path, holes });
         }
-        Ok(edits)
+        Ok(self.gather(edits))
+    }
+
+    /// Whether the row at `path` is of a level its row above gathers.
+    fn gathered(&self, path: &[Step]) -> bool {
+        path.last()
+            .and_then(|step| self.chains.get(step.chain))
+            .is_some_and(|chain| chain.gathered.is_some() && chain.order.len() == path.len())
+    }
+
+    /// The chains whose last level the row at `path` gathers.
+    fn gathering(&self, path: &[Step]) -> Vec<usize> {
+        let Some(step) = path.last() else {
+            return Vec::new();
+        };
+        (0..self.chains.len())
+            .filter(|chain| {
+                self.chains[*chain].gathered.is_some()
+                    && self.chains[*chain].order.len() == path.len() + 1
+                    && self.owner(*chain, path.len() - 1) == step.chain
+            })
+            .collect()
+    }
+
+    /// What the row at `path` gathers of the rows of `chain`'s last
+    /// level: the set of the values of their hole, in the order of the
+    /// values, or how many values there are.
+    fn gathered_value(&self, path: &[Step], chain: usize) -> Option<Value> {
+        let gathered = self.chains.get(chain)?.gathered.as_ref()?;
+        let mut values: BTreeMap<RowKey, Value> = BTreeMap::new();
+        for (held, holes) in subtree(&self.rows, path) {
+            let Some(step) = held.last() else { continue };
+            if held.len() != path.len() + 1 || step.chain != chain {
+                continue;
+            }
+            let value = holes.get(&gathered.of).cloned().flatten().or_else(|| {
+                step.key
+                    .values()
+                    .iter()
+                    .find(|(field, _)| *field == gathered.of)
+                    .and_then(|(_, value)| value.clone())
+            });
+            if let Some(value) = value {
+                values.insert(RowKey::new([("", Some(value.clone()))]), value);
+            }
+        }
+        match gathered.count {
+            true => Some(Value::UnsignedInt(values.len() as u128)),
+            // A value no list can hold, a NaN, has no set: the hole is
+            // absent, as one no row binds.
+            false => dialog_corpus::Composite::list(values.into_values())
+                .ok()
+                .map(Value::Composite),
+        }
+    }
+
+    /// `edits` as a receiver takes them: the rows of a gathered level
+    /// are no receiver's, and the row above them holds what it gathers
+    /// as a hole, put in where it is inserted and set where they change.
+    fn gather(&mut self, edits: Vec<Edit>) -> Vec<Edit> {
+        if self.chains.iter().all(|chain| chain.gathered.is_none()) {
+            return edits;
+        }
+        let mut touched: BTreeSet<(Path, usize)> = BTreeSet::new();
+        let mut kept = Vec::with_capacity(edits.len());
+        for edit in edits {
+            let paths: Vec<&Path> = match &edit {
+                Edit::Insert { path, .. } | Edit::Set { path, .. } | Edit::Remove { path } => {
+                    vec![path]
+                }
+                Edit::Move { from, to, .. } => vec![from, to],
+            };
+            if paths.iter().any(|path| self.gathered(path)) {
+                for path in paths {
+                    if let Some((step, parent)) = path.split_last() {
+                        touched.insert((parent.to_vec(), step.chain));
+                    }
+                }
+                continue;
+            }
+            kept.push(edit);
+        }
+        for edit in &mut kept {
+            match edit {
+                Edit::Insert { path, holes, .. } => {
+                    for chain in self.gathering(path) {
+                        let value = self.gathered_value(path, chain);
+                        if let Some(gathered) = &self.chains[chain].gathered {
+                            holes.insert(gathered.hole.clone(), value.clone());
+                        }
+                        touched.remove(&(path.clone(), chain));
+                        self.gathers.insert((path.clone(), chain), value);
+                    }
+                }
+                Edit::Remove { path } => {
+                    let gone: Vec<(Path, usize)> = self
+                        .gathers
+                        .keys()
+                        .filter(|(held, _)| held.starts_with(path))
+                        .cloned()
+                        .collect();
+                    for key in gone {
+                        self.gathers.remove(&key);
+                    }
+                }
+                Edit::Move { from, to, .. } => {
+                    let carried: Vec<(Path, usize)> = self
+                        .gathers
+                        .keys()
+                        .filter(|(held, _)| held.starts_with(from))
+                        .cloned()
+                        .collect();
+                    for (held, chain) in carried {
+                        if let Some(value) = self.gathers.remove(&(held.clone(), chain)) {
+                            self.gathers.insert((rehome(&held, from, to), chain), value);
+                        }
+                    }
+                }
+                Edit::Set { .. } => {}
+            }
+        }
+        let mut sets: BTreeMap<Path, Holes> = BTreeMap::new();
+        for (path, chain) in touched {
+            let ours = self.chains[chain]
+                .gathered
+                .as_ref()
+                .map(|gathered| gathered.hole.clone());
+            if !self.rows.contains_key(&path) || ours.is_none() {
+                continue;
+            }
+            let value = self.gathered_value(&path, chain);
+            let was = self.gathers.insert((path.clone(), chain), value.clone());
+            if was.as_ref() != Some(&value)
+                && let Some(hole) = ours
+            {
+                sets.entry(path).or_default().insert(hole, value);
+            }
+        }
+        kept.extend(
+            sets.into_iter()
+                .map(|(path, holes)| Edit::Set { path, holes }),
+        );
+        kept
     }
 
     /// Count a row held at its place, its depth and key.

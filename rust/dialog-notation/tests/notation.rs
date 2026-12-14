@@ -465,9 +465,10 @@ async fn it_writes_once_what_its_premises_match() -> Result<()> {
 }
 
 /// A read that leaves a field out, saying so with `...`, matches
-/// anything there, in a select, a query and a rule's premise: the field
-/// is still read, so an entity that holds no claim of it is no instance.
-/// A write through a concept says every field.
+/// anything there, in a select and a rule's premise: the field is still
+/// read, so an entity that holds no claim of it is no instance. A
+/// concept reading the field it leaves out with `_` answers the same. A
+/// write through a concept says every field.
 #[dialog_common::test]
 async fn it_reads_a_concept_with_a_parameter_left_out() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -480,7 +481,9 @@ async fn it_reads_a_concept_with_a_parameter_left_out() -> Result<()> {
                (assert (todo todo:2 text: "Buy milk" state: :done))
                (assert (xyz.todo/text todo:3 "No state"))
                (rule (xyz.said ?t text: ?x) (todo ?t text: ?x ...))
-               (query (todo/text ?t is: ?x) (todo ?t text: ?x ...))"#,
+               (claim (:todo/text text) :xyz.todo/text)
+               (claim (:todo/state [:open :done]) :xyz.todo/state)
+               (concept (?t :todo/shown ?x) (?t :todo/text ?x) (?t :todo/state _))"#,
         )
         .await?;
     let both = vec![
@@ -492,10 +495,10 @@ async fn it_reads_a_concept_with_a_parameter_left_out() -> Result<()> {
         both
     );
     assert_eq!(
-        report(&mut notebook, "(select (todo/text ?t is: ?x))").await?,
+        report(&mut notebook, "(select (?t :todo/shown ?x))").await?,
         vec![
-            r#"(todo/text todo:1 is: "Call mom")"#,
-            r#"(todo/text todo:2 is: "Buy milk")"#,
+            r#"(concept.todo todo:1 shown: "Call mom")"#,
+            r#"(concept.todo todo:2 shown: "Buy milk")"#,
         ]
     );
     assert_eq!(
@@ -678,7 +681,7 @@ async fn it_compiles_a_view_to_its_plan() -> Result<()> {
                       (claim (:todo/title text) :xyz.todo/title)
                       (claim (:todo/row {:html any}) :app.todo/row)
                       (assert (todo todo:1 title: "Buy milk"))
-                      (view (?t :todo/row {:html ?row}) (?t :todo/title ?title) (?row = [:li ?title]))
+                      (view/html (?t :todo/row ?row) (?t :todo/title ?title) (?row = [:li ?title]))
                       (select (?t :todo/row {:html ?row}))"#;
     let mut notebook = Notebook::open().await?;
     let (rows, diagnostics) = notebook.submit(document).await?;
@@ -724,9 +727,8 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
     let concepts: Vec<&dialog_notation::Concept> = checked
         .declarations()
         .iter()
-        .filter_map(|declared| match declared {
-            dialog_notation::Declaration::Concept(concept) => Some(concept),
-            _ => None,
+        .map(|declared| match declared {
+            dialog_notation::Declaration::Concept(concept) => concept,
         })
         .collect();
     assert_eq!(
@@ -788,35 +790,20 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
     );
     assert_eq!(add.descriptors.len(), 1);
 
-    // A line's description is the comment above it. A query is declared
-    // beside the concepts, with whether its answer is markup: a query no
-    // longer holds a view, so none is.
+    // A line's description is the comment above it.
     let checked = dialog_notation::check(
         &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         "; A note.
 (concept (note ?n text: ?x)
   ; What it says.
-  (xyz.note/text of: ?n is: ?x as: :text cardinality: :many))
-
-; What a note says.
-(query (note/said ?n is: ?x) (note ?n text: ?x))",
+  (xyz.note/text of: ?n is: ?x as: :text cardinality: :many))",
     );
-    let [
-        dialog_notation::Declaration::Concept(note),
-        dialog_notation::Declaration::Query {
-            description,
-            name,
-            markup,
-        },
-    ] = checked.declarations()
-    else {
-        panic!("a concept and a query: {:?}", checked.declarations());
+    let [dialog_notation::Declaration::Concept(note)] = checked.declarations() else {
+        panic!("a concept: {:?}", checked.declarations());
     };
     assert_eq!(note.lines[0].description.as_deref(), Some("What it says."));
     // No cardinality written: the line reads every claim.
     assert_eq!(note.lines[0].cardinality.as_deref(), Some("many"));
-    assert_eq!(description.as_deref(), Some("What a note says."));
-    assert_eq!((name.as_str(), *markup), ("note/said", false));
     Ok(())
 }
 
@@ -1256,7 +1243,7 @@ async fn it_refuses_top_naming_min_over_the_same_list() -> Result<()> {
     Ok(())
 }
 
-/// A concept's, a query's and a command's name is a name, `todo`, or a
+/// A concept's and a command's name is a name, `todo`, or a
 /// name and a `/`, `notebook/blocks`, and has no `.` anywhere: a name
 /// with a `.` is a domain, `xyz.memo`, or an attribute in one,
 /// `xyz.memo/note`, read directly (the maintainer). One declared under
@@ -1264,7 +1251,7 @@ async fn it_refuses_top_naming_min_over_the_same_list() -> Result<()> {
 /// nothing of the document is written: the domain and the attribute go
 /// on answering for themselves, the attribute's two-term read too.
 #[dialog_common::test]
-async fn it_refuses_a_concept_query_or_command_whose_name_has_a_dot() -> Result<()> {
+async fn it_refuses_a_concept_or_command_whose_name_has_a_dot() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
@@ -1282,10 +1269,6 @@ async fn it_refuses_a_concept_query_or_command_whose_name_has_a_dot() -> Result<
                    (expand (memo-kind ?name)))
                  (memo-kind {name})"
             ),
-            name,
-        ));
-        texts.push((
-            format!("(query ({name} ?t is: ?x) (xyz.other ?t text: ?x))"),
             name,
         ));
         texts.push((
@@ -1494,28 +1477,24 @@ async fn it_shows_no_hash_of_a_derived_attribute() -> Result<()> {
         .await?;
     let asked = report(&mut notebook, "(select (list/label ?l ?n))").await?;
     assert_eq!(asked, vec![r#"(list/label list:home is: "Home")"#]);
-    // Kept standing, through a query that reads it.
+    // Kept standing.
     let checked = dialog_notation::check(
         &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
-        &format!(
-            "{concepts}
-             (query (list/card ?l is: ?card) (list/label ?l ?n) (is ?card {{:label ?n}}))
-             (select (list/card ?l is: ?card))"
-        ),
+        &format!("{concepts}\n(select (list/label ?l ?n))"),
     );
-    let selection = checked
+    let query = checked
         .steps()
         .iter()
         .find_map(|step| match step {
-            dialog_notation::Step::Select(selection) => Some((**selection).clone()),
+            dialog_notation::Step::Query(query) => Some((**query).clone()),
             _ => None,
         })
-        .ok_or_else(|| anyhow::anyhow!("a selection: {:?}", checked.diagnostics()))?;
+        .ok_or_else(|| anyhow::anyhow!("a query: {:?}", checked.diagnostics()))?;
     let live = dialog_notation::live::Live::new(notebook.branch.clone());
-    let mut standing = live.standing(selection)?;
+    let mut standing = live.standing(query)?;
     let kept = standing.poll(&notebook.operator).await?.unwrap_or_default();
     let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
-    assert_eq!(kept, vec![r#"(list/card list:home is: {:label "Home"})"#]);
+    assert_eq!(kept, vec![r#"(list/label list:home is: "Home")"#]);
     let mut said = Vec::new();
     for fixture in [
         include_str!("fixtures/todo.clj"),
@@ -1768,17 +1747,18 @@ async fn it_refuses_a_line_with_no_cardinality_whatever_the_body_holds() -> Resu
     Ok(())
 }
 
-/// A concept a macro's use declares is read by a query below it, as by
-/// a select, and by one above it, which is expanded again once the use
-/// has declared it: the two answer the same.
+/// A concept a macro's use declares, the macro a rule about syntax in
+/// the agreed spelling, is read by a concept below it, as by a select,
+/// and by one above it: the two answer the same.
 #[dialog_common::test]
-async fn it_reads_a_concept_a_macro_declares_above_a_query() -> Result<()> {
-    let kind = "(rule (syntax (concept (?name ?t is: ?x)
-           (xyz.memo/text of: ?t is: ?x as: :text cardinality: :one)))
-         (expand (memo-kind ?name)))";
-    let query = "(query (memo/card ?t is: ?c) (memo/note ?t is: ?x) (is ?c {:text ?x}))";
-    let declare = "(memo-kind memo/note)";
-    for order in [[kind, declare, query], [kind, query, declare]] {
+async fn it_reads_a_concept_a_macro_declares_above_a_concept() -> Result<()> {
+    let kind = "(claim (:memo/text text) :xyz.memo/text)
+        (deduce {:when #{(expand (memo-kind ?name))}
+                 :assert #{(syntax (concept (?t ?name ?x) (?t :memo/text ?x)))}
+                 :name :memo-kind})";
+    let card = "(concept (?t :memo/card {:text ?x}) (?t :memo/note ?x))";
+    let declare = "(memo-kind :memo/note)";
+    for order in [[kind, declare, card], [kind, card, declare]] {
         let mut notebook = Notebook::open().await?;
         notebook
             .submit(&format!(
@@ -1787,8 +1767,8 @@ async fn it_reads_a_concept_a_macro_declares_above_a_query() -> Result<()> {
             ))
             .await?;
         assert_eq!(
-            report(&mut notebook, "(select (memo/card ?t is: ?c))").await?,
-            vec![r#"(memo/card memo:1 is: {:text "hello"})"#],
+            report(&mut notebook, "(select (?t :memo/card {:text ?x}))").await?,
+            vec![r#"(concept.memo memo:1 card: {:text "hello"})"#],
             "{order:?}"
         );
     }
@@ -1797,13 +1777,13 @@ async fn it_reads_a_concept_a_macro_declares_above_a_query() -> Result<()> {
     selected
         .submit(&format!(
             r#"{kind}
-               (memo-kind memo/note)
+               {declare}
                (assert (xyz.memo/text of: memo:1 is: "hello"))"#
         ))
         .await?;
     assert_eq!(
-        report(&mut selected, "(select (memo/note ?t is: ?x))").await?,
-        vec![r#"(xyz.memo memo:1 text: "hello")"#]
+        report(&mut selected, "(select (?t :memo/note ?x))").await?,
+        vec![r#"(concept.memo memo:1 note: "hello")"#]
     );
     Ok(())
 }
@@ -2077,7 +2057,7 @@ async fn it_refuses_a_line_that_names_no_attribute_of_a_domain() -> Result<()> {
 
 /// A name is a name: empty, ending or beginning with a `/`, with two
 /// `/` together, with space in it or a variable's `?`, it declares no
-/// concept, query, command or derived attribute, and is refused naming
+/// concept, command or derived attribute, and is refused naming
 /// it.
 #[dialog_common::test]
 async fn it_declares_nothing_under_a_name_that_is_no_name() -> Result<()> {
@@ -2085,7 +2065,6 @@ async fn it_declares_nothing_under_a_name_that_is_no_name() -> Result<()> {
     for name in ["a/", "/a", "a//b", "a/b/"] {
         for text in [
             format!("(concept ({name} ?t v: ?x) {line})"),
-            format!("(query ({name} ?t is: ?x) (xyz.a ?t v: ?x))"),
             format!(
                 "(concept ({name} subject: ?x)
                    (xyz.go/subject of: ?c is: ?x as: :entity in: :channel cardinality: :many))"
@@ -3561,7 +3540,7 @@ fn the_table_without_its_views() -> Result<String> {
     let forms = dialog_notation::read(include_str!("fixtures/table.clj"))?;
     Ok(forms
         .iter()
-        .filter(|form| form.head() != Some("view"))
+        .filter(|form| form.head() != Some("view/html"))
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n"))

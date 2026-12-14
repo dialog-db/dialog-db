@@ -9,7 +9,7 @@
 (assert (list:todos :list/view "todo/row"))
 
 (claim (:todo/row {:html any}) :xyz.todo/row)
-(view (?t :todo/row {:html ?row})
+(view/html (?t :todo/row ?row)
   (?t :todo/title ?title)
   (?row = [:li ?title]))
 
@@ -27,6 +27,6 @@
 (assert (list:messages :list/view "message/row"))
 
 (claim (:message/row {:html any}) :xyz.message/row)
-(view (?m :message/row {:html ?row})
+(view/html (?m :message/row ?row)
   (?m :message/at ?at :message/body ?body)
   (?row = [:p [:time ?at] " " ?body]))

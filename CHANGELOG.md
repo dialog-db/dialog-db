@@ -33,6 +33,86 @@ Why: layers are written under the `dialog.` namespace, which nothing an applicat
 
 - Nothing stored changes, and nothing is rewritten. Pointers the stack wrote before stay as they are and read as before. A pointer an application or a rule wrote earlier that names a tree this replica can read is used as before; one naming a tree it cannot read now sets the layer aside where the stack failed to open. A stored rule whose head writes a pointer stays stored and its firings are set aside. An older release reads what this one writes; it would still accept an application's pointer write.
 
+### Breaking: a view is written `(view/html …)`, a display macro that expands to a concept
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (the notation paragraph, §6 calls table, 2026-12-13).
+
+A view is written with the display macro of its display, `(view/html (?p :todo/page ?h) premise… (?h = [:main …]))` or `(view/html (?p :todo/page [:main …]) premise…)`: its head holds the markup itself, and the macro puts it under `:html`, which a select reads, `(select (?p :todo/page {:html ?h}))`. The macro checks the markup and the handlers at check time, with the same refusals as before (`Error::EventKey`, `EventRead`, `Handler`, `Inert`, `EventType`, `Unfilled`, `StarredView`), and expands to a `concept`; nothing after expansion treats a view as a kind of its own. A built-in macro is Rust behind the interface a rule about syntax has, `phase::Macro`, registered by the word it expands, so a host can supply the macro of another display.
+
+What this changes for you:
+
+- Write `(view/html (?p :todo/page [:main …]) …)` where you wrote `(view (?p :todo/page {:html [:main …]}) …)`: the head holds the markup, or a variable a premise binds to it, with no record. A head written with a record, `{:html …}`, with or without other fields, is no markup and is refused at check, `Error::Refused`, showing the direct form; a head variable no premise binds to markup (bound by nothing, to a value, to another variable, or only under `unless`) is refused, `Error::Unmarked` (new). Selects are unchanged. `(view …)` now fails as any form nothing defines does, `(frobnicate …)`; so does the older `(view ?x template)`. `Error::Retired` is removed.
+- A view's claim is of cardinality one, as any unstarred concept's: a view written with its relation in full, `(view/html (?p :demo.app/page […]) …)`, declares `{:cardinality :one}` where it declared `:many`.
+- New: `phase::Macro`, `Rules::with_macro`, `Rules::builtin`, `Analyzer::with_macro`. `Rules::prelude()` returns the rules by value, the `view/html` macro among them; the prelude's `view` rules, its `:markup` rule for views and the formula `syntax/view` are gone; a `:bound` rule for `concept` (formula `syntax/bound`) takes its place.
+- A document may write no rule about syntax for a built-in macro's word, `view/html`, nor name one by it, nor name one by a prelude rule's name (`:command`, `:concept`, `:bound`, …) or `:all`: each is refused, `Error::Builtin` (new). A claim an expansion writes many with no star is a command's whatever rule wrote it; nothing is decided by the name `command`.
+- `Analyzer::with_macro` and `Rules::with_macro` return `Result`: a macro for a word a rule about syntax or a registered macro already expands, or a word the notation itself gives meaning (`claim`, `select`, `all`, `unless`, `=`, `max`, `count`, `distinct`, …), is refused, `Error::Builtin`, where it replaced the earlier one.
+- A concept whose head field is a variable an `=` among its premises binds to a list written out, `(concept (?p :app/page {:html ?h}) … (?h = [:h1 ?t]))`, holds the list in its head, whatever the field is named, and the list is put wherever else the variable is written (a fact's value, another `=`, `unless`), so such premises still constrain; with `:html` it is drawn as the same `view/html` is (it was a query answering the markup as a value). A premise reading the variable where the list cannot stand, a fact's subject or a formula, is refused, `Error::Unsubstituted` (new); the field bound twice, `Error::BoundTwice` (new), in a concept and a view.
+- What a view's handler sends is typed against the command's field at check: a variable the view's premises read as another type is refused, `Error::Mistyped`, and a value written in the send of another type, `Error::EventType`; both were accepted, drawn, and the post refused.
+- A rule about syntax whose template writes a concept holding a handler is accepted as a template; a form using it is refused, `Error::Handler` (the rule itself was refused with the generic attribute message).
+- The claim a concept's or a view's relation is suggested to declare when the declared one differs no longer says `:cardinality :many`, which an unstarred name may not write.
+- A display macro reached through a document's rule about syntax, or inside `(all …)`, nested or not, refuses with its own variant (`EventRead`, `Inert`, `EventKey`, …) where it said `Error::Handler`; a valid handler written that way is accepted and drawn. A handler in a form a rule writes beside a view is refused, `Error::Handler`. A command a rule about syntax declares beside a view may be posted by its handlers. `Expansion` has a new field, `builtin`.
+- The example host draws the select of its own display, the view whose value holds `{:html …}`, and leaves a select of another display's view to that display's host.
+
+Why: the maintainer decided a view is a macro for a concept that refuses the star, and that the macro keeps the compile-time checks of its display, so a second display is a second macro (2026-12-13).
+
+#### Compatibility and migration
+
+- A view's claim written in full changes from cardinality many to one. Nothing stored is rewritten: a view's value is kept as a shape and stores no facts, and dialog-notation did not exist in v0.5.0, so no released replica holds such a claim.
+
+### Breaking: `query` is removed; `concept` is the one definition of a derived relation
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (§6, calls table, 2026-12-13).
+
+`query` is no longer a built-in form. `concept` is the one definition of a derived relation and accepts the aggregators `(distinct ?x)`, `(count ?x)`, `(max ?x)` and `(min ?x)` in a field; a `select` asks it. `(query …)` now fails as any undefined form does, `(frobnicate …)`, and the name is free for a document's own macro.
+
+What this changes for you:
+
+- Write `(concept (?t :todo/card {:title ?x :tags (distinct ?g)}) (?t :todo/title ?x) (?t :todo/tag* ?g))` and `(select (?t :todo/card ?c))` where you wrote `(query (todo/card ?t is: ?c) … (is ?c {…}))`.
+- Gone with `query`: head parameters only the asker gives (a concept's premises bind every field; a read narrows by giving fields, `(select (?t :todo/card {:title "a" :tags ?g}))`); choosing a definition by its signature or field set, `Error::Several`, and a later definition superseding an earlier (two definitions of one concept are two sources of one relation, A1); `(str …)`; the in-read map gather `(distinct {?k ?b})` (a keyed spread gives the entries in the order of their keys); and `(?n count ?t)` among premises (a count is a field, `{:n (count ?t)}`).
+- `Declaration::Query`, `Kind::Query`, `Selection`, `Folded`, `Step::Select` and `Kept::Selection` are removed; `Live::select` and `Live::standing` take the `Query` a select compiles to, and `Query::optional()` names the fields a select's answer may hold absent.
+- `is`, `rows`, `call` and `required`, words only the query machinery read, are no longer the notation's own words, and a document may declare them.
+
+Why: concepts, claims and rules are defined relations, and `query` belonged to the design before they were (maintainer, 2026-12-13).
+
+#### Compatibility and migration
+
+- Nothing stored changes. A query was never stored (it was answered when asked), so no replica holds one; v0.5.0 had no `dialog-notation`.
+
+### A concept reads a gathering concept by its fields; one concept's definitions give one record in every document
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (§3 A1; calls table, 2026-12-13).
+
+A concept or a view reads a concept that gathers, `{:tags (distinct ?t)}`, by its other fields, by a field given as a constant, and with a variable another premise compares. Two definitions of a concept that infers its claim give one record: a later document defining it with other members, or a member of another type, is refused at its check. A concept of the agreed spelling is closed over its equalities as the older spelling was.
+
+What this changes for you:
+
+- `(concept (?t :todo/heading ?x) (?t :todo/card {:title ?x}))` over a gathering `:todo/card` answers every todo; it answered only those with a gathered row, or nothing.
+- A definition whose head gives a member another type than an earlier document's definition of the same concept is refused, `Error::Unlike`; it was accepted and replaced the record the earlier rows were read by. In one document it is `Error::Unlike` too, where it was the "fits more than one definition" refusal.
+- `{:display ?d}` with `(?d = :tui)` in a concept is the rule `{:display :tui}`, of one identity.
+- A concept read giving a keyed entry's key a value of another type, `{:key :N1}` where a key is a position, is refused at the check; it answered nothing.
+- Same-name definitions of an unstarred concept elect one whole record, then a read narrows it (maintainer, 2026-12-13): an older draft and a newer published card answer nothing to `{:kind :draft}`.
+
+Why: what is accepted runs, and data written earlier keeps answering.
+
+#### Compatibility and migration
+
+- Nothing stored changes shape. A concept written in the agreed spelling with a head term its equalities tie to a constant stores a rule of another identity than before; no release stored notation rules (v0.5.0 had no `dialog-notation`), so nothing is rewritten.
+
+### `Live` keeps a select of facts or a concept standing; a fold no field takes is `Error::Unfolded`
+
+Pull request: https://github.com/dialog-db/dialog-db/pull/1025 (branch `feat/m1-legacy-removal`).
+
+`Live::standing` and `Live::select` take a `live::Kept`: the `Query` a select of facts or of a concept compiles to. A standing select of a concept lays nothing (the concept's rule is stored); a select of two reads or more lays its own report rule on the session overlay and holds it as a `Selection` did. A concept whose head gathers, `{:tags (distinct ?t)}`, is now read by fewer fields, `{:title ?x}`, and a member that may be missing beside a gathered one is left out where absent.
+
+What this changes for you:
+
+- `Live::standing` and `Live::select` take a `Query` or `&Query` (`Step::Query`). `Standing::selection()` is replaced by `Standing::kept()`.
+- `(sum ?x)`, `(avg ?x)`, `(count-distinct ?x)`, `(list ?x)` and `(collect ?x)` where a value stands are refused as `Error::Unfolded`, which names what a field takes, instead of `Error::Refused`.
+- `(count ?x)` or `(distinct ?x)` in a select's read is refused naming the concept to write instead.
+- A select of a gathering concept by some of its fields answers each subject with those fields; it answered nothing.
+
+Why: keeping a select standing is a kept capability, and `Selection` goes with `query`; a refusal names what to write.
+
 ### A synced rule typing a relation otherwise than the rule standing before it is set aside
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` §6 (calls table, 2026-12-13, coordinator, to confirm).

@@ -217,7 +217,7 @@ fn step(rule: &str, path: Vec<Segment>, text: &str) -> (String, Vec<Segment>, St
 /// (listing E2).
 #[dialog_common::test]
 fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
-    let prelude = phase::Rules::prelude();
+    let prelude = &phase::Rules::prelude();
     assert_eq!(
         chain(prelude, &one("(:grocery/toggle {:item item:1})"))?,
         [
@@ -317,10 +317,13 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
 /// The prelude has a rule about syntax for each written form of the
 /// agreed spelling, in this order, and no other: a written form given a
 /// rule here, or a rule taken away, is a change to the table in
-/// `src/phase/expand.rs` and to what is done in Rust beside it.
+/// `src/phase/expand.rs` and to what is done in Rust beside it. A view
+/// is no rule about syntax: `view/html` is a built-in macro.
 #[dialog_common::test]
 fn it_has_a_rule_for_each_written_form_and_no_other() {
-    let names: Vec<&str> = phase::Rules::prelude()
+    let prelude = phase::Rules::prelude();
+    assert!(prelude.builtin("view/html").is_some());
+    let names: Vec<&str> = prelude
         .rules()
         .iter()
         .map(|rule| rule.name.as_str())
@@ -342,15 +345,12 @@ fn it_has_a_rule_for_each_written_form_and_no_other() {
             "deduce",
             "deduce*",
             "deduce*",
+            "bound",
             "max-field",
             "min-field",
             "concept",
             "concept",
             "concept",
-            "markup",
-            "view",
-            "view",
-            "view",
             "the",
             "rule",
             "rule",
@@ -378,7 +378,7 @@ fn it_reads_a_fact_of_several_relations_before_any_rule_applies() -> Result<()> 
         one(r#"#{(item:1 :grocery/name "milk") (item:1 :grocery/done false)}"#)
     );
     assert_eq!(
-        chain(phase::Rules::prelude(), &written)?,
+        chain(&phase::Rules::prelude(), &written)?,
         [
             step(
                 "fact",
@@ -484,7 +484,7 @@ async fn it_expands_a_written_form_a_document_defines() -> Result<()> {
                              (?was boolean/not ?flipped)))}
          :name   :grocery/toggle})"#;
     const USE: &str = "(toggle :grocery/done :grocery/toggle)";
-    let mut rules = phase::Rules::prelude().clone();
+    let mut rules = phase::Rules::prelude();
     rules.define(&one(TOGGLE)).map_err(|(_, error)| error)?;
     let steps = chain(&rules, &one(USE))?;
     assert_eq!(
@@ -1148,7 +1148,7 @@ async fn it_takes_a_concepts_relation_from_a_claim_or_from_its_head() -> Result<
 /// at each step is refused past the depth the expander takes.
 #[dialog_common::test]
 fn it_refuses_a_rule_about_syntax_that_grows_a_form_without_bound() -> Result<()> {
-    let mut rules = phase::Rules::prelude().clone();
+    let mut rules = phase::Rules::prelude();
     rules
         .define(&one(
             "(deduce {:when #{(expand (grow ?x))} :assert #{(syntax (grow [?x ?x]))} :name :grow})",
@@ -1161,7 +1161,7 @@ fn it_refuses_a_rule_about_syntax_that_grows_a_form_without_bound() -> Result<()
                 && endless.through.iter().all(|rule| rule == "grow")),
         "{grown:?}"
     );
-    let mut rules = phase::Rules::prelude().clone();
+    let mut rules = phase::Rules::prelude();
     rules
         .define(&one(
             "(deduce {:when #{(expand (nest ?x))} :assert #{(syntax (nest [[[[[[[[?x]]]]]]]]))} \
@@ -1351,7 +1351,7 @@ fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> R
          (claim (:list/name text) {:the :app.list/name :cardinality :one})
          (claim (:list/item {text entity}) {:the :app.list.item :cardinality :one})
          (claim (:todo/title text) {:the :app.todo/title :cardinality :one})
-         (view (?list :list/view {:html ?view})
+         (view/html (?list :list/view ?view)
            (?list :list/name ?name)
            (?list :list/item {?position ?todo})
            (?todo :todo/title ?title)
@@ -1398,16 +1398,14 @@ const LISTS: &str = r#"
   (claim (:list/item {text entity}) {:the :app.list.item :cardinality :one})
   (claim (:todo/status [:todo :done]) {:the :app.todo/status :cardinality :one})"#;
 
-/// A count is a query's, of the rows its premises match, grouped by its
-/// head. Where it cannot be counted so, in a select, a query whose head
-/// is written in the older spelling, or inside `(unless …)`, it is
-/// refused, never dropped.
+/// A count is a concept's, of the rows its premises match, grouped by
+/// its head. Where it cannot be counted so, in a select or inside
+/// `(unless …)`, it is refused, never dropped.
 #[dialog_common::test]
 fn it_refuses_a_count_it_cannot_count_and_never_drops_one() -> Result<()> {
     for text in [
         "(select (?l :list/item {_ ?t}) (?n count ?t))",
-        "(query (list/size ?l is: ?n) (?l :list/item {_ ?t}) (?n count ?t))",
-        "(query (?l :list/none ?n)
+        "(concept (?l :list/none ?n)
            (?l :list/item {_ ?t})
            (unless (?t :todo/status :done) (?n count ?t)))",
     ] {
@@ -1417,27 +1415,28 @@ fn it_refuses_a_count_it_cannot_count_and_never_drops_one() -> Result<()> {
             "{text}: {refused:?}"
         );
     }
-    // The count of a query of a fact head is counted.
+    // The count a concept gathers in its head is counted, for each list
+    // a read of its entries naming only the list roots.
     let counted = refusals(&format!(
         "{LISTS}
-         (query (?l :list/open ?n)
-           (?l :list/item {{_ ?t}}) (?t :todo/status :todo) (?n count ?t))"
+         (concept (?l :list/open {{:n (count ?t)}})
+           (?l :list/item {{_ _}}) (?l :list/item {{_ ?t}}) (?t :todo/status :todo))"
     ))?;
     assert!(counted.is_empty(), "{counted:?}");
     Ok(())
 }
 
-/// A handler in markup a rule or a query computes as a value is refused
+/// A handler in markup a rule or a concept computes as a value is refused
 /// where it is written, `Error::Handler`, and nothing is installed:
 /// nothing draws such markup, so the handler would never fire. Each
 /// handler there once derived an invocation of its own; a handler is
 /// now held only in a view's markup (`tests/view_shapes.rs`,
 /// `a_handler_in_markup_no_view_holds_is_refused`).
 #[dialog_common::test]
-fn it_refuses_a_handler_in_a_querys_markup() -> Result<()> {
+fn it_refuses_a_handler_in_a_concepts_markup() -> Result<()> {
     let text = format!(
         r#"{GROCERY}
-(query (?item :grocery/pair {{:a ?a :b ?b}})
+(concept (?item :grocery/pair {{:a ?a :b ?b}})
   (?item :grocery/name ?name)
   (?a = [:button {{:onclick (:grocery/toggle {{:item ?item}})}} ?name])
   (?b = [:button {{:onclick (:grocery/toggle {{:item item:9}})}} "nine"]))"#
@@ -1483,7 +1482,8 @@ fn it_refuses_an_unless_that_expands_to_nothing() -> Result<()> {
 
 /// Two reads of a keyed collection's entries at any key, `{_ ?x}`, each
 /// take their own key: one list's entry at "a" and another's at "b" are
-/// a pair.
+/// a pair. A collection holds several entries, so the concept of the
+/// pairs holds several a subject, starred.
 #[dialog_common::test]
 async fn it_reads_two_entries_at_any_key_each_at_its_own() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -1499,30 +1499,30 @@ async fn it_reads_two_entries_at_any_key_each_at_its_own() -> Result<()> {
     assert_eq!(one.len(), 2, "{one:?}");
     notebook
         .submit(
-            "(query (?a :list/pair {:x ?x :y ?y})
+            "(concept (?a :list/pair* {:x ?x :y ?y})
                (?a :list/item {_ ?x})
                (?b :list/item {_ ?y})
                (?b = list:2))",
         )
         .await?;
     let (rows, _) = notebook
-        .submit("(select (?a :list/pair {:x ?x :y ?y}))")
+        .submit("(select (?a :list/pair* {:x ?x :y ?y}))")
         .await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
     Ok(())
 }
 
-/// The record a query of a record answers is held in a variable no
-/// variable of the query can be: one named `?record-1` by the author is
-/// the author's.
+/// The record a concept of a record answers is held in a variable no
+/// variable of the concept can be: one named `?record-1` by the author
+/// is the author's.
 #[dialog_common::test]
-async fn it_keeps_a_queries_record_apart_from_the_authors_variables() -> Result<()> {
+async fn it_keeps_a_concepts_record_apart_from_the_authors_variables() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(GROCERY).await?;
     notebook
         .submit(
             r#"(item:1 :grocery/name "milk")
-               (query (?i :grocery/card {:name ?n :other ?record-1})
+               (concept (?i :grocery/card {:name ?n :other ?record-1})
                  (?i :grocery/name ?n)
                  (?record-1 = "x"))"#,
         )
@@ -1575,9 +1575,9 @@ fn it_spells_a_type_check_of_every_type_word_for_the_engine() -> Result<()> {
     Ok(())
 }
 
-/// A form `check_forms` refuses declares nothing: a query refused after
-/// its head was declared leaves no query of that name for the next
-/// document.
+/// A form `check_forms` refuses declares nothing: a concept refused
+/// after its head was declared leaves no concept of that name for the
+/// next document.
 #[dialog_common::test]
 fn it_keeps_no_declaration_of_a_form_check_forms_refuses() -> Result<()> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
@@ -1589,7 +1589,7 @@ fn it_keeps_no_declaration_of_a_form_check_forms_refuses() -> Result<()> {
         .join("\n");
     let checked = dialog_notation::check_forms(
         &mut analyzer,
-        &format!("{claims}\n(query (?x :my/q ?y) (?x :grocery/name ?y) (nope ?x))"),
+        &format!("{claims}\n(concept (?x :my/q ?y) (?x :grocery/name ?y) (nope ?x))"),
     );
     assert!(
         checked.refusals().next().is_some(),
@@ -1613,7 +1613,7 @@ fn it_keeps_no_declaration_of_a_form_check_forms_refuses() -> Result<()> {
 /// new rule alone.
 #[dialog_common::test]
 fn it_replaces_a_rule_about_syntax_defined_again_by_name() -> Result<()> {
-    let mut rules = phase::Rules::prelude().clone();
+    let mut rules = phase::Rules::prelude();
     rules
         .define(&one(
             "(deduce {:when #{(expand (mark ?x))} :assert #{(syntax (assert (?x :grocery/done true)))} :name :mark})",

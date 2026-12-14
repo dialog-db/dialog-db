@@ -71,7 +71,7 @@ const ITEMS: &str = r#"
 (claim (:app/name text) :app.app/name)
 (claim (:item/title text) :app.item/title)
 (assert (app:main :app/name "main"))
-(view (app:main :app/list {:html ?html})
+(view/html (app:main :app/list ?html)
   (app:main :app/name _)
   (?item :item/title ?title)
   (?html = [:ul {:class "items"}
@@ -103,13 +103,50 @@ async fn it_keeps_a_list_as_its_rule_derives_it() -> Result<()> {
     conforms(ITEMS, ":app/list", "app:main", ITEM_LEVELS, &ITEM_STEPS).await
 }
 
+/// [`ITEMS`] with how many there are shown beside their rows
+/// (`design/views/differential-subscriptions.md`, §3.6): the count is no
+/// row, but a number of the row it stands in, set whole as items come and
+/// go.
+const COUNTED: &str = r#"
+(claim (:app/name text) :app.app/name)
+(claim (:item/title text) :app.item/title)
+(assert (app:main :app/name "main"))
+(view/html (app:main :app/counted ?html)
+  (app:main :app/name _)
+  (?item :item/title ?title)
+  (?html = [:div [:p {:class "count"} (count ?item)]
+             [:ul ... #{[:li {:data-item ?item} ?title]}]]))
+"#;
+
+/// [`COUNTED`] as the test means it: the count gathers the items, each
+/// one row of its own, and the list holds a row an item.
+const COUNTED_LEVELS: &[Level] = &[
+    root("(app:main :app/name _)"),
+    rows("(?item :item/title _)", &["item"]),
+    rows("(?item :item/title ?title)", &["item"]),
+];
+
+/// How many items there are beside their rows: the count and the page
+/// drawn from the edits are the select's after each step, down to none.
+#[dialog_common::test]
+async fn it_keeps_a_count_beside_the_rows_it_counts() -> Result<()> {
+    conforms(
+        COUNTED,
+        ":app/counted",
+        "app:main",
+        COUNTED_LEVELS,
+        &ITEM_STEPS,
+    )
+    .await
+}
+
 /// Items read as a record whose `due` member is optional, each shown
 /// with its due date where it has one.
 const DATED: &str = r#"
 (claim (:app/name text) :app.app/name)
 (claim (:item/dated {:title text :due (option text)}) :app.item/dated)
 (assert (app:main :app/name "main"))
-(view (app:main :app/dated {:html ?html})
+(view/html (app:main :app/dated ?html)
   (app:main :app/name _)
   (?item :item/dated {:title ?title :due (option ?due)})
   (?html = [:ul ... #{[:li {:data-item ?item} ?title [:small ?due]]}]))
@@ -197,7 +234,7 @@ const SIDE_BY_SIDE: &str = r#"
 (claim (:a/text text) :app.a/text)
 (claim (:b/text text) :app.b/text)
 (assert (app:main :app/name "main"))
-(view (app:main :app/two {:html ?html})
+(view/html (app:main :app/two ?html)
   (app:main :app/name _)
   (app:main :app/as {?ka ?x}) (?x :a/text ?a)
   (app:main :app/bs {?kb ?y}) (?y :b/text ?b)
@@ -261,7 +298,7 @@ const BAG: &str = r#"
 (claim (:app/entry* {position entity}) :app.app.entry)
 (claim (:item/title text) :app.item/title)
 (assert (app:main :app/name "main"))
-(view (app:main :app/bag {:html ?html})
+(view/html (app:main :app/bag ?html)
   (app:main :app/name _)
   (app:main :app/entry* {?at ?item}) (?item :item/title ?title)
   (?html = [:ul ... {?at [:li {:data-item ?item} ?title]}]))
@@ -1038,6 +1075,26 @@ impl Oracle {
                 },
             ),
             Shape::Repeat(part) => Syntax::Tuple(self.repeat(*part, rows, within)),
+            // What a row gathers of a part's rows: how many distinct
+            // values its hole takes, or their set.
+            Shape::Gathered(part) => {
+                let mut members = self.repeat(*part, rows, within);
+                members.sort_by_key(ToString::to_string);
+                members.dedup();
+                let counted = self.shaped.parts[*part]
+                    .gather
+                    .is_some_and(|gather| gather.word() == "count");
+                match (counted, members.is_empty()) {
+                    (true, _) => written(&members.len().to_string()).unwrap_or(Syntax::Blank),
+                    (false, true) => written("#{}").unwrap_or(Syntax::Blank),
+                    (false, false) => Syntax::Map(
+                        members
+                            .into_iter()
+                            .map(|member| (Syntax::Reference(String::new()), member))
+                            .collect(),
+                    ),
+                }
+            }
         }
     }
 

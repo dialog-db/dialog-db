@@ -19,7 +19,7 @@ const TODOS: &str = r#"
 
 /// A view of a todo's row whose markup is `template`, showing `?title`.
 fn row(template: &str) -> String {
-    format!("(view (?t :todo/row {{:html ?row}}) (?t :todo/title ?title) (?row = {template}))")
+    format!("(view/html (?t :todo/row ?row) (?t :todo/title ?title) (?row = {template}))")
 }
 
 /// The first refusal of `text`, checked by `analyzer`.
@@ -130,12 +130,12 @@ fn it_checks_markup_an_equality_binds_under_the_policy() -> Result<()> {
     };
     let bound = |template: &str| {
         document(format!(
-            "(view (?b :board/page {{:html ?h}}) (?b :board/name ?n) (?h = {template}))"
+            "(view/html (?b :board/page ?h) (?b :board/name ?n) (?h = {template}))"
         ))
     };
     let inline = |template: &str| {
         document(format!(
-            "(view (?b :board/page {{:html {template}}}) (?b :board/name ?n))"
+            "(view/html (?b :board/page {template}) (?b :board/name ?n))"
         ))
     };
     let checked = |mut analyzer: Analyzer, text: &str| {

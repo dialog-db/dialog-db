@@ -9,7 +9,7 @@
 //! The root row is the subject's, and its key is not written: a path
 //! starts at the root's fields.
 
-use super::{Shape, Shaped};
+use super::{Part, Shape, Shaped};
 use crate::syntax::Syntax;
 use crate::view::mount::{Edit, Holes, Path, RowKey};
 
@@ -31,7 +31,10 @@ impl Shaped {
                     said.push(format!(
                         "(set {} {})",
                         joined(&row, &step),
-                        constant(value.as_ref())
+                        match gathered_by(&self.parts, &name) {
+                            Some(gather) => super::as_gathered(gather, value.as_ref()).to_string(),
+                            None => constant(value.as_ref()),
+                        }
                     ));
                 }
             }
@@ -84,7 +87,12 @@ impl Shaped {
     /// steps to it from the row, in the order the row writes them.
     fn holes_of(&self, part: usize) -> Vec<(String, Vec<String>)> {
         let mut found = Vec::new();
-        holes(&self.parts[part].row, &mut Vec::new(), &mut found);
+        holes(
+            &self.parts[part].row,
+            &self.parts,
+            &mut Vec::new(),
+            &mut found,
+        );
         found
     }
 
@@ -92,7 +100,7 @@ impl Shaped {
     /// with its holes put in and its repeats, which its own rows fill,
     /// left out.
     fn row_value(&self, shape: &Shape, holes: &Holes) -> String {
-        filled(shape, holes).map_or("_".into(), |value| value.to_string())
+        filled(shape, &self.parts, holes).map_or("_".into(), |value| value.to_string())
     }
 }
 
@@ -134,13 +142,23 @@ fn slot(shape: &Shape, part: usize) -> Option<Vec<String>> {
 
 /// Each hole of `shape` outside its repeats, with the steps to it, into
 /// `found`, the first place it stands.
-fn holes(shape: &Shape, at: &mut Vec<String>, found: &mut Vec<(String, Vec<String>)>) {
+fn holes(
+    shape: &Shape,
+    parts: &[Part],
+    at: &mut Vec<String>,
+    found: &mut Vec<(String, Vec<String>)>,
+) {
     let mut within = |step: String, shape: &Shape, found: &mut Vec<_>| {
         at.push(step);
-        holes(shape, at, found);
+        holes(shape, parts, at, found);
         at.pop();
     };
     match shape {
+        Shape::Gathered(part) => {
+            if let Some(name) = gathered_hole(parts, *part) {
+                found.push((name, at.clone()));
+            }
+        }
         Shape::Hole(name) if !found.iter().any(|(held, _)| held == name) => {
             found.push((name.clone(), at.clone()));
         }
@@ -169,8 +187,14 @@ fn holes(shape: &Shape, at: &mut Vec<String>, found: &mut Vec<(String, Vec<Strin
 /// `shape` with its holes put in from `holes`, a repeat in it left out:
 /// a field whose value is one dropped, and one in a tuple spliced as no
 /// item. `None` for a repeat alone.
-fn filled(shape: &Shape, holes: &Holes) -> Option<Syntax> {
+fn filled(shape: &Shape, parts: &[Part], holes: &Holes) -> Option<Syntax> {
+    let filled = |shape: &Shape, holes: &Holes| filled(shape, parts, holes);
     match shape {
+        Shape::Gathered(part) => Some(
+            gathered_hole(parts, *part)
+                .and_then(|name| holes.get(&name).cloned().flatten())
+                .map_or(Syntax::Blank, Syntax::Constant),
+        ),
         Shape::Literal(literal) => Some(literal.clone()),
         Shape::Hole(name) => Some(
             holes
@@ -205,6 +229,25 @@ fn filled(shape: &Shape, holes: &Holes) -> Option<Syntax> {
             },
         )),
         Shape::Repeat(_) => None,
+    }
+}
+
+/// What the hole `name` gathers, where it is a hole of what a row gathers.
+fn gathered_by(parts: &[Part], name: &str) -> Option<super::spread::Gather> {
+    parts
+        .iter()
+        .find_map(|part| match (part.gather, &part.row) {
+            (Some(gather), Shape::Hole(of)) if gather.hole(of) == name => Some(gather),
+            _ => None,
+        })
+}
+
+/// The hole of the row above that holds what `part` gathers.
+fn gathered_hole(parts: &[Part], part: usize) -> Option<String> {
+    let part = parts.get(part)?;
+    match (part.gather, &part.row) {
+        (Some(gather), Shape::Hole(of)) => Some(gather.hole(of)),
+        _ => None,
     }
 }
 

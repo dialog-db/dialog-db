@@ -407,7 +407,7 @@ fn it_refuses_in_check_forms_every_forgery_compile_refuses() -> Result<()> {
 #[test]
 fn it_holds_a_tree_built_by_hand_to_what_a_document_may_name() -> Result<()> {
     use dialog_notation::Error;
-    for word in ["count", "select", "is"] {
+    for word in ["count", "select"] {
         let tree = ruled(None, &format!("dialog.n.c/{word}/x"), "is");
         let compiled = compile(&tree);
         assert!(

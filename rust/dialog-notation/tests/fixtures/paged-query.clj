@@ -26,7 +26,7 @@
 ; in the window, in key order, which says the member and the view that
 ; draws it. The renderer fills it.
 (claim (:list/page {:html any}) :xyz.list/page)
-(view (?w :list/page {:html ?page})
+(view/html (?w :list/page ?page)
   (?w :window/list ?l :window/from ?lo :window/to ?hi)
   (?l :list/view ?v)
   (?l :list/item* {?k ?r})

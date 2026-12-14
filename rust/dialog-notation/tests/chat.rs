@@ -177,9 +177,8 @@ fn shown_back(before: &str, text: &str) -> Result<Vec<(Definition, Vec<Step>)>> 
 /// Every form of the chat shows back as a form that reads as itself, as
 /// written, expanded and resolved; every rule it compiles to, stored and
 /// read back as a primitive form, compiles to the same rule, the same
-/// entity. The two concepts and the five short-form rules are the seven
-/// rules; each view is kept as a shape and stores none, and a query has
-/// no primitive form, and is shown back as written.
+/// entity. The three concepts and the five short-form rules are the
+/// eight rules; each view is kept as a shape and stores none.
 #[dialog_common::test]
 fn it_shows_every_form_back_and_reads_it_again() -> Result<()> {
     let definitions = shown_back("", CHAT)?;
@@ -197,7 +196,7 @@ fn it_shows_every_form_back_and_reads_it_again() -> Result<()> {
             compiled += 1;
         }
     }
-    assert_eq!(compiled, 7);
+    assert_eq!(compiled, 8);
     Ok(())
 }
 
@@ -257,7 +256,8 @@ async fn it_answers_the_chat_page_as_the_fold_of_its_subscription() -> Result<()
 /// order, by authors and with texts whose order is neither, the page's
 /// window holds what is between its keys, in key order, and the page's
 /// transcript, a view that repeats a line per message, answers them in
-/// key order. A scroll moves the window. The system's
+/// key order, as `:chat/visible*`, a concept reading the same window,
+/// answers their records. A scroll moves the window. The system's
 /// message, whose author has no name, is no line, as before.
 #[dialog_common::test]
 async fn it_answers_a_pages_messages_in_the_order_of_the_log() -> Result<()> {
@@ -296,6 +296,13 @@ async fn it_answers_a_pages_messages_in_the_order_of_the_log() -> Result<()> {
         rows(&mut notebook, "(select (?p :chat/transcript {:html ?v}))").await?,
         transcript(&[line("b", "ada", "zebra"), line("c", "cy", "mango")])
     );
+    assert_eq!(
+        rows(&mut notebook, "(select (?p :chat/visible* ?v))").await?,
+        [
+            r#"(concept.chat page:1 visible: {:text "mango" :author "cy" :key "c"})"#,
+            r#"(concept.chat page:1 visible: {:text "zebra" :author "ada" :key "b"})"#,
+        ]
+    );
     notebook
         .submit(r#"(:chat/scroll {:page page:1 :from "a" :to "z"})"#)
         .await?;
@@ -306,68 +313,6 @@ async fn it_answers_a_pages_messages_in_the_order_of_the_log() -> Result<()> {
             line("c", "cy", "mango"),
             line("d", "bob", "apple")
         ])
-    );
-    Ok(())
-}
-
-/// The old fixture's second way to page, a segment of the log asked with
-/// its keys as constants, has no spelling in the agreed one: a query
-/// whose record holds bounds no premise binds is stored, and asked with
-/// constants for them it is refused, `Error::Refused`, its premises not
-/// binding what its head concludes. The same segment in the older
-/// spelling, its bounds parameters of its head, answers the entries
-/// between the constants, in the chat's own attributes.
-#[dialog_common::test]
-async fn it_has_no_segment_asked_with_constant_bounds_in_the_agreed_spelling() -> Result<()> {
-    let mut notebook = chat().await?;
-    notebook.submit(PEOPLE).await?;
-    for posted in [
-        post("zebra", "1", "person:ada", "b"),
-        post("mango", "2", "person:cy", "c"),
-        post("apple", "3", "person:bob", "d"),
-    ] {
-        notebook.submit(&posted).await?;
-    }
-    notebook
-        .submit(
-            "(query (?c :chat/span {:from ?lo :to ?hi :key ?k :text ?x})
-               (?c :channel/log {?k ?m})
-               (?lo <= ?k)
-               (?k < ?hi)
-               (?m :message/text ?x))",
-        )
-        .await?;
-    let refused = notebook
-        .submitted(r#"(select (channel:general :chat/span {:from "b" :to "d" :key ?k :text ?x}))"#)
-        .await;
-    assert!(
-        refused.as_ref().is_err_and(|error| matches!(
-            error.downcast_ref::<Error>(),
-            Some(Error::Refused(message))
-                if message.contains("its premises do not bind what its head concludes")
-        )),
-        "{refused:?}"
-    );
-
-    notebook
-        .submit(
-            "(query (chat/span ?c from: ?lo to: ?hi is: ?x)
-               (xyz.chat.channel.log/?k of: ?c is: ?m as: :entity by: :name)
-               (<= ?lo : ?k)
-               (< ?k : ?hi)
-               (xyz.chat.message/text of: ?m is: ?x as: :text))",
-        )
-        .await?;
-    assert_eq!(
-        rows(
-            &mut notebook,
-            r#"(select (chat/span channel:general from: "b" to: "d" is: ?x))"#
-        )
-        .await?,
-        [
-            r#"(chat/span channel:general from: "b" is: "mango" to: "d")"#,
-            r#"(chat/span channel:general from: "b" is: "zebra" to: "d")"#,
-        ]
     );
     Ok(())
 }
@@ -756,7 +701,10 @@ const TYPE_WORDS: [&str; 22] = [
 /// A document whose every place a record's member is named names one
 /// `:{word}`: a claim's record type, a command's payload, a send written
 /// in a handler, a read of the command in a rule, a concept's head, a
-/// view's head and a query's head.
+/// view's premise, a concept's head that reads another concept, and a
+/// concept written by hand whose head holds its markup under `:html`
+/// beside the member. A view's head holds its markup alone, which the
+/// macro puts under `:html`.
 fn named_as(word: &str) -> String {
     format!(
         r#"(claim (:doc/meta {{:{word} text :title text}})
@@ -769,12 +717,16 @@ fn named_as(word: &str) -> String {
 (claim (:doc/card {{:{word} text}}) {{:the :demo.doc/card}})
 (concept (?d :doc/card {{:{word} ?t}})
   (?d :doc/meta {{:{word} ?t}}))
-(claim (:doc/row {{:{word} text :html any}}) {{:the :demo.doc/row}})
-(view (?d :doc/row {{:{word} ?t :html ?view}})
+(claim (:doc/row {{:html any}}) {{:the :demo.doc/row}})
+(view/html (?d :doc/row ?view)
   (?d :doc/meta {{:{word} ?t}})
   (?view = [:button {{:onclick (:doc/say {{:{word} ?t}})}} ?t]))
-(query (?d :doc/seen {{:{word} ?t}})
-  (?d :doc/meta {{:{word} ?t}}))"#
+(concept (?d :doc/seen {{:{word} ?t}})
+  (?d :doc/card {{:{word} ?t}}))
+(claim (:doc/panel {{:{word} text :html any}}) {{:the :demo.doc/panel}})
+(concept (?d :doc/panel {{:{word} ?t :html ?view}})
+  (?d :doc/meta {{:{word} ?t}})
+  (?view = [:p ?t]))"#
     )
 }
 
@@ -785,7 +737,7 @@ fn named_as(word: &str) -> String {
 /// primitive form says the bare word where the member is; a send written
 /// as data is received by the rule that reads the command, `(_ :doc/say
 /// {:text ?t})`, which writes the record, and the
-/// concept, the view and the query each answer it; the view's handler,
+/// two concepts and the view each answer it; the view's handler,
 /// fired, sends the same command, which names the same record.
 #[dialog_common::test]
 async fn it_keeps_a_member_named_as_a_type_word_in_every_place() -> Result<()> {
@@ -829,6 +781,15 @@ async fn it_keeps_a_member_named_as_a_type_word_in_every_place() -> Result<()> {
                 "{word}: {read}: {answered:?}"
             );
         }
+        // The concept whose head holds markup beside the member answers
+        // both, the member as written.
+        let read = format!("(select (?d :doc/panel {{:{word} ?t :html ?h}}))");
+        let answered = rows(&mut notebook, &read).await?;
+        assert!(
+            matches!(answered.as_slice(), [one]
+                if one.contains(&format!(r#":{word} "hi""#)) && one.contains(r#"[:p "hi"]"#)),
+            "{word}: {read}: {answered:?}"
+        );
         let mut page = notebook
             .page(
                 "(select (?d :doc/row {:html ?h}))",
@@ -863,45 +824,45 @@ async fn it_keeps_a_member_named_as_a_type_word_in_every_place() -> Result<()> {
     Ok(())
 }
 
-/// A query that reads another query's record and bounds a member of it
-/// by a comparison answers the rows between the bounds, as the same
-/// query written over the stored relations does.
+/// A concept that reads another concept's record and bounds a member of
+/// it by a comparison answers the rows between the bounds, as the same
+/// concept written over the stored relations does.
 #[dialog_common::test]
-async fn it_reads_a_query_whose_member_a_comparison_bounds() -> Result<()> {
+async fn it_reads_a_concept_whose_member_a_comparison_bounds() -> Result<()> {
     let mut notebook = chat().await?;
     notebook.submit(PEOPLE).await?;
     notebook
         .submit(&format!(
             "{}
-             (query (?c :chat/entry {{:key ?k :text ?x}})
+             (concept (?c :chat/entry* {{:key ?k :text ?x}})
                (?c :channel/log {{?k ?m}})
                (?m :message/text ?x))
-             (query (?c :chat/after {{:key ?k :text ?x}})
-               (?c :chat/entry {{:key ?k :text ?x}})
+             (concept (?c :chat/after* {{:key ?k :text ?x}})
+               (?c :chat/entry* {{:key ?k :text ?x}})
                (?k > \"a\"))",
             post("hello", "1", "person:ada", "b")
         ))
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?c :chat/entry ?e))")
+        rows(&mut notebook, "(select (?c :chat/entry* ?e))")
             .await?
             .len(),
         2
     );
     assert_eq!(
-        rows(&mut notebook, "(select (?c :chat/after ?e))").await?,
-        [r#"(chat/after channel:general is: {:key "b" :text "hello"})"#]
+        rows(&mut notebook, "(select (?c :chat/after* ?e))").await?,
+        [r#"(concept.chat channel:general after: {:text "hello" :key "b"})"#]
     );
     Ok(())
 }
 
-/// Each comparison of what a query it reads binds holds of the rows it
+/// Each comparison of what a concept it reads binds holds of the rows it
 /// holds of: `<`, `<=`, `>` and `>=`, a constant on either side; two
 /// members of the record read compared; a member compared with what a
-/// read of the query's own binds, the page's window; and numbers, by
+/// read of the concept's own binds, the page's window; and numbers, by
 /// value. The keys are `a`, the channel's creation, `b` and `c`.
 #[dialog_common::test]
-async fn it_checks_each_comparison_of_what_a_query_it_reads_binds() -> Result<()> {
+async fn it_checks_each_comparison_of_what_a_concept_it_reads_binds() -> Result<()> {
     let mut notebook = chat().await?;
     notebook.submit(PEOPLE).await?;
     notebook
@@ -910,10 +871,10 @@ async fn it_checks_each_comparison_of_what_a_query_it_reads_binds() -> Result<()
              {}
              (:chat/open {{:page page:1 :channel channel:general}})
              (:chat/scroll {{:page page:1 :from \"b\" :to \"c\"}})
-             (query (?c :chat/entry {{:key ?k :text ?x}})
+             (concept (?c :chat/entry* {{:key ?k :text ?x}})
                (?c :channel/log {{?k ?m}})
                (?m :message/text ?x))
-             (query (?m :chat/stamp {{:time ?t}})
+             (concept (?m :chat/stamp {{:time ?t}})
                (?m :message/time ?t))",
             post("hello", "1", "person:ada", "b"),
             post("bye", "2", "person:bob", "c")
@@ -929,28 +890,28 @@ async fn it_checks_each_comparison_of_what_a_query_it_reads_binds() -> Result<()
             .collect()
     };
     for (at, (subject, premises, expected)) in [
-        ("?c", r#"(?c :chat/entry {:key ?k}) (?k < "b")"#, vec!["a"]),
+        ("?c", r#"(?c :chat/entry* {:key ?k}) (?k < "b")"#, vec!["a"]),
         (
             "?c",
-            r#"(?c :chat/entry {:key ?k}) (?k <= "b")"#,
+            r#"(?c :chat/entry* {:key ?k}) (?k <= "b")"#,
             vec!["a", "b"],
         ),
-        ("?c", r#"(?c :chat/entry {:key ?k}) (?k > "b")"#, vec!["c"]),
+        ("?c", r#"(?c :chat/entry* {:key ?k}) (?k > "b")"#, vec!["c"]),
         (
             "?c",
-            r#"(?c :chat/entry {:key ?k}) (?k >= "b")"#,
+            r#"(?c :chat/entry* {:key ?k}) (?k >= "b")"#,
             vec!["b", "c"],
         ),
-        ("?c", r#"(?c :chat/entry {:key ?k}) ("b" < ?k)"#, vec!["c"]),
+        ("?c", r#"(?c :chat/entry* {:key ?k}) ("b" < ?k)"#, vec!["c"]),
         (
             "?c",
-            "(?c :chat/entry {:key ?k :text ?x}) (?k > ?x)",
+            "(?c :chat/entry* {:key ?k :text ?x}) (?k > ?x)",
             vec!["c"],
         ),
         (
             "?p",
             "(?p :page/channel ?c :window/from ?lo :window/to ?hi)
-             (?c :chat/entry {:key ?k})
+             (?c :chat/entry* {:key ?k})
              (?lo <= ?k)
              (?k < ?hi)",
             vec!["b"],
@@ -961,7 +922,7 @@ async fn it_checks_each_comparison_of_what_a_query_it_reads_binds() -> Result<()
     {
         let (_, said) = notebook
             .submit(&format!(
-                "(query ({subject} :chat/bounded-{at} {{:key ?k}}) {premises})"
+                "(concept ({subject} :chat/bounded-{at}* {{:key ?k}}) {premises})"
             ))
             .await?;
         assert!(said.is_empty(), "{premises}: {said:?}");
@@ -969,7 +930,7 @@ async fn it_checks_each_comparison_of_what_a_query_it_reads_binds() -> Result<()
             keys(
                 rows(
                     &mut notebook,
-                    &format!("(select (?s :chat/bounded-{at} ?r))")
+                    &format!("(select (?s :chat/bounded-{at}* ?r))")
                 )
                 .await?
             ),
@@ -979,7 +940,7 @@ async fn it_checks_each_comparison_of_what_a_query_it_reads_binds() -> Result<()
     }
     notebook
         .submit(
-            "(query (?m :chat/late {:time ?t})
+            "(concept (?m :chat/late {:time ?t})
                (?m :chat/stamp {:time ?t})
                (?t > 5))",
         )
@@ -994,14 +955,13 @@ async fn it_checks_each_comparison_of_what_a_query_it_reads_binds() -> Result<()
     Ok(())
 }
 
-/// An inequality of what a query it reads binds, `(?k != "b")` where
-/// `?k` is a member of `:chat/entry`'s answer, is checked of each row the
-/// call joins, as Dialog-DB decides `!=`. An equality is not moved, and
-/// needs no moving: the analysis joins the call on the value or the
-/// variable it equates. A formula computed from what only the call binds
-/// is refused when the query is defined, saying which formula and why.
+/// An inequality of what a concept it reads binds, `(?k != "b")` where
+/// `?k` is a member of `:chat/entry*`'s answer, is checked of each row the
+/// read joins, as Dialog-DB decides `!=`. An equality is not moved, and
+/// needs no moving: the analysis joins the read on the value or the
+/// variable it equates.
 #[dialog_common::test]
-async fn it_checks_an_inequality_of_what_a_query_it_reads_binds() -> Result<()> {
+async fn it_checks_an_inequality_of_what_a_concept_it_reads_binds() -> Result<()> {
     let mut notebook = chat().await?;
     notebook.submit(PEOPLE).await?;
     notebook
@@ -1010,7 +970,7 @@ async fn it_checks_an_inequality_of_what_a_query_it_reads_binds() -> Result<()> 
              {}
              {}
              (:chat/open {{:page page:1 :channel channel:general}})
-             (query (?c :chat/entry {{:key ?k :text ?x}})
+             (concept (?c :chat/entry* {{:key ?k :text ?x}})
                (?c :channel/log {{?k ?m}})
                (?m :message/text ?x))",
             post("hello", "1", "person:ada", "b"),
@@ -1029,26 +989,26 @@ async fn it_checks_an_inequality_of_what_a_query_it_reads_binds() -> Result<()> 
     };
     for (at, (premises, expected)) in [
         (
-            r#"(?c :chat/entry {:key ?k}) (?k != "b")"#,
+            r#"(?c :chat/entry* {:key ?k}) (?k != "b")"#,
             vec!["a", "c", "d"],
         ),
         (
-            r#"(?c :chat/entry {:key ?k}) ("b" != ?k)"#,
+            r#"(?c :chat/entry* {:key ?k}) ("b" != ?k)"#,
             vec!["a", "c", "d"],
         ),
         (
-            "(?c :chat/entry {:key ?k :text ?x}) (?k != ?x)",
+            "(?c :chat/entry* {:key ?k :text ?x}) (?k != ?x)",
             vec!["a", "b", "c"],
         ),
-        (r#"(?c :chat/entry {:key ?k}) (?k = "b")"#, vec!["b"]),
-        ("(?c :chat/entry {:key ?k :text ?x}) (?k = ?x)", vec!["d"]),
+        (r#"(?c :chat/entry* {:key ?k}) (?k = "b")"#, vec!["b"]),
+        ("(?c :chat/entry* {:key ?k :text ?x}) (?k = ?x)", vec!["d"]),
     ]
     .into_iter()
     .enumerate()
     {
         let (_, said) = notebook
             .submit(&format!(
-                "(query (?c :chat/unequal-{at} {{:key ?k}}) {premises})"
+                "(concept (?c :chat/unequal-{at}* {{:key ?k}}) {premises})"
             ))
             .await?;
         assert!(said.is_empty(), "{premises}: {said:?}");
@@ -1056,7 +1016,7 @@ async fn it_checks_an_inequality_of_what_a_query_it_reads_binds() -> Result<()> 
             keys(
                 rows(
                     &mut notebook,
-                    &format!("(select (?s :chat/unequal-{at} ?r))")
+                    &format!("(select (?s :chat/unequal-{at}* ?r))")
                 )
                 .await?
             ),
@@ -1064,21 +1024,35 @@ async fn it_checks_an_inequality_of_what_a_query_it_reads_binds() -> Result<()> 
             "{premises}"
         );
     }
-    let computed = notebook
-        .submitted(
-            "(query (?c :chat/next {:key ?more})
-               (?c :chat/entry {:key ?k})
-               ({:of ?k :with 1} math/sum ?more))",
+    Ok(())
+}
+
+/// A formula computing from what a concept it reads binds, `math/sum` of
+/// a member of another concept's answer, is accepted and answers: the
+/// concept reading it is a rule like any other, its premises one
+/// conjunction. (A `query` refused it, "computes from ?k, which only a
+/// query this one reads binds", as its reads were answered apart.)
+#[dialog_common::test]
+async fn it_computes_from_what_a_concept_it_reads_binds() -> Result<()> {
+    let mut notebook = chat().await?;
+    let (_, said) = notebook
+        .submit(
+            "(claim (:seat/number integer) :xyz.seat/number)
+             (concept (?s :seat/entry {:n ?n}) (?s :seat/number ?n))
+             (concept (?s :seat/next {:n ?more})
+               (?s :seat/entry {:n ?n})
+               ({:of ?n :with 1} math/sum ?more))
+             (seat:1 :seat/number 1)
+             (seat:2 :seat/number 41)",
         )
-        .await;
-    assert!(
-        computed.as_ref().is_err_and(|error| matches!(
-            error.downcast_ref::<Error>(),
-            Some(Error::Refused(message))
-                if message.contains("math/sum")
-                    && message.contains("computes from ?k, which only a query this one reads binds")
-        )),
-        "{computed:?}"
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(
+        rows(&mut notebook, "(select (?s :seat/next ?r))").await?,
+        [
+            "(concept.seat seat:1 next: {:n 2})",
+            "(concept.seat seat:2 next: {:n 42})"
+        ]
     );
     Ok(())
 }

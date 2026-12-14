@@ -17,7 +17,8 @@ use crate::syntax::{Parameters, Syntax};
 
 use super::{optional_fields, optional_only};
 
-/// The equality the notation writes, `(== ?a is: b)` or `(== ?a b)`.
+/// The equality the older spelling writes, `(== ?a is: b)` or `(== ?a
+/// b)`; the agreed spelling writes `(?a = b)`.
 const EQUAL: &str = "==";
 
 /// `head` and `body` closed over the body's equalities: each class of
@@ -36,6 +37,20 @@ pub(crate) fn closed(
     for premise in body {
         premise.variables(&mut order);
     }
+    let layers: BTreeSet<String> = body
+        .iter()
+        .filter_map(|premise| match premise {
+            Syntax::Application(_, operand) => match operand
+                .terms
+                .get("in")
+                .or_else(|| crate::phase::applied_layer(premise))
+            {
+                Some(Syntax::Variable(name)) => Some(name.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
     let mut classes = Classes::default();
     let mut consumed = vec![false; body.len()];
     for (at, premise) in body.iter().enumerate() {
@@ -86,10 +101,14 @@ pub(crate) fn closed(
                 }
                 continue;
             }
+            // A head parameter keeps its name; otherwise a variable
+            // naming a read's layer does, so a refusal of that read's
+            // layer names the variable its author wrote there.
             None => Syntax::Variable(
                 heads
                     .first()
                     .map(|name| (*name).clone())
+                    .or_else(|| members.iter().find(|name| layers.contains(*name)).cloned())
                     .unwrap_or_else(|| members[0].clone()),
             ),
         };
@@ -191,13 +210,17 @@ fn typed(tree: &Syntax, variable: &str, declared: &mut Vec<String>) {
 /// The two sides of `premise` where it is an equality of the body's own,
 /// each a variable or a constant.
 fn equated(premise: &Syntax) -> Option<(&Syntax, &Syntax)> {
-    if premise.applies() != Some(EQUAL) {
-        return None;
-    }
-    let operand = premise.operand()?;
-    let (this, is) = match (operand.items.as_slice(), operand.terms.len()) {
-        ([this], 1) => (this, operand.terms.get("is")?),
-        ([this, is], 0) => (this, is),
+    let (this, is) = match crate::phase::formula_parts(premise) {
+        // The agreed spelling's equality, `(?a = b)`.
+        Some((this, "=", is)) => (this, is),
+        _ if premise.applies() == Some(EQUAL) => {
+            let operand = premise.operand()?;
+            match (operand.items.as_slice(), operand.terms.len()) {
+                ([this], 1) => (this, operand.terms.get("is")?),
+                ([this, is], 0) => (this, is),
+                _ => return None,
+            }
+        }
         _ => return None,
     };
     let simple = |side: &Syntax| matches!(side, Syntax::Variable(_) | Syntax::Constant(_));
@@ -306,7 +329,7 @@ fn two(chain: &[String], x: &Syntax, y: &Syntax) -> Error {
     ))
 }
 
-/// `definition`, a `(rule head …)` or a `(query head …)`, closed over its
+/// `definition`, a `(rule head …)` or a `(concept head …)`, closed over its
 /// body's equalities (see [`closed`]); a variable only an optional field
 /// binds is never tied.
 pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Error> {

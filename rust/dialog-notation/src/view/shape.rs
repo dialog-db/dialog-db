@@ -61,6 +61,11 @@ pub enum Shape {
     Apply(Box<Syntax>, Vec<Shape>, BTreeMap<String, Shape>),
     /// A repeat, by its part's index among the shape's parts.
     Repeat(usize),
+    /// What a field gathers of the rows of a part, `(distinct ?x)` or
+    /// `(count ?x)`, by the part's index: one value of the row it stands
+    /// in, replaced whole (`design/views/differential-subscriptions.md`,
+    /// §3.6).
+    Gathered(usize),
 }
 
 /// A part of a shape: the root, or a repeat.
@@ -85,6 +90,10 @@ pub struct Part {
     pub holes: Vec<String>,
     /// The premises it reads itself: none of a part above or below it.
     pub premises: Vec<Syntax>,
+    /// What the row above gathers of its rows, where it does: such a
+    /// part's rows are a level and stand nowhere, and the row above holds
+    /// their set or their count as one hole ([`spread::Gather::hole`]).
+    pub gather: Option<spread::Gather>,
 }
 
 /// A rule's value whose shape is structured, laid out as levels.
@@ -130,13 +139,19 @@ pub enum ShapeError {
     /// accepts and runs: a read electing by `(max ?x)` or `(min ?x)` where
     /// ?x is read, a concept electing so in its head, a read of a relation
     /// holding one value, a row of a spread: in markup an element a row,
-    /// since a page draws each row as an element, and elsewhere the value.
+    /// since a page draws each row as an element, and elsewhere the value;
+    /// or what the values gather into one, how many there are, `(count
+    /// ?x)`, and outside markup their set, `(distinct ?x)` (the
+    /// maintainer, 2026-12-13: "use either something like (max ?s) or
+    /// (distinct ?s) … so you conform to singular relation").
     #[error(
         "the relation holds one value a subject, and ?{0} can take several for one subject: \
          elect the greatest or the least where ?{0} is read, `(max ?{0})` or `(min ?{0})` in \
          its place, or in a concept's head, and read that concept; read ?{0} of a relation \
-         that holds one value a subject; or show each as a row of a spread, in markup an \
-         element a row, `[:ul ... #{{[:li ?{0}]}}]`, and elsewhere `[... #{{?{0}}}]`"
+         that holds one value a subject; show each as a row of a spread, in markup an \
+         element a row, `[:ul ... #{{[:li ?{0}]}}]`, and elsewhere `[... #{{?{0}}}]`; or \
+         gather them into one value, how many there are, `(count ?{0})`, or outside markup \
+         their set, `(distinct ?{0})`"
     )]
     Undetermined(String),
     /// A spread in a view's markup whose row is no element, the spread
@@ -149,6 +164,14 @@ pub enum ShapeError {
          `[:ul ... #{{[:li ?title]}}]`; text a row reads goes inside it"
     )]
     Unelemented(String),
+    /// A set gathered in a view's markup, `[:p (distinct ?x)]`, the
+    /// gathering as written: a page draws no set as text, and each of
+    /// its members is drawn as an element of a spread.
+    #[error(
+        "{0}: markup draws no set as text: spread its members as elements, `[:ul ... \
+         #{{[:li ?x]}}]`, or show how many there are, `(count ?x)`"
+    )]
+    Unspread(String),
     /// A repeat whose rows two collections introduce, each a candidate
     /// for their order.
     #[error(
@@ -282,6 +305,7 @@ impl ShapeError {
             ShapeError::Malformed(repeat) => ShapeError::Malformed(say(&repeat)),
             ShapeError::Ordered(repeat) => ShapeError::Ordered(say(&repeat)),
             ShapeError::Unelemented(repeat) => ShapeError::Unelemented(say(&repeat)),
+            ShapeError::Unspread(gathered) => ShapeError::Unspread(say(&gathered)),
             ShapeError::Unkeyed(repeat, key) => ShapeError::Unkeyed(say(&repeat), key),
             ShapeError::Unread(repeat) => ShapeError::Unread(say(&repeat)),
             ShapeError::Crossed { premise } => ShapeError::Crossed {
@@ -325,6 +349,11 @@ impl From<ShapeError> for Error {
 /// spread of rows, `[:ul ... ?rows]` ([`ShapeError::Malformed`]).
 fn unplaceable(markup: &Syntax) -> Option<ShapeError> {
     match markup {
+        // A count is a number a row shows; a set is no text.
+        _ if spread::Gather::of(markup) == Some(spread::Gather::Count) => None,
+        _ if spread::Gather::of(markup).is_some() => {
+            Some(ShapeError::Unspread(spread::said(markup)))
+        }
         _ if is_repeat(markup) => match spread::parts(markup) {
             Some((row @ Syntax::Tuple(_), _)) => unplaceable(row),
             _ => Some(ShapeError::Unelemented(spread::said(markup))),
@@ -409,6 +438,12 @@ pub fn repeats(tree: &Syntax) -> bool {
 /// markup of one row of each, where it stands.
 pub fn unrepeated(tree: &Syntax) -> Syntax {
     match tree {
+        // What a row gathers is one hole of it, named as it is written.
+        _ if let (Some(gather), Some((Syntax::Variable(of), _))) =
+            (spread::Gather::of(tree), spread::parts(tree)) =>
+        {
+            Syntax::Variable(gather.hole(of))
+        }
         _ if is_repeat(tree) => {
             // A repeat holds its row; one that holds anything else is
             // refused, `Malformed`, before it is shown.
@@ -883,7 +918,10 @@ impl Reading {
         Ok(match tree {
             // A tuple that is a spread alone, a field's `[... {?k ROW}]`,
             // is that spread's rows as a vector.
-            Syntax::Tuple(items) if matches!(items.as_slice(), [only] if is_repeat(only)) => {
+            Syntax::Tuple(items)
+                if matches!(items.as_slice(), [only] if is_repeat(only)
+                    && spread::Gather::of(only).is_none()) =>
+            {
                 self.shape(&items[0], at)?
             }
             _ if is_repeat(tree) => {
@@ -901,12 +939,16 @@ impl Reading {
                     identity: Vec::new(),
                     holes: Vec::new(),
                     premises: Vec::new(),
+                    gather: spread::Gather::of(tree),
                 });
                 self.written.push(tree.clone());
                 self.parts[at].children.push(index);
                 let shape = self.shape(row, index)?;
                 self.parts[index].row = shape;
-                Shape::Repeat(index)
+                match spread::Gather::of(tree) {
+                    Some(_) => Shape::Gathered(index),
+                    None => Shape::Repeat(index),
+                }
             }
             Syntax::Variable(name) => Shape::Hole(name.clone()),
             Syntax::Map(entries) => Shape::Record(
@@ -943,7 +985,7 @@ impl Reading {
 fn shown(shape: &Shape, into: &mut Vec<String>) {
     match shape {
         Shape::Hole(name) if !into.contains(name) => into.push(name.clone()),
-        Shape::Hole(_) | Shape::Literal(_) | Shape::Repeat(_) => {}
+        Shape::Hole(_) | Shape::Literal(_) | Shape::Repeat(_) | Shape::Gathered(_) => {}
         Shape::Record(entries) => entries.iter().for_each(|(_, value)| shown(value, into)),
         Shape::Tuple(items) => items.iter().for_each(|item| shown(item, into)),
         Shape::Apply(_, items, terms) => {
@@ -962,6 +1004,29 @@ impl Shaped {
             && self.subject == other.subject
             && self.value == other.value
             && self.premises == other.premises
+    }
+
+    /// The premises of the parts it gathers whose holes `asked` does
+    /// not take, and of every part below one: what a read that leaves
+    /// a gathered field out does not read.
+    fn unasked(&self, asked: &dyn Fn(&str) -> bool) -> Vec<Syntax> {
+        let mut left: Vec<usize> = self
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| {
+                part.gather.is_some()
+                    && !part.holes.iter().any(|hole| asked(hole))
+                    && !matches!(&part.row, Shape::Hole(of) if asked(of))
+            })
+            .map(|(at, _)| at)
+            .collect();
+        let mut premises = Vec::new();
+        while let Some(at) = left.pop() {
+            premises.extend(self.parts[at].premises.iter().cloned());
+            left.extend(self.parts[at].children.iter().copied());
+        }
+        premises
     }
 
     /// The rule `name` of `subject` whose value is `value`, over
@@ -989,6 +1054,7 @@ impl Shaped {
                 identity: Vec::new(),
                 holes: Vec::new(),
                 premises: Vec::new(),
+                gather: None,
             }],
             written: vec![value.clone()],
         };
@@ -1358,6 +1424,11 @@ pub(crate) fn recursive(relation: &str, premises: &[Syntax]) -> Result<(), Shape
 /// into `bound`: a record pattern asks for the fields it names, of any
 /// record that has them.
 fn bind(pattern: &Syntax, value: &Syntax, bound: &mut BTreeMap<String, Syntax>) -> bool {
+    // A field the read types, `{:title (text ?x)}`, asks for the term the
+    // type is put on: the checker typed it.
+    if let Some((_, inner)) = crate::phase::typed(pattern) {
+        return bind(inner, value, bound);
+    }
     match (pattern, value) {
         (Syntax::Blank, _) => true,
         (Syntax::Variable(name), _) => match bound.get(name) {
@@ -1389,6 +1460,9 @@ fn bind(pattern: &Syntax, value: &Syntax, bound: &mut BTreeMap<String, Syntax>) 
 /// `pattern` with the rest of each open record in it, `... _`, left out:
 /// what an answer holds of what the pattern asks.
 fn closed(pattern: &Syntax) -> Syntax {
+    if let Some((_, inner)) = crate::phase::typed(pattern) {
+        return inner.clone();
+    }
     match pattern {
         Syntax::Map(entries) => Syntax::Map(
             entries
@@ -1405,7 +1479,7 @@ fn closed(pattern: &Syntax) -> Syntax {
 }
 
 /// `tree` with each variable `bound` names put in.
-fn filled(tree: &Syntax, bound: &BTreeMap<String, Syntax>) -> Syntax {
+pub(crate) fn filled(tree: &Syntax, bound: &BTreeMap<String, Syntax>) -> Syntax {
     match tree {
         Syntax::Variable(name) => bound.get(name).cloned().unwrap_or_else(|| tree.clone()),
         Syntax::Application(operator, operand) => Syntax::Application(
@@ -1567,17 +1641,29 @@ pub(crate) fn called(
             .enumerate()
             .any(|(other, premise)| other != at && names(premise).contains(name))
     };
+    // A variable another premise reads, that no other read of a shaped
+    // rule reads: a call binding it to one of the callee's variables
+    // may stand for it there too, `(?title != "x")` beside the call.
+    let filtered_elsewhere = |at: usize, name: &String| {
+        premises.iter().enumerate().all(|(other, premise)| {
+            other == at || !names(premise).contains(name) || reads(premise, shapes).is_none()
+        })
+    };
     let mut value = value.clone();
     let mut kept = Vec::new();
+    let mut plain: BTreeMap<String, Syntax> = BTreeMap::new();
     let mut calls = 0;
     for (at, premise) in premises.iter().enumerate() {
         let call = read_of(premise).and_then(|(relation, subject, term)| {
             let callee = shapes.get(&relation)?;
             let placed = names(term);
-            let whole = !placed.is_empty()
-                && placed
-                    .iter()
-                    .all(|name| shown.contains(name) && !read_elsewhere(at, name));
+            // A record asked by constants alone, `{:name "Home"}`, is a
+            // call too: its subject or nothing.
+            let whole = (!placed.is_empty() || matches!(term, Syntax::Map(_)))
+                && placed.iter().all(|name| {
+                    (shown.contains(name) && !read_elsewhere(at, name))
+                        || (read_elsewhere(at, name) && filtered_elsewhere(at, name))
+                });
             whole.then_some((callee, subject, term))
         });
         let Some((callee, subject, term)) = call else {
@@ -1607,22 +1693,68 @@ pub(crate) fn called(
             constant if constant == subject => {}
             _ => return Err(refused()),
         }
+        // A field the read gives as a constant, `{:status :todo}`, where
+        // the callee holds a variable of its own: that variable is the
+        // constant throughout the call.
+        if let (Syntax::Map(asked), Syntax::Map(held)) = (term, &callee.value) {
+            for (key, asked) in asked {
+                let asked = crate::phase::typed(asked).map_or(asked, |(_, inner)| inner);
+                if let (Syntax::Constant(_), Some((_, Syntax::Variable(name)))) =
+                    (asked, held.iter().find(|(held, _)| held == key))
+                {
+                    renamed.insert(name.clone(), asked.clone());
+                }
+            }
+        }
         let given = filled(&callee.value, &renamed);
         let mut bound = BTreeMap::new();
         if !bind(term, &given, &mut bound) {
             return Err(refused());
         }
+        // A variable another premise reads stands there for what the
+        // callee binds it to, which must be one value of its row: a
+        // gathered field read so filters by the shape, and the read is
+        // no call.
+        let elsewhere: Vec<(&String, &Syntax)> = bound
+            .iter()
+            .filter(|(name, _)| read_elsewhere(at, name))
+            .collect();
+        if elsewhere
+            .iter()
+            .any(|(_, held)| !matches!(held, Syntax::Variable(_) | Syntax::Constant(_)))
+        {
+            calls -= 1;
+            kept.push(premise.clone());
+            continue;
+        }
+        plain.extend(
+            elsewhere
+                .into_iter()
+                .map(|(name, held)| (name.clone(), held.clone())),
+        );
         value = filled(&value, &bound);
+        // A field the callee gathers, `{:tags (distinct ?t)}`, that the
+        // read does not ask is no condition on its subject: it holds
+        // zero rows or more. Its premises stay out, or the caller would
+        // answer only the subjects having one.
+        let asked: BTreeSet<String> = bound.values().flat_map(names).collect();
+        let unasked = callee.unasked(&|name| {
+            renamed
+                .get(name)
+                .is_some_and(|variable| names(variable).iter().any(|name| asked.contains(name)))
+        });
         kept.extend(
             callee
                 .premises
                 .iter()
+                .filter(|premise| !unasked.contains(premise))
                 .map(|premise| filled(premise, &renamed)),
         );
     }
     if calls == 0 && !repeats(&value) && !is_view(&value) {
         return Ok(None);
     }
+    let kept: Vec<Syntax> = kept.iter().map(|premise| filled(premise, &plain)).collect();
     // What is left of a read of a shaped rule filters by it, and nothing
     // of a shaped rule is stored to read.
     for premise in &kept {
@@ -2261,6 +2393,7 @@ fn lay(
             parent: parent.as_ref().map(|(chain, _)| chain.clone()),
             shared: parent.as_ref().map_or(0, |(_, shared)| *shared),
             order: Vec::new(),
+            gathered: None,
         },
         Vec::new(),
     ));
@@ -2279,6 +2412,14 @@ fn lay(
         }
     }
     into[index].0.order = line.iter().map(|at| parts[*at].order.clone()).collect();
+    let last = &parts[*line.last().expect("a line has a part")];
+    if let (Some(gather), Shape::Hole(of)) = (last.gather, &last.row) {
+        into[index].0.gathered = Some(super::mount::Gathered {
+            of: of.clone(),
+            hole: gather.hole(of),
+            count: gather == spread::Gather::Count,
+        });
+    }
     into[index].1 = line;
     for (branch, shared) in pending {
         lay(name, parts, branch, Some((id.clone(), shared)), into);
@@ -2509,12 +2650,23 @@ impl ValueHost {
         match shape {
             Shape::Literal(literal) => literal.clone(),
             Shape::Hole(name) => Self::hole(name, rows),
+            // A member that may be missing, `:due (option ?due)`, is
+            // left out of the record where the row holds no value of it.
             Shape::Record(entries) => Syntax::Map(
                 entries
                     .iter()
-                    .map(|(key, value)| (key.clone(), self.render(value, rows)))
+                    .filter_map(|(key, value)| {
+                        let rendered = self.render(value, rows);
+                        let absent = optional(value).is_some() && rendered == Syntax::Blank;
+                        (!absent).then(|| (key.clone(), rendered))
+                    })
                     .collect(),
             ),
+            // A term's type and its option are what the rule's premises
+            // read it as; the value holds the term.
+            Shape::Apply(..) if let Some(inner) = optional(shape).or_else(|| untyped(shape)) => {
+                self.render(inner, rows)
+            }
             Shape::Tuple(items) => Syntax::Tuple(spliced(items)),
             Shape::Apply(operator, items, terms) => Syntax::Application(
                 operator.clone(),
@@ -2527,7 +2679,81 @@ impl ValueHost {
                 },
             ),
             Shape::Repeat(part) => Syntax::Tuple(self.rows(*part, rows)),
+            Shape::Gathered(part) => self.gathered(*part, rows),
         }
+    }
+
+    /// What the innermost of `rows` gathers of the rows of `part`: the
+    /// set of their values, `#{}` for none, or their count.
+    fn gathered(&self, part: usize, rows: &[&Row]) -> Syntax {
+        let shape = &self.parts[part];
+        let (Some(gather), Shape::Hole(of)) = (shape.gather, &shape.row) else {
+            return Syntax::Blank;
+        };
+        let held = match Self::hole(&gather.hole(of), rows) {
+            Syntax::Constant(value) => Some(value),
+            _ => None,
+        };
+        as_gathered(gather, held.as_ref())
+    }
+}
+
+/// What `(option x)` in a value's shape holds.
+fn optional(shape: &Shape) -> Option<&Shape> {
+    match shape {
+        Shape::Apply(operator, items, terms)
+            if terms.is_empty()
+                && matches!(&**operator, Syntax::Reference(word) if word == "option") =>
+        {
+            match items.as_slice() {
+                [inner] => Some(inner),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// What a typed term in a value's shape, `(text ?x)`, holds.
+fn untyped(shape: &Shape) -> Option<&Shape> {
+    match shape {
+        Shape::Apply(operator, items, terms)
+            if terms.is_empty()
+                && matches!(&**operator, Syntax::Reference(word)
+                    if crate::primitive::TYPES.contains(&word.as_str())) =>
+        {
+            match items.as_slice() {
+                [inner @ Shape::Hole(_)] => Some(inner),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// What a row holding `held` as what it gathers shows: the set of its
+/// members, `#{}` for none, or the count, 0 for none.
+pub(crate) fn as_gathered(gather: spread::Gather, held: Option<&Value>) -> Syntax {
+    match (gather, held) {
+        (spread::Gather::Distinct, Some(Value::Composite(members))) => set_of(
+            members
+                .items()
+                .map(|member| crate::compile::written(&member)),
+        ),
+        (spread::Gather::Distinct, _) => set_of(std::iter::empty()),
+        (spread::Gather::Count, None) => Syntax::Constant(Value::UnsignedInt(0)),
+        (spread::Gather::Count, Some(count)) => Syntax::Constant(count.clone()),
+    }
+}
+
+/// The set of `members`, in the order given; `#{}` where there is none.
+fn set_of(members: impl Iterator<Item = Syntax>) -> Syntax {
+    let entries: Vec<(Syntax, Syntax)> = members
+        .map(|member| (Syntax::Reference(String::new()), member))
+        .collect();
+    match entries.is_empty() {
+        true => Syntax::Map(vec![(Syntax::Reference(String::new()), Syntax::Blank)]),
+        false => Syntax::Map(entries),
     }
 }
 

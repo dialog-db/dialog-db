@@ -489,31 +489,27 @@ pub fn declarable(name: &str) -> bool {
     named(name) == Named::Declarable
 }
 
-/// The notation's own words: its forms, the words of the plans it makes
-/// of a query, `call`, `required`, `missing`, the formula of a position,
+/// The notation's own words: its forms, the formula of a position,
 /// the formulas whose code is the notation's, and the folds. `it_lists_every_word_the_notation_defines_in_forms`
 /// fails when the notation defines a word this lacks, or this holds one
-/// it does not define. A concept, a command or a query declared under one would
+/// it does not define. A concept or a command declared under one would
 /// shadow what the notation means by it, so none may be.
-pub const FORMS: [&str; 37] = [
+pub const FORMS: [&str; 32] = [
     "concept",
     "claim",
     "deduce",
     "induce",
     "select",
-    "query",
     "rule",
     "assert",
     "retract",
     "report",
     "unless",
     "once",
-    "is",
     "this",
     "all",
     "when",
     "view",
-    "rows",
     "expand",
     "syntax",
     "warning",
@@ -521,8 +517,6 @@ pub const FORMS: [&str; 37] = [
     "quote",
     "collect",
     "distinct",
-    "call",
-    "required",
     "dialog/position",
     "syntax/read",
     "syntax/expand",
@@ -1224,7 +1218,22 @@ impl Syntax {
     pub fn form(&self) -> Form {
         match self {
             // A spread of rows as the check reads it is written as the
-            // spread it was, `[... {?at ROW}]` where it stands alone.
+            // spread it was, `[... {?at ROW}]` where it stands alone, and
+            // a gathering as it was written, `(distinct ?x)`.
+            Syntax::Application(_, operand)
+                if crate::view::shape::spread::Gather::of(self).is_some() =>
+            {
+                let word = crate::view::shape::spread::Gather::of(self)
+                    .map_or("", crate::view::shape::spread::Gather::word);
+                Form::Application(
+                    Box::new(Form::symbol(word)),
+                    operand
+                        .items
+                        .iter()
+                        .map(|item| Part::Bare(item.form()))
+                        .collect(),
+                )
+            }
             Syntax::Application(..) if crate::view::shape::spread::is_rows(self) => {
                 Form::Vector(spread_forms(self))
             }
@@ -1275,9 +1284,13 @@ impl Syntax {
             Syntax::Tuple(items) => Form::Vector(
                 items
                     .iter()
-                    .flat_map(|item| match crate::view::shape::spread::is_rows(item) {
-                        true => spread_forms(item),
-                        false => vec![item.form()],
+                    .flat_map(|item| {
+                        match crate::view::shape::spread::is_rows(item)
+                            && crate::view::shape::spread::Gather::of(item).is_none()
+                        {
+                            true => spread_forms(item),
+                            false => vec![item.form()],
+                        }
                     })
                     .collect(),
             ),
@@ -1604,73 +1617,6 @@ impl Signature {
         ))
         .map_err(|error| refused("not an entity", error))
     }
-}
-
-/// What a call that fits several of a query's definitions, the ones
-/// whose heads are `heads`, is refused with: each head, and what the
-/// call writes to choose each, its constants and its parameter names
-/// that the others do not share.
-pub(crate) fn several(call: &Syntax, heads: &[&Syntax]) -> Error {
-    let signatures: Vec<Signature> = heads
-        .iter()
-        .filter_map(|head| Signature::of(head, "query"))
-        .collect();
-    let shared = |label: &str, constant: Option<&String>| {
-        signatures
-            .iter()
-            .all(|signature| signature.constants.get(label) == constant)
-    };
-    let mut choices = Vec::new();
-    let mut unchosen = Vec::new();
-    for (head, signature) in heads.iter().zip(&signatures) {
-        let mut written: Vec<String> = signature
-            .constants
-            .iter()
-            .filter(|(label, constant)| !shared(label, Some(constant)))
-            .map(|(label, constant)| match label.as_str() {
-                OF => format!("`{constant}` as the entity"),
-                label => format!("`{label}: {constant}`"),
-            })
-            .collect();
-        written.extend(
-            signature
-                .parameters
-                .iter()
-                .filter(|label| {
-                    !signature.constants.contains_key(*label)
-                        && signatures
-                            .iter()
-                            .any(|other| !other.parameters.contains(*label))
-                })
-                .map(|label| format!("`{label}:`")),
-        );
-        match written.is_empty() {
-            true => unchosen.push(head.to_string()),
-            false => choices.push(written.join(" with ")),
-        }
-    }
-    let mut write = match choices.as_slice() {
-        [] => String::new(),
-        choices => format!(
-            "write in the call what chooses the one it asks for, {}",
-            choices.join(" or ")
-        ),
-    };
-    if !unchosen.is_empty() {
-        if !write.is_empty() {
-            write.push_str("; ");
-        }
-        write.push_str(&format!(
-            "nothing a call writes chooses {} over the others: give it a name or a constant of \
-             its own",
-            unchosen.join(" or ")
-        ));
-    }
-    Error::Several(
-        call.to_string(),
-        heads.iter().map(ToString::to_string).collect(),
-        write,
-    )
 }
 
 impl Form {

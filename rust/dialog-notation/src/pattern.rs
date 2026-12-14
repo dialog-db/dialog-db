@@ -956,8 +956,8 @@ mod tests {
     fn it_replaces_what_the_pattern_bound() {
         assert_eq!(
             rewrite(
-                "(query (todo ?t))",
-                "(query ?head)",
+                "(form (todo ?t))",
+                "(form ?head)",
                 "(rule (report ?head) ?head)"
             )
             .as_deref(),
@@ -969,19 +969,15 @@ mod tests {
     fn it_repeats_what_an_ellipsis_took() {
         assert_eq!(
             rewrite(
-                "(query (all (a ?x) (b ?y)) (c ?x) (d ?y))",
-                "(query (all ... ?head) ... ?premise)",
+                "(form (all (a ?x) (b ?y)) (c ?x) (d ?y))",
+                "(form (all ... ?head) ... ?premise)",
                 "(rule (all ... (report ?head)) ... ?premise)"
             )
             .as_deref(),
             Some("(rule (all (report (a ?x)) (report (b ?y))) (c ?x) (d ?y))")
         );
         assert_eq!(
-            rewrite(
-                "(query (a ?x))",
-                "(query (all ... ?head) ... ?premise)",
-                "x"
-            ),
+            rewrite("(form (a ?x))", "(form (all ... ?head) ... ?premise)", "x"),
             None
         );
     }
@@ -1032,8 +1028,8 @@ mod tests {
     fn it_gives_back_a_call_by_running_its_definition_backwards() {
         for (call, pattern, template) in [
             (
-                "(query (all (a ?x) (b ?y)) (c ?x) (d ?y))",
-                "(query (all ... ?head) ... ?premise)",
+                "(form (all (a ?x) (b ?y)) (c ?x) (d ?y))",
+                "(form (all ... ?head) ... ?premise)",
                 "(rule (all ... (report ?head)) ... ?premise)",
             ),
             (

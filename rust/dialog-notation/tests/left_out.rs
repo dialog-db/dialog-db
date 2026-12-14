@@ -142,52 +142,6 @@ async fn it_writes_what_its_read_gave_and_reports_the_rule_left_out() -> Result<
     Ok(())
 }
 
-/// T2. A query, and a select over two reads of what reaches the rule,
-/// each report it once for their form.
-#[dialog_common::test]
-async fn it_reports_a_rule_left_out_once_for_the_form_that_asked() -> Result<()> {
-    let (session, branch, rule) = seeded().await?;
-    let text = r#"
-        (select (xyz.test/p of: ?x is: ?p as: :boolean))
-        (query (out/both ?x is: ?r)
-          (xyz.test/base of: ?x is: ?b as: :boolean)
-          (xyz.test/p of: ?x is: (distinct ?ps) as: :boolean)
-          (xyz.test/p of: ?x is: (distinct ?qs) as: :boolean)
-          (is ?r {:ps ?ps :qs ?qs}))
-        (select (out/both ?x is: ?r))
-    "#;
-    let checked = check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
-        text,
-    );
-    assert!(
-        checked.refusals().next().is_none(),
-        "{:?}",
-        checked.diagnostics()
-    );
-    let applied = apply(&branch, &checked, &session).await?;
-    for form in [0, 2] {
-        let answer = applied
-            .answers
-            .forms
-            .iter()
-            .find(|answer| answer.form == form)
-            .unwrap_or_else(|| panic!("form {form} answers"));
-        assert!(
-            matches!(&answer.answered, Ok(rows) if !rows.is_empty()),
-            "form {form}: {:?}",
-            answer.answered
-        );
-        let reported = answer
-            .left_out
-            .iter()
-            .filter(|left| is_rule(left, &rule))
-            .count();
-        assert_eq!(reported, 1, "form {form}: {:?}", answer.left_out);
-    }
-    Ok(())
-}
-
 /// T3. What a read left out is a warning at its form, saying the
 /// relation the rule concludes as the author writes it; nothing is
 /// refused.
