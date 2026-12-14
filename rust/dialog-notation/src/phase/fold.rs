@@ -89,17 +89,20 @@ enum Premises {
     When,
 }
 
-fn premises_of(tree: &Syntax) -> Option<Premises> {
+fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Premises> {
     let operand = tree.operand()?;
     match tree.applies()? {
         "select" => Some(Premises::Items(0)),
-        "concept" | "view" | "rule" | "deduce" | "induce"
+        "concept" | "rule" | "deduce" | "induce"
             if matches!(operand.items.first(), Some(Syntax::Map(_)))
                 || operand.terms.contains_key("when") =>
         {
             Some(Premises::When)
         }
-        "concept" | "view" | "rule" | "deduce" => Some(Premises::Items(1)),
+        "concept" | "rule" | "deduce" => Some(Premises::Items(1)),
+        // A display macro's view, `(view/html head premise…)`, is read
+        // as the concept it expands to.
+        word if display(word) => Some(Premises::Items(1)),
         // A write with premises: what it writes, then what must hold.
         "assert" | "retract" if operand.items.len() > 1 => Some(Premises::Items(1)),
         _ => None,
@@ -292,8 +295,11 @@ fn parsed(text: &str) -> Result<Syntax, Error> {
 /// one of them folds, in its read or inside `unless`; `None` for a form
 /// none of whose premises fold, which is nearly every form, at no cost
 /// but the walk.
-fn written_premises(tree: &Syntax) -> Option<(Premises, Vec<&Syntax>)> {
-    let at = premises_of(tree)?;
+fn written_premises<'a>(
+    tree: &'a Syntax,
+    display: &dyn Fn(&str) -> bool,
+) -> Option<(Premises, Vec<&'a Syntax>)> {
+    let at = premises_of(tree, display)?;
     let operand = tree.operand()?;
     let written: Vec<&Syntax> = match at {
         Premises::Items(from) => operand.items.iter().skip(from).collect(),
@@ -318,16 +324,21 @@ fn written_premises(tree: &Syntax) -> Option<(Premises, Vec<&Syntax>)> {
 }
 
 /// Whether a premise of `tree` reads a fold, in its read or inside
-/// `unless`.
-pub(crate) fn reads_a_fold(tree: &Syntax) -> bool {
-    written_premises(tree).is_some()
+/// `unless`. `display` says whether a word is a display macro's, whose
+/// view reads its premises as a concept does.
+pub(crate) fn reads_a_fold(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> bool {
+    written_premises(tree, display).is_some()
 }
 
 /// `tree` with each read folding in its term read from the fold's
 /// relation, and that relation's claim and rule; `None` where no read of
-/// it folds.
-pub(crate) fn lift(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Refusal> {
-    let Some((at, written)) = written_premises(tree) else {
+/// it folds. `display` is as [`reads_a_fold`] takes it.
+pub(crate) fn lift(
+    tree: &Syntax,
+    relations: &Relations,
+    display: &dyn Fn(&str) -> bool,
+) -> Result<Option<Lifted>, Refusal> {
+    let Some((at, written)) = written_premises(tree, display) else {
         return Ok(None);
     };
     let operand = tree.operand().cloned().unwrap_or_default();

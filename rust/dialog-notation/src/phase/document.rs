@@ -606,7 +606,10 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     let mut folds: BTreeMap<usize, Vec<Syntax>> = BTreeMap::new();
     // What the claims say is read only where a form folds: a document
     // with no fold, nearly every one, copies nothing.
-    let folding = trees.iter().any(super::fold::reads_a_fold);
+    let display = |word: &str| rules.builtin(word).is_some();
+    let folding = trees
+        .iter()
+        .any(|tree| super::fold::reads_a_fold(tree, &display));
     let mut declared = match folding {
         true => relations.clone(),
         false => Relations::default(),
@@ -624,7 +627,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
         if refused.iter().any(|(held, _)| *held == at) {
             continue;
         }
-        match super::fold::lift(tree, &declared) {
+        match super::fold::lift(tree, &declared, &display) {
             Ok(Some(lifted)) => {
                 for (fold, domain, name) in lifted.answers {
                     relations.answer_fold(fold, domain, name);
