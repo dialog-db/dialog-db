@@ -87,8 +87,17 @@ it supersedes stay below, each marked with the date.
   maintainer, 2026-12-13). A not-retained claim persists nothing, and
   its assertion only triggers the effects defined on it. A user-defined
   effect does not replace or intercept it.
-- **Effect name.** `:name` after an effect's head (its exact spelling,
-  Q24), stored as an attribute of each effect, so a name holds a set
+- **Keyword on a form.** A keyword written after a form's head is a
+  relation asserted on the form's own entity; un-namespaced ones
+  (`:name`, `:in`) are built-ins, an application's or a library's are
+  namespaced (the maintainer, 2026-12-14; R40 in
+  `design/notation-requirements.md` on branch
+  `origin/docs/notation-requirements`).
+- **Head signature.** What an effect is found by before it is narrowed
+  by name (the maintainer, 2026-12-14): its head's relation; whether
+  more than the relation is meant is Q26.
+- **Effect name.** `:name` after an effect's head, a built-in relation
+  on the effect's entity (R40; Q24 closed), so a name holds a set
   (Q8 closed as "adds", the coordinator's reading of the maintainer's
   sketch of 2026-12-14, to confirm). An effect is removed by a
   retraction that finds it by name, by trigger, or both.

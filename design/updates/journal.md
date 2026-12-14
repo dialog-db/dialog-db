@@ -2,8 +2,8 @@
 
 |  | Understanding | Activity |
 |---|---|---|
-| **Status** | Decomposition is a requirement: a cause stands alone, and effects attach apart and are revoked one by one. The direction (2026-12-14, the coordinator's formulation, agreed to by the maintainer as a whole): `effect` is a prelude macro over `induce`, one relation in its head as trigger, premises in its body, its writes `(assert FACT)` and `(retract FACT)`; a claim's layer says whether it is retained, a claim in the channel being an instant that holds one round and does not replicate, in place of `command`; `!` is no rule of the language. An effect is stored with its name and trigger as facts and removed by a retraction found by a query; a name holds a set. What the engine must build is E's: an effect's name stored, retraction by pattern, dormancy. Macros are data (R33). An effect whose relation is never asserted is never loaded. Rule heads can retract today. | Directing, Deciding: a direction agreed to as a whole, its lines to confirm. The skill's vocabulary has no state for "direction chosen, details to confirm" (Designing needs the approach decided), so the status stays Deciding. |
-| **Agenda** | Q23 (`(_ :dialog.effect! ?effect)`: installation or read), Q24 (`:name`'s spelling and attribute), Q25 (head required, to confirm), Q26 (trigger as a relation name or a pattern), Q27 (how a claim in the channel says its attribute and cardinality), Q9 (dormancy); the lines of the direction he has not spoken to directly; H1, H10, H12; H11's test; still open from before: Q1, Q2's subject check, Q4, Q19, Q20. | The maintainer answers Q23, then confirms the lines marked "to confirm". Then migration step 5 (retraction by pattern), which needs no decision, a test for H1, and Q27 decided before step 1. |
+| **Status** | Decomposition is a requirement: a cause stands alone, and effects attach apart and are revoked one by one. The direction (2026-12-14, the coordinator's formulation, agreed to by the maintainer as a whole): `effect` is a prelude macro over `induce`, one relation in its head as trigger, premises in its body, its writes `(assert FACT)` and `(retract FACT)`; a claim's layer says whether it is retained, a claim in the channel being an instant that holds one round and does not replicate, in place of `command`; `!` is no rule of the language. An effect has a head (for now, the maintainer) and is found by its head signature, then narrowed by its name; a keyword after a form's head is a relation on the form's own entity, un-namespaced ones built-in (R40), so `:name` is a built-in relation on the effect; a name holds a set. What the engine must build is E's: an effect's name stored, retraction by pattern, dormancy. Macros are data (R33). An effect whose relation is never asserted is never loaded. Rule heads can retract today. | Directing, Deciding: a direction agreed to as a whole, its lines to confirm. The skill's vocabulary has no state for "direction chosen, details to confirm" (Designing needs the approach decided), so the status stays Deciding. |
+| **Agenda** | Q26 (what is stored so a query finds effects by head signature: today's `dialog.rule/on` lists every premise's attribute, so the head needs its own fact; and whether a signature is more than the relation), Q27 (how a claim's layer is written: `:in :channel` after the head by R40, recommended, or a separate keyword; its attribute and cardinality), Q9 (dormancy); the lines of the direction he has not spoken to directly; H1, H10, H12; H11's test; still open from before: Q1, Q2's subject check, Q4, Q19, Q20. | The maintainer answers Q27 and Q26. Then migration step 5 (retraction by pattern), which needs no decision, a test for H1, and Q27 decided before step 1. |
 
 ## 2026-12-13, Directing: from the maintainer's idea to four approaches and a matrix
 
@@ -499,3 +499,57 @@ to confirm. The status stays Deciding: the skill has no state for
 "direction chosen, details to confirm", and Designing needs the approach
 decided.
 
+## 2026-12-14, Directing: an effect found by head signature; keywords on a form are relations on it
+
+**Asked.** His answers, relayed by the coordinator. On Q23: "Well it was
+a gesture at however we store those, I could not recall exactly how we
+store rules by my point was we would want to find it by head signature
+and than narrow down by name metadata". On Q25: "I think for now lets
+say it does because that is how we can revoke them." On Q24: "Ok this is
+frustrating that we still have not captured this and I have to repeat
+this once more but idea is that :foo and other keywords on forms meant
+to be relations asserted on the form itself so effect entity will get
+:name relation and non name-spaced relations are meant to be reserved
+for builtin's only. It might be a good idea to do the same for macros,
+which works out for things like view/html as not being part of the
+core." On Q27: "Yeah I'm not sure what the right spelling for this
+should be if I'm honest elsewhere :in is in the head and meant to be
+parameter for the entity, but in here there is no entity so that does
+not exactly feel right". On stopping the trim of `!`: "I don't recall
+on last one, but I'm not super worried about it either way".
+
+**Learned.**
+- Q23 closed: his sketch's `(_ :dialog.effect! ?effect)`, `effect/match`
+  and `dialog.meta/name` were a gesture, not a form. The requirement:
+  find an effect by its head signature, then narrow by its name.
+- Fact: `dialog.rule/on` holds one entry per attribute any premise of an
+  inductive rule reads, `when` and `unless` alike
+  (`rust/dialog-query/src/rule/statement.rs`, `on_attr`, `on_entities`).
+  An effect's head becomes one of its premises, so this index does not
+  single out the head; Q26 is restated as what must be stored so a
+  query finds effects by head signature. The coordinator's `effect/on`
+  recommendation stands, to confirm. Agent's reading: a signature is
+  the head's resolved relation, its attribute rather than its short name
+  so two claims of one name and different types stay apart; whether he
+  means the payload's shape too is his.
+- Q24 closed by his rule, R40 (`design/notation-requirements.md` on
+  `origin/docs/notation-requirements`): a keyword on a form is a
+  relation asserted on the form's own entity; un-namespaced relations
+  are built-ins; an application's metadata is namespaced. So
+  `(effect HEAD :name :app.todo/flip-status premise… (assert …))`. The
+  note no longer proposes `dialog.meta/name` as a spelling; the
+  attribute that stores `:name` is an implementation matter.
+- Q25 decided for now by him: an effect has a head.
+- Q27 stays open on his doubt. The coordinator's recommendation, to
+  confirm: by R40, `:in :channel` after the head is a relation on the
+  claim, while `:in` inside a fact's head stays the fact's parameter, so
+  the two positions already differ. The alternative: a separate
+  built-in keyword for a claim's layer. Fact noted: a claim's layer may
+  end its head today, the position he reads as an entity's parameter.
+- The compatibility check on stopping the trim is closed: v0.5.0 has no
+  `dialog-notation` crate (`git ls-tree v0.5.0 rust/`), so nothing it
+  stored was derived from a notation name; and he is "not super
+  worried".
+
+**Decided.** By the maintainer: Q23, Q24 (by his rule R40) and Q25 (for
+now). By the topic, nothing; the status stays Deciding.

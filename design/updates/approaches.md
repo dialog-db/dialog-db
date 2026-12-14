@@ -1456,9 +1456,10 @@ whole by the maintainer; the stored-effect lines from his sketch (a)):
 - The cause is a claim in the channel: it holds one round, is not
   retained and does not replicate. Each effect is its own `induce`,
   stored with its name and its trigger as facts, so the audit is removed
-  by a retraction that finds it by name, by trigger, or both (the
-  coordinator's reading of the maintainer's sketch (a), to confirm; the
-  retraction by premises is not built). Two effects under one name are
+  by a retraction that finds it by its head signature and narrows by its
+  `:name` (the maintainer, 2026-12-14, Q23; `:name` a built-in relation
+  on the effect's entity, R40; the retraction by premises is not
+  built). Two effects under one name are
   removed together (Q8, "adds").
 - On the third replica, an assertion of `:todo/toggle` is accepted and
   writes nothing until an effect arrives; the dispatch never loads an

@@ -113,6 +113,18 @@ reading, to confirm.
 | Q21 | decided, and kept by Q25's reading |
 | Q23 to Q27 | new, open |
 
+Revised a seventh time, 2026-12-14, after the maintainer's answers to
+Q23, Q24, Q25 and Q27.
+
+| question | state after this revision |
+|---|---|
+| Q23 | closed: his sketch's form was a gesture; the requirement is to find an effect by its head signature, then narrow by its name |
+| Q24 | closed by his rule (R40): `(effect HEAD :name :app.todo/flip-status premise… (assert …))`, `:name` a built-in relation on the effect's entity |
+| Q25 | decided for now by him: an effect has a head |
+| Q26 | open, restated: what is stored must let a query find effects by head signature; `dialog.rule/on` is not enough |
+| Q27 | open; his doubt recorded; the coordinator's recommendation by R40 and an alternative |
+| the rest | as in the tables above |
+
 ## Q1. Does the premised top-level `assert` stay?
 
 Example: `(assert (?n :note/echo ?t) (?n :note/title ?t))` from
@@ -1060,6 +1072,15 @@ derived.
 
 ## Q23. Is `(_ :dialog.effect! ?effect)` an installation or a read?
 
+**Closed 2026-12-14 by the maintainer:** "Well it was a gesture at
+however we store those, I could not recall exactly how we store rules by
+my point was we would want to find it by head signature and than narrow
+down by name metadata". So `(_ :dialog.effect! ?effect)`, `effect/match`
+and `dialog.meta/name` were not a proposed form. The requirement is that
+an effect is found by its head signature, then narrowed by its name.
+What is stored for that is Q26; the name is Q24. The text below
+predates the answer.
+
 New 2026-12-14. Put to the maintainer by the coordinator; not yet
 answered. In his sketch (a):
 
@@ -1085,6 +1106,36 @@ recommendation until he answers.
 
 ## Q24. How `:name` is written after the head
 
+**Closed 2026-12-14 by the maintainer's rule:** "Ok this is frustrating
+that we still have not captured this and I have to repeat this once
+more but idea is that :foo and other keywords on forms meant to be
+relations asserted on the form itself so effect entity will get :name
+relation and non name-spaced relations are meant to be reserved for
+builtin's only. It might be a good idea to do the same for macros, which
+works out for things like view/html as not being part of the core."
+This is requirement R40 (`design/notation-requirements.md` on branch
+`origin/docs/notation-requirements`). The rule:
+
+- a keyword written on a form is a relation asserted on the form's own
+  entity;
+- `:name` is a built-in, un-namespaced relation on the effect's entity;
+- an application's or a library's metadata on a form is namespaced.
+
+So an effect is written:
+
+```clj
+(effect (?todo :todo/toggle {}) :name :app.todo/flip-status
+  (?todo :todo/status ?s)
+  (?s boolean/not ?next)
+  (assert (?todo :todo/status ?next)))
+```
+
+`dialog.meta/name` in his sketch was not a spelling an author writes
+(Q23), and this note no longer proposes it as one. Which attribute
+stores `:name` internally (`dialog.rule/name`, as E wrote, or another)
+is an implementation matter, not the author's. The text below predates
+the answer.
+
 New 2026-12-14. His sketch writes the name as an attribute after the
 head, `(effect (?todo :todo/toggle! {}) :name :app.todo/flip-status
 …)`, which is how a definition's attribute is written today: "a keyword
@@ -1100,6 +1151,10 @@ attribute is written today; the stored attribute is his to pick.
 
 ## Q25. Must an effect have a head?
 
+**Decided for now by the maintainer, 2026-12-14:** "I think for now lets
+say it does because that is how we can revoke them." An effect has a
+head. The text below predates the answer.
+
 New 2026-12-14. The maintainer, (b): "Aah good point perhaps no ?
 Although we kind of said that giving a state a name isn't actually a bad
 idea". Recorded as: a head is required (the coordinator's reading, to
@@ -1114,6 +1169,51 @@ confirm), one relation as the trigger, which keeps Q21's decision.
 
 ## Q26. How an effect's trigger is stored
 
+**Restated 2026-12-14 after Q23's answer.** The requirement (the
+maintainer): an effect is found "by head signature and than narrow down
+by name metadata". So what is stored must let a query find the effects
+whose head has a given signature.
+
+How a rule's trigger is stored today (fact):
+
+- `dialog.rule/on` holds "one claim per attribute an inductive rule's
+  premises read, valued `on:<domain>/<name>`"
+  (`rust/dialog-query/src/rule/statement.rs`, `on_attr`, lines 53 to
+  57). `on_entities` (lines 254 to 262) files a rule under every
+  attribute any premise reads, `when` and `unless` alike.
+- `dialog.rule/induces` holds one entry per relation the rule's writes
+  assert or retract (`induces_entities`, the same file).
+- An `effect` expands to an `induce` with its head among its premises
+  (the direction), so its head's relation is one of its `dialog.rule/on`
+  entries, beside every relation its body reads.
+
+So `dialog.rule/on` is not enough to find effects by head (agent's
+reading of the facts): it does not say which premise was the head, so a
+query for "effects on `:todo/toggle`" also finds every effect that
+merely reads it in its body; and it is keyed by attribute alone, not
+the head's shape. Something must mark the head: a fact of the effect's
+entity naming its trigger.
+
+**The coordinator's recommendation, to confirm:** store the head's
+relation as that fact, `effect/on`, not a quoted pattern, because two
+patterns that differ only in a variable's name would not compare equal,
+and the dispatch index already keys on the attribute.
+
+Does "signature" need more than the relation's name? Agent's reading:
+the relation, resolved, and nothing of the head's variables. A claim is
+identified by its name and its value's type, and two claims of one name
+and different types are both kept (fact, `phase/claim.rs` module doc,
+the maintainer's call of 2026-12-06); a head resolves to one of them.
+Storing the attribute the head resolves to (its `:the`) rather than the
+short name keeps that distinction, if two such claims have distinct
+attributes; whether they always do was not checked here. A head's
+subject or payload pattern (`?todo`, `{}`) is not part of the signature
+on this reading: it is the effect's to bind, and two effects on one
+relation with different patterns are both effects of that relation
+(the union). Whether he means the payload's shape too is his to say.
+
+The text below predates the restatement.
+
 New 2026-12-14. His sketch stores a quoted pattern, `effect/match
 '(?todo :todo/toggle! {})`. **The coordinator recommends**, to confirm,
 storing the relation's name, `effect/on`: two patterns that differ only
@@ -1123,6 +1223,30 @@ miss one; and the dispatch index already keys on the attribute (fact,
 `dialog.rule/on`, `induce.rs` module doc, lines 9 to 13).
 
 ## Q27. How a claim in the channel is written
+
+**Open. The maintainer, 2026-12-14:** "Yeah I'm not sure what the right
+spelling for this should be if I'm honest elsewhere :in is in the head
+and meant to be parameter for the entity, but in here there is no
+entity so that does not exactly feel right".
+
+**The coordinator's recommendation, to confirm:**
+`(claim (:todo/toggle {}) :in :channel)`. Reasoning: by R40 a keyword
+*after* the head is a relation asserted on the form itself, so `:in
+:channel` there says of the claim that it lives in the channel, while
+`:in` *inside* a fact's head stays a parameter of that fact. Under his
+rule the two positions already mean different things.
+
+**The alternative he may prefer:** a different built-in, un-namespaced
+keyword for a claim's layer, after the head, so it cannot be confused
+with a fact's `:in`, for example `(claim (:todo/toggle {}) :layer
+:channel)` (the word is illustrative, not proposed by anyone).
+
+A fact that bears on it: today a claim's layer may already end its head,
+`(claim (:grocery/done boolean :in :memory) :demo.grocery/done)`
+(`phase/claim.rs`, module doc and lines 544 to 558), the position he
+reads as a parameter for an entity. Both spellings above put a claim's
+layer after its head; whether the in-head form stays accepted is part
+of this question.
 
 New 2026-12-14, the agent's, from the code. The direction's example is
 `(claim (:todo/toggle {}) :in :channel)`. Facts about today:

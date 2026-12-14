@@ -64,19 +64,31 @@ The layered todo in this spelling: 44 forms (18 claims in the channel,
 26 effects), 131 code lines, the same as the 2026-12-13 spelling
 ([approaches](updates/approaches.md#f-effect-as-a-macro-over-induce-a-claims-layer-says-whether-it-is-retained)).
 
+**Answered since (2026-12-14, the maintainer):**
+
+- An effect is found "by head signature and than narrow down by name
+  metadata"; his sketch's `(_ :dialog.effect! ?effect)` was a gesture,
+  not a form (Q23, closed).
+- A keyword on a form is a relation asserted on the form's own entity;
+  un-namespaced ones are built-ins, an application's are namespaced (R40
+  in `design/notation-requirements.md` on branch
+  `origin/docs/notation-requirements`). So an effect is
+  `(effect HEAD :name :app.todo/flip-status premise… (assert …))`, its
+  `:name` a built-in relation on its entity (Q24, closed).
+- An effect has a head, "for now … because that is how we can revoke
+  them" (Q25, decided for now).
+
 **What remains open** ([questions](updates/questions.md)):
 
-- Q23: whether `(_ :dialog.effect! ?effect)` in his sketch installs an
-  effect or reads installed ones (put to him, not answered);
-- Q24: the exact spelling of `:name` after the head, and the attribute
-  that stores it;
-- Q25: whether an effect may have no head; recorded as required, to
-  confirm (his "perhaps no ?", then "giving a state a name isn't
-  actually a bad idea");
-- Q26: the trigger stored as the relation's name (`effect/on`,
-  recommended) or as a quoted pattern;
-- Q27: how a claim in the channel is written, its attribute and
-  cardinality (today's claim needs both said);
+- Q26: what is stored so a query finds effects by head signature;
+  today's `dialog.rule/on` lists every attribute an effect's premises
+  read, not its head alone, so it is not enough (fact); the coordinator
+  recommends `effect/on`, the head's relation;
+- Q27: how a claim in the channel is written; he is unsure (`:in` in a
+  head is a parameter of an entity, and a claim has none); the
+  coordinator recommends `:in :channel` after the head, by R40, with a
+  separate keyword for a claim's layer as the alternative; and its
+  attribute and cardinality;
 - Q9: dormancy, what revoking a trigger does to its effects;
 - still open from before: Q1, Q2's subject check, Q4, Q19, Q20.
 

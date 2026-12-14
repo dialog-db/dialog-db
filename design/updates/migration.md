@@ -27,10 +27,11 @@ sketch's step 1 said.
    the channel is not retained after its commit and does not sync.
 2. **Stop trimming `!`.** `Claim::inferred` (`phase/claim.rs`, line
    864) trims a trailing `*` and `!` from a name to derive its
-   attribute; it stops trimming `!`. To check before it lands: whether
-   any attribute stored by v0.5.0 was derived from a name that ended in
-   `!`. If one was, this is a storage change and gets a compatibility
-   bullet in `CHANGELOG.md`.
+   attribute; it stops trimming `!`. The maintainer, 2026-12-14: "I
+   don't recall on last one, but I'm not super worried about it either
+   way". The compatibility check is closed: `git ls-tree v0.5.0 rust/`
+   lists no `dialog-notation` crate (fact), so v0.5.0 stored no attribute
+   derived from a notation name, and no compatibility bullet is owed.
 3. **Add the `effect` macro** to the prelude, a rule about syntax like
    `concept` (macros are data, R33). The shape is B1's: one rule moving
    each `(assert FACT)` premise into `:assert` and each `(retract FACT)`
@@ -41,14 +42,17 @@ sketch's step 1 said.
    effects. Tests: the layered todo ported to `effect` passes
    `tests/layered_todo.rs` unchanged (H12).
 4. **Store an effect's name**, as the earlier step 2 below, with its
-   trigger stored beside it (Q24 for the spelling and the attribute,
-   Q26 for the trigger as a relation name or a pattern). A name holds a
-   set (Q8).
+   trigger stored beside it so a query finds effects by head signature
+   and narrows by name (the maintainer, Q23). `:name` is written after
+   the head and is a built-in relation on the effect's entity (R40,
+   Q24); the attribute that stores it is an implementation choice. What
+   marks the head is Q26: today's `dialog.rule/on` lists every attribute
+   the premises read, not the head alone. A name holds a set (Q8).
 5. **Retraction by pattern**: a retraction that selects its targets by
    premises, `(retract (s :a _))` for the drag's cleanup (the earlier
    step 1 below), and the same mechanism removing effects found by
-   name, by trigger, or both (the maintainer's sketch (a); how it is
-   written waits on Q23).
+   head signature, then narrowed by name (the maintainer's answer to
+   Q23). Its spelling for effects is not settled.
 6. **Dormancy on a revoked trigger**, as the earlier step 4 below,
    with a claim in the channel as the cause (Q9). An effect whose
    relation is never asserted already costs nothing (fact, `induce.rs`

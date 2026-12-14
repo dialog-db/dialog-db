@@ -134,9 +134,35 @@ The coordinator's reading of (a), to confirm:
   dispatch index already keys on the attribute (fact: `dialog.rule/on`,
   `induce.rs` module doc, lines 9 to 13).
 
-Put to him and not yet answered: whether `(_ :dialog.effect! ?effect)`
-in (a) is the assertion that installs an effect, or a premise that
-reads the installed ones ([Q23](questions.md#q23-is-_-dialogeffect-effect-an-installation-or-a-read)).
+Put to him: whether `(_ :dialog.effect! ?effect)` in (a) is the
+assertion that installs an effect, or a premise that reads the
+installed ones ([Q23](questions.md#q23-is-_-dialogeffect-effect-an-installation-or-a-read)).
+Answered the same day: "Well it was a gesture at however we store those,
+I could not recall exactly how we store rules by my point was we would
+want to find it by head signature and than narrow down by name
+metadata". So the sketch's lower forms, `:dialog.effect!`,
+`effect/match` and `dialog.meta/name`, were not a proposed spelling;
+the requirement is to find an effect by its head signature, then narrow
+by its name. Today's `dialog.rule/on` lists every attribute an effect's
+premises read, its head's among them, so it does not single out the
+head (fact, `rust/dialog-query/src/rule/statement.rs`, `on_attr` and
+`on_entities`); what is stored for it is Q26.
+
+**Keywords on a form (R40).** The maintainer, 2026-12-14: "idea is that
+:foo and other keywords on forms meant to be relations asserted on the
+form itself so effect entity will get :name relation and non
+name-spaced relations are meant to be reserved for builtin's only. It
+might be a good idea to do the same for macros, which works out for
+things like view/html as not being part of the core." Requirement R40 in
+`design/notation-requirements.md` on branch
+`origin/docs/notation-requirements`. So `:name` after an effect's head
+is a built-in relation asserted on the effect's entity, and an
+application's metadata on a form is namespaced. Which attribute stores
+`:name` internally is an implementation matter (Q24, closed).
+
+**An effect has a head.** The maintainer, 2026-12-14: "I think for now
+lets say it does because that is how we can revoke them." (Q25, decided
+for now.)
 
 His "no overhead" in (a) matches the engine as it is (fact): dispatch is
 trigger-indexed, and rules that do not watch a touched attribute "are
@@ -173,18 +199,17 @@ and what the engine must build is only:
 
 ### Open after the direction
 
-- [Q23](questions.md#q23-is-_-dialogeffect-effect-an-installation-or-a-read):
-  `(_ :dialog.effect! ?effect)`, an installation or a read.
-- [Q24](questions.md#q24-how-name-is-written-after-the-head): the exact
-  spelling of `:name` after the head.
-- [Q25](questions.md#q25-must-an-effect-have-a-head): whether an effect
-  may have no head. His (b) went both ways, "perhaps no ?" and then
-  "giving a state a name isn't actually a bad idea"; recorded as: a head
-  is required (the coordinator's reading, to confirm), which keeps Q21.
-- [Q26](questions.md#q26-how-an-effects-trigger-is-stored): the trigger
-  stored as a relation name or as a pattern.
+Closed since: Q23 (a gesture; find by head signature, then by name),
+Q24 (R40: `:name` a built-in relation on the effect's entity), Q25 (a
+head, for now). Still open:
+
+- [Q26](questions.md#q26-how-an-effects-trigger-is-stored): what is
+  stored so a query finds effects by head signature; the coordinator
+  recommends the head's relation as `effect/on`.
 - [Q27](questions.md#q27-how-a-claim-in-the-channel-is-written): how a
-  claim in the channel is written, its attribute and cardinality.
+  claim in the channel is written; he is unsure; the coordinator
+  recommends `:in :channel` after the head, by R40; its attribute and
+  cardinality.
 - [Q9](questions.md#q9-revoking-the-cause): dormancy, what revoking a
   trigger does to the effects on it.
 
