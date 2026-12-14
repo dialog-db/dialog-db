@@ -604,6 +604,25 @@ Each awaits the maintainer; the recommendation on record is in brackets.
 
 ## Milestones
 
+Each milestone below says what is handed over, what is in and out of it,
+the criteria that decide whether it is met, and a demo. A criterion is a
+command or a search with the result it must give, run on the head that
+is being handed over. "State" is what was true on the date given, with
+the branch; it is never taken from a worker's report.
+
+A milestone is **met** when, on one commit:
+
+1. every criterion's check gives the stated result, run by someone who
+   did not write the change;
+2. every check of the pull request is green on that commit;
+3. the demo runs as written, each step showing what it says;
+4. the maintainer has run the demo and said so.
+
+Order, decided where marked: milestone 1; then "Macros as data"
+(decided 2026-12-13: after milestone 1); milestones 1.5, 2 and 3 as NI
+orders them. Where "Macros as data" sits against 1.5 and 2 is open
+decision 16.
+
 ### Milestone 1: the layered todo notebook
 
 What he asked for: "a green PR with first milestone so I can test it"
@@ -611,56 +630,123 @@ that "uses our view system for all of the UI stuff"
 (2026-12-12T02:47Z), and "lets not call it done until those are closed"
 of its gaps (2026-12-12T09:17Z).
 
-**Delivers.** NI's milestone 1: runtime-created durable layers, a
-sidebar, a todo list elected per field from the highest visible layer,
-edits routed to the selected layer, hide and show, reorder, reopen; all
-of it as the notebook's views, drawn incrementally by `dialog-html`;
-the notation as agreed (R5 to R17) and nothing else.
+**Deliverable.** Pull request #1025 (`feat/layered-todo-m1` into
+`feat/notation-integration`), green and ready for review, holding:
 
-**Acceptance criteria.**
+- a todo notebook written as one notation document
+  (`rust/dialog-notation/tests/fixtures/layered-todo.clj`) and served by
+  a host that knows nothing about todos or layers
+  (`rust/dialog-notation/examples/layered_todo/`);
+- durable layers a person creates while it runs, a sidebar listing them,
+  and a todo list in which each field of a todo is taken from the
+  highest visible layer that says it;
+- every part of the page drawn from the document's views by
+  `dialog-html`, incrementally;
+- the notation as agreed (R5 to R17), with every older spelling and the
+  older pipeline that read them removed.
 
-| # | Criterion | How it is checked | State |
+**In.** Create a layer; show and hide a layer; choose the layer edits go
+to; add, rename, tick and remove a todo; reorder layers with Up and Down;
+reopen with everything kept; two replicas converging after reordering at
+once. The built-in `view/html` macro (the stopgap until "Macros as
+data"). `command` as the prelude macro over a claim in the channel
+(decided 2026-12-13).
+
+**Out.** `effect`, `(assert …)` and `(retract …)` inside it, and the
+change to `!` (effects topic, status Deciding). Macros as stored data.
+`view/svg`. Milestone 2's election by observation. Merging #1022 to
+`main`.
+
+**Acceptance criteria.** Paths are under `rust/dialog-notation/` unless
+they name another crate. State as of 2026-12-13.
+
+| # | Criterion | Check, and the result that passes | State |
 |---|---|---|---|
-| 1 | PR #1025 is green on its final head, every check | `gh pr checks 1025` | not yet: draft. `a95944c17` passed all 14 checks (2026-12-13) but holds the durable-layer merge data loss (handoff, S-H1) and none of the worker branches |
-| 2 | The worker branches are merged into it: `feat/m1-legacy-removal`, `feat/m1-port-a`, `feat/m1-port-b`, `feat/m1-view`, `feat/m1-keyed-read` (with its stack overflow fixed) | `git merge-base --is-ancestor` for each | none merged |
-| 3 | The NI interaction table runs through the rendered controls, volatile and filesystem, with the reopen row | `cargo test -p dialog-notation --test layered_todo` (`it_runs_the_interaction_table_on_a_volatile_stack`, `it_runs_the_interaction_table_and_reopens_on_a_filesystem_stack`) | tests present, not run here |
-| 4 | Legacy-spelling inventory at zero: rows L1 to L19 of the inventory have no hit; `src/prelude.clj` and the older walker deleted; the `fact` and `rule` rules and `(all …)` gone from `src/phase/prelude.clj` | the inventory's searches, copied into NI | not zero (R5) |
-| 5 | `(query …)` fails as `(frobnicate …)` does; a macro named `query` runs | `tests/query_word.rs` | on `feat/m1-legacy-removal` only, not merged |
-| 6 | Electors and aggregators work in heads and bodies, select included (R9) | `within.rs`, `election.rs` | on `feat/m1-legacy-removal` at `8bf75dd29`, pushed; review fixes C33 items 3 to 5 remain; not re-reviewed |
-| 7 | `view/html` is the view form, its head holding markup directly, checking markup and handlers at check time; plain `view` fails as unknown (R15 to R17) | `tests/display_macro.rs`, `tests/handlers.rs` | on `feat/m1-view` at `ef704fbc8` with the direct head; two review rounds fixed, the fixes not re-reviewed; not merged |
-| 8 | NI holds "the notation, complete" and says nothing else is accepted (R6); NI line 5 corrected | reading NI | not built |
-| 9 | Layers follow L0, converge, and run rules only from session and memory layers (R25 to R27) | `existence_tests.rs`, `convergence_tests.rs`, `rule_layers_tests.rs` | built |
-| 10 | Two replicas reordering or dragging at once converge, each member shown once | `layered_todo.rs` `it_converges_when_two_replicas_reorder_at_once`, `it_converges_when_two_replicas_drag_one_layer_at_once` | tests present |
-| 11 | One rendering path, incremental (R29, R30); the page is views only (R32) | search for `Step::View`, `Markup`; `index.html` | built |
-| 12 | No known breach of R1 or R2 among accepted inputs (NI §5 rows "two unordered layers" and "data a view's premise cannot use"; the keyed-read stack overflow) | the named tests turned into passing pins of the decided behaviour | open: fixes in progress on `feat/layered-todo-m1` (handoff, sections R and S) and `feat/m1-keyed-read` (W1) |
+| 1 | Every check of #1025 is green on the final head, and the pull request is not a draft | `gh pr checks 1025` lists no failure and nothing pending; `gh pr view 1025 --json isDraft,headRefOid` | not met: draft. `a95944c17` passed 14 of 14 but lacks criteria 2, 4, 12 |
+| 2 | The final head contains every worker branch | `git merge-base --is-ancestor origin/<b> origin/feat/layered-todo-m1` exits 0 for `feat/m1-legacy-removal`, `feat/m1-view`, `feat/m1-port-a`, `feat/m1-port-b`, `feat/m1-keyed-read` | none merged |
+| 3 | NI's interaction table (below) runs through the rendered controls on both providers, the reopen row included, each step's ops touching only what it changed | `cargo test -p dialog-notation --test layered_todo` passes, including `it_runs_the_interaction_table_on_a_volatile_stack` and `it_runs_the_interaction_table_and_reopens_on_a_filesystem_stack` | tests exist on the pull request's branch and passed in CI at `a95944c17` |
+| 4a | The older pipeline is gone | `src/prelude.clj` and `src/expand.rs` do not exist; `grep -n ':name *:fact\|:name *:rule\|(all ' src/phase/prelude.clj` prints nothing | not met: both files present (64 and 6400 lines) |
+| 4b | No older spelling is accepted: each of rows L1 to L19 of the inventory (`design/notation-handoff/track-legacy-spellings.md`) is refused at the check, as an unknown form or by the ordinary rule it breaks, never by a refusal written for it | a test file with one case a row, each asserting the variant with `matches!` (to be written, `tests/not_accepted.rs`); `grep -rn 'Retired\|FORMER_WORDS' src` prints nothing | not met: test not written; the search prints 7 lines on `a95944c17` |
+| 4c | No test or fixture is written in an older spelling | the inventory's searches for L1 to L14 over `tests/` and `examples/` print nothing | not met |
+| 5 | `query` is no word of the notation: `(query …)` fails exactly as `(frobnicate …)` does, and a document's macro named `query` runs | `cargo test -p dialog-notation --test query_word` | on `feat/m1-legacy-removal`, not merged |
+| 6 | Electors and aggregators work in a head and in a premise, in `select`, `concept`, `deduce` and a view; a premise's `distinct` answers a set (R9) | `cargo test -p dialog-notation --test within --test election --test premise_folds` | on `feat/m1-legacy-removal` at `8bf75dd29`; C33 items 3 to 5 remain; not re-reviewed |
+| 7 | `view/html` is the view form: markup directly in its head, markup and handlers checked at the check; a plain `view` fails as an unknown word; a `select` of a view is written as of any concept (R15 to R17) | `cargo test -p dialog-notation --test display_macro --test handlers --test bound_field` | on `feat/m1-view` at `ef704fbc8`; second review's fixes not re-reviewed; not merged |
+| 8 | A command is a claim in the channel: `(command (:r T) :attr)` expands to `(claim (:r T :in :channel) :attr)` with no `:cardinality :many`; nothing tells a command by its shape | `grep -rn 'marks_command' src` prints nothing; `grep -n 'cardinality :many' src/phase/prelude.clj` prints nothing; `cargo test -p dialog-notation --test commands --test send` | not built (job C34) |
+| 9 | NI has a section "The notation, complete" listing every accepted form and saying nothing else is accepted (R6); NI line 5 corrected | read NI; every form the section lists appears in `tests/accepted.rs`, and no form `accepted.rs` exercises is missing from it | not written |
+| 10 | Layers exist as L0 says, replicas converge, and rules run only from the session and memory layers (R25 to R27) | `cargo test -p dialog-repository --features helpers,integration-tests stack::` passes (`existence_tests`, `convergence_tests`, `rule_layers_tests`) | built; the review's S-H1 (a merge among four replicas drops a write) is not fixed on the pushed head |
+| 11 | Two replicas that reorder or create layers at once show one order, each layer once | `layered_todo.rs`: `it_converges_when_two_replicas_reorder_at_once`, `it_shows_layers_two_replicas_create_at_once_in_one_order` | pass in CI at `a95944c17` |
+| 12 | One rendering path, and the page is views only (R29 to R32) | `grep -rn 'Step::View\|html/render\|watch_plan' rust/*/src rust/*/examples` prints nothing (checked 2026-12-13 on `a95944c17`: nothing); `examples/layered_todo/` holds no todo or layer name outside the fixture it loads (`grep -n 'todo/\|layer/' examples/layered_todo/*.rs` prints only the document path and `:page/begun!`) | met at `a95944c17`; to re-run on the merged head |
+| 13 | What is accepted runs (R1): no review finding of that kind is open. Named cases: a 200-deep acyclic chain of keyed reads answers (no nesting limit); a deduction citing two unordered layers; session writes in a snapshot | the pinning tests named in `m1-brief.md` sections Q, R, S and `track-keyed-read.md` W1 pass; the 200-deep chain is a test that answers, with no depth constant left in the keyed-read path | not met: fixes in progress |
+| 14 | A peer's data never breaks the replica (R2): a peer's mistyped definition, unlike record member, missing fold rule, and garbage in a layer pointer are each set aside and reported, the replica opens and unrelated reads answer as before, on both providers | the peer tests named in `m1-brief.md` R and S and `premise_folds.rs` `it_never_answers_from_a_missing_fold_rule_*` pass | partly: fold rule done on its branch; R and S in progress |
+| 15 | Nothing an application or rule writes names a `dialog.` relation (R39) | a test that a document's `assert`, a rule's conclusion and a command's rule each writing `dialog.layer/…` or `dialog.rule/…` are refused at the check with the specific variant, nothing written (named in `m1-brief.md`, "R-H1 amended") | not built |
+| 16 | The combined head was reviewed by someone who wrote none of it, against this file and NI, and every finding of high or medium weight is fixed or listed under "Awaiting the maintainer" in the handoff | the review's findings and their commits, linked from the pull request's body | not done |
+| 17 | The repository's gates | `cargo fmt --all --check`; `cargo clippy --all --all-targets --all-features -- -D warnings`; the Perf and Replication gates green with no file under `perf/baseline/` or `soak/baseline/` changed (`git diff --stat origin/feat/notation-integration... -- perf/baseline soak/baseline` prints nothing) | green at `a95944c17` |
+| 18 | The changelog says what changed for an embedder, under `## Unreleased`, with a "Compatibility and migration" bullet for each stored change | read `CHANGELOG.md` against the diff's `!` commits | partly |
 
-**Demo.**
+**The interaction table** (NI, "Milestone 1"; criterion 3 runs it, demo
+step 2 follows it):
 
-1. `cargo run -p dialog-notation --example layered_todo`; open
-   <http://127.0.0.1:8796/> (`TODO_FRESH=1` to start clean).
-2. Follow NI's interaction table: create Draft above Base, select it,
-   rename "Milk" to "Oat milk", add "Bread"; create Review, rename to
-   "Tea"; hide and show layers in the table's order; select Base and
-   rename to "Coffee". Each step shows what the table says.
-3. Reorder a layer with Up and Down, then by dragging; tick a todo done;
-   remove one.
-4. Stop the server and run step 1 again without `TODO_FRESH`: the three
-   layers and their contents are back.
-5. In the browser's network panel, each interaction answers with ops
-   touching only what changed; nothing redraws the page.
-6. `cargo test -p dialog-notation --test layered_todo` runs the same
-   script headless on both providers.
+| Step | Do | See |
+|---|---|---|
+| a | Start with Base holding T = "Milk", open. Create Draft above Base and select it. | The sidebar shows both. Draft alone has no title for T. |
+| b | Rename T to "Oat milk"; add U = "Bread". | T once, title from Draft, status from Base. U appears. Base alone still reads "Milk" and has no U. |
+| c | Create Review above Draft, select it, rename T to "Tea". | Title and source become "Tea" from Review. U still shown from Draft. |
+| d | Hide Review; hide Draft; show Review with Draft hidden. | T reads "Oat milk", then "Milk", then "Tea". U goes with Draft. Hidden layers stay in the sidebar. Showing Draft restores U; "Tea" stays on top. |
+| e | With all three shown, select Base and rename T to "Coffee". | Base alone reads "Coffee". The list still says "Tea". Hiding Review and Draft shows "Coffee". Selecting changed no title. |
+| f | Stop, start again, show the layers. | The three layers, their contents and identities are back, with no document sent again. |
+
+**Demo.** What the maintainer runs to accept it.
+
+1. `TODO_FRESH=1 cargo run -p dialog-notation --example layered_todo`;
+   open <http://127.0.0.1:8796/>. Expect: a sidebar with Base, an empty
+   todo list, a form under each.
+2. Follow steps a to e of the table. Expect what each row says.
+3. Move a layer with Up and Down; tick a todo; remove a todo. Expect:
+   the row moves, the list re-elects where the order matters; the tick
+   and the removal land in the selected layer only.
+4. Stop the server and run step 1 without `TODO_FRESH`. Expect step f.
+5. With the browser's network panel open, rename a todo. Expect: the
+   response carries the ops for that title only (a `Set`), and the input
+   keeps its focus and caret.
+6. In the page's "Send notation" field send `(query (?t :todo/title ?x))`
+   and then `(frobnicate 1)`. Expect: the same refusal for both.
+7. `cargo test -p dialog-notation --test layered_todo`. Expect: all pass.
 
 ### Milestone 1.5: reorder layers by dragging
 
-Defined in NI ("Milestone 1.5"), specification only. His purpose,
-2026-12-13T01:11Z: "Yeah main reason for drags is to make sure we
-actually can handle complicated events and temporary state (in session)
-to make sure UI system can manage such use case. If we find that it can
-not and adding support is huge effort we may pivot and expose such
-things with web components, but we should at least try". Acceptance
-criteria and the gap table are in NI; several rows are built on
-`feat/layered-todo-m1`.
+His purpose, 2026-12-13T01:11Z: "Yeah main reason for drags is to make
+sure we actually can handle complicated events and temporary state (in
+session) to make sure UI system can manage such use case. If we find
+that it can not and adding support is huge effort we may pivot and
+expose such things with web components, but we should at least try".
+
+**Deliverable.** In the same notebook, a layer (and a todo) is moved by
+dragging its row, with no script in the page beyond `dialog-html`'s
+applier: the drag's temporary state is facts in `session:`, the page
+draws the dragged row and the slot under the pointer from them, and the
+drop sends one command.
+
+**In.** Native drag events with a mouse. **Out.** Touch and pointer
+events, a custom drag image, a drag kept per tab (NI's gap rows 2 and 6
+say why). The fallback to a web component is taken only on the three
+triggers NI lists, and by the maintainer's decision.
+
+**Acceptance criteria.**
+
+| # | Criterion | Check | State (2026-12-13) |
+|---|---|---|---|
+| 1 | A drop is one command and one commit; the page gets one `Place` for the row, no `Remove` or `Create`; the row keeps focus | `layered_todo.rs` `it_moves_a_layer_dropped_on_another_in_one_place`, `it_moves_a_todo_dropped_on_another_in_one_place` | pass in CI at `a95944c17` |
+| 2 | Two replicas dragging one layer to different slots at once converge, the layer shown once | `it_converges_when_two_replicas_drag_one_layer_at_once`, `it_shows_a_layer_moved_to_two_places_at_once_once_at_the_elected_position` | pass |
+| 3 | A drop where the row stands, and a cancel, write nothing durable and clear the marks | `it_moves_nothing_for_a_drop_where_the_layer_stands_or_a_cancel` | pass |
+| 4 | A reload in the middle of a drag leaves no temporary fact and no drag styling | `it_clears_a_drag_when_a_page_is_sent_its_stream_from_begin` | pass |
+| 5 | In a real browser the drag survives the page's own styling updates and ends in one move | `cargo test -p dialog-html --test drag` (`it_drags_a_layer_across_rows_keeping_the_mark_and_moves_it_once`) | pass; run in the web test job |
+| 6 | The page follows the pointer: the time from a posted `dragenter` to its ops applied, measured over a drag across ten rows on the filesystem provider, is reported, and the maintainer accepts the number or names the limit | a measurement recorded in NI's gap row 5 | not measured |
+| 7 | The host has no code about dragging | `grep -n 'drag' rust/dialog-notation/examples/layered_todo/*.rs` prints doc comments only | met at `a95944c17` (two comment lines) |
+
+**Demo.** Run the notebook; drag Review below Base and see the list
+re-elect; drag a row and press Escape, nothing moves; start a drag,
+reload the page, no row is marked; open the notebook in two replicas,
+drag the same layer in each, sync, both show one order.
 
 ### Milestone: Macros as data
 
@@ -669,7 +755,13 @@ syntax stored and synced, and `view/html` a macro defined as data
 (R33 to R36). Decided by him (2026-12-13, "Yeah lets get M1 done first
 or it never gets done"): milestone 1 ships with today's built-in
 `view/html` as the stopgap, this milestone replaces it, and none of it
-starts before milestone 1 is done.
+starts before milestone 1 is met.
+
+**Deliverable.** A library can add a display to dialog by writing a
+document, with no Rust: its macro is stored and synced like any rule,
+checks its own vocabulary at the check, and is drawn by the unmodified
+`dialog-html` driver. Proven by `view/html` rewritten that way and a
+second display, `view/svg`, that exists only as a document.
 
 **Delivers.**
 
@@ -692,9 +784,12 @@ starts before milestone 1 is done.
   sets are different". What follows from it, coordinator's reading: a
   display's vocabulary (which elements, which attributes) is data its
   macro holds, not a list in Rust; `dialog-html` draws what either display
-  produces, SVG elements in the SVG namespace. Not checked yet: whether
-  `dialog-html` creates namespaced elements today, and where its policy
-  lists HTML tags and attributes.
+  produces, SVG elements in the SVG namespace, and keeps a safety floor
+  of its own (no script, no event-handler attributes) whatever a macro
+  allows.
+
+**Out.** Styles as data and web components (R37, R38). A display that
+needs a driver other than `dialog-html`.
 
 **Gaps today** (coordinator's investigation; sizes are estimates from
 reading `src/phase/expand.rs`'s module documentation, not measured):
@@ -708,33 +803,26 @@ reading `src/phase/expand.rs`'s module documentation, not measured):
 | No formulas over a keyword's name (needed to lower `:onclick`) | b | small |
 | Expansion cannot see declared claims | c | medium to large |
 | A rule's refusal is always the generic `Refused` | d | small |
+| `dialog-html` refuses `svg` and `math` in a fixed table (`policy.rs`); `applier.js` creates elements with no namespace | f | medium |
 
-**Acceptance criteria.**
+**To decide before work starts.** The order in which stored macros
+apply; whether un-namespaced macro words are built-ins only (R40's
+second half); how resolution is asked from a macro (the maintainer
+pointed at "Type Systems as Macros" as prior art; not yet read).
 
-1. A rule about syntax written in one document is read back from the
-   branch by a new analyzer that never saw the document, and from a
-   second replica after sync. Test as a peer, both providers.
-2. Two replicas holding the same macros, received in opposite orders,
-   expand a document to the same forms.
-3. A peer's macro that does not parse, or that expands forever, is set
-   aside and reported where a query can read it; the replica opens,
-   other macros and every unrelated read answer as before. Test as a
-   peer (R2).
-4. A test where a macro rewrites a handler key inside markup, and one
-   where a macro refuses a payload whose type does not fit the command's
-   declared claim, by asking for that claim.
-5. A macro's refusal is matched by its author's code with `matches!`.
-6. `view/html` has no Rust of its own (no `impl Macro` for it; search),
-   and the view tests of milestone 1 pass unchanged.
-7. A document-defined `view/svg` passes a test with no display-specific
-   Rust in the diff: `[:circle {:cx 5 :cy 5 :r 4}]` is accepted under
-   `view/svg` and refused under `view/html`; `[:div …]` is accepted under
-   `view/html` and refused under `view/svg`; an attribute outside an
-   element's set is refused; each refusal carries the code the macro's
-   author chose. The page shows the SVG drawn (a browser test asserts the
-   element's namespace), updated incrementally like any view, with a
-   handler on an SVG element posting a command.
-8. Demo below runs as written.
+**Acceptance criteria.** Each is a test to be written; none exists.
+
+| # | Criterion | Check |
+|---|---|---|
+| 1 | A rule about syntax written in one document is read back from the branch by a new analyzer that never saw the document, and from a second replica after sync | a peer test on both providers |
+| 2 | Two replicas holding the same macros, received in opposite orders, expand a document to the same forms | a test comparing the expanded forms |
+| 3 | A peer's macro that does not parse, or that expands forever, is set aside and reported where a query can read it; the replica opens, other macros and every unrelated read answer as before | a peer test (R2), both providers |
+| 4 | A macro rewrites a handler key inside markup; a macro refuses a payload whose type does not fit the command's declared claim, by asking for that claim | two tests |
+| 5 | A macro's refusal is matched by its author's code | `matches!` on the code |
+| 6 | `view/html` has no Rust of its own | `grep -rn 'impl Macro for' rust/dialog-notation/src` names no display; milestone 1's `display_macro`, `handlers`, `bound_field` and `layered_todo` tests pass with their documents unchanged |
+| 7 | A document-defined `view/svg`: `[:circle {:cx 5 :cy 5 :r 4}]` accepted under `view/svg` and refused under `view/html`; `[:div …]` the reverse; an attribute outside an element's set refused; each refusal carries the macro's code | a test whose diff holds no display-specific Rust |
+| 8 | The page shows the SVG drawn in the SVG namespace, updated incrementally, with a handler on an SVG element posting a command | a browser test asserting `namespaceURI` and the ops |
+| 9 | The demo below runs as written | the maintainer |
 
 **Demo.**
 
@@ -756,17 +844,59 @@ reading `src/phase/expand.rs`'s module documentation, not measured):
 
 ### Milestone 2: edits across visible layers succeed by observation
 
-Defined in NI ("Milestone 2"). His words for its content not found in
-the sources read; this session refers to it only by name
+Defined in NI ("Milestone 2"). His words for its content were not found
+in the sources read; this session refers to it only by name
 (2026-12-13T01:01Z, "If you do maybe get started with milestone 2.").
-Its conflict policy is open decision 12. Not yet defined further.
+
+**Deliverable.** The same notebook, layers and views, in which the title
+shown is the one written last by a person who could see the others, not
+the one in the highest layer.
+
+**Not ready to build.** Before a storage design: the conflict policy
+(open decision 12, NI L14), and whether an edit observes every eligible
+candidate or only the winner drawn. Its criteria are fixed once those
+are decided; what NI already requires of them:
+
+| # | Criterion | Check |
+|---|---|---|
+| 1 | Review shows "Tea"; with Review visible, edit Base to "Coffee": the list says "Coffee" from Base, and Review alone still reads "Tea" | milestone 1's test script with this row |
+| 2 | Hide Base, edit Review to "Juice", show Base: the list says "Coffee"; "Juice" stays in Review | the same script |
+| 3 | The outcome of 1 and 2 is the same when a second replica receives the writes in the reverse order, and after a cold reopen | a two-replica test, both providers |
+| 4 | An edit made with both candidates in view resolves them | a test |
+| 5 | A stale page or a concurrent remote edit is never counted as observed | a test naming what the edit recorded as seen |
+
+**Demo.** Steps 1 and 2 in the running notebook, then the same on a
+second replica synced in the other order.
 
 ### Milestone 3: Sapling-style chat
 
 Defined in NI ("Milestone 3"). His earlier words, `human.md` line 2369
 (2026-12-01): "We should also define something like chat.clj should
 basically recreate saplings chat demo with threads and paging and
-scrolling". Not yet defined further.
+scrolling".
+
+**Deliverable.** A chat notebook: channels, an ordered log of 10,000
+messages read through a 50-message window that follows scrolling, a
+form that posts, all of it as views, concepts and rules, with no
+chat-specific script in the page.
+
+**Not ready to build.** Open in NI: the spelling for moving N keys from
+an anchor in either direction; threads' data model and window; spacer
+estimates against grow-before-slide.
+
+**Acceptance criteria** (NI's table; each to be a test):
+
+| # | Criterion | Check |
+|---|---|---|
+| 1 | Open and post: a channel opens from a rendered handler; a post writes a durable message; fixtures inserted out of key order are shown in key order; an empty channel renders and its first post appears live | a test through the rendered controls |
+| 2 | Scroll either way: a session-only change of the window updates the view; a 50-message window draws its entries and bounded overscan only; adjacent windows agree on shared keys; nothing is deleted from the log | a test |
+| 3 | The viewport is stable: with messages of varying height, loading older rows above a visible message leaves it where it was | a browser test recording the anchor's displacement |
+| 4 | Live and isolated: an edit inside the window updates its line; a new tail message does not move a reader in history; two pages scroll independently; switching channels leaks no line | tests |
+| 5 | The read is bounded: for a 50-key window in logs of 512 and 10,000 messages, storage rows scanned, recomputations and nodes drawn are the same order of size; a full-log scan sliced afterwards fails the criterion | counts recorded by a test and compared |
+
+**Demo.** Open the 10,000-message channel, read the tail, scroll to the
+top and back, switch channel, post; then show the visible-entries
+concept answering by `select` without the page.
 
 ## How to keep this file
 
