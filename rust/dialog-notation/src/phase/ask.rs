@@ -58,12 +58,35 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
     // reads both and reports the name, and writing the report again as a
     // premise reads it once more, which answers the same.
     if (operand.items.len() == 1 || operand.items.first().is_some_and(is_fact))
+        && !reports_a_group(&operand.items)
         && read.len() > 1
         && let Some(first) = read.first().cloned()
     {
         read.insert(0, first);
     }
     Ok(Some(with(apply("select", read), &operand.terms)))
+}
+
+/// Whether `items`, a select's, report a fold of a group another
+/// premise binds (`super::fold`): `(?b :fold-… ?n)` first, and the fold
+/// read optionally among the premises, its identity standing for a
+/// group of none. The report is then said of what the premises bind,
+/// and not read, or a group of none would have no row.
+fn reports_a_group(items: &[Syntax]) -> bool {
+    let relation = |item: &Syntax| {
+        super::fact_parts(item).and_then(|(_, relation, _)| relation.as_label().map(str::to_string))
+    };
+    let Some((first, rest)) = items.split_first() else {
+        return false;
+    };
+    let Some(name) = relation(first).filter(|name| name.starts_with("fold-")) else {
+        return false;
+    };
+    rest.iter().any(|item| {
+        relation(item).as_deref() == Some(name.as_str())
+            && super::fact_parts(item)
+                .is_some_and(|(_, _, value)| super::wrapped(&value, "option").is_some())
+    })
 }
 
 /// `tree` with `terms` as its named parts.

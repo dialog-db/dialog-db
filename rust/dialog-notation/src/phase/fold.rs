@@ -90,6 +90,8 @@ fn premises_of(tree: &Syntax) -> Option<Premises> {
             Some(Premises::When)
         }
         "concept" | "view" | "rule" | "deduce" => Some(Premises::Items(1)),
+        // A write with premises: what it writes, then what must hold.
+        "assert" | "retract" if operand.items.len() > 1 => Some(Premises::Items(1)),
         _ => None,
     }
 }
@@ -102,10 +104,20 @@ fn names(tree: &Syntax) -> Vec<String> {
 }
 
 /// Whether `variable` is bound by a premise among `others`: named in a
-/// read or a formula that is no `unless`.
+/// read that does not fold, or set by an equality. Another fold does
+/// not bind it (its read is a group of its own), nor does a formula
+/// that only tests it, `(?b != b:2)`, nor an `unless`.
 fn bound_by(variable: &str, others: &[&Syntax]) -> bool {
     others.iter().any(|premise| {
-        premise.applies() != Some("unless") && names(premise).iter().any(|name| name == variable)
+        if premise.applies() == Some("unless") || folds(premise) {
+            return false;
+        }
+        if let Some((input, name, output)) = super::formula_parts(premise) {
+            let named =
+                |side: &Syntax| matches!(side, Syntax::Variable(found) if found == variable);
+            return name == "=" && (named(input) || named(output));
+        }
+        fact_parts(premise).is_some() && names(premise).iter().any(|name| name == variable)
     })
 }
 
@@ -310,15 +322,6 @@ pub(crate) fn lift(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted
         let refuse = |error: Error| -> Refusal { (place(index), error) };
         let named = relation_name.as_label().unwrap_or_default();
         let claimed = relations.claims(named).first().map(|claim| &claim.value);
-        // A record's member is no read's term: what folds is the value a
-        // read gives, whole or at a key.
-        if let (Syntax::Map(_), Some(super::claim::Type::Record(_))) = (&value, claimed) {
-            return Err(refuse(Error::Unsupported(format!(
-                "{premise} folds a member of a record: an aggregator folds the whole value a \
-                 read gives, `({subject} {relation_name} (count ?n))`; to fold a member, \
-                 read it in a concept whose head holds it alone, and fold that concept's read"
-            ))));
-        }
         // A keyed collection is read at its key, so what it folds is the
         // value at every key.
         if let (false, Some(super::claim::Type::Keyed { .. })) =
@@ -400,15 +403,16 @@ pub(crate) fn lift(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted
             ))));
         }
         // The read as the rule reads it, its subject and value variables.
-        let value_read = match &key {
-            Some(key) => format!("{{{key} ?v}}"),
-            None => "?v".to_string(),
-        };
         let read_text = match &layer {
-            Some(layer) => format!("(?s {relation_name} {value_read} :in {layer})"),
-            None => format!("(?s {relation_name} {value_read})"),
+            Some(layer) => format!("(?s {relation_name} ?w :in {layer})"),
+            None => format!("(?s {relation_name} ?w)"),
         };
-        let read = parsed(&read_text).map_err(refuse)?;
+        // An entry or a member is read at its key, placed as written.
+        let value_read = match &key {
+            Some(key) => Syntax::Map(vec![(key.clone(), Syntax::Variable("v".into()))]),
+            None => Syntax::Variable("v".into()),
+        };
+        let read = placed(parsed(&read_text).map_err(refuse)?, "w", &value_read);
         let attribute = relations
             .claims(named)
             .first()
@@ -451,54 +455,60 @@ pub(crate) fn lift(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted
         // What a select reports is a value the relation holds, so the
         // fold it reports first is read as it is: a subject with no value
         // has no fold to report.
+        // A select's first part reports: a fold there is reported as the
+        // value the premises bind, so its read is a premise as any
+        // other's is.
         let reported = matches!(at, Premises::Items(0)) && index == 0;
-        let grouped = !reported
-            && match subject {
-                Syntax::Variable(name) => bound_by(name, &others),
-                _ => true,
-            };
-        let reads = format!("({subject} :{folded} ?{out})");
-        if grouped {
-            let kept = held(out);
-            let none = match word {
-                "count" => "0",
-                _ => "[]",
-            };
-            let read = parsed(&format!("({subject} :{folded} (option ?held))")).map_err(refuse)?;
-            // The empty list is built by an equality, as a constraint
-            // builds a value; a constant one is a pattern `coalesce` does
-            // not take.
-            let fallback = match word {
-                "count" => none.to_string(),
-                _ => {
-                    let empty = parsed("(?none = [])").map_err(refuse)?;
-                    premises.push(renamed(empty, "none", &format!("{out}[none]")));
-                    "?none".to_string()
-                }
-            };
-            let fallback = renamed(
-                parsed(&format!(
-                    "({{:source ?held :fallback {fallback}}} coalesce ?{out})"
-                ))
-                .map_err(refuse)?,
-                "none",
-                &format!("{out}[none]"),
-            );
-            premises.push(renamed(read, "held", &kept));
-            premises.push(renamed(fallback, "held", &kept));
-            // A definition is stored, and the fold's rule beside it may
-            // be taken away by a peer: it reads the identity of a group
-            // only while a rule derives the fold, so a missing rule
-            // answers nothing, never `0` for every subject.
-            if !matches!(at, Premises::Items(0)) {
-                let (claim, guard) = guarded(&folded, &attribute, out).map_err(refuse)?;
-                if !lifted.claims.contains(&claim) {
-                    lifted.claims.push(claim);
-                }
-                premises.push(guard);
+        let grouped = match subject {
+            Syntax::Variable(name) => bound_by(name, &others),
+            _ => true,
+        };
+        if !grouped {
+            premises.push(parsed(&format!("({subject} :{folded} ?{out})")).map_err(refuse)?);
+            continue;
+        }
+        if reported {
+            premises.push(parsed(&format!("({subject} :{folded} ?{out})")).map_err(refuse)?);
+        }
+        // The templates name only variables of their own, renamed to
+        // names an author cannot write before the author's are placed,
+        // so `?held` or `?none` written by an author is the author's.
+        let kept = held(out);
+        let none = format!("{out}[none]");
+        let author = |tree: Syntax| -> Syntax {
+            let tree = renamed(tree, "h", &kept);
+            let tree = renamed(tree, "z", &none);
+            let tree = placed(tree, "s", subject);
+            placed(tree, "o", &Syntax::Variable(out.clone()))
+        };
+        // The empty list is built by an equality, as a constraint builds
+        // a value; a constant one is a pattern `coalesce` does not take.
+        let fallback = match word {
+            "count" => "0",
+            _ => {
+                premises.push(author(parsed("(?z = [])").map_err(refuse)?));
+                "?z"
             }
-        } else {
-            premises.push(parsed(&reads).map_err(refuse)?);
+        };
+        premises.push(author(
+            parsed(&format!("(?s :{folded} (option ?h))")).map_err(refuse)?,
+        ));
+        premises.push(author(
+            parsed(&format!(
+                "({{:source ?h :fallback {fallback}}} coalesce ?o)"
+            ))
+            .map_err(refuse)?,
+        ));
+        // A definition is stored, and the fold's rule beside it may be
+        // taken away by a peer: it reads the identity of a group only
+        // while a rule derives the fold, so a missing rule answers
+        // nothing, never `0` for every subject.
+        if !matches!(at, Premises::Items(0)) {
+            let (claim, guard) = guarded(&folded, &attribute, out).map_err(refuse)?;
+            if !lifted.claims.contains(&claim) {
+                lifted.claims.push(claim);
+            }
+            premises.push(guard);
         }
     }
     let mut operand = operand;
@@ -561,8 +571,19 @@ fn placed(tree: Syntax, name: &str, value: &Syntax) -> Syntax {
                 .into_iter()
                 .map(|item| placed(item, name, value))
                 .collect();
-            Syntax::Application(operator, operand)
+            operand.terms = operand
+                .terms
+                .into_iter()
+                .map(|(label, term)| (label, placed(term, name, value)))
+                .collect();
+            Syntax::Application(Box::new(placed(*operator, name, value)), operand)
         }
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .into_iter()
+                .map(|(key, entry)| (placed(key, name, value), placed(entry, name, value)))
+                .collect(),
+        ),
         other => other,
     }
 }

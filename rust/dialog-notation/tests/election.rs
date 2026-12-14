@@ -1713,9 +1713,10 @@ async fn a_fold_read_in_a_premise_is_kept_current_under_subscription() -> Result
 }
 
 /// What an aggregator folds is the one read it stands in. One variable
-/// folded by two reads is refused at the check, `Error::Twofold`, and a
-/// fold of a record's member, `Error::Unsupported`, naming the read of
-/// the whole value; nothing of either document is staged.
+/// folded by two reads is refused at the check, `Error::Twofold`, and
+/// nothing of the document is staged. A fold of a record's member is
+/// accepted (C31 item 5; it runs in `premise_folds.rs`
+/// `it_folds_what_a_premise_reads_whatever_binds_it_*`).
 #[dialog_common::test]
 async fn it_refuses_an_aggregator_over_two_reads_or_a_records_member() -> Result<()> {
     for (text, twofold) in [
@@ -1742,13 +1743,11 @@ async fn it_refuses_an_aggregator_over_two_reads_or_a_records_member() -> Result
                     if first.contains(":board/score*") && second.contains(":board/name")),
                 "{refused:?}"
             ),
-            false => assert!(
-                matches!(&refused, Some(Error::Unsupported(message))
-                    if message.contains("(?b :board/best (count ?n))")),
-                "{refused:?}"
-            ),
+            false => assert!(refused.is_none(), "{refused:?}"),
         }
-        assert!(checked.steps().is_empty(), "nothing staged: {text}");
+        if twofold {
+            assert!(checked.steps().is_empty(), "nothing staged: {text}");
+        }
     }
     Ok(())
 }

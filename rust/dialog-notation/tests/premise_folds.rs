@@ -554,6 +554,116 @@ async fn it_joins_a_count_only_with_a_natural_on_a_filesystem_branch() -> Result
     joins_a_count_only_with_a_natural(operator, branch).await
 }
 
+/// A fold reads what it reads whatever else binds its subject (C31
+/// items 5 and 6): two folds on one subject and nothing else, a fold
+/// beside a formula that only tests the subject, an author's variables
+/// named `?held` and `?none`, a premised write, a record's member, and a
+/// select reporting a fold before what binds its subject, which answers
+/// as the swapped order does, the empty group included, and a constant
+/// subject alone, whose group is `0`.
+async fn folds_what_a_premise_reads_whatever_binds_it<E: Writer>(
+    operator: E,
+    branch: Branch,
+) -> Result<()> {
+    let mut replica = Replica::new(operator, branch)?;
+    replica
+        .write(&format!(
+            "{SCORES}
+(claim (:board/pick* {{:v integer}}) :app.board/pick)
+(assert (b:1 :board/pick* {{:v 4}}))
+(assert (b:1 :board/pick* {{:v 6}}))
+(claim (:p/two {{:n natural :s any}}) :app.p/two)
+(claim (:p/ne {{:n natural}}) :app.p/ne)
+(claim (:p/nm1 {{:n any}}) :app.p/nm1)
+(claim (:p/nm2 {{:n any}}) :app.p/nm2)
+(claim (:p/nm3 {{:n any}}) :app.p/nm3)
+(claim (:p/flag text) :app.p/flag)"
+        ))
+        .await?;
+    replica
+        .write(
+            "(concept (?b :p/two {:n ?n :s ?s}) (?b :board/score* (count ?n)) (?b :board/score* (distinct ?s)))
+(concept (?b :p/ne {:n ?n}) (?b != b:3) (?b :board/score* (count ?n)))
+(concept (?held :p/nm1 {:n ?n}) (?held :board/name _) (?held :board/score* (count ?n)))
+(concept (?b :p/nm2 {:n ?held}) (?b :board/name _) (?b :board/score* (count ?held)))
+(concept (?b :p/nm3 {:n ?none}) (?b :board/name _) (?b :board/score* (distinct ?none)))
+(assert (?b :p/flag \"big\") (?b :board/name _) (?b :board/score* (count ?n)) (?n > 1))",
+        )
+        .await?;
+    let cases: [(&str, &[&str]); 9] = [
+        (
+            "(select (?b :p/two ?v))",
+            &[
+                "(app.p b:1 two: {:n 2 :s [1 3]})",
+                "(app.p b:3 two: {:n 1 :s [5]})",
+            ],
+        ),
+        ("(select (?b :p/ne ?v))", &["(app.p b:1 ne: {:n 2})"]),
+        (
+            "(select (?b :p/nm1 ?v))",
+            &[
+                "(app.p b:1 nm1: {:n 2})",
+                "(app.p b:2 nm1: {:n 0})",
+                "(app.p b:3 nm1: {:n 1})",
+            ],
+        ),
+        (
+            "(select (?b :p/nm2 ?v))",
+            &[
+                "(app.p b:1 nm2: {:n 2})",
+                "(app.p b:2 nm2: {:n 0})",
+                "(app.p b:3 nm2: {:n 1})",
+            ],
+        ),
+        (
+            "(select (?b :p/nm3 ?v))",
+            &[
+                "(app.p b:1 nm3: {:n [1 3]})",
+                "(app.p b:2 nm3: {:n []})",
+                "(app.p b:3 nm3: {:n [5]})",
+            ],
+        ),
+        ("(select (?b :p/flag ?v))", &["(app.p b:1 flag: \"big\")"]),
+        (
+            "(select (?b :board/name ?m) (?b :board/pick* {:v (count ?n)}) (?n = 2))",
+            &["(app.board b:1 name: \"Home\")"],
+        ),
+        (
+            "(select (?b :board/score* (count ?n)) (?b :board/name ?m))",
+            &[
+                "(app.board b:1 score: 2)",
+                "(app.board b:2 score: 0)",
+                "(app.board b:3 score: 1)",
+            ],
+        ),
+        (
+            "(select (b:2 :board/score* (count ?n)))",
+            &["(app.board b:2 score: 0)"],
+        ),
+    ];
+    for (select, expected) in cases {
+        assert_eq!(replica.rows(select).await?, expected, "{select}");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_folds_what_a_premise_reads_whatever_binds_it_on_a_volatile_branch() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    folds_what_a_premise_reads_whatever_binds_it(operator, branch).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_folds_what_a_premise_reads_whatever_binds_it_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = support::filesystem::branch(root.path()).await?;
+    folds_what_a_premise_reads_whatever_binds_it(operator, branch).await
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod support {
     pub mod filesystem;
