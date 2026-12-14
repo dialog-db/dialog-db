@@ -14,6 +14,20 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule about syntax concludes several `(syntax …)` for several forms; `(all …)` is no form
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (calls table, 2026-12-13, maintainer, "A rule about syntax that stands for several forms").
+
+A rule about syntax that stands for several forms writes each as its own `(syntax T)` in its `:assert` set, one form each, in the order written: `:assert #{(syntax (claim …)) (syntax (deduce …))}`. The prelude's `concept` and its `(max …)` and `(min …)` fields are written so.
+
+What this changes for you:
+
+- A rule about syntax written `:assert #{(syntax (all A B))}` is written `:assert #{(syntax A) (syntax B)}`.
+- A document writing `(all …)`, at the top level, as a write's head or as a premise, is refused as a name nothing defines is (`Error::Unknown` where it stands for a form, the premise refusal where it stands for a premise). At the top level it was refused as "a call", and as a head as "several heads".
+- `Rules::steps` gives a step of several forms as `phase::expand::SEVERAL` applied to them, which a document cannot name (`Error::Reserved`), where it gave `(all …)`.
+
+Why: a rule concludes one fact a conclusion everywhere else; `all` was a form a document could write and the notation read in a way of its own.
+
 ### The check refuses what the commit would: writes into `dialog.`, invalid attribute names, forged sends, unlisted cases through a variable
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (calls table, 2026-12-13, "The check refuses a write into `dialog.`" and the rows after it).

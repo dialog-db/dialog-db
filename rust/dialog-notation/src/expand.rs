@@ -4065,6 +4065,14 @@ impl Expander {
         self.path.clear();
         retired(&tree)?;
         let written = tree.clone();
+        // `(all form…)` is no form a document writes: a rule about syntax
+        // that stands for several concludes several `(syntax …)` (the
+        // maintainer, 2026-12-13). Written, it is a name nothing defines.
+        // The older pipeline's own templates still answer `(all …)`, which
+        // goes with that pipeline.
+        if written.applies() == Some("all") {
+            return self.about(&written, |_| Err(Error::Unknown(written.to_string())));
+        }
         while tree.applies() != Some("rule") {
             // A call stands in a rule, a query or a write. Alone at the
             // top level it says nothing to do.
@@ -4091,6 +4099,12 @@ impl Expander {
                     let Some((first, rest)) = operand.items.split_first() else {
                         return Err(Error::Refused(format!("{tree} takes an application")));
                     };
+                    // A written head `(all …)` is a name nothing defines,
+                    // as at the top level.
+                    if tree == written && first.applies() == Some("all") {
+                        let head = first.clone();
+                        return self.about(&written, |_| Err(Error::Unknown(head.to_string())));
+                    }
                     let mut parts = vec![apply(word, vec![first.clone()])];
                     let mut terms = operand.terms.clone();
                     // A write at the top level reads as a rule does, its
@@ -4847,8 +4861,6 @@ mod tests {
                (xyz.move ?t to: ?to from: ?from))",
             "(rule (assert (all (xyz.todo ?t list: ?to) (xyz.seen ?t at: ?to)))
                (xyz.move ?t to: ?to from: ?from))",
-            "(assert (all (xyz.todo ?t list: ?to) (xyz.seen ?t at: ?to))
-               (xyz.move ?t to: ?to from: ?from))",
         ] {
             let several = expanded("", written);
             assert!(
@@ -4857,6 +4869,18 @@ mod tests {
                 "{several:?}"
             );
         }
+        // A write's head written `(all …)` is a name nothing defines
+        // (the maintainer, 2026-12-13: `(all …)` is no form).
+        let written = expanded(
+            "",
+            "(assert (all (xyz.todo ?t list: ?to) (xyz.seen ?t at: ?to))
+               (xyz.move ?t to: ?to from: ?from))",
+        );
+        assert!(
+            matches!(&written, Err(Error::Unknown(said))
+                if said == "(all (xyz.todo ?t list: ?to) (xyz.seen ?t at: ?to))"),
+            "{written:?}"
+        );
         let premise = expanded(
             "",
             "(rule (xyz.done ?t at: ?to)

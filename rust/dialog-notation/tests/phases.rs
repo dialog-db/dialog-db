@@ -172,23 +172,23 @@ fn it_expands_to_the_core_forms_one_step_at_a_time() -> Result<()> {
     Ok(())
 }
 
-/// `form` as a step shows it: a core form printed the one way, and each
-/// of `(all form…)` so.
+/// `form` as a step shows it: a core form printed the one way, and,
+/// where a step gave several forms ([`phase::expand::SEVERAL`]), each of
+/// them so, in order, as a tuple: `[(claim …) (deduce …)]`.
 fn shown(form: &Syntax) -> String {
     let one_way = |form: &Syntax| match Core::read(form) {
         Ok(Some(core)) => core.form().to_string(),
         _ => form.to_string(),
     };
-    match (form.applies(), form.operand()) {
-        (Some("all"), Some(operand)) => format!(
-            "(all {})",
-            operand
-                .items
-                .iter()
-                .map(one_way)
-                .collect::<Vec<_>>()
-                .join(" ")
-        ),
+    let each = |forms: &[Syntax]| {
+        format!(
+            "[{}]",
+            forms.iter().map(one_way).collect::<Vec<_>>().join(" ")
+        )
+    };
+    match (form, form.applies(), form.operand()) {
+        (Syntax::Tuple(forms), _, _) => each(forms),
+        (_, Some(phase::expand::SEVERAL), Some(operand)) => each(&operand.items),
         _ => one_way(form),
     }
 }
@@ -281,33 +281,33 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
             step(
                 "concept",
                 vec![],
-                r#"(all (claim (:demo.grocery/open {:name ?name})
+                r#"[(claim (:demo.grocery/open {:name ?name})
                           {:the :demo.grocery/open :cardinality :one})
                         (deduce {:when   #{(?item :grocery/name ?name)
                                            (unless (?item :grocery/done true))
                                            (?name != "milk")}
                                  :assert #{(?item :demo.grocery/open {:name ?name})}
-                                 :name   :demo.grocery/open}))"#
+                                 :name   :demo.grocery/open})]"#
             ),
             step(
                 "unless",
                 vec![Segment::Item(1)],
-                r#"(all (claim (:demo.grocery/open {:name ?name})
+                r#"[(claim (:demo.grocery/open {:name ?name})
                           {:the :demo.grocery/open :cardinality :one})
                         (deduce {:when   #{(?item :grocery/name ?name) (?name != "milk")}
                                  :unless #{(?item :grocery/done true)}
                                  :assert #{(?item :demo.grocery/open {:name ?name})}
-                                 :name   :demo.grocery/open}))"#
+                                 :name   :demo.grocery/open})]"#
             ),
             step(
                 "unequal",
                 vec![Segment::Item(1)],
-                r#"(all (claim (:demo.grocery/open {:name ?name})
+                r#"[(claim (:demo.grocery/open {:name ?name})
                           {:the :demo.grocery/open :cardinality :one})
                         (deduce {:when   #{(?item :grocery/name ?name)}
                                  :unless #{(?item :grocery/done true) (?name = "milk")}
                                  :assert #{(?item :demo.grocery/open {:name ?name})}
-                                 :name   :demo.grocery/open}))"#
+                                 :name   :demo.grocery/open})]"#
             ),
         ]
     );
@@ -431,6 +431,50 @@ fn it_expands_nothing_the_prelude_has_no_rule_for() -> Result<()> {
             .expand_once(&flip)
             .map_err(|(_, error)| error)?
             .is_none()
+    );
+    Ok(())
+}
+
+/// `(all form…)` is no form: a rule about syntax that stands for several
+/// forms concludes several `(syntax …)` (the maintainer, 2026-12-13), so
+/// `all` is refused as any name nothing defines is, here `frobnicate`,
+/// with the same variant and the same words. What a step that gave
+/// several holds them in, [`phase::expand::SEVERAL`], is the notation's
+/// own: a document naming it is refused `Reserved`.
+#[dialog_common::test]
+fn it_refuses_all_as_any_name_nothing_defines() -> Result<()> {
+    let write = "(assert (item:1 :grocery/done true))";
+    let fact = "(item:1 :grocery/done true)";
+    let other = "(item:2 :grocery/done true)";
+    // At the top level, as a write's head, and as a premise.
+    for written in [
+        format!("(NAME {write})"),
+        format!("(assert (NAME {fact} {other}))"),
+        format!("(assert {fact} (NAME {other}))"),
+    ] {
+        let all = refusals(&written.replace("NAME", "all"))?;
+        let unknown = refusals(&written.replace("NAME", "frobnicate"))?;
+        assert!(
+            matches!(
+                (all.as_slice(), unknown.as_slice()),
+                ([Error::Unknown(_)], [Error::Unknown(_)])
+                    | ([Error::Refused(_)], [Error::Refused(_)])
+            ),
+            "{written}: {all:?} beside {unknown:?}"
+        );
+        assert_eq!(
+            all.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            unknown
+                .iter()
+                .map(|error| error.to_string().replace("frobnicate", "all"))
+                .collect::<Vec<_>>(),
+            "{written}"
+        );
+    }
+    let several = refusals(&format!("({} {write})", phase::expand::SEVERAL))?;
+    assert!(
+        matches!(several.as_slice(), [Error::Reserved(said)] if said.contains(phase::expand::SEVERAL)),
+        "{several:?}"
     );
     Ok(())
 }
