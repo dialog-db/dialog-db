@@ -935,6 +935,10 @@ fn head(name: &str, value: &Type) -> Syntax {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Relations {
     claims: BTreeMap<String, Vec<Claim>>,
+    /// The relation each fold a premise reads in an aggregator's place is
+    /// answered as, by Dialog-DB's domain of the fold
+    /// ([`crate::phase::fold`]): the domain and the name folded.
+    folded: BTreeMap<String, (String, String)>,
 }
 
 impl Relations {
@@ -1015,6 +1019,17 @@ impl Relations {
                 && known.the == claim.the
                 && known.cardinality != claim.cardinality
         })
+    }
+
+    /// Answer a select reporting the fold of Dialog-DB's domain `fold`
+    /// as the relation folded, `domain` and `name`.
+    pub(crate) fn answer_fold(&mut self, fold: String, domain: String, name: String) {
+        self.folded.insert(fold, (domain, name));
+    }
+
+    /// What each fold is answered as ([`answer_fold`](Self::answer_fold)).
+    pub(crate) fn folded(&self) -> &BTreeMap<String, (String, String)> {
+        &self.folded
     }
 
     /// The claims of the short name `name`, every signature.

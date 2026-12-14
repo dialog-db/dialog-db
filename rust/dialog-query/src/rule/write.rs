@@ -109,7 +109,8 @@ pub struct Write {
 }
 
 /// A write's value as a fold over the matches of its group: `count`, how
-/// many matches bind the value, or `list`, the values in the order of the
+/// many matches bind the value, `distinct`, the distinct values (see
+/// [`Aggregator::Distinct`]), or `list`, the values in the order of the
 /// positions `by` reads beside them (see [`Aggregator::List`]).
 ///
 /// Stored beside the value it folds, `{"is": ?todo, "fold": {"apply":
@@ -130,6 +131,14 @@ impl Fold {
     pub fn count() -> Self {
         Fold {
             apply: Aggregator::Count,
+            by: None,
+        }
+    }
+
+    /// The distinct values of the group's matches.
+    pub fn distinct() -> Self {
+        Fold {
+            apply: Aggregator::Distinct,
             by: None,
         }
     }
@@ -301,7 +310,11 @@ impl Write {
                 (Aggregator::List, _) => {
                     return refuse("a list orders by a position, a variable the body binds");
                 }
-                _ => return refuse("a write folds by `count` or `list`"),
+                (Aggregator::Distinct, None) => {}
+                (Aggregator::Distinct, Some(_)) => {
+                    return refuse("a set of distinct values orders by no position");
+                }
+                _ => return refuse("a write folds by `count`, `distinct` or `list`"),
             }
             if !matches!(
                 &self.is,

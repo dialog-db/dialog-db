@@ -495,9 +495,7 @@ impl Live {
         query: &Query,
         env: &E,
     ) -> Result<Rows<ConceptConclusion>, LiveError> {
-        Ok(self
-            .read(query.select.clone(), query.rule.as_slice(), env)
-            .await?)
+        Ok(self.read(query.select.clone(), &query.rules(), env).await?)
     }
 
     /// The structured select `subscription` once: its chains' places,
@@ -535,6 +533,7 @@ impl Live {
                 _ => None,
             });
             feeds.push(if read && query.asked.is_none() {
+                self.lay(&mut lease, &query.laid, None)?;
                 self.lay(&mut lease, &query.rule, query.derives.as_ref())?;
                 Some(self.subscribe(query.select.clone()))
             } else {

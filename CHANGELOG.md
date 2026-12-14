@@ -14,6 +14,21 @@ says how to cut a release.
 
 ## Unreleased
 
+### Aggregators and electors are a read's term in a premise, as well as a head's field
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (§3, "Electors and aggregators").
+
+Two groups of words stand in a head's field and as a read's term in a premise of a select, a concept, a `deduce` or a view: the electors `(max ?x)` and `(min ?x)`, which choose one value, and the aggregators `(count ?n)` and `(distinct ?s)`, which fold many into one. `(?b :board/score* (count ?n))` binds `?n` to how many scores `?b` has, and `(distinct ?s)` binds the list of their distinct values. Where another premise binds the subject, a subject with no value is a group of none: `0` and `[]`, and the subject stays. Each fold is a stored rule the notation derives for the read, laid over a select's read alone, so a subscription keeps it current as any derived value.
+
+What this changes for you:
+
+- `(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n > 1))`, and the same premises in a concept, a `deduce` or a view, are accepted and answer; before, an aggregator outside a concept's head field was refused at check.
+- A `deduce` may fold its head's value by `(distinct ?x)`, as by `(count ?x)` or `(list ?x by: ?p)`.
+- One variable folded by two reads is refused at check, `Error::Twofold` (new); a fold of a record's member, `Error::Unsupported`, naming the read of the whole value; a keyed collection folded without its key, naming `{_ (distinct ?b)}`.
+- `Query::laid` and `Query::rules()` are new: the fold rules a select lays beside its report rule.
+
+Why: the maintainer (2026-12-13), "electors min/max and aggregators like distinct/count … aren't just head related stuff either and can be used in body just as well".
+
 ### Breaking: `query` is removed; `concept` is the one definition of a derived relation
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (§6, calls table, 2026-12-13).
@@ -7826,6 +7841,7 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A stored rule may now hold a write folded by `distinct` (`"fold": {"apply": "distinct"}`), which `Aggregator::Distinct` reads back; before, it was never stored and was not read back. An older replica holds no such rule, and nothing it stored is rewritten. A release before this one cannot decode a rule a document with a premise's `(distinct ?s)` or a `deduce` head's `(distinct ?x)` stores: it sets that rule aside as a body it cannot read, and every other rule answers as before. Nothing to run.
 - A handler under the key HTML gives its event, only in a view: nothing
   a replica stores or syncs is rewritten, and the wire contract is
   unchanged (a binding still carries the event's kind, `click`). A

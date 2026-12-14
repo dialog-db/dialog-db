@@ -35,6 +35,10 @@ pub(crate) struct Phased {
     pub rewritten: BTreeSet<usize>,
     /// The trees refused here, each with its refusal.
     pub refused: BTreeMap<usize, Diagnostic>,
+    /// The primitive forms of the rules each tree's folding reads derive
+    /// by ([`super::fold`]): compiled before the tree's own, and laid
+    /// over a select's read alone.
+    pub folds: BTreeMap<usize, Vec<Syntax>>,
 }
 
 impl Phased {
@@ -471,6 +475,42 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     refused.extend(undefined);
     let (mut trees, held) = hold(&trees, |tree| agreed(tree, rules));
     refused.extend(held);
+    // A read folding in its term reads the relation a rule of its own
+    // derives, declared here so what reads it is typed by it. It is
+    // lifted before a spread is read, so `{_ (distinct ?b)}` among
+    // premises is a fold and no spread; the claims the document declares
+    // say what each relation folded holds.
+    let mut folds: BTreeMap<usize, Vec<Syntax>> = BTreeMap::new();
+    let mut declared = relations.clone();
+    for tree in &trees {
+        if let Some((claim, command)) = written_claim(tree, rules)
+            && let Ok(claim) = Claim::read_as(&claim, command)
+        {
+            declared.declare(claim);
+        }
+    }
+    for (at, tree) in trees.iter_mut().enumerate() {
+        if refused.iter().any(|(held, _)| *held == at) {
+            continue;
+        }
+        match super::fold::lift(tree, &declared) {
+            Ok(Some(lifted)) => {
+                for (fold, domain, name) in lifted.answers {
+                    relations.answer_fold(fold, domain, name);
+                }
+                for claim in &lifted.claims {
+                    match Claim::read_as(claim, false) {
+                        Ok(claim) => relations.declare(claim),
+                        Err(refusal) => refused.push((at, refusal)),
+                    }
+                }
+                *tree = lifted.tree;
+                folds.insert(at, lifted.rules);
+            }
+            Ok(None) => {}
+            Err(refusal) => refused.push((at, refusal)),
+        }
+    }
     // Each spread of rows a definition's value holds is read as the
     // repeat its shape reads, and a repeat written `(... ROW)` is
     // refused (`crate::view::shape::spread`). A rule about syntax is a
@@ -610,6 +650,34 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                 .is_some_and(|word| matches!(word, "syntax" | "warning"))
         {
             continue;
+        }
+        // The rules its folding reads derive by, each its primitive form.
+        if let Some(lifted) = folds.get(&at) {
+            let resolved = lifted
+                .iter()
+                .map(|rule| {
+                    rules.expand_all(rule).and_then(|cores| {
+                        cores
+                            .iter()
+                            .map(|core| {
+                                resolve::resolve(core, relations)
+                                    .map(|resolved| resolved.primitive.form())
+                            })
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>();
+            match resolved {
+                Ok(resolved) => {
+                    phased
+                        .folds
+                        .insert(at, resolved.into_iter().flatten().collect());
+                }
+                Err(refusal) => {
+                    phased.refuse(at, tree, refusal);
+                    continue;
+                }
+            }
         }
         match ask::lower(tree, relations) {
             Ok(Some(lowered)) => {

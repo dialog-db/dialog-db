@@ -135,6 +135,9 @@ pub const IN: &str = "in";
 /// what was written, a variable both, binding which each is.
 pub const DEDUCED: &str = "deduced";
 
+/// The set of the distinct values a deduction folds a write's value to.
+pub const DISTINCT: &str = "distinct";
+
 /// The folds a term may be: `(count ?t)`. Each makes one value of the
 /// many a variable is bound to, a group at a time.
 pub const FOLDS: [&str; 6] = ["count", "count-distinct", "sum", "min", "max", "avg"];
@@ -357,7 +360,7 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
         Syntax::Application(_, operand)
             if node
                 .applies()
-                .is_some_and(|word| FOLDS.contains(&word) || word == LIST) =>
+                .is_some_and(|word| FOLDS.contains(&word) || word == LIST || word == DISTINCT) =>
         {
             let apply = node.applies().unwrap_or_default();
             let by = operand.terms.get("by");

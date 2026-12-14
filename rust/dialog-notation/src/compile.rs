@@ -351,6 +351,11 @@ pub struct Query {
     /// The rule deriving the report, when the premises are more than
     /// one read. It is laid over the branch for this query alone.
     pub rule: Option<DeductiveRule>,
+    /// The rules of the folds the premises read in an aggregator's
+    /// place, `(?b :board/score* (count ?n))` (`crate::phase::fold`):
+    /// laid over the branch for this query alone, as [`rule`](Self::rule)
+    /// is.
+    pub laid: Vec<DeductiveRule>,
     /// What to select.
     pub select: ConceptQuery,
     /// The relation a row is answered as: a derived attribute by the name
@@ -406,6 +411,26 @@ pub(crate) struct Asked {
 
 /// Read by the repository driver alone (`apply`).
 #[cfg(feature = "repository")]
+impl Query {
+    /// Answer a report of a fold's relation as the relation folded, by
+    /// `folded` ([`crate::phase::Relations::folded`]): `(app.board b:1
+    /// score: 2)`, not the name the notation keeps the fold under.
+    pub(crate) fn answer_folds(&mut self, folded: &BTreeMap<String, (String, String)>) {
+        if let Some((domain, name)) = folded.get(&self.domain) {
+            self.domain = domain.clone();
+            if let [(label, _, _)] = self.fields.as_mut_slice() {
+                *label = name.clone();
+            }
+        }
+    }
+
+    /// Every rule laid over the branch for this query: the folds its
+    /// premises read, then the rule deriving its report.
+    pub fn rules(&self) -> Vec<DeductiveRule> {
+        self.laid.iter().chain(&self.rule).cloned().collect()
+    }
+}
+
 impl Query {
     /// The parameter names of the select's answer that a row may have
     /// absent: each field of the relation it reads that the relation
@@ -1349,10 +1374,13 @@ pub(crate) fn rule_of(
                     field.attribute
                 )));
             }
-            if apply != "count" && apply != crate::primitive::LIST {
+            if apply != "count"
+                && apply != crate::primitive::LIST
+                && apply != crate::primitive::DISTINCT
+            {
                 return Err(Error::Unsupported(format!(
-                    "{} folds by {apply}: a deduction folds by `count`, or by `list` ordered by \
-                     a position",
+                    "{} folds by {apply}: a deduction folds by `count`, by `distinct`, or by \
+                     `list` ordered by a position",
                     field.attribute
                 )));
             }
@@ -1860,14 +1888,13 @@ fn shape(
                 };
                 Pattern::Term(typed_member(word, named.map(|named| named.to_string()))?)
             }
-            // What is gathered is a concept's: a read asks for the field
-            // a concept gathers it in.
+            // An aggregator folds the whole value a read gives, or a
+            // field of a concept's head: anywhere else, it is refused.
             Syntax::Application(..) if matches!(node.applies(), Some("count" | "distinct")) => {
                 return Err(Error::Refused(format!(
-                    "{node} gathers values, which a concept does in a field of its head and a \
-                     read does not: define a concept that gathers them, `(concept (?s \
-                     :domain/name {{:n {node}}}) …)`, and read its field, `(?s :domain/name \
-                     {{:n ?n}})`"
+                    "{node} folds where no read's whole value stands: an aggregator is a \
+                     read's term, `(?s :domain/name {node})`, or a field of a concept's head, \
+                     `(concept (?s :domain/name {{:n {node}}}) …)`"
                 )));
             }
             Syntax::Application(..)
@@ -3639,6 +3666,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                 let premises = vec![DialogPremise::Assert(Proposition::Concept(select.clone()))];
                 return Ok(Step::Query(Box::new(Query {
                     rule: None,
+                    laid: Vec::new(),
                     select,
                     domain: read.written.clone().unwrap_or_else(|| read.domain.clone()),
                     entity,
@@ -3847,6 +3875,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
         let asked = asked(scope, concept, patterns, read, &entity, &plain)?;
         return Ok(Step::Query(Box::new(Query {
             rule: None,
+            laid: Vec::new(),
             select,
             domain: read.written.clone().unwrap_or_else(|| read.domain.clone()),
             entity,
@@ -3862,6 +3891,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
     let premises = premises(written.clone(), patterns.clone(), Vec::new())?;
     Ok(Step::Query(Box::new(Query {
         rule: Some(deductive(written, patterns, read)?),
+        laid: Vec::new(),
         select,
         domain: read.written.clone().unwrap_or_else(|| read.domain.clone()),
         entity,

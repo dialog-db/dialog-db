@@ -171,14 +171,15 @@ impl Asking<'_> {
             if let Some((Syntax::Variable(count), "count", Syntax::Variable(counted))) =
                 formula_parts(item)
             {
-                // A count is a field of a concept, grouped by the rest of
-                // its record; a select has no record to group it by.
+                // A count is a read's term, or a field of a concept
+                // grouped by the rest of its record.
                 return Err((
                     at,
                     Error::Unsupported(format!(
-                        "(?{count} count ?{counted}) in a select: a count is a field of a \
-                         concept, `(concept (?l :list/size {{:n (count ?t)}}) (?l :list/item* \
-                         ?t))`, and the select reads that field"
+                        "(?{count} count ?{counted}) in a select: a count is a read's term, \
+                         `(?l :list/item* (count ?{count}))`, binding ?{count} to how many \
+                         items ?l has, or a field of a concept, `(concept (?l :list/size {{:n \
+                         (count ?t)}}) (?l :list/item* ?t))`"
                     )),
                 ));
             }

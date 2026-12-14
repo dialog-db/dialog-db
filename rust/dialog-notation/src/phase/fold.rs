@@ -1,0 +1,438 @@
+//! An aggregator read in a premise: `(?b :board/score* (count ?n))`
+//! binds `?n` to how many scores `?b` has, and `(?b :board/score*
+//! (distinct ?s))` binds `?s` to their distinct values
+//! (`design/notation-integration.md`, "Electors and aggregators").
+//!
+//! The fold is a stored rule, so a premise reads it as it reads any
+//! derived value, in a select, a concept, a `deduce` or a view, and a
+//! subscription keeps it current as it keeps any derived relation. A
+//! read folding `(?s REL VALUE)` derives a relation of the notation's
+//! own, named by a hash of the read with its subject and value made
+//! variables, so every premise folding one read alike reads one rule:
+//!
+//! ```clj
+//! (deduce (?s :dialog.n.f.<hash>/count (count ?v)) (?s :board/score* ?v))
+//! ```
+//!
+//! and the premise reads that relation in its place. Where another
+//! premise binds the subject, the subject is a group though it has no
+//! value: the read is optional and an empty group gives the fold's
+//! identity, `0` for `count` and `[]` for `distinct`. A select lays the
+//! rule over its read alone; a definition stores it beside its own.
+
+use crate::Error;
+use crate::data;
+use crate::syntax::Syntax;
+use crate::written::{Path, Segment};
+
+use super::claim::Relations;
+use super::{Refusal, applied_layer, fact_parts, wrapped};
+
+/// The prefix of the domain of a relation a fold derives: `f` is no
+/// other family of the notation's names.
+pub const FOLDED: &str = crate::syntax::namespaced!("f");
+
+/// The aggregators a read's term takes, with the type of what each
+/// makes and its value over an empty group.
+const AGGREGATORS: [(&str, &str); 2] = [("count", "natural"), ("distinct", "any")];
+
+/// What a document's form came to once its folding reads were lifted:
+/// the form reading the folds' relations, and each fold's claim and rule
+/// in the agreed spelling.
+#[derive(Debug)]
+pub(crate) struct Lifted {
+    /// The form, each folding read replaced by a read of its fold.
+    pub tree: Syntax,
+    /// A claim of each fold's relation.
+    pub claims: Vec<Syntax>,
+    /// The rule deriving each fold.
+    pub rules: Vec<Syntax>,
+    /// The relation each fold's relation is answered as where a select
+    /// reports it: by Dialog-DB's domain of the fold, the domain and the
+    /// name of the relation folded, `app.board` and `score`.
+    pub answers: Vec<(String, String, String)>,
+}
+
+/// The aggregator a read's term applies and the variable it binds:
+/// `(count ?n)` is `count` and `n`.
+fn aggregator(term: &Syntax) -> Option<(&'static str, &Syntax)> {
+    AGGREGATORS
+        .iter()
+        .find_map(|(word, _)| wrapped(term, word).map(|inner| (*word, inner)))
+}
+
+/// Whether `tree` folds in a read's term anywhere among `premises`.
+fn folds(premise: &Syntax) -> bool {
+    fact_parts(premise).is_some_and(|(_, _, value)| match &value {
+        Syntax::Map(entries) if entries.len() == 1 => aggregator(&entries[0].1).is_some(),
+        other => aggregator(other).is_some(),
+    })
+}
+
+/// Where the premises of `tree` are: the items from an index on, or the
+/// members of the `:when` set of a `deduce` or an `induce` written as a
+/// map.
+enum Premises {
+    Items(usize),
+    When,
+}
+
+fn premises_of(tree: &Syntax) -> Option<Premises> {
+    let operand = tree.operand()?;
+    match tree.applies()? {
+        "select" => Some(Premises::Items(0)),
+        "concept" | "view" | "rule" | "deduce" | "induce"
+            if matches!(operand.items.first(), Some(Syntax::Map(_))) =>
+        {
+            Some(Premises::When)
+        }
+        "concept" | "view" | "rule" | "deduce" => Some(Premises::Items(1)),
+        _ => None,
+    }
+}
+
+/// Every variable `tree` names.
+fn names(tree: &Syntax) -> Vec<String> {
+    let mut found = Vec::new();
+    tree.variables(&mut found);
+    found
+}
+
+/// Whether `variable` is bound by a premise among `others`: named in a
+/// read or a formula that is no `unless`.
+fn bound_by(variable: &str, others: &[&Syntax]) -> bool {
+    others.iter().any(|premise| {
+        premise.applies() != Some("unless") && names(premise).iter().any(|name| name == variable)
+    })
+}
+
+/// The relation a fold of `read` derives: the hash of the read as the
+/// rule reads it, and the aggregator's word.
+fn relation(read: &Syntax, word: &str) -> Result<String, Error> {
+    let framed = data::list([
+        data::text("fold"),
+        data::text(word),
+        data::text(read.to_string()),
+    ])?;
+    let reference = framed.reference();
+    const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+    let mut domain = format!("{FOLDED}.");
+    let mut held: u32 = 0;
+    let mut bits = 0;
+    for byte in reference.as_bytes().iter().take(16) {
+        held = (held << 8) | u32::from(*byte);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            domain.push(char::from(ALPHABET[((held >> bits) & 31) as usize]));
+        }
+    }
+    if bits > 0 {
+        domain.push(char::from(ALPHABET[((held << (5 - bits)) & 31) as usize]));
+    }
+    Ok(format!("{domain}/{word}"))
+}
+
+/// The short name a fold's relation is read by: its domain's hash alone,
+/// `:fold-6ybk…/count`, the attribute it is kept under in full.
+fn short(folded: &str) -> String {
+    let hash = folded
+        .strip_prefix(FOLDED)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .unwrap_or(folded);
+    format!("fold-{hash}")
+}
+
+fn parsed(text: &str) -> Result<Syntax, Error> {
+    crate::parse(text)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| Error::Refused(format!("{text} says nothing")))
+}
+
+/// The variable a folded value is read as before its identity is put
+/// in place of none: one the notation makes, which no author writes.
+fn held(name: &str) -> String {
+    format!("{name}[fold]")
+}
+
+/// `tree` with each read folding in its term read from the fold's
+/// relation, and that relation's claim and rule; `None` where no read of
+/// it folds.
+pub(crate) fn lift(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Refusal> {
+    let Some(at) = premises_of(tree) else {
+        return Ok(None);
+    };
+    let operand = tree.operand().cloned().unwrap_or_default();
+    // The premises, each with the way to it.
+    let (written, base): (Vec<Syntax>, Path) = match at {
+        Premises::Items(from) => (
+            operand.items.iter().skip(from).cloned().collect(),
+            Path::new(),
+        ),
+        Premises::When => {
+            let Some(Syntax::Map(entries)) = operand.items.first() else {
+                return Ok(None);
+            };
+            let Some((_, Syntax::Map(members))) = entries
+                .iter()
+                .find(|(key, _)| key.as_label() == Some("when"))
+            else {
+                return Ok(None);
+            };
+            if !crate::select::is_set(&Syntax::Map(members.clone())) {
+                return Ok(None);
+            }
+            (
+                members.iter().map(|(_, member)| member.clone()).collect(),
+                Path::new(),
+            )
+        }
+    };
+    if !written.iter().any(folds) {
+        return Ok(None);
+    }
+    let from = match at {
+        Premises::Items(from) => from,
+        Premises::When => 0,
+    };
+    let place = |index: usize| -> Path {
+        let mut path = base.clone();
+        if let Premises::Items(_) = at {
+            path.push(Segment::Item(from + index));
+        }
+        path
+    };
+    let mut lifted = Lifted {
+        tree: Syntax::Blank,
+        claims: Vec::new(),
+        rules: Vec::new(),
+        answers: Vec::new(),
+    };
+    let mut premises: Vec<Syntax> = Vec::new();
+    // Each variable a fold binds, with the read that binds it.
+    let mut binding: Vec<(String, Syntax)> = Vec::new();
+    for (index, premise) in written.iter().enumerate() {
+        if !folds(premise) {
+            premises.push(premise.clone());
+            continue;
+        }
+        let Some((Some(subject), relation_name, value)) = fact_parts(premise) else {
+            premises.push(premise.clone());
+            continue;
+        };
+        let refuse = |error: Error| -> Refusal { (place(index), error) };
+        let named = relation_name.as_label().unwrap_or_default();
+        let claimed = relations.claims(named).first().map(|claim| &claim.value);
+        // A record's member is no read's term: what folds is the value a
+        // read gives, whole or at a key.
+        if let (Syntax::Map(_), Some(super::claim::Type::Record(_))) = (&value, claimed) {
+            return Err(refuse(Error::Unsupported(format!(
+                "{premise} folds a member of a record: an aggregator folds the whole value a \
+                 read gives, `({subject} {relation_name} (count ?n))`; to fold a member, \
+                 read it in a concept whose head holds it alone, and fold that concept's read"
+            ))));
+        }
+        // A keyed collection is read at its key, so what it folds is the
+        // value at every key.
+        if let (false, Some(super::claim::Type::Keyed { .. })) =
+            (matches!(value, Syntax::Map(_)), claimed)
+        {
+            return Err(refuse(Error::Refused(format!(
+                "{premise} folds a keyed collection and leaves its key out: read the value at \
+                 every key, `({subject} {relation_name} {{_ {value}}})`"
+            ))));
+        }
+        // The value folded: the whole value, or an entry's at its key.
+        let (key, term) = match &value {
+            Syntax::Map(entries) => (Some(entries[0].0.clone()), entries[0].1.clone()),
+            other => (None, other.clone()),
+        };
+        let Some((word, Syntax::Variable(out))) = aggregator(&term) else {
+            return Err(refuse(Error::Refused(format!(
+                "{premise} folds into {term}: an aggregator in a read binds a variable, \
+                 `(count ?n)` or `(distinct ?s)`"
+            ))));
+        };
+        let identity = AGGREGATORS
+            .iter()
+            .find(|(known, _)| *known == word)
+            .map(|(_, kind)| *kind)
+            .unwrap_or("any");
+        if let Some((_, other)) = binding.iter().find(|(name, _)| name == out) {
+            return Err(refuse(Error::Twofold(
+                format!("{other}"),
+                premise.to_string(),
+            )));
+        }
+        binding.push((out.clone(), premise.clone()));
+        let others: Vec<&Syntax> = written
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+            .map(|(_, premise)| premise)
+            .collect();
+        // The key of an entry folded is the read's own: a key a premise
+        // outside it names would make a group of each key.
+        let key = match key {
+            Some(Syntax::Variable(name)) if bound_by(&name, &others) => {
+                return Err(refuse(Error::Refused(format!(
+                    "{premise} folds the entries at ?{name}, and another premise reads \
+                     ?{name}: what a fold reads is its own, `{{_ ({word} ?{out})}}` folds \
+                     every entry, and a key read elsewhere is read in a concept that keeps \
+                     each entry, folded where it is read"
+                ))));
+            }
+            Some(Syntax::Variable(_)) | Some(Syntax::Blank) => Some(Syntax::Blank),
+            other => other,
+        };
+        let layer = applied_layer(premise).cloned();
+        if let Some(Syntax::Variable(name)) = &layer {
+            return Err(refuse(Error::Unsupported(format!(
+                "{premise} folds what it reads in the layer ?{name}: a fold reads in a layer \
+                 its read names, `:in :session`"
+            ))));
+        }
+        if matches!(subject, Syntax::Blank) {
+            return Err(refuse(Error::Refused(format!(
+                "{premise} folds the values of no subject: a fold is grouped by the subject \
+                 it reads, `(?s {relation_name} ({word} ?{out}))`"
+            ))));
+        }
+        // The read as the rule reads it, its subject and value variables.
+        let value_read = match &key {
+            Some(key) => format!("{{{key} ?v}}"),
+            None => "?v".to_string(),
+        };
+        let read_text = match &layer {
+            Some(layer) => format!("(?s {relation_name} {value_read} :in {layer})"),
+            None => format!("(?s {relation_name} {value_read})"),
+        };
+        let read = parsed(&read_text).map_err(refuse)?;
+        let folded = relation(&read, word).map_err(refuse)?;
+        let attribute = folded;
+        let folded = short(&attribute);
+        let claim =
+            parsed(&format!("(claim (:{folded} {identity}) :{attribute})")).map_err(refuse)?;
+        let rule =
+            parsed(&format!("(deduce (?s :{folded} ({word} ?v)) {read})")).map_err(refuse)?;
+        if !lifted.claims.contains(&claim) {
+            lifted.claims.push(claim);
+            lifted.rules.push(rule);
+            // A select reporting the fold answers it as the relation
+            // folded, `(app.board b:1 score: 2)`.
+            if let Some((domain, name)) = relations
+                .claims(named)
+                .first()
+                .and_then(|claim| claim.the.split_once('/'))
+                && let Some((fold_domain, _)) = attribute.split_once('/')
+            {
+                lifted
+                    .answers
+                    .push((fold_domain.into(), domain.into(), name.into()));
+            }
+        }
+        // A subject another premise binds, or a constant, is a group
+        // though it holds no value: the fold's identity stands then.
+        // What a select reports is a value the relation holds, so the
+        // fold it reports first is read as it is: a subject with no value
+        // has no fold to report.
+        let reported = matches!(at, Premises::Items(0)) && index == 0;
+        let grouped = !reported
+            && match subject {
+                Syntax::Variable(name) => bound_by(name, &others),
+                _ => true,
+            };
+        let reads = format!("({subject} :{folded} ?{out})");
+        if grouped {
+            let kept = held(out);
+            let none = match word {
+                "count" => "0",
+                _ => "[]",
+            };
+            let read = parsed(&format!("({subject} :{folded} (option ?held))")).map_err(refuse)?;
+            // The empty list is built by an equality, as a constraint
+            // builds a value; a constant one is a pattern `coalesce` does
+            // not take.
+            let fallback = match word {
+                "count" => none.to_string(),
+                _ => {
+                    let empty = parsed("(?none = [])").map_err(refuse)?;
+                    premises.push(renamed(empty, "none", &format!("{out}[none]")));
+                    "?none".to_string()
+                }
+            };
+            let fallback = renamed(
+                parsed(&format!(
+                    "({{:source ?held :fallback {fallback}}} coalesce ?{out})"
+                ))
+                .map_err(refuse)?,
+                "none",
+                &format!("{out}[none]"),
+            );
+            premises.push(renamed(read, "held", &kept));
+            premises.push(renamed(fallback, "held", &kept));
+        } else {
+            premises.push(parsed(&reads).map_err(refuse)?);
+        }
+    }
+    let mut operand = operand;
+    match at {
+        Premises::Items(from) => {
+            operand.items.truncate(from);
+            operand.items.extend(premises);
+        }
+        Premises::When => {
+            if let Some(Syntax::Map(entries)) = operand.items.first_mut()
+                && let Some((_, when)) = entries
+                    .iter_mut()
+                    .find(|(key, _)| key.as_label() == Some("when"))
+            {
+                *when = Syntax::Map(
+                    premises
+                        .into_iter()
+                        .map(|premise| (Syntax::Reference(String::new()), premise))
+                        .collect(),
+                );
+            }
+        }
+    }
+    let Syntax::Application(operator, _) = tree else {
+        return Ok(None);
+    };
+    lifted.tree = Syntax::Application(operator.clone(), operand);
+    Ok(Some(lifted))
+}
+
+/// `tree` with the variable `from` named `to`.
+fn renamed(tree: Syntax, from: &str, to: &str) -> Syntax {
+    match tree {
+        Syntax::Variable(name) if name == from => Syntax::Variable(to.to_string()),
+        Syntax::Application(operator, mut operand) => {
+            operand.items = operand
+                .items
+                .into_iter()
+                .map(|item| renamed(item, from, to))
+                .collect();
+            operand.terms = operand
+                .terms
+                .into_iter()
+                .map(|(label, term)| (label, renamed(term, from, to)))
+                .collect();
+            Syntax::Application(Box::new(renamed(*operator, from, to)), operand)
+        }
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .into_iter()
+                .map(|(key, value)| (renamed(key, from, to), renamed(value, from, to)))
+                .collect(),
+        ),
+        Syntax::Tuple(items) => Syntax::Tuple(
+            items
+                .into_iter()
+                .map(|item| renamed(item, from, to))
+                .collect(),
+        ),
+        other => other,
+    }
+}

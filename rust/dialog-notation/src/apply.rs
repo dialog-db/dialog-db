@@ -292,7 +292,7 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
         transaction = match step {
             Step::Write(write) => {
                 let read: Rows<ConceptConclusion> = transaction
-                    .read(write.query.select.clone(), write.query.rule.as_slice(), env)
+                    .read(write.query.select.clone(), &write.query.rules(), env)
                     .await?;
                 did.push(Did::Read);
                 if !read.left_out.is_empty() {
@@ -553,7 +553,7 @@ async fn rows<S: Read<E>, E: Reader>(
         });
     }
     let found: Rows<ConceptConclusion> = store
-        .read(query.select.clone(), query.rule.as_slice(), env)
+        .read(query.select.clone(), &query.rules(), env)
         .await?;
     Ok(Rows {
         rows: found

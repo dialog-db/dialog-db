@@ -334,6 +334,7 @@ impl Error {
             Error::Unkeyed(a, label) => Error::Unkeyed(say(&a), label),
             Error::Unpositioned(a, key) => Error::Unpositioned(say(&a), say(&key)),
             Error::Unfolded(a) => Error::Unfolded(say(&a)),
+            Error::Twofold(a, b) => Error::Twofold(say(&a), say(&b)),
             Error::Unsupported(a) => Error::Unsupported(say(&a)),
             Error::Inert(a) => Error::Inert(say(&a)),
             Error::Shape(refused) => Error::Shape(refused.said(say)),
@@ -516,6 +517,15 @@ pub enum Error {
          a sum or a mean is a formula over what a field holds"
     )]
     Unfolded(String),
+    /// One variable bound by aggregators in two reads, `(?b :board/score*
+    /// (count ?n))` and `(?b :board/tag* (count ?n))`: what an aggregator
+    /// folds is the one read it stands in.
+    #[error(
+        "{1} folds into a variable {0} folds into too: an aggregator folds the one read it \
+         stands in, so give each its own, `(count ?n)` and `(count ?m)`, and compare them, \
+         `(?n = ?m)`"
+    )]
+    Twofold(String, String),
     /// A primitive form has no counterpart in Dialog-DB yet.
     #[error("not supported yet: {0}")]
     Unsupported(String),

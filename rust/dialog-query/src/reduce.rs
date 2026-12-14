@@ -149,9 +149,9 @@ pub enum Aggregator {
     /// identity as [`Aggregator::CountDistinct`] compares them, as a
     /// composite list in the order of those identities. One number held
     /// as two types is listed once, as the narrowest of them.
-    /// The empty list over a group whose inputs are all absent. Never
-    /// spelled in a rule's `reduce`: only a folding query gives it.
-    #[serde(skip_deserializing)]
+    /// The empty list over a group whose inputs are all absent. A
+    /// deduction stores it as a write's fold (`Fold`), as a premise's
+    /// `(distinct ?s)` reads it; a folding query gives it too.
     Distinct,
     /// The group's present inputs as a list, in the order of the
     /// position each was bound beside ([`ReduceEntry::by`]): the rows of
@@ -1611,9 +1611,9 @@ mod tests {
     }
 
     /// `distinct` takes any present value and gives a list that is never
-    /// absent, and no rule's `reduce` spells it.
+    /// absent; a deduction stores it as a write's fold, so it reads back.
     #[dialog_common::test]
-    fn it_types_distinct_as_a_list_no_rule_spells() {
+    fn it_types_distinct_as_a_list_a_stored_fold_reads_back() {
         assert_eq!(
             Aggregator::Distinct.input_requirement(),
             Type::from(Primitive::ALL)
@@ -1623,7 +1623,11 @@ mod tests {
             Some(Type::from(ValueType::List))
         );
         assert_eq!(Aggregator::Distinct.to_string(), "distinct");
-        assert!(serde_json::from_value::<Aggregator>(serde_json::json!("distinct")).is_err());
+        // A deduction stores it as a write's fold, and reads it back.
+        assert_eq!(
+            serde_json::from_value::<Aggregator>(serde_json::json!("distinct")).ok(),
+            Some(Aggregator::Distinct)
+        );
     }
 
     /// min/max order through the range-predicate machinery for

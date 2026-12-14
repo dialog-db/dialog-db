@@ -252,6 +252,8 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
             }
         }
     }
+    let laid = lay_folds(&mut steps, &mut forms, &trial.folded());
+    stored.retain(|(_, rules)| !rules.iter().any(|rule| laid.contains(rule)));
     for (origin, error) in clashes(steps.iter().zip(forms.iter().copied()), &trees) {
         checked.diagnostics.push(Diagnostic::refused(
             trees.get(origin).cloned(),
@@ -275,6 +277,56 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
         *analyzer = trial;
     }
     checked
+}
+
+/// Lay the rules of the folds a select or a write with premises reads
+/// (`crate::phase::fold`) over its read alone: each is a rule `steps`
+/// would install, of the form, by `forms`, that asks or writes, and is
+/// moved into the query's [`laid`](crate::Query::laid). A select stores
+/// nothing. Answers the entities of the rules moved.
+fn lay_folds(
+    steps: &mut Vec<Step>,
+    forms: &mut Vec<usize>,
+    folded: &BTreeMap<String, (String, String)>,
+) -> BTreeSet<dialog_corpus::Entity> {
+    let asking: BTreeSet<usize> = steps
+        .iter()
+        .zip(forms.iter())
+        .filter(|(step, _)| matches!(step, Step::Query(_) | Step::Write(_)))
+        .map(|(_, origin)| *origin)
+        .collect();
+    let mut moved: BTreeMap<usize, Vec<dialog_query::DeductiveRule>> = BTreeMap::new();
+    let mut entities = BTreeSet::new();
+    let mut kept_steps = Vec::new();
+    let mut kept_forms = Vec::new();
+    for (step, origin) in std::mem::take(steps).into_iter().zip(std::mem::take(forms)) {
+        match step {
+            Step::Deduce(rule) if asking.contains(&origin) => {
+                entities.insert(rule.this());
+                moved.entry(origin).or_default().push(*rule);
+            }
+            step => {
+                kept_steps.push(step);
+                kept_forms.push(origin);
+            }
+        }
+    }
+    for (step, origin) in kept_steps.iter_mut().zip(&kept_forms) {
+        if let Step::Query(query) = step {
+            query.answer_folds(folded);
+        }
+        let Some(rules) = moved.get(origin) else {
+            continue;
+        };
+        match step {
+            Step::Query(query) => query.laid.extend(rules.iter().cloned()),
+            Step::Write(write) => write.query.laid.extend(rules.iter().cloned()),
+            _ => {}
+        }
+    }
+    *steps = kept_steps;
+    *forms = kept_forms;
+    entities
 }
 
 /// The entities of the rules `steps` install on a branch.
@@ -559,6 +611,11 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
             .extend(std::iter::repeat_n(origin, steps.len()));
         checked.steps.extend(steps);
     }
+    lay_folds(
+        &mut checked.steps,
+        &mut checked.step_forms,
+        &analyzer.folded(),
+    );
     checked.repeats = analysis
         .repeats
         .iter()
@@ -950,6 +1007,7 @@ mod tests {
             Error::Unkeyed(..) => "unkeyed",
             Error::Unpositioned(..) => "unpositioned",
             Error::Unfolded(..) => "unfolded",
+            Error::Twofold(..) => "twofold",
             Error::Unsupported(_) => "unsupported",
             Error::Reserved(_) => "reserved",
             Error::Clash(..) => "clash",

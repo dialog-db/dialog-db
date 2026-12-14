@@ -806,3 +806,27 @@ async fn it_refuses_the_retired_repeat_in_a_concept_naming_a_spread() -> Result<
     );
     Ok(())
 }
+
+/// A read whose term folds, `(?t :todo/tag* (distinct ?g))`, is folded
+/// by Dialog-DB with a rule laid over the select alone: one fold for the
+/// tags, asked for every to-do or for one, and the to-do with no tag
+/// answers `[]`.
+#[dialog_common::test]
+async fn it_asks_dialog_db_to_fold_a_collected_read() -> Result<()> {
+    let mut notebook = todos().await?;
+    for (select, answered) in [
+        (
+            "(select (?t :todo/title ?title) (?t :todo/tag* (distinct ?g)) (?g = [\"errand\" \"home\"]))",
+            vec![r#"(xyz.todo todo:1 title: "Buy milk")"#],
+        ),
+        (
+            "(select (todo:2 :todo/title ?title) (todo:2 :todo/tag* (distinct ?g)) (?g = []))",
+            vec![r#"(xyz.todo todo:2 title: "Call mum")"#],
+        ),
+    ] {
+        let query = notebook.select(select)?;
+        assert_eq!(query.laid.len(), 1, "{select}: one fold");
+        assert_eq!(report(&mut notebook, select).await?, answered, "{select}");
+    }
+    Ok(())
+}

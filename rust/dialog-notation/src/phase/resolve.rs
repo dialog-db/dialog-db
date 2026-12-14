@@ -617,9 +617,10 @@ pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
         },
         engine if ENGINE_FORMULAS.iter().any(|(known, _)| *known == engine) => Ok(()),
         "count" => Err(Error::Unsupported(format!(
-            "{tree} counts the rows its premises match: a count of rows is a field of a concept, \
-             `(concept (?l :list/size {{:n (count ?t)}}) (?l :list/item* ?t))`, grouped by the \
-             rest of its record"
+            "{tree} counts the rows its premises match: a count of rows is a read's term, \
+             `(?l :list/item* (count ?n))`, binding ?n to how many items ?l has, or a field of a \
+             concept, `(concept (?l :list/size {{:n (count ?t)}}) (?l :list/item* ?t))`, \
+             grouped by the rest of its record"
         ))),
         other => Err(Error::Unsupported(format!(
             "{tree} applies the formula {other}: the formulas are {}, `entity/from` and {}",

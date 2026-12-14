@@ -120,3 +120,93 @@ async fn it_refuses_a_reads_own_variable_used_outside_it() -> Result<()> {
     );
     Ok(())
 }
+
+/// The outline gathering the blocks in a premise: `(distinct ?b)` as the
+/// read's term, at every key, `{_ (distinct ?b)}`.
+const FOLDED: &str = r#"
+    (concept (?n :nb/outline {:title ?t :blocks ?b})
+      (?n :nb/title ?t)
+      (?n :nb/blocks* {_ (distinct ?b)}))
+"#;
+
+/// The read whose term is `(distinct ?b)` is folded by Dialog-DB, by one
+/// stored rule beside the outline's: what a select reads in a premise is
+/// folded by one rule laid over it alone. A notebook with no block is a
+/// group the title binds, `[]`, and two keys of one block are one value.
+#[dialog_common::test]
+async fn it_asks_dialog_db_to_fold_a_read_named_by_distinct() -> Result<()> {
+    let text = format!("{NOTEBOOKS}{FOLDED}");
+    let mut analyzer = dialog_notation::Analyzer::new()?;
+    let checked = dialog_notation::check(&mut analyzer, &text);
+    let rules = checked
+        .steps()
+        .iter()
+        .filter(|step| matches!(step, dialog_notation::Step::Deduce(_)))
+        .count();
+    assert_eq!(
+        rules,
+        2,
+        "the fold and the outline: {:?}",
+        checked.diagnostics()
+    );
+    let select = dialog_notation::check(
+        &mut analyzer,
+        "(select (?n :nb/title ?t) (?n :nb/blocks* {_ (distinct ?b)}))",
+    );
+    let laid = select.steps().iter().find_map(|step| match step {
+        dialog_notation::Step::Query(query) => Some(query.laid.len()),
+        _ => None,
+    });
+    assert_eq!(laid, Some(1), "{:?}", select.diagnostics());
+    assert_eq!(
+        outline(FOLDED).await?,
+        vec![
+            r#"(concept.nb nb:1 outline: {:blocks [block:a block:b] :title "Field notes"})"#,
+            r#"(concept.nb nb:2 outline: {:blocks [block:a] :title "Shared"})"#,
+            r#"(concept.nb nb:3 outline: {:blocks [] :title "Untitled"})"#,
+        ]
+    );
+    Ok(())
+}
+
+/// What a fold folds is the one read it stands in: one variable folded
+/// by two reads is refused, `Error::Twofold`, naming both.
+#[dialog_common::test]
+async fn it_refuses_a_distinct_over_two_reads() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(NOTEBOOKS).await?;
+    let error = refused(
+        &mut notebook,
+        r#"(concept (?n :nb/two {:title ?t :blocks ?b})
+             (?n :nb/title ?t)
+             (?n :nb/blocks* {_ (distinct ?b)})
+             (?n :nb/title (distinct ?b)))"#,
+    )
+    .await;
+    assert!(
+        matches!(&error, Error::Twofold(first, second)
+            if first.contains(":nb/blocks*") && second.contains(":nb/title")),
+        "{error:?}"
+    );
+    Ok(())
+}
+
+/// A keyed collection folded with its key left out is refused, pointing
+/// at the read of the value at every key, `{_ (distinct ?b)}`.
+#[dialog_common::test]
+async fn it_points_a_keyed_read_collecting_its_value_at_the_named_read() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(NOTEBOOKS).await?;
+    let error = refused(
+        &mut notebook,
+        r#"(concept (?n :nb/old {:title ?t :blocks ?b})
+             (?n :nb/title ?t)
+             (?n :nb/blocks* (distinct ?b)))"#,
+    )
+    .await;
+    assert!(
+        matches!(&error, Error::Refused(why) if why.contains("{_ (distinct ?b)}")),
+        "{error:?}"
+    );
+    Ok(())
+}
