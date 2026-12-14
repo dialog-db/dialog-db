@@ -50,6 +50,22 @@ only asserts.
 | Q22 | new, open |
 | the rest | as in the table above |
 
+Revised a fourth time the same day, after three more messages of the
+maintainer. Several effects on one relation all fire, a union (his
+statement); how an effect is named and revoked is the coordinator's
+recommendation, to confirm, recorded under Q7 and Q8, where it
+conflicts with Q8's earlier recommendation. Q21 is answered by the
+coordinator's reading of his words, to confirm. Q19 gains his account
+of named channels and a recommendation, to confirm.
+
+| question | state after this revision |
+|---|---|
+| Q7 | open; the coordinator's naming recommendation recorded |
+| Q8 | open; the coordinator recommends replace by full name, against the earlier "add" |
+| Q19 | open; the coordinator's recommendation recorded |
+| Q21 | answered by the coordinator's reading, to confirm |
+| the rest | as in the tables above |
+
 ## Q1. Does the premised top-level `assert` stay?
 
 Example: `(assert (?n :note/echo ?t) (?n :note/title ?t))` from
@@ -200,6 +216,53 @@ Changed. Example: the audit-log effect of `:todo/toggle!`, `:name
 refused at apply, as `(retract rule:…)` of an unknown rule is
 (`apply.rs`: "no rule is stored under …").
 
+**Added 2026-12-13: several effects on one relation.** The maintainer:
+"could we have multiple effects on the same relation act like union
+effectively? It does make sense, but it also breaks my goal of retract
+effect (rule) by name. It does seem like allowing only one would really
+be problematic especially in our setting where others could define
+effects also and then one of them would cause other to get cancelled".
+Recorded as his statement: several effects on one relation are allowed
+and all fire, a union; allowing only one is rejected. This is what (k)
+of [read and write](read-and-write.md#k-what-a-head-matches) and the
+decomposition requirement already assumed.
+
+**The coordinator's recommendation on naming, to confirm:**
+
+- The name belongs to the effect, not to the relation it reacts to,
+  written as a trailing attribute after the head:
+  `(effect (?todo :todo/toggle! {}) :name :app.todo/flip-status (?todo
+  :todo/status ?s) (?s boolean/not ?next) (?todo :todo/status! ?next))`.
+- Retracting an effect's name removes that one effect.
+- Retracting the trigger's declaration leaves every effect on it dormant
+  (Q9, unchanged).
+- Names are namespaced like relation names.
+- A later effect of the same full name replaces the earlier (Q8).
+- An unnamed effect's name is derived from its content.
+
+Reconciled with what this note already says (agent):
+
+- *The name belongs to the effect*: agrees with E (each effect's own
+  stored `:name`, `dialog.rule/name`, outside the rule's identity) and
+  with the withdrawal of the first draft, which named an effect by its
+  action and so revoked every document's effects together.
+- *Unnamed, named by content*: agrees with today. A rule's entity is a
+  hash of its body, and `(retract rule:<hash>)` removes it
+  ([approaches](approaches.md), B1, "Revoking one effect by its name").
+- *Namespaced*: new. The note's examples used short names
+  (`:audit/toggle`); with namespacing they are written in full,
+  `:app.audit/toggle`, as a relation's attribute is.
+- *Replace by full name*: **conflicts** with two things above. This
+  question's third bullet says two documents giving one name to two
+  effects revoke together, which presumes a name may be held by several
+  rules (E's `dialog.rule/name` "many-valued"); and Q8 recommends
+  "add", citing the maintainer on concepts (2026-12-02): "If name got
+  assigned to another concept that does not mean previously held rule
+  is gone". Under the coordinator's recommendation a name is held by one
+  effect at a time, and two documents using one full name replace each
+  other's effect rather than revoke together. Which holds is the
+  maintainer's call; it is put in Q8.
+
 ## Q8. Does defining an effect again add or replace?
 
 Example: an edited document applied again holds a changed status
@@ -215,6 +278,19 @@ rule, and the old one still fires.
 
 **Recommendation:** add. Following the maintainer's position on
 concepts, a name reassigned does not remove what held it.
+
+**Revised 2026-12-13: the coordinator now recommends replace by full
+name, to confirm** (Q7, "Added 2026-12-13"). Names are namespaced like
+relation names, and a later effect of the same full name replaces the
+earlier, so an edited document applied again retires its old effect
+without a separate revocation. The earlier recommendation, add, rested
+on the maintainer's 2026-12-02 statement about concepts. That statement
+was about a concept's name; whether it carries over to an effect's name
+is what he is asked. Against replace: a peer's or another author's
+effect under the same full name silently retires this one, the
+cancellation he named as the problem with one effect per relation,
+moved from the relation to the name; namespacing makes a collision a
+deliberate act rather than an accident. Open.
 
 ## Q9. Revoking the cause
 
@@ -638,6 +714,50 @@ message to an outside consumer, or that boundary gets its own form.
 **Recommendation (agent's opinion):** keep named channels as the
 host boundary, written explicitly; `!` without a layer is the loopback.
 
+**Added 2026-12-13.** The maintainer: "We have those mostly so that you
+could have separate channels on the rust end to react to, but
+potentially those could be reframed as same channel but filters you can
+react to. Although one nice thing about current version is that
+asserting onto :channel is implicitly loopback meaning there is
+external effect that asserts it back on the :channel so you can read
+back, react. If we settle on same channel we'd have to come up with
+some other way to denote this".
+
+**The coordinator's recommendation, to confirm:** `(s :r! v)` alone is
+the loopback. A send for a particular outside consumer names it with
+the trailing layer a fact already takes, `(s :r! v :in channel:view)`.
+One channel with host-side filters is a later option: it changes the
+host API, and is outside this topic.
+
+Whether a trailing `:in channel:<name>` on a written fact is accepted
+today (facts, checked 2026-12-13):
+
+- **The notation accepts it.** Resolve takes a constant layer on a
+  fact, read or written, when its name is under `memory:`, `session:`
+  or `channel:`, and refuses any other with `Error::UnknownLayer`
+  (`rust/dialog-notation/src/phase/resolve.rs`, `placed`, lines 590 to
+  606; `rust/dialog-notation/src/primitive.rs`, `LAYER_SCHEMES` and
+  `is_layer`, lines 108 to 117). So `:in channel:view` passes resolve.
+- **The engine lands it** through a stack: a write into a named channel
+  creates it (NI §2 L0), and what a dispatch writes into one, directly
+  or through a rule's head, lands on its outside end
+  (`stack.rs` `it_lands_what_a_dispatch_wrote_into_a_channel_on_its_outside_end`).
+  On a bare branch it is refused, `UnboundLayer`, when the commit
+  stages it, and set aside when a rule derives it (NI §2 L0,
+  `layer_names_tests.rs` `it_refuses_a_named_layer_on_a_branch_without_a_stack`).
+- **Not pinned by a notation test.** No test or fixture in
+  `rust/dialog-notation` writes `:in channel:<name>`; the nearest is a
+  core-form write into `session:notes` (`tests/layers.rs`, around line
+  445). Also not checked: whether a send with no subject keeps a
+  trailing `:in` through the prelude's `:send` rules, which rewrite it
+  into `(?invocation ?relation …)`. Today a command's layer is set on
+  its declaration instead, `(command (:todo/create {…} :in layer)
+  attribute)` (`phase/expand.rs`, the module table, line 13).
+
+So the recommended spelling is accepted by resolve and runs on a stack,
+but a test should pin it, a subjectless send included, before it is
+relied on.
+
 ## Q20. Can an effect be held where only this machine reacts?
 
 New 2026-12-13, from "Who reacts". Facts: rules, deductive and
@@ -661,6 +781,13 @@ recipient is. A test of a session-held effect over a pulled fact
 decides the first.
 
 ## Q21. Must an effect's trigger be one relation?
+
+**Answered 2026-12-13, by the coordinator's reading of the maintainer's
+"principled even if sometimes inconvenient", to confirm:** an effect
+has one relation in its head as its trigger; further conditions are
+premises in its body; a circumstance of several conditions is named as
+a concept. That is the first option below, which was also the agent's
+recommendation.
 
 New 2026-12-13. The queue's effect has one condition in its head, a
 concept naming the circumstance:

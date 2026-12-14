@@ -109,7 +109,11 @@ just one to a head seems kind of odd … maybe point you're making is you
 should have a concept to define that circumstance and then it can fit
 an effect framing. Which does sound principled even if sometimes
 inconvenient." Whether a concept is required as an effect's trigger, or
-an effect may list several conditions, is open (Q21).
+an effect may list several conditions, was open (Q21). Answered later
+the same day by the coordinator's reading of those words, to confirm:
+one relation in the head as the trigger, further conditions as premises
+in the body, and a circumstance of several conditions named as a
+concept.
 
 How the queue runs on the engine as it is (fact, as read in
 `rust/dialog-repository/src/repository/branch/transaction/induce.rs`; no
@@ -206,7 +210,17 @@ answer and revised by it):
 - Whether named channels, `channel:<name>`, have uses that still need
   the explicit spelling: today they are the boundary with the host and
   other consumers outside the dispatch, and no fixture uses one (Q19,
-  with the facts found).
+  with the facts found). The maintainer, later the same day: "We have
+  those mostly so that you could have separate channels on the rust end
+  to react to, but potentially those could be reframed as same channel
+  but filters you can react to", noting that asserting onto `:channel`
+  is "implicitly loopback". The coordinator recommends, to confirm:
+  `(s :r! v)` alone is the loopback, and a send for a particular outside
+  consumer names it with the trailing layer a fact already takes,
+  `(s :r! v :in channel:view)`; one channel with host-side filters is a
+  later option outside this topic. Resolve accepts a constant
+  `channel:<name>` layer on a fact today (`phase/resolve.rs`, `placed`,
+  lines 590 to 606); no notation test pins it (Q19).
 - An effect triggered by `:r!` reacts to a write where it is made. An
   effect triggered by `:r` reacts to the relation holding, whoever wrote
   it. That answers Q16 by how the trigger is spelled (below, "Who
@@ -249,6 +263,42 @@ commit, where its writer can act. Step 4 with "exactly one round" also
 bears on H1 (a rule premised on a command is not re-fired in a later
 round): as read, the command's row is not in a later round's view.
 H1 stays a hypothesis until a test pins it.
+
+### Several effects on one relation, and their names
+
+**Maintainer statement (2026-12-13):** "could we have multiple effects
+on the same relation act like union effectively? It does make sense,
+but it also breaks my goal of retract effect (rule) by name. It does
+seem like allowing only one would really be problematic especially in
+our setting where others could define effects also and then one of
+them would cause other to get cancelled". So several effects on one
+relation are allowed and all fire, a union; allowing only one is
+rejected. This is (k)'s third point, now his.
+
+**Coordinator recommendation, to confirm:** the name belongs to the
+effect, not to the relation it reacts to, as a trailing attribute after
+the head:
+
+```clj
+(effect (?todo :todo/toggle! {})
+  :name :app.todo/flip-status
+  (?todo :todo/status ?s)
+  (?s boolean/not ?next)
+  (?todo :todo/status! ?next))
+```
+
+Retracting an effect's name removes that one effect; retracting the
+trigger's declaration leaves every effect on it dormant (Q9); names are
+namespaced like relation names; a later effect of the same full name
+replaces the earlier; an unnamed effect is named by its content. All of
+it agrees with E's stored `:name` except replacement, which conflicts
+with Q8's earlier recommendation ("add") and with Q7's "two documents
+that give one name to two effects revoke together"; the reconciliation
+is in [questions](questions.md), Q7 and Q8.
+
+(The example writes `:todo/status!`; under the correction a concept has
+no write side, so in F as corrected the effect would assert
+`:todo/done` instead. The naming is what it illustrates.)
 
 ### Who reacts
 

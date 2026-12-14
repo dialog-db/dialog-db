@@ -2,8 +2,8 @@
 
 |  | Understanding | Activity |
 |---|---|---|
-| **Status** | Decomposition is a requirement: a cause stands alone, and effects attach apart and are revoked one by one. Every approach already compiles an effect to its own rule; what is missing is a stored cause and a stored effect name (E). F, as the maintainer corrected it, is effects on actions with storing as a claim's built-in effect, on E's storage; concepts get no write side. `!` asserts the relation for one round (the maintainer): a claim persists it, a relation with no storage only triggers its effects, and "once" does not apply to a concept. An effect may be triggered by any relation, stored state included (the queue). Rules fire while they hold, in rounds where what they watch is touched; the existing bound ends runaways. Rule heads can retract today. | Directing, Deciding: six approaches, the decomposition use case on each, a matrix (F re-rated after Q18's core), a recommendation (E, with F as the surface to put on it if one is). Nothing decided. |
-| **Agenda** | Whether H1 holds (an action is seen in the first round only), H10 (dormancy costs nothing seen), H12 (F's macro changes no behaviour); H11 answered as read, a test still owed; the maintainer's answers to Q18's remaining part (the payload declaration's form, whether it carries `!`) first, then Q22, Q19 to Q21, Q12 and the open ones of Q1 to Q17. | The maintainer answers Q18's remaining part and Q22. Then a test for H1, a test of a session-held effect over a pulled fact (Q20), and migration step 1 (retraction by pattern), common to E and F and needing no decision. |
+| **Status** | Decomposition is a requirement: a cause stands alone, and effects attach apart and are revoked one by one. Every approach already compiles an effect to its own rule; what is missing is a stored cause and a stored effect name (E). F, as the maintainer corrected it, is effects on actions with storing as a claim's built-in effect, on E's storage; concepts get no write side. `!` asserts the relation for one round (the maintainer): a claim persists it, a relation with no storage only triggers its effects, and "once" does not apply to a concept. An effect may be triggered by any relation, stored state included (the queue), with one relation in its head (to confirm); several effects on one relation all fire. Rules fire while they hold, in rounds where what they watch is touched; the existing bound ends runaways. Rule heads can retract today. | Directing, Deciding: six approaches, the decomposition use case on each, a matrix (F re-rated after Q18's core), a recommendation (E, with F as the surface to put on it if one is). Nothing decided. |
+| **Agenda** | Whether H1 holds (an action is seen in the first round only), H10 (dormancy costs nothing seen), H12 (F's macro changes no behaviour); H11 answered as read, a test still owed; the maintainer's answers to Q18's remaining part (the payload declaration's form, whether it carries `!`) first, then Q22, Q8 (replace or add by an effect's full name), Q19, Q21's confirmation, Q20, Q12 and the open ones of Q1 to Q17. | The maintainer answers Q18's remaining part, Q22 and Q8. Then a test for H1, a test of a session-held effect over a pulled fact (Q20), a notation test of a send written `:in channel:<name>`, subjectless included (Q19), and migration step 1 (retraction by pattern), common to E and F and needing no decision. |
 
 ## 2026-12-13, Directing: from the maintainer's idea to four approaches and a matrix
 
@@ -337,4 +337,47 @@ is new. Still marked as depending on open questions: migration step 8's
 sub-steps 1 (the retraction wrapper, Q12), 3 and 4 (Q18) and 5 (Q22);
 the declarations in F's rewrite, written without `!` and with
 `command` standing in; the cost cell of F in the matrix.
+
+## 2026-12-13, Directing: several effects on one relation, one trigger, channels
+
+**Asked.** Nothing was put to him. Three messages, relayed by the
+coordinator. On several effects: "could we have multiple effects on the
+same relation act like union effectively? It does make sense, but it
+also breaks my goal of retract effect (rule) by name. It does seem like
+allowing only one would really be problematic especially in our setting
+where others could define effects also and then one of them would cause
+other to get cancelled". On channels: "We have those mostly so that you
+could have separate channels on the rust end to react to, but
+potentially those could be reframed as same channel but filters you can
+react to. Although one nice thing about current version is that
+asserting onto :channel is implicitly loopback … If we settle on same
+channel we'd have to come up with some other way to denote this".
+
+**Learned.**
+- Several effects on one relation all fire, a union; one effect per
+  relation is rejected (his statement). The note already assumed it
+  ((k), decomposition).
+- The coordinator recommends, to confirm, that an effect's name is its
+  own, `:name` after the head, namespaced like a relation name, removed
+  by retracting that name; unnamed effects named by content; a later
+  effect of the same full name replacing the earlier. All but the last
+  agree with E's stored `:name`. Replacement conflicts with Q8's earlier
+  "add" (resting on his 2026-12-02 words about concepts) and with Q7's
+  two documents sharing a name; both sides are put in Q7 and Q8.
+- Q21 is answered by the coordinator's reading of "principled even if
+  sometimes inconvenient", to confirm: one relation as trigger, further
+  conditions in the body, a circumstance of several conditions named as
+  a concept.
+- On channels the coordinator recommends, to confirm: `(s :r! v)` alone
+  is the loopback, and a send for an outside consumer is
+  `(s :r! v :in channel:view)`; one channel with host-side filters is a
+  later option outside this topic. Checked: resolve accepts a constant
+  `channel:<name>` layer on a fact (`phase/resolve.rs`, `placed`, lines
+  590 to 606), and a stack lands such a write on the channel's outside
+  end; no notation test writes one, and whether a subjectless send keeps
+  its `:in` through the prelude's `:send` rules was not checked.
+
+**Decided.** Nothing by the topic; the status stays Deciding. Q21 is
+answered pending confirmation. Open and now first after Q18's remaining
+part and Q22: Q8, add or replace by an effect's full name.
 
