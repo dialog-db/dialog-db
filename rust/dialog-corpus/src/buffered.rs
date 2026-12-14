@@ -1495,7 +1495,7 @@ mod tests {
     /// application's to forge. Nothing of a refused batch is written.
     #[dialog_common::test]
     async fn it_admits_only_a_rules_storage_under_dialog_rule_from_an_application() -> Result<()> {
-        use crate::tree::reserved;
+        use crate::tree::is_reserved;
         let store = store();
         let fact = |the: &str| -> Result<crate::Fact> {
             Ok(crate::Fact {
@@ -1529,7 +1529,7 @@ mod tests {
             "dialog.rule/induces",
             "dialog.rule/on",
         ] {
-            assert!(!reserved(the), "{the}");
+            assert!(!is_reserved(the), "{the}");
             assert!(apply(the).await?.changed(), "{the} is admitted");
         }
         for the in [
@@ -1540,7 +1540,7 @@ mod tests {
             "dialog.rule/set-aside",
             "dialog.rulex/source",
         ] {
-            assert!(reserved(the), "{the}");
+            assert!(is_reserved(the), "{the}");
             let refused = apply(the)
                 .await
                 .map_err(|error| error.downcast::<DialogCorpusError>());

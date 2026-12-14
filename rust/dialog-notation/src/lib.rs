@@ -569,7 +569,7 @@ pub enum Error {
     /// A write of an attribute under `dialog.` that Dialog-DB keeps for
     /// itself and refuses to commit, the attribute given: asserted or
     /// retracted, at the top level or in an `induce`'s head. Which ones
-    /// is the engine's own predicate, `dialog_corpus::tree::reserved`, so
+    /// is the engine's own predicate, `dialog_corpus::tree::is_reserved`, so
     /// what the check accepts the commit takes. A claim over one, and a
     /// read of it, are taken.
     #[error(

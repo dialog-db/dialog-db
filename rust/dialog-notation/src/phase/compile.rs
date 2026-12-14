@@ -130,7 +130,12 @@ pub(crate) fn compile_with(
 /// A variable is produced by a fact read in any place but its layer (its
 /// subject, its value, a field), by a formula or a resolver whose inputs
 /// are all produced, and by an equality one side of which is produced or
-/// constant. Nothing else produces one: a read's own `:in`, a starred
+/// constant. A read is checked against what the other premises produce:
+/// it never binds its own layer, whether it names the layer as its own
+/// value, `(?t :todo/route ?layer :in ?layer)`, or through an equality
+/// leading back to itself, `(?t :todo/route ?r :in ?layer) (?r = ?layer)`.
+/// Nothing else produces one: a value read `(option …)`, which may be
+/// absent; a read's own `:in`, a starred
 /// read's included, ranges over every layer holding a match; a type
 /// premise, an order or inequality, and an equality between two free
 /// variables only check; a premise that must not hold binds nothing; and
@@ -158,51 +163,67 @@ fn one_layer(
         }
         _ => None,
     };
-    // What a fact read produces: every variable it names, but its layer.
-    let mut produced: BTreeSet<String> = BTreeSet::new();
-    for premise in &definition.when {
-        if let Premise::Fact(fact) = premise {
-            produced.extend(variables(
+    // What a fact read produces: every variable it names but its layer
+    // and what it reads as `(option …)`, which may be absent.
+    let reads: Vec<BTreeSet<String>> = definition
+        .when
+        .iter()
+        .map(|premise| match premise {
+            Premise::Fact(fact) => variables(
                 &Fact {
                     layer: Syntax::Blank,
+                    is: required(&fact.is),
                     ..(**fact).clone()
                 }
                 .form(),
-            ));
-        }
-    }
-    // Then what formulas, resolvers and equalities produce from it, until
-    // nothing more is.
-    loop {
-        let before = produced.len();
-        for premise in &definition.when {
-            match premise {
-                Premise::Formula { input, output, .. }
-                | Premise::Resolver { input, output, .. }
-                    if variables(input).is_subset(&produced) =>
-                {
-                    produced.extend(variables(output));
-                }
-                Premise::Constraint { left, name, right } if name == "=" => {
-                    let (left, right) = (variables(left), variables(right));
-                    if left.is_subset(&produced) || right.is_subset(&produced) {
-                        produced.extend(left);
-                        produced.extend(right);
+            ),
+            _ => BTreeSet::new(),
+        })
+        .collect();
+    // What the premises but the one at `skipped` produce: what their fact
+    // reads produce, then what formulas, resolvers and equalities produce
+    // from it, until nothing more is. A read is checked against what the
+    // others produce, so it never binds its own layer, directly or through
+    // an equality leading back to itself.
+    let produced_without = |skipped: usize| {
+        let mut produced: BTreeSet<String> = reads
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| *at != skipped)
+            .flat_map(|(_, read)| read.iter().cloned())
+            .collect();
+        loop {
+            let before = produced.len();
+            for premise in &definition.when {
+                match premise {
+                    Premise::Formula { input, output, .. }
+                    | Premise::Resolver { input, output, .. }
+                        if variables(input).is_subset(&produced) =>
+                    {
+                        produced.extend(variables(output));
                     }
+                    Premise::Constraint { left, name, right } if name == "=" => {
+                        let (left, right) = (variables(left), variables(right));
+                        if left.is_subset(&produced) || right.is_subset(&produced) {
+                            produced.extend(left);
+                            produced.extend(right);
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
+            }
+            if produced.len() == before {
+                break;
             }
         }
-        if produced.len() == before {
-            break;
-        }
-    }
-    for premise in &definition.when {
+        produced
+    };
+    for (at, premise) in definition.when.iter().enumerate() {
         let Premise::Fact(fact) = premise else {
             continue;
         };
         if let Some((layer, relation)) = read_in(fact)
-            && !produced.contains(&layer)
+            && !produced_without(at).contains(&layer)
         {
             return Err(Error::EveryLayer(relation, layer));
         }
@@ -233,7 +254,7 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
             The::Entry { domain, .. } => format!("{domain}/_"),
             The::Variable(_) => continue,
         };
-        if dialog_corpus::tree::reserved(&attribute) {
+        if dialog_corpus::tree::is_reserved(&attribute) {
             return Err(Error::DialogOwned(attribute));
         }
     }
@@ -269,6 +290,24 @@ fn unforged(definition: &Definition) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+/// `is`, a fact read's value, with each part read as `(option …)` blanked:
+/// what the read binds whenever it matches. A record's members are
+/// looked at one by one.
+fn required(is: &Syntax) -> Syntax {
+    if super::option(is).is_some() {
+        return Syntax::Blank;
+    }
+    match is {
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (key.clone(), required(value)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 /// Refuse a deduction of a relation holding one value a subject whose

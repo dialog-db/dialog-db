@@ -1669,7 +1669,9 @@ const RULE_STORAGE: [&str; 6] = [
 /// [`Application`](WriteScope::Application) write of one is refused with
 /// [`DialogCorpusError::ReservedRelation`], so such facts cannot be
 /// corrupted through the ordinary write path. A checker that refuses a
-/// write before it reaches a commit asks this, so the two cannot part.
+/// write before it reaches a commit asks this, so the two cannot part,
+/// and a rule's head is refused or set aside for what a commit refuses,
+/// by this same test.
 ///
 /// Carved out of it, whose integrity is semantic rather than positional:
 ///
@@ -1695,7 +1697,7 @@ const RULE_STORAGE: [&str; 6] = [
 ///   which the page's own reader writes for the tab it shows and a page's
 ///   query reads (`(?site :site/param {:todo ?todo})`): it says which page
 ///   is shown, and claims nothing else.
-pub fn reserved(the: &str) -> bool {
+pub fn is_reserved(the: &str) -> bool {
     the.starts_with("dialog.")
         && !RULE_STORAGE.contains(&the)
         && !the.starts_with("dialog.concept/")
@@ -1858,10 +1860,10 @@ where
     tokio::pin!(instructions);
     while let Some(instruction) = instructions.next().await {
         // The `dialog.` namespace is reserved for machinery: see
-        // [`reserved`] for what of it an application may write.
+        // [`is_reserved`] for what of it an application may write.
         if scope == WriteScope::Application {
             let (Instruction::Assert(fact, _) | Instruction::Retract(fact)) = &instruction;
-            if reserved(fact.the.as_str()) {
+            if is_reserved(fact.the.as_str()) {
                 return Err(DialogCorpusError::ReservedRelation(fact.the.to_string()));
             }
         }

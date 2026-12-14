@@ -1057,7 +1057,7 @@ fn writes_reserved(form: &Syntax) -> Option<Result<Error, Error>> {
 /// Whether Dialog-DB refuses to commit a write of `attribute` from an
 /// application: the engine's own predicate, so the two cannot part.
 fn writes_into_dialog(attribute: &str) -> bool {
-    dialog_corpus::tree::reserved(attribute)
+    dialog_corpus::tree::is_reserved(attribute)
 }
 
 /// [`compile`], with no check of what `form` names and its refusals as

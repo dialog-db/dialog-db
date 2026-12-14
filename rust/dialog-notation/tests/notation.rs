@@ -4550,7 +4550,7 @@ async fn it_succeeds_the_newest_claim_through_a_cardinality_one_field() -> Resul
 /// directions: each attribute is claimed and written once through the
 /// notation and once as a fact committed past it, and the two refuse
 /// alike. The notation asks the engine's own predicate
-/// (`dialog_corpus::tree::reserved`), so what its check accepts the
+/// (`dialog_corpus::tree::is_reserved`), so what its check accepts the
 /// commit takes: `dialog.meta/x` was accepted at the check and refused
 /// at the commit before. Under `dialog.rule/` only what a rule is stored
 /// as is written; `dialog.rule/x` and a report such as
