@@ -378,6 +378,19 @@ State: built on `feat/layered-todo-m1` (NI §3 table;
 `election.rs` `an_unstarred_claim_read_bare_elects_one_value_across_layers`);
 `:in (max ?layer)` is refused `Error::Unbuilt`.
 
+**R39.** Nothing an application or a rule writes may name a `dialog.`
+relation: it is refused at the check, at rule install and at the commit.
+Layers, their pointers and rule storage live under `dialog.` and are
+written by the system only, so a rule cannot move a layer's pointer.
+Source: 2026-12-14, "Layers should be written under dialog. prefixed
+domain which should be rejected even at compile time by everything hence
+rules should not be able to move pointers".
+State: not built. `is_reserved` (`rust/dialog-corpus/src/tree.rs`) exempts
+`dialog.branch/tree` and `dialog.branch/revision` and admits other
+`dialog.*` names; a review showed a rule deriving a pointer fails a stack's
+commit and, on a bare branch, leaves a stack that cannot open. A peer can
+still sync such data, so the read side tolerates it (R2).
+
 ### Rendering and subscriptions
 
 **R29.** Views are maintained incrementally: a change sends the edits of
