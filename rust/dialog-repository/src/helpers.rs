@@ -844,6 +844,114 @@ where
     }
 }
 
+/// A [`Provider`] wrapper whose storage fails to answer the read of one
+/// tree node: forwards every effect to the env it wraps, except a read
+/// of the node a test names ([`fail`](Self::fail)), which fails as a
+/// backend that could not be read, however the read is asked (through
+/// the remote or of the local archive alone).
+///
+/// This is how a test tells a store that failed from a block that is
+/// not held: the first must fail the operation that read it, where the
+/// second is a claim passed over or a layer set aside.
+///
+/// Clones share the node and the count.
+pub struct Failing<P> {
+    inner: P,
+    node: Arc<Mutex<Option<Blake3Hash>>>,
+    failed: Arc<AtomicU64>,
+}
+
+impl<P: fmt::Debug> fmt::Debug for Failing<P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Failing")
+            .field("inner", &self.inner)
+            .field("failed", &self.failed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<P: Clone> Clone for Failing<P> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            node: Arc::clone(&self.node),
+            failed: Arc::clone(&self.failed),
+        }
+    }
+}
+
+impl<P> Failing<P> {
+    /// Wrap `inner`, failing nothing: every read is answered as the
+    /// wrapped env answers it.
+    pub fn new(inner: P) -> Self {
+        Self {
+            inner,
+            node: Arc::new(Mutex::new(None)),
+            failed: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// The env this one wraps.
+    pub fn inner(&self) -> &P {
+        &self.inner
+    }
+
+    /// Fail every read of the tree node `node` from now.
+    pub fn fail(&self, node: Blake3Hash) {
+        *self.node.lock() = Some(node);
+    }
+
+    /// Answer every read again.
+    pub fn heal(&self) {
+        *self.node.lock() = None;
+    }
+
+    /// How many reads have been failed.
+    pub fn failed(&self) -> u64 {
+        self.failed.load(Ordering::SeqCst)
+    }
+}
+
+impl<P: dialog_common::Holds> dialog_common::Holds for Failing<P> {
+    fn held(&self, key: &str) -> Option<dialog_common::Held> {
+        self.inner.held(key)
+    }
+
+    fn hold(&self, key: String, handle: dialog_common::Held) {
+        self.inner.hold(key, handle)
+    }
+
+    fn held_or(&self, key: &str, make: &dyn Fn() -> dialog_common::Held) -> dialog_common::Held {
+        self.inner.held_or(key, make)
+    }
+}
+
+impl<C, P> Provider<C> for Failing<P>
+where
+    C: Command + 'static,
+    C::Input: ConditionalSend + 'static,
+    C::Output: ConditionalSend + 'static,
+    P: Provider<C> + ConditionalSync,
+{
+    fn execute(&self, input: C::Input) -> Resume<'_, C::Output> {
+        let fails = (&input as &dyn Any)
+            .downcast_ref::<nodes::Read<CorpusNode>>()
+            .is_some_and(|read| self.node.lock().as_ref() == Some(&read.name));
+        if fails {
+            let failure: Result<Option<CorpusNode>, DialogSearchTreeError> =
+                Err(DialogSearchTreeError::Storage(
+                    dialog_storage::DialogStorageError::Storage("the disk failed".into()),
+                ));
+            let failure: Box<dyn Any> = Box::new(failure);
+            if let Ok(output) = failure.downcast::<C::Output>() {
+                self.failed.fetch_add(1, Ordering::SeqCst);
+                return Resume::now(*output);
+            }
+        }
+        self.inner.execute(input)
+    }
+}
+
 /// The tree nodes of `subject`'s index that `roots` reach, by digest: each
 /// root, and every node an index node among them links to, down to the
 /// leaves. A root the archive does not hold is counted and not descended.

@@ -433,11 +433,24 @@ async fn prepare_downloaded<'a, Env: PullEnv>(
 /// claims, says the tree's blocks are not held where the pull reads them
 /// (not found, or not the blocks they are named by), rather than that a
 /// read could not be made now: a storage that failed to answer, or an
-/// access refused.
+/// access refused. Every download mode is told alike: a walk of the
+/// tree's ranges fails with the tree's own error, and a snapshot of the
+/// whole tree with the snapshot's, which names the block or the blob
+/// the upstream does not hold.
 fn unheld(error: &DownloadError) -> bool {
+    use crate::stack::durable::unreadable_content;
     let tree = match error {
         DownloadError::Tree(tree) => tree,
-        DownloadError::Snapshot(SnapshotError::BlockDigestMismatch { .. }) => return true,
+        DownloadError::Snapshot(snapshot) => match snapshot {
+            SnapshotError::BlockDigestMismatch { .. }
+            | SnapshotError::BlobDigestMismatch { .. }
+            | SnapshotError::MissingBlock { .. }
+            | SnapshotError::MissingBlob { .. }
+            | SnapshotError::InvalidSpillReference(_) => return true,
+            SnapshotError::Tree(tree) => tree,
+            SnapshotError::Fact(fact) => return unreadable_content(fact),
+            _ => return false,
+        },
         _ => return false,
     };
     !tree.unavailable()

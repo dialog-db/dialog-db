@@ -26,9 +26,9 @@ use super::{Line, Machinery, Transaction, TransactionCommit, carry_footprint, ma
 use crate::Channel;
 use crate::Ephemeral;
 use crate::placement::{
-    Observed, Pointer, Recorded, Scheme, channel_layer, discovered, is_channel, is_discovery,
-    is_session, memory_layer, refuse_layered_declarations, refuse_unbuildable_layers,
-    session_layer, take_dispatched, writes_pointer,
+    Observed, Recorded, Scheme, channel_layer, discovered, is_channel, is_discovery, is_session,
+    memory_layer, refuse_layered_declarations, refuse_unbuildable_layers, session_layer,
+    take_dispatched, writes_pointer,
 };
 use crate::repository::archive::erased;
 use crate::repository::branch::asset::store_assets;
@@ -37,7 +37,7 @@ use crate::repository::branch::session::{Composite, Erased, QueryEnv, shared_met
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
 use crate::repository::source::{Caches, Live, View};
 use crate::rules::error::{Held, refuse_invalid_rules, set_aside_report};
-use crate::stack::durable::{Durables, Pinned, merge_claims};
+use crate::stack::durable::{Durables, Left, Pinned, Pointed, Stood, merge_claims, point};
 use crate::stack::layout::{Layout, Written, declared_in};
 use crate::stack::registry::Registry;
 use crate::{
@@ -154,7 +154,7 @@ pub struct TransactionBatch {
     /// pointer the chain wrote itself names (`None`: pointed nowhere),
     /// which the chain's primary commit points at. Nothing publishes
     /// them: the primary's publish is the layers' too.
-    durables: Vec<(Entity, Option<Revision>)>,
+    durables: Vec<Stood>,
     /// The stack's durable layers and where the chain read them from:
     /// once the publish has won, the layers stand where the chain left
     /// them. `None` for a chain committed on the branch alone.
@@ -438,9 +438,9 @@ impl BatchPublish {
         // block set nothing names.
         let settle = |tip: &Revision| {
             if let Some((state, mut pinned)) = pinned {
-                for (layer, revision) in durables {
-                    if let Some(at) = state.layers().iter().position(|held| *held == layer) {
-                        pinned.settle(at, revision);
+                for stood in durables {
+                    if let Some(at) = state.layers().iter().position(|held| *held == stood.layer) {
+                        pinned.settle(at, stood);
                     }
                 }
                 pinned.at = Some(tip.tree.clone());
@@ -1277,7 +1277,7 @@ pub(super) async fn mint_link<Env>(
     canonicalize: bool,
     amend: Option<Amended>,
     stack: Option<StackContext>,
-    staged: Vec<(Entity, Option<Revision>)>,
+    staged: Vec<Stood>,
     env: &Env,
 ) -> Result<Link, CommitError>
 where
@@ -1589,10 +1589,12 @@ where
     .perform(env, line)
     .await?;
     if let Outcome::Minted(minted) = &outcome {
-        for durable in repointed {
-            let revision = Box::pin(durable.pointed_by(&minted.revision.tree, env)).await?;
-            durables.retain(|(layer, _)| *layer != durable.layer);
-            durables.push((durable.layer.clone(), revision));
+        if let Some(stack) = &stack {
+            for durable in repointed {
+                let claims = Box::pin(durable.claims_in(&minted.revision.tree, env)).await?;
+                durables.retain(|stood| stood.layer != durable.layer);
+                durables.push(Stood::read(&stack.state, durable.layer.clone(), claims));
+            }
         }
         if !touches {
             carry_footprint(&rule_cache, previous.as_ref(), &minted.revision);
@@ -1699,7 +1701,7 @@ pub(super) type Link = (
     Outcome,
     Changes,
     Vec<Vec<(Entity, Changes)>>,
-    Vec<(Entity, Option<Revision>)>,
+    Vec<Stood>,
     Changes,
     u32,
     Vec<Written>,
@@ -1716,24 +1718,33 @@ pub(super) type Link = (
 /// revisions, by layer, `staged` among them. Nothing is published: the
 /// primary's commit is what names them.
 ///
-/// A layer the primary holds more than one readable claim of
+/// A layer whose readable claims name more than one revision, or stand
+/// beside a claim this replica cannot read
 /// ([`DurableLayer::contested`]), and whose pointer this link does not
 /// already name, has its claims merged first ([`merge_claims`]), as a
-/// sync merges them, and the writes build on the merge; every claim is
-/// retracted beside the pointer to what they mint. Built on one claim,
-/// the next revision of this replica's line would claim every revision
-/// of the line up to its edition, its own write on another claim among
-/// them, which its tree does not hold, and the next merge would screen
-/// that write out as seen and removed.
+/// sync merges them, and the writes build on the merge: the greatest
+/// claim this replica can read, merged with every other it can. Every
+/// claim the merge descends from is retracted beside the pointer to what
+/// the writes mint. Built on one claim, the next revision of this
+/// replica's line would claim every revision of the line up to its
+/// edition, its own write on another claim among them, which its tree
+/// does not hold, and the next merge would screen that write out as seen
+/// and removed.
+///
+/// A claim this replica cannot read is never retracted and never
+/// superseded: the pointer is then written beside it ([`point`]), and
+/// the tree minted on a line named for the claims left beside
+/// ([`Durables::lineage`]), so whichever replica reads both merges them
+/// and keeps every write of each.
 async fn mint_durables<Env>(
     state: &Durables,
     durables: &[DurableLayer],
     ticks: &mut Vec<Vec<(Entity, Changes)>>,
     pointers: &mut Changes,
-    mut staged: Vec<(Entity, Option<Revision>)>,
+    mut staged: Vec<Stood>,
     operator: &Capability<Operator>,
     env: &Env,
-) -> Result<Vec<(Entity, Option<Revision>)>, CommitError>
+) -> Result<Vec<Stood>, CommitError>
 where
     Env: Provider<BlobSize>
         + Provider<BlobImport>
@@ -1774,18 +1785,54 @@ where
         let Some(durable) = durables.iter().find(|durable| durable.layer == layer) else {
             continue;
         };
-        let at = staged.iter().position(|(held, _)| *held == layer);
-        // A layer an earlier link of the chain minted for stands on that
-        // link's tree, whose pointer retracted every claim.
-        let mut merged = false;
+        let at = staged.iter().position(|stood| stood.layer == layer);
+        // The claims the pointer this link writes retracts, the readable
+        // claims it leaves beside, the line it mints on when any claim is
+        // left unmerged, and whether a merge moved the layer.
+        let mut retract: Vec<Pointed> = Vec::new();
+        let mut beside: Vec<Pointed> = Vec::new();
+        let mut apart = durable.apart.clone();
+        let mut moved = false;
         let base = match at {
-            Some(at) => staged.remove(at).1,
-            None if durable.contested.len() > 1 && !writes_pointer(pointers, &layer) => {
-                match Box::pin(merge_claims(state, &layer, &durable.contested, None, env)).await? {
-                    Some((retractions, revision)) => {
-                        pointers.merge(retractions);
-                        merged = true;
-                        Some(revision)
+            // A layer an earlier link of the chain minted for stands on
+            // that link's tree. Its pointer, written under `last`,
+            // retired every claim; written beside claims it left
+            // unmerged, it is retracted by name.
+            Some(at) => {
+                let stood = staged.remove(at);
+                apart = stood.apart;
+                beside = match stood.left {
+                    Left::Written(beside) => beside,
+                    Left::Read(claims) => claims
+                        .readable
+                        .into_iter()
+                        .skip(1)
+                        .map(|(claim, _)| claim)
+                        .collect(),
+                };
+                if apart.is_some()
+                    && let Some(revision) = &stood.revision
+                {
+                    retract.extend(Pointed::naming(&layer, revision));
+                }
+                stood.revision
+            }
+            None if !durable.contested.is_empty() && !writes_pointer(pointers, &layer) => {
+                let merging = merge_claims(
+                    state,
+                    &layer,
+                    &durable.contested,
+                    &durable.unread,
+                    None,
+                    env,
+                );
+                match Box::pin(merging).await? {
+                    Some(merged) => {
+                        retract = merged.retract;
+                        beside = merged.beside;
+                        apart = merged.apart;
+                        moved = merged.moved;
+                        Some(merged.revision)
                     }
                     None => durable.revision.clone(),
                 }
@@ -1801,30 +1848,28 @@ where
         ))
         .await?;
         drop(view);
-        let revision = match Box::pin(durable.mint(base.as_ref(), settled, env)).await? {
+        let lineage = apart.as_ref().unwrap_or(&durable.lineage);
+        let revision = match Box::pin(durable.mint(base.as_ref(), settled, lineage, env)).await? {
             Some(minted) => {
-                Pointer {
-                    layer: &layer,
-                    revision: &minted,
-                }
-                .assert(pointers);
+                point(pointers, &layer, &minted, &retract, apart.is_some());
                 minted
             }
             None => match base {
                 Some(base) => {
-                    if merged {
-                        Pointer {
-                            layer: &layer,
-                            revision: &base,
-                        }
-                        .assert(pointers);
+                    if moved {
+                        point(pointers, &layer, &base, &retract, apart.is_some());
                     }
                     base
                 }
                 None => continue,
             },
         };
-        staged.push((layer, Some(revision)));
+        staged.push(Stood {
+            layer,
+            revision: Some(revision),
+            apart,
+            left: Left::Written(beside),
+        });
     }
     Ok(staged)
 }

@@ -930,6 +930,8 @@ mod convergence_tests;
 
 #[cfg(test)]
 mod merge_history_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod separate_stores_tests;
 
 #[cfg(test)]
 mod variable_layer_tests;

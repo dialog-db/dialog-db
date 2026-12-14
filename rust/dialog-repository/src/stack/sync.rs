@@ -8,9 +8,8 @@ use dialog_effects::blob::{Import as BlobImport, Read as BlobRead};
 use dialog_effects::memory::Publish;
 use thiserror::Error;
 
-use crate::erased;
 use crate::repository::branch::resolve::resolve;
-use crate::stack::durable::{merge, pointed};
+use crate::stack::durable::merge;
 
 use crate::{
     CommitError, Download, PullEnv, PullError, PushError, RemoteSite, ResolveUpstreamsError, Stack,
@@ -85,7 +84,11 @@ impl Stack {
     /// replica, whatever order it syncs in, ends with the layer at one
     /// revision electing in each cell what the cardinality-one election
     /// picks of the claims written, and the primary is pointed at the
-    /// merged revision alone, as a dispatch through the stack. The push uploads the pointed trees before the primary's
+    /// merged revision alone, as a dispatch through the stack. Claims a
+    /// plain pull left standing are merged the same way, whether or not
+    /// this sync's pull brings anything. A claim this replica cannot
+    /// read is left as it is, and the merged pointer written beside it.
+    /// The push uploads the pointed trees before the primary's
     /// head, so a replica that pulls the head finds every tree it points
     /// at upstream.
     ///
@@ -135,21 +138,37 @@ impl SyncStack<'_> {
             .await?;
         }
         let mut merged = Changes::new();
-        if primary.revision() != head {
+        // Where the primary points the layers now. A layer its claims
+        // contest is merged whether or not this pull moved the primary:
+        // a plain pull, or a sync that failed after its pull, leaves the
+        // claims standing with nothing new to pull.
+        let after = if primary.revision() != head {
             // The pull moved the primary under the stack's subscriptions.
             stack.schedule_poll();
-        }
-        if let Some(pulled) = primary.revision()
-            && primary.revision() != head
-        {
-            let archive = durables.archive();
-            for (at, layer) in layers.iter().enumerate() {
-                let claims = pointed(&archive, &pulled.tree, layer, erased(env))
-                    .await
-                    .map_err(CommitError::from)?;
-                let ours = before.revisions.get(at).cloned().flatten();
-                merged.merge(Box::pin(merge(&durables, layer, &claims, ours.as_ref(), env)).await?);
+            durables.resolve(primary.revision().as_ref(), env).await?
+        } else {
+            // The claims were read again as the sync began, with the
+            // routes it resolved: a claim the stack could not fetch when
+            // it last read them, at this same head, may read now. The
+            // stack holds what this read found.
+            if durables.adopt(&before) {
+                stack.schedule_poll();
             }
+            before.clone()
+        };
+        for (at, layer) in layers.iter().enumerate() {
+            let claims = after
+                .contested
+                .get(at)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            if claims.is_empty() {
+                continue;
+            }
+            let unread = after.unread.get(at).map(Vec::as_slice).unwrap_or_default();
+            let ours = before.revisions.get(at).cloned().flatten();
+            let merging = merge(&durables, layer, claims, unread, ours.as_ref(), env);
+            merged.merge(Box::pin(merging).await?);
         }
         stack.repoint(env).await?;
         // One dispatch writes the merged pointers and records, in

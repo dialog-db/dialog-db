@@ -40,19 +40,19 @@ use dialog_storage::provider::storage::NativeSpace;
 
 use crate::helpers::arrive;
 use crate::placement::{branch_revision_attr, branch_tree_attr, tree_value};
-use crate::stack::durable::{elected, pointed};
+use crate::stack::durable::{Pointed, elected, pointed};
 use crate::{
     Branch, Download, LayerDeclaration, LayerType, Repository, RepositoryExt as _, Stack,
     TreeReference,
 };
 
-fn notes() -> Entity {
+pub(super) fn notes() -> Entity {
     "memory:notes".parse().unwrap()
 }
 
 /// `doc/note` of `doc:<id>` as `from <id>`, in `memory:notes`, asserted
 /// or retracted.
-fn noted(id: &str, asserted: bool) -> Changes {
+pub(super) fn noted(id: &str, asserted: bool) -> Changes {
     let statement = AttributeStatement {
         the: QueryRelation::from("doc/note".parse::<Relation>().unwrap()),
         of: format!("doc:{id}").parse().unwrap(),
@@ -71,7 +71,10 @@ fn noted(id: &str, asserted: bool) -> Changes {
 
 /// The notes a read of `memory:notes` through `stack` finds, by id,
 /// sorted.
-async fn read<S: PeerSpace>(stack: &Stack, operator: &Peer<S, Session>) -> Result<Vec<String>> {
+pub(super) async fn read<S: PeerSpace>(
+    stack: &Stack,
+    operator: &Peer<S, Session>,
+) -> Result<Vec<String>> {
     let query = AttributeQuery::from(
         Term::<QueryRelation>::from(QueryRelation::from("doc/note".parse::<Relation>().unwrap()))
             .of(Term::<Entity>::var("e"))
@@ -350,7 +353,7 @@ async fn it_keeps_a_replicas_own_write_its_merge_did_not_see() -> Result<()> {
 /// A session on a peer kept on the filesystem under `root`, whose key
 /// `seed` derives.
 #[cfg(not(target_arch = "wasm32"))]
-async fn seeded_on_the_filesystem(
+pub(super) async fn seeded_on_the_filesystem(
     seed: &Seed,
     root: &Path,
 ) -> Result<(Peer<NativeSpace, Session>, Peer<NativeSpace>)> {
@@ -541,7 +544,7 @@ async fn it_keeps_a_replicas_own_writes_when_it_writes_over_two_claims_on_the_fi
 
 /// A pointer of `memory:notes` at `tree`, naming a revision no tree
 /// holds: what a peer on another release, or a broken one, may sync.
-fn pointer_at_nothing(tree: &TreeReference) -> Changes {
+pub(super) fn pointer_at_nothing(tree: &TreeReference) -> Changes {
     let mut changes = Changes::new();
     changes.associate(
         branch_revision_attr(),
@@ -559,7 +562,7 @@ fn pointer_at_nothing(tree: &TreeReference) -> Changes {
 }
 
 /// The tree no replica holds a block of.
-fn nowhere() -> TreeReference {
+pub(super) fn nowhere() -> TreeReference {
     TreeReference::from([7u8; 32])
 }
 
@@ -747,7 +750,7 @@ fn heads_differ(replicas: &[Replica]) -> Vec<String> {
 
 /// A small generator of the choices a property run makes: splitmix64,
 /// so a seed replays the same steps on every target.
-struct Choices(u64);
+pub(super) struct Choices(pub(super) u64);
 
 impl Choices {
     fn next(&mut self) -> u64 {
@@ -758,7 +761,7 @@ impl Choices {
         mixed ^ (mixed >> 31)
     }
 
-    fn below(&mut self, bound: usize) -> usize {
+    pub(super) fn below(&mut self, bound: usize) -> usize {
         (self.next() % bound as u64) as usize
     }
 }
@@ -845,7 +848,7 @@ async fn property<S: PeerSpace>(
 
 /// `doc/title` of `doc:shared`, a single-valued cell, as `title <id>`,
 /// in `memory:notes`.
-fn titled(id: &str) -> Changes {
+pub(super) fn titled(id: &str) -> Changes {
     let statement = AttributeStatement {
         the: QueryRelation::from("doc/title".parse::<Relation>().unwrap()),
         of: "doc:shared".parse().unwrap(),
@@ -860,7 +863,10 @@ fn titled(id: &str) -> Changes {
 
 /// The titles a read of `doc:shared`'s single-valued `doc/title` in
 /// `memory:notes` through `stack` finds, sorted: one at most.
-async fn titles<S: PeerSpace>(stack: &Stack, operator: &Peer<S, Session>) -> Result<Vec<String>> {
+pub(super) async fn titles<S: PeerSpace>(
+    stack: &Stack,
+    operator: &Peer<S, Session>,
+) -> Result<Vec<String>> {
     let query = AttributeQuery::new(
         Term::from(QueryRelation::from(
             "doc/title".parse::<Relation>().unwrap(),
@@ -1047,6 +1053,25 @@ async fn wide_property<S: PeerSpace>(
                 replica.name
             ));
         }
+        // Once quiesced, one claim of the pointer stands and nothing is
+        // reported of the layer, live or opened afresh.
+        let claims = claims_of(replica, operator).await?;
+        if claims.len() != 1 {
+            failures.push(format!(
+                "{} holds {} claims of the pointer",
+                replica.name,
+                claims.len()
+            ));
+        }
+        for (stack, how) in [(&replica.stack, ""), (&cold, " opened afresh")] {
+            if !stack.set_aside().is_empty() {
+                failures.push(format!(
+                    "{}{how} reports {:?}",
+                    replica.name,
+                    reports(stack)
+                ));
+            }
+        }
     }
     failures.extend(heads_differ(&replicas));
     Ok(failures
@@ -1159,5 +1184,457 @@ async fn it_keeps_every_surviving_write_in_any_schedule_on_the_filesystem() -> R
         failures.extend(property(&seed, &operator, &profile).await?);
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+/// The claims `replica`'s primary holds of the layer's pointer.
+async fn claims_of<S: PeerSpace>(
+    replica: &Replica,
+    operator: &Peer<S, Session>,
+) -> Result<Vec<Pointed>> {
+    let head = replica.stack.primary().revision().expect("a head");
+    Ok(pointed(
+        &replica.stack.primary().archive(),
+        &head.tree,
+        &notes(),
+        crate::erased(operator),
+    )
+    .await?)
+}
+
+/// What `stack` reports of the layer.
+fn reports(stack: &Stack) -> Vec<String> {
+    stack
+        .set_aside()
+        .into_iter()
+        .filter(|aside| aside.layer == notes())
+        .map(|aside| aside.reason)
+        .collect()
+}
+
+/// Whether `claims` hold the claim at the tree no replica holds.
+fn holds_the_unreadable(claims: &[Pointed]) -> bool {
+    claims.iter().any(|claim| claim.tree == nowhere())
+}
+
+/// `a`'s primary holding its own claim of the layer beside one of `b`'s
+/// at a tree no replica holds, which `a` cannot read: `b`'s elected by
+/// `last` when `peer_elected`, `a`'s own otherwise. Answers the replicas
+/// and the notes `a` reads.
+async fn beside_an_unreadable_claim<S: PeerSpace>(
+    seed: &Seed,
+    operator: &Peer<S, Session>,
+    profile: &Peer<S>,
+    peer_elected: bool,
+) -> Result<(
+    Repository<dialog_credentials::SignerCredential>,
+    Vec<Replica>,
+    Vec<String>,
+)> {
+    let repository = repository(seed, operator, profile).await?;
+    let replicas = replicas(operator, &repository, 2).await?;
+    let [a, b] = &replicas[..] else {
+        unreachable!()
+    };
+    let own: &[&str] = if peer_elected {
+        a.write(operator, "a1").await?;
+        for id in ["b1", "b2", "b3", "b4"] {
+            b.write(operator, id).await?;
+        }
+        &["a1"]
+    } else {
+        &["a1", "a2", "a3", "a4", "a5", "a6"]
+    };
+    if !peer_elected {
+        for id in own {
+            a.write(operator, id).await?;
+        }
+    }
+    arrive(b.stack.primary(), operator, pointer_at_nothing(&nowhere())).await?;
+    b.stack.repoint(operator).await?;
+    b.deliver(operator).await?;
+    pull_primary(a, operator).await?;
+    let held = claims_of(a, operator).await?;
+    assert_eq!(held.len(), 2, "a holds its claim and b's: {held:?}");
+    assert_eq!(
+        elected(&held).map(|claim| claim.tree == nowhere()),
+        Some(peer_elected),
+        "which claim `last` elects"
+    );
+    let own = own.iter().map(|id| id.to_string()).collect();
+    Ok((repository, replicas, own))
+}
+
+/// A replica never retracts or supersedes a claim whose tree it has not
+/// read. `a` writes into the layer twice, its stack opened afresh
+/// between, while a claim of `b`'s it cannot read stands: each write
+/// lands on `a`'s own claim, `b`'s claim is still in `a`'s primary and
+/// still reported after each write and after the reopen, and a peer
+/// that pulls `a`'s primary still finds it.
+///
+/// Before, the pointer of `a`'s write was asserted under `last`, which
+/// superseded `b`'s claim: the claim was gone from `a`'s primary, the
+/// report of it with it, and what it named was lost to every replica
+/// that took `a`'s primary.
+async fn unreadable_claim_kept<S: PeerSpace>(
+    seed: &Seed,
+    operator: &Peer<S, Session>,
+    profile: &Peer<S>,
+    peer_elected: bool,
+) -> Result<()> {
+    let (repository, mut replicas, mut expected) =
+        beside_an_unreadable_claim(seed, operator, profile, peer_elected).await?;
+    let passed = |stack: &Stack| {
+        let reports = reports(stack);
+        assert!(
+            matches!(&reports[..], [reason] if reason.contains("passed over")),
+            "elected {peer_elected}: {reports:?}"
+        );
+    };
+    passed(&replicas[0].stack);
+    assert_eq!(replicas[0].read(operator).await?, expected);
+
+    replicas[0].write(operator, "w1").await?;
+    expected.push("w1".into());
+    let held = claims_of(&replicas[0], operator).await?;
+    assert!(
+        holds_the_unreadable(&held),
+        "elected {peer_elected}: a write retracted the claim it could not read: {held:?}"
+    );
+    assert_eq!(held.len(), 2, "a's earlier claim is retracted: {held:?}");
+    passed(&replicas[0].stack);
+    assert_eq!(replicas[0].read(operator).await?, expected);
+
+    let branch = repository.branch("a").open().perform(operator).await?;
+    replicas[0].stack = branch.stack().perform(operator).await?;
+    passed(&replicas[0].stack);
+    assert_eq!(replicas[0].read(operator).await?, expected);
+
+    replicas[0].write(operator, "w2").await?;
+    expected.push("w2".into());
+    let held = claims_of(&replicas[0], operator).await?;
+    assert!(
+        holds_the_unreadable(&held),
+        "elected {peer_elected}: a second write retracted the claim: {held:?}"
+    );
+    assert_eq!(held.len(), 2, "{held:?}");
+    passed(&replicas[0].stack);
+    assert_eq!(replicas[0].read(operator).await?, expected);
+
+    // A sync that can merge nothing leaves the claim too.
+    replicas[0].sync(operator).await?;
+    assert!(holds_the_unreadable(
+        &claims_of(&replicas[0], operator).await?
+    ));
+    passed(&replicas[0].stack);
+    assert_eq!(replicas[0].read(operator).await?, expected);
+
+    // The peer that takes `a`'s primary still holds the claim: whichever
+    // replica can read it merges it.
+    replicas[0].deliver(operator).await?;
+    replicas[1].sync(operator).await?;
+    assert!(holds_the_unreadable(
+        &claims_of(&replicas[1], operator).await?
+    ));
+    assert_eq!(replicas[1].read(operator).await?, expected);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_keeps_a_claim_it_cannot_read_through_its_own_writes() -> Result<()> {
+    for (value, peer_elected) in [(42, true), (43, false)] {
+        let seed = Seed::new(value);
+        let _entropy = seed.entropy();
+        let (operator, profile) = seed.session_with_peer().await;
+        unreadable_claim_kept(&seed, &operator, &profile, peer_elected).await?;
+    }
+    Ok(())
+}
+
+/// [`it_keeps_a_claim_it_cannot_read_through_its_own_writes`] on the
+/// filesystem provider. Native only: the filesystem provider is the
+/// native one; in the browser the volatile run pins the same schedule.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_a_claim_it_cannot_read_through_its_own_writes_on_the_filesystem() -> Result<()> {
+    for (value, peer_elected) in [(42, true), (43, false)] {
+        let seed = Seed::new(value);
+        let _entropy = seed.entropy();
+        let root = tempfile::tempdir()?;
+        let (operator, profile) = seeded_on_the_filesystem(&seed, root.path()).await?;
+        unreadable_claim_kept(&seed, &operator, &profile, peer_elected).await?;
+    }
+    Ok(())
+}
+
+/// Make the remote `replica` would fetch a block it does not hold from
+/// unreachable, as for a replica that is offline.
+async fn lose_the_remote<S: PeerSpace>(
+    replica: &Replica,
+    operator: &Peer<S, Session>,
+) -> Result<()> {
+    use crate::{Resolved, Route, Tracking};
+    let tracking = replica.stack.primary().tracking();
+    let mut lost: Tracking = tracking.content().unwrap_or_default();
+    lost.resolved = Some(Resolved {
+        at: None,
+        pulls: vec![Route::Unreachable {
+            target: Entity::new()?,
+            reason: "offline".into(),
+        }],
+        pushes: vec![],
+    });
+    tracking.checkpoint().publish(lost, operator).await?;
+    Ok(())
+}
+
+/// An offline replica holding a peer's claim at a tree it does not hold
+/// opens its stack, reads and writes. The remote a missing block would
+/// be fetched from is unreachable, so the read of the claim cannot be
+/// made; asked of the local archive alone it answers that the tree is
+/// not held, so the claim is passed over and reported for this resolve,
+/// the layer reads `a`'s own notes from the greatest claim that reads,
+/// and a write lands beside the claim. Opening wrote nothing.
+///
+/// Before, the read that could not be made failed the resolve: the
+/// stack did not open ("block ... is not in the local archive and the
+/// tracked remote ... is unavailable: offline"), and no write landed.
+async fn offline_open<S: PeerSpace>(
+    seed: &Seed,
+    operator: &Peer<S, Session>,
+    profile: &Peer<S>,
+    peer_elected: bool,
+) -> Result<()> {
+    let (repository, replicas, mut expected) =
+        beside_an_unreadable_claim(seed, operator, profile, peer_elected).await?;
+    lose_the_remote(&replicas[0], operator).await?;
+    let branch = repository.branch("a").open().perform(operator).await?;
+    let head = branch.revision();
+    let stack = branch
+        .stack()
+        .perform(operator)
+        .await
+        .map_err(|error| anyhow!("elected {peer_elected}: the stack opens offline: {error}"))?;
+    let reported = reports(&stack);
+    assert!(
+        matches!(&reported[..], [reason] if reason.contains("passed over")
+            && reason.contains("could not be fetched now")),
+        "elected {peer_elected}: {reported:?}"
+    );
+    assert_eq!(read(&stack, operator).await?, expected);
+    assert_eq!(
+        branch.revision(),
+        head,
+        "passing a claim over writes nothing"
+    );
+    stack
+        .transaction()
+        .assert(noted("offline", true))
+        .commit()
+        .publish()
+        .perform(operator)
+        .await
+        .map_err(|error| anyhow!("elected {peer_elected}: an offline write: {error}"))?;
+    expected.push("offline".into());
+    expected.sort();
+    assert_eq!(read(&stack, operator).await?, expected);
+    let head = stack.primary().revision().expect("a head");
+    let held = pointed(
+        &stack.primary().archive(),
+        &head.tree,
+        &notes(),
+        crate::erased(operator),
+    )
+    .await?;
+    assert!(holds_the_unreadable(&held), "{held:?}");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_opens_offline_passing_over_a_claim_it_cannot_fetch() -> Result<()> {
+    for (value, peer_elected) in [(45, true), (46, false)] {
+        let seed = Seed::new(value);
+        let _entropy = seed.entropy();
+        let (operator, profile) = seed.session_with_peer().await;
+        offline_open(&seed, &operator, &profile, peer_elected).await?;
+    }
+    Ok(())
+}
+
+/// [`it_opens_offline_passing_over_a_claim_it_cannot_fetch`] on the
+/// filesystem provider. Native only: the filesystem provider is the
+/// native one; in the browser the volatile run pins the same schedule.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_opens_offline_passing_over_a_claim_it_cannot_fetch_on_the_filesystem() -> Result<()> {
+    for (value, peer_elected) in [(45, true), (46, false)] {
+        let seed = Seed::new(value);
+        let _entropy = seed.entropy();
+        let root = tempfile::tempdir()?;
+        let (operator, profile) = seeded_on_the_filesystem(&seed, root.path()).await?;
+        offline_open(&seed, &operator, &profile, peer_elected).await?;
+    }
+    Ok(())
+}
+
+/// A failure of this replica's own storage is not a claim it cannot
+/// read. The same replica, holding the same two claims, reads through a
+/// store that fails to answer the read of the root the peer's claim
+/// names, asked through the remote or of the local archive alone: the
+/// stack does not open, with the storage's own error, nothing is set
+/// aside in place of the failure, and nothing is written. The stack
+/// `a` already holds refuses nothing it did before, and once the store
+/// answers again the stack opens and passes the claim over.
+async fn local_failure_fails<S: PeerSpace>(
+    seed: &Seed,
+    operator: &Peer<S, Session>,
+    profile: &Peer<S>,
+    peer_elected: bool,
+) -> Result<()> {
+    use crate::CommitError;
+    use crate::helpers::Failing;
+    use dialog_common::Blake3Hash;
+    use dialog_corpus::DialogCorpusError;
+    let (repository, _replicas, expected) =
+        beside_an_unreadable_claim(seed, operator, profile, peer_elected).await?;
+    let failing = Failing::new(operator.clone());
+    failing.fail(Blake3Hash::from(*nowhere().hash()));
+    let branch = repository.branch("a").open().perform(&failing).await?;
+    let head = branch.revision();
+    let opened = branch.stack().perform(&failing).await;
+    assert!(
+        matches!(
+            &opened,
+            Err(CommitError::Fact(DialogCorpusError::Storage(reason)))
+                if reason.contains("the disk failed")
+        ),
+        "elected {peer_elected}: {:?}",
+        opened
+            .as_ref()
+            .map(|_| "opened")
+            .map_err(|error| format!("{error:?}"))
+    );
+    assert!(failing.failed() >= 2, "the read was asked again locally");
+    assert_eq!(branch.revision(), head, "a failed open writes nothing");
+
+    failing.heal();
+    let stack = branch.stack().perform(&failing).await?;
+    assert!(
+        matches!(&reports(&stack)[..], [reason] if reason.contains("passed over")),
+        "{:?}",
+        reports(&stack)
+    );
+    assert_eq!(read(&stack, operator).await?, expected);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_fails_to_open_when_its_own_storage_fails_under_a_claim() -> Result<()> {
+    for (value, peer_elected) in [(48, true), (49, false)] {
+        let seed = Seed::new(value);
+        let _entropy = seed.entropy();
+        let (operator, profile) = seed.session_with_peer().await;
+        local_failure_fails(&seed, &operator, &profile, peer_elected).await?;
+    }
+    Ok(())
+}
+
+/// [`it_fails_to_open_when_its_own_storage_fails_under_a_claim`] on the
+/// filesystem provider. Native only: the filesystem provider is the
+/// native one; in the browser the volatile run pins the same schedule.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_fails_to_open_when_its_own_storage_fails_under_a_claim_on_the_filesystem() -> Result<()>
+{
+    for (value, peer_elected) in [(48, true), (49, false)] {
+        let seed = Seed::new(value);
+        let _entropy = seed.entropy();
+        let root = tempfile::tempdir()?;
+        let (operator, profile) = seeded_on_the_filesystem(&seed, root.path()).await?;
+        local_failure_fails(&seed, &operator, &profile, peer_elected).await?;
+    }
+    Ok(())
+}
+
+/// A layer a plain pull left contested is reported, and merged by the
+/// next sync whether or not that sync pulls anything. `a` and `b` each
+/// write; `a` pulls its primary alone, which leaves two readable claims:
+/// the layer answers from the elected one and the stack reports that the
+/// other waits on a merge. `a` then syncs, with nothing new to pull: the
+/// claims are merged, `a` reads every note, one claim stands and nothing
+/// is reported.
+///
+/// Before, a sync merged only when its pull moved the primary, so the
+/// two claims stood until some peer wrote again, `a` read one side
+/// alone, and nothing said so.
+async fn contested_layer_merged<S: PeerSpace>(
+    seed: &Seed,
+    operator: &Peer<S, Session>,
+    profile: &Peer<S>,
+) -> Result<()> {
+    let repository = repository(seed, operator, profile).await?;
+    let replicas = replicas(operator, &repository, 2).await?;
+    let [a, b] = &replicas[..] else {
+        unreachable!()
+    };
+    a.write(operator, "a1").await?;
+    for id in ["b1", "b2", "b3"] {
+        b.write(operator, id).await?;
+    }
+    b.deliver(operator).await?;
+    pull_primary(a, operator).await?;
+    assert_eq!(claims_of(a, operator).await?.len(), 2);
+    let reported = reports(&a.stack);
+    assert!(
+        matches!(&reported[..], [reason] if reason.contains("waiting on a merge")),
+        "seed {}: {reported:?}",
+        seed.value()
+    );
+    let branch = repository.branch("a").open().perform(operator).await?;
+    let cold = branch.stack().perform(operator).await?;
+    assert!(
+        matches!(&reports(&cold)[..], [reason] if reason.contains("waiting on a merge")),
+        "seed {}: opened afresh: {:?}",
+        seed.value(),
+        reports(&cold)
+    );
+
+    a.sync(operator).await?;
+    assert_eq!(
+        a.read(operator).await?,
+        vec!["a1", "b1", "b2", "b3"],
+        "seed {}",
+        seed.value()
+    );
+    assert_eq!(claims_of(a, operator).await?.len(), 1);
+    assert!(reports(&a.stack).is_empty(), "{:?}", reports(&a.stack));
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_merges_a_contested_layer_in_a_sync_that_pulls_nothing() -> Result<()> {
+    for value in 0..8 {
+        let seed = Seed::new(value);
+        let _entropy = seed.entropy();
+        let (operator, profile) = seed.session_with_peer().await;
+        contested_layer_merged(&seed, &operator, &profile).await?;
+    }
+    Ok(())
+}
+
+/// [`it_merges_a_contested_layer_in_a_sync_that_pulls_nothing`] on the
+/// filesystem provider. Native only: the filesystem provider is the
+/// native one; in the browser the volatile run pins the same schedule.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_merges_a_contested_layer_in_a_sync_that_pulls_nothing_on_the_filesystem() -> Result<()>
+{
+    for value in 0..8 {
+        let seed = Seed::new(value);
+        let _entropy = seed.entropy();
+        let root = tempfile::tempdir()?;
+        let (operator, profile) = seeded_on_the_filesystem(&seed, root.path()).await?;
+        contested_layer_merged(&seed, &operator, &profile).await?;
+    }
     Ok(())
 }
