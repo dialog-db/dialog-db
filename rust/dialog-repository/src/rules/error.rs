@@ -17,7 +17,10 @@ use std::error::Error;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::sync::LazyLock;
 
-use dialog_corpus::{Cardinality, Change, Changes, Entity, Relation, Selector, Update as _, Value};
+use dialog_corpus::tree::is_reserved;
+use dialog_corpus::{
+    Cardinality, Change, Changes, DialogCorpusError, Entity, Relation, Selector, Update as _, Value,
+};
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
 use dialog_query::session::Quarantine;
 use dialog_query::{DeductiveRule, InductiveRule, Term};
@@ -228,7 +231,63 @@ pub(crate) fn refuse_invalid_rules(written: &Staged, cache: &RuleCache) -> Resul
         });
     for (rule, body) in primary.chain(shares.collect::<Vec<_>>()) {
         refuse_body(rule.clone(), &body, cache)?;
-        refuse_layered_declaring(rule, &body, cache)?;
+        refuse_heads(rule, &body, cache)?;
+    }
+    Ok(())
+}
+
+/// Refuse a rule written by this commit whose head a commit would refuse
+/// whatever it binds: one declaring a layer into a constant layer
+/// ([`refuse_layered_declaring`]), or one writing a reserved attribute
+/// where every firing would be refused ([`refuse_reserved_heads`]).
+fn refuse_heads(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), CommitError> {
+    refuse_layered_declaring(rule.clone(), body, cache)?;
+    refuse_reserved_heads(rule, body, cache)
+}
+
+/// Refuse a rule written by this commit whose head writes, asserting or
+/// retracting, an attribute of the reserved `dialog.` namespace
+/// ([`dialog_corpus::tree::is_reserved`], the very test a commit refuses a
+/// write of one by, [`DialogCorpusError::ReservedRelation`]) into the
+/// primary or a durable layer, which mint what they take and refuse it:
+/// every firing would be refused, so the rule is, where its author can
+/// act. Only what the rule alone shows is refused: an attribute it names
+/// (a keyed collection's entry under a key the body binds is judged when
+/// the rule fires), into the primary, a head naming no layer or
+/// `memory:`, or into a constant `memory:<name>`. A head into a session
+/// layer or a channel takes the attribute as a commit's write there does,
+/// and one into a layer the body binds is judged when it fires, the firing
+/// set aside where it lands in the primary or a durable layer
+/// ([`set_aside_cell`]). Only a rule this replica writes is refused here.
+///
+/// [`DialogCorpusError::ReservedRelation`]: dialog_corpus::DialogCorpusError::ReservedRelation
+fn refuse_reserved_heads(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), CommitError> {
+    let Value::Bytes(bytes) = body else {
+        return Ok(());
+    };
+    let Ok(Hydrated::Inductive(inductive)) = cache.judged(&rule, bytes) else {
+        return Ok(());
+    };
+    for (_, write) in inductive.writes().iter() {
+        let Some(attribute) = write.the().attribute() else {
+            continue;
+        };
+        if !is_reserved(attribute.as_str()) {
+            continue;
+        }
+        let minted = match write.layer() {
+            None => true,
+            // A constant that names no layer takes no write.
+            Some(Term::Constant(Value::Entity(layer))) => {
+                is_layer(layer) && !is_session(layer) && !is_channel(layer)
+            }
+            Some(_) => false,
+        };
+        if minted {
+            return Err(CommitError::Fact(DialogCorpusError::ReservedRelation(
+                format!("{attribute}, written by the head of rule {rule}"),
+            )));
+        }
     }
     Ok(())
 }
@@ -242,7 +301,7 @@ pub(crate) fn refuse_invalid_rules(written: &Staged, cache: &RuleCache) -> Resul
 /// what is knowable from the rule alone: a head that names its layer by a
 /// variable the body binds is accepted, and a firing
 /// that lands the declaration outside the primary is set aside and
-/// reported ([`set_aside_derived`]); a head naming no layer, or the
+/// reported ([`set_aside_cell`]); a head naming no layer, or the
 /// primary, lands in the primary. Only a rule this replica writes is
 /// refused here: one that arrives already written is not refused.
 fn refuse_layered_declaring(
@@ -268,7 +327,7 @@ fn refuse_layered_declaring(
         // Only a constant layer is known from the rule alone: a layer the
         // body binds is known when the rule fires, and a
         // firing that lands outside the primary is set aside then
-        // ([`set_aside_derived`]).
+        // ([`set_aside_cell`]).
         let into = match write.attribute.constant_layer() {
             Some(layer) if layer == primary => continue,
             // A stack's own layer takes a discovery record, which opens
@@ -307,7 +366,7 @@ fn refuse_layered_declaring(
 
 /// The attribute a stack's `session:` answers, of a rule, why what its
 /// firing derived was set aside rather than written
-/// ([`set_aside_derived`]).
+/// ([`set_aside_cell`]).
 pub fn set_aside_attr() -> Relation {
     "dialog.rule/set-aside"
         .parse()
@@ -357,123 +416,122 @@ pub(crate) fn set_aside_report(aside: Vec<(Entity, String)>, session: &Ephemeral
     report
 }
 
-/// Set aside what one firing of `rule` derived, `derived`, where a commit
-/// would refuse it were it staged, and say why, one reason a thing a
-/// commit would refuse; and whether it was set aside. What a rule derives
-/// never fails the commit that fires it: the rule may be one a peer
-/// wrote, and data this replica did not write never makes its commits
-/// fail (`.claude/rules/design-principles.md`). A firing is set aside
-/// whole, so no part of what it derived lands without the rest, where it
-/// derives:
+/// Why a commit would refuse one cell a match of `rule` derived, were it
+/// staged: `None` when it would not. What a rule derives never fails the
+/// commit that fires it: the rule may be one a peer wrote, and data this
+/// replica did not write never makes its commits fail
+/// (`.claude/rules/design-principles.md`). So a match deriving a cell a
+/// commit would refuse is set aside whole, none of its cells landing
+/// without the rest, and the rule's other matches land
+/// ([`emit_matches`](crate::repository::branch::transaction::induce)).
 ///
-/// - a rule body under `dialog.rule/source` that is no rule here, or that
-///   declares a layer into a layer ([`refuse_layered_declaring`]): an
-///   inductive rule whose head writes `dialog.rule/source` would
-///   otherwise plant through a transaction staging only innocent facts
-///   what that transaction could not stage itself;
+/// The cell writes, asserting or (`retract`) retracting, `the` of `of`,
+/// `is`, into `layer` (`None` for the primary). A cell landing in a
+/// channel is that channel's data for its tick and is not judged here. A
+/// commit would refuse:
+///
+/// - a rule body under `dialog.rule/source`, into the primary or a layer,
+///   that is no rule here, that declares a layer into a layer
+///   ([`refuse_layered_declaring`]) or whose head writes a reserved
+///   attribute where it is minted ([`refuse_reserved_heads`]): an
+///   inductive rule whose head writes `dialog.rule/source` would otherwise
+///   plant through a transaction staging only innocent facts what that
+///   transaction could not stage itself;
 /// - a `dialog.layer/type` in the primary of a layer no stack can build
 ///   ([`crate::placement::declaration`]), or one in any other layer,
-///   which no stack reads ([`crate::placement::refuse_layered_declarations`]);
+///   which no stack reads, but a session layer's or channel's discovery
+///   record written through a stack into its own layer
+///   ([`crate::placement::refuse_layered_declarations`]); a branch alone
+///   or a snapshot opens no layer, and its session store refuses the
+///   record;
+/// - an attribute of the reserved `dialog.` namespace written into the
+///   primary or a durable layer, which mint what they take and refuse it
+///   ([`dialog_corpus::tree::is_reserved`]);
 /// - a write into a layer `held` does not hold (the primary always
 ///   held). Through a stack a session layer or a channel is created by
 ///   the write, so only a durable layer it does not name is set aside; a
 ///   branch alone creates none, and holds only the primary, its overlay
 ///   as `session:` and the loopback `channel:`, so a write into any other
-///   layer is set aside. `None` holds every layer, as a snapshot commit
-///   routes none.
-pub(crate) fn set_aside_derived(
+///   layer is set aside. `None` holds every layer.
+///
+/// Every test is a comparison of the cell's attribute or layer, so a
+/// match deriving nothing a commit refuses pays for no more.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn set_aside_cell(
     rule: &Entity,
-    derived: &mut Changes,
+    retract: bool,
+    of: &Entity,
+    the: &Relation,
+    is: &Value,
+    layer: Option<&Entity>,
     held: Option<Held<'_>>,
     cache: &RuleCache,
-) -> (Vec<String>, bool) {
-    let source = source();
-    let declares = crate::layer_type_attr();
-    let primary = crate::memory_layer();
-    let mut reasons = Vec::new();
-    for (of, the, change) in derived.iter() {
-        let Change::Assert(is, _) = change else {
-            continue;
-        };
-        let refused = if the == source {
-            refuse_body(of.clone(), is, cache)
-                .and_then(|()| refuse_layered_declaring(of.clone(), is, cache))
-        } else if *the == declares {
-            declaration(of, is).map(|_| ())
+) -> Option<String> {
+    let into = || match layer {
+        Some(layer) => layer.to_string(),
+        None => crate::MEMORY.to_string(),
+    };
+    if let (Some(layer), Some(held)) = (layer, held)
+        && !held.layers.contains(layer)
+        && !(held.creates && (is_session(layer) || is_channel(layer)))
+    {
+        let holder = if held.creates {
+            "this stack"
         } else {
-            Ok(())
+            "a branch with no stack"
         };
-        if let Err(error) = refused {
-            reasons.push(format!(
-                "rule {rule} derived {the} of {of}, and its firing was set aside: {error}"
-            ));
-        }
+        return Some(format!(
+            "rule {rule} derived {the} of {of} into {layer}, which {holder} does not hold, and \
+             that match was set aside"
+        ));
     }
-    for (layer, of, the, change) in derived.iter_in() {
-        // A body derived into a channel is the channel's data, as one
-        // written there is: no rule runs from it, so none is judged.
-        if let Change::Assert(is, _) = change
-            && the == source
-            && !is_channel(layer)
-            && let Err(error) = refuse_body(of.clone(), is, cache)
-                .and_then(|()| refuse_layered_declaring(of.clone(), is, cache))
-        {
-            reasons.push(format!(
-                "rule {rule} derived the rule body of {of} into {layer}, and its firing was set \
-                 aside: {error}"
-            ));
+    let refused = if the == source() {
+        match retract {
+            false => refuse_body(of.clone(), is, cache)
+                .and_then(|()| refuse_heads(of.clone(), is, cache))
+                .err(),
+            true => None,
         }
-    }
-    let shares = derived.take_shares();
-    for (layer, share) in &shares {
-        if *layer == primary {
-            continue;
+    } else if *the == crate::layer_type_attr() {
+        match layer {
+            None if !retract => declaration(of, is).err(),
+            None => None,
+            Some(layer) => {
+                let mut share = Changes::new();
+                match retract {
+                    true => share.dissociate(the.clone(), of.clone(), is.clone()),
+                    false => {
+                        share.associate(the.clone(), of.clone(), is.clone(), Cardinality::Many)
+                    }
+                }
+                refuse_layered_declarations(
+                    &[(layer.clone(), share)],
+                    held.is_none_or(|held| held.creates),
+                )
+                .err()
+            }
         }
-        let attribute = || {
-            share
-                .iter()
-                .next()
-                .map(|(_, the, _)| the.to_string())
-                .unwrap_or_default()
+    } else if is_reserved(the.as_str()) && layer.is_none_or(|layer| !is_session(layer)) {
+        Some(CommitError::Fact(DialogCorpusError::ReservedRelation(
+            the.to_string(),
+        )))
+    } else {
+        None
+    };
+    refused.map(|error| {
+        let what = match *the == crate::layer_type_attr() {
+            true => format!("a declaration of {of}"),
+            false => format!("{the} of {of}"),
         };
-        // Through a stack a session layer or a channel is created by
-        // the write that lands in it: only a durable layer the stack
-        // does not hold takes no write. A branch alone creates none.
-        if let Some(held) = held
-            && !held.layers.contains(layer)
-            && !(held.creates && (is_session(layer) || is_channel(layer)))
-        {
-            let holder = if held.creates {
-                "this stack"
-            } else {
-                "a branch with no stack"
-            };
-            reasons.push(format!(
-                "rule {rule} derived {} into {layer}, which {holder} does not hold, and its \
-                 firing was set aside",
-                attribute()
-            ));
-        } else if let Err(error) =
-            refuse_layered_declarations(&[(layer.clone(), share.clone())], held.is_some())
-        {
-            reasons.push(format!(
-                "rule {rule} derived a declaration into {layer}, and its firing was set aside: \
-                 {error}"
-            ));
-        }
-    }
-    if !reasons.is_empty() {
-        *derived = Changes::new();
-        return (reasons, true);
-    }
-    for (layer, share) in shares {
-        derived.merge(share.into_layer(layer));
-    }
-    (reasons, false)
+        format!(
+            "rule {rule} derived {what} into {}, and that match was set aside: {error}",
+            into()
+        )
+    })
 }
 
 /// The layers a commit's own writes land in, which what its rules derive
-/// is held to ([`set_aside_derived`]).
+/// is held to ([`set_aside_cell`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Held<'a> {
     /// The layers a write named for them lands in: through a stack, its
