@@ -619,18 +619,18 @@ the notation as agreed (R5 to R17) and nothing else.
 
 | # | Criterion | How it is checked | State |
 |---|---|---|---|
-| 1 | PR #1025 is green on its final head, every check | `gh pr checks 1025` | not yet: draft; at `a95944c17` three test jobs were pending when checked |
+| 1 | PR #1025 is green on its final head, every check | `gh pr checks 1025` | not yet: draft. `a95944c17` passed all 14 checks (2026-12-13) but holds the durable-layer merge data loss (handoff, S-H1) and none of the worker branches |
 | 2 | The worker branches are merged into it: `feat/m1-legacy-removal`, `feat/m1-port-a`, `feat/m1-port-b`, `feat/m1-view`, `feat/m1-keyed-read` (with its stack overflow fixed) | `git merge-base --is-ancestor` for each | none merged |
 | 3 | The NI interaction table runs through the rendered controls, volatile and filesystem, with the reopen row | `cargo test -p dialog-notation --test layered_todo` (`it_runs_the_interaction_table_on_a_volatile_stack`, `it_runs_the_interaction_table_and_reopens_on_a_filesystem_stack`) | tests present, not run here |
 | 4 | Legacy-spelling inventory at zero: rows L1 to L19 of the inventory have no hit; `src/prelude.clj` and the older walker deleted; the `fact` and `rule` rules and `(all …)` gone from `src/phase/prelude.clj` | the inventory's searches, copied into NI | not zero (R5) |
-| 5 | `(query …)` fails as `(frobnicate …)` does; a macro named `query` runs | `tests/query_word.rs` | on `feat/m1-legacy-removal` only |
-| 6 | Electors and aggregators work in heads and bodies, select included (R9) | `within.rs`, `election.rs` | partly; body work unpushed |
-| 7 | `view/html` is the view form, its head holding markup directly, checking markup and handlers at check time; plain `view` fails as unknown (R15 to R17) | `tests/display_macro.rs`, `tests/handlers.rs` | `view/html` on `feat/m1-view`; direct head not built |
+| 5 | `(query …)` fails as `(frobnicate …)` does; a macro named `query` runs | `tests/query_word.rs` | on `feat/m1-legacy-removal` only, not merged |
+| 6 | Electors and aggregators work in heads and bodies, select included (R9) | `within.rs`, `election.rs` | on `feat/m1-legacy-removal` at `8bf75dd29`, pushed; review fixes C33 items 3 to 5 remain; not re-reviewed |
+| 7 | `view/html` is the view form, its head holding markup directly, checking markup and handlers at check time; plain `view` fails as unknown (R15 to R17) | `tests/display_macro.rs`, `tests/handlers.rs` | on `feat/m1-view` at `ef704fbc8` with the direct head; two review rounds fixed, the fixes not re-reviewed; not merged |
 | 8 | NI holds "the notation, complete" and says nothing else is accepted (R6); NI line 5 corrected | reading NI | not built |
 | 9 | Layers follow L0, converge, and run rules only from session and memory layers (R25 to R27) | `existence_tests.rs`, `convergence_tests.rs`, `rule_layers_tests.rs` | built |
 | 10 | Two replicas reordering or dragging at once converge, each member shown once | `layered_todo.rs` `it_converges_when_two_replicas_reorder_at_once`, `it_converges_when_two_replicas_drag_one_layer_at_once` | tests present |
 | 11 | One rendering path, incremental (R29, R30); the page is views only (R32) | search for `Step::View`, `Markup`; `index.html` | built |
-| 12 | No known breach of R1 or R2 among accepted inputs (NI §5 rows "two unordered layers" and "data a view's premise cannot use"; the keyed-read stack overflow) | the named tests turned into passing pins of the decided behaviour | open |
+| 12 | No known breach of R1 or R2 among accepted inputs (NI §5 rows "two unordered layers" and "data a view's premise cannot use"; the keyed-read stack overflow) | the named tests turned into passing pins of the decided behaviour | open: fixes in progress on `feat/layered-todo-m1` (handoff, sections R and S) and `feat/m1-keyed-read` (W1) |
 
 **Demo.**
 
@@ -775,4 +775,5 @@ scrolling". Not yet defined further.
 - "State" names a branch and a test, and says whether the test was run.
   Never mark a requirement built from a worker's report.
 - Read this file first after any loss of context, before proposing
-  direction.
+  direction. Then read `design/notation-handoff.md`: the state of each
+  branch and the remaining work, item by item.
