@@ -14,6 +14,26 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a command is a claim in the channel holding one value an invocation, and any claim may be written or read with no subject
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (calls table, C34 of 2026-12-14).
+
+`(command (:todo/create {:title text}) :app.todo/create)` now expands to `(claim (:todo/create {:title text} :in :channel) :app.todo/create)`: its layer in its head, and no `:cardinality :many`, so it holds one value a subject as every claim with no star does. Each send is still the fact of the invocation its relation and payload derive, so two sends of other payloads are two invocations and two identical sends are one. Nothing marks a claim as a command any more: a page's handler may post a claim kept in the channel. A fact of any claim may be written with no subject, the fact of the entity its relation and value derive, and a premise of any claim may be read with no subject, of any subject.
+
+What this changes for you:
+
+- A command is written and read through `claim/one`, not `claim/many`; a handler record that writes through `claim/many` is refused as `Error::Forged`. The rules that read or write a command have new identities.
+- `Claim::command`, `Claim::marks_command` and `Claim::read_as` are removed; `Claim::in_channel` says whether a claim is kept in the channel. A document may write a command's claim out in full; it was refused as `Error::Cardinality`.
+- A view's handler posting a command kept `:in :memory` is refused at the check, `Error::Refused`.
+- `(:todo/title "x")` as data or in a rule's head writes the fact of the entity `({:relation :app.todo/title :payload "x"} entity/from ?e)` derives; it was refused as `Error::Subjectless`. A premise `(:todo/title ?t)` reads any subject's title; it was refused unless the relation was a command's. A retract with no subject is still refused, `Error::Subjectless`.
+- Two payloads sent under one explicit subject in one document leave the later, as any unstarred relation does; before, the command kept both.
+
+Why: the maintainer's call that a command must not be many with no star (the star rule), and that the subjectless spelling belongs to every claim.
+
+#### Compatibility and migration
+
+- A command's facts in the channel hold for one tick and are not kept, so nothing stored is rewritten. A rule an unreleased build stored that reads or writes a command through `claim/many` keeps its identity and is left as it is; this release compiles the same definition to a rule of another identity, so storing the document again adds the new rule beside the old one. v0.5.0 has no notation, so no released replica holds such a rule, and nothing need be run.
+
 ### Breaking: a set is a value Dialog-DB keeps, and a `distinct` gives one wherever it is read
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (§3 "Electors and aggregators"; calls table, review A4 of 2026-12-14).

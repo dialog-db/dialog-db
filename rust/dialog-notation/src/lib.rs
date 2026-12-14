@@ -452,24 +452,23 @@ pub enum Error {
     /// A handler built for a row that is not the command its rule built,
     /// the handler given as written: its entity is not the one its
     /// payload derives, or it writes into a layer other than `:channel`
-    /// or through a selector other than `claim/many`. A handler changed
+    /// or through a selector other than `claim/one`. A handler changed
     /// after the rule built it is not sent under an entity, or into a
     /// layer, of the changer's choosing.
     #[error(
         "{0} is a send whose entity is not the one its relation and payload derive, or that is \
          no command: a send's entity is derived, `(:relation {{…}})`, and it writes into \
-         `:channel` through `claim/many`"
+         `:channel` through `claim/one`"
     )]
     Forged(String),
-    /// A fact written with no entity, the fact given as written: of a
-    /// relation that is no command, or a send where a rule retracts. A
-    /// send writes; a rule reads a command as a fact of its invocation,
-    /// and may leave the invocation out.
+    /// A fact written with no entity, the fact given as written: a send
+    /// where a rule retracts. A send writes; a rule reads a fact as a
+    /// fact of its subject, and may leave the subject out.
     #[error(
         "{0} names no entity: a fact names the entity it is of, `(?e :relation value)`; a send, \
-         `(:relation {{…}})`, is written where a rule writes, in a handler or as data, and a \
-         rule reads a command as a fact of its invocation, `(?invocation :relation {{…}})`, or \
-         of any, `(:relation {{…}})`"
+         `(:relation value)`, is written where a rule writes, in a handler or as data, the fact \
+         of the entity its relation and value derive, and a rule reads a fact of its subject, \
+         `(?e :relation value)`, or of any, `(:relation value)`"
     )]
     Subjectless(String),
     /// Two rules say different things about a form.

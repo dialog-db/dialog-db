@@ -357,6 +357,7 @@ fn it_has_a_rule_for_each_written_form_and_no_other() {
             "rule",
             "send",
             "send",
+            "send",
             "unless",
             "unequal",
             "unequal",
@@ -554,7 +555,7 @@ fn it_resolves_the_toggle_to_its_primitive_form_and_its_uses() -> Result<()> {
         resolved.primitive.form(),
         core_form(
             r#"(induce
-                 {:when   #{(:channel claim/many
+                 {:when   #{(:channel claim/one
                               {:the :demo.grocery/toggle :of _
                                :is {:item (entity ?item) ... _}})
                             (_ claim/one
@@ -654,7 +655,7 @@ fn it_compiles_the_primitive_forms_to_the_rules_the_written_ones_compile_to() ->
               :assert #{(_ claim/one {:the :demo.grocery/item :of ?item
                                        :is {:name ?name :done ?done}})}})
            (induce
-             {:when   #{(:channel claim/many
+             {:when   #{(:channel claim/one
                           {:the :demo.grocery/toggle :of _
                            :is {:item (entity ?item) ... _}})
                         (_ claim/one
@@ -848,7 +849,7 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
             "attribute",
         ),
         (
-            "(:channel claim/many {:the :demo.grocery/toggle :of _ :is ?payload})",
+            "(:channel claim/one {:the :demo.grocery/toggle :of _ :is ?payload})",
             "attribute",
         ),
         (

@@ -20,6 +20,10 @@
 //! and the lists are a keyed collection one deduction concludes. Its
 //! second deduction, `list:messages` keyed by each message's text
 //! `:message/at`, was restored with the list it fills.
+//! The rules that read or write a command were recorded again when a
+//! command's claim came to hold one value an invocation, `claim/one`, in
+//! place of `claim/many` (C34): the selector a rule reads through is
+//! part of its identity.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -123,7 +127,7 @@ const BEFORE: &[(&str, &[&str])] = &[
         "grocery",
         &[
             "deduce rule:Hhkk4PePpUbF3QabKvHqVWuHLxiWcG5WHpWrHRznsAhQ",
-            "induce rule:7uBQZZn9aHPnCmuGyrYJYwbvCsbWZYUMVMVmrcEdDwH7",
+            "induce rule:Be38Z7rhqWNHacS5c9TxC1EmFpNwuVzwVmkkSGZ7ThLL",
         ],
     ),
     (
@@ -131,9 +135,9 @@ const BEFORE: &[(&str, &[&str])] = &[
         &[
             "deduce rule:FzhLNQ5B8AnbxwQKpt2XcZXtBvgYDRcfiFtxfbyZhu45",
             "deduce rule:87jM99si9XA8Nu69y6vuSLWyC6xCPN8btKbaL4yuohfZ",
-            "induce rule:Fdg35hJPQABeJTuWsCi8USBP916qyjAiRBoDBb1MJLTG",
-            "induce rule:CgJ7H65qpgDBgNYz8aqe5oHSxgGJ7ptJa6N5Cw5KuYq8",
-            "induce rule:BfxPbqmjX7N4kkUBvX8h6TZE9hax1nbvtzzFSt8pSZ56",
+            "induce rule:9yhyuf1eEniJjNso1xkKngUSnWNpwBGBjbd2HQNdYzEp",
+            "induce rule:Fhko5SJWn8jXDGkMJ49MBwFogiiCBUWXfNhMYbzkXnUE",
+            "induce rule:CJ3yE9CuLcVcYGWV2nndwAi5zXFZdFFJbzScXr4k8nu8",
         ],
     ),
     (
@@ -141,11 +145,11 @@ const BEFORE: &[(&str, &[&str])] = &[
         &[
             "deduce rule:FzhLNQ5B8AnbxwQKpt2XcZXtBvgYDRcfiFtxfbyZhu45",
             "deduce rule:87jM99si9XA8Nu69y6vuSLWyC6xCPN8btKbaL4yuohfZ",
-            "induce rule:Fdg35hJPQABeJTuWsCi8USBP916qyjAiRBoDBb1MJLTG",
-            "induce rule:CgJ7H65qpgDBgNYz8aqe5oHSxgGJ7ptJa6N5Cw5KuYq8",
-            "induce rule:BfxPbqmjX7N4kkUBvX8h6TZE9hax1nbvtzzFSt8pSZ56",
+            "induce rule:9yhyuf1eEniJjNso1xkKngUSnWNpwBGBjbd2HQNdYzEp",
+            "induce rule:Fhko5SJWn8jXDGkMJ49MBwFogiiCBUWXfNhMYbzkXnUE",
+            "induce rule:CJ3yE9CuLcVcYGWV2nndwAi5zXFZdFFJbzScXr4k8nu8",
             "deduce rule:8kMd8mYUWwGXWffqt5WYL26femKxToXqRLofaWwe4AW",
-            "induce rule:7vnwt9P2JGEVbThGcWjy5NKnQEKcKu7FsYzqszXQn8Ey",
+            "induce rule:8SAqhZjt9JQXSxmuorxcpi4Eh1ta5BFmHUNdkC5zhij1",
         ],
     ),
     (
@@ -196,15 +200,15 @@ const BEFORE: &[(&str, &[&str])] = &[
             "induce rule:BAdhKdAnRiJ1if85wJ5gENYGYaQcAsTQMSbWdrYmHNy3",
             "induce rule:81ae2gcA5RS2gNpKYCtLhY1d8yk22cNydADqdnSUuhdY",
             "induce rule:AsYd5QWuxi8NXFBTJ4rVwk63SN4R11KiqxEZkqTWJc2H",
-            "induce rule:GhkpzoSYwmMFxwDGRh3hSuB1V25Q1H3e3JR9BNecPshi",
-            "induce rule:3PQFbjrja4Wz13PpR2ypT2TxuEcWz8KKia5NTuQMtrt4",
-            "induce rule:G6iJmPPo4XvxUbXU2UV2piCjdh98sLByzheMVi4aAcmt",
-            "induce rule:8m2prmxDvWmoNJeh7VrEWuXzikLWXpzZvti5r3pDL1oW",
-            "induce rule:6UDy61gfmcdeiytFVaNbNVwD8j3yoej5B2yC9uJndHRc",
-            "induce rule:78eUe94PrzkCakDjXTojDUnnyiSvp2F3CzAroM3CwPaK",
-            "induce rule:Hn9uxCZ5GuJxTo1nitzmz1z9A7UYB4H6csy7q62saTVT",
-            "induce rule:J7hDpr7QzDbKQLMww84JCPqWZVHqhiHU7CdJJo923wRW",
-            "induce rule:FCdGjy6ZzQPZjZL8e5ongGewTL8CCskf5rJWU2tUbDbM",
+            "induce rule:8hNAdu1Uz7UKU2TwDzGpV9RjdSnmiq3TEK6rKaq1Hyk3",
+            "induce rule:8KfuJyBfhHZCQF5sSS5LYxizChxAbiz5vb2oevNFQDZ",
+            "induce rule:BXZCL3A5eTHaBE72NijzMFftw5xUrypkbQ281YNFvP5c",
+            "induce rule:Lf35u4dJDCbJDq5gfBpqbdVb3wYCgDGHSjDUpWuYynC",
+            "induce rule:5e7HhoBdDNSPQRpLcnMzoo5oYe4TasogdCHBySsZXdaX",
+            "induce rule:4viUUUQvndt23UQbjmKYG4uM2AyS6NrRzue51yw1ZJxe",
+            "induce rule:JAUzDfYz8i48SknNBUpgxcKDVTvHVp7rt7dRzzzaNt2v",
+            "induce rule:8FT3DvP5pvd6LTEEH5L5yU61BrTJHoQJ1usKSi3kjsQn",
+            "induce rule:EyJuMXzWafGZUeVXjt7VdTfjmodzxig8QnGKmoKhj1uv",
         ],
     ),
     (

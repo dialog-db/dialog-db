@@ -620,7 +620,7 @@ fn posted(
         let claimed: Vec<BTreeSet<String>> = relations
             .claims(command)
             .iter()
-            .filter(|claim| claim.command)
+            .filter(|claim| claim.in_channel())
             .map(|claim| match &claim.value {
                 Type::Record(fields) => fields.iter().map(|(name, _)| name.clone()).collect(),
                 _ => BTreeSet::new(),
@@ -628,8 +628,9 @@ fn posted(
             .collect();
         if claimed.is_empty() {
             return Err(at(Error::Refused(format!(
-                ":on{} posts {}, which is no command declared",
-                event.kind, command
+                ":on{} posts {}, which is no command declared: a page posts a claim kept in the \
+                 channel, `(command (:{} {{…}}) …)`",
+                event.kind, command, command
             ))));
         }
         let given: BTreeSet<String> = event
@@ -640,7 +641,7 @@ fn posted(
         if let Some(claim) = relations
             .claims(command)
             .iter()
-            .filter(|claim| claim.command)
+            .filter(|claim| claim.in_channel())
             .find_map(|claim| match &claim.value {
                 Type::Record(fields)
                     if fields.iter().map(|(name, _)| name).collect::<BTreeSet<_>>()

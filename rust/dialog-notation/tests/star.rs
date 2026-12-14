@@ -125,8 +125,9 @@ fn it_refuses_a_claim_that_says_two_layers() -> Result<()> {
 }
 
 /// A command's attribute may follow its head bare, and its layer end its
-/// head in place of the channel; either way it is a claim of many
-/// invocations, which a premise may read with no subject.
+/// head in place of the channel; either way it is a claim of one value
+/// an invocation, as any claim with no star is, and the claim written
+/// out in full in the channel is the same claim.
 #[dialog_common::test]
 fn it_reads_a_command_whose_attribute_follows_its_head_bare() -> Result<()> {
     let bare = the_claim(
@@ -138,21 +139,29 @@ fn it_reads_a_command_whose_attribute_follows_its_head_bare() -> Result<()> {
         "todo/toggle!",
     )?;
     assert_eq!(bare, mapped);
-    assert!(bare.command);
+    assert!(bare.in_channel());
     assert_eq!(bare.layer.as_deref(), Some("channel"));
-    assert_eq!(bare.selector(), phase::Selector::Many);
+    assert_eq!(bare.selector(), phase::Selector::One);
     let layered = the_claim(
         "(command (:todo/toggle! {:item entity} :in :memory) :app.todo/toggle)",
         "todo/toggle!",
     )?;
     assert_eq!(layered.layer.as_deref(), Some("memory"));
-    assert!(layered.command);
-    // A claim written as a claim is no command, whatever it says.
+    assert!(!layered.in_channel());
+    // A claim written as a claim in the channel is the command's claim.
     let claimed = the_claim(
         "(claim (:todo/toggle! {:item entity}) {:the :app.todo/toggle :in :channel})",
         "todo/toggle!",
     )?;
-    assert!(!claimed.command);
+    assert_eq!(claimed.signature(), bare.signature());
+    assert_eq!(
+        (
+            claimed.the.as_str(),
+            claimed.layer.as_deref(),
+            claimed.selector()
+        ),
+        (bare.the.as_str(), bare.layer.as_deref(), bare.selector())
+    );
     Ok(())
 }
 
@@ -368,9 +377,9 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
 
 /// A premise that reads a command may leave out its subject:
 /// `(:todo/done! {:todo ?todo})` reads as `(_ :todo/done! {:todo
-/// ?todo})`, to the same rule. A fact of any other relation written with
-/// no subject is still refused where a rule reads it, and one of a
-/// relation no claim declares is refused as undeclared.
+/// ?todo})`, to the same rule. So may a premise of any other claim (C34:
+/// subjectless reads apply to any claim), and one of a relation no claim
+/// declares is refused as undeclared.
 #[dialog_common::test]
 async fn it_reads_a_command_premise_with_no_subject() -> Result<()> {
     let claims = "(claim (:todo/status [:todo :done] :in :memory) :app.todo/status)
@@ -406,16 +415,13 @@ async fn it_reads_a_command_premise_with_no_subject() -> Result<()> {
         ["(app.todo todo:1 status: :done)"]
     );
 
-    // Any other relation is no command.
+    // Any other claim reads so too.
     let refused = refusals(&format!(
         "{claims}
          (claim (:todo/pick {{:todo entity}}) :app.todo/pick)
          (assert (?todo :todo/status :done) (:todo/pick {{:todo ?todo}}))"
     ))?;
-    assert!(
-        matches!(refused.as_slice(), [Error::Subjectless(_)]),
-        "{refused:?}"
-    );
+    assert!(refused.is_empty(), "{refused:?}");
     let refused = refusals(&format!(
         "{claims}
          (assert (?todo :todo/status :done) (:todo/undone {{:todo ?todo}}))"

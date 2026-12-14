@@ -136,7 +136,7 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
 #[dialog_common::test]
 fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form() -> Result<()> {
     let older_induce = "(induce
-         {:when   #{(:channel claim/many {:the :demo.grocery/pick :of _ :is {:item (entity ?item) ... _}})
+         {:when   #{(:channel claim/one {:the :demo.grocery/pick :of _ :is {:item (entity ?item) ... _}})
                     (_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})}
           :assert #{(:memory claim/one {:the :demo.grocery/done :of ?item :is true})}})";
     let agreed_rule = "(rule (assert (?item :grocery/done true))
@@ -221,13 +221,23 @@ fn it_refuses_a_relation_no_claim_declares_where_it_is_written() -> Result<()> {
 /// not built yet is refused as not supported.
 #[dialog_common::test]
 fn it_refuses_what_a_claim_does_not_say() -> Result<()> {
-    // A fact with no entity reads nothing but a command: in a premise
-    // it is refused, saying how a rule receives one. A command's reads
-    // as `(_ :grocery/pick {:item item:1})` (`tests/star.rs`).
-    let refused = refusals("(assert (item:1 :grocery/done true) (:grocery/card {:title \"x\"}))")?;
+    // A fact with no entity in a premise reads the relation of any
+    // subject, of any claim, a command's or not (C34): `(:grocery/card
+    // {:title "x"})` reads as `(_ :grocery/card {:title "x"})`, as a
+    // command's reads as `(_ :grocery/pick {:item item:1})`
+    // (`tests/star.rs`).
     assert!(
-        matches!(refused.as_slice(), [Error::Subjectless(fact)] if fact == "(:grocery/card title: \"x\")"),
-        "{refused:?}"
+        refusals("(assert (item:1 :grocery/done true) (:grocery/card {:title \"x\"}))")?.is_empty()
+    );
+    assert_eq!(
+        rules(
+            CLAIMS,
+            "(assert (item:1 :grocery/done true) (:grocery/card {:title \"x\"}))"
+        )?,
+        rules(
+            CLAIMS,
+            "(assert (item:1 :grocery/done true) (_ :grocery/card {:title \"x\"}))"
+        )?
     );
     assert!(
         refusals("(assert (item:1 :grocery/done true) (:grocery/pick {:item item:1}))")?.is_empty()

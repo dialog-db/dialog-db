@@ -752,15 +752,15 @@ fn a_document_names_no_rule_by_a_prelude_rules_name() -> Result<()> {
     Ok(())
 }
 
-/// A claim an expansion writes many with no star, the mark the prelude's
-/// `command` writes, is a command whatever the rule that wrote it is
-/// called: a view's handler may post it, and the page draws and fires it.
+/// A claim an expansion writes in the channel, as the prelude's `command`
+/// writes it, is a command whatever the rule that wrote it is called: a
+/// view's handler may post it, and the page draws and fires it.
 #[dialog_common::test]
 async fn a_claim_a_document_rule_writes_as_a_command_is_a_command() -> Result<()> {
     let document = format!(
         r#"{PAGES}
            (deduce {{:when #{{(expand (frob ?r ?the))}}
-                     :assert #{{(syntax (claim (?r {{:page entity}}) {{:the ?the :cardinality :many :in :channel}}))}}
+                     :assert #{{(syntax (claim (?r {{:page entity}} :in :channel) {{:the ?the}}))}}
                      :name :frob}})
            (frob :app/go! :demo.app/go)
            (assert (app:main :app/title "Home"))
