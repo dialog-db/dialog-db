@@ -70,3 +70,38 @@ and report the before and after numbers and what the cost buys.
 
 Then merge `origin/feat/m1-legacy-removal` and
 `origin/feat/layered-todo-m1` again (both moved), run the suites, push.
+
+## STATE 2026-12-13 late (W worker)
+
+- W1 DONE, pushed: `8a6510b8e` fix(query)!: nest concept reads to any depth on a bounded stack.
+  `dialog-query/src/concept/query/nesting.rs` rewritten: a read polled inside 16 (INLINE) others hands
+  itself to the outermost read (the driver), which polls it from the top of its own poll; no limit.
+  `NestingTooDeep`/`MAX_NESTING` removed; `EvaluationError::ReadsItself` when, deeper than 48, the
+  enclosing read's concept appears 8 times on the descent (missed cycle). Reads named by
+  `ConceptDescriptor::identity_cell()` (memo Arc, no hashing). Tests: unit tests in nesting.rs
+  (5000-deep chain, x3-repeat chain, cycle -> ReadsItself); `dialog-notation/tests/deep_chain.rs`
+  (200-deep chain: select, view kept live, reopen, peer pull; volatile + filesystem).
+  Worker call recorded in NI calls table. CHANGELOG updated. Suites on 8a6510b8e: qn 2460 passed/0 failed,
+  repository (helpers,integration-tests) 1662 passed/0 failed; fmt + clippy clean.
+- W3 IN PROGRESS (uncommitted in worktree): `ProgramAnalysis::reads` skips written-only attribute reads;
+  new `ProgramAnalysis::reads_relations(rule)`; `resolve_bundle` fetches `derivations()` only when some
+  rule's body has a non-written-only attribute premise. Cause found by allocation-stack capture: the
+  analysis/resolve_bundle computed `gather_derivations` (and builtin_derived OnceLock) in reads that
+  never needed it, and walked attribute concepts of written-only scans (extra resolve_bundle spans).
+  A lazy gate in `referenced` (session.rs program_analysis) was tried: it moves derivations into
+  subscribe-repoll's measured poll (+420 calls), so it is being reverted (build perf-w3b running).
+  Perf (allocation calls, base = merged base cbd2390a5 -> w3a):
+  rule-pinned 7593->7111, rule-install 139084->138873, rule-point 47256->47155, rule-session 63551->63450,
+  rule-scan 59791->59689, rule-ranked 44519->43684, rule-overlay 281416->281295, rule-dispatch 424857->424862,
+  rule-recursive 791621->791405, read-keyed-range 31109->30130; subscribe-repoll 10820->11240 (being fixed);
+  counters resolve_bundle/resolve_rules go DOWN (e.g. rule-pinned 7->5). Bytes still up <1% on read-point
+  (+0.73%, from d34cea71e, no rules involved: probably larger per-read future/stream state from `Reach`
+  in DerivesRelation), rule-point +0.58%, subscribe-recursive +0.63%: not yet investigated.
+  Perf binaries in $TMPDIR/perfbin (perf-cbd2390a5, perf-w1, perf-w3a, ...), script $TMPDIR/perfcmp2.py BASE NEW scenarios.
+  No valgrind on this machine: instruction counts not measured.
+- W2 NOT STARTED beyond failing tests: `rust/dialog-notation/tests/keyed_named.rs` (untracked) pins V2
+  (union for starred across select/concept by key/any key/by name, view follows named member, unstarred elects one);
+  all 3 fail today. Design as in the previous report (re-head collection rules onto the named relation's bundle
+  with `(key = "b")`, and named rules onto the collection bundle), in `resolve_bundle` (session.rs ~3290, only
+  `derives_keys(..).next()` is resolved) and RuleRegistry::bundle.
+- Not yet done: merge origin/feat/m1-legacy-removal and origin/feat/layered-todo-m1.

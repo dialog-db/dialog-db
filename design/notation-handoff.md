@@ -32,15 +32,23 @@ independent review of the diff, not the worker's report.
 
 | Branch | Head | Holds | Reviewed | Remaining |
 |---|---|---|---|---|
-| `feat/layered-todo-m1` (#1025) | `a95944c17`, 14 of 14 checks passed | layers (L0), convergence, the todo notebook as views, one rendering path, drag | two reviewers at `09ee32035`; findings below not yet pushed | `m1-brief.md` sections R, "R-H1 amended", S |
+| `feat/layered-todo-m1` (#1025) | `56b78f962` (S-H1, the durable-layer merge data loss, fixed and pushed 2026-12-14; checks running when written; not reviewed) | layers (L0), convergence, the todo notebook as views, one rendering path, drag | two reviewers at `09ee32035`; findings below not yet pushed | `m1-brief.md` sections R, "R-H1 amended", S |
 | `feat/m1-legacy-removal` | `8bf75dd29` | `query` removed, `concept` with aggregators, premise folds, a rule's `needs` stored, `distinct` answered as a set | folds reviewed at `831eceb43` (C31); the fixes since are not | `track-concept.md` C33 items 3 to 6 |
 | `feat/m1-view` | `ef704fbc8` | `view/html` as a built-in macro over `concept`, markup directly in the head, inlining as a general substitution | twice (C28, C32); the second round's fixes are not | re-review; merge |
-| `feat/m1-port-a` | `08ea73de8` | what the agreed pipeline lacked against the older one, tests ported | once at `da2f86300` (R1 to R14) | `track-legacy-spellings.md` R1 to R14, "R8 amended", then F10 |
+| `feat/m1-port-a` | `b0a300b58` (R1 to R7 done) | what the agreed pipeline lacked against the older one, tests ported | once at `da2f86300` (R1 to R14) | `track-legacy-spellings.md` R13, R12, then the rest of R8 to R14, then F10 (see its STATE 2026-12-14) |
 | `feat/m1-port-b` | `699fdd038` | fixtures and remaining tests ported to the agreed spelling | no | review; merge after port-a |
-| `feat/m1-keyed-read` | `8a6510b8e` | a stored rule reads what another stored rule concluded into a keyed collection | once at `d34cea71e` (V1 to V5); the V1 fix is not | `track-keyed-read.md` W1, W3, W2 |
+| `feat/m1-keyed-read` | `8a6510b8e` | a stored rule reads what another stored rule concluded into a keyed collection | once at `d34cea71e` (V1 to V5); the V1 fix is not | W1 done (`8a6510b8e`, not reviewed); `track-keyed-read.md` W3 (in progress, uncommitted), then W2 |
 | `feat/m1-spread` | `681df9e62` | the spread forms | merged into the layer branch | none |
 | `design/updates` | `e13b8da3f` | effects design note | not applicable | the open questions below |
 | `docs/notation-requirements` | this branch | requirements and this handoff | not applicable | keep current |
+
+Each brief ends with a STATE section dated 2026-12-13 or 2026-12-14 saying, item by
+item, what is pushed, half-done and not started; start there. Work the
+workers had not committed when the session ended is saved as patches on
+the coordinator's machine, `/Users/gozala/.bb/thread-storage/thr_c4retia4dz/wip/`
+(one file a worktree, named with the commit it applies to, plus
+`rh1-all.patch`, the layer worker's R-H1 change against `09ee32035`).
+They are unreviewed and may not build.
 
 No worker branch is merged into `feat/layered-todo-m1`. A worker was
 running on the layer branch, port-a and keyed-read when this was

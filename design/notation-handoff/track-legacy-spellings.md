@@ -196,3 +196,19 @@ exemptions is the layer worker's (m1-brief.md R-H1); you own the
 notation's check (`dialog_owned`) and how the notation writes rule storage.
 Coordinate through the shared predicate: do not fork it. R7 still holds
 (an upgrade must be able to remove what an older release or a peer stored).
+
+## STATE 2026-12-14 (FINDINGS-2 worker)
+
+Branch `feat/m1-port-a`, worktree `.claude/worktrees/m1-port-a`, head b0a300b58 (pushed). Tree clean.
+
+Done and pushed:
+- R1, R2, R3: 08ea73de8. `resolve.rs` `commanded()` refuses a command attribute written through any claim (`Error::Forged`) or concluded by a deduce (new `Error::Concluded`); `expand.rs` `expanded_all` refuses a member of several forms that is no core form. Tests: notation.rs `it_refuses_a_command_written_through_another_claim_or_concluded`, phases.rs `a_rule_concluding_several_forms_refuses_one_that_is_no_core_form`. Changed: `it_asserts_and_retracts_on_a_command_a_rule_deduces` (deduce of `:todo/moved!` now `Concluded`, scenario ported to `:todo/moving*`).
+- R4, R5, R6, R7 (+ R14 notes): b0a300b58.
+  - R4: the prelude's `all` is renamed to `dialog.n.all` at load (`expand::ALL`); a written `(all …)` is `Error::Unknown` everywhere. Test phases.rs `all_is_refused_as_a_name_nothing_defines_is_in_every_position`. Changed expectations (Refused -> Unknown): analyze.rs `it_says_every_refusal…`, expand.rs `it_refuses_a_second_head_however_it_is_written`, `it_refuses_an_expansion_that_never_ends` (the all-echo case), `it_peels_keyword_pairs_one_a_step` (input rewritten without all), phases.rs `it_refuses_an_unless_that_expands_to_nothing`, notation.rs `it_refuses_to_assert_and_retract_from_one_rule`; compile.rs/primitive.rs several-head tests now use `ALL`.
+  - R5: `resolve.rs` `unlisted()` closes over equalities and formula outputs and applies to deduce. Test notation.rs `it_refuses_an_unlisted_case_through_an_equality_a_formula_or_a_deduction`.
+  - R6: `dialog_owned` checks deduce heads in every layer (exempting deduce into `dialog.n.`); repository `RuleError::Reserved` sets aside a peer's rule concluding a reserved attribute (`rules/error.rs` `reserved_conclusion`, exempts `dialog.n.`). Tests: notation.rs `it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it` (deduce cases added), rule_type_name_tests.rs `it_sets_aside_a_peers_rule_concluding_a_reserved_attribute_on_{volatile,filesystem}_branch`. NOTE for the layer worker: the `dialog.n.` exemption is an addition beside `is_reserved`, not a fork of it; review it.
+  - R7: `upgrade.rs` withdraws reserved `dialog.rule/` facts in a second commit under machinery scope (not atomic with the upgrade; recorded in NI as worker call); `withdraw.rs` skips reserved facts. Tests: `it_upgrades_a_rule_beside_a_peers_dialog_rule_x_on_{volatile,filesystem}_branch`.
+  - R14: NI and CHANGELOG updated (session-layer DialogOwned as worker call; F8 bullet).
+- Suites at b0a300b58: notation all green (one failure fixed after the run, rerun alone green), html+corpus+query 1562 passed 0 failed, repository (helpers,integration-tests) 1684 passed 0 failed, fmt and clippy clean.
+
+Not started (in this order next): R13 (merge `origin/feat/m1-legacy-removal` at 72dc45d94, restore `layer` in election.rs `a_read_does_not_bind_its_own_layer`), R12 (notation.rs ~4664 assert `CommitError::Fact(ReservedRelation)` + revision unchanged; buffered.rs nothing-written; core_form test for `:do/both`, `:do/both-retracting` in both shapes), R8 (build: machinery lane for rule storage in `dialog_corpus::Changes` used by the rule `Statement` impls in dialog-query `rule/statement.rs`, fed to `Mint.machinery`; induction must still see staged rule facts (`induce.rs` ~825, `batch.rs` `machinery(&changes)`); then drop RULE_STORAGE from `is_reserved` with the layer worker; estimate 400-800 lines), R9, R10, R11, F10. Also: record in NI that two identical sends in one document are one send (coordinator call, to confirm).
