@@ -3104,6 +3104,11 @@ impl<'a> QueryEnv<'a> {
         skipped: &mut Vec<Entry>,
     ) -> Result<Vec<(DeductiveRule, Installed)>, EvaluationError> {
         let gathered = self.gather_rules(index, key, skipped).await?;
+        // Nearly every rule needs nothing derived: those are taken as
+        // gathered, with nothing asked and nothing copied.
+        if gathered.iter().all(|(rule, _)| rule.needs().is_empty()) {
+            return Ok(gathered);
+        }
         let mut resolved = Vec::with_capacity(gathered.len());
         for (rule, installed) in gathered {
             match self.unmet(rule.needs()).await? {
