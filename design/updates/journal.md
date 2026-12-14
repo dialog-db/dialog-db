@@ -751,3 +751,15 @@ payload and the stack's revision. `:in` is an address resolved when the
 write runs: a layer retains, a channel sends; either is accepted. `!`
 with `:in` on one fact is refused by its spelling alone. A handler
 posts only `!`; rules do every write and all routing.
+
+**His refinement, same day.** "I think maybe ! implying just assertion
+to :channel and on read from channel and removing ability to specify
+:in gets all the benefits without any of the tradeoffs so it could just
+be a shot form for querying and asserting into channel as opposed to
+memory". So `!` is a short form: `(:todo/toggle! {…})` is that fact
+asserted into, or read from, `:channel`, and a `!` fact takes no `:in`.
+The channel stays a thing (outside consumers still see what is sent);
+the coordinator's "an event, not a channel" is withdrawn. To pin,
+coordinator's recommendation: a read with neither `!` nor `:in` does
+not see the channel, which differs from what milestone 1 builds (a rule
+reads a command with no mark).
