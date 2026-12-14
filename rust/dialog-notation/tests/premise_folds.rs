@@ -812,6 +812,211 @@ async fn it_folds_what_a_premise_reads_whatever_binds_it_on_a_filesystem_branch(
     folds_what_a_premise_reads_whatever_binds_it(operator, branch).await
 }
 
+/// A fold read inside `unless` (C33 item 3): `(unless (?b :board/score*
+/// (count ?l)))` holds of a board whose count of scores is `?l`, a board
+/// with no score counting `0`, so the board whose limit is its count is
+/// left out, the empty group included; in a select and a concept alike.
+/// A fold in the map form of `deduce` answers as the short form does.
+/// Two folds on one subject and nothing else range over the subjects
+/// holding a value of the relation folded, with the concept's claim
+/// typing each fold `any`.
+async fn folds_in_unless_and_in_the_map_form<E: Writer>(operator: E, branch: Branch) -> Result<()> {
+    let mut replica = Replica::new(operator, branch)?;
+    replica
+        .write(&format!(
+            "{SCORES}
+(claim (:board/limit natural) :app.board/limit)
+(assert (b:1 :board/limit 2))
+(assert (b:2 :board/limit 0))
+(assert (b:3 :board/limit 2))
+(claim (:p/off {{:m any}}) :app.p/off)
+(claim (:p/dm natural) :app.p/dm)
+(claim (:p/both {{:n any :s any}}) :app.p/both)"
+        ))
+        .await?;
+    replica
+        .write(
+            "(concept (?b :p/off {:m ?m}) (?b :board/name ?m) (?b :board/limit ?l) (unless (?b :board/score* (count ?l))))
+(deduce {:when #{(?b :board/name _) (?b :board/score* (count ?n))} :assert #{(?b :p/dm ?n)}})
+(concept (?b :p/both {:n ?n :s ?s}) (?b :board/score* (count ?n)) (?b :board/score* (distinct ?s)))",
+        )
+        .await?;
+    let cases: [(&str, &[&str]); 4] = [
+        (
+            "(select (?b :board/name ?m) (?b :board/limit ?l) (unless (?b :board/score* (count ?l))))",
+            &["(app.board b:3 name: \"Solo\")"],
+        ),
+        (
+            "(select (?b :p/off ?v))",
+            &["(app.p b:3 off: {:m \"Solo\"})"],
+        ),
+        (
+            "(select (?b :p/dm ?v))",
+            &[
+                "(app.p b:1 dm: 2)",
+                "(app.p b:2 dm: 0)",
+                "(app.p b:3 dm: 1)",
+            ],
+        ),
+        (
+            "(select (?b :p/both ?v))",
+            &[
+                "(app.p b:1 both: {:n 2 :s #{1 3}})",
+                "(app.p b:3 both: {:n 1 :s #{5}})",
+            ],
+        ),
+    ];
+    for (select, expected) in cases {
+        assert_eq!(replica.rows(select).await?, expected, "{select}");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_folds_in_unless_and_in_the_map_form_on_a_volatile_branch() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    folds_in_unless_and_in_the_map_form(operator, branch).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_folds_in_unless_and_in_the_map_form_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = support::filesystem::branch(root.path()).await?;
+    folds_in_unless_and_in_the_map_form(operator, branch).await
+}
+
+/// A premised write reading a fold, an `induce`, never fires from a
+/// missing fold rule (C33 item 3): its rule needs the fold's relation
+/// derived, as a definition's does. While the fold rule is there a board
+/// with no score is flagged as its count is `0`; once a peer takes the
+/// fold rule away, a new board is not flagged, the rule is set aside on
+/// the commit that would have fired it, `dialog.rule/set-aside` saying it
+/// needs the fold's relation, and `dialog.rule/error` answers it with the
+/// same reason. Writing the document again stores the fold rule again,
+/// and the board is flagged.
+async fn never_fires_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
+    operator: E,
+    here: Branch,
+    there: Branch,
+) -> Result<()> {
+    let flag = "(claim (:p/flag text) :app.p/flag)
+(assert (?b :p/flag \"empty\") (?b :board/name _) (?b :board/score* (count ?n)) (?n = 0))";
+    let flags = "(select (?b :p/flag ?v))";
+    let mut here = Replica::new(operator.clone(), here)?;
+    here.write(SCORES).await?;
+    let rule = fold_rule(&here.analyzer, flag)?;
+    let (induced, needed) = check(&mut here.analyzer.clone(), flag)
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Induce(rule) => Some((rule.this(), rule.needs().join(" "))),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow::anyhow!("{flag} stores an induce"))?;
+    assert!(needed.starts_with("dialog.n.f."), "{needed}");
+    here.write(flag).await?;
+    assert_eq!(here.rows(flags).await?, ["(app.p b:2 flag: \"empty\")"]);
+
+    let mut there = Replica::new(operator, there)?;
+    there.pull(&here).await?;
+    there
+        .write(
+            "(claim (:board/name text) :app.board/name)\n\
+             (claim (:board/score* integer) :app.board/score)\n\
+             (claim (:p/flag text) :app.p/flag)",
+        )
+        .await?;
+    there.write("(assert (b:4 :board/name \"New\"))").await?;
+    let before = ["(app.p b:2 flag: \"empty\")", "(app.p b:4 flag: \"empty\")"];
+    assert_eq!(there.rows(flags).await?, before);
+
+    retracted_as_a_peer(&here.branch, &here.operator, &rule).await?;
+    there.pull(&here).await?;
+    there.write("(assert (b:5 :board/name \"Late\"))").await?;
+    assert_eq!(
+        there.rows(flags).await?,
+        before,
+        "no board is flagged from a missing fold rule"
+    );
+    assert!(
+        there
+            .rows("(select (?b :board/name ?m))")
+            .await?
+            .contains(&"(app.board b:5 name: \"Late\")".to_string()),
+        "the commit lands"
+    );
+    let reported = |rows: Vec<String>| -> Vec<String> {
+        rows.into_iter()
+            .filter(|row| row.contains(&induced.to_string()))
+            .collect()
+    };
+    let aside = reported(
+        there
+            .rows("(select (dialog.rule/set-aside of: ?r is: ?v))")
+            .await?,
+    );
+    assert!(
+        matches!(aside.as_slice(), [row] if row.contains("needs") && row.contains(&needed)),
+        "{aside:?}"
+    );
+    let errors = reported(
+        there
+            .rows("(select (dialog.rule/error of: ?r is: ?v))")
+            .await?,
+    );
+    assert!(
+        matches!(errors.as_slice(), [row] if row.contains("needs:") && row.contains(&needed)),
+        "{errors:?}"
+    );
+
+    there.write(flag).await?;
+    assert_eq!(
+        there.rows(flags).await?,
+        [
+            "(app.p b:2 flag: \"empty\")",
+            "(app.p b:4 flag: \"empty\")",
+            "(app.p b:5 flag: \"empty\")"
+        ],
+        "writing it again repairs it"
+    );
+    assert!(
+        reported(
+            there
+                .rows("(select (dialog.rule/error of: ?r is: ?v))")
+                .await?
+        )
+        .is_empty(),
+        "nothing is reported once the fold rule is back"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_never_fires_from_a_missing_fold_rule_on_a_volatile_branch() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let here = repo.branch("here").open().perform(&operator).await?;
+    let there = repo.branch("there").open().perform(&operator).await?;
+    never_fires_from_a_missing_fold_rule(operator, here, there).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_never_fires_from_a_missing_fold_rule_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, mut branches) =
+        support::filesystem::branches(root.path(), &["here", "there"]).await?;
+    let (Some(there), Some(here)) = (branches.pop(), branches.pop()) else {
+        bail!("two branches");
+    };
+    never_fires_from_a_missing_fold_rule(operator, here, there).await
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod support {
     pub mod filesystem;

@@ -1183,8 +1183,31 @@ impl Relations {
     /// Whether a claim of `name` has `value` for its value, of any
     /// entity: the claim a concept with no `:the` of its own derives
     /// into.
+    /// A member the claim types `any` holds what the body types it as,
+    /// whatever that is: a count a fold binds, `natural`, where no other
+    /// premise binds its subject, as much as the value a group's fold
+    /// gives, typed `any`.
     pub fn has_concept(&self, name: &str, value: &Type) -> bool {
-        self.claims(name).iter().any(|claim| &claim.value == value)
+        fn fits(declared: &Type, typed: &Type) -> bool {
+            match (declared, typed) {
+                (Type::Any, _) => true,
+                (Type::Record(declared), Type::Record(typed)) => {
+                    declared.len() == typed.len()
+                        && declared
+                            .iter()
+                            .zip(typed)
+                            .all(|((name, field), (known, by))| {
+                                name == known
+                                    && field.optional == by.optional
+                                    && fits(&field.kind, &by.kind)
+                            })
+                }
+                (declared, typed) => declared == typed,
+            }
+        }
+        self.claims(name)
+            .iter()
+            .any(|claim| fits(&claim.value, value))
     }
 }
 

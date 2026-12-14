@@ -483,6 +483,28 @@ where
             let Some(rule) = dispatch.load(&entity, &overlay, env).await? else {
                 continue;
             };
+            // A rule needing a relation derived that no rule here
+            // derives, a fold rule a peer removed, is set aside rather
+            // than fired as if the relation held nothing, and says so.
+            if !rule.needs().is_empty() {
+                match view.unmet(rule.needs()).await {
+                    Ok(None) => {}
+                    Ok(Some(relation)) => {
+                        aside.push((
+                            entity.clone(),
+                            format!(
+                                "rule {entity} was set aside: {}",
+                                crate::RuleError::Needs { relation }
+                            ),
+                        ));
+                        continue;
+                    }
+                    Err(error) => {
+                        aside.push((entity.clone(), evaluation(&rule, "what it needs", error)?));
+                        continue;
+                    }
+                }
+            }
             let transient_head = dispatch
                 .is_transient(&rule.conclusion().this(), &overlay, env)
                 .await?;

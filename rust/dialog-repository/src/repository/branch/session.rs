@@ -2921,11 +2921,15 @@ impl<'a> QueryEnv<'a> {
             match self.judged(&entity, &bytes) {
                 Err(error) => errors.push((entity, error)),
                 Ok(Hydrated::Deductive(rule)) => {
-                    if let Some(relation) = self.unmet(&rule).await? {
+                    if let Some(relation) = self.unmet(rule.needs()).await? {
                         errors.push((entity, RuleError::Needs { relation }));
                     }
                 }
-                Ok(Hydrated::Inductive(_)) => {}
+                Ok(Hydrated::Inductive(rule)) => {
+                    if let Some(relation) = self.unmet(rule.needs()).await? {
+                        errors.push((entity, RuleError::Needs { relation }));
+                    }
+                }
             }
         }
         for quarantine in self.quarantined().await? {
@@ -3102,7 +3106,7 @@ impl<'a> QueryEnv<'a> {
         let gathered = self.gather_rules(index, key, skipped).await?;
         let mut resolved = Vec::with_capacity(gathered.len());
         for (rule, installed) in gathered {
-            match self.unmet(&rule).await? {
+            match self.unmet(rule.needs()).await? {
                 None => resolved.push((rule, installed)),
                 Some(relation) => skipped.push(Entry::RuleSkipped {
                     rule: rule.this(),
@@ -3114,17 +3118,15 @@ impl<'a> QueryEnv<'a> {
         Ok(resolved)
     }
 
-    /// The first relation `rule` needs derived that no rule here derives:
-    /// none of a built-in, and no rule the layers hold under the
-    /// relation's `derives` key that this release reads. A rule deriving
-    /// it is counted whatever it needs itself, so what rules need is read
-    /// one step deep and a peer's rules needing each other in a ring
-    /// cannot make this walk without end.
-    pub(crate) async fn unmet(
-        &self,
-        rule: &DeductiveRule,
-    ) -> Result<Option<String>, EvaluationError> {
-        for need in rule.needs() {
+    /// The first relation of `needs`, what a rule needs derived, that no
+    /// rule here derives: none of a built-in, and no rule the layers hold
+    /// under the relation's `derives` key that this release reads. A rule
+    /// deriving it is counted whatever it needs itself, so what rules need
+    /// is read one step deep and a peer's rules needing each other in a
+    /// ring cannot make this walk without end. A deductive rule's needs
+    /// and an inductive rule's are asked alike.
+    pub(crate) async fn unmet(&self, needs: &[String]) -> Result<Option<String>, EvaluationError> {
+        for need in needs {
             let Some(on) = need
                 .parse::<CorpusRelation>()
                 .ok()

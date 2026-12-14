@@ -1570,9 +1570,11 @@ pub(crate) fn rule_of(
             ))
         }
         Kind::Induce => {
+            let needs = folds_read(&body);
             let mut descriptor: dialog_query::rule::InduceDescriptor =
                 serde_json::from_value(body).map_err(|error| refused("the rule", error))?;
             descriptor.induce.when.extend(patterns);
+            descriptor.induce.needs = needs;
             Step::Induce(Box::new(
                 descriptor
                     .compile()
@@ -4028,9 +4030,10 @@ fn asked(
 /// The relations of folds a rule's body reads (`crate::phase::fold`):
 /// each a relation only the rule the notation stores beside the rule
 /// derives, so the rule needs it derived
-/// (`dialog_query::DeductiveRule::needing`), and a branch holding no
-/// rule deriving it, one a peer removed, sets the rule aside and says
-/// so rather than reading the fold as a group of none. A relation of
+/// (`dialog_query::DeductiveRule::needing`, and an `induce`'s alike,
+/// `InductiveRule::needing`), and a branch holding no rule deriving it,
+/// one a peer removed, sets the rule aside and says so rather than
+/// reading the fold as a group of none, or firing as if it were one. A relation of
 /// that family is written by the notation alone, never by a document.
 fn folds_read(body: &Json) -> Vec<String> {
     fn walk(value: &Json, found: &mut Vec<String>) {
