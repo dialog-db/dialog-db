@@ -14,6 +14,20 @@ says how to cut a release.
 
 ## Unreleased
 
+### What a handler sends is typed by whatever binds it, a list may not hold the variable it is equated to, and `view` is no word of the notation
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `track-concept.md` C35 (third review of the view branch, items 1 to 4).
+
+The check types a variable a view's handler sends by every premise that binds it, not only by the facts that read it, and it types what the core form a view expands to, a primitive `deduce` whose head holds markup, sends the same way. A field bound to a list and equated to a variable the list holds is refused. `view`, which the notation no longer defines, is a word like any other.
+
+What this changes for you:
+
+- A variable bound only by `(?n = "x")`, by an `=` to a variable so typed, or as the result of a formula of one result type (`text/length`, `text/upper-case`, `boolean/not`, ...), sent where the command's field holds none of its type, is refused at the check, `Error::Mistyped`; before, the page drew it and its post was refused. A primitive `deduce` sending a variable its `:when` reads as another type is refused the same way; before, it was not typed at all.
+- `(view/html (?p :app/page ?h) (?p :app/title ?t) (?h = [:h1 ?t]) (?h = ?t))`, in a view or a concept, is refused, `Error::BoundTwice`; before, it was accepted and answered nothing.
+- A document may define a macro named `view`, as it may one named `query`. `(view …)` or `{:view …}` in a template is read as any other word there: the refusals that named the old spelling in their remedy are gone.
+
+Why: an accepted view must draw buttons whose posts are accepted, a definition that can hold of nothing is refused where it is written, and a word the notation no longer defines must not be reserved.
+
 ### Breaking: a command is a claim in the channel holding one value an invocation, and any claim may be written or read with no subject
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (calls table, C34 of 2026-12-14).

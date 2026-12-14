@@ -1343,34 +1343,19 @@ async fn it_renders_a_view_asked_once() -> Result<()> {
 type Refuses = fn(&Error) -> bool;
 
 /// What a view may not say is refused where it is analyzed: the view
-/// form as it was, retired, a view called or nested in a template, a
-/// variable no premise binds, an event of no declared command or of
-/// other fields, and `false` as an attribute.
+/// form as it was, retired, a variable no premise binds, an event of no
+/// declared command or of other fields, and `false` as an attribute.
 #[dialog_common::test]
 async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
     let command = r#"
         (command (:todo/toggle! {:todo entity}) :app.todo/toggle)
         (claim (:list/x {:html any}) :app.list/x)"#;
-    let cases: [(&str, Refuses); 7] = [
+    let cases: [(&str, Refuses); 5] = [
         (
             "(view/html todo :row [:li ?title] (todo ?t title: ?title))",
             |error| {
                 matches!(error, Error::Refused(why)
                 if why.starts_with("todo is no head of a view") && why.contains("(?item :grocery/row [:li ?name])"))
-            },
-        ),
-        (
-            "(view/html (?l :list/x ?x) (?l :list/name ?name) (?x = [:ul (view todo :item)]))",
-            |error| {
-                matches!(error, Error::Refused(why)
-                    if why.contains("(view todo :item) in a template"))
-            },
-        ),
-        (
-            "(view/html (?l :list/x ?x) (?l :list/name ?name) (?x = [:ul {:view :row :of ?l}]))",
-            |error| {
-                matches!(error, Error::Refused(why)
-                    if why.contains("a view nested by reference"))
             },
         ),
         (
@@ -1406,6 +1391,63 @@ async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
         let error = refusal(&[CONCEPTS, command], text);
         assert!(refused(&error), "{text}: {error:?}");
     }
+    Ok(())
+}
+
+/// `view` is no word of the notation (`track-concept.md` C35): in a
+/// template, `(view todo :item)` is said of nothing as `(frobnicate todo
+/// :item)` is, and `{:view :row}` is an attribute as `{:frobnicate :row}`
+/// is. Each pair checks to the same steps and the same refusals, but for
+/// the word written.
+#[dialog_common::test]
+fn a_view_in_a_template_is_what_any_other_word_is() -> Result<()> {
+    let command = "(claim (:list/x {:html any}) :app.list/x)";
+    let outcome = |word: &str, template: &str| -> (usize, Vec<String>) {
+        let template = template.replace("WORD", word);
+        let text = format!(
+            "{CONCEPTS}\n{command}\n\
+             (view/html (?l :list/x ?x) (?l :list/name ?name) (?x = {template}))"
+        );
+        let checked = check(&mut analyzer().expect("an analyzer"), &text);
+        let refusals = checked
+            .refusals()
+            .map(|refused| refused.message.replace(word, "WORD"))
+            .collect();
+        (checked.steps().len(), refusals)
+    };
+    for template in ["[:ul (WORD todo :item)]", "[:ul {:WORD :row :of ?l} ?name]"] {
+        assert_eq!(
+            outcome("view", template),
+            outcome("frobnicate", template),
+            "{template}"
+        );
+    }
+    Ok(())
+}
+
+/// `view` is no word of the notation (`track-concept.md` C35), so the
+/// name is free for a document's own macro: here a rule about syntax that
+/// expands to a `concept`. It checks, installs, and a select of the
+/// concept it defines answers.
+#[dialog_common::test]
+async fn a_document_may_define_a_macro_named_view() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (report, diagnostics) = notebook
+        .submit(
+            r#"(claim (:card/title text) :xyz.card/title)
+               (deduce {:when #{(expand (view ?head ?premise))}
+                        :assert #{(syntax (concept ?head ?premise))}
+                        :name :view})
+               (view (?c :card/heading {:title ?t}) (?c :card/title ?t))
+               (assert (card:a :card/title "one"))
+               (select (?c :card/heading {:title ?t}))"#,
+        )
+        .await?;
+    assert!(
+        diagnostics.iter().all(|said| said.refusal.is_none()),
+        "{diagnostics:?}"
+    );
+    assert_eq!(report, [r#"(concept.card card:a heading: {:title "one"})"#]);
     Ok(())
 }
 

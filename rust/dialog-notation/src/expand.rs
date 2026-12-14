@@ -1676,16 +1676,11 @@ fn valid(tree: &Syntax) -> Result<(), Box<(Syntax, Error)>> {
                 .iter()
                 .chain(operand.terms.values())
                 .try_for_each(valid)?;
-            // A view called in a template names its concept and its view
-            // first, `(view todo :item list: ?l)`: after those two, a part
-            // with no parameter name is the entity it is called for, as `of:` is.
-            let called = usize::from(tree.applies() == Some("view")) * 2;
             let named = operand
                 .items
                 .iter()
                 .take_while(|item| !matches!(item, Syntax::Reference(name) if name == REST))
-                .count()
-                .saturating_sub(called);
+                .count();
             if !operand.terms.is_empty() && named > 1 {
                 return refuse(format!(
                     "{tree} has {named} parts with no parameter name beside its named parts: the \

@@ -731,7 +731,9 @@ pub enum Error {
     Builtin(String, String),
     /// A head field bound by more than one `=` among a concept's
     /// premises, one of them to a list written out, `(?h = [:h1 …]) (?h
-    /// = [:h2 …])`: the variable and the first two bindings as written.
+    /// = [:h2 …])`, or bound to a list and equated to a variable the
+    /// list holds, `(?h = [:h1 ?t]) (?h = ?t)`, which would make a list
+    /// hold itself: the variable and the first two bindings as written.
     /// A field of a head holds one value, and the list is put wherever
     /// the variable is written ([`Error::Unsubstituted`]), so which one
     /// it holds would depend on the order they are written in.

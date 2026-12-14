@@ -155,3 +155,70 @@ fn a_bound_field_read_where_the_list_cannot_stand_is_refused() -> Result<()> {
     }
     Ok(())
 }
+
+/// The refusals of `document` checked after [`PAGES`], with the HTML
+/// display's policies, asserting nothing of it is kept when one is.
+fn refusals(document: &str) -> Result<Vec<Error>> {
+    let checked = check(
+        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        &format!("{PAGES}\n{document}"),
+    );
+    let refusals: Vec<Error> = checked
+        .refusals()
+        .filter_map(|said| said.refusal.clone())
+        .collect();
+    if !refusals.is_empty() {
+        assert_eq!(checked.steps().len(), 0, "a refused document keeps nothing");
+    }
+    Ok(refusals)
+}
+
+/// A list bound to a field that holds a spread of rows, `[:ul ...
+/// #{[:li ?t]}]`, read by a premise where the list cannot stand, is
+/// refused as any other list is, `Error::Unsubstituted`, in a concept
+/// and in the view a display macro expands to, and never as a head the
+/// engine does not take (`track-concept.md` C35 item 5).
+#[dialog_common::test]
+fn a_bound_spread_read_where_the_list_cannot_stand_is_refused() -> Result<()> {
+    let binding = "(?h = [:ul ... #{[:li ?t]}])";
+    for head in [
+        "(concept (?p :app/page {:html ?h})",
+        "(view/html (?p :app/page ?h)",
+    ] {
+        for premise in [r#"(?h starts-with "x")"#, "(?h :app/title ?x)"] {
+            let document = format!("{head} (?p :app/title ?t) {binding} {premise})");
+            let refusals = refusals(&document)?;
+            assert!(
+                matches!(refusals.as_slice(), [Error::Unsubstituted(variable, bound, read)]
+                    if variable == "h" && bound == binding && read == premise),
+                "{document}: {refusals:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A field bound to a list and equated to a variable the list holds,
+/// `(?h = [:h1 ?t]) (?h = ?t)`, would bind `?t` to a list holding
+/// itself, which no value is: the field is bound twice, `Error::BoundTwice`,
+/// in a concept and in the view a display macro expands to, written
+/// either way round, and nothing is kept (`track-concept.md` C35 item 4).
+#[dialog_common::test]
+fn a_bound_field_equated_to_a_variable_its_list_holds_is_refused() -> Result<()> {
+    let binding = "(?h = [:h1 ?t])";
+    for head in [
+        "(concept (?p :app/page {:html ?h})",
+        "(view/html (?p :app/page ?h)",
+    ] {
+        for again in ["(?h = ?t)", "(?t = ?h)"] {
+            let document = format!("{head} (?p :app/title ?t) {binding} {again})");
+            let refusals = refusals(&document)?;
+            assert!(
+                matches!(refusals.as_slice(), [Error::BoundTwice(variable, first, second)]
+                    if variable == "h" && first == binding && second == again),
+                "{document}: {refusals:?}"
+            );
+        }
+    }
+    Ok(())
+}

@@ -735,8 +735,7 @@ fn locate(core: &mut Core, written: &Syntax, read: &Syntax) {
 /// [`crate::syntax::FORMS`]), `option`, a constraint (`=`, `<`, …), an
 /// elector or an aggregator (`max`, `count`, `distinct`, …), or a formula
 /// the notation computes. The prelude's rules' words are refused beside
-/// these, by [`Rules::with_macro`]. `view`, which the notation no longer
-/// defines, is not among them.
+/// these, by [`Rules::with_macro`].
 fn notation_word(word: &str) -> bool {
     let primitive = crate::primitive::PICKS
         .iter()
@@ -747,9 +746,7 @@ fn notation_word(word: &str) -> bool {
         .chain(formula::FORMULAS.iter())
         .chain(["option", crate::primitive::RETIRED].iter())
         .any(|known| *known == word);
-    primitive
-        || (word != "view" && crate::syntax::FORMS.contains(&word))
-        || super::formula_name(word)
+    primitive || crate::syntax::FORMS.contains(&word) || super::formula_name(word)
 }
 
 impl Rules {

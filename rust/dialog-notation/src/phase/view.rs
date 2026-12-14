@@ -498,7 +498,8 @@ pub(crate) fn commands(
         .operand()
         .map(|operand| &operand.items[1..])
         .unwrap_or_default();
-    let types = super::resolve::variable_types(premises, relations);
+    let mut types = super::resolve::variable_types(premises, relations);
+    bound_types(premises, &mut types);
     match entries.iter().find(|(key, _)| member(key) == Some("html")) {
         Some((_, markup)) => {
             posted(markup, relations, &optional, &types).map_err(|(inside, error)| {
@@ -511,11 +512,80 @@ pub(crate) fn commands(
     }
 }
 
+/// `types`, what the facts among `premises` type each variable as, with
+/// each variable no fact types typed by what else binds it: an `=` to a
+/// value written out, `(?n = "x")`, an `=` to a variable typed, `(?n =
+/// ?m)`, and a formula of Dialog-DB's whose result is of one type,
+/// `(?t text/length ?n)`. A variable a handler sends is checked against
+/// the command's field by it ([`posted`]), so one bound so is refused
+/// at check, not when the page posts it. A keyword or an entity written
+/// out, and a formula whose result is of its inputs' type, `math/sum`,
+/// type nothing.
+fn bound_types(premises: &[Syntax], types: &mut BTreeMap<String, Type>) {
+    use dialog_corpus::Value;
+    use std::collections::btree_map::Entry;
+    let written = |value: &Syntax| match value {
+        Syntax::Constant(Value::String(_)) => Some("text"),
+        Syntax::Constant(Value::Boolean(_)) => Some("boolean"),
+        Syntax::Constant(Value::UnsignedInt(_)) => Some("natural"),
+        Syntax::Constant(Value::SignedInt(_)) => Some("integer"),
+        Syntax::Constant(Value::Float(_)) => Some("float"),
+        _ => None,
+    };
+    let computed = |formula: &str| match formula {
+        "text/concatenate" | "text/upper-case" | "text/lower-case" | "text/from" => Some("text"),
+        "text/length" => Some("natural"),
+        "text/like" | "boolean/and" | "boolean/or" | "boolean/not" => Some("boolean"),
+        "math/floor" | "math/round" | "math/truncate" => Some("integer"),
+        "float/parse" => Some("float"),
+        _ => None,
+    };
+    loop {
+        let mut learned = Vec::new();
+        for premise in premises {
+            let Some(parts) = formula_parts(premise) else {
+                continue;
+            };
+            match parts {
+                (Syntax::Variable(a), "=", Syntax::Variable(b)) => {
+                    match (types.get(a), types.get(b)) {
+                        (Some(kind), None) => learned.push((b.clone(), kind.clone())),
+                        (None, Some(kind)) => learned.push((a.clone(), kind.clone())),
+                        _ => {}
+                    }
+                }
+                (Syntax::Variable(name), "=", value) | (value, "=", Syntax::Variable(name)) => {
+                    if let Some(word) = written(value) {
+                        learned.push((name.clone(), Type::Word(word.into())));
+                    }
+                }
+                (_, formula, Syntax::Variable(name)) => {
+                    if let Some(word) = computed(formula) {
+                        learned.push((name.clone(), Type::Word(word.into())));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut changed = false;
+        for (name, kind) in learned {
+            if let Entry::Vacant(entry) = types.entry(name) {
+                entry.insert(kind);
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+    }
+}
+
 /// Whether every event the markup a primitive `deduce` writes in its
 /// head binds, `{:html [:li … {:on/change (grocery/toggle item: ?item)}
 /// …]}`, the core form a view expands to, posts a command of
 /// `relations` with every field of it and no other, as a view's are
-/// ([`commands`]). A primitive form reads no field under `(option …)`,
+/// ([`commands`]), each filled with what the field holds, as the form's
+/// `:when` types it. A primitive form reads no field under `(option …)`,
 /// so every field it sends has a value.
 pub(crate) fn primitive_commands(tree: &Syntax, relations: &Relations) -> Result<(), Refusal> {
     fn markups<'a>(tree: &'a Syntax, into: &mut Vec<&'a Syntax>) {
@@ -542,8 +612,34 @@ pub(crate) fn primitive_commands(tree: &Syntax, relations: &Relations) -> Result
     }
     let mut found = Vec::new();
     markups(tree, &mut found);
+    if found.is_empty() {
+        return Ok(());
+    }
+    // What a handler sends is typed by the premises of the form's
+    // `:when`, as a view's are by its premises ([`commands`]).
+    let when = tree.operand().and_then(|operand| {
+        operand
+            .terms
+            .get("when")
+            .or_else(|| match operand.items.first() {
+                Some(Syntax::Map(entries)) => entries
+                    .iter()
+                    .find(|(key, _)| key.as_label() == Some("when"))
+                    .map(|(_, when)| when),
+                _ => None,
+            })
+    });
+    let premises: Vec<Syntax> = match when {
+        Some(set @ Syntax::Map(entries)) if crate::select::is_set(set) => {
+            entries.iter().map(|(_, premise)| premise.clone()).collect()
+        }
+        Some(Syntax::Tuple(items)) => items.clone(),
+        _ => Vec::new(),
+    };
+    let mut types = super::resolve::variable_types(&premises, relations);
+    bound_types(&premises, &mut types);
     for markup in found {
-        posted(markup, relations, &BTreeSet::new(), &BTreeMap::new())?;
+        posted(markup, relations, &BTreeSet::new(), &types)?;
     }
     Ok(())
 }
