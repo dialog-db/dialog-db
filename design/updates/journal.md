@@ -696,3 +696,34 @@ cardinality stays with the short name's star on a `claim` or `concept`,
 since "one" is an election among the values a replica holds and a
 command's invocation is its own entity. Not checked: whether the
 engine's attribute descriptor carries cardinality in its identity.
+
+## 2026-12-14, Directing: the maintainer's proposal to drop `command`; under discussion, nothing decided
+
+**His proposal** (his full message is in the coordinator's transcript,
+thread thr_c4retia4dz): (1) ditch commands, keep claims; (2) cardinality
+many needs no declaration, a `*` on the name in a premise or assertion
+proposes it; (3) a concept still declares its relation with an explicit
+`*` for many, else the check reports the misalignment; (4) a `!` on an
+assertion means asserted for a tick, not retained, replacing command;
+(5) `(assert (:todo/toggle! {:todo ?t}))` is `(assert (:todo/toggle
+{:todo ?t}) :in :channel)`; (6) a premise `(?task :todo/toggle! {…})` is
+that read `:in :channel`. He also asked: whether a claim should declare
+a layer at all ("If we just left layer out of claim definition things
+would become simpler"); whether a concept should need a claim, given the
+attribute identifier seems irrelevant to it; whether channel and session
+are still worth telling apart; and whether layer types (memory, session,
+channel) should become lifecycles or modalities, at the cost of
+expressing precedence (session first, then memory).
+
+**Coordinator's reply, to confirm** (flaws found and a suggestion):
+write-side cardinality cannot be left to each use, since an unstarred
+write supersedes and a starred one adds; `!` should mean a lifetime (this
+tick, local) and not be a synonym of `:in :channel`, which is an
+addressed, asynchronous send; an unsuffixed read must not see tick
+facts; an invocation needs a unique reference, not an entity derived
+from its payload; layers stay as places (precedence, visibility) while
+lifetime becomes the write's modality. Prior art cited: Dedalus
+(`@next`, `@async`), Bloom (table, scratch, channel; `<=`, `<+`, `<-`,
+`<~`), Eve (`@event`, `@session` bags; bind and commit), Datomic
+(cardinality in schema), Erlang/OTP (call, cast, references,
+`gen_statem` postponing).
