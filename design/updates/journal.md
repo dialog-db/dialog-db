@@ -727,3 +727,27 @@ lifetime becomes the write's modality. Prior art cited: Dedalus
 `<~`), Eve (`@event`, `@session` bags; bind and commit), Datomic
 (cardinality in schema), Erlang/OTP (call, cast, references,
 `gen_statem` postponing).
+
+**Later the same day, his words.** On the invocation's entity: "whether
+channel loopbacks and on what entity claim is asserted is channels
+choice … Overall I don't want to fully randomaize invocations"; which
+revision counts: "Stack". On refusing `!` with a layer or a channel
+without `!`: "Runtime errors is violation of the general policy … how
+could you do such a thing … where layers are stored things looked up at
+runtime", and "Maybe it's ok to make ! mean send to loopback, and you
+simply to `(assert (:mail/send {}) :in channel:outbox)` when you want to
+send to other channels. You could even do the routing through rules."
+On a handler addressing a named channel: "Seems like a bad idea, but
+maybe not … Other end of the spectrum would be no just ! into loopback
+and effect there can decide … Maybe we do not even need loopback
+channel as a thing and ! just a way to trigger effect".
+
+**Coordinator's position after it, to confirm.** The coordinator's
+check was wrong: `:in ?layer` is bound from data, so no check can know
+a layer from a channel, and none is needed. `!` is an event: it holds
+for the turn, rules read it with `!`, nothing retains it, and it is not
+a channel. Its entity is derived from the attribute's identifier, the
+payload and the stack's revision. `:in` is an address resolved when the
+write runs: a layer retains, a channel sends; either is accepted. `!`
+with `:in` on one fact is refused by its spelling alone. A handler
+posts only `!`; rules do every write and all routing.
