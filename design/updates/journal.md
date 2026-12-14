@@ -685,3 +685,14 @@ to confirm: `claim`, `concept` and `command` each give an attribute a
 short name and say where its facts come from (stored in a layer,
 derived, sent). Still open: whether he takes the three as siblings, and
 what makes an invocation's entity unique per post.
+
+**Correction by him (2026-12-14).** "`app.todo/toggle` is attribute
+identifier not an attribute itself. Although I'm still not sure if
+attribute implies cardinality or not". So: the qualified name is the
+attribute's identifier; the attribute is more than its name (at least
+its value's type). Open, his: whether an attribute implies a
+cardinality. Coordinator's recommendation, to confirm: it does not;
+cardinality stays with the short name's star on a `claim` or `concept`,
+since "one" is an election among the values a replica holds and a
+command's invocation is its own entity. Not checked: whether the
+engine's attribute descriptor carries cardinality in its identity.
