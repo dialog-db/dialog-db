@@ -589,3 +589,15 @@ Know before continuing:
   view/shape subscription for items 1-2 (standing select verified); a fold rule living only
   in a layer; perf gate.
 - cargo/git in that worktree need the sandbox disabled; full notation suite takes ~25 min.
+
+## C34. Command is a claim in the channel (maintainer, 2026-12-13). Replaces C33 item 6's wait.
+
+Decided: `(command (:todo/create {:title text}) :app.todo/create)` expands to `(claim (:todo/create {:title text} :in :channel) :app.todo/create)`. No `:cardinality :many` in the expansion ("command can't be cardinality many or we are violating * suffix rule"). `command` stays a prelude macro (`src/phase/prelude.clj`, rules named `:command`).
+
+Build, failing test first, after merging `origin/feat/m1-view`:
+1. Change the three `:command` prelude rules to write the layer in the claim's head and drop `:cardinality :many`. A command given `:in :memory` keeps that layer.
+2. Remove `Claim::marks_command` (shape heuristic). Where the view's handler check needs "is this sendable", ask whether the claim's layer is a channel.
+3. Subjectless read and write (`Claim::command`, `invocation`) apply to ANY claim: a fact or premise with no subject derives one from the relation and the value. Not only channel claims.
+4. Tests: two sends of one command with different payloads in one turn both reach an effect/induce reading them (two derived subjects); two identical sends are one; an explicit-subject send with two different payloads in one document: pin what happens (expected: the later supersedes, as any unstarred relation) and report it; every existing command test passes unchanged in spelling. If a test needed `:many` for a reason other than the above, STOP that item and report the case, do not re-add `:many`.
+5. NI and CHANGELOG (`!` if the stored claim or derived entity changes; compatibility owed only to v0.5.0, which has no notation).
+Do NOT build `effect`, `(assert …)`/`(retract …)` or stop trimming `!`: the effects topic is still Deciding.

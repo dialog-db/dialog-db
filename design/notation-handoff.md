@@ -76,9 +76,10 @@ order of work:
    wording on which subjects two folds with no other binder range over;
    claim typing `any`; whether an `induce` can read a fold. Item 4: C31
    items 7 to 10. Item 5: C30 items 1, 3, 4. Item 6: merge
-   `origin/feat/m1-view`, then replace `Claim::marks_command` (a shape
-   heuristic) per the effects note once the channel-claim spelling is
-   decided; until then leave it and record it in NI's calls table.
+   `origin/feat/m1-view`, then C34: `command` expands to a claim
+   whose head ends `:in :channel`, cardinality one, and
+   `Claim::marks_command` (a shape heuristic) goes; decided by the
+   maintainer on 2026-12-13.
 4. **Agreed pipeline** (`track-legacy-spellings.md`). R1 to R14 with R8
    as amended, then F10. R13: the worker changed a test's expectation
    (`layer` to `r`) instead of fixing the code; revert it and take the
@@ -139,11 +140,6 @@ Decisions (the open list in the requirements file is the full one):
 - Private documents under `scratch/` that reached a pushed branch:
   whether to rewrite history. No force-push without him.
 - S-M4, above.
-- The spelling of a claim in the channel (Q27). He refused `:in` after
-  the head (2026-12-13): `:in` belongs in the head, a parameter a fact
-  may pass. Coordinator's recommendation since, in the journal on
-  `design/updates`: `(claim (:todo/toggle {} :in :channel) :app.todo/toggle)`,
-  with `command` kept as the prelude macro that writes it.
 - Whether un-namespaced macro words are built-ins only (the second half
   of R40, which he called "a good idea", not a decision).
 
