@@ -205,6 +205,25 @@ legacy.
 Source: 2026-12-13T21:23Z, "Yes", to that proposal.
 State: not checked.
 
+**R40.** A keyword written on a form is a relation asserted on the form
+itself: `(effect HEAD :name :app/flip …)` gives the effect's entity a
+`:name` relation, and that is how a form is later found and retracted.
+Relations without a namespace (`:name`, `:in`) are reserved for built-ins;
+what an application or a library adds is namespaced. The same holds for
+macro words: a word without a namespace (`concept`, `claim`, `effect`) is
+core, and a library's is namespaced (`view/html`).
+Source: 2026-12-14, "idea is that :foo and other keywords on forms meant
+to be relations asserted on the form itself so effect entity will get
+:name relation and non name-spaced relations are meant to be reserved for
+builtin's only. It might be a good idea to do the same for macros, which
+works out for things like view/html as not being part of the core." His
+words for the macro half are "might be a good idea": recorded as the
+requirement, to confirm for macros.
+State: not checked. A rule's `:name` is stored nowhere today
+(`phase/compile.rs`, per the updates topic); whether every trailing
+keyword on every form is kept as a fact on the form's entity has not been
+audited, nor whether an un-namespaced document macro word is refused.
+
 ### Same-name definitions
 
 **R14.** Several definitions of one unstarred name are alternatives,
