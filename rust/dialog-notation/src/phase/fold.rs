@@ -7,8 +7,11 @@
 //! derived value, in a select, a concept, a `deduce` or a view, and a
 //! subscription keeps it current as it keeps any derived relation. A
 //! read folding `(?s REL VALUE)` derives a relation of the notation's
-//! own, named by a hash of the read with its subject and value made
-//! variables, so every premise folding one read alike reads one rule:
+//! own, named by a hash of what the read reads as resolved (the
+//! attribute its claim keeps it under, the star, the key and the layer),
+//! so every premise folding one read alike reads one rule, and a fold
+//! of another attribute written by the same name, on another replica, is
+//! another rule:
 //!
 //! ```clj
 //! (deduce (?s :dialog.n.f.<hash>/count (count ?v)) (?s :board/score* ?v))
@@ -106,13 +109,21 @@ fn bound_by(variable: &str, others: &[&Syntax]) -> bool {
     })
 }
 
-/// The relation a fold of `read` derives: the hash of the read as the
-/// rule reads it, and the aggregator's word.
-fn relation(read: &Syntax, word: &str) -> Result<String, Error> {
+/// The relation a fold derives, of the read `read` names: a hash of what
+/// it reads as resolved, the attribute its claim keeps it under
+/// (`claim.the`), the star, the key and the layer, and the aggregator's
+/// word. Two replicas claiming one written name for two attributes fold
+/// two relations, so a rule a peer stores never changes what a fold of
+/// another attribute answers.
+fn relation(read: &Read<'_>, word: &str) -> Result<String, Error> {
+    let shown = |part: Option<&Syntax>| part.map(ToString::to_string).unwrap_or_default();
     let framed = data::list([
         data::text("fold"),
         data::text(word),
-        data::text(read.to_string()),
+        data::text(read.attribute),
+        data::text(if read.starred { "*" } else { "" }),
+        data::text(shown(read.key)),
+        data::text(shown(read.layer)),
     ])?;
     let reference = framed.reference();
     const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
@@ -131,6 +142,18 @@ fn relation(read: &Syntax, word: &str) -> Result<String, Error> {
         domain.push(char::from(ALPHABET[((held << (5 - bits)) & 31) as usize]));
     }
     Ok(format!("{domain}/{word}"))
+}
+
+/// What a fold reads, as its relation is named by.
+struct Read<'a> {
+    /// The attribute the read's claim keeps it under, `app.board/score`.
+    attribute: &'a str,
+    /// Whether the read is of a starred relation.
+    starred: bool,
+    /// The key of an entry folded.
+    key: Option<&'a Syntax>,
+    /// The layer read.
+    layer: Option<&'a Syntax>,
 }
 
 /// The short name a fold's relation is read by: its domain's hash alone,
@@ -309,7 +332,21 @@ pub(crate) fn lift(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted
             None => format!("(?s {relation_name} {value_read})"),
         };
         let read = parsed(&read_text).map_err(refuse)?;
-        let folded = relation(&read, word).map_err(refuse)?;
+        let attribute = relations
+            .claims(named)
+            .first()
+            .map(|claim| claim.the.as_str())
+            .unwrap_or(named);
+        let folded = relation(
+            &Read {
+                attribute,
+                starred: named.ends_with('*'),
+                key: key.as_ref(),
+                layer: layer.as_ref(),
+            },
+            word,
+        )
+        .map_err(refuse)?;
         let attribute = folded;
         let folded = short(&attribute);
         let claim =

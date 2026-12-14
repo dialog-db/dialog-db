@@ -80,6 +80,38 @@ impl<E: Writer> Replica<E> {
     }
 }
 
+/// What pulls one branch into another: a peer of either provider.
+trait Pulls {
+    /// `branch` pulls `from`.
+    async fn pulls(&self, branch: &Branch, from: &Branch) -> Result<()>;
+}
+
+macro_rules! pulls {
+    ($operator:ty) => {
+        impl Pulls for $operator {
+            async fn pulls(&self, branch: &Branch, from: &Branch) -> Result<()> {
+                branch.set_upstream(from).perform(self).await?;
+                branch
+                    .pull(dialog_repository::Download::MinimalRanges)
+                    .perform(self)
+                    .await?;
+                Ok(())
+            }
+        }
+    };
+}
+
+pulls!(dialog_peer::Peer<dialog_storage::provider::storage::VolatileSpace, dialog_peer::Session>);
+#[cfg(not(target_arch = "wasm32"))]
+pulls!(dialog_peer::Peer<dialog_storage::provider::storage::NativeSpace, dialog_peer::Session>);
+
+impl<E: Writer + Pulls> Replica<E> {
+    /// This replica pulls `from`.
+    async fn pull(&self, from: &Replica<E>) -> Result<()> {
+        self.operator.pulls(&self.branch, &from.branch).await
+    }
+}
+
 /// The counts each board's tally answers, as `b:N n` text.
 const TALLIES: [&str; 3] = [
     "(app.p b:1 tally: {:n 2})",
@@ -207,6 +239,98 @@ fn it_gives_each_form_reading_a_fold_its_rule() -> Result<()> {
         assert!(stored.is_empty(), "a select stores nothing");
     }
     Ok(())
+}
+
+/// Two replicas claiming one written name, `:board/score*`, for two
+/// attributes fold two relations (C31 item 2): each stores a concept
+/// counting `:board/score*`, and after each pulls the other every answer
+/// is as it was before, the concepts' and a select's alike.
+async fn keeps_folds_of_two_claims_apart<E: Writer + Pulls + Clone>(
+    operator: E,
+    here: Branch,
+    there: Branch,
+) -> Result<()> {
+    const NAMES: &str = r#"
+(claim (:board/name text) :app.board/name)
+(assert (b:1 :board/name "Home"))
+(assert (b:2 :board/name "Away"))
+(assert (b:3 :board/name "Solo"))"#;
+    let mut here = Replica::new(operator.clone(), here)?;
+    let mut there = Replica::new(operator, there)?;
+    here.write(&format!(
+        "{SCORES}
+(claim (:p/tally {{:n any}}) :app.p/tally)
+(concept (?b :p/tally {{:n ?n}}) (?b :board/name _) (?b :board/score* (count ?n)))"
+    ))
+    .await?;
+    there
+        .write(&format!(
+            "{NAMES}
+(claim (:board/score* integer) :app.other/points)
+(assert (b:1 :board/score* 10))
+(assert (b:2 :board/score* 20))
+(assert (b:2 :board/score* 21))
+(assert (b:2 :board/score* 22))
+(claim (:p/pts {{:n any}}) :app.p/pts)
+(concept (?b :p/pts {{:n ?n}}) (?b :board/name _) (?b :board/score* (count ?n)))"
+        ))
+        .await?;
+    let ones = "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n = 1))";
+    async fn answers<E: Writer>(
+        replica: &Replica<E>,
+        concept: &str,
+        ones: &str,
+    ) -> Result<(Vec<String>, Vec<String>)> {
+        Ok((
+            replica
+                .rows(&format!("(select (?b :p/{concept} ?v))"))
+                .await?,
+            replica.rows(ones).await?,
+        ))
+    }
+    let before = (
+        answers(&here, "tally", ones).await?,
+        answers(&there, "pts", ones).await?,
+    );
+    assert_eq!(before.0.0, TALLIES);
+    assert_eq!(
+        before.1.0,
+        [
+            "(app.p b:1 pts: {:n 1})",
+            "(app.p b:2 pts: {:n 3})",
+            "(app.p b:3 pts: {:n 0})"
+        ]
+    );
+    there.pull(&here).await?;
+    here.pull(&there).await?;
+    let after = (
+        answers(&here, "tally", ones).await?,
+        answers(&there, "pts", ones).await?,
+    );
+    assert_eq!(after, before, "each replica answers as before the pulls");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_keeps_folds_of_two_claims_apart_on_a_volatile_branch() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let here = repo.branch("here").open().perform(&operator).await?;
+    let there = repo.branch("there").open().perform(&operator).await?;
+    keeps_folds_of_two_claims_apart(operator, here, there).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_folds_of_two_claims_apart_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, mut branches) =
+        support::filesystem::branches(root.path(), &["here", "there"]).await?;
+    let (Some(there), Some(here)) = (branches.pop(), branches.pop()) else {
+        bail!("two branches");
+    };
+    keeps_folds_of_two_claims_apart(operator, here, there).await
 }
 
 #[cfg(not(target_arch = "wasm32"))]
