@@ -1583,10 +1583,10 @@ const FOLDED: &str = r#"
 
 /// An aggregator is a read's term in a premise as an elector is
 /// (`track-concept.md` C22): `(?b :board/score* (count ?n))` binds `?n`
-/// to how many scores `?b` has, and `(distinct ?s)` binds the list of
+/// to how many scores `?b` has, and `(distinct ?s)` binds the set of
 /// their distinct values, each folded by a stored rule
 /// (`dialog_notation::phase::fold`). Where another premise binds the
-/// board, a board with no score is a group: `0` and `[]`, and the board
+/// board, a board with no score is a group: `0` and `#{}`, and the board
 /// stays. It runs from a select, a concept (comparing the count), a
 /// `deduce` and a view; two aggregators over one read stand together;
 /// a select reporting a fold first answers it as the relation folded,
@@ -1718,7 +1718,7 @@ async fn a_fold_read_in_a_premise_is_kept_current_under_subscription() -> Result
 /// accepted (C31 item 5; it runs in `premise_folds.rs`
 /// `it_folds_what_a_premise_reads_whatever_binds_it_*`).
 #[dialog_common::test]
-async fn it_refuses_an_aggregator_over_two_reads_or_a_records_member() -> Result<()> {
+async fn it_refuses_an_aggregator_over_two_reads_and_accepts_one_over_a_records_member() -> Result<()> {
     for (text, twofold) in [
         (
             format!(

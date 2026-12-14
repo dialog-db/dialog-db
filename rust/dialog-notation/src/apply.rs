@@ -125,7 +125,8 @@ pub enum ApplyError {
     /// the author's to retract, as no definition reading the fold would
     /// answer without it. Nothing of the document was applied.
     #[error(
-        "{0} is a rule the notation stores for a fold a definition reads,          `(?s :rel (count ?n))`: it is not retracted by itself; retract the definitions          that read the fold"
+        "{0} is a rule the notation stores for a fold a definition reads, `(?s :rel (count \
+         ?n))`: it is not retracted by itself; retract the definitions that read the fold"
     )]
     Generated(Entity),
 }
