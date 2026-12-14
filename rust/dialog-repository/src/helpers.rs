@@ -130,7 +130,6 @@ use base58::ToBase58 as _;
 use dialog_credentials::Credential;
 #[cfg(test)]
 use dialog_effects::archive::prelude::DEFAULT_CATALOG;
-#[cfg(test)]
 use dialog_effects::blob::Import as BlobImport;
 use dialog_effects::blob::Read as BlobRead;
 #[cfg(test)]
@@ -277,16 +276,11 @@ where
     Ok(delegations)
 }
 
-#[cfg(test)]
-#[cfg(test)]
 use dialog_capability::Fork;
-#[cfg(test)]
 use dialog_effects::archive::Put;
-#[cfg(test)]
 use dialog_effects::authority::{Attest, Identify};
 #[cfg(test)]
 use dialog_effects::blob::Write;
-#[cfg(test)]
 use dialog_effects::memory::{Publish, Resolve};
 #[cfg(test)]
 use dialog_network::Network;
@@ -937,22 +931,22 @@ pub async fn arrive<Env>(
     changes: dialog_corpus::Changes,
 ) -> Result<crate::Revision, crate::CommitError>
 where
-    Env: Provider<dialog_effects::blob::Import>
+    Env: Provider<BlobImport>
         + Provider<BlobRead>
         + Provider<Get>
-        + Provider<dialog_effects::archive::Put>
+        + Provider<Put>
         + Provider<Import>
         + Provider<nodes::Write<CorpusNode>>
         + ConditionalSync
-        + Provider<dialog_effects::memory::Resolve>
-        + Provider<dialog_effects::memory::Publish>
-        + Provider<dialog_effects::authority::Identify>
-        + Provider<dialog_effects::authority::Attest>
+        + Provider<Resolve>
+        + Provider<Publish>
+        + Provider<Identify>
+        + Provider<Attest>
         + Provider<ArchiveLoad>
         + Provider<nodes::Read<CorpusNode>>
         + Provider<nodes::Preload<CorpusNode>>
         + Provider<BlobLoad>
-        + Provider<dialog_capability::Fork<crate::RemoteSite, dialog_effects::memory::Resolve>>
+        + Provider<Fork<crate::RemoteSite, Resolve>>
         + dialog_common::Holds
         + ConditionalSync
         + 'static,
