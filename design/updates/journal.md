@@ -619,3 +619,58 @@ coordinator's call "two identical sends in one document are one send").
 A send written with an explicit subject, `(?todo :todo/toggle {})`,
 holds one payload a subject a turn; a second, different payload on the
 same subject supersedes the first, as for any unstarred relation.
+
+## 2026-12-14, Directing: command and claim, reopened by the maintainer; not decided
+
+The decision of 2026-12-13 (a command is a claim whose head ends `:in
+:channel`) is **reopened**. His words to the coordinator: "I'm actually
+not sure about command vs claim seems like something does not exactly
+fit there". Nothing below is decided unless marked.
+
+**His points, verbatim, to the coordinator.**
+
+- On a command as a message with no subject (coordinator's option C): "I
+  like C but effect now can no longer act on regular claims, although
+  maybe you can make a case that conditions should produce named command
+  for effects to act upon, which I can accept, but the other is that we
+  actually do need entity in for invoked commands so that effects could
+  assert status on them"; "I am also not sure what is the point of
+  `:app.todo/toggle` if command is just local one off trigger that is
+  never persisted. I think case could be made that for external
+  processes it still something worth having."
+- "It seems like maybe where is another route here where what we call
+  command today is perhaps something like type (it is not a right word,
+  but I don't have a good one) where claim is a type in specific layer."
+- "Also I think inductive rules should be able to say where command goes
+  as in target channel, but I don't think UI should have that capability
+  in fact even concepts don't really get to say that because deductions
+  aren't on any particular layer right ?"
+
+**Relayed by thread thr_efgcrzvpyg as his, same day (not seen by the
+coordinator).** Layer and cardinality are a claim's concern, not a
+command's. For milestone 1 the written forms are the contract and the
+expansion is provisional: `(command (:todo/create {:title text})
+:app.todo/create)`, its `:in` variant stays ("we need a way to send
+command to different channels … it's not handlers job to decide where
+command goes"); a handler sends `(:todo/create {:title ?t})` and names
+no layer; a rule receives it with an explicit subject,
+`(?invocation :todo/create {…})` or `(_ :todo/create {…})`, never the
+subjectless premise; an inductive rule's assert may say `:in
+channel:outbox`.
+
+**Coordinator's proposal, to confirm.** One notion, the relation (short
+name, value type, qualified attribute), with three declaring words that
+say where its facts come from: `claim`, stored in a layer; `concept`,
+derived, in no layer (NI, "A deduced fact is in no layer"); `command`,
+sent, for one turn. A command is a sibling of a claim, not a claim in a
+channel. A send derives an invocation entity, which a rule binds in the
+subject position and may assert status on. Who may name a destination:
+a declaration (the default), an inductive rule's write (overrides it);
+never a handler, never a concept (refused at the check). An effect's
+head is any relation.
+
+**Open.** Whether that proposal is his route and whether "relation" is
+the word; what makes an invocation's entity unique per post (derived
+from relation and payload alone, a status from one toggle shows on the
+next identical one; the host's event nonce would do); whether
+`:cardinality` has any meaning on a command.
