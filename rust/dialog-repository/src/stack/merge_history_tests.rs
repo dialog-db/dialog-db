@@ -22,12 +22,13 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use std::collections::BTreeSet;
+use std::iter::once;
 use std::ops::Range;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
 use anyhow::{Result, anyhow};
-use dialog_corpus::{Cardinality, Changes, Entity, Relation, Statement as _, Value};
+use dialog_corpus::{Cardinality, Changes, Entity, Relation, Statement as _, Update as _, Value};
 use dialog_peer::helpers::Seed;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation as QueryRelation;
@@ -37,7 +38,13 @@ use dialog_query::{AttributeQuery, Term};
 #[cfg(not(target_arch = "wasm32"))]
 use dialog_storage::provider::storage::NativeSpace;
 
-use crate::{Branch, Download, LayerDeclaration, LayerType, Repository, RepositoryExt as _, Stack};
+use crate::helpers::arrive;
+use crate::placement::{branch_revision_attr, branch_tree_attr, tree_value};
+use crate::stack::durable::{elected, pointed};
+use crate::{
+    Branch, Download, LayerDeclaration, LayerType, Repository, RepositoryExt as _, Stack,
+    TreeReference,
+};
 
 fn notes() -> Entity {
     "memory:notes".parse().unwrap()
@@ -386,6 +393,358 @@ async fn it_keeps_a_replicas_own_write_its_merge_did_not_see_on_the_filesystem()
     Ok(())
 }
 
+/// Pull `replica`'s primary alone, as `Branch::pull` does: the claims
+/// of a durable layer's pointer the pull brings are left as they land,
+/// none merged. A sync whose pull landed and whose merge then failed
+/// leaves the same state. The stack then reads where the pull left the
+/// primary, as it does before a dispatch (a dispatch opened on the
+/// layers it held before is refused as stale).
+async fn pull_primary<S: PeerSpace>(replica: &Replica, operator: &Peer<S, Session>) -> Result<()> {
+    replica
+        .stack
+        .primary()
+        .pull(Download::QueriedRanges)
+        .perform(operator)
+        .await?;
+    replica.stack.repoint(operator).await?;
+    Ok(())
+}
+
+/// The schedule a review found to drop `a`'s own note when `a`'s primary
+/// holds two claims before it syncs: `a` writes `a1`, `b` writes three
+/// notes, both deliver, `a` pulls its primary alone (claims of `a` and
+/// `b`, `b`'s elected), `c` writes and delivers, `a` syncs. The pointer
+/// `a` elected before the sync is `b`'s; a merge built on the side
+/// holding it, not on the side holding `a`'s own latest revision, mints
+/// on `a`'s line above `a1` and screens it out. With `write_first`, `a`
+/// writes `a2` into the layer before it syncs, minting on the elected
+/// claim.
+async fn held_two_claims<S: PeerSpace>(
+    seed: &Seed,
+    operator: &Peer<S, Session>,
+    profile: &Peer<S>,
+    write_first: bool,
+) -> Result<Vec<String>> {
+    let repository = repository(seed, operator, profile).await?;
+    let replicas = replicas(operator, &repository, 3).await?;
+    let [a, b, c] = &replicas[..] else {
+        unreachable!("three replicas");
+    };
+    a.write(operator, "a1").await?;
+    for id in ["b1", "b2", "b3"] {
+        b.write(operator, id).await?;
+    }
+    a.deliver(operator).await?;
+    b.deliver(operator).await?;
+    pull_primary(a, operator).await?;
+    let mut expected = vec!["a1", "b1", "b2", "b3", "c1"];
+    if write_first {
+        a.write(operator, "a2").await?;
+        expected.insert(1, "a2");
+    }
+    c.write(operator, "c1").await?;
+    c.deliver(operator).await?;
+    a.sync(operator).await?;
+    let expected: Vec<String> = expected.iter().map(|id| id.to_string()).collect();
+    let mut failures = Vec::new();
+    let reads = a.read(operator).await?;
+    if reads != expected {
+        failures.push(format!(
+            "seed {}: a reads {reads:?} after it syncs",
+            seed.value()
+        ));
+    }
+    quiesce(&replicas, operator).await?;
+    for failure in misreads(&replicas, &repository, operator, &expected).await? {
+        failures.push(format!("seed {}, synced in turn: {failure}", seed.value()));
+    }
+    failures.extend(
+        heads_differ(&replicas)
+            .into_iter()
+            .map(|failure| format!("seed {}, synced in turn: {failure}", seed.value())),
+    );
+    Ok(failures)
+}
+
+/// The seeds [`held_two_claims`] runs. Before the merge built on the
+/// side holding the replica's own latest revision, seeds 3, 6, 8, 9, 10,
+/// 11 and 13 lost `a1` on every replica.
+const TWO_CLAIM_SEEDS: Range<u64> = 0..16;
+
+/// A replica whose primary holds two claims of a layer before it syncs
+/// (a plain pull, or a sync that failed after its pull) keeps its own
+/// write through the sync.
+#[dialog_common::test]
+async fn it_keeps_a_replicas_own_write_when_its_primary_held_two_claims() -> Result<()> {
+    let mut failures = Vec::new();
+    for value in TWO_CLAIM_SEEDS {
+        let seed = Seed::new(value);
+        let _entropy = seed.entropy();
+        let (operator, profile) = seed.session_with_peer().await;
+        failures.extend(held_two_claims(&seed, &operator, &profile, false).await?);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+/// [`it_keeps_a_replicas_own_write_when_its_primary_held_two_claims`] on
+/// the filesystem provider. Native only: the filesystem provider is the
+/// native one; in the browser the volatile run pins the same schedule.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_a_replicas_own_write_when_its_primary_held_two_claims_on_the_filesystem()
+-> Result<()> {
+    let mut failures = Vec::new();
+    for value in TWO_CLAIM_SEEDS {
+        let seed = Seed::new(value);
+        let _entropy = seed.entropy();
+        let root = tempfile::tempdir()?;
+        let (operator, profile) = seeded_on_the_filesystem(&seed, root.path()).await?;
+        failures.extend(held_two_claims(&seed, &operator, &profile, false).await?);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+/// A replica that writes into a layer while its primary holds two claims
+/// of it keeps the write it made before, and the one it makes.
+#[dialog_common::test]
+async fn it_keeps_a_replicas_own_writes_when_it_writes_over_two_claims() -> Result<()> {
+    let mut failures = Vec::new();
+    for value in TWO_CLAIM_SEEDS {
+        let seed = Seed::new(value);
+        let _entropy = seed.entropy();
+        let (operator, profile) = seed.session_with_peer().await;
+        failures.extend(held_two_claims(&seed, &operator, &profile, true).await?);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+/// [`it_keeps_a_replicas_own_writes_when_it_writes_over_two_claims`] on
+/// the filesystem provider. Native only, as above.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_a_replicas_own_writes_when_it_writes_over_two_claims_on_the_filesystem()
+-> Result<()> {
+    let mut failures = Vec::new();
+    for value in TWO_CLAIM_SEEDS {
+        let seed = Seed::new(value);
+        let _entropy = seed.entropy();
+        let root = tempfile::tempdir()?;
+        let (operator, profile) = seeded_on_the_filesystem(&seed, root.path()).await?;
+        failures.extend(held_two_claims(&seed, &operator, &profile, true).await?);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+/// A pointer of `memory:notes` at `tree`, naming a revision no tree
+/// holds: what a peer on another release, or a broken one, may sync.
+fn pointer_at_nothing(tree: &TreeReference) -> Changes {
+    let mut changes = Changes::new();
+    changes.associate(
+        branch_revision_attr(),
+        notes(),
+        Value::Entity("revision:nowhere".parse().unwrap()),
+        Cardinality::One,
+    );
+    changes.associate(
+        branch_tree_attr(),
+        notes(),
+        tree_value(tree),
+        Cardinality::One,
+    );
+    changes
+}
+
+/// The tree no replica holds a block of.
+fn nowhere() -> TreeReference {
+    TreeReference::from([7u8; 32])
+}
+
+/// Peer `b` points the layer at a tree no replica holds, through its
+/// own primary, and delivers; `a`, which reads a note of its own, syncs.
+/// The sync downloads every tree a claim of the pulled primary points
+/// the layer at: before a tree no peer holds was left to the stack, the
+/// download failed with "Block not found" and so did every sync of `a`
+/// from `b`. Now the sync lands, `b`'s claim is passed over and
+/// reported, `a` reads its note, and a write into the layer lands.
+async fn unreadable_peer_pointer<S: PeerSpace>(
+    seed: &Seed,
+    operator: &Peer<S, Session>,
+    profile: &Peer<S>,
+) -> Result<()> {
+    let repository = repository(seed, operator, profile).await?;
+    let replicas = replicas(operator, &repository, 2).await?;
+    let [a, b] = &replicas[..] else {
+        unreachable!("two replicas");
+    };
+    a.write(operator, "a1").await?;
+    arrive(b.stack.primary(), operator, pointer_at_nothing(&nowhere())).await?;
+    b.stack.repoint(operator).await?;
+    b.deliver(operator).await?;
+
+    let synced = a.sync(operator).await;
+    assert!(synced.is_ok(), "{synced:?}");
+    let head = a.stack.primary().revision().expect("a head");
+    let claims = pointed(
+        &a.stack.primary().archive(),
+        &head.tree,
+        &notes(),
+        crate::erased(operator),
+    )
+    .await?;
+    assert!(
+        claims.iter().any(|claim| claim.tree == nowhere()),
+        "the peer's claim landed: {claims:?}"
+    );
+    let aside = a.stack.set_aside();
+    assert!(
+        aside
+            .iter()
+            .any(|aside| aside.layer == notes() && aside.reason.contains("cannot read")),
+        "{aside:?}"
+    );
+    assert_eq!(a.read(operator).await?, vec!["a1".to_string()]);
+    a.write(operator, "a2").await?;
+    assert_eq!(
+        a.read(operator).await?,
+        vec!["a1".to_string(), "a2".to_string()]
+    );
+    Ok(())
+}
+
+/// A sync from a peer whose pointer names a tree no replica holds lands,
+/// and reports the claim ([`unreadable_peer_pointer`]).
+#[dialog_common::test]
+async fn it_syncs_from_a_peer_whose_pointer_names_a_tree_no_replica_holds() -> Result<()> {
+    let seed = Seed::new(41);
+    let _entropy = seed.entropy();
+    let (operator, profile) = seed.session_with_peer().await;
+    unreadable_peer_pointer(&seed, &operator, &profile).await
+}
+
+/// [`it_syncs_from_a_peer_whose_pointer_names_a_tree_no_replica_holds`]
+/// on the filesystem provider. Native only: in the browser the volatile
+/// run pins the same schedule.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_syncs_from_a_peer_whose_pointer_names_a_tree_no_replica_holds_on_the_filesystem()
+-> Result<()> {
+    let seed = Seed::new(41);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    let (operator, profile) = seeded_on_the_filesystem(&seed, root.path()).await?;
+    unreadable_peer_pointer(&seed, &operator, &profile).await
+}
+
+/// Peer `b` commits more than `a` does, then points the layer at a tree
+/// no replica holds; `a`, which holds a note of its own, pulls its
+/// primary alone, so the primary holds both claims and `b`'s, written at
+/// the greater edition, is the one `last` elects. Electing it set the
+/// whole layer aside: `a` read nothing of it and its write was refused.
+/// Now `a`'s claim, the one it can read, stands: `b`'s is passed over
+/// and reported, `a` reads its note, and its write lands.
+async fn garbage_elected_over_readable<S: PeerSpace>(
+    seed: &Seed,
+    operator: &Peer<S, Session>,
+    profile: &Peer<S>,
+) -> Result<()> {
+    let repository = repository(seed, operator, profile).await?;
+    let replicas = replicas(operator, &repository, 2).await?;
+    let [a, b] = &replicas[..] else {
+        unreachable!("two replicas");
+    };
+    a.write(operator, "a1").await?;
+    for id in ["b1", "b2", "b3", "b4"] {
+        b.write(operator, id).await?;
+    }
+    arrive(b.stack.primary(), operator, pointer_at_nothing(&nowhere())).await?;
+    b.stack.repoint(operator).await?;
+    b.deliver(operator).await?;
+    pull_primary(a, operator).await?;
+
+    let head = a.stack.primary().revision().expect("a head");
+    let claims = pointed(
+        &a.stack.primary().archive(),
+        &head.tree,
+        &notes(),
+        crate::erased(operator),
+    )
+    .await?;
+    assert_eq!(claims.len(), 2, "{claims:?}");
+    assert_eq!(
+        elected(&claims).map(|claim| claim.tree.clone()),
+        Some(nowhere()),
+        "the claim no replica can read is the one `last` elects"
+    );
+    let aside = a.stack.set_aside();
+    assert!(
+        aside.iter().any(|aside| aside.layer == notes()
+            && aside.reason.contains("cannot read")
+            && aside.reason.contains("passed over")),
+        "{aside:?}"
+    );
+    assert_eq!(a.read(operator).await?, vec!["a1".to_string()]);
+    a.write(operator, "a2").await?;
+    assert_eq!(
+        a.read(operator).await?,
+        vec!["a1".to_string(), "a2".to_string()]
+    );
+    Ok(())
+}
+
+/// A claim no replica can read, elected over one this replica can, is
+/// passed over for it and reported, the layer read and written at the
+/// readable one ([`garbage_elected_over_readable`]).
+#[dialog_common::test]
+async fn it_passes_over_an_unreadable_claim_elected_over_a_readable_one() -> Result<()> {
+    let seed = Seed::new(42);
+    let _entropy = seed.entropy();
+    let (operator, profile) = seed.session_with_peer().await;
+    garbage_elected_over_readable(&seed, &operator, &profile).await
+}
+
+/// [`it_passes_over_an_unreadable_claim_elected_over_a_readable_one`] on
+/// the filesystem provider. Native only, as above.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_passes_over_an_unreadable_claim_elected_over_a_readable_one_on_the_filesystem()
+-> Result<()> {
+    let seed = Seed::new(42);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    let (operator, profile) = seeded_on_the_filesystem(&seed, root.path()).await?;
+    garbage_elected_over_readable(&seed, &operator, &profile).await
+}
+
+/// Every replica whose layer stands elsewhere than the first replica's:
+/// once they quiesce, layers converge on one revision and one tree
+/// (R26).
+fn heads_differ(replicas: &[Replica]) -> Vec<String> {
+    let head = |replica: &Replica| {
+        replica
+            .stack
+            .pointed(&notes())
+            .map(|revision| (revision.version(), revision.tree.clone()))
+    };
+    let first = head(&replicas[0]);
+    replicas
+        .iter()
+        .skip(1)
+        .filter(|replica| head(replica) != first)
+        .map(|replica| {
+            format!(
+                "{} points the layer at {:?}, {} at {first:?}",
+                replica.name,
+                head(replica),
+                replicas[0].name
+            )
+        })
+        .collect()
+}
+
 /// A small generator of the choices a property run makes: splitmix64,
 /// so a seed replays the same steps on every target.
 struct Choices(u64);
@@ -482,6 +841,285 @@ async fn property<S: PeerSpace>(
             )
         })
         .collect())
+}
+
+/// `doc/title` of `doc:shared`, a single-valued cell, as `title <id>`,
+/// in `memory:notes`.
+fn titled(id: &str) -> Changes {
+    let statement = AttributeStatement {
+        the: QueryRelation::from("doc/title".parse::<Relation>().unwrap()),
+        of: "doc:shared".parse().unwrap(),
+        is: Value::String(format!("title {id}")),
+        cardinality: Some(Cardinality::One),
+    }
+    .at(notes());
+    let mut changes = Changes::new();
+    statement.assert(&mut changes);
+    changes
+}
+
+/// The titles a read of `doc:shared`'s single-valued `doc/title` in
+/// `memory:notes` through `stack` finds, sorted: one at most.
+async fn titles<S: PeerSpace>(stack: &Stack, operator: &Peer<S, Session>) -> Result<Vec<String>> {
+    let query = AttributeQuery::new(
+        Term::from(QueryRelation::from(
+            "doc/title".parse::<Relation>().unwrap(),
+        )),
+        Term::from("doc:shared".parse::<Entity>().unwrap()),
+        Term::var("v"),
+        Term::blank(),
+        Some(Cardinality::One),
+    )
+    .with_layer(Term::Constant(Value::Entity(notes())));
+    let claims: Vec<dialog_query::Claim> = stack
+        .query()
+        .select(query)
+        .perform(operator)
+        .try_vec()
+        .await?;
+    let mut titles: Vec<String> = claims
+        .iter()
+        .filter_map(|claim| match &claim.is {
+            Value::String(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    titles.sort();
+    Ok(titles)
+}
+
+/// What a wide property run may do besides what [`property`] does.
+#[derive(Clone, Copy)]
+struct Wide {
+    /// How many steps the run takes before the replicas quiesce.
+    steps: usize,
+    /// Whether a step may pull a replica's primary alone, leaving its
+    /// primary holding more than one claim of the layer until it syncs.
+    pulls: bool,
+}
+
+/// One wide property run: three to six replicas, as `seed` chooses, take
+/// `wide.steps` random steps: write a new note, retract a note the
+/// replica reads, write again a note retracted before, set the
+/// single-valued title, deliver, sync, and with `wide.pulls` pull the
+/// primary alone. Once they quiesce, every replica reads what the first
+/// does; the notes never written again after a retraction are read when
+/// written and not retracted (a note written again by one replica and
+/// retracted by another may stand either way, as long as every replica
+/// agrees); the title is one value, the same everywhere; every replica
+/// points the layer at one revision and one tree (R26); and each opened
+/// afresh reads as it does.
+async fn wide_property<S: PeerSpace>(
+    seed: &Seed,
+    operator: &Peer<S, Session>,
+    profile: &Peer<S>,
+    wide: Wide,
+) -> Result<Vec<String>> {
+    let mut choices = Choices(seed.value() ^ 0x5eed);
+    let count = 3 + choices.below(4);
+    let repository = repository(seed, operator, profile).await?;
+    let replicas = replicas(operator, &repository, count).await?;
+    let mut written = BTreeSet::new();
+    let mut retracted = BTreeSet::new();
+    let mut again = BTreeSet::new();
+    let mut steps = Vec::new();
+    let kinds = if wide.pulls { 13 } else { 12 };
+    for step in 0..wide.steps {
+        let at = choices.below(count);
+        let replica = &replicas[at];
+        let outcome = match choices.below(kinds) {
+            0..=2 => {
+                let id = format!("{}{step}", replica.name);
+                steps.push(format!("{}: +{id}", replica.name));
+                written.insert(id.clone());
+                replica.write(operator, &id).await
+            }
+            3 => {
+                let held = replica.read(operator).await?;
+                if held.is_empty() {
+                    continue;
+                }
+                let id = held[choices.below(held.len())].clone();
+                steps.push(format!("{}: -{id}", replica.name));
+                retracted.insert(id.clone());
+                replica.retract(operator, &id).await
+            }
+            4 => {
+                let gone: Vec<String> = retracted.iter().cloned().collect();
+                if gone.is_empty() {
+                    continue;
+                }
+                let id = gone[choices.below(gone.len())].clone();
+                steps.push(format!("{}: +{id} (again)", replica.name));
+                again.insert(id.clone());
+                replica.write(operator, &id).await
+            }
+            5 => {
+                let id = format!("{}{step}", replica.name);
+                steps.push(format!("{}: title={id}", replica.name));
+                replica.commit(operator, titled(&id)).await
+            }
+            6..=8 => {
+                steps.push(format!("{}: deliver", replica.name));
+                replica.deliver(operator).await
+            }
+            12 => {
+                steps.push(format!("{}: pull", replica.name));
+                pull_primary(replica, operator).await
+            }
+            _ => {
+                steps.push(format!("{}: sync", replica.name));
+                replica.sync(operator).await
+            }
+        };
+        if let Err(error) = outcome {
+            return Ok(vec![format!(
+                "seed {} ({}): {error}",
+                seed.value(),
+                steps.join("; ")
+            )]);
+        }
+    }
+    if let Err(error) = quiesce(&replicas, operator).await {
+        return Ok(vec![format!(
+            "seed {} ({}): quiescing: {error}",
+            seed.value(),
+            steps.join("; ")
+        )]);
+    }
+    let mut failures = Vec::new();
+    let first = replicas[0].read(operator).await?;
+    let first_titles = titles(&replicas[0].stack, operator).await?;
+    let expected: Vec<String> = written
+        .difference(&retracted)
+        .filter(|id| !again.contains(*id))
+        .cloned()
+        .collect();
+    for replica in &replicas {
+        let reads = replica.read(operator).await?;
+        if reads != first {
+            failures.push(format!(
+                "{} reads {reads:?}, {} reads {first:?}",
+                replica.name, replicas[0].name
+            ));
+        }
+        let settled: Vec<String> = reads
+            .iter()
+            .filter(|id| !again.contains(*id))
+            .cloned()
+            .collect();
+        if settled != expected {
+            failures.push(format!(
+                "{} reads {settled:?} of the notes never written again, expected {expected:?}",
+                replica.name
+            ));
+        }
+        let held = titles(&replica.stack, operator).await?;
+        if held != first_titles {
+            failures.push(format!(
+                "{} reads the title {held:?}, {} {first_titles:?}",
+                replica.name, replicas[0].name
+            ));
+        }
+        if held.len() > 1 {
+            failures.push(format!(
+                "{} reads more than one title {held:?}",
+                replica.name
+            ));
+        }
+        let branch = repository
+            .branch(replica.name.as_str())
+            .open()
+            .perform(operator)
+            .await?;
+        let cold = branch.stack().perform(operator).await?;
+        let cold_reads = read(&cold, operator).await?;
+        if cold_reads != reads {
+            failures.push(format!(
+                "{} opened afresh reads {cold_reads:?}",
+                replica.name
+            ));
+        }
+        let cold_titles = titles(&cold, operator).await?;
+        if cold_titles != held {
+            failures.push(format!(
+                "{} opened afresh reads the title {cold_titles:?}",
+                replica.name
+            ));
+        }
+    }
+    failures.extend(heads_differ(&replicas));
+    Ok(failures
+        .into_iter()
+        .map(|failure| format!("seed {} ({}): {failure}", seed.value(), steps.join("; ")))
+        .collect())
+}
+
+/// The run a review found to drop `d65`, `d84` and `d101` on every
+/// replica (four replicas, 120 steps). A merge whose sides were rival
+/// merges picked one already among the claims, and the pointer change
+/// retracted that claim and asserted it again in one commit: the claim
+/// stood at its old key under a new version, the old entry below the
+/// new one's buffered op in the primary's tree. A pull that merged that
+/// primary by grafting read the slot with a scan of its edit blind to
+/// buffered ops, met the old entry, and retired the live claim as one
+/// the commit's own record covers (fixed in `TransientTree::stream_range`).
+const REVIEW_SEED: u64 = 10627;
+
+/// The seeds the wide property runs, at [`WIDE`]'s size.
+const WIDE_SEEDS: Range<u64> = 2000..2040;
+
+/// The size of a wide run in the suite.
+const WIDE: Wide = Wide {
+    steps: 60,
+    pulls: true,
+};
+
+/// The runs the wide property makes: [`REVIEW_SEED`] at the review's
+/// size and generator, then [`WIDE_SEEDS`] with plain pulls among the
+/// steps.
+fn wide_runs() -> impl Iterator<Item = (Seed, Wide)> {
+    let review = Wide {
+        steps: 120,
+        pulls: false,
+    };
+    once((REVIEW_SEED, review))
+        .chain(WIDE_SEEDS.map(|value| (value, WIDE)))
+        .map(|(value, wide)| (Seed::new(value), wide))
+}
+
+/// Replicas writing, retracting, writing again, setting a single-valued
+/// cell, pulling their primaries alone, delivering and syncing in any
+/// order converge: one revision, one tree, the same reads, every write
+/// not retracted kept ([`wide_property`]).
+#[dialog_common::test]
+async fn it_converges_on_every_surviving_write_in_a_wide_schedule() -> Result<()> {
+    let mut failures = Vec::new();
+    for (seed, wide) in wide_runs() {
+        let _entropy = seed.entropy();
+        let (operator, profile) = seed.session_with_peer().await;
+        failures.extend(wide_property(&seed, &operator, &profile, wide).await?);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+/// [`it_converges_on_every_surviving_write_in_a_wide_schedule`] on the
+/// filesystem provider. Native only: the filesystem provider is the
+/// native one; in the browser the volatile run holds the same seeds.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_converges_on_every_surviving_write_in_a_wide_schedule_on_the_filesystem() -> Result<()>
+{
+    let mut failures = Vec::new();
+    for (seed, wide) in wide_runs() {
+        let _entropy = seed.entropy();
+        let root = tempfile::tempdir()?;
+        let (operator, profile) = seeded_on_the_filesystem(&seed, root.path()).await?;
+        failures.extend(wide_property(&seed, &operator, &profile, wide).await?);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
 }
 
 /// The seeds [`it_keeps_every_surviving_write_in_any_schedule`] runs.

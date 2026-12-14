@@ -37,12 +37,12 @@ use crate::repository::branch::session::{Composite, Erased, QueryEnv, shared_met
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
 use crate::repository::source::{Caches, Live, View};
 use crate::rules::error::{Held, refuse_invalid_rules, set_aside_report};
-use crate::stack::durable::{Durables, Pinned};
+use crate::stack::durable::{Durables, Pinned, merge_claims};
 use crate::stack::layout::{Layout, Written, declared_in};
 use crate::stack::registry::Registry;
 use crate::{
     Branch, Cell, Checkpoint, CommitError, PublishError, QueryLayer, RemoteSite, Revision,
-    SelectQuery, Snapshot, SnapshotClaims, Staged, TransactionQuery, origin_of,
+    SelectQuery, Snapshot, SnapshotClaims, Staged, TransactionQuery, TreeEnv, origin_of,
 };
 use dialog_capability::history::Origin;
 use dialog_capability::{Capability, Did, Fork, Provider};
@@ -440,7 +440,7 @@ impl BatchPublish {
             if let Some((state, mut pinned)) = pinned {
                 for (layer, revision) in durables {
                     if let Some(at) = state.layers().iter().position(|held| *held == layer) {
-                        pinned.revisions[at] = revision;
+                        pinned.settle(at, revision);
                     }
                 }
                 pinned.at = Some(tip.tree.clone());
@@ -1545,6 +1545,7 @@ where
     let mut durables = match &stack {
         Some(stack) => {
             Box::pin(mint_durables(
+                &stack.state,
                 &stack.durables,
                 &mut ticks,
                 &mut pointers,
@@ -1714,7 +1715,18 @@ pub(super) type Link = (
 /// minted at. Answers the minted
 /// revisions, by layer, `staged` among them. Nothing is published: the
 /// primary's commit is what names them.
+///
+/// A layer the primary holds more than one readable claim of
+/// ([`DurableLayer::contested`]), and whose pointer this link does not
+/// already name, has its claims merged first ([`merge_claims`]), as a
+/// sync merges them, and the writes build on the merge; every claim is
+/// retracted beside the pointer to what they mint. Built on one claim,
+/// the next revision of this replica's line would claim every revision
+/// of the line up to its edition, its own write on another claim among
+/// them, which its tree does not hold, and the next merge would screen
+/// that write out as seen and removed.
 async fn mint_durables<Env>(
+    state: &Durables,
     durables: &[DurableLayer],
     ticks: &mut Vec<Vec<(Entity, Changes)>>,
     pointers: &mut Changes,
@@ -1741,6 +1753,7 @@ where
         + Provider<dialog_corpus::Preload>
         + Provider<dialog_corpus::Speculation>
         + Provider<Fork<RemoteSite, Resolve>>
+        + TreeEnv
         + Holds
         + ConditionalSync
         + 'static,
@@ -1762,8 +1775,21 @@ where
             continue;
         };
         let at = staged.iter().position(|(held, _)| *held == layer);
+        // A layer an earlier link of the chain minted for stands on that
+        // link's tree, whose pointer retracted every claim.
+        let mut merged = false;
         let base = match at {
             Some(at) => staged.remove(at).1,
+            None if durable.contested.len() > 1 && !writes_pointer(pointers, &layer) => {
+                match Box::pin(merge_claims(state, &layer, &durable.contested, None, env)).await? {
+                    Some((retractions, revision)) => {
+                        pointers.merge(retractions);
+                        merged = true;
+                        Some(revision)
+                    }
+                    None => durable.revision.clone(),
+                }
+            }
             None => durable.revision.clone(),
         };
         let view = durable.view_at(base.as_ref());
@@ -1785,7 +1811,16 @@ where
                 minted
             }
             None => match base {
-                Some(base) => base,
+                Some(base) => {
+                    if merged {
+                        Pointer {
+                            layer: &layer,
+                            revision: &base,
+                        }
+                        .assert(pointers);
+                    }
+                    base
+                }
                 None => continue,
             },
         };
