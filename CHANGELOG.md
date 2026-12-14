@@ -14,6 +14,24 @@ says how to cut a release.
 
 ## Unreleased
 
+### A synced rule typing a relation otherwise than the rule standing before it is set aside
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` §6 (calls table, 2026-12-13, coordinator, to confirm).
+
+Two rules deriving one relation and typing it differently (a `{:v integer}` head and a `{:v text}` head, say) could both reach a replica from peers, where the notation's check, which refuses a local author with `Error::Unlike`, never ran. Both were installed and a read of the relation met values of two types. The program analysis now keeps the rule standing first, by when it was installed (lower edition, then lower version hash) and then by rule id, and sets aside each later one that types the relation otherwise. Every replica holding both keeps the same one.
+
+What this changes for you:
+
+- `dialog_query::session::Quarantine` holds its reason in a new `reason: QuarantineReason` field, `Cycle { cycle, tested }` or `Unlike { relation, kept, expected, found }`; its `cycle` and `tested` fields are gone (`Quarantine::tested()` reads the latter).
+- `RuleError::Unlike` is new: such a rule is answered under `dialog.rule/error` as `unlike: …`, naming the relation, the rule kept and both types, and listed under `dialog.rule/quarantined`. It depends on the other rules (`depends_on_other_rules`), and lifts once the rule standing before it is retracted.
+- The rule answers nothing for that relation; its heads into other relations, and every other rule and fact, answer as before.
+
+Why: data a replica did not write must never break it, and replicas holding the same rules must answer alike (`.claude/rules/design-principles.md`).
+
+#### Compatibility and migration
+
+- Nothing stored changes, and nothing is rewritten. A replica already holding two such rules sets the later one aside when it next reads the relation; an older release still evaluates both.
+
 ### A snapshot commit lands what it writes into `session:`, and refuses a write into a layer it does not hold
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` §2 L0 ("What an unknown name does, by operation").
