@@ -409,8 +409,6 @@ pub(crate) struct Asked {
     premises: Vec<DialogPremise>,
 }
 
-/// Read by the repository driver alone (`apply`).
-#[cfg(feature = "repository")]
 impl Query {
     /// Answer a report of a fold's relation as the relation folded, by
     /// `folded` ([`crate::phase::Relations::folded`]): `(app.board b:1
@@ -423,7 +421,11 @@ impl Query {
             }
         }
     }
+}
 
+/// Read by the repository driver alone (`apply`).
+#[cfg(feature = "repository")]
+impl Query {
     /// Every rule laid over the branch for this query: the folds its
     /// premises read, then the rule deriving its report. Borrowed where
     /// no fold is laid, as for nearly every query.
@@ -455,6 +457,7 @@ impl Query {
     }
 }
 
+#[cfg(feature = "repository")]
 impl Query {
     /// What a read of this query left out, said in the author's terms:
     /// the relation the rule concludes by the name it was written with,

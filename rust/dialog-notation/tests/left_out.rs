@@ -17,8 +17,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_corpus::Entity;
+use dialog_notation::apply::Writer;
 use dialog_notation::store::Read;
-use dialog_notation::{Analyzer, ApplyError, Did, LeftOut, Segment, Severity, apply, check};
+use dialog_notation::{Analyzer, ApplyError, Did, LeftOut, Segment, Severity, Step, apply, check};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_query::concept::descriptor::ConceptDescriptor;
@@ -37,6 +38,13 @@ async fn seeded() -> Result<(Operator, Branch, Entity)> {
     let (session, peer) = test_session_with_peer().await;
     let repo = test_repo(&session, &peer).await;
     let branch = repo.branch("main").open().perform(&session).await?;
+    let left_out = seed(&branch, &session).await?;
+    Ok((session, branch, left_out))
+}
+
+/// The pair of rules and `xyz.test/base` of `id:alice`, committed to
+/// `branch` through `session`, and the entity of the rule it leaves out.
+async fn seed<E: Writer>(branch: &Branch, session: &E) -> Result<Entity> {
     let negating: DeductiveRuleDescriptor = serde_json::from_value(json!({
         "deduce": { "with": { "p": { "the": "xyz.test/p", "as": "boolean:" } } },
         "when": [{
@@ -63,7 +71,7 @@ async fn seeded() -> Result<(Operator, Branch, Entity)> {
             .assert(rule)
             .commit()
             .publish()
-            .perform(&session)
+            .perform(session)
             .await?;
     }
     branch
@@ -75,10 +83,10 @@ async fn seeded() -> Result<(Operator, Branch, Entity)> {
         )
         .commit()
         .publish()
-        .perform(&session)
+        .perform(session)
         .await?;
-    branch.refresh(&session).await?;
-    Ok((session, branch, left_out))
+    branch.refresh(session).await?;
+    Ok(left_out)
 }
 
 /// Whether `left` is the rule `rule`, left out.
@@ -249,4 +257,94 @@ async fn it_reports_what_each_store_left_out_and_nothing_else() -> Result<()> {
         assert!(left_out.is_empty(), "{left_out:?}");
     }
     Ok(())
+}
+
+/// Two rules kept as shapes, each its value gathered with `distinct`:
+/// one reads only `xyz.test/base`, which reaches no rule, the other
+/// `xyz.test/p` too, which the left-out rule is reached from; and the
+/// select of each one's value, which its subscription answers.
+const SHAPED: &str = "(claim (:test/base boolean) :xyz.test/base)
+(claim (:test/p boolean) :xyz.test/p)
+(concept (?x :out/bases {:bases (distinct ?b)}) (?x :test/base _) (?x :test/base ?b))
+(concept (?x :out/ps {:ps (distinct ?p)}) (?x :test/base _) (?x :test/p ?p))
+(select (?x :out/bases ?bases))
+(select (?x :out/ps ?ps))";
+
+/// T6. A select its subscription answers, of a rule kept as a shape,
+/// reports what its reads left out as a plain select does: the rule in
+/// its answer, and a warning at its form; and one whose reads reach no
+/// rule left out reports nothing.
+async fn reports_what_a_subscription_left_out<E: Writer>(branch: Branch, session: E) -> Result<()> {
+    let rule = seed(&branch, &session).await?;
+    let checked = check(
+        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        SHAPED,
+    );
+    assert!(
+        checked.refusals().next().is_none(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    assert!(
+        checked
+            .steps()
+            .iter()
+            .any(|step| matches!(step, Step::Subscribed(_))),
+        "its subscription answers the select: {:?}",
+        checked.steps()
+    );
+    let applied = apply(&branch, &checked, &session).await?;
+    let [unreached, asked] = applied.answers.forms.as_slice() else {
+        anyhow::bail!("each select answers: {:?}", applied.answers.forms);
+    };
+    assert!(unreached.answered.is_ok(), "{:?}", unreached.answered);
+    assert!(unreached.left_out.is_empty(), "{:?}", unreached.left_out);
+    assert!(asked.answered.is_ok(), "{:?}", asked.answered);
+    assert!(
+        asked.left_out.iter().any(|left| is_rule(left, &rule)),
+        "{:?}",
+        asked.left_out
+    );
+    let warnings: Vec<_> = applied
+        .answers
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic
+                .left_out
+                .as_ref()
+                .is_some_and(|left| is_rule(left, &rule))
+        })
+        .collect();
+    assert_eq!(warnings.len(), 1, "{:?}", applied.answers.diagnostics);
+    assert_eq!(warnings[0].severity(), Severity::Warning);
+    assert!(warnings[0].refusal.is_none());
+    assert!(
+        matches!(warnings[0].path.first(), Some(Segment::Item(at)) if *at == asked.form),
+        "{:?}",
+        warnings[0].path
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reports_what_a_subscription_left_out_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    reports_what_a_subscription_left_out(branch, session).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reports_what_a_subscription_left_out_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, branch) = support::filesystem::branch(root.path()).await?;
+    reports_what_a_subscription_left_out(branch, session).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod support {
+    pub mod filesystem;
 }

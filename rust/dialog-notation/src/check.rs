@@ -1090,6 +1090,7 @@ mod tests {
             Error::BoundTwice(..) => "bound-twice",
             Error::Unsubstituted(..) => "unsubstituted",
             Error::Unmarked(..) => "unmarked",
+            Error::Circular(..) => "circular",
         }
     }
 

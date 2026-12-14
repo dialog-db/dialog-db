@@ -888,6 +888,144 @@ fn it_types_a_sent_variable_by_what_binds_it_other_than_a_fact() -> Result<()> {
     Ok(())
 }
 
+/// The claims a handler's sends are typed against beyond [`PAGES`]: a
+/// command of each field type, and two relations an election and a fold
+/// read.
+const SENDS: &str = r#"
+(claim (:board/score* text) :demo.board/score)
+(claim (:board/num* natural) :demo.board/num)
+(command (:app/say! {:t text}) :demo.app/say)
+(command (:app/n! {:n natural}) :demo.app/n)
+(command (:app/i! {:n integer}) :demo.app/i)
+(command (:app/a! {:v any}) :demo.app/a)"#;
+
+/// The view whose button sends `send`, its premises `binds` beside the
+/// title it draws.
+fn sending(send: &str, binds: &str) -> String {
+    format!(
+        "{SENDS}\n(view/html (?p :app/page [:h1 {{:onclick {send}}} ?t]) (?p :app/title ?t) \
+         {binds})"
+    )
+}
+
+/// What a handler sends is typed by whatever binds it, as the post
+/// types it: an entity or a keyword written out, the entity `entity/from`
+/// derives, what a count makes, the value an election elects, what
+/// `math/sum` makes, the set `distinct` gathers, and a list written out.
+/// Sent where the command's field holds none of it, each is refused at
+/// check, `Error::Mistyped`, naming what it is bound as, and nothing is
+/// kept (`track-concept.md` C35 item 1, R1): accepted, the page would
+/// draw a button whose post is refused.
+#[dialog_common::test]
+fn it_types_a_sent_variable_by_every_kind_of_binding() -> Result<()> {
+    let say = "(:app/say! {:t ?n})";
+    let natural = "(:app/n! {:n ?n})";
+    for (send, binds, declared, bound) in [
+        (say, "(?n = x:1)", "text", "entity"),
+        (say, "(?n = :foo)", "text", "keyword"),
+        (natural, "(?n = :foo)", "natural", "keyword"),
+        (
+            say,
+            "({:relation :demo.app/title :payload ?t} entity/from ?n)",
+            "text",
+            "entity",
+        ),
+        (say, "(?p :board/score* (count ?n))", "text", "natural"),
+        (say, "(?p :board/num* (max ?n))", "text", "natural"),
+        (say, "(?p :board/num* (min ?n))", "text", "natural"),
+        (
+            say,
+            "(?p :board/num* (max ?x)) ({:of ?x :with 1} math/sum ?n)",
+            "text",
+            "a number",
+        ),
+        (say, "(?p :board/num* (distinct ?n))", "text", "a set"),
+        (natural, "(?n = [1 2])", "natural", "a list"),
+    ] {
+        let refusals = refusals_of(&sending(send, binds))?;
+        assert!(
+            matches!(refusals.as_slice(), [(Error::Mistyped(mistyped), _)]
+                if mistyped.variable == "?n" && mistyped.declared == declared
+                    && mistyped.bound == bound),
+            "{send} {binds}: {refusals:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A send typed by what binds it is accepted where the command's field
+/// holds it: a count, a floor and a sum sent as a natural, a number and
+/// a length as an integer, a keyword as an entity, the text `text/like`
+/// matched as text, and a set where the field holds any value.
+#[dialog_common::test]
+fn it_accepts_a_send_its_field_holds_whatever_binds_it() -> Result<()> {
+    for (send, binds) in [
+        ("(:app/n! {:n ?n})", "(?p :board/score* (count ?n))"),
+        (
+            "(:app/n! {:n ?n})",
+            "(?p :board/num* (max ?x)) (?x math/floor ?n)",
+        ),
+        (
+            "(:app/n! {:n ?n})",
+            "(?p :board/num* (max ?x)) ({:of ?x :with 1} math/sum ?n)",
+        ),
+        ("(:app/i! {:n ?n})", "(?n = 5)"),
+        ("(:app/i! {:n ?n})", "(?t text/length ?n)"),
+        ("(:app/open! {:page ?n})", "(?n = :foo)"),
+        (
+            "(:app/say! {:t ?n})",
+            r#"({:text ?t :pattern "H*"} text/like ?n)"#,
+        ),
+        ("(:app/a! {:v ?n})", "(?p :board/num* (distinct ?n))"),
+    ] {
+        let refusals = refusals_of(&sending(send, binds))?;
+        assert!(refusals.is_empty(), "{send} {binds}: {refusals:?}");
+    }
+    Ok(())
+}
+
+/// A view sending what its field holds none of is refused when it is
+/// written, `Error::Mistyped`, and nothing of it is kept: the page it
+/// would have drawn answers nothing, where it would have drawn a button
+/// whose post is refused (`track-concept.md` C35 item 1).
+#[dialog_common::test]
+async fn it_keeps_nothing_of_a_view_sending_what_its_field_holds_none_of() -> Result<()> {
+    for binds in [
+        "(?n = x:1)",
+        "(?n = :foo)",
+        "({:relation :demo.app/title :payload ?t} entity/from ?n)",
+        "(?p :board/score* (count ?n))",
+        "(?p :board/num* (max ?n))",
+    ] {
+        let mut notebook = Notebook::open_analyzed(analyzer()?).await?;
+        notebook
+            .submit(&format!(
+                r#"{PAGES}{SENDS}
+                   (assert (app:main :app/title "Home"))
+                   (assert (app:main :board/score* "s"))
+                   (assert (app:main :board/num* 4))"#
+            ))
+            .await?;
+        let view = format!(
+            "(view/html (?p :app/page [:h1 {{:onclick (:app/say! {{:t ?n}})}} ?t]) \
+             (?p :app/title ?t) {binds})"
+        );
+        let refused = notebook.submit(&view).await;
+        assert!(
+            matches!(
+                refused.as_ref().map_err(|error| error.downcast_ref::<Error>()),
+                Err(Some(Error::Mistyped(mistyped))) if mistyped.declared == "text"
+            ),
+            "{binds}: {refused:?}"
+        );
+        let (rows, _) = notebook
+            .submit("(select (?p :app/page {:html ?h}))")
+            .await?;
+        assert!(rows.is_empty(), "{binds}: {rows:?}");
+    }
+    Ok(())
+}
+
 /// The core form a view expands to, a primitive `deduce` whose head
 /// holds markup, types what its handler sends as a view does: by the
 /// facts of its premises and by what else binds a variable. Sent where

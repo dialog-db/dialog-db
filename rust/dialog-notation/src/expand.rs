@@ -348,7 +348,10 @@ fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
         if part.applies() == Some(QUOTE) {
             continue;
         }
-        if matches!(&**operator, Syntax::Tuple(_)) {
+        // A list equated to a variable, `([:h1 ?t] = ?h)`, binds it as
+        // `(?h = [:h1 ?t])` does: it elects nothing.
+        let equated = matches!(operand.items.first(), Some(Syntax::Reference(word)) if word == "=");
+        if matches!(&**operator, Syntax::Tuple(_)) && !equated {
             return Some((
                 part,
                 "a ranked sentinel, an election by the order of a list of values (A2)",

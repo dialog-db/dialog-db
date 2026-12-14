@@ -222,3 +222,124 @@ fn a_bound_field_equated_to_a_variable_its_list_holds_is_refused() -> Result<()>
     }
     Ok(())
 }
+
+/// A field bound to a list and tied to a variable the list holds through
+/// another variable, `(?h = [:h1 ?t]) (?t = ?u) (?u = ?h)`, is the same
+/// list holding itself: refused as the direct one is,
+/// `Error::BoundTwice`, naming the binding and the first equality of the
+/// chain, by the same closure of the equalities in a concept and in the
+/// view a display macro expands to, and nothing is kept. Accepted, the
+/// view answered nothing (`track-concept.md` C35 item 4).
+#[dialog_common::test]
+fn a_bound_field_tied_to_its_list_through_another_variable_is_refused() -> Result<()> {
+    let binding = "(?h = [:h1 ?t])";
+    for head in [
+        "(concept (?p :app/page {:html ?h})",
+        "(view/html (?p :app/page ?h)",
+    ] {
+        for (chain, tying) in [
+            ("(?t = ?u) (?u = ?h)", "(?t = ?u)"),
+            ("(?h = ?u) (?u = ?t)", "(?h = ?u)"),
+        ] {
+            let document = format!("{head} (?p :app/title ?t) {binding} {chain})");
+            let refusals = refusals(&document)?;
+            assert!(
+                matches!(refusals.as_slice(), [Error::BoundTwice(variable, first, second)]
+                    if variable == "h" && first == binding && second == tying),
+                "{document}: {refusals:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A select and a `deduce`, in either form, whose premises equate a list
+/// to a variable it holds, directly or through another variable, are
+/// refused as a concept is, `Error::BoundTwice`, and nothing is kept:
+/// accepted, each answered nothing (`track-concept.md` C35 item 4, a
+/// supervisor's call recorded for the maintainer to confirm).
+#[dialog_common::test]
+fn a_select_or_deduce_equating_a_list_to_a_variable_it_holds_is_refused() -> Result<()> {
+    let binding = "(?h = [1 ?t])";
+    let forms: [fn(&str) -> String; 3] = [
+        |premises| format!("(select (?p :app/title ?t) {premises})"),
+        |premises| format!("(deduce (?p :app/cached ?h) (?p :app/title ?t) {premises})"),
+        |premises| {
+            format!(
+                "(deduce {{:when #{{(?p :app/title ?t) {premises}}} \
+                 :assert #{{(?p :app/cached ?h)}}}})"
+            )
+        },
+    ];
+    for form in forms {
+        for (chain, tying) in [
+            ("(?h = ?t)", "(?h = ?t)"),
+            ("(?t = ?u) (?u = ?h)", "(?t = ?u)"),
+        ] {
+            let document = form(&format!("{binding} {chain}"));
+            let refusals = refusals(&document)?;
+            assert!(
+                matches!(refusals.as_slice(), [Error::BoundTwice(variable, first, second)]
+                    if variable == "h" && first == binding && second == tying),
+                "{document}: {refusals:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A list equated to a variable is the same binding written either way
+/// round: `([:h1 ?t] = ?h)` beside `(?h = ?t)` is refused as the list
+/// holding itself, `Error::BoundTwice`, and is no ranked sentinel; alone
+/// in a select it answers what `(?h = [:h1 ?t])` does.
+#[dialog_common::test]
+async fn a_list_written_left_of_an_equality_binds_as_one_written_right() -> Result<()> {
+    for head in [
+        "(concept (?p :app/page {:html ?h})",
+        "(view/html (?p :app/page ?h)",
+        "(select",
+    ] {
+        let document = format!("{head} (?p :app/title ?t) ([:h1 ?t] = ?h) (?h = ?t))");
+        let refusals = refusals(&document)?;
+        assert!(
+            matches!(refusals.as_slice(), [Error::BoundTwice(variable, first, second)]
+                if variable == "h" && first == "([:h1 ?t] = ?h)" && second == "(?h = ?t)"),
+            "{document}: {refusals:?}"
+        );
+    }
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(PAGES).await?;
+    let (left, _) = notebook
+        .submit("(select (app:sec :app/title ?t) ([:h1 ?t] = ?h) (app:sec :app/cached ?h))")
+        .await?;
+    let (right, _) = notebook
+        .submit("(select (app:sec :app/title ?t) (?h = [:h1 ?t]) (app:sec :app/cached ?h))")
+        .await?;
+    assert_eq!(left, right);
+    assert_eq!(right.len(), 1, "{right:?}");
+    Ok(())
+}
+
+/// A list bound to a variable that a second list holds, which is bound
+/// to a variable the first holds, `(?h = [:h1 ?x]) (?x = [:b ?h])`, is a
+/// list holding itself through the other: refused at check,
+/// `Error::Circular`, naming the variable and both bindings, in a
+/// concept, a view and a select, and nothing is kept. It was refused as
+/// a value a subject has several of.
+#[dialog_common::test]
+fn a_list_holding_itself_through_another_list_is_refused() -> Result<()> {
+    for head in [
+        "(concept (?p :app/page {:html ?h})",
+        "(view/html (?p :app/page ?h)",
+        "(select",
+    ] {
+        let document = format!("{head} (?p :app/title ?t) (?h = [:h1 ?x]) (?x = [:b ?h]))");
+        let refusals = refusals(&document)?;
+        assert!(
+            matches!(refusals.as_slice(), [Error::Circular(variable, through)]
+                if variable == "h" && through == &["(?h = [:h1 ?x])", "(?x = [:b ?h])"]),
+            "{document}: {refusals:?}"
+        );
+    }
+    Ok(())
+}

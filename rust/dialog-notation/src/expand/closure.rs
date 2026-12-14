@@ -51,57 +51,8 @@ pub(crate) fn closed(
             _ => None,
         })
         .collect();
-    let mut classes = Classes::default();
-    let mut consumed = vec![false; body.len()];
-    for (at, premise) in body.iter().enumerate() {
-        let Some((this, is)) = equated(premise) else {
-            continue;
-        };
-        let touches_optional = [this, is]
-            .iter()
-            .any(|side| matches!(side, Syntax::Variable(name) if optional.contains(name)));
-        if touches_optional {
-            continue;
-        }
-        match (this, is) {
-            (Syntax::Variable(a), Syntax::Variable(b)) => classes.join(a, b)?,
-            (Syntax::Variable(a), Syntax::Constant(_)) => classes.fix(a, is)?,
-            (Syntax::Constant(_), Syntax::Variable(b)) => classes.fix(b, this)?,
-            _ => continue,
-        }
-        consumed[at] = true;
-    }
-    // A variable bound to a list written out that holds a variable tied
-    // to it, `(?h = [:h1 ?t])` beside `(?h = ?t)`, would be a list
-    // holding itself, which no value is: it is bound twice.
-    for premise in body {
-        let Some((Syntax::Variable(bound), "=", list @ Syntax::Tuple(_))) =
-            crate::phase::formula_parts(premise)
-        else {
-            continue;
-        };
-        let mut held = Vec::new();
-        list.variables(&mut held);
-        if !held
-            .iter()
-            .any(|name| name != bound && classes.tied(name, bound))
-        {
-            continue;
-        }
-        let tying = body.iter().zip(&consumed).find_map(|(other, consumed)| {
-            let (Syntax::Variable(a), Syntax::Variable(b)) = equated(other)? else {
-                return None;
-            };
-            (*consumed && classes.tied(a, bound) && classes.tied(b, bound)).then_some(other)
-        });
-        if let Some(tying) = tying {
-            return Err(Error::BoundTwice(
-                bound.clone(),
-                premise.to_string(),
-                tying.to_string(),
-            ));
-        }
-    }
+    let (mut classes, mut consumed) = tie(body, optional)?;
+    held_by_itself(body, &mut classes, &consumed)?;
     // What each tied variable becomes.
     let mut becomes: BTreeMap<String, Syntax> = BTreeMap::new();
     for (root, members) in classes.members(&order) {
@@ -157,6 +108,168 @@ pub(crate) fn closed(
         .map(|(premise, _)| crate::pattern::replaced(premise, &becomes))
         .collect();
     Ok((head, body))
+}
+
+/// The classes `body`'s own equalities tie its variables into, each
+/// with the constant it is tied to, and which premises tied them. A
+/// class tied to two constants is refused, naming both. `optional` are
+/// the variables only optional fields bind, which nothing ties.
+fn tie(body: &[Syntax], optional: &BTreeSet<String>) -> Result<(Classes, Vec<bool>), Error> {
+    let mut classes = Classes::default();
+    let mut consumed = vec![false; body.len()];
+    for (at, premise) in body.iter().enumerate() {
+        let Some((this, is)) = equated(premise) else {
+            continue;
+        };
+        let touches_optional = [this, is]
+            .iter()
+            .any(|side| matches!(side, Syntax::Variable(name) if optional.contains(name)));
+        if touches_optional {
+            continue;
+        }
+        match (this, is) {
+            (Syntax::Variable(a), Syntax::Variable(b)) => classes.join(a, b)?,
+            (Syntax::Variable(a), Syntax::Constant(_)) => classes.fix(a, is)?,
+            (Syntax::Constant(_), Syntax::Variable(b)) => classes.fix(b, this)?,
+            _ => continue,
+        }
+        consumed[at] = true;
+    }
+    Ok((classes, consumed))
+}
+
+/// The variable `premise` binds to a list written out, and the list: an
+/// `=` with the list on either side, `(?h = [:h1 ?t])` or `([:h1 ?t] =
+/// ?h)`.
+fn list_bound(premise: &Syntax) -> Option<(&str, &Syntax)> {
+    if let Some((Syntax::Variable(bound), "=", list @ Syntax::Tuple(_))) =
+        crate::phase::formula_parts(premise)
+    {
+        return Some((bound, list));
+    }
+    let Syntax::Application(list, operand) = premise else {
+        return None;
+    };
+    match (&**list, operand.items.as_slice()) {
+        (Syntax::Tuple(_), [Syntax::Reference(equal), Syntax::Variable(bound)])
+            if equal == "=" && operand.terms.is_empty() =>
+        {
+            Some((bound, list))
+        }
+        _ => None,
+    }
+}
+
+/// Refuses a list among `body`'s bindings that would hold itself, which
+/// no value does. A variable bound to a list written out that holds a
+/// variable `classes` tie to it, `(?h = [:h1 ?t])` beside `(?h = ?t)`
+/// or beside `(?t = ?u) (?u = ?h)`, is bound twice,
+/// [`Error::BoundTwice`], naming the first equality that tied them; one
+/// whose list holds a variable bound to a list that holds it again,
+/// `(?h = [:h1 ?x]) (?x = [:b ?h])`, through as many lists as it may,
+/// [`Error::Circular`].
+fn held_by_itself(body: &[Syntax], classes: &mut Classes, consumed: &[bool]) -> Result<(), Error> {
+    let bindings: Vec<(&Syntax, &str, &Syntax)> = body
+        .iter()
+        .filter_map(|premise| list_bound(premise).map(|(bound, list)| (premise, bound, list)))
+        .collect();
+    for (premise, bound, list) in &bindings {
+        let mut held = Vec::new();
+        list.variables(&mut held);
+        if !held
+            .iter()
+            .any(|name| name != bound && classes.tied(name, bound))
+        {
+            continue;
+        }
+        let tying = body.iter().zip(consumed).find_map(|(other, consumed)| {
+            let (Syntax::Variable(a), Syntax::Variable(b)) = equated(other)? else {
+                return None;
+            };
+            (*consumed && classes.tied(a, bound) && classes.tied(b, bound)).then_some(other)
+        });
+        if let Some(tying) = tying {
+            return Err(Error::BoundTwice(
+                bound.to_string(),
+                premise.to_string(),
+                tying.to_string(),
+            ));
+        }
+    }
+    // Through other lists: from each binding, the bindings of the
+    // variables its list holds, until one holds the first again.
+    let mut class = |name: &str| match classes.parent.contains_key(name) {
+        true => classes.root(name),
+        false => name.to_string(),
+    };
+    let edges: Vec<(String, Vec<String>)> = bindings
+        .iter()
+        .map(|(_, bound, list)| {
+            let mut held = Vec::new();
+            list.variables(&mut held);
+            (class(bound), held.iter().map(|name| class(name)).collect())
+        })
+        .collect();
+    for (start, (_, bound, _)) in bindings.iter().enumerate() {
+        let mut path = vec![start];
+        let mut seen = BTreeSet::from([start]);
+        if let Some(path) = around(&edges, &edges[start].0, &mut path, &mut seen) {
+            return Err(Error::Circular(
+                bound.to_string(),
+                path.iter().map(|at| bindings[*at].0.to_string()).collect(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The bindings from the last of `path` on, among `edges`, each a
+/// class bound to a list and the classes its list holds, that lead back
+/// to `start`: `path` led round, or `None`.
+fn around(
+    edges: &[(String, Vec<String>)],
+    start: &str,
+    path: &mut Vec<usize>,
+    seen: &mut BTreeSet<usize>,
+) -> Option<Vec<usize>> {
+    let last = *path.last()?;
+    for held in &edges[last].1 {
+        if held == start && path.len() > 1 {
+            return Some(path.clone());
+        }
+        for (next, (bound, _)) in edges.iter().enumerate() {
+            if bound != held || !seen.insert(next) {
+                continue;
+            }
+            path.push(next);
+            if let Some(found) = around(edges, start, path, seen) {
+                return Some(found);
+            }
+            path.pop();
+        }
+    }
+    None
+}
+
+/// Refuses premises, `body`, among which a list would hold itself
+/// ([`held_by_itself`]): the refusal a concept's closure makes
+/// ([`closed`]), made of a select's, a `deduce`'s and a display macro's
+/// view's premises, which are not closed. Premises whose equalities tie
+/// a variable to two constants are left to what refuses them.
+pub(crate) fn self_held(body: &[Syntax]) -> Result<(), Error> {
+    // Premises that bind no list, nearly all, hold none.
+    if !body.iter().any(|premise| list_bound(premise).is_some()) {
+        return Ok(());
+    }
+    let mut found = Vec::new();
+    for premise in body {
+        optional_fields(premise, &mut found);
+    }
+    let optional = optional_only(body, &found);
+    let Ok((mut classes, consumed)) = tie(body, &optional) else {
+        return Ok(());
+    };
+    held_by_itself(body, &mut classes, &consumed)
 }
 
 /// What a value is, as far as a constant tied to a typed variable can

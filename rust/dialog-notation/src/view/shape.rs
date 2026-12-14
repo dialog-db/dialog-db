@@ -1429,6 +1429,13 @@ fn bind(pattern: &Syntax, value: &Syntax, bound: &mut BTreeMap<String, Syntax>) 
     if let Some((_, inner)) = crate::phase::typed(pattern) {
         return bind(inner, value, bound);
     }
+    // A member asked `(option ?x)` is asked of what the record holds of
+    // it, a value or, in a callee's value, the member it holds optional.
+    if let Some(inner) = crate::phase::option(pattern) {
+        let held = crate::phase::option(value).unwrap_or(value);
+        let held = crate::phase::typed(held).map_or(held, |(_, term)| term);
+        return bind(inner, held, bound);
+    }
     match (pattern, value) {
         (Syntax::Blank, _) => true,
         (Syntax::Variable(name), _) => match bound.get(name) {
@@ -1441,10 +1448,11 @@ fn bind(pattern: &Syntax, value: &Syntax, bound: &mut BTreeMap<String, Syntax>) 
         (Syntax::Map(asked), Syntax::Map(held)) => asked.iter().all(|(key, asked)| {
             // `... _`, the rest of an open record, asks nothing.
             matches!(key, Syntax::Reference(word) if word == crate::pattern::REST)
-                || held
-                    .iter()
-                    .find(|(field, _)| field == key)
-                    .is_some_and(|(_, held)| bind(asked, held, bound))
+                || match held.iter().find(|(field, _)| field == key) {
+                    Some((_, held)) => bind(asked, held, bound),
+                    // A member asked optional may be absent.
+                    None => crate::phase::option(asked).is_some(),
+                }
         }),
         (Syntax::Tuple(asked), Syntax::Tuple(held)) => {
             asked.len() == held.len()
@@ -1475,6 +1483,34 @@ fn closed(pattern: &Syntax) -> Syntax {
         ),
         Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(closed).collect()),
         other => other.clone(),
+    }
+}
+
+/// What an answer holds of what `pattern` asks, each variable `bound`
+/// names put in ([`closed`]): a member asked `(option ?x)` holds what
+/// the record holds of it, and is left out where the record holds none,
+/// as a concept's answer leaves it out.
+fn answered(pattern: &Syntax, bound: &BTreeMap<String, Syntax>) -> Syntax {
+    let unheld = |asked: &Syntax| {
+        crate::phase::option(asked)
+            .is_some_and(|inner| names(inner).iter().any(|name| !bound.contains_key(name)))
+    };
+    let pattern = crate::phase::typed(pattern).map_or(pattern, |(_, inner)| inner);
+    match pattern {
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .filter(|(key, value)| {
+                    !matches!(key, Syntax::Reference(word) if word == crate::pattern::REST)
+                        && !unheld(value)
+                })
+                .map(|(key, value)| (key.clone(), answered(value, bound)))
+                .collect(),
+        ),
+        other => match crate::phase::option(other) {
+            Some(inner) => answered(inner, bound),
+            None => filled(&closed(other), bound),
+        },
     }
 }
 
@@ -1581,10 +1617,7 @@ impl Subscription {
                     Box::new(Syntax::Reference(domain.to_string())),
                     Parameters {
                         items: vec![subject],
-                        terms: BTreeMap::from([(
-                            name.to_string(),
-                            filled(&closed(&self.value), &bound),
-                        )]),
+                        terms: BTreeMap::from([(name.to_string(), answered(&self.value, &bound))]),
                     },
                 ))
             })
@@ -1599,6 +1632,21 @@ impl Subscription {
         live: &crate::live::Live,
     ) -> Result<super::leveled::Leveled, crate::live::LiveError> {
         self.shaped.leveled(live, self.entity().as_ref())
+    }
+
+    /// The query of each level its fold keeps, as [`Self::leveled`]
+    /// lowers them: what its reads ask of the store, for a caller to
+    /// learn what they leave out, which the levels do not say.
+    #[cfg(feature = "repository")]
+    pub fn queries(&self) -> Result<Vec<dialog_query::query::PremiseQuery>, Error> {
+        let entity = self.entity();
+        let entity = entity.as_ref().or(self.shaped.constant());
+        Ok(
+            super::lower::Lowered::all(self.shaped.layered(), self.shaped.lines(), entity)?
+                .into_iter()
+                .flat_map(|lowered| lowered.queries)
+                .collect(),
+        )
     }
 
     /// Its answers now, read from `live`: the first frame of a new
@@ -1966,6 +2014,31 @@ fn fixes(
             true => names(term),
             false => Vec::new(),
         };
+    }
+    // The entity `entity/from` derives is of the record it derives it
+    // from and of no other: given the entity, the record is given, as a
+    // subjectless fact's subject gives its value.
+    if let Syntax::Application(operator, operand) = premise
+        && operator.as_label() == Some("entity/from")
+        && let Some(output) = operand.terms.get("is")
+        && all_fixed(output)
+    {
+        let mut inputs: Vec<String> = operand
+            .items
+            .iter()
+            .chain(
+                operand
+                    .terms
+                    .iter()
+                    .filter(|(term, _)| *term != "is")
+                    .map(|(_, input)| input),
+            )
+            .flat_map(names)
+            .collect();
+        inputs.retain(|name| !fixed.contains(name));
+        if !inputs.is_empty() {
+            return inputs;
+        }
     }
     if let Syntax::Application(operator, operand) = premise
         && matches!(&**operator, Syntax::Constant(Value::Entity(_)))

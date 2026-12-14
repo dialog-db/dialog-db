@@ -14,6 +14,20 @@ says how to cut a release.
 
 ## Unreleased
 
+### A subscription's select reports what its reads left out; an optional member reads through a gathering concept; a subjectless `deduce` runs
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), review of C35 (items 1, 5 and 6).
+
+Three fixes to the notation. A select answered by the subscription of a rule kept as a shape (one gathering `distinct`, or a view) reports the rules its reads left out, as any other select does. A record member read optionally, `{:due (option ?due)}`, of a concept kept as a shape answers the subjects with no such member, in a select and in a concept or view that reads it. A `deduce` whose head has no subject and whose value a formula computes, `(deduce (:n/up ?u) (?e :n/text ?t) (?t text/upper-case ?u))`, is accepted and derives.
+
+What this changes for you:
+
+- `Answers` and `FormAnswer::left_out` carry what a subscription's select left out, and `apply` says it as a warning at the form; before, such a select said nothing. `Subscription::queries` is new. The select's level queries are read a second time to learn it.
+- `(select (?t :todo/card {:title ?title :due (option ?due)}))` of a gathering concept answers every card, the member left out where there is none; before, it answered nothing, and a concept or a view reading it was refused as a call it could not make.
+- A subjectless `deduce` whose value a formula computes, or a premise reads of any subject, is accepted, and each value is concluded once; before, it was refused as a value a subject has several of.
+
+Why: what a read left out is reported wherever the read is, and an accepted form must answer what it says.
+
 ### What a handler sends is typed by whatever binds it, a list may not hold the variable it is equated to, and `view` is no word of the notation
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `track-concept.md` C35 (third review of the view branch, items 1 to 4).
@@ -22,8 +36,10 @@ The check types a variable a view's handler sends by every premise that binds it
 
 What this changes for you:
 
-- A variable bound only by `(?n = "x")`, by an `=` to a variable so typed, or as the result of a formula of one result type (`text/length`, `text/upper-case`, `boolean/not`, ...), sent where the command's field holds none of its type, is refused at the check, `Error::Mistyped`; before, the page drew it and its post was refused. A primitive `deduce` sending a variable its `:when` reads as another type is refused the same way; before, it was not typed at all.
-- `(view/html (?p :app/page ?h) (?p :app/title ?t) (?h = [:h1 ?t]) (?h = ?t))`, in a view or a concept, is refused, `Error::BoundTwice`; before, it was accepted and answered nothing.
+- A variable bound only by `(?n = "x")` or any other value written out (a keyword, an entity, a list, a set), by an `=` to a variable so typed, by an aggregator (`(count ?n)` a natural, `(distinct ?s)` a set) or an elector (`(max ?n)`, what its fact reads), or as the result of a formula (`text/length` a natural, `text/like` text, `math/floor` an integer, `math/sum` a number, `entity/from` an entity, ...), sent where the command's field holds none of its type, is refused at the check, `Error::Mistyped`, and nothing of the document is kept; before, the page drew it and its post was refused. A list or a set fits only a field typed `any`. A primitive `deduce` sending a variable its `:when` reads as another type is refused the same way; before, it was not typed at all.
+- `(view/html (?p :app/page ?h) (?p :app/title ?t) (?h = [:h1 ?t]) (?h = ?t))` is refused, `Error::BoundTwice`, and so is the same tie made through another variable, `(?t = ?x) (?x = ?h)`, in a view, a concept, a `select` or a `deduce`; before, it was accepted and answered nothing.
+- `Error::Circular` is new, coded `circular`: a list that holds itself through another list, `(?h = [:h1 ?x]) (?x = [:b ?h])`, is refused naming the bindings; it was refused as `Error::Undetermined`.
+- A list written left of `=`, `([:h1 ?t] = ?h)`, binds as one written right; it was refused as `Error::Unbuilt`.
 - A document may define a macro named `view`, as it may one named `query`. `(view …)` or `{:view …}` in a template is read as any other word there: the refusals that named the old spelling in their remedy are gone.
 
 Why: an accepted view must draw buttons whose posts are accepted, a definition that can hold of nothing is refused where it is written, and a word the notation no longer defines must not be reserved.
@@ -66,7 +82,7 @@ Why: what `distinct` gives is a set, and a reader that never saw the definition 
 
 #### Compatibility and migration
 
-- A set is a composite of a new kind, its body's head kind `3`, in layout 0. v0.5.0 reads no such kind and refuses the bytes as malformed, so a fact holding a set does not decode there. Nothing stored is rewritten: a list v0.5.0 or an earlier build wrote stays a list and is answered as one. Facts that a `distinct` fold derives are derived again by this release, so they are sets once its rules run; no release stored notation sets, so nothing need be run.
+- A set is a composite of a new kind, its body's head kind `3`, in layout 0. v0.5.0 has no composite values at all: it neither reads nor wrote a list or a set, so no released replica holds one. An unreleased build from before this change pulls a fact holding a set as it pulls any other, and the pull succeeds; a read of that fact there fails, `CorruptEntry`. Nothing stored is rewritten: a list an unreleased build wrote stays a list and is answered as one. Facts that a `distinct` fold derives are derived again by this release, so they are sets once its rules run; no release stored notation sets, so nothing need be run.
 
 ### Breaking: a rule may need a relation derived, and a branch with no rule deriving it sets the rule aside and says so
 
@@ -109,6 +125,7 @@ What this changes for you:
 - A concept whose claim types a member `any` derives into that claim whatever its body types the member as: two folds on one subject with no other binder, `{:n any :s any}`, are accepted as a group's are. Before, such a claim was refused as declaring no record of the concept's.
 
 Why: the maintainer (2026-12-13), "electors min/max and aggregators like distinct/count … aren't just head related stuff either and can be used in body just as well".
+
 ### Breaking: only the stack moves a durable layer's pointer; a pointer naming a tree a replica cannot read sets the layer aside
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` §2 L0 ("What a rule's firing can meet", "A pointer a replica cannot read") and §6 (calls table, 2026-12-14).
@@ -677,6 +694,7 @@ layers a stack holds or react to one appearing.
   session:` and `channel:` declarations are now listed by
   `Stack::set_aside` (see the entry below); nothing is rewritten and
   nothing needs running.
+
 ### Breaking: a handler is written under the key HTML gives its event, and only in a view
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025),
@@ -1717,6 +1735,7 @@ Why: the scan's lower edge wrote the attribute after the prefix, which is
 an unterminated fragment of the value, so the edge sorted above values it
 should have included and the scan began past them. A subscription
 watches the same range for changes, so it missed writes there too.
+
 ### The notation's `(:id …)` derives its entity as the engine's `entity/from` does
 
 [#1024](https://github.com/dialog-db/dialog-db/pull/1024).
@@ -6595,6 +6614,7 @@ What this changes for you:
 
 Why: a replica that writes while it syncs, or runs two writes at once,
 must not lose one of them to its own other write.
+
 ### A rule's write under cardinality one succeeds a claim the same commit wrote
 
 [#872](https://github.com/dialog-db/dialog-db/pull/872)
@@ -6662,6 +6682,7 @@ as a notation document's `when`, may read through a rule of its own, a
 query of several premises. It had to read the branch without the
 transaction's own writes, or stage the rule and take it back before the
 commit.
+
 ### A rule whose head declares a type its body binds none of is refused
 
 [#869](https://github.com/dialog-db/dialog-db/pull/869)
@@ -7591,6 +7612,7 @@ What this changes for you:
 
 Why: copying that stream was 28% of the instructions of a single-entity
 read of a rule-derived concept, more than the read's tree scans.
+
 ### A poll scopes its diff to the cover as it stands, copying none of it
 
 [#844](https://github.com/dialog-db/dialog-db/pull/844).

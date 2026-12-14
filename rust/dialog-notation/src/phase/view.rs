@@ -498,8 +498,7 @@ pub(crate) fn commands(
         .operand()
         .map(|operand| &operand.items[1..])
         .unwrap_or_default();
-    let mut types = super::resolve::variable_types(premises, relations);
-    bound_types(premises, &mut types);
+    let types = bound_types(premises, relations);
     match entries.iter().find(|(key, _)| member(key) == Some("html")) {
         Some((_, markup)) => {
             posted(markup, relations, &optional, &types).map_err(|(inside, error)| {
@@ -512,34 +511,111 @@ pub(crate) fn commands(
     }
 }
 
-/// `types`, what the facts among `premises` type each variable as, with
-/// each variable no fact types typed by what else binds it: an `=` to a
-/// value written out, `(?n = "x")`, an `=` to a variable typed, `(?n =
-/// ?m)`, and a formula of Dialog-DB's whose result is of one type,
-/// `(?t text/length ?n)`. A variable a handler sends is checked against
-/// the command's field by it ([`posted`]), so one bound so is refused
-/// at check, not when the page posts it. A keyword or an entity written
-/// out, and a formula whose result is of its inputs' type, `math/sum`,
-/// type nothing.
-fn bound_types(premises: &[Syntax], types: &mut BTreeMap<String, Type>) {
-    use dialog_corpus::Value;
+/// What a variable a handler sends holds, as the view's premises bind
+/// it ([`bound_types`]): checked against the command's field
+/// ([`fits`]), so a send the field holds none of is refused at check,
+/// not when the page posts it.
+#[derive(Clone, Debug, PartialEq)]
+enum Bound {
+    /// A value of a type: what a claim gives a fact's value or a
+    /// record's member, what an election of it, `(max ?n)`, elects, or
+    /// what a formula or a count makes.
+    Typed(Type),
+    /// A number, of whatever size the formula's inputs are:
+    /// `math/sum`, `math/difference`, `math/product`, `math/quotient`
+    /// and `math/modulo` give the type of what they take.
+    Number,
+    /// The set of distinct values `(distinct ?s)` gathers: a field of
+    /// `any` holds it, and no other.
+    Set,
+    /// A value written out, `(?n = :foo)`: of its own kind, a keyword an
+    /// entity.
+    Written(Syntax),
+}
+
+impl Bound {
+    /// What it is, as a refusal names it: a type as a claim writes it,
+    /// or the kind of a value written out.
+    fn said(&self) -> String {
+        use dialog_corpus::Value;
+        match self {
+            Bound::Typed(kind) => kind.form().to_string(),
+            Bound::Number => "a number".into(),
+            Bound::Set => "a set".into(),
+            Bound::Written(value) => match value {
+                Syntax::Constant(Value::String(_)) => "text",
+                Syntax::Constant(Value::Boolean(_)) => "boolean",
+                Syntax::Constant(Value::UnsignedInt(_)) => "natural",
+                Syntax::Constant(Value::SignedInt(_)) => "integer",
+                Syntax::Constant(Value::Float(_)) => "float",
+                Syntax::Constant(Value::Bytes(_)) => "bytes",
+                Syntax::Constant(Value::Symbol(_)) => "symbol",
+                Syntax::Constant(Value::Entity(_)) if value.as_label().is_some() => "keyword",
+                Syntax::Constant(Value::Entity(_)) => "entity",
+                Syntax::Tuple(_) => "a list",
+                Syntax::Map(_) if crate::select::is_set(value) => "a set",
+                _ => "a record",
+            }
+            .into(),
+        }
+    }
+}
+
+/// The type of what Dialog-DB's formula `name` gives, `is`, as the
+/// engine declares it (`dialog_query::formula`): every formula a rule of
+/// the notation may name, [`crate::compile::ENGINE_FORMULAS`] and
+/// `entity/from`, has one; `None` for a name that is no formula, which
+/// the compile refuses.
+fn formula_result(name: &str) -> Option<Bound> {
+    let word = |word: &str| Some(Bound::Typed(Type::Word(word.into())));
+    match name {
+        "math/sum" | "math/difference" | "math/product" | "math/quotient" | "math/modulo" => {
+            Some(Bound::Number)
+        }
+        "math/floor" | "math/round" | "math/truncate" => word("integer"),
+        // `text/like` gives the text it matched, not whether it did.
+        "text/concatenate" | "text/upper-case" | "text/lower-case" | "text/like" | "text/from"
+        | "dialog/position" => word("text"),
+        "text/length" => word("natural"),
+        "boolean/and" | "boolean/or" | "boolean/not" => word("boolean"),
+        "float/parse" => word("float"),
+        "entity/from" | "layer/memory" => word("entity"),
+        _ => None,
+    }
+}
+
+/// What each variable among `premises` holds ([`Bound`]): a fact's
+/// value or a record's member by the claim it fits in `relations`, also
+/// where the read elects it, `(?p :board/num* (max ?n))`; what a fold in
+/// a read's term makes, `(count ?n)` a natural and `(distinct ?s)` a set;
+/// and, for each variable none of these binds, what else does: an `=`
+/// to a value written out, of any kind, `(?n = :foo)`, an `=` to another
+/// variable bound, `(?n = ?m)`, and a formula of Dialog-DB's, whose
+/// result is of the type the engine declares ([`formula_result`]). A
+/// variable a handler sends is checked against the command's field by
+/// it ([`posted`]), so a send the field holds none of is refused at
+/// check, not when the page posts it.
+///
+/// Nothing else binds a variable a handler may send: one read only of a
+/// relation no one claim fits is refused as the check reads the fact,
+/// and one bound only under `unless`, or by nothing, is refused as
+/// unbound.
+fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMap<String, Bound> {
     use std::collections::btree_map::Entry;
-    let written = |value: &Syntax| match value {
-        Syntax::Constant(Value::String(_)) => Some("text"),
-        Syntax::Constant(Value::Boolean(_)) => Some("boolean"),
-        Syntax::Constant(Value::UnsignedInt(_)) => Some("natural"),
-        Syntax::Constant(Value::SignedInt(_)) => Some("integer"),
-        Syntax::Constant(Value::Float(_)) => Some("float"),
-        _ => None,
-    };
-    let computed = |formula: &str| match formula {
-        "text/concatenate" | "text/upper-case" | "text/lower-case" | "text/from" => Some("text"),
-        "text/length" => Some("natural"),
-        "text/like" | "boolean/and" | "boolean/or" | "boolean/not" => Some("boolean"),
-        "math/floor" | "math/round" | "math/truncate" => Some("integer"),
-        "float/parse" => Some("float"),
-        _ => None,
-    };
+    // An election reads a value of the relation's own type: the read is
+    // typed as the bare variable would be.
+    let elected: Vec<Syntax> = premises.iter().map(unelected).collect();
+    let mut types: BTreeMap<String, Bound> = super::resolve::variable_types(&elected, relations)
+        .into_iter()
+        .map(|(name, kind)| (name, Bound::Typed(kind)))
+        .collect();
+    for premise in premises {
+        // What a fold makes is what the variable holds, whatever the
+        // claim of a lifted fold's relation says.
+        for (name, made) in folded(premise, relations) {
+            types.insert(name, made);
+        }
+    }
     loop {
         let mut learned = Vec::new();
         for premise in premises {
@@ -555,13 +631,27 @@ fn bound_types(premises: &[Syntax], types: &mut BTreeMap<String, Type>) {
                     }
                 }
                 (Syntax::Variable(name), "=", value) | (value, "=", Syntax::Variable(name)) => {
-                    if let Some(word) = written(value) {
-                        learned.push((name.clone(), Type::Word(word.into())));
+                    if !has_variable(value) {
+                        learned.push((name.clone(), Bound::Written(value.clone())));
+                    }
+                }
+                // What a fold in a premise is read through, its value or
+                // its identity over an empty group (`super::fold`): of
+                // what the fold makes.
+                (Syntax::Map(input), "coalesce", Syntax::Variable(name)) => {
+                    let source = input.iter().find_map(|(key, value)| match value {
+                        Syntax::Variable(source) if member(key) == Some("source") => {
+                            types.get(source)
+                        }
+                        _ => None,
+                    });
+                    if let Some(kind) = source {
+                        learned.push((name.clone(), kind.clone()));
                     }
                 }
                 (_, formula, Syntax::Variable(name)) => {
-                    if let Some(word) = computed(formula) {
-                        learned.push((name.clone(), Type::Word(word.into())));
+                    if let Some(made) = formula_result(formula) {
+                        learned.push((name.clone(), made));
                     }
                 }
                 _ => {}
@@ -575,9 +665,100 @@ fn bound_types(premises: &[Syntax], types: &mut BTreeMap<String, Type>) {
             }
         }
         if !changed {
-            return;
+            return types;
         }
     }
+}
+
+/// `premise`, a fact whose value, or a record member of it, elects,
+/// `(max ?n)` or `(min ?n)`, with the variable in the election's place;
+/// any other premise as it is.
+fn unelected(premise: &Syntax) -> Syntax {
+    fn bare(value: &Syntax) -> Syntax {
+        for word in ["max", "min"] {
+            if let Some(inner @ Syntax::Variable(_)) = super::wrapped(value, word) {
+                return inner.clone();
+            }
+        }
+        match value {
+            Syntax::Map(entries) => Syntax::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| (key.clone(), bare(value)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+    let (Some((Some(_), _, value)), Syntax::Application(subject, operand)) =
+        (fact_parts(premise), premise)
+    else {
+        return premise.clone();
+    };
+    let mut items = operand.items.clone();
+    items[1] = bare(&value);
+    Syntax::Application(
+        subject.clone(),
+        Parameters {
+            items,
+            terms: operand.terms.clone(),
+        },
+    )
+}
+
+/// The variables a fold in the value of the fact `premise` binds, or in
+/// a record member of it, each with what it makes: `(count ?n)` a
+/// natural, `(distinct ?s)` a set.
+fn folded(premise: &Syntax, relations: &Relations) -> Vec<(String, Bound)> {
+    fn of(value: &Syntax, into: &mut Vec<(String, Bound)>) {
+        let made = [
+            ("count", Bound::Typed(Type::Word("natural".into()))),
+            ("distinct", Bound::Set),
+        ];
+        for (word, made) in made {
+            if let Some(Syntax::Variable(name)) = super::wrapped(value, word) {
+                into.push((name.clone(), made));
+                return;
+            }
+        }
+        if let Syntax::Map(entries) = value {
+            entries.iter().for_each(|(_, value)| of(value, into));
+        }
+    }
+    let mut found = Vec::new();
+    let Some((_, relation, value)) = fact_parts(premise) else {
+        return found;
+    };
+    // A fold already lifted reads the relation its rule derives, kept
+    // under an attribute of the folds' own, its name the fold's: what it
+    // derives is what the fold makes.
+    let lifted = |name: &str| {
+        relations
+            .claims(name)
+            .iter()
+            .any(|claim| super::fold::is_folded(&claim.the))
+    };
+    // Read optional where another premise binds the subject.
+    let read = super::option(&value).unwrap_or(&value);
+    match (relation.as_label(), read) {
+        (Some(name), Syntax::Variable(variable)) if lifted(name) => {
+            if name.ends_with("/distinct") {
+                found.push((variable.clone(), Bound::Set));
+            } else if name.ends_with("/count") {
+                found.push((variable.clone(), Bound::Typed(Type::Word("natural".into()))));
+            }
+        }
+        _ => of(&value, &mut found),
+    }
+    found
+}
+
+/// Whether `tree` holds a variable: one that does is a pattern, not a
+/// value written out.
+fn has_variable(tree: &Syntax) -> bool {
+    let mut held = Vec::new();
+    tree.variables(&mut held);
+    !held.is_empty()
 }
 
 /// Whether every event the markup a primitive `deduce` writes in its
@@ -636,8 +817,7 @@ pub(crate) fn primitive_commands(tree: &Syntax, relations: &Relations) -> Result
         Some(Syntax::Tuple(items)) => items.clone(),
         _ => Vec::new(),
     };
-    let mut types = super::resolve::variable_types(&premises, relations);
-    bound_types(&premises, &mut types);
+    let types = bound_types(&premises, relations);
     for markup in found {
         posted(markup, relations, &BTreeSet::new(), &types)?;
     }
@@ -696,7 +876,7 @@ fn posted(
     markup: &Syntax,
     relations: &Relations,
     optional: &BTreeSet<String>,
-    types: &BTreeMap<String, Type>,
+    types: &BTreeMap<String, Bound>,
 ) -> Result<(), (Vec<Segment>, Error)> {
     let node = crate::view::shape(&crate::view::shape::unrepeated(markup))
         .map_err(|error| (Vec::new(), error))?;
@@ -777,7 +957,7 @@ fn posted(
                     }
                     crate::view::Input::Variable(name) => {
                         if let Some(bound) = types.get(name)
-                            && !holds(&field.kind, bound)
+                            && !fits(&field.kind, bound)
                         {
                             return Err(at(Error::Mistyped(Box::new(crate::Mistyped {
                                 write: format!(
@@ -786,7 +966,7 @@ fn posted(
                                 ),
                                 variable: format!("?{name}"),
                                 declared: field.kind.form().to_string(),
-                                bound: bound.form().to_string(),
+                                bound: bound.said(),
                             }))));
                         }
                         continue;
@@ -855,14 +1035,33 @@ fn posted(
     Ok(())
 }
 
+/// Whether a field of type `field` holds what a view's premises bind the
+/// variable it is filled with to ([`Bound`]): a value of a type the
+/// field holds ([`holds`]), a number where it holds numbers, a set where
+/// it holds any value, and a value written out where the claim takes it
+/// as a write of it would be taken ([`Type::misfit`]).
+fn fits(field: &Type, bound: &Bound) -> bool {
+    match bound {
+        Bound::Typed(kind) => holds(field, kind),
+        Bound::Number => matches!(field, Type::Any) || number(field),
+        Bound::Set => matches!(field, Type::Any),
+        // A list is no value of a type word, which `misfit` does not
+        // say of a list written out.
+        Bound::Written(Syntax::Tuple(_)) => matches!(field, Type::Any),
+        Bound::Written(value) => field.misfit(value).is_none(),
+    }
+}
+
+/// Whether `kind` is a number type, sized or not.
+fn number(kind: &Type) -> bool {
+    matches!(kind, Type::Word(word)
+        if matches!(crate::primitive::sized(word).0, "natural" | "integer" | "float"))
+}
+
 /// Whether a field of type `field` holds a value of type `bound`, the
 /// type a view's premises read the variable it is filled with as: one is
 /// any, both are numbers, or one says no less than the other.
 fn holds(field: &Type, bound: &Type) -> bool {
-    let number = |kind: &Type| {
-        matches!(kind, Type::Word(word)
-            if matches!(crate::primitive::sized(word).0, "natural" | "integer" | "float"))
-    };
     matches!(field, Type::Any)
         || matches!(bound, Type::Any)
         || (number(field) && number(bound))

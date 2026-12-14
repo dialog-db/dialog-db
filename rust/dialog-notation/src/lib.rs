@@ -341,6 +341,9 @@ impl Error {
             Error::BoundTwice(name, a, b) => Error::BoundTwice(name, say(&a), say(&b)),
             Error::Unsubstituted(name, a, b) => Error::Unsubstituted(name, say(&a), say(&b)),
             Error::Unmarked(head, name) => Error::Unmarked(say(&head), name),
+            Error::Circular(name, through) => {
+                Error::Circular(name, through.iter().map(|part| say(part)).collect())
+            }
             Error::Shape(refused) => Error::Shape(refused.said(say)),
             // The command, its field and the variable are shown as written.
             Error::Unfilled(a, b, c, d) => Error::Unfilled(a, b, c, d),
@@ -765,6 +768,17 @@ pub enum Error {
          premises binds to it, `(?{1} = [:main …])`, outside any `unless`"
     )]
     Unmarked(String, String),
+    /// A variable bound by `=` to a list written out that holds another
+    /// variable a list is bound to, which holds the first again, `(?h =
+    /// [:h1 ?x]) (?x = [:b ?h])`: the variable, and the bindings it is
+    /// held again through, as written. No value holds itself, so the
+    /// premises would match nothing.
+    #[error(
+        "?{0} is bound to a list that holds ?{0} again, through {through}: no value holds \
+         itself, so nothing would match; bind one of them to a value of its own",
+        through = .1.join(" and ")
+    )]
+    Circular(String, Vec<String>),
     /// A rule whose value is kept as a shape, and that cannot be: the
     /// refusal says which way (`design/views/differential-subscriptions.md`).
     #[error("{0}")]

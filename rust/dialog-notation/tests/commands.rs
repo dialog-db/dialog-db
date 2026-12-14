@@ -1285,3 +1285,48 @@ async fn it_writes_and_reads_any_claim_with_no_subject() -> Result<()> {
     );
     Ok(())
 }
+
+/// A `deduce` whose head has no subject concludes the fact of the
+/// entity its relation and its value derive, one subject a value: its
+/// value is never one of several of a subject, so a value a formula
+/// computes, `(?t text/upper-case ?u)`, or a premise reads of any
+/// subject, `(?e :n/text ?t)`, is accepted as a constant is, and each
+/// value read is concluded once. It was refused as a value a subject
+/// has several of.
+#[dialog_common::test]
+async fn it_deduces_a_fact_with_no_subject_of_whatever_value_its_premises_bind() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            r#"(claim (:n/text text) :demo.n/text)
+               (claim (:n/up text) :demo.n/up)
+               (claim (:n/copy text) :demo.n/copy)
+               (assert (n:1 :n/text "a"))
+               (assert (n:2 :n/text "b"))"#,
+        )
+        .await?;
+    for (rule, select, values) in [
+        (
+            "(deduce (:n/up ?u) (?e :n/text ?t) (?t text/upper-case ?u))",
+            "(select (?e :n/up ?u))",
+            [r#"up: "A""#, r#"up: "B""#],
+        ),
+        (
+            "(deduce (:n/copy ?t) (?e :n/text ?t))",
+            "(select (?e :n/copy ?u))",
+            [r#"copy: "a""#, r#"copy: "b""#],
+        ),
+    ] {
+        let (_, said) = notebook.submit(rule).await?;
+        assert!(said.is_empty(), "{rule}: {said:?}");
+        let found = rows(&mut notebook, select).await?;
+        assert_eq!(found.len(), 2, "{rule}: {found:?}");
+        for value in values {
+            assert!(
+                found.iter().any(|row| row.contains(value)),
+                "{rule}: {found:?}"
+            );
+        }
+    }
+    Ok(())
+}

@@ -565,6 +565,90 @@ fn declare_concept(
     }
 }
 
+/// The `:when` of a definition written as a map, as its terms,
+/// `(deduce :when #{…} :assert #{…})`, or as a map its first item is,
+/// `(deduce {:when #{…} :assert #{…}})`.
+fn when_of(operand: &crate::syntax::Parameters) -> Option<&Syntax> {
+    if let Some(when) = operand.terms.get("when") {
+        return Some(when);
+    }
+    let Some(Syntax::Map(entries)) = operand.items.first() else {
+        return None;
+    };
+    entries
+        .iter()
+        .find(|(key, _)| key.as_label() == Some("when"))
+        .map(|(_, when)| when)
+}
+
+/// Whether `tree` equates a list written out to a variable with the
+/// list on the left, `([:h1 ?t] = ?h)`, outside what is quoted: what
+/// [`equated_right`] rewrites, asked first so a tree with none, nearly
+/// every one, is not copied.
+fn equates_left(tree: &Syntax) -> bool {
+    match tree {
+        Syntax::Application(operator, operand) => {
+            if matches!(tree.applies(), Some("syntax" | "quote")) {
+                return false;
+            }
+            let left = matches!(
+                (&**operator, operand.items.as_slice()),
+                (Syntax::Tuple(_), [Syntax::Reference(equal), Syntax::Variable(_)]) if equal == "="
+            );
+            left || equates_left(operator)
+                || operand
+                    .items
+                    .iter()
+                    .chain(operand.terms.values())
+                    .any(equates_left)
+        }
+        Syntax::Tuple(items) => items.iter().any(equates_left),
+        Syntax::Map(entries) => entries
+            .iter()
+            .any(|(key, value)| equates_left(key) || equates_left(value)),
+        _ => false,
+    }
+}
+
+/// `tree` with each list equated to a variable, `([:h1 ?t] = ?h)`, the
+/// equality written the other way round, `(?h = [:h1 ?t])`. What is
+/// quoted, or a template, is as written.
+fn equated_right(tree: &Syntax) -> Syntax {
+    match tree {
+        Syntax::Application(operator, operand) => {
+            if matches!(tree.applies(), Some("syntax" | "quote")) {
+                return tree.clone();
+            }
+            if let (Syntax::Tuple(_), [Syntax::Reference(equal), variable @ Syntax::Variable(_)]) =
+                (&**operator, operand.items.as_slice())
+                && equal == "="
+                && operand.terms.is_empty()
+            {
+                return super::apply_parts(variable.clone(), "=", (**operator).clone());
+            }
+            Syntax::Application(
+                Box::new(equated_right(operator)),
+                crate::syntax::Parameters {
+                    items: operand.items.iter().map(equated_right).collect(),
+                    terms: operand
+                        .terms
+                        .iter()
+                        .map(|(name, term)| (name.clone(), equated_right(term)))
+                        .collect(),
+                },
+            )
+        }
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(equated_right).collect()),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (equated_right(key), equated_right(value)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 /// Put `trees` through the phases, declaring into `relations`, and
 /// keeping into `rules` the rules about syntax they write. A view whose
 /// markup repeats, or places the markup of another such view, is read as
@@ -628,6 +712,48 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             }
             Ok(None) => {}
             Err(refusal) => refused.push((at, refusal)),
+        }
+    }
+    // A list among a form's premises that would hold itself is refused
+    // as a concept's closure refuses it, in a select, a `deduce` and a
+    // display macro's view as much as in a concept: none of them ever
+    // matches (`crate::expand::closure::self_held`). A rule about syntax
+    // is a template.
+    for (at, tree) in trees.iter().enumerate() {
+        if Rule::is(tree) || refused.iter().any(|(held, _)| *held == at) {
+            continue;
+        }
+        let Some(operand) = tree.operand() else {
+            continue;
+        };
+        let premises: Vec<Syntax> = match tree.applies() {
+            Some("select") => operand.items.clone(),
+            Some("concept" | "rule" | "deduce" | "induce")
+                if operand.items.first().is_some_and(is_fact) =>
+            {
+                operand.items.get(1..).unwrap_or_default().to_vec()
+            }
+            // The map form, `(deduce {:when #{…} :assert #{…}})`: the
+            // members of its `:when`.
+            Some("concept" | "rule" | "deduce" | "induce") => match when_of(operand) {
+                Some(Syntax::Map(members)) => {
+                    members.iter().map(|(_, member)| member.clone()).collect()
+                }
+                _ => continue,
+            },
+            Some(word) if display(word) => operand.items.get(1..).unwrap_or_default().to_vec(),
+            _ => continue,
+        };
+        if let Err(error) = crate::expand::closure::self_held(&premises) {
+            refused.push((at, (Vec::new(), error)));
+        }
+    }
+    // A list equated to a variable, `([:h1 ?t] = ?h)`, is read as the
+    // equality written the other way round, `(?h = [:h1 ?t])`, which is
+    // what every later phase reads.
+    for (at, tree) in trees.iter_mut().enumerate() {
+        if !Rule::is(tree) && !refused.iter().any(|(held, _)| *held == at) && equates_left(tree) {
+            *tree = equated_right(tree);
         }
     }
     // Each spread of rows a definition's value holds is read as the
