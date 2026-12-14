@@ -365,6 +365,75 @@ fn only_a_premise_producing_the_layer_binds_it() -> Result<()> {
     Ok(())
 }
 
+/// A read does not bind its own layer: not by naming the layer as its own
+/// value, `(?t :todo/route ?layer :in ?layer)`, nor through an equality
+/// that leads back to it, `(?t :todo/route ?r :in ?layer) (?r = ?layer)`.
+/// Either way the layer is free until the read has run in it, so the read
+/// ranges over every layer, one row a layer. A value read `(option ?r)`
+/// may be absent and does not produce `?r`: a read `:in ?r` would range
+/// over every layer where it is. Each is refused at the check with the
+/// variant a free layer is refused with, `Error::EveryLayer`, naming the
+/// read and its layer.
+#[dialog_common::test]
+fn a_read_does_not_bind_its_own_layer() -> Result<()> {
+    for (body, relation, layer) in [
+        (
+            "(?t :todo/route ?layer :in ?layer) (?t :todo/status ?s)",
+            "app.todo/route",
+            "layer",
+        ),
+        (
+            "(?t :todo/status ?s) (?t :todo/route ?layer :in ?layer)",
+            "app.todo/route",
+            "layer",
+        ),
+        (
+            "(?t :todo/route ?r :in ?layer) (?r = ?layer) (?t :todo/status ?s)",
+            "app.todo/route",
+            "layer",
+        ),
+        (
+            "(?layer = ?r) (?t :todo/status ?s) (?t :todo/route ?r :in ?layer)",
+            "app.todo/route",
+            "layer",
+        ),
+        (
+            "(?t :todo/route (option ?r)) (?t :todo/status ?s :in ?r)",
+            "app.todo/status",
+            "r",
+        ),
+        (
+            "(?t :todo/status ?s :in ?r) (?t :todo/route (option ?r))",
+            "app.todo/status",
+            "r",
+        ),
+    ] {
+        let refused = refusal(&format!(
+            "{STATUS}\n(concept (?t :todo/seen* {{:status ?s}}) {body})"
+        ))?;
+        assert!(
+            matches!(&refused, Some(Error::EveryLayer(named, free))
+                if named == relation && free == layer),
+            "{body}: {refused:?}"
+        );
+    }
+    // The same reads with the layer produced by another read stay
+    // accepted: the route read in the primary binds the layer the status
+    // is read in, and an optional read beside a required one of the same
+    // variable leaves it produced by the required one.
+    for body in [
+        "(?t :todo/route ?layer) (?t :todo/status ?s :in ?layer)",
+        "(?t :todo/route ?r) (?r = ?layer) (?t :todo/status ?s :in ?layer)",
+        "(?t :todo/route ?r) (?t :todo/route (option ?r)) (?t :todo/status ?s :in ?r)",
+    ] {
+        let refused = refusal(&format!(
+            "{STATUS}\n(concept (?t :todo/seen* {{:status ?s}}) {body})"
+        ))?;
+        assert!(refused.is_none(), "{body}: {refused:?}");
+    }
+    Ok(())
+}
+
 /// Unstarred claim, read `:in ?layer` with the layer bound by another
 /// premise (L8): the one value of that layer, so it is determined by the
 /// subject once the routing read is; the row is the todo's, and a route

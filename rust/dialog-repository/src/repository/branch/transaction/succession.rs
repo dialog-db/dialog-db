@@ -48,8 +48,8 @@ use dialog_query::rule::statement::Reach;
 use dialog_query::source::SelectRules;
 use dialog_query::types::Any;
 use dialog_query::{
-    Binding, Cardinality, ConceptDescriptor, ConceptFieldDescriptor, ConceptQuery, Match,
-    Parameters, Standing, Term,
+    Binding, Cardinality, ConceptDescriptor, ConceptFieldDescriptor, ConceptQuery, EvaluationError,
+    Match, Parameters, Standing, Term,
 };
 use futures_util::TryStreamExt;
 use std::collections::{HashMap, HashSet};
@@ -522,7 +522,14 @@ async fn derived_candidates(
             .try_vec(),
     )
     .await
-    .map_err(|error| failed(&error))?;
+    .map_err(|error| match error {
+        // The store's failure is the succession's.
+        EvaluationError::Store(_) => failed(&error),
+        // What the rules deriving the cell raise is what a read of the
+        // relation raises: a commit's rules set the match it settles
+        // aside for it (see `induce`'s `Judge`).
+        error => CommitError::Read(error),
+    })?;
     Ok(rows
         .into_iter()
         .filter_map(|row| match row.get(ConceptDescriptor::VALUE) {

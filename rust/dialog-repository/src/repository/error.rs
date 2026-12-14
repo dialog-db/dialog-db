@@ -738,9 +738,13 @@ pub enum CommitError {
         branch: String,
     },
 
-    /// A read the body of a [`Stack::transact`](crate::Stack::transact)
-    /// made through the stack failed: the transaction writes nothing.
-    #[error("A read in the transaction's body failed: {0}")]
+    /// A read the transaction made failed with what the rules or the data
+    /// it read raise, the store aside: one the body of a
+    /// [`Stack::transact`](crate::Stack::transact) made through the stack,
+    /// or the read of what rules derive of a cell a write of cardinality
+    /// one succeeds. The transaction writes nothing. A rule's firing that
+    /// meets one is set aside instead and never fails the commit.
+    #[error("A read the transaction made failed: {0}")]
     Read(#[from] dialog_query::EvaluationError),
 
     /// The body of a [`Stack::transact`](crate::Stack::transact) gave
