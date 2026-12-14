@@ -1351,7 +1351,7 @@ fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> R
          (claim (:list/name text) {:the :app.list/name :cardinality :one})
          (claim (:list/item {text entity}) {:the :app.list.item :cardinality :one})
          (claim (:todo/title text) {:the :app.todo/title :cardinality :one})
-         (view/html (?list :list/view {:html ?view})
+         (view/html (?list :list/view ?view)
            (?list :list/name ?name)
            (?list :list/item {?position ?todo})
            (?todo :todo/title ?title)

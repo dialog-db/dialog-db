@@ -21,7 +21,7 @@ const APART: &str = r#"
     (claim (:todo/title text) :xyz.todo/title)
     (claim (:todo/author* text) :xyz.todo/author)
     (claim (:todo/apart {:html any}) :xyz.todo/apart)
-    (view/html (?t :todo/apart {:html ?line})
+    (view/html (?t :todo/apart ?line)
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
       (?line = [:li {:title ?title} ... #{[:b ?name]} ... #{[:i ?name]}]))"#;

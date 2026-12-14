@@ -43,7 +43,7 @@ const ASKED: &str = r#"
     (concept (?t :task/named ?title) (?t :task/title ?title))
     (select (?t :task/named ?n) (?t :task/title ?n))
     (claim (:task/row {:html any}) :xyz.task/row)
-    (view/html (?t :task/row {:html ?row})
+    (view/html (?t :task/row ?row)
       (?t :task/title ?title)
       (?row = [:li ?title]))
     (select (?t :task/row {:html ?row}))

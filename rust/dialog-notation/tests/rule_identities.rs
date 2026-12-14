@@ -36,7 +36,7 @@ const HAND_WRITTEN: &str = r#"(claim (:list/rows any) {:the :app.list/rows :card
                    (?row = [:li [:span ?status] ?title])}
          :assert #{(?list :list/rows (list ?row by: ?position))}})
 (claim (:list/view {:html any}) {:the :app.list/view})
-(view/html (?list :list/view {:html ?view})
+(view/html (?list :list/view ?view)
   (?list :list/rows ?rows)
   (?view = [:ul ?rows]))
 (command (:todo/remove {:list entity :position text}) {:the :app.todo/remove})

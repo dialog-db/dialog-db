@@ -4,16 +4,21 @@
 //! (`design/views/differential-subscriptions.md`, §6 stages 4 and 5):
 //!
 //! ```clj
-//! (view/html (cfg:list :todo/list {:html ?html})
+//! (view/html (cfg:list :todo/list ?html)
 //!   (?todo :todo/title ?title)
 //!   (?html = [:ul ... #{[:li {:onclick (:todo/pick! {:item ?todo})} ?title]}]))
 //! ```
 //!
-//! expands to the concept whose head holds the markup with each handler
-//! lowered to the event of a template,
-//! `(concept (cfg:list :todo/list {:html [:ul ... #{[:li {:on/click
-//! (todo/pick! item: ?todo)} ?title]}]}) (?todo :todo/title ?title))`,
-//! and from there on it is a concept like any other: its claim is of
+//! Its head holds the markup itself, `[:ul …]`, or a variable a premise
+//! binds to it, as here; the macro puts it under the key its driver
+//! recognises, `{:html …}`, which a select reads, `(select (cfg:list
+//! :todo/list {:html ?h}))`. A head written with a record is refused,
+//! `Error::Retired`. It expands to the concept whose premise binds the
+//! markup, each handler lowered to the event of a template,
+//! `(concept (cfg:list :todo/list {:html ?html}) (?todo :todo/title
+//! ?title) (?html = [:ul ... #{[:li {:on/click (todo/pick! item: ?todo)}
+//! ?title]}]))`, which the concept's `markup` rule puts in its head, and
+//! from there on it is a concept like any other: its claim is of
 //! cardinality one, and its value is kept as a shape
 //! ([`crate::view::shape`]) because it holds markup, not because a view
 //! wrote it. A starred head is refused, `Error::StarredView`: a page is
@@ -56,41 +61,16 @@ impl Macro for Html {
     }
 
     fn expand(&self, form: &Syntax) -> Result<Syntax, Refusal> {
-        let read = spread(form)?;
-        let head = read.operand().and_then(|operand| operand.items.first());
-        if head.and_then(fact_parts).is_none() {
-            let head = head.cloned().unwrap_or(Syntax::Blank);
-            return Err((
-                vec![Segment::Item(0)],
-                Error::Refused(format!(
-                    "{head} is no head of a view: it is one relation of one subject, `(?item \
-                     :grocery/row {{:html ?view}})`"
-                )),
-            ));
-        }
+        let read = keyed(&spread(form)?)?;
         // Every refusal of the markup and its handlers, the head's
         // star, and markup bound twice, is said here, at check.
-        inline(&read)?;
-        let (view, markup) = lowered(&read)?;
+        inline(&read).map_err(unkeyed)?;
+        let (view, markup) = lowered(&read).map_err(unkeyed)?;
         let Syntax::Application(_, operand) = view else {
             unreachable!("a form of a word is an application")
         };
-        // A handler anywhere but the markup the display draws, another
-        // field of the head as much as a premise, is drawn by nothing.
-        let head = &operand.items[0];
-        let fields = fact_parts(head)
-            .map(|(_, _, value)| match value {
-                Syntax::Map(entries) => entries
-                    .into_iter()
-                    .filter(|(key, _)| member(key) != Some("html"))
-                    .map(|(_, entry)| entry)
-                    .collect(),
-                other => vec![other],
-            })
-            .unwrap_or_default();
-        if let Some(error) = fields.iter().find_map(super::expand::stray_handler) {
-            return Err((vec![Segment::Item(0)], error));
-        }
+        // A handler anywhere but the markup the display draws is drawn by
+        // nothing.
         let stray = operand.items[1..]
             .iter()
             .enumerate()
@@ -109,11 +89,106 @@ impl Macro for Html {
     }
 
     fn check(&self, form: &Syntax, relations: &Relations) -> Result<(), Refusal> {
-        let read = spread(form)?;
-        match inline(&read)? {
-            Some(view) => commands(&view, &read, relations),
+        let read = keyed(&spread(form)?)?;
+        match inline(&read).map_err(unkeyed)? {
+            Some(view) => commands(&view, &read, relations).map_err(unkeyed),
             None => Ok(()),
         }
+    }
+}
+
+/// `view`, `(view/html (?p :todo/page MARKUP) premise…)`, its head's value
+/// the markup itself, `[:main …]`, or a variable a premise binds to it,
+/// `?h`, with the value put under the key its driver recognises,
+/// `(?p :todo/page {:html MARKUP})`, which a select reads, `(select (?p
+/// :todo/page {:html ?h}))`. A head written with a record, `{:html …}`,
+/// with or without other fields, is refused, `Error::Retired`, showing
+/// the direct form; so is a value that is no markup, and a head that is
+/// no fact.
+fn keyed(view: &Syntax) -> Result<Syntax, Refusal> {
+    let direct = "a view's head holds its markup itself, `(view/html (?p :todo/page [:main …]) \
+                  premise…)`, or a variable a premise binds to it, `(view/html (?p :todo/page \
+                  ?h) premise… (?h = [:main …]))`: the macro puts it under `:html`, which a \
+                  select reads, `(select (?p :todo/page {:html ?h}))`";
+    let Syntax::Application(word, operand) = view else {
+        return Ok(view.clone());
+    };
+    let head = operand.items.first();
+    let parts = match head {
+        Some(Syntax::Application(subject, parts)) if parts.terms.is_empty() => {
+            match parts.items.as_slice() {
+                [relation, value] if relation.as_label().is_some() => {
+                    Some((subject, relation, value))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let Some((subject, relation, value)) = parts else {
+        let head = head.cloned().unwrap_or(Syntax::Blank);
+        return Err((
+            vec![Segment::Item(0)],
+            Error::Refused(format!(
+                "{head} is no head of a view: it is one relation of one subject and its markup, \
+                 `(?item :grocery/row [:li ?name])`"
+            )),
+        ));
+    };
+    let at_value = vec![Segment::Item(0), Segment::Item(1)];
+    match value {
+        Syntax::Tuple(_) | Syntax::Variable(_) => {}
+        Syntax::Map(_) => {
+            return Err((
+                at_value,
+                Error::Retired(
+                    head.map(Syntax::to_string).unwrap_or_default(),
+                    direct.into(),
+                ),
+            ));
+        }
+        other => {
+            return Err((
+                at_value,
+                Error::Refused(format!("{other} is no markup: {direct}")),
+            ));
+        }
+    }
+    let mut items = operand.items.clone();
+    items[0] = Syntax::Application(
+        subject.clone(),
+        Parameters {
+            items: vec![
+                relation.clone(),
+                Syntax::Map(vec![(Syntax::Reference("html".into()), value.clone())]),
+            ],
+            terms: Default::default(),
+        },
+    );
+    Ok(Syntax::Application(
+        word.clone(),
+        Parameters {
+            items,
+            terms: operand.terms.clone(),
+        },
+    ))
+}
+
+/// `refusal` of a view [`keyed`], said at the view as written: the way
+/// into the record the macro made, `{:html MARKUP}`, is the way into the
+/// markup the head holds itself.
+fn unkeyed((path, error): Refusal) -> Refusal {
+    match path.as_slice() {
+        [
+            Segment::Item(0),
+            Segment::Item(1),
+            Segment::Value(0),
+            rest @ ..,
+        ] => (
+            [&[Segment::Item(0), Segment::Item(1)][..], rest].concat(),
+            error,
+        ),
+        _ => (path, error),
     }
 }
 
@@ -405,7 +480,7 @@ pub(crate) fn commands(
             })?;
             Some(vec![Segment::Item(at), Segment::Item(1)])
         })
-        .unwrap_or_else(|| vec![Segment::Item(0)]);
+        .unwrap_or_else(|| vec![Segment::Item(0), Segment::Item(1), Segment::Value(0)]);
     let Some((_, _, value)) = tree
         .operand()
         .and_then(|operand| operand.items.first())

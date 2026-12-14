@@ -34,7 +34,7 @@
 ; repeat of the view of the notebook's order, which holds them.
 (claim (:notebook/order {:html any}) :xyz.example.notebook.view/order)
 
-(view/html (?n :notebook/order {:html ?order})
+(view/html (?n :notebook/order ?order)
   (?n :notebook/title _)
   (?n :notebook/at* {?k ?b})
   (?order = [:div {:class "notebook-order"}
@@ -45,7 +45,7 @@
 ; One block's row, its source on it.
 (claim (:notebook/block-row {:html any}) :xyz.example.notebook.view/block-row)
 
-(view/html (?b :notebook/block-row {:html ?row})
+(view/html (?b :notebook/block-row ?row)
   (?b :block/notebook ?n :block/source ?s)
   (?row = [:div {:class "notebook-block-row"
                  :subject ?b
@@ -59,7 +59,7 @@
 ; block rows. Wrapped in <notebook-save> so Cmd/Ctrl+S saves it.
 (claim (:notebook/ui {:html any}) :xyz.example.notebook.view/ui)
 
-(view/html (?n :notebook/ui {:html ?ui})
+(view/html (?n :notebook/ui ?ui)
   (?n :notebook/title ?title)
   (?n :notebook/order {:html ?order})
   (?r :block/notebook ?n)
@@ -78,7 +78,7 @@
 ; One notebook's link in the index.
 (claim (:notebook/index-item {:html any}) :xyz.example.notebook.view/index-item)
 
-(view/html (?n :notebook/index-item {:html ?item})
+(view/html (?n :notebook/index-item ?item)
   (?n :notebook/title ?title)
   (?item = [:a {:class "notebook-index__item" :href ["/notebook/" ?n]}
              [:span {:class "notebook-index__title"} ?title]]))
@@ -87,7 +87,7 @@
 ; of no notebook, so its subject is the constant `tonk:notebook/directory`.
 (claim (:notebook/directory {:html any}) :xyz.example.notebook.view/directory)
 
-(view/html (tonk:notebook/directory :notebook/directory {:html ?directory})
+(view/html (tonk:notebook/directory :notebook/directory ?directory)
   (?n :notebook/index-item {:html ?item})
   (?directory = [:div {:class "notebook-index"} ... #{?item}]))
 
@@ -97,7 +97,7 @@
 ; The index route: the draft notebook and the directory.
 (claim (:notebook/index-page {:html any}) :xyz.example.notebook.view/index-page)
 
-(view/html (?site :notebook/index-page {:html ?page})
+(view/html (?site :notebook/index-page ?page)
   (?site :site/repo ?repo :site/branch ?branch)
   (tonk:notebook/directory :notebook/directory {:html ?directory})
   (?page = [:tonk-notebook-index {:class "notebook-index"}
@@ -118,7 +118,7 @@
 ; markup is written out here, as the index page writes its own.
 (claim (:notebook/page {:html any}) :xyz.example.notebook.view/page)
 
-(view/html (?site :notebook/page {:html ?page})
+(view/html (?site :notebook/page ?page)
   (?site :site/entity ?n :site/repo ?repo :site/branch ?branch)
   (?n :notebook/title ?title)
   (?n :notebook/order {:html ?order})

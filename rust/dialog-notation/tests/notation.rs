@@ -681,7 +681,7 @@ async fn it_compiles_a_view_to_its_plan() -> Result<()> {
                       (claim (:todo/title text) :xyz.todo/title)
                       (claim (:todo/row {:html any}) :app.todo/row)
                       (assert (todo todo:1 title: "Buy milk"))
-                      (view/html (?t :todo/row {:html ?row}) (?t :todo/title ?title) (?row = [:li ?title]))
+                      (view/html (?t :todo/row ?row) (?t :todo/title ?title) (?row = [:li ?title]))
                       (select (?t :todo/row {:html ?row}))"#;
     let mut notebook = Notebook::open().await?;
     let (rows, diagnostics) = notebook.submit(document).await?;

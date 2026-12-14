@@ -18,7 +18,7 @@
 (claim (:chat/channels {:html any})
   {:the :xyz.chat/channels})
 
-(view/html (?p :chat/channels {:html ?view})
+(view/html (?p :chat/channels ?view)
   (?p :page/channel _)
   (?c :channel/name ?name :channel/head ?head)
   (?view = [:ul {:class "chat-channels"}
@@ -46,7 +46,7 @@
 (claim (:chat/ui {:html any})
   {:the :xyz.chat/ui})
 
-(view/html (?p :chat/ui {:html ?view})
+(view/html (?p :chat/ui ?view)
   (?p :page/channel ?c :chat/channels {:html ?channels})
   (?c :channel/name ?name)
   (?c :channel/log {?k ?m})

@@ -1385,7 +1385,7 @@ fn held_by_no_view(handler: String) -> Error {
     Error::Handler(
         handler,
         "a handler binds an event only in the markup of a display macro, which checks it, \
-         `(view/html (?t :todo/row {:html ?row}) \
+         `(view/html (?t :todo/row ?row) \
          (?t :todo/title ?title) (?row = [:li {:onclick (:todo/pick! {:item ?t})} ?title]))`: \
          markup a concept, a rule or a select computes as a value is checked by no display, \
          so nothing says a page could bind its handler"

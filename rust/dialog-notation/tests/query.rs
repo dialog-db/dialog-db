@@ -794,7 +794,7 @@ async fn it_refuses_the_retired_repeat_in_a_concept_naming_a_spread() -> Result<
     notebook.submit(ENTRIES).await?;
     let (_, diagnostics) = notebook
         .submit(
-            "(view/html (?l :list/page {:html [:ul ... #{[:li ?title]}]}) (?l :list/name _) \
+            "(view/html (?l :list/page [:ul ... #{[:li ?title]}]) (?l :list/name _) \
              (?l :list/entry* {:title ?title}))",
         )
         .await?;

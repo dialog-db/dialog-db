@@ -42,7 +42,7 @@
   (?done boolean/not ?flipped))
 
 ; An item as a line of the list.
-(view/html (?item :grocery/row {:html ?view})
+(view/html (?item :grocery/row ?view)
   (?item :grocery/item {:name ?name :done ?done})
   (?view = [:li
              [:input {:type "checkbox" :checked ?done

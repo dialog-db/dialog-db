@@ -275,7 +275,7 @@ async fn it_renders_a_page_and_completes_its_todo_through_the_handler() -> Resul
     notebook
         .submit(
             r#"(claim (:todo/sheet {:html any}) {:the :app.todo/sheet})
-               (view/html (?todo :todo/sheet {:html ?view})
+               (view/html (?todo :todo/sheet ?view)
                  (?todo :todo/title ?title :todo/status ?status)
                  (?view = [:article
                             [:h1 ?title]
@@ -305,7 +305,7 @@ async fn it_renders_a_page_and_completes_its_todo_through_the_handler() -> Resul
 #[dialog_common::test]
 fn it_refuses_a_page_handler_of_no_claim() -> Result<()> {
     let page = r#"(claim (:todo/sheet {:html any}) {:the :app.todo/sheet})
-                  (view/html (?todo :todo/sheet {:html ?view})
+                  (view/html (?todo :todo/sheet ?view)
                     (?todo :todo/title ?title)
                     (?view = [:button {:onclick (:todo/finish {:todo ?todo})} ?title]))"#;
     let mut analyzer = analyzer()?;
@@ -408,7 +408,7 @@ async fn it_omits_a_repeat_with_no_row() -> Result<()> {
         &format!(
             r#"{}
                (claim (:list/bare {{:html any}}) {{:the :app.list/bare}})
-               (view/html (?list :list/bare {{:html ?view}})
+               (view/html (?list :list/bare ?view)
                  (?list :list/name ?name)
                  (?view = [:section [:h1 ?name] [:ul ... #{{[:li ?title]}}]]))"#,
             accepted()?
@@ -470,13 +470,13 @@ async fn it_leaves_out_an_element_whose_optional_variable_has_no_value() -> Resu
         .submit(&format!(
             r#"({MILK} :todo/due "monday")
                (claim (:todo/due-page {{:html any}}) {{:the :app.todo/due-page}})
-               (view/html (?todo :todo/due-page {{:html ?view}})
+               (view/html (?todo :todo/due-page ?view)
                  (?todo :todo/title ?title :todo/due (option ?due))
                  (?view = [:article [:h1 ?title] [:p "Due " ?due]]))
                (site:1 :site/param {{:todo {MILK}}})
                (site:2 :site/param {{:todo {PLUMBER}}})
                (claim (:site/due-page {{:html any}}) {{:the :app.site/due-page}})
-               (view/html (?site :site/due-page {{:html ?view}})
+               (view/html (?site :site/due-page ?view)
                  (?site :site/param {{:todo ?todo}})
                  (?todo :todo/title ?title :todo/due (option ?due))
                  (?view = [:article [:h1 ?title] [:p "Due " ?due]]))
@@ -484,7 +484,7 @@ async fn it_leaves_out_an_element_whose_optional_variable_has_no_value() -> Resu
                ({MILK} :todo/dated {{:title "Buy milk" :due "monday"}})
                ({PLUMBER} :todo/dated {{:title "Call the plumber"}})
                (claim (:site/card-due-page {{:html any}}) {{:the :app.site/card-due-page}})
-               (view/html (?site :site/card-due-page {{:html ?view}})
+               (view/html (?site :site/card-due-page ?view)
                  (?site :site/param {{:todo ?todo}})
                  (?todo :todo/dated {{:title ?title :due (option ?due)}})
                  (?view = [:article [:h1 ?title] [:p "Due " ?due]]))"#
@@ -535,13 +535,13 @@ async fn it_lays_out_a_handler_in_a_repeat_and_a_repeat_inside_another() -> Resu
         .submit(&format!(
             r#"({MILK} :todo/tag* "dairy" :todo/tag* "cold")
                (claim (:list/buttons {{:html any}}) {{:the :app.list/buttons}})
-               (view/html (?list :list/buttons {{:html ?view}})
+               (view/html (?list :list/buttons ?view)
                  (?list :list/name _)
                  (?list :list/item {{?position ?todo}})
                  (?todo :todo/title ?title)
                  (?view = [:ul ... {{?position [:li [:button {{:onclick (:todo/complete {{:todo ?todo}})}} ?title]]}}]))
                (claim (:list/nested {{:html any}}) {{:the :app.list/nested}})
-               (view/html (?list :list/nested {{:html ?view}})
+               (view/html (?list :list/nested ?view)
                  (?list :list/name _)
                  (?list :list/item {{?position ?todo}})
                  (?todo :todo/title ?title)

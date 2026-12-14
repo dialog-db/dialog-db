@@ -121,7 +121,7 @@ const DOCUMENT: &str = r#"
 (claim (:app/page {:html any}) :demo.app/page)
 (assert (app:main :app/title "Home"))
 (view/lines (?p :app/line {:lines [:line ?t]}) (?p :app/title ?t))
-(view/html (?p :app/page {:html [:h1 ?t]}) (?p :app/title ?t))"#;
+(view/html (?p :app/page [:h1 ?t]) (?p :app/title ?t))"#;
 
 /// A second display's view checks, expands to a concept, and answers
 /// as one; a `view/html` in the same document is the page it was.
@@ -181,7 +181,7 @@ async fn a_second_display_macro_refuses_what_its_display_does_not_hold() -> Resu
     let (refusal, _) = refused(
         r#"(claim (:app/title text) :demo.app/title)
            (claim (:app/page {:html any}) :demo.app/page)
-           (view/html (?p :app/page {:html [:h1 {:class "big"} ?t]}) (?p :app/title ?t))"#,
+           (view/html (?p :app/page [:h1 {:class "big"} ?t]) (?p :app/title ?t))"#,
     )?;
     assert!(refusal.is_none(), "{refusal:?}");
     Ok(())
@@ -250,10 +250,9 @@ fn a_document_names_no_rule_by_a_display_macros_word() -> Result<()> {
 /// concept's.
 #[dialog_common::test]
 fn a_view_expands_to_a_concept_whose_claim_is_one_value_a_subject() -> Result<()> {
-    let view = dialog_notation::parse(
-        "(view/html (?p :demo.app/page {:html [:h1 ?t]}) (?p :demo.app/title ?t))",
-    )?
-    .remove(0);
+    let view =
+        dialog_notation::parse("(view/html (?p :demo.app/page [:h1 ?t]) (?p :demo.app/title ?t))")?
+            .remove(0);
     let steps: Vec<String> = dialog_notation::phase::steps(&view)
         .map_err(|(_, error)| error)?
         .into_iter()
@@ -369,7 +368,7 @@ const PAGES: &str = r#"
 /// A document's rule about syntax that writes a view of the markup it
 /// is given: `(page ?p ?t MARKUP)`.
 const PAGE_RULE: &str = r#"(deduce {:when   #{(expand (page ?p ?t ?m))}
-         :assert #{(syntax (view/html (?p :app/page {:html ?m}) (?p :app/title ?t)))}
+         :assert #{(syntax (view/html (?p :app/page ?m) (?p :app/title ?t)))}
          :name   :page})"#;
 
 /// The refusals of `document` checked whole, after [`PAGES`], asserting
@@ -399,7 +398,7 @@ fn it_keeps_a_display_macros_refusal_wherever_the_macro_is_reached() -> Result<(
     let through_rule =
         |handler: &str| format!("{PAGE_RULE}\n(page app:main ?t [:h1 {{{handler}}} ?t])");
     let view = |handler: &str| {
-        format!("(view/html (?p :app/page {{:html [:h1 {{{handler}}} ?t]}}) (?p :app/title ?t))")
+        format!("(view/html (?p :app/page [:h1 {{{handler}}} ?t]) (?p :app/title ?t))")
     };
     let cases: Vec<(String, Expected)> = vec![
         (
@@ -447,7 +446,7 @@ fn it_keeps_a_display_macros_refusal_wherever_the_macro_is_reached() -> Result<(
 fn it_refuses_a_handler_a_rule_writes_beside_a_view() -> Result<()> {
     let refusals = refusals_of(
         r#"(deduce {:when   #{(expand (pages ?p ?t ?m))}
-                     :assert #{(syntax (all (view/html (?p :app/page {:html [:h1 ?t]}) (?p :app/title ?t))
+                     :assert #{(syntax (all (view/html (?p :app/page [:h1 ?t]) (?p :app/title ?t))
                                             (concept (?p :app/aside {:html ?m}) (?p :app/title ?t))))}
                      :name   :pages})
            (pages ?p ?t [:h1 {:onclick (:app/open! {:page ?p})} ?t])"#,
@@ -460,7 +459,7 @@ fn it_refuses_a_handler_a_rule_writes_beside_a_view() -> Result<()> {
     // The same rule with no handler beside the view is accepted.
     let refusals = refusals_of(
         r#"(deduce {:when   #{(expand (pages ?p ?t ?m))}
-                     :assert #{(syntax (all (view/html (?p :app/page {:html [:h1 ?t]}) (?p :app/title ?t))
+                     :assert #{(syntax (all (view/html (?p :app/page [:h1 ?t]) (?p :app/title ?t))
                                             (concept (?p :app/aside {:html ?m}) (?p :app/title ?t))))}
                      :name   :pages})
            (pages ?p ?t [:h2 ?t])"#,
@@ -526,7 +525,7 @@ async fn a_view_posts_a_command_the_same_expansion_declares() -> Result<()> {
                (claim (:app/page {:html any}) :demo.app/page)
                (deduce {:when   #{(expand (go-page ?p ?t ?m))}
                         :assert #{(syntax (all (command (:app/go! {:page entity}) :demo.app/go)
-                                               (view/html (?p :app/page {:html ?m}) (?p :app/title ?t))))}
+                                               (view/html (?p :app/page ?m) (?p :app/title ?t))))}
                         :name   :go-page})
                (assert (app:main :app/title "Home"))
                (go-page app:main ?t [:h1 {:onclick (:app/go! {:page app:main})} ?t])"#,
@@ -554,7 +553,7 @@ async fn a_view_posts_a_command_the_same_expansion_declares() -> Result<()> {
     // A command the expansion does not declare is still refused.
     let refusals = refusals_of(
         r#"(deduce {:when   #{(expand (go-page ?p ?t ?m))}
-                    :assert #{(syntax (view/html (?p :app/page {:html ?m}) (?p :app/title ?t)))}
+                    :assert #{(syntax (view/html (?p :app/page ?m) (?p :app/title ?t)))}
                     :name   :go-page})
            (go-page app:main ?t [:h1 {:onclick (:app/gone! {:page app:main})} ?t])"#,
     )?;
@@ -573,7 +572,7 @@ async fn a_view_posts_a_command_the_same_expansion_declares() -> Result<()> {
 async fn a_concept_binding_its_markup_by_a_premise_draws_as_the_view_does() -> Result<()> {
     for definition in [
         "(concept (?p :app/page {:html ?h}) (?p :app/title ?t) (?h = [:h1 ?t]))",
-        "(view/html (?p :app/page {:html ?h}) (?p :app/title ?t) (?h = [:h1 ?t]))",
+        "(view/html (?p :app/page ?h) (?p :app/title ?t) (?h = [:h1 ?t]))",
     ] {
         let mut notebook = Notebook::open_analyzed(analyzer()?).await?;
         let (_, said) = notebook
@@ -609,14 +608,17 @@ async fn a_concept_binding_its_markup_by_a_premise_draws_as_the_view_does() -> R
 /// view alike, and nothing of the document is kept.
 #[dialog_common::test]
 fn it_refuses_markup_bound_twice_in_a_concept_and_a_view() -> Result<()> {
-    for word in ["concept", "view/html"] {
+    for head in [
+        "concept (?p :app/page {:html ?h})",
+        "view/html (?p :app/page ?h)",
+    ] {
         let refusals = refusals_of(&format!(
-            "({word} (?p :app/page {{:html ?h}}) (?p :app/title ?t) (?h = [:h1 ?t]) (?h = [:h2 ?t]))"
+            "({head} (?p :app/title ?t) (?h = [:h1 ?t]) (?h = [:h2 ?t]))"
         ))?;
         assert!(
             matches!(refusals.as_slice(), [(Error::MarkupTwice(name, first, second), _)]
                 if name == "h" && first.contains(":h1") && second.contains(":h2")),
-            "{word}: {refusals:?}"
+            "{head}: {refusals:?}"
         );
     }
     Ok(())
@@ -628,8 +630,8 @@ fn it_refuses_markup_bound_twice_in_a_concept_and_a_view() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_two_views_of_one_relation_in_one_document() -> Result<()> {
     let refusals = refusals_of(
-        "(view/html (?p :app/page {:html [:h1 ?t]}) (?p :app/title ?t))
-         (view/html (?p :app/page {:html [:h2 ?t]}) (?p :app/title ?t))",
+        "(view/html (?p :app/page [:h1 ?t]) (?p :app/title ?t))
+         (view/html (?p :app/page [:h2 ?t]) (?p :app/title ?t))",
     )?;
     assert!(
         refusals.iter().any(|(error, _)| matches!(error,
@@ -670,5 +672,36 @@ fn it_refuses_a_macro_for_a_word_already_expanded() -> Result<()> {
     );
     // A word nothing expands is registered.
     assert!(analyzer()?.with_macro(Named("view/other")).is_ok());
+    Ok(())
+}
+
+/// A view's head holds its markup itself, or a variable a premise binds
+/// to it; the macro puts it under `:html`. A head written with a record,
+/// `{:html …}`, with or without other fields, is refused at check,
+/// `Error::Retired`, with a message showing the direct form, and nothing
+/// of the document is kept; so is a head whose value is no markup.
+#[dialog_common::test]
+fn it_refuses_a_views_head_written_with_a_record() -> Result<()> {
+    for head in [
+        "(?p :app/page {:html [:h1 ?t]})",
+        "(?p :app/page {:html ?h})",
+        r#"(?p :app/page {:html [:h1 ?t] :side "x"})"#,
+    ] {
+        let refusals = refusals_of(&format!(
+            "(view/html {head} (?p :app/title ?t) (?h = [:h1 ?t]))"
+        ))?;
+        assert!(
+            matches!(refusals.as_slice(), [(Error::Retired(written, instead), path)]
+                if written.contains(":app/page")
+                    && instead.contains("(view/html (?p :todo/page [:main …])")
+                    && path.ends_with(&[Segment::Item(0), Segment::Item(1)])),
+            "{head}: {refusals:?}"
+        );
+    }
+    let refusals = refusals_of(r#"(view/html (?p :app/page "text") (?p :app/title ?t))"#)?;
+    assert!(
+        matches!(refusals.as_slice(), [(Error::Refused(why), _)] if why.contains("no markup")),
+        "{refusals:?}"
+    );
     Ok(())
 }

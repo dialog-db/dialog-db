@@ -130,7 +130,7 @@
 (claim (:list/page {:html any})
   {:the :app.list/page})
 
-(view/html (?list :list/page {:html ?view})
+(view/html (?list :list/page ?view)
   (?list :list/name ?name)
   (?list :list/item {?position ?todo})
   (?todo :todo/title ?title)
@@ -142,7 +142,7 @@
 (claim (:todo/page {:html any})
   {:the :app.todo/page})
 
-(view/html (?todo :todo/page {:html ?view})
+(view/html (?todo :todo/page ?view)
   (?todo :todo/title ?title :todo/status ?status)
   (?view = [:article
              [:h1 ?title]

@@ -506,7 +506,7 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
 -> Result<()> {
     let listing = |outside: &str| {
         format!(
-            r#"(view/html (?item :grocery/listing {{:html ?view}})
+            r#"(view/html (?item :grocery/listing ?view)
                  {outside}
                  (?item :grocery/name ?name)
                  (?view = [:ul ... #{{[:li [:button {{:onclick (:grocery/toggle {{:item ?item}})}}]
@@ -580,7 +580,7 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
 /// and 63).
 #[dialog_common::test]
 async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()> {
-    let view = r#"(view/html (?item :grocery/card {:html ?view})
+    let view = r#"(view/html (?item :grocery/card ?view)
                    (?item :grocery/name ?name :grocery/note (option ?note))
                    (?view = [:li ?name [:small ?note]]))"#;
     let (expanded, resolved) = phases(view)?;
@@ -657,7 +657,7 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
 #[dialog_common::test]
 async fn it_sends_a_handler_field_an_optional_read_leaves_empty_only_where_its_command_declares_it_optional()
 -> Result<()> {
-    let view = r#"(view/html (?item :grocery/card {:html ?view})
+    let view = r#"(view/html (?item :grocery/card ?view)
                    (?item :grocery/name ?name :grocery/note (option ?note))
                    (?view = [:li {:onclick (:grocery/annotate! {:item ?item :note ?note})} ?name]))"#;
     let optional = "(command (:grocery/annotate! {:item entity :note (option text)}) \
@@ -735,7 +735,7 @@ async fn it_sends_a_handler_field_an_optional_read_leaves_empty_only_where_its_c
 #[dialog_common::test]
 async fn it_sends_a_required_field_a_required_read_binds_though_another_reads_it_optional()
 -> Result<()> {
-    let view = r#"(view/html (?item :grocery/card {:html ?view})
+    let view = r#"(view/html (?item :grocery/card ?view)
                    (?item :grocery/name ?name :grocery/note (option ?note))
                    (?item :grocery/note ?note)
                    (?view = [:li {:onclick (:grocery/annotate! {:item ?item :note ?note})} ?name]))"#;
@@ -775,7 +775,7 @@ async fn it_sends_a_required_field_a_required_read_binds_though_another_reads_it
 fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
     let view = |handler: &str| {
         format!(
-            "(view/html (?item :grocery/row {{:html ?view}})
+            "(view/html (?item :grocery/row ?view)
                (?item :grocery/item {{:name ?name :done ?done}})
                (?view = [:li [:input {{:onchange {handler}}}] ?name]))"
         )
@@ -803,7 +803,7 @@ fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
     // A view of a short name no claim declares infers its claim, as a
     // concept does (`tests/inferred.rs`); one whose record no claim of
     // its name has is refused naming it.
-    let line = "(view/html (?item :grocery/line {:html ?view})
+    let line = "(view/html (?item :grocery/line ?view)
            (?item :grocery/name ?name)
            (?view = [:li ?name]))";
     assert!(refusals(line)?.is_empty());

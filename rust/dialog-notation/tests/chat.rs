@@ -701,7 +701,9 @@ const TYPE_WORDS: [&str; 22] = [
 /// A document whose every place a record's member is named names one
 /// `:{word}`: a claim's record type, a command's payload, a send written
 /// in a handler, a read of the command in a rule, a concept's head, a
-/// view's head, and a concept's head that reads another concept.
+/// view's premise, and a concept's head that reads another concept. A
+/// view's head holds its markup alone, which the macro puts under
+/// `:html`.
 fn named_as(word: &str) -> String {
     format!(
         r#"(claim (:doc/meta {{:{word} text :title text}})
@@ -714,8 +716,8 @@ fn named_as(word: &str) -> String {
 (claim (:doc/card {{:{word} text}}) {{:the :demo.doc/card}})
 (concept (?d :doc/card {{:{word} ?t}})
   (?d :doc/meta {{:{word} ?t}}))
-(claim (:doc/row {{:{word} text :html any}}) {{:the :demo.doc/row}})
-(view/html (?d :doc/row {{:{word} ?t :html ?view}})
+(claim (:doc/row {{:html any}}) {{:the :demo.doc/row}})
+(view/html (?d :doc/row ?view)
   (?d :doc/meta {{:{word} ?t}})
   (?view = [:button {{:onclick (:doc/say {{:{word} ?t}})}} ?t]))
 (concept (?d :doc/seen {{:{word} ?t}})

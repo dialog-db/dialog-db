@@ -29,11 +29,11 @@ const AUTHORED: &str = r#"
     (claim (:todo/author* text) :xyz.todo/author)
     (claim (:todo/byline {:html any}) :xyz.todo/byline)
     (claim (:todo/apart {:html any}) :xyz.todo/apart)
-    (view/html (?t :todo/byline {:html ?line})
+    (view/html (?t :todo/byline ?line)
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
       (?line = [:li ?title ... #{[:span ?name]}]))
-    (view/html (?t :todo/apart {:html ?line})
+    (view/html (?t :todo/apart ?line)
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
       (?line = [:li {:title ?title} ... #{[:b ?name]} ... #{[:i ?name]}]))"#;
@@ -239,7 +239,7 @@ fn it_refuses_a_hole_the_rows_key_does_not_settle() -> Result<()> {
         (claim (:todo/title text) :xyz.todo/title)
         (claim (:list/name text) :xyz.list/name)
         (claim (:todo/crossed {:html any}) :xyz.todo/crossed)
-        (view/html (?t :todo/crossed {:html ?line})
+        (view/html (?t :todo/crossed ?line)
           (?t :todo/title ?title)
           (?l :list/name ?name)
           (?line = [:li {:title ?title} ?name]))"#;
@@ -352,10 +352,10 @@ async fn it_sets_the_page_of_a_site_gone_to_another_document() -> Result<()> {
         (claim (:doc/title text) :xyz.doc/title)
         (claim (:doc/ui {:html any}) :xyz.doc/ui)
         (claim (:site/page {:html any}) :xyz.site/page)
-        (view/html (?d :doc/ui {:html ?v})
+        (view/html (?d :doc/ui ?v)
           (?d :doc/title ?t)
           (?v = [:article ?t]))
-        (view/html (?s :site/page {:html ?p})
+        (view/html (?s :site/page ?p)
           (?s :site/at ?d)
           (?d :doc/ui {:html ?ui})
           (?p = [:main ?ui]))"#;
@@ -400,7 +400,7 @@ const ORDER: &str = r#"
       (_ :notebook/insert! {:notebook ?n :block ?b :after ?lo :before ?hi})
       ({:member ?b :after ?lo :before ?hi} dialog/position ?at))
     (claim (:notebook/order {:html any}) :xyz.example.notebook/order)
-    (view/html (?n :notebook/order {:html ?h})
+    (view/html (?n :notebook/order ?h)
       (?n :notebook/name _)
       (?n :notebook/blocks* {?k ?b})
       (?h = [:div ... {?k [:span {:data-block ?b :data-key ?k}]}]))"#;
@@ -776,7 +776,7 @@ const ACCOUNTS: &str = r#"
     (claim (:account/name text) :xyz.account/name)
     (claim (:account/retired-at text) :xyz.account/retired-at)
     (claim (:account/row {:html any}) :xyz.account/row)
-    (view/html (?a :account/row {:html ?row})
+    (view/html (?a :account/row ?row)
       (?a :account/name ?n :account/retired-at (option ?r))
       (?row = [:li ?n [:span {:title ?r} ?r]]))"#;
 
@@ -836,7 +836,7 @@ async fn it_draws_no_row_its_read_says_a_value_of_that_is_absent() -> Result<()>
         let text = format!(
             "{ACCOUNTS}\n\
              (claim (:account/then {{:html any}}) :xyz.account/then)\n\
-             (view/html (?a :account/then {{:html ?row}})\n  \
+             (view/html (?a :account/then ?row)\n  \
                (?a :account/name ?n :account/retired-at \"{year}\")\n  \
                (?row = [:li ?n]))\n\
              (select (?a :account/then {{:html ?row}}))"
@@ -858,7 +858,7 @@ const BLOCKS: &str = r#"
     (claim (:blk/label text) :xyz.blk/label)
     (claim (:blk/tag text) :xyz.blk/tag)
     (claim (:nb/item {:html any}) :xyz.nb/item)
-    (view/html (?n :nb/item {:html ?item})
+    (view/html (?n :nb/item ?item)
       (?n :nb/name _)
       (?n :nb/block* ?b)
       (?b :blk/label ?l :blk/tag (option ?t))
@@ -941,7 +941,7 @@ fn tagged(element: &str) -> String {
     format!(
         "{BLOCKS}\n\
          (claim (:nb/tagged {{:html any}}) :xyz.nb/tagged)\n\
-         (view/html (?n :nb/tagged {{:html ?item}})\n  \
+         (view/html (?n :nb/tagged ?item)\n  \
            (?n :nb/name _)
       (?n :nb/block* ?b)\n  \
            (?b :blk/label ?l :blk/tag (option ?t))\n  \
@@ -1056,7 +1056,7 @@ const NOTED: &str = r#"
     (claim (:blk/label text) :xyz.blk/label)
     (claim (:blk/note* text) :xyz.blk/note)
     (claim (:nb/noted {:html any}) :xyz.nb/noted)
-    (view/html (?n :nb/noted {:html ?item})
+    (view/html (?n :nb/noted ?item)
       (?n :nb/name _)
       (?n :nb/block* ?b)
       (?b :blk/label ?l)
