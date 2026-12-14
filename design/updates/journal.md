@@ -822,3 +822,18 @@ a read resolves by the reading document's own declaration, never by
 which stored values fit, so no read spans two types and nothing is
 elected; one document declaring an identifier under two types is
 refused at the check; a reader wanting both declares a union type.
+
+**His answers, same day.** Two types: "if there is an ambiguity
+compiler rejects and list out options to choose from and compiled
+version inlines unambiguously so other forms added have no impact."
+Defaults: the star-less design "leaves write ambiguous whereas * suffix
+handled it for us. So maybe what we have today is better ?"
+Coordinator's answer, to confirm: keep the star as it is today; make
+the election visible in docs and through a starred read of the
+candidates. Distance of the two-types rule from the code, not verified:
+resolution is by fit (`Relations::fitting`) and must become by
+declaration with a refusal listing the choices; and the set-aside of a
+synced rule typing a relation unlike the one standing first
+(`QuarantineReason::Unlike`, built this week) contradicts "other forms
+added have no impact" and would have to go once the type is part of the
+attribute.
