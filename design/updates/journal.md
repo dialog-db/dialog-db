@@ -763,3 +763,13 @@ the coordinator's "an event, not a channel" is withdrawn. To pin,
 coordinator's recommendation: a read with neither `!` nor `:in` does
 not see the channel, which differs from what milestone 1 builds (a rule
 reads a command with no mark).
+
+**Settled by him, same day**, on what an unmarked read covers: "Read
+without :in and no ! defaults to memory (unless I'm mistaken) and read
+with ! would read from channel. Reading from any other layer would
+require explicit :in". So: no mark reads and writes memory; `!` reads
+and writes `:channel`; anything else names its place with `:in`. The
+coordinator's question is answered (an unmarked read does not see the
+channel). Not verified in the code by the coordinator: what an unmarked
+read covers today; milestone 1's rules read a command unmarked because
+its declaration carries the channel.
