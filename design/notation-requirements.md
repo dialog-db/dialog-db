@@ -649,8 +649,17 @@ replaces it.
 - (d) A macro's refusal carries a code its author chooses.
 - (e) `view/html` is defined entirely by such macros, with no
   display-specific Rust, and passes the existing view tests.
-- (f) A second display, defined only in a document with no Rust change,
-  with its own checks.
+- (f) A second display, `view/svg`, defined only in a document, drawn by
+  the same `dialog-html` driver, with its own element and attribute sets
+  and its own checks. The maintainer's choice of test deliverable
+  (2026-12-14): "I think defining one for svg that uses same underline
+  dialog-html might be a good test deliverable as element and attribute
+  sets are different". What follows from it, coordinator's reading: a
+  display's vocabulary (which elements, which attributes) is data its
+  macro holds, not a list in Rust; `dialog-html` draws what either display
+  produces, SVG elements in the SVG namespace. Not checked yet: whether
+  `dialog-html` creates namespaced elements today, and where its policy
+  lists HTML tags and attributes.
 
 **Gaps today** (coordinator's investigation; sizes are estimates from
 reading `src/phase/expand.rs`'s module documentation, not measured):
@@ -682,26 +691,33 @@ reading `src/phase/expand.rs`'s module documentation, not measured):
 5. A macro's refusal is matched by its author's code with `matches!`.
 6. `view/html` has no Rust of its own (no `impl Macro` for it; search),
    and the view tests of milestone 1 pass unchanged.
-7. A document-defined `view/text` (or similar) with its own vocabulary
-   check passes a test with no Rust change in the diff.
+7. A document-defined `view/svg` passes a test with no display-specific
+   Rust in the diff: `[:circle {:cx 5 :cy 5 :r 4}]` is accepted under
+   `view/svg` and refused under `view/html`; `[:div …]` is accepted under
+   `view/html` and refused under `view/svg`; an attribute outside an
+   element's set is refused; each refusal carries the code the macro's
+   author chose. The page shows the SVG drawn (a browser test asserts the
+   element's namespace), updated incrementally like any view, with a
+   handler on an SVG element posting a command.
 8. Demo below runs as written.
 
 **Demo.**
 
 1. Start replica A and replica B, both the unmodified host built from
    the same commit.
-2. On A, send a document that defines a second display's macro, for
-   example `view/text`, with a check of its vocabulary, and a view
-   using it.
+2. On A, send a document that defines `view/svg` (its elements, their
+   attributes, its checks) and a view using it, for example a bar per
+   todo layer.
 3. Sync A to B.
-4. On B, check a document using `view/text` correctly: it is accepted,
-   and selecting its relation answers the text it should.
-5. On B, check a document using `view/text` with a part outside its
-   vocabulary: it is refused at check, with the code A's macro chose,
-   located at the part.
+4. On B, check a document using `view/svg` correctly: it is accepted,
+   and the page shows the drawing; change a fact and the drawing updates
+   in place.
+5. On B, check a document that puts `[:div …]` under `view/svg`, and one
+   that puts `[:circle …]` under `view/html`: each is refused at check,
+   with the code its macro chose, located at the part.
 6. On B, list what is set aside: nothing. Then sync from A a malformed
-   macro; B still opens, step 4 still answers, and the malformed macro
-   is listed as set aside with its reason.
+   macro; B still opens, step 4 still draws, and the malformed macro is
+   listed as set aside with its reason.
 
 ### Milestone 2: edits across visible layers succeed by observation
 
