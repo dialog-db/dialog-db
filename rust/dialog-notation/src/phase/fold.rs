@@ -409,6 +409,17 @@ pub(crate) fn lift(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted
             );
             premises.push(renamed(read, "held", &kept));
             premises.push(renamed(fallback, "held", &kept));
+            // A definition is stored, and the fold's rule beside it may
+            // be taken away by a peer: it reads the identity of a group
+            // only while a rule derives the fold, so a missing rule
+            // answers nothing, never `0` for every subject.
+            if !matches!(at, Premises::Items(0)) {
+                let (claim, guard) = guarded(&folded, &attribute, out).map_err(refuse)?;
+                if !lifted.claims.contains(&claim) {
+                    lifted.claims.push(claim);
+                }
+                premises.push(guard);
+            }
         } else {
             premises.push(parsed(&reads).map_err(refuse)?);
         }
@@ -439,6 +450,44 @@ pub(crate) fn lift(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted
     };
     lifted.tree = Syntax::Application(operator.clone(), operand);
     Ok(Some(lifted))
+}
+
+/// The claim of the index Dialog-DB finds a rule deriving `attribute`
+/// by, `dialog.rule/derives`, and a premise that holds while a rule
+/// derives it: `(?r :fold-…-by* on:<attribute>)`, `?r` a variable no
+/// author writes.
+fn guarded(folded: &str, attribute: &str, out: &str) -> Result<(Syntax, Syntax), Error> {
+    let by = format!("{folded}-by*");
+    let claim = parsed(&format!("(claim (:{by} entity) :dialog.rule/derives)"))?;
+    let on: dialog_corpus::Entity = format!("on:{attribute}")
+        .parse()
+        .map_err(|_| Error::Refused(format!("{attribute} is no relation a rule derives")))?;
+    let premise = parsed(&format!("(?rule :{by} ?on)"))?;
+    let premise = renamed(premise, "rule", &format!("{out}[rule]"));
+    Ok((
+        claim,
+        placed(
+            premise,
+            "on",
+            &Syntax::Constant(dialog_corpus::Value::Entity(on)),
+        ),
+    ))
+}
+
+/// `tree` with the variable `name` replaced by `value`.
+fn placed(tree: Syntax, name: &str, value: &Syntax) -> Syntax {
+    match tree {
+        Syntax::Variable(found) if found == name => value.clone(),
+        Syntax::Application(operator, mut operand) => {
+            operand.items = operand
+                .items
+                .into_iter()
+                .map(|item| placed(item, name, value))
+                .collect();
+            Syntax::Application(operator, operand)
+        }
+        other => other,
+    }
 }
 
 /// `tree` with the variable `from` named `to`.

@@ -10,7 +10,7 @@
 
 use anyhow::{Result, bail};
 use dialog_notation::apply::Writer;
-use dialog_notation::{Analyzer, Checked, Step, apply, check, check_forms};
+use dialog_notation::{Analyzer, ApplyError, Checked, Step, apply, check, check_forms};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 
@@ -331,6 +331,154 @@ async fn it_keeps_folds_of_two_claims_apart_on_a_filesystem_branch() -> Result<(
         bail!("two branches");
     };
     keeps_folds_of_two_claims_apart(operator, here, there).await
+}
+
+/// The entity of the rule the notation stores for the fold `text`, a
+/// definition reading one, derives by: the first rule it installs.
+fn fold_rule(analyzer: &Analyzer, text: &str) -> Result<dialog_corpus::Entity> {
+    let checked = check(&mut analyzer.clone(), text);
+    checked
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.this()),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow::anyhow!("{text} stores a fold"))
+}
+
+/// Every fact `rule` is stored as, retracted through a transaction of
+/// the branch as a peer's data arrives, with no check of the notation's.
+async fn retracted_as_a_peer<E: Writer>(
+    branch: &Branch,
+    operator: &E,
+    rule: &dialog_corpus::Entity,
+) -> Result<()> {
+    use dialog_notation::store::Read as _;
+    use dialog_query::Term;
+    let query = dialog_query::attribute::query::all::AttributeQueryAll::new(
+        Term::var("the"),
+        Term::from(rule.clone()),
+        Term::var("is"),
+        Term::var("cause"),
+    );
+    let stored = branch.read(query, &[], operator).await?;
+    let facts: Vec<_> = stored
+        .rows
+        .into_iter()
+        .filter(|claim| claim.the().to_string().starts_with("dialog.rule/"))
+        .collect();
+    branch
+        .transact(|mut transaction| {
+            let facts = facts.clone();
+            async move {
+                for claim in facts {
+                    transaction = transaction.retract(dialog_query::AttributeStatement {
+                        the: claim.the.clone(),
+                        of: claim.of.clone(),
+                        is: claim.is.clone(),
+                        cardinality: Some(dialog_query::Cardinality::Many),
+                    });
+                }
+                Ok::<_, anyhow::Error>(transaction)
+            }
+        })
+        .perform(operator)
+        .await?;
+    branch.refresh(operator).await?;
+    Ok(())
+}
+
+/// A definition reading a fold never answers from a missing fold rule
+/// (C31 item 3). The author's `(retract rule:…)` of the rule the
+/// notation stored for the fold is refused when it is applied,
+/// `ApplyError::Generated`, and nothing is retracted. A peer can take the
+/// rule away (its facts retracted as data, not through the check): the
+/// replica that pulls it still opens and answers every other read as
+/// before, a select folding the same read included, and the concept
+/// answers nothing, never `0` for each board as an empty group would.
+/// Storing the concept again stores the rule again, and it answers.
+async fn never_answers_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
+    operator: E,
+    here: Branch,
+    there: Branch,
+) -> Result<()> {
+    let tally = "(claim (:p/tally {:n any}) :app.p/tally)
+(concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+    let mut here = Replica::new(operator.clone(), here)?;
+    here.write(SCORES).await?;
+    let rule = fold_rule(&here.analyzer, tally)?;
+    here.write(tally).await?;
+    let retract = format!("(retract {rule})");
+    let checked = check(&mut here.analyzer.clone(), &retract);
+    let refused = apply(&here.branch, &checked, &here.operator).await;
+    assert!(
+        matches!(&refused, Err(ApplyError::Generated(entity)) if *entity == rule),
+        "{refused:?}"
+    );
+    assert_eq!(
+        here.rows("(select (?b :p/tally ?v))").await?,
+        TALLIES,
+        "nothing was retracted"
+    );
+    let mut there = Replica::new(operator, there)?;
+    there.pull(&here).await?;
+    there
+        .write(
+            "(claim (:board/name text) :app.board/name)\n\
+                 (claim (:board/score* integer) :app.board/score)\n\
+                 (claim (:p/tally {:n any}) :app.p/tally)",
+        )
+        .await?;
+    assert_eq!(there.rows("(select (?b :p/tally ?v))").await?, TALLIES);
+    let names = "(select (?b :board/name ?m))";
+    let ones = "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n = 1))";
+    let (named, one) = (there.rows(names).await?, there.rows(ones).await?);
+    assert_eq!(one, ["(app.board b:3 name: \"Solo\")"]);
+
+    retracted_as_a_peer(&here.branch, &here.operator, &rule).await?;
+    there.pull(&here).await?;
+    assert_eq!(
+        there.rows("(select (?b :p/tally ?v))").await?,
+        Vec::<String>::new(),
+        "no count is answered from a missing fold rule"
+    );
+    assert_eq!(
+        there.rows(names).await?,
+        named,
+        "other reads answer as before"
+    );
+    assert_eq!(there.rows(ones).await?, one, "a select lays its own fold");
+
+    there.write(tally).await?;
+    assert_eq!(
+        there.rows("(select (?b :p/tally ?v))").await?,
+        TALLIES,
+        "storing the concept again repairs it"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_never_answers_from_a_missing_fold_rule_on_a_volatile_branch() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let here = repo.branch("here").open().perform(&operator).await?;
+    let there = repo.branch("there").open().perform(&operator).await?;
+    never_answers_from_a_missing_fold_rule(operator, here, there).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_never_answers_from_a_missing_fold_rule_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, mut branches) =
+        support::filesystem::branches(root.path(), &["here", "there"]).await?;
+    let (Some(there), Some(here)) = (branches.pop(), branches.pop()) else {
+        bail!("two branches");
+    };
+    never_answers_from_a_missing_fold_rule(operator, here, there).await
 }
 
 #[cfg(not(target_arch = "wasm32"))]

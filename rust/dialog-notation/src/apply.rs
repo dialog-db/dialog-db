@@ -120,6 +120,14 @@ pub enum ApplyError {
     /// the document was applied.
     #[error("no rule is stored under {0}: `(retract rule:…)` names a stored rule's entity")]
     NotARule(Entity),
+    /// A rule's retraction names a rule the notation stored for a fold a
+    /// definition reads in a premise (`crate::phase::fold`): it is not
+    /// the author's to retract, as no definition reading the fold would
+    /// answer without it. Nothing of the document was applied.
+    #[error(
+        "{0} is a rule the notation stores for a fold a definition reads,          `(?s :rel (count ?n))`: it is not retracted by itself; retract the definitions          that read the fold"
+    )]
+    Generated(Entity),
 }
 
 mod sealed {
@@ -374,6 +382,19 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
                     }) {
                         return Err(ApplyError::NotARule(rule.clone()));
                     }
+                // A rule the notation derives a fold by is named after
+                // the fold's relation, under its own domain.
+                let folded = format!("on:{}.", crate::phase::fold::FOLDED);
+                if facts.iter().any(|claim| {
+                    *claim.the()
+                        == dialog_query::Relation::from(
+                            dialog_query::rule::statement::derives_attr(),
+                        )
+                        && matches!(&claim.is, dialog_corpus::Value::Entity(on)
+                            if on.to_string().starts_with(&folded))
+                }) {
+                    return Err(ApplyError::Generated(rule.clone()));
+                }
                 for claim in facts {
                     transaction = transaction.retract(dialog_query::AttributeStatement {
                         the: claim.the.clone(),
