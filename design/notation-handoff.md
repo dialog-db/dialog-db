@@ -112,7 +112,8 @@ and whatever the running workers push.
 - **Milestone 1.5** (drag): specified in NI; several rows built on the
   layer branch. Its gap table in NI is the list.
 - **Macros as data**: defined in the requirements file with criteria and
-  a demo; nothing built. Known facts for whoever starts: `dialog-html`
+  a demo; nothing built, and by the maintainer's decision nothing of it
+  starts before milestone 1 is done. Known facts for whoever starts: `dialog-html`
   refuses `svg` and `math` in a fixed table (`policy.rs`), and
   `applier.js` creates elements with no namespace, so `view/svg` needs
   the vocabulary moved into macro data (coordinator's proposal: the
@@ -138,13 +139,13 @@ Decisions (the open list in the requirements file is the full one):
 - Private documents under `scratch/` that reached a pushed branch:
   whether to rewrite history. No force-push without him.
 - S-M4, above.
-- The spelling of a claim in the channel (Q27). Coordinator's
-  recommendation: `(claim (:todo/toggle {}) :in :channel)`, the keyword
-  after the head being a relation on the claim (R40).
+- The spelling of a claim in the channel (Q27). He refused `:in` after
+  the head (2026-12-13): `:in` belongs in the head, a parameter a fact
+  may pass. Coordinator's recommendation since, in the journal on
+  `design/updates`: `(claim (:todo/toggle {} :in :channel) :app.todo/toggle)`,
+  with `command` kept as the prelude macro that writes it.
 - Whether un-namespaced macro words are built-ins only (the second half
   of R40, which he called "a good idea", not a decision).
-- Whether "Macros as data" stays after milestone 1, with the built-in
-  `view/html` as the stopgap until then.
 
 Calls made without him, each in NI's calls table as "to confirm":
 

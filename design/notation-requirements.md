@@ -597,8 +597,10 @@ Each awaits the maintainer; the recommendation on record is in brackets.
     to define concept to describe a circumstance") though the branch
     still lists it open.
 15. Every row of NI's calls table marked "to confirm".
-16. Where the milestone "Macros as data" sits relative to 1.5 and 2
-    [after milestone 1; the rest undecided].
+16. Where the milestone "Macros as data" sits relative to 1.5 and 2.
+    Decided in part (2026-12-13): after milestone 1, "Yeah lets get M1
+    done first or it never gets done". Its order against 1.5 and 2 is
+    undecided.
 
 ## Milestones
 
@@ -664,9 +666,10 @@ criteria and the gap table are in NI; several rows are built on
 
 The deliverable he asked to be defined (2026-12-14T01:02Z): rules about
 syntax stored and synced, and `view/html` a macro defined as data
-(R33 to R36). Coordinator's call, recorded as such: milestone 1 ships
-with today's built-in `view/html` as the stopgap, and this milestone
-replaces it.
+(R33 to R36). Decided by him (2026-12-13, "Yeah lets get M1 done first
+or it never gets done"): milestone 1 ships with today's built-in
+`view/html` as the stopgap, this milestone replaces it, and none of it
+starts before milestone 1 is done.
 
 **Delivers.**
 
