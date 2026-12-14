@@ -26,10 +26,12 @@
 //! then the tie-break whoever merges, and the merged revision descends
 //! from both, so a second round changes nothing.
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use base58::FromBase58 as _;
+use dialog_capability::access::AuthorizationFailure;
 use dialog_capability::{Did, Provider, Subject};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::ConditionalSync;
@@ -391,6 +393,16 @@ pub(crate) struct Pinned {
     /// revision: each set aside, read as empty, refused a write, and
     /// reported ([`Durables::set_aside`]).
     pub(crate) aside: Vec<SetAsideLayer>,
+    /// The claims of a layer's pointer this replica cannot read, passed
+    /// over for a claim of the same layer it can: the layer reads and
+    /// takes writes at that one, and each claim passed over is reported
+    /// ([`Durables::set_aside`]).
+    pub(crate) passed: Vec<SetAsideLayer>,
+    /// Each layer's readable claims, by the layer's index, when they name
+    /// more than one revision: a pull merged two primaries that each
+    /// moved the layer, and a write into it merges them first
+    /// ([`merge_claims`]). Empty for a layer with one claim or none.
+    pub(crate) contested: Vec<Vec<Pointed>>,
 }
 
 impl Pinned {
@@ -398,6 +410,66 @@ impl Pinned {
     /// a revision this replica cannot read.
     pub(crate) fn is_aside(&self, layer: &Entity) -> bool {
         self.aside.iter().any(|aside| aside.layer == *layer)
+    }
+
+    /// The layer at `index` stands at `revision`, named by a commit that
+    /// retracted every claim of its pointer the layer read: no claim
+    /// contests it.
+    pub(crate) fn settle(&mut self, index: usize, revision: Option<Revision>) {
+        self.revisions[index] = revision;
+        if let Some(contested) = self.contested.get_mut(index) {
+            contested.clear();
+        }
+    }
+}
+
+/// Whether `error`, met reading what a pointer claims, says the claim
+/// names content this replica cannot read (a tree it does not hold, bytes
+/// that do not decode, no record of the revision) rather than that the
+/// read could not be made now (a storage that failed to answer, an access
+/// refused). Only the first sets a claim or a layer aside; the second
+/// fails the read, which may succeed when made again.
+pub(crate) fn unreadable_content(error: &DialogCorpusError) -> bool {
+    !matches!(
+        error,
+        DialogCorpusError::Storage(_)
+            | DialogCorpusError::Authorization(_)
+            | DialogCorpusError::Rejected(_)
+    )
+}
+
+/// [`unreadable_content`], for a claim's revision as [`revision_of`]
+/// reads it.
+pub(crate) fn unreadable_claim(error: &CommitError) -> bool {
+    match error {
+        CommitError::Fact(error) => unreadable_content(error),
+        CommitError::Tree(error) => {
+            !error.unavailable()
+                && error.rejection().is_none()
+                && AuthorizationFailure::authorization_failure(error).is_none()
+        }
+        CommitError::Induction(_) => true,
+        _ => false,
+    }
+}
+
+/// The report of `claim`, a claim of `layer`'s pointer this replica
+/// cannot read, passed over for `elected`, one it can.
+fn passed_over(
+    layer: &Entity,
+    claim: &Pointed,
+    elected: &Pointed,
+    reason: String,
+) -> SetAsideLayer {
+    SetAsideLayer {
+        layer: layer.clone(),
+        declared: Value::Entity(crate::LayerType::Branch.entity()),
+        reason: format!(
+            "the primary also points {layer} at the revision {} in the tree {:?}, which this \
+             replica cannot read ({reason}): the claim is passed over, and the layer reads and \
+             takes writes at the revision {}",
+            claim.revision, claim.tree, elected.revision
+        ),
     }
 }
 
@@ -460,7 +532,15 @@ impl Durables {
     /// read by nothing and reported.
     pub(crate) fn set_aside(&self) -> Vec<SetAsideLayer> {
         let held = self.held.read();
-        let unreadable = self.pinned.read().aside.clone();
+        let unreadable = {
+            let pinned = self.pinned.read();
+            pinned
+                .aside
+                .iter()
+                .chain(pinned.passed.iter())
+                .cloned()
+                .collect::<Vec<_>>()
+        };
         unreadable
             .into_iter()
             .chain(
@@ -474,9 +554,10 @@ impl Durables {
 
     /// Read the declarations each layer's tree at `pinned` holds, for a
     /// layer whose tree moved since they were last read: one range of
-    /// the attribute index a moved layer. A layer whose tree cannot be
-    /// read is set aside in `pinned` ([`Pinned::aside`]).
-    async fn read_held(&self, pinned: &mut Pinned, store: &dyn TreeEnv) {
+    /// the attribute index a moved layer. A layer whose tree does not
+    /// read is set aside in `pinned` ([`Pinned::aside`]); a read that
+    /// could not be made now fails ([`unreadable_content`]).
+    async fn read_held(&self, pinned: &mut Pinned, store: &dyn TreeEnv) -> Result<(), CommitError> {
         let archive = self.archive();
         let declares = layer_type_attr();
         for (index, layer) in self.layers.iter().enumerate() {
@@ -495,6 +576,7 @@ impl Durables {
             }
             let held = match claims(&archive, &tree, &declares, None, store).await {
                 Ok(held) => held,
+                Err(error) if !unreadable_content(&error) => return Err(error.into()),
                 Err(error) => {
                     pinned.revisions[index] = None;
                     pinned
@@ -517,6 +599,7 @@ impl Durables {
                 .collect();
             self.held.write().insert(layer.clone(), (tree, aside));
         }
+        Ok(())
     }
 
     /// The layers, in the schema's order.
@@ -569,6 +652,7 @@ impl Durables {
                 lineage: self.lineages[index].clone(),
                 revision: pinned.revisions.get(index).cloned().flatten(),
                 aside: pinned.is_aside(layer),
+                contested: pinned.contested.get(index).cloned().unwrap_or_default(),
                 line: self.line(index),
             })
             .collect()
@@ -591,11 +675,14 @@ impl Durables {
         self.resolve_in(primary, erased(env)).await
     }
 
-    /// [`resolve`](Self::resolve), reading through `store`. A layer whose
-    /// pointer names a revision this replica cannot read (a tree it does
-    /// not hold, or one holding no record of the revision, which a peer
-    /// may sync as plain data) is set aside ([`Pinned::aside`]): it reads
-    /// as empty and the other layers answer.
+    /// [`resolve`](Self::resolve), reading through `store`. A claim of a
+    /// layer's pointer naming a revision this replica cannot read (a tree
+    /// it does not hold, or one holding no record of the revision, which
+    /// a peer may sync as plain data) is passed over for the greatest
+    /// claim it can read ([`Pinned::passed`]); a layer none of whose
+    /// claims reads is set aside ([`Pinned::aside`]): it reads as empty
+    /// and the other layers answer. A read that could not be made now
+    /// fails the resolve ([`unreadable_claim`]).
     async fn resolve_in(
         &self,
         primary: Option<&Revision>,
@@ -604,29 +691,63 @@ impl Durables {
         let archive = self.archive();
         let mut revisions = Vec::with_capacity(self.layers.len());
         let mut aside = Vec::new();
+        let mut passed = Vec::new();
+        let mut contested = Vec::with_capacity(self.layers.len());
         for layer in &self.layers {
-            let revision = match primary {
-                Some(primary) => {
-                    let claims = pointed(&archive, &primary.tree, layer, store).await?;
-                    match elected(&claims) {
-                        Some(claim) => match revision_of(&archive, claim, store).await {
-                            Ok(revision) => Some(revision),
-                            Err(error) => {
-                                aside.push(unreadable(layer, &claim.tree, error.to_string()));
-                                None
-                            }
-                        },
-                        None => None,
-                    }
-                }
-                None => None,
+            let claims = match primary {
+                Some(primary) => pointed(&archive, &primary.tree, layer, store).await?,
+                None => Vec::new(),
             };
+            // The claims, greatest standing first: what `last` elects is
+            // the first of them, and a claim that does not read passes the
+            // election to the next. Every claim is read: more than one is
+            // only the state a pull leaves, which a merge settles.
+            let mut ranked: Vec<&Pointed> = claims.iter().collect();
+            ranked.sort_by_key(|claim| Reverse(claim.standing));
+            let mut readable: Vec<(Pointed, Revision)> = Vec::new();
+            let mut unread: Vec<(&Pointed, String)> = Vec::new();
+            for claim in ranked {
+                match revision_of(&archive, claim, store).await {
+                    Ok(revision) => readable.push((claim.clone(), revision)),
+                    Err(error) if unreadable_claim(&error) => {
+                        unread.push((claim, error.to_string()));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            let revision = match readable.first() {
+                Some((elected, revision)) => {
+                    for (claim, reason) in &unread {
+                        passed.push(passed_over(layer, claim, elected, reason.clone()));
+                    }
+                    Some(revision.clone())
+                }
+                None => {
+                    if let Some((claim, reason)) = unread.first() {
+                        aside.push(unreadable(layer, &claim.tree, reason.clone()));
+                    }
+                    None
+                }
+            };
+            let mut named: Vec<Entity> = Vec::new();
+            for (_, revision) in &readable {
+                if !named.contains(&revision.entity()) {
+                    named.push(revision.entity());
+                }
+            }
+            contested.push(if named.len() > 1 {
+                readable.into_iter().map(|(claim, _)| claim).collect()
+            } else {
+                Vec::new()
+            });
             revisions.push(revision);
         }
         Ok(Pinned {
             at: primary.map(|head| head.tree.clone()),
             revisions,
             aside,
+            passed,
+            contested,
         })
     }
 
@@ -638,7 +759,7 @@ impl Durables {
         env: &Env,
     ) -> Result<bool, CommitError> {
         let mut pinned = self.resolve(primary, env).await?;
-        self.read_held(&mut pinned, erased(env)).await;
+        self.read_held(&mut pinned, erased(env)).await?;
         let mut held = self.pinned.write();
         let moved = held.revisions != pinned.revisions;
         *held = pinned;
@@ -666,7 +787,7 @@ impl Durables {
             // A dispatch of this stack's own may have moved a layer since
             // its tree was last read for declarations.
             let aside = held.aside.len();
-            self.read_held(&mut held, store).await;
+            self.read_held(&mut held, store).await?;
             if held.aside.len() != aside {
                 *self.pinned.write() = held.clone();
                 return Ok((held, true));
@@ -675,7 +796,7 @@ impl Durables {
         }
         let seen = self.pinned.read().at.clone();
         let mut pinned = self.resolve_in(primary, store).await?;
-        self.read_held(&mut pinned, store).await;
+        self.read_held(&mut pinned, store).await?;
         let mut held = self.pinned.write();
         if held.at != seen {
             return Ok((pinned, false));
@@ -699,6 +820,10 @@ pub(crate) struct DurableLayer {
     /// replica cannot read, so it reads as empty and a write into it is
     /// refused with [`CommitError::UnboundLayer`].
     pub(crate) aside: bool,
+    /// The readable claims of the layer's pointer, when they name more
+    /// than one revision ([`Pinned::contested`]): a write into the layer
+    /// merges them and builds on the merge.
+    pub(crate) contested: Vec<Pointed>,
     line: Snapshot,
 }
 
@@ -917,9 +1042,10 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
 /// named one has seen is dropped. When the rest are rival merges of one
 /// history ([`rivals`]), the greatest version stands, which every
 /// replica chooses alike. Otherwise they are merged one into the next
-/// ([`merge_two`]), starting from the one that holds `ours`, so no merge
-/// minted on this replica's line claims a revision of that line its tree
-/// does not hold: each claim keeps the version that wrote
+/// ([`merge_two`]), starting from the one that holds this replica's own
+/// latest revision of the layer's line (`ours` joins them when no claim
+/// holds it any more), so no merge minted on that line claims a revision
+/// of it its tree does not hold: each claim keeps the version that wrote
 /// it, so a contested single-valued cell elects what the
 /// cardinality-one election picks of the claims, by edition and then
 /// the tie-break, whichever replica merges, in whatever order.
@@ -928,12 +1054,40 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
 /// revision: the retraction of every claim and the pointer to it. Empty
 /// when the claims name one revision, under one name or both.
 pub(crate) async fn merge<Env: MintEnv + TreeEnv>(
-    durables: &Arc<Durables>,
+    durables: &Durables,
     layer: &Entity,
     claims: &[Pointed],
     ours: Option<&Revision>,
     env: &Env,
 ) -> Result<Changes, CommitError> {
+    Ok(
+        match Box::pin(merge_claims(durables, layer, claims, ours, env)).await? {
+            Some((mut changes, merged)) => {
+                Pointer {
+                    layer,
+                    revision: &merged,
+                }
+                .assert(&mut changes);
+                changes
+            }
+            None => Changes::new(),
+        },
+    )
+}
+
+/// [`merge`], answering the merged revision beside the retraction of
+/// every readable claim, so a caller names the revision it builds on the
+/// merge instead: a write into a layer whose pointer the primary holds
+/// more than one claim of. `None` when the claims name one revision.
+/// A claim that does not read is left as it is; a read that could not
+/// be made now fails the merge ([`unreadable_claim`]).
+pub(crate) async fn merge_claims<Env: MintEnv + TreeEnv>(
+    durables: &Durables,
+    layer: &Entity,
+    claims: &[Pointed],
+    ours: Option<&Revision>,
+    env: &Env,
+) -> Result<Option<(Changes, Revision)>, CommitError> {
     let archive = durables.archive();
     let store = erased(env);
     let mut named: Vec<Revision> = Vec::new();
@@ -953,13 +1107,17 @@ pub(crate) async fn merge<Env: MintEnv + TreeEnv>(
             readable.push(claim);
             continue;
         }
-        if let Ok(revision) = revision_of(&archive, claim, store).await {
-            named.push(revision);
-            readable.push(claim);
+        match revision_of(&archive, claim, store).await {
+            Ok(revision) => {
+                named.push(revision);
+                readable.push(claim);
+            }
+            Err(error) if unreadable_claim(&error) => {}
+            Err(error) => return Err(error),
         }
     }
     if named.len() <= 1 {
-        return Ok(Changes::new());
+        return Ok(None);
     }
     let index = durables
         .layers
@@ -992,30 +1150,37 @@ pub(crate) async fn merge<Env: MintEnv + TreeEnv>(
         }
     }
     kept.sort_by_key(|(revision, _)| revision.entity().to_string());
-    // The side the merges build on: the one that holds the revision this
-    // replica pointed the layer at before the pull. A merge is minted on
-    // this replica's own line, and its context then claims every revision
-    // of that line up to its edition, since one origin's revisions form a
-    // chain. Built on a side that does not hold the replica's latest
-    // revision, it would claim a history its tree does not hold, and the
-    // next merge would screen that revision's claims out as seen and
-    // removed. When the claims hold that revision nowhere, it joins them
-    // as a side of its own.
-    let first = match ours {
-        None => 0,
-        Some(ours) => match kept
+    // The revision the primary pointed the layer at before the pull joins
+    // as a side of its own when no claim holds it any more: what it holds
+    // is merged rather than dropped.
+    if let Some(ours) = ours
+        && !kept
             .iter()
-            .position(|(_, context)| context.observes(&ours.version()))
-        {
-            Some(first) => first,
-            None => {
-                let history = TreeHistory::from_root(subject.clone(), ours.tree.hash(), store);
-                let context = full_context(ours, &contexts, &subject, &store, &history).await?;
-                kept.push((ours.clone(), context));
-                kept.len() - 1
-            }
-        },
-    };
+            .any(|(_, context)| context.observes(&ours.version()))
+    {
+        let history = TreeHistory::from_root(subject.clone(), ours.tree.hash(), store);
+        let context = full_context(ours, &contexts, &subject, &store, &history).await?;
+        kept.push((ours.clone(), context));
+    }
+    // The side the merges build on: the one holding this replica's own
+    // latest revision of the layer, the side whose context holds the
+    // highest watermark of this replica's origin on the layer's line. A
+    // merge is minted on that line, and its context then claims every
+    // revision of the line up to its edition, since one origin's
+    // revisions form a chain. Built on a side that does not hold the
+    // line's latest revision, it would claim a history its tree does not
+    // hold, and the next merge would screen that revision's claims out as
+    // seen and removed. The pointer the primary elected before the pull
+    // does not say which side that is: a plain pull, or a sync that failed
+    // after its pull, leaves the primary holding another replica's claim
+    // elected over this replica's own.
+    let own = origin_of(lineage, &Identify.perform(env).await?.did());
+    let first = kept
+        .iter()
+        .enumerate()
+        .filter_map(|(at, (_, context))| context.get(&own).map(|mark| (mark.edition, at)))
+        .max_by_key(|(edition, at)| (*edition, Reverse(*at)))
+        .map_or(0, |(_, at)| at);
     let merged = if kept.len() > 1 && rivals(&kept, &subject, store).await? {
         kept.into_iter()
             .map(|(revision, _)| revision)
@@ -1042,10 +1207,50 @@ pub(crate) async fn merge<Env: MintEnv + TreeEnv>(
         );
         changes.dissociate(branch_tree_attr(), layer.clone(), tree_value(&claim.tree));
     }
-    Pointer {
-        layer,
-        revision: &merged,
+    Ok(Some((changes, merged)))
+}
+
+#[cfg(test)]
+mod tests {
+    use dialog_search_tree::DialogSearchTreeError;
+    use dialog_storage::DialogStorageError;
+
+    use super::{CommitError, DialogCorpusError, unreadable_claim};
+
+    fn missing() -> DialogSearchTreeError {
+        DialogSearchTreeError::Node("Block not found in storage: a block".into())
     }
-    .assert(&mut changes);
-    Ok(changes)
+
+    fn failed() -> DialogSearchTreeError {
+        DialogSearchTreeError::Storage(DialogStorageError::Storage("the disk failed".into()))
+    }
+
+    fn corrupt() -> DialogSearchTreeError {
+        DialogSearchTreeError::Storage(DialogStorageError::Verification(
+            "Retrieved bytes did not match the provided hash".into(),
+        ))
+    }
+
+    /// A claim naming content this replica cannot read (a block it does
+    /// not hold, bytes that are not the block named, no record of the
+    /// revision) is set aside; a read the storage could not answer now
+    /// is not set aside, whether it arrives through the tree or through a
+    /// read of the corpus, and fails instead, so a retry may read it.
+    #[dialog_common::test]
+    fn it_tells_unreadable_content_from_a_read_that_failed_now() {
+        assert!(unreadable_claim(&CommitError::Tree(missing())));
+        assert!(unreadable_claim(&CommitError::Fact(missing().into())));
+        assert!(unreadable_claim(&CommitError::Fact(corrupt().into())));
+        assert!(unreadable_claim(&CommitError::Induction(
+            "the tree holds no record of the revision".into()
+        )));
+
+        let through_corpus = DialogCorpusError::from(failed());
+        assert!(
+            matches!(&through_corpus, DialogCorpusError::Storage(_)),
+            "{through_corpus:?}"
+        );
+        assert!(!unreadable_claim(&CommitError::Fact(through_corpus)));
+        assert!(!unreadable_claim(&CommitError::Tree(failed())));
+    }
 }

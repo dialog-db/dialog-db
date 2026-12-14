@@ -160,6 +160,12 @@ impl From<DialogSearchTreeError> for DialogCorpusError {
         if let Some(rejection) = error.rejection() {
             return Self::Rejected(rejection.clone());
         }
+        // A storage that could not answer stays a storage failure, told
+        // apart from a tree whose content does not read: a reader may set
+        // the second aside, and the first is to be tried again.
+        if error.unavailable() {
+            return Self::Storage(error.to_string());
+        }
         Self::Tree(error.to_string())
     }
 }
