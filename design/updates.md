@@ -26,10 +26,17 @@ He then answered the core of `!` (2026-12-13): "So I guess ! just means
 assert relation and when claim is asserted builtin effect persists it".
 `(s :r! v)` asserts `:r` for one round; a claim persists it, a relation
 with no storage persists nothing and only triggers its effects; "once"
-does not apply to a concept. Open: the form that declares a payload
-once `command` goes, whether a declaration carries `!` (Q18), whether a
-`!` nothing claims or reacts to is refused (Q22), and how a removal is
-spelled (Q12): `!` only asserts.
+does not apply to a concept. And on the declaration: "Probably claim
+could absorb it instead and ! will signal it's not retained"; "I think
+it needs a claim, it may not need a layer though in the claim
+definition". There is no `command` form: a `claim` named with `!`
+declares a relation that is asserted and never retained. Several
+effects on one relation all fire, and an effect's trigger is one
+relation, a concept naming a circumstance of several conditions (both
+his). Open: confirming the spelling of a not-retained claim (Q18);
+whether a `!` on a concept's relation is refused (Q22); how effects are
+named and revoked (Q8); how a removal is spelled (Q12): `!` only
+asserts.
 
 Working material: [journal](updates/journal.md),
 [claims](updates/claims.md), [glossary](updates/glossary.md),
@@ -124,18 +131,21 @@ an audit effect in two more, a replica with the cause alone):
   reads, and writes with `!`. A claim's built-in effect is storing: "every
   claim has builtin effect because well that is what asserting claim
   does". A user-defined effect does not replace or intercept that
-  storing. A command is a relation with effects and no storage, and a
-  send is a write to it: `(effect (?todo :todo/toggle! {}) (?todo
-  :todo/status {:done ?d}) (?d boolean/not ?n) (?todo :todo/done!
-  ?n))`. `!` asserts (the maintainer, 2026-12-13: "! just means assert
-  relation and when claim is asserted builtin effect persists it"):
-  `(s :r! v)` asserts `:r` for one round, a claim's built-in effect
-  persists it, and a relation with no storage persists nothing and only
-  triggers its effects. An effect may be triggered by any relation,
-  stored state included (the queue). Concepts get no write side: that
-  was the agent's generalisation. `command` as a separate kind goes
-  away, with the form that declares a payload open (coordinator's
-  reading, Q18).
+  storing. What was a command is a relation declared by a `claim` named
+  with `!`, which says it is not retained, and a send is an assertion of
+  it: `(claim (entity :todo/toggle! {}))`, `(effect (?todo :todo/toggle!
+  {}) (?todo :todo/status {:done ?d}) (?d boolean/not ?n) (?todo
+  :todo/done! ?n))`. `!` on a mention asserts (the maintainer,
+  2026-12-13: "! just means assert relation and when claim is asserted
+  builtin effect persists it"): `(s :r! v)` asserts its relation for one
+  round; a retained claim's built-in effect persists it, and a
+  not-retained one persists nothing and only triggers its effects. So
+  "! assertion is command so it isn't retained hence does not replicate
+  and therefor other peers can't react" (his words). An effect's
+  trigger is one relation, stored state included (the queue); several
+  effects on one relation all fire. Concepts get no write side: that
+  was the agent's generalisation. The claim spelling is the
+  coordinator's reading of his answer, to confirm (Q18).
 
 ## Approach
 
@@ -194,7 +204,9 @@ declarations, and the answers to Q10 to Q16. (Revised 2026-12-13:
 with Q18's core answered, resolve reads `!` as an assertion of the
 relation; whether the 27 `!`-named declarations are renamed depends on
 whether a declaration carries `!`, Q18's open part; Q10, Q14 and Q16
-are closed; see [questions](updates/questions.md).) For the layered todo it is
+are closed; see [questions](updates/questions.md). Revised again: Q18
+is answered, `claim` absorbs `command` with `!` on the name for "not
+retained", so the 27 keep their names and the 10 others gain `!`.) For the layered todo it is
 B's size (131 lines; E's is 123). So:
 
 1. **Build E first.** Its steps 1 to 5 are common to both, and the
@@ -205,7 +217,8 @@ B's size (131 lines; E's is 123). So:
    on a mention; recommended: a mode; revised 2026-12-13: Q10 is
    closed into Q18, whose core is answered, `!` asserts; its open part,
    the payload declaration's form and whether it carries `!`, is the
-   first decision now, then Q22), then Q11 (the word; recommended:
+   first decision now, then Q22; revised again: Q18 is answered, so
+   confirming its claim spelling comes first, then Q22 and Q8), then Q11 (the word; recommended:
    `effect`) and Q12 (retraction; recommended: the maintainer's wrapper
    shape, `(s :r! (WORD v))`, `(WORD _)` for whatever is there, with the
    word open: `retract`, or `void` with the rename it implies,

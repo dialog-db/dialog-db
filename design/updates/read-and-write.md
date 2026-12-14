@@ -109,11 +109,11 @@ just one to a head seems kind of odd … maybe point you're making is you
 should have a concept to define that circumstance and then it can fit
 an effect framing. Which does sound principled even if sometimes
 inconvenient." Whether a concept is required as an effect's trigger, or
-an effect may list several conditions, was open (Q21). Answered later
-the same day by the coordinator's reading of those words, to confirm:
-one relation in the head as the trigger, further conditions as premises
-in the body, and a circumstance of several conditions named as a
-concept.
+an effect may list several conditions, was open (Q21). Decided later
+the same day by the maintainer: "I'm ok requiring that you have to
+define concept to describe a circumstance". One relation in the head as
+the trigger, further conditions as premises in the body, and a
+circumstance of several conditions named as a concept.
 
 How the queue runs on the engine as it is (fact, as read in
 `rust/dialog-repository/src/repository/branch/transaction/induce.rs`; no
@@ -190,22 +190,54 @@ it, a coordinator recommendation to confirm: a `!` on a relation with
 neither a claim nor an effect is refused at the check, an assertion
 nothing reacts to (Q22).
 
-What follows from the formulation (agent's reading, written before the
-answer and revised by it):
+**The maintainer's answer to the remaining part (statement,
+2026-12-13):** "Probably claim could absorb it instead and ! will signal
+it's not retained"; "Without a claim shape / type will be ambiguous for
+the effect so I think it needs a claim, it may not need a layer though
+in the claim definition." So there is no separate `command` form. A
+relation asserted with `!` is declared by a `claim`, so the effect knows
+its shape and type. A `!` on the declared name signals that the relation
+is not retained, and such a claim may not need a layer, or a stored
+attribute, in its definition. This replaces the coordinator's reading in
+the paragraph above, and Q22 narrows to a `!` on a concept's relation
+(recommended: refused at the check, since a concept has no claim to
+assert).
 
-- Q10 has no two sides left. Read literally, "`!` just means assert
-  relation" names the relation `:r` and makes `!` the mark of its
-  assertion, which is (j)'s reading 2. Under that reading the 27
-  declarations named with `!` lose it, and the sends and handlers of the
-  10 commands named without `!` gain one. (Written before the answer,
-  this bullet said the 27 keep their names, `:r!` being a relation of
-  its own; that is not what "assert relation" says.) Whether a
-  declaration carries `!` is Q18's open part.
+The coordinator's reading of the spelling, to confirm:
+
+```clj
+(claim (:todo/toggle! {:at float}))            ; asserted, never retained
+(claim (:todo/status text) :app.todo/status)   ; retained
+
+(?t :todo/status! "done")   ; asserts the retained claim; its built-in effect persists it
+(?t :todo/toggle! {:at 1})  ; asserts the not-retained one; nothing persists it
+```
+
+`!` then appears on a declaration's name (not retained) and on a
+mention (assert); for a not-retained relation the two coincide. What
+depends on telling them apart is listed in [questions](questions.md),
+Q18: resolve's lookup (one relation is not declared both `:r` and
+`:r!`), the refusal of a mention without `!` of a not-retained relation
+(Q15), an effect's trigger (`:r!` against `:r`, retained claims only),
+and the attribute a not-retained claim derives from its name. Nothing
+else in the note needs them told apart.
+
+What follows from the formulation (agent's reading, written before the
+answers and revised by them):
+
+- Q10 has no two sides left. Under the maintainer's answer, a
+  not-retained relation is declared with `!` in its name and asserted
+  with it, and a retained claim is declared without `!` and asserted
+  with it. So the 27 declarations named with `!` keep their names and
+  become claims, and the 10 commands named without `!` gain one in their
+  declaration, sends and handlers. (Two earlier versions of this bullet
+  said first that the 27 keep their names, then that they lose them;
+  the answer settles it.)
 - The built-in effect need not cost a round. Compiled as today's durable
   head, a `!` fact of a claim is stored at the end of its round and read
   from the next (`induce.rs`, step 3), as an `induce` head is now.
-- `command` goes as a separate kind (above); the form that declares a
-  payload's types is open. The maintainer: "definitely remove need for
+- `command` goes; `claim` declares the payload's types (the
+  maintainer, above). He had said earlier: "definitely remove need for
   commands I think".
 - Whether named channels, `channel:<name>`, have uses that still need
   the explicit spelling: today they are the boundary with the host and
@@ -296,29 +328,47 @@ with Q8's earlier recommendation ("add") and with Q7's "two documents
 that give one name to two effects revoke together"; the reconciliation
 is in [questions](questions.md), Q7 and Q8.
 
+*Revised later on 2026-12-13:* the coordinator withdrew replacement.
+The single recommendation on record, to confirm, not yet confirmed by
+the maintainer (Q8, open): a name holds a set of effects; the same name
+given to another effect adds it to the set; retracting the name removes
+every effect under it; retracting one effect's own text removes that
+one. That agrees with E's many-valued stored `:name` and with Q7, so
+the conflict above is gone.
+
 (The example writes `:todo/status!`; under the correction a concept has
 no write side, so in F as corrected the effect would assert
 `:todo/done` instead. The naming is what it illustrates.)
 
 ### Who reacts
 
-**Maintainer statement (2026-12-13):** "in most cases if you do
+**The rule, in the maintainer's words (2026-12-13):** "I meant !
+assertion is command so it isn't retained hence does not replicate and
+therefor other peers can't react".
+
+It follows (fact, from that rule and from what syncs: only persisted
+facts replicate, `stack.rs` module comment on `Stack::sync`): an effect
+triggered by `:r!` runs only where the assertion was made. When `:r` is
+a retained claim, the persisted fact replicates, and an effect triggered
+by `:r` runs wherever it arrives (at that replica's next commit, as the
+queue shows).
+
+His earlier words on the same point: "in most cases if you do
 `:todo/toggle!` it would happen locally because it lives for a tick, but
 if you do `:todo/toggle` then it's up to you to capture audience either
-in a field or by placing it in the layer where recipient reacts".
-
-So a `!` relation is local by construction: it is never stored and never
-synced, so only the replica that wrote it reacts. A stored relation
-names its audience: by a field, `(?job :job/for ?machine)` read in the
-effect, or by a layer the recipient's rules run from.
+in a field or by placing it in the layer where recipient reacts". For
+the retained case, then, the audience is named by a field,
+`(?job :job/for ?machine)` read in the effect, or by a layer. Holding
+the effect in a session layer (below) is one option for that case only,
+not the rule.
 
 Prior art, cited by name only and not checked here (from general
 knowledge, unverified): the location specifiers of Bloom and Dedalus, in
 which a fact names the node it lives at, and a rule whose head is at
 another node is a send to it.
 
-Whether a rule can be held where only this machine reacts (fact, from
-the spec and the code): yes, today. Rules, deductive and inductive, run
+An option for the retained case: whether a rule can be held where only
+this machine reacts (fact, from the spec and the code): yes, today. Rules, deductive and inductive, run
 from the session layers `session:` and `session:<name>` and from the
 memory layers, and from nowhere else (`design/notation-integration.md`
 §2, L0, "Where rules run from", the maintainer's call of 2026-12-13;

@@ -4,7 +4,8 @@
   with a trailing `!`, held in `channel:` for one tick. Today's word is
   *command*, and `command` is the form that declares its claim. This
   topic says *action* for the thing and keeps `command` for the
-  declaration.
+  declaration. (In F, as answered 2026-12-13, an action is a
+  not-retained claim and there is no `command` form.)
 - **Send.** A fact of an action, written by a page's handler, a host, a
   top-level form or an effect. Today a send has no subject:
   `(:todo/rename! {…})`. In B, a send may have one: `(?todo
@@ -40,17 +41,30 @@
   answer to Q18's core, "`!` just means assert relation": there is no
   separate one-round relation. `(s :r! v)` is an **assertion** of the
   relation `:r`, which holds for one round: never stored by itself,
-  never synced. A relation asserted with `!` that has no claim is what a
-  command was; its payload declaration's form is open (Q18). "Once"
-  does not apply to a concept, which holds while its conditions do.
-- **Assertion (`!`).** `(s :r! v)`: the relation `:r` holds for one
-  round. `!` only asserts; removal is spelled otherwise (Q12, open).
+  never synced. What a command was is now a not-retained claim (below).
+  "Once" does not apply to a concept, which holds while its conditions
+  do.
+- **Assertion (`!` on a mention).** `(s :r! v)`: the relation holds for
+  one round. `!` only asserts; removal is spelled otherwise (Q12, open).
+- **Not-retained claim (`!` on a declared name).** A claim whose name
+  ends in `!`, `(claim (entity :todo/toggle! {}))`: its relation is
+  asserted and never retained, so it does not replicate and only the
+  replica that asserted it reacts. The maintainer, 2026-12-13: "claim
+  could absorb it instead and ! will signal it's not retained"; "! assertion is
+  command so it isn't retained hence does not replicate and therefor
+  other peers can't react". It replaces `command`; its definition may
+  name no layer. The spelling is the coordinator's reading, to confirm
+  (Q18).
 - **Built-in effect (of a claim).** Persisting what is asserted: "every
   claim has builtin effect because well that is what asserting claim
   does"; "when claim is asserted builtin effect persists it" (the
-  maintainer, 2026-12-13). A relation with no claim has none, so its
-  assertion persists nothing and only triggers the effects defined on
-  it. A user-defined effect does not replace or intercept it.
+  maintainer, 2026-12-13). A not-retained claim persists nothing, and
+  its assertion only triggers the effects defined on it. A user-defined
+  effect does not replace or intercept it.
+- **Effect name.** In the coordinator's recommendation, to confirm
+  (Q8): `:name` after an effect's head, namespaced like a relation
+  name, holding a set of effects; retracting the name removes every
+  effect under it, retracting one effect's text removes that one.
 - **Revoke.** Retract an effect by its stored name, or a cause by its
   declaration (which makes its effects dormant).
 - **Chaining.** An effect that sends another action.

@@ -2,8 +2,8 @@
 
 |  | Understanding | Activity |
 |---|---|---|
-| **Status** | Decomposition is a requirement: a cause stands alone, and effects attach apart and are revoked one by one. Every approach already compiles an effect to its own rule; what is missing is a stored cause and a stored effect name (E). F, as the maintainer corrected it, is effects on actions with storing as a claim's built-in effect, on E's storage; concepts get no write side. `!` asserts the relation for one round (the maintainer): a claim persists it, a relation with no storage only triggers its effects, and "once" does not apply to a concept. An effect may be triggered by any relation, stored state included (the queue), with one relation in its head (to confirm); several effects on one relation all fire. Rules fire while they hold, in rounds where what they watch is touched; the existing bound ends runaways. Rule heads can retract today. | Directing, Deciding: six approaches, the decomposition use case on each, a matrix (F re-rated after Q18's core), a recommendation (E, with F as the surface to put on it if one is). Nothing decided. |
-| **Agenda** | Whether H1 holds (an action is seen in the first round only), H10 (dormancy costs nothing seen), H12 (F's macro changes no behaviour); H11 answered as read, a test still owed; the maintainer's answers to Q18's remaining part (the payload declaration's form, whether it carries `!`) first, then Q22, Q8 (replace or add by an effect's full name), Q19, Q21's confirmation, Q20, Q12 and the open ones of Q1 to Q17. | The maintainer answers Q18's remaining part, Q22 and Q8. Then a test for H1, a test of a session-held effect over a pulled fact (Q20), a notation test of a send written `:in channel:<name>`, subjectless included (Q19), and migration step 1 (retraction by pattern), common to E and F and needing no decision. |
+| **Status** | Decomposition is a requirement: a cause stands alone, and effects attach apart and are revoked one by one. Every approach already compiles an effect to its own rule; what is missing is a stored cause and a stored effect name (E). F, as the maintainer corrected it, is effects on actions with storing as a claim's built-in effect, on E's storage; concepts get no write side. `!` asserts the relation for one round (the maintainer): a claim persists it, a relation with no storage only triggers its effects, and "once" does not apply to a concept. An effect may be triggered by any relation, stored state included (the queue), with one relation in its head, and a circumstance of several conditions is a concept (decided, Q21); several effects on one relation all fire. There is no `command` form: a `claim` declares a `!`-asserted relation, and a `!` on the declared name means it is not retained, so it does not replicate and other peers cannot react to it (the maintainer). Rules fire while they hold, in rounds where what they watch is touched; the existing bound ends runaways. Rule heads can retract today. | Directing, Deciding: six approaches, the decomposition use case on each, a matrix (F re-rated after Q18's answer), a recommendation (E, with F as the surface to put on it if one is). Nothing decided beyond the maintainer's answers. |
+| **Agenda** | Whether H1 holds (an action is seen in the first round only), H10 (dormancy costs nothing seen), H12 (F's macro changes no behaviour); H11 answered as read, a test still owed; confirming the not-retained claim's spelling (Q18) first, then Q22 (is a `!` on a concept's relation refused), Q8 (a name holds a set of effects), Q19, Q20, Q12 and the open ones of Q1 to Q17. | The maintainer confirms the claim spelling, Q22 and Q8. Then a test for H1, a test of a session-held effect over a pulled fact (Q20), a notation test of a send written `:in channel:<name>`, subjectless included (Q19), and migration step 1 (retraction by pattern), common to E and F and needing no decision. |
 
 ## 2026-12-13, Directing: from the maintainer's idea to four approaches and a matrix
 
@@ -380,4 +380,55 @@ channel we'd have to come up with some other way to denote this".
 **Decided.** Nothing by the topic; the status stays Deciding. Q21 is
 answered pending confirmation. Open and now first after Q18's remaining
 part and Q22: Q8, add or replace by an effect's full name.
+
+## 2026-12-13, Directing: a claim absorbs `command`; Q21 decided; who reacts; a name holds a set
+
+**Asked.** Nothing was put to him. His answers, relayed by the
+coordinator. On Q18's remaining part: "Probably claim could absorb it
+instead and ! will signal it's not retained" and "Without a claim shape
+/ type will be ambiguous for the effect so I think it needs a claim, it
+may not need a layer though in the claim definition." On Q21: "I'm ok
+requiring that you have to define concept to describe a circumstance".
+On who reacts: "I meant ! assertion is command so it isn't retained
+hence does not replicate and therefor other peers can't react".
+
+**Learned.**
+- There is no separate `command` form (his statement). A relation
+  asserted with `!` is declared by a `claim`, which gives the effect its
+  shape and type; a `!` on the declared name says it is not retained;
+  such a claim may not need a layer. The coordinator's reading of the
+  spelling, to confirm: `(claim (:todo/toggle! {:at float}))` is not
+  retained, `(claim (:todo/status text) :app.todo/status)` is;
+  `(?t :todo/status! "done")` asserts the retained one and
+  `(?t :todo/toggle! {:at 1})` the not-retained one. Today `command`
+  already expands to a claim (`phase/expand.rs`, line 13), and a claim
+  named with `!` is accepted (`tests/star.rs`, around line 152).
+- Telling a declaration's `!` from a mention's `!` matters in four
+  places (Q18): resolve's lookup, which needs that no relation is
+  declared both `:r` and `:r!`; Q15's refusal of a mention without `!`;
+  which relation an effect is triggered by; and the attribute derived
+  from the name. F's port becomes 27 declarations that keep their names
+  and 10 that gain `!`; F stays at 44 forms (18 `claim`, 26 `effect`)
+  and 131 lines. Migration step 8 and the matrix's F cells are revised.
+- Q22 narrows: every `!` mention now has a claim, so what remains is a
+  `!` on a concept's relation; recommended refused, to confirm.
+- Q21 is decided by him: one relation triggers an effect, and a
+  circumstance of several conditions is a concept.
+- Who reacts is his rule: a `!` assertion is not retained, so it does not
+  replicate and other peers cannot react. As a consequence, an effect
+  triggered by `:r!` runs only where the assertion was made, and an
+  effect triggered by a retained `:r` runs wherever the persisted fact
+  arrives. Placing an effect in a session layer is an option for the
+  retained case only (Q20).
+- The coordinator withdraws "a later effect of the same full name
+  replaces the earlier". The one recommendation on record, to confirm: a
+  name holds a set of effects; the same name on another effect adds to
+  it; retracting the name removes all of them; retracting one effect's
+  own text removes that one. This agrees with Q8's earlier "add" and
+  Q7's shared names, so the conflict recorded in the entry above is
+  gone.
+
+**Decided.** By the maintainer: no `command` form, a claim declares a
+`!`-asserted relation (Q18), and Q21. By the topic, nothing; the status
+stays Deciding. Open: the claim's spelling, Q22 and Q8.
 

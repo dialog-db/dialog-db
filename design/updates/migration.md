@@ -105,10 +105,12 @@ and the maintainer's answer to Q18's core: "! just means assert
 relation and when claim is asserted builtin effect persists it". The
 earlier version had a cycle check over every relation with effects
 (dropped: the existing bound answers termination, Q14) and writing
-through a concept (dropped: not part of F). Still marked below where
-they depend on open questions: the payload declaration's form and
-whether it carries `!` (Q18), the refusal of an assertion nothing
-reacts to (Q22), and the retraction wrapper (Q12).
+through a concept (dropped: not part of F). Revised again the same day
+after his answer to Q18's remaining part: "claim could absorb it
+instead and ! will signal it's not retained". Still marked below where
+they depend on open questions: the spelling of a not-retained claim
+(the coordinator's reading, to confirm, Q18), the refusal of a `!` on a
+concept's relation (Q22), and the retraction wrapper (Q12).
 
 F ([read and write](read-and-write.md)) reuses steps 1 to 5 whole: the
 stored declaration, stored effect names, dormancy, the check's refusals
@@ -135,34 +137,38 @@ adds, in order:
    unchanged (H12). The `:retract` rule waits on Q12: `!` only asserts,
    and whether a retraction is still written wrapped inside a `!`
    mention is open.
-2. **`!` as an assertion of the relation, in resolve.** A mention `:R!`
+2. **A not-retained claim** (the spelling marked: the coordinator's
+   reading, to confirm, Q18). A claim whose name ends in `!`,
+   `(claim (entity :todo/toggle! {:at float}))`, declares a relation
+   that is asserted and never retained: its facts are rows of `channel:`
+   for one round, with no layer or attribute in the definition (the
+   attribute derived from the name, as an inferred claim's is,
+   `phase/claim.rs` `inferred`). Today `command` expands to a claim
+   `{:cardinality :many :in :channel}` (`phase/expand.rs`, module table),
+   so this is that expansion written directly. A document declaring both
+   `:r` and `:r!` is refused. `command` is removed, with no special
+   refusal (a removed form fails as any unknown form does, the
+   maintainer's rule of 2026-12-13 on `query`).
+3. **`!` as an assertion of the relation, in resolve.** A mention `:R!`
    in an assertion position (a body's assertion, an effect's head, a
-   send, a handler) asserts R for one round: for a claim, as a durable
-   head, persisted by its built-in effect (stored at the end of the
-   round, read from the next, `induce.rs` step 3); for a relation with
-   no claim, as a row of `channel:`, persisting nothing. `*!` when both
-   apply; `!*` refused, naming `*!` (`phase/claim.rs`, `undeclared`,
-   whose near names change). Handlers in markup are expanded in Rust,
-   not by the prelude (`expand.rs`, "Not a rule about syntax"), so they
-   change there.
-3. **The payload declaration in place of `command`** (Q18's open part,
-   marked). A relation with no claim that is asserted with `!` still
-   declares its payload's types, so a send is typed at the check. The
-   form's name is open, and so is whether it names the relation with
-   `!`. Until both are answered, `command` stays as that form.
-4. **Port the fixtures** (marked: depends on whether a declaration
-   carries `!`). If it does not, as "`!` just means assert relation"
-   reads literally: 27 declarations lose their `!` (`layered-todo.clj`,
-   `table-views.clj`), the sends and handlers of the 10 other commands
-   gain one, and a declaration written with `!` is accepted as the name
-   without it during the port, then refused. If it does, the 27 stay
-   and the 10 gain `!` in their declarations too. Either way the 50
-   rules become effects, and a read of a command without `!` is refused
-   (Q15).
-5. **Refuse a `!` nothing reacts to** (Q22, a coordinator
-   recommendation, marked): an assertion of a relation with neither a
-   claim, a payload declaration nor an effect (on the branch or in the
-   document), refused at the check with a specific error.
+   send, a handler) asserts the claim it names for one round: a
+   retained claim `:R`, as a durable head persisted by its built-in
+   effect (stored at the end of the round, read from the next,
+   `induce.rs` step 3); a not-retained claim `:R!`, as its row of
+   `channel:`, persisting nothing. A mention of a not-retained relation
+   without `!` is refused (Q15). `*!` when both apply; `!*` refused,
+   naming `*!` (`phase/claim.rs`, `undeclared`, whose near names
+   change). Handlers in markup are expanded in Rust, not by the prelude
+   (`expand.rs`, "Not a rule about syntax"), so they change there.
+4. **Port the fixtures.** The 27 `command` declarations named with `!`
+   (`layered-todo.clj`, `table-views.clj`) become claims keeping their
+   names; the 10 commands named without `!` become claims named with
+   one, and their sends and handlers gain it. The 50 rules become
+   effects.
+5. **Refuse a `!` on a concept's relation** (Q22, a coordinator
+   recommendation, marked): a concept has no claim to assert, so the
+   check refuses it with a specific error. A claimed relation with no
+   effect yet stays accepted (decomposition).
 
 What is a macro and what is not: step 1 is a macro but for one formula;
 steps 2, 3 and 5 are resolve and check work in Rust; step 4 is porting.

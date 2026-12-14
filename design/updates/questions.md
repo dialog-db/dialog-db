@@ -66,6 +66,22 @@ of named channels and a recommendation, to confirm.
 | Q21 | answered by the coordinator's reading, to confirm |
 | the rest | as in the tables above |
 
+Revised a fifth time the same day, after more of the maintainer's
+answers. Q18's remaining part is answered: a `claim` declares a relation
+asserted with `!`, and a `!` on the declared name says it is not
+retained; there is no `command` form. Q21 is decided by him. Who reacts
+is restated in his words. Q22 narrows to a `!` on a concept's relation.
+Q8: the coordinator withdraws "replace by full name" and recommends a
+name that holds a set of effects.
+
+| question | state after this revision |
+|---|---|
+| Q8 | open; one recommendation on record: a name holds a set of effects |
+| Q18 | answered by the maintainer; the coordinator's reading of the spelling to confirm |
+| Q21 | decided by the maintainer |
+| Q22 | narrowed: a `!` on a concept's relation |
+| the rest | as in the tables above |
+
 ## Q1. Does the premised top-level `assert` stay?
 
 Example: `(assert (?n :note/echo ?t) (?n :note/title ?t))` from
@@ -263,6 +279,13 @@ Reconciled with what this note already says (agent):
   other's effect rather than revoke together. Which holds is the
   maintainer's call; it is put in Q8.
 
+*Revised later on 2026-12-13:* the coordinator withdrew "a later effect
+of the same full name replaces the earlier". The recommendation on
+record is now that a name holds a set of effects (Q8), which agrees with
+E's many-valued `dialog.rule/name` and with this question's third
+bullet, so the conflict above is gone. "Retracting an effect's name
+removes that one effect" becomes "removes every effect under it".
+
 ## Q8. Does defining an effect again add or replace?
 
 Example: an edited document applied again holds a changed status
@@ -291,6 +314,23 @@ effect under the same full name silently retires this one, the
 cancellation he named as the problem with one effect per relation,
 moved from the relation to the name; namespacing makes a collision a
 deliberate act rather than an accident. Open.
+
+**Revised again 2026-12-13: replace by full name is withdrawn by the
+coordinator.** The single recommendation on record, to confirm, not yet
+confirmed by the maintainer:
+
+- a name holds a set of effects;
+- the same name given to another effect adds it to the set;
+- retracting the name removes every effect under it;
+- retracting one effect's own text removes that one (today's
+  `(retract rule:<hash>)`, since a rule is named by its content).
+
+This is "add", as recommended above, with the name as a handle on a
+set: it agrees with E's many-valued `dialog.rule/name`, with Q7's two
+documents that share a name revoking together, and with the
+maintainer's 2026-12-02 words on concepts. An edited document applied
+again leaves its old effect firing until the author retracts it by its
+text or retracts the name and applies again. Q8 stays open.
 
 ## Q9. Revoking the cause
 
@@ -569,6 +609,16 @@ one recipient names it by a field or a layer. The guide's note on
 deriving identities from inputs, recommended below, still applies to
 effects triggered by stored relations. Kept below as it was.
 
+The main rule, in his words (2026-12-13): "I meant ! assertion is
+command so it isn't retained hence does not replicate and therefor
+other peers can't react". It follows (fact, by that rule and the
+engine's sync of what is persisted): an effect triggered by `:r!` runs
+only where the assertion was made; when `:r` is a retained claim, the
+persisted fact replicates, and an effect triggered by `:r` runs wherever
+it arrives. Placing an effect in a session layer (Q20) is only an option
+for the retained case, to keep a reaction to a replicated fact on one
+machine.
+
 Example: two replicas both hold an audit effect on `:todo/title`. A
 title written on one is audited there, syncs, and the other's next
 commit reads it in its first round, as "the watermark lag — facts that
@@ -606,9 +656,9 @@ a different act. The engine calls an asserted fact a claim
 
 ## Q18. Is `!` a fact that lives one round?
 
-*Core answered 2026-12-13, below: `!` asserts the relation. Open: the
-form that declares a payload once `command` goes, and whether a
-declaration carries `!`.*
+*Answered 2026-12-13, below: `!` asserts the relation; a `claim`
+declares a relation asserted with `!`, and a `!` on the declared name
+says it is not retained. Open only: confirming the spelling.*
 
 New 2026-12-13. The maintainer: "perhaps we could define `:job/pending!`
 relations as single time stamp ones that way you could derive them
@@ -678,6 +728,79 @@ persists it". So:
 
 The first two sub-points of the list above (sugar on `:channel`;
 whether `command` stays) are answered by the core and the first bullet.
+
+**Remaining part answered 2026-12-13 (maintainer statement):** "Probably
+claim could absorb it instead and ! will signal it's not retained"; and
+"Without a claim shape / type will be ambiguous for the effect so I
+think it needs a claim, it may not need a layer though in the claim
+definition." So:
+
+- there is no separate `command` form;
+- a relation asserted with `!` is declared by a `claim`, so its shape
+  and type are known to the effect;
+- a `!` on the declared name signals that the relation is not retained;
+- such a claim may not need a layer, or a stored attribute, in its
+  definition.
+
+This replaces the coordinator's reading in the two bullets just above
+(a separate payload form; the 27 declarations losing their `!`).
+
+**The coordinator's reading of the spelling, to confirm:**
+
+```clj
+(claim (:todo/toggle! {:at float}))            ; asserted, never retained
+(claim (:todo/status text) :app.todo/status)   ; retained
+
+(?t :todo/status! "done")   ; asserts the retained claim; its built-in effect persists it
+(?t :todo/toggle! {:at 1})  ; asserts the not-retained one; nothing persists it
+```
+
+What it settles (agent): the 27 command declarations named with `!`
+keep their names and become claims; the 10 commands named without `!`
+gain one in their declaration, their sends and their handlers. Fact:
+today `command` already expands to a claim, `(claim (:todo/create {…})
+{:the attribute :cardinality :many :in :channel})` (`phase/expand.rs`,
+module table, line 13), and a claim named with `!` is accepted today,
+`(claim (:todo/toggle! {:item entity}) {:the :app.todo/toggle :in
+:channel})`, as a claim that is no command (`tests/star.rs`, around line
+152). What changes is that the `!` on the name says "not retained", so
+the `:in :channel` and the attribute can go.
+
+**What `!` means where (agent's reading).** `!` appears in two places:
+on a declaration's name, where it says "not retained", and on a
+mention, where it says "assert". For a not-retained relation the two
+coincide: `:todo/toggle!` is both its declared name and every assertion
+of it, and there is nothing retained to read without `!`. For a
+retained claim they differ: `:todo/status` is declared without `!`, and
+`:todo/status!` is an assertion of it. What in the note depends on
+telling them apart:
+
+- *Resolve's lookup.* A mention `:r!` finds the claim `:r!` (not
+  retained) or the claim `:r` (retained, asserted). One relation cannot
+  be declared both ways: a document declaring both `:r` and `:r!` is
+  refused at the check, which today's fixtures never do (no fixture
+  declares both, per this note's survey).
+- *A mention without `!`.* Of a retained claim it is a read. Of a
+  not-retained relation there is nothing to read, so it is refused at
+  the check (Q15), naming the `!` spelling. Today's `Misnamed`
+  near-name refusal is the place for it.
+- *An effect's trigger.* `(effect (?t :todo/title! ?x) …)` reacts to an
+  assertion of the retained claim, and `(effect (?t :todo/title ?x) …)`
+  to it holding (Q16). For a not-retained relation only the first
+  exists.
+- *A not-retained claim's storage.* With no layer and no attribute in
+  its definition, the assertion still needs an attribute for its row of
+  `channel:`; derived from the name, as an inferred claim's attribute
+  is today (`phase/claim.rs`, `inferred`, line 864, which trims a
+  trailing `!` or `*`). A not-retained `:r!` and a retained `:r` would
+  then derive the same attribute; the one-name rule above prevents
+  that.
+
+Nothing else in the note needs the two told apart.
+
+**Recommendation (coordinator, to confirm):** the spelling above. Q18
+is closed by the maintainer's answer except for confirming the
+spelling.
 
 ## Q19. Do named channels have uses that still need the explicit spelling?
 
@@ -760,6 +883,12 @@ relied on.
 
 ## Q20. Can an effect be held where only this machine reacts?
 
+*Scope, 2026-12-13:* the main rule for who reacts is the maintainer's,
+"! assertion is command so it isn't retained hence does not replicate
+and therefor other peers can't react" (Q16). This question is only
+about the retained case: an option for keeping a reaction to a
+replicated fact on one machine.
+
 New 2026-12-13, from "Who reacts". Facts: rules, deductive and
 inductive, run from `session:`, `session:<name>` and the memory layers
 (NI §2, L0, "Where rules run from", the maintainer's call of
@@ -782,12 +911,13 @@ decides the first.
 
 ## Q21. Must an effect's trigger be one relation?
 
-**Answered 2026-12-13, by the coordinator's reading of the maintainer's
-"principled even if sometimes inconvenient", to confirm:** an effect
-has one relation in its head as its trigger; further conditions are
-premises in its body; a circumstance of several conditions is named as
-a concept. That is the first option below, which was also the agent's
-recommendation.
+**Decided by the maintainer, 2026-12-13:** "I'm ok requiring that you
+have to define concept to describe a circumstance". An effect has one
+relation in its head as its trigger; further conditions are premises in
+its body; a circumstance of several conditions is named as a concept.
+(First answered the same day by the coordinator's reading of
+"principled even if sometimes inconvenient"; he confirmed it.) That is
+the first option below, which was also the agent's recommendation.
 
 New 2026-12-13. The queue's effect has one condition in its head, a
 concept naming the circumstance:
@@ -819,6 +949,21 @@ still lets the body narrow it; the question is only what the trigger is.
 circumstance has several conditions, as he called principled.
 
 ## Q22. Is a `!` on a relation with neither a claim nor an effect refused?
+
+**Narrowed 2026-12-13, after Q18's remaining part.** Every relation
+asserted with `!` is declared by a claim (the maintainer: "I think it
+needs a claim"), so every `!` mention has a claim or names an
+undeclared relation, which the check refuses as it does today. A
+declared relation with no effect yet stays accepted: its effects may
+live in another document or arrive from a peer (decomposition). What
+remains is a `!` on a concept's relation, `(?todo :todo/status! {:done
+true})` where `:todo/status` is a concept: a concept has no claim to
+assert, and it holds while its conditions do.
+
+**Recommendation (coordinator, to confirm):** refused at the check, with
+a specific error saying a concept is derived and has no claim to
+assert, naming the claims it reads as where a write goes. The text below
+predates this narrowing.
 
 New 2026-12-13, after Q18's core. Example: `(?todo :todo/archive! {})`
 in a handler, where nothing claims `:todo/archive` and no effect is

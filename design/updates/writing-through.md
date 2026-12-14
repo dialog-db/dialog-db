@@ -26,6 +26,13 @@ round and triggering the effects defined on it) is open under Q22. The
 paragraph above, which read `:todo/status!` as a separate relation, no
 longer follows from the answer.
 
+Revised again the same day: every relation asserted with `!` is
+declared by a claim (the maintainer: "I think it needs a claim"), and a
+concept has none. Q22 now recommends (coordinator, to confirm) that a
+`!` on a concept's relation is refused at the check. If that is taken,
+this extension has no spelling at all: writing "the status" means
+asserting the claims it reads, as F's toggle does with `:todo/done`.
+
 Revised 2026-12-13 for approach F ([read and write](read-and-write.md)).
 The first version of this file kept writing through a concept as a
 separate, later step, with an `update` whose head was the concept's

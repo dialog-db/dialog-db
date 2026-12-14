@@ -30,7 +30,7 @@ fixture and over the rewrites as written here.
 | B with retraction by pattern, `(retract (s :a _))` | 44 (18 `command`, 26 `update`) | 128 | 18 |
 | C, effects in the head | as B: the effects move, the count does not | as B | as B |
 | D, effects as derived records | about A's: one deduction per group of effects with one body, as `assert*` groups them today | about A's | 18 |
-| F, effects on actions, `effect` with `!` writes and retraction by pattern | 44 (18 `command`, 26 `effect`) | 131 | 18 |
+| F, effects on actions, `effect` with `!` assertions and retraction by pattern | 44 (18 `claim` named with `!`, 26 `effect`) | 131 | 18 (as not-retained claims) |
 
 The `command` declarations are counted in every row. The cause is always
 declared, so it costs the same 18 lines in each.
@@ -936,31 +936,32 @@ definition", with a write side for concepts; he did not propose that
 ("I did not mean to imply that every concept has write either"), and
 the correction is in
 [read and write](read-and-write.md#correction-2026-12-13-what-the-maintainer-proposed).
-The rewrite below holds under the correction, except where marked. A
-command is a relation with effects and no storage; a send is an
-assertion of it. Spelled with the recommendations of that file: the word
-`effect` ((i)), `!` an assertion of the relation (the maintainer,
-2026-12-13: "! just means assert relation and when claim is asserted
-builtin effect persists it"; (j)'s reading 2 as read literally), and a
+The rewrite below holds under the correction, except where marked. What
+was a command is a relation declared by a `claim` whose name ends in
+`!`, which says it is not retained (the maintainer, 2026-12-13:
+"Probably claim could absorb it instead and ! will signal it's not
+retained"); a send is an assertion of it. Spelled with the
+recommendations of that file: the word `effect` ((i)), `!` on a mention
+an assertion of the relation (the maintainer, 2026-12-13: "! just means
+assert relation and when claim is asserted builtin effect persists
+it"), and a
 retraction a `!` write whose value is wrapped,
 `(s :a! (retract v))`, with `(retract _)` for whatever value is there
 ((h): the maintainer's wrapper shape). The wrapper's word is open
 (`retract` or `void`, Q12); the examples write `retract`, the language
 today. `!` only asserts; whether a retraction wrapped inside a `!`
 mention fits that, or removal gets another spelling, is part of Q12,
-open. Subjects as B: the thing acted on, declared by `command`
-(Q2); that is E's work, and orthogonal to F.
+open. Subjects as B: the thing acted on, declared by the claim (Q2);
+that is E's work, and orthogonal to F.
 
-The 18 payload declarations stay, each naming the relation without its
-`!` and with its subject: `(command (entity :todo/rename {:title
-text}) :app.todo/rename)`, and `(command (:page/begun {}) :app.page/begun)`
-with none. They are counted, not repeated. Two things in them are still
-open (Q18's remaining part): the word `command`, since a command is no
-longer a separate kind but a relation asserted with `!` that has no
-claim, and the declaring form's name is not chosen; and whether a
-declaration carries `!`, written here without it as "`!` just means
-assert relation" reads literally. Either way the counts do not change:
-each declaration is one line. The effects, whole:
+The 18 declarations become claims that keep their `!`, with the subject
+and no layer or attribute, in the coordinator's reading of the
+maintainer's answer (to confirm, Q18): `(claim (entity :todo/rename!
+{:title text}))`, and `(claim (:page/begun! {}))` with none. They are
+counted, not repeated. Recounted 2026-12-13: each declaration stays one
+line, so F is still 44 forms (18 `claim`, 26 `effect`) and 131 code
+lines; the effects below are unchanged by the answer. The effects,
+whole:
 
 ```clj
 (effect (cfg:sidebar :todo/create-layer! {:name ?name})
@@ -1110,7 +1111,7 @@ layer itself, as check does above, and the claim's built-in effect
 persists it:
 
 ```clj
-(command (entity :todo/toggle {}) :app.todo/toggle)
+(claim (entity :todo/toggle! {}))
 
 (effect (?todo :todo/toggle! {})
   (?todo :todo/status {:done ?done})
@@ -1136,7 +1137,8 @@ must carry:
 - a third replica holds only the declaration.
 
 The base document, the same in A, E, B1 and D (B and C add the subject;
-F adds it and drops the `!` from the name):
+F adds it and declares it by a `claim` that keeps the `!`, revised
+2026-12-13 after the maintainer's answer to Q18):
 
 ```clj
 (command (:todo/toggle! {:item entity}) :app.todo/toggle)
@@ -1227,9 +1229,8 @@ deductive rule, by hash today, by name once names are stored.
 ### F
 
 ```clj
-; base document: the payload of :todo/toggle, a relation with no claim
-; (the declaring form's name is open, Q18; `command` stands in for it)
-(command (entity :todo/toggle {:at float}) :app.todo/toggle)
+; base document: :todo/toggle! is claimed, and its `!` says it is not retained
+(claim (entity :todo/toggle! {:at float}))
 
 ; status document: what asserting a toggle does
 (effect (?todo :todo/toggle! {})
@@ -1247,7 +1248,7 @@ deductive rule, by hash today, by name once names are stored.
   (?entry :audit/item! ?todo))
 ```
 
-- The cause is the relation `:todo/toggle`, declared once. Each effect
+- The cause is the relation `:todo/toggle!`, claimed once, not retained. Each effect
   is its own rule, named, and revoked by its name as in E (the spelling
   open, Q7). Retracting the declaration makes both dormant (Q9).
 - As in B, the subject is the todo, so the audit derives its entry from
@@ -1259,10 +1260,10 @@ deductive rule, by hash today, by name once names are stored.
   fourth document could attach an audit triggered by `:todo/done!`,
   seeing every local assertion of it, or by `:todo/done`, seeing it
   hold whoever wrote it.
-- On the third replica, an assertion of `:todo/toggle` is accepted and
-  persists nothing, as in E: the relation has no claim. (If Q22's
-  refusal is taken, it stays accepted here, since its payload is
-  declared.)
+- On the third replica, an assertion of `:todo/toggle!` is accepted and
+  persists nothing, as in E: its claim says it is not retained, and no
+  effect is installed there yet. Q22, as narrowed, refuses only a `!` on
+  a concept's relation, so this stays accepted.
 
 ### What the case shows
 
