@@ -926,8 +926,10 @@ pub(crate) async fn prune_unreachable<Env: RegistryEnv>(
 /// replica on another release or another implementation: through the
 /// machinery's commit, which neither refuses a rule body that does not
 /// compile here, nor induces, nor settles successions, as a pull lands
-/// what another replica wrote. What a test of foreign or older data
-/// writes with; a transaction refuses a rule body that is no rule here.
+/// what another replica wrote, past the gate on the namespace Dialog-DB
+/// reserves, which a pull does not pass either. What a test of foreign
+/// or older data writes with; a transaction refuses a rule body that is
+/// no rule here.
 #[cfg(test)]
 pub(crate) async fn arrive<Env>(
     branch: &Branch,
@@ -958,6 +960,7 @@ where
     use futures_util::stream::iter;
     branch
         .commit(iter(changes.into_instructions()))
+        .machinery()
         .perform(env)
         .await
 }
