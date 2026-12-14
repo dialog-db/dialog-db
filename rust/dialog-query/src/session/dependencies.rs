@@ -1041,6 +1041,10 @@ impl ProgramAnalysis {
                 Premise::Assert(Proposition::OptionalAttribute(read)) => read.query(),
                 _ => continue,
             };
+            // A read of written facts alone reaches no rule.
+            if read.written_only() {
+                continue;
+            }
             if let Term::Constant(crate::Value::Symbol(name)) = read.the()
                 && relation(name.as_str())
                 && on_entity(name).is_some_and(|node| !known(&node))
@@ -1058,6 +1062,20 @@ impl ProgramAnalysis {
             }
         }
         reads
+    }
+
+    /// Whether some premise of `rule` reads a relation as an attribute
+    /// read that may reach a rule: one [`reads`](Self::reads) asks its
+    /// `relation` and `derived` of. A rule whose attribute premises all
+    /// read written facts alone, or that has none, asks neither, so a
+    /// caller need not learn what rules derive to walk it.
+    pub fn reads_relations(rule: &DeductiveRule) -> bool {
+        rule.analysis().premises().any(|premise| match premise {
+            Premise::Assert(Proposition::Attribute(read))
+            | Premise::Unless(Negation(Proposition::Attribute(read))) => !read.written_only(),
+            Premise::Assert(Proposition::OptionalAttribute(read)) => !read.query().written_only(),
+            _ => false,
+        })
     }
 
     /// The node a question about `concept` is asked of: the concept's

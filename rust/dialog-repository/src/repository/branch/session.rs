@@ -3308,14 +3308,18 @@ impl<'a> QueryEnv<'a> {
                 // entries of reads it through the collection's attribute
                 // concept, so a recursion through the collection is one
                 // the analysis sees and a subscription follows.
-                // Where no rule derives the relation, the set of derived
-                // relations is not read; where no rule concludes entries
+                // Where no rule's body reads a relation that may be
+                // derived, the set of derived relations is not read;
+                // where no rule concludes entries
                 // of any collection, no head reads one, and none is
                 // looked at.
                 let rules = self.resolve_rules(Index::Deriving, &on, skipped).await?;
-                let derivations = match rules.is_empty() {
-                    true => None,
-                    false => Some(self.derivations().await?),
+                let reads = rules
+                    .iter()
+                    .any(|(rule, _)| ProgramAnalysis::reads_relations(rule));
+                let derivations = match reads {
+                    false => None,
+                    true => Some(self.derivations().await?),
                 };
                 let collected = derivations
                     .as_ref()
@@ -3519,7 +3523,18 @@ impl<'a> QueryEnv<'a> {
                     }
                 }
             }
-            if bundle.installed().is_empty() {
+            // A rule whose attribute premises all read written facts
+            // reaches no rule through them: its concept premises are
+            // walked, and nothing is asked of the derived relations.
+            let known = |node: &Entity| seen.contains(node);
+            if !bundle
+                .installed()
+                .iter()
+                .any(ProgramAnalysis::reads_relations)
+            {
+                for rule in bundle.installed() {
+                    queue.extend(ProgramAnalysis::reads(rule, &|_| false, &|_| false, &known));
+                }
                 return Ok(());
             }
             let derivations = match derivations {
@@ -3529,9 +3544,7 @@ impl<'a> QueryEnv<'a> {
             let relation = |name: &str| derivations.contains(name);
             let derived = |the: &The| derives(derivations, the);
             for rule in bundle.installed() {
-                queue.extend(ProgramAnalysis::reads(rule, &relation, &derived, &|node| {
-                    seen.contains(node)
-                }));
+                queue.extend(ProgramAnalysis::reads(rule, &relation, &derived, &known));
             }
             Ok(())
         }
