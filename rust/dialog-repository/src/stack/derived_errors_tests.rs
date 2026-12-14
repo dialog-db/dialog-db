@@ -254,7 +254,10 @@ async fn reserved_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
 /// the fact itself meets, `ReservedRelation`, and nothing of the commit is
 /// written. A head into a session layer, or into a layer the body binds,
 /// is installed: the first takes the attribute as a commit's write there
-/// does, the second is judged as it fires.
+/// does, the second is judged as it fires. Under `dialog.rule/` only what
+/// a rule is stored as is carved out, so `dialog.rule/note` is refused as
+/// any reserved attribute is; a carved-out prefix, `dialog.concept/`, is
+/// installed.
 async fn refuses_reserved_install_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -266,6 +269,7 @@ async fn refuses_reserved_install_scenario<S: PeerSpace>(
         copying("retract!", "dialog.asset/size", None)?,
         copying("assert!", "dialog.meta/x", Some(json!("memory:")))?,
         copying("assert!", "dialog.asset/size", Some(json!("memory:notes")))?,
+        copying("assert!", "dialog.rule/note", None)?,
     ] {
         let installed = rule.this();
         let committed = branch
@@ -295,7 +299,7 @@ async fn refuses_reserved_install_scenario<S: PeerSpace>(
         copying("assert!", "dialog.asset/size", Some(json!("session:")))?,
         copying("assert!", "dialog.asset/size", Some(json!("channel:")))?,
         copying("assert!", "dialog.asset/size", Some(var("seen")))?,
-        copying("assert!", "dialog.rule/note", None)?,
+        copying("assert!", "dialog.concept/note", None)?,
     ] {
         branch
             .transaction()
