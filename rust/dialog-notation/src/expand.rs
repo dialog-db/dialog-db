@@ -4235,8 +4235,16 @@ impl Expander {
 }
 
 /// Whether `rule`, a primitive tree, writes where it stands: a write at the
-/// top level, with no premise, or with premises and run once.
+/// top level, with no premise, or with premises and run once. In the
+/// agreed spelling that is an `induce` with no premise, the form
+/// `(assert (x:1 :n/v 1))` and `(retract …)` expand to; an `induce` with
+/// premises is a rule, installed once however often it is written.
 fn writes(rule: &Syntax) -> bool {
+    if let Ok(Some(core)) = crate::phase::core::Core::read(rule) {
+        return core.kind == crate::phase::core::Kind::Induce
+            && core.when.is_empty()
+            && core.unless.is_empty();
+    }
     let Some(operand) = rule.operand() else {
         return false;
     };

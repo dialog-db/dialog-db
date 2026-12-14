@@ -257,36 +257,54 @@ async fn it_installs_a_rule_written_twice_once() -> Result<()> {
     Ok(())
 }
 
-// legacy-only: goes with the older pipeline
-// Finding (PORT-B): in the agreed spelling, `(assert (x:1 :n/v 1))
-// (retract (x:1 :n/v 1)) (assert (x:1 :n/v 1))` in one document leaves
-// nothing: `(select (x:1 :n/v ?v))` answers `[]`, not `(xyz.n x:1 v: 1)`.
-/// A form written again in a document is a write again: each runs in
+/// A write written again in a document is a write again: each runs in
 /// its place in the sequence. An assert, a retract and the same assert
-/// leave the claim; the same write with premises twice adds twice. A
-/// rule written twice is installed once, as installing it again would
-/// change nothing.
+/// leave the claim, a retract and an assert leave it, an assert and a
+/// retract leave nothing, and so do an assert, a retract, the assert
+/// and the retract again; written across documents they run the same.
+/// A write with premises is a rule: written twice, it is installed
+/// once, as installing it again would change nothing.
 #[dialog_common::test]
 async fn it_runs_a_write_written_again_in_its_place() -> Result<()> {
     let mut document = Document::open().await?;
-    document
-        .apply("(assert (n x:1 v: 1)) (retract (n x:1 v: 1)) (assert (n x:1 v: 1))")
-        .await?;
-    assert_eq!(
-        document.answers("(select (n x:1 v: ?v))").await?,
-        vec!["(xyz.n x:1 v: 1)"]
+    let assert = "(assert (x:1 :n/v 1))";
+    let retract = "(retract (x:1 :n/v 1))";
+    let select = "(select (x:1 :n/v ?v))";
+    let held = vec!["(xyz.n x:1 v: 1)".to_string()];
+    let none = Vec::<String>::new();
+
+    let checked = check(
+        &mut document.analyzer,
+        &format!("{assert} {retract} {assert}"),
     );
+    assert_eq!(checked.steps().len(), 3, "{:?}", checked.steps());
     document
-        .apply(
-            "(assert (n x:1 v: (+ ?v : 1)) (n x:1 v: ?v))
-             (assert (n x:1 v: (+ ?v : 1)) (n x:1 v: ?v))",
-        )
+        .apply(&format!("{assert} {retract} {assert}"))
         .await?;
-    assert_eq!(
-        document.answers("(select (n x:1 v: ?v))").await?,
-        vec!["(xyz.n x:1 v: 3)"]
-    );
-    let rule = r#"(rule (assert (m ?t tag: "seen")) (n ?t v: 3))"#;
+    assert_eq!(document.answers(select).await?, held);
+
+    document.apply(&format!("{retract} {assert}")).await?;
+    assert_eq!(document.answers(select).await?, held);
+
+    document.apply(&format!("{assert} {retract}")).await?;
+    assert_eq!(document.answers(select).await?, none);
+
+    document
+        .apply(&format!("{assert} {retract} {assert} {retract}"))
+        .await?;
+    assert_eq!(document.answers(select).await?, none);
+
+    for (writes, after) in [
+        ([assert, retract, assert], &held),
+        ([retract, assert, retract], &none),
+    ] {
+        for write in writes {
+            document.apply(write).await?;
+        }
+        assert_eq!(&document.answers(select).await?, after, "{writes:?}");
+    }
+
+    let rule = r#"(assert (?t :m/tag* "seen") (?t :n/v 1))"#;
     let checked = check(&mut document.analyzer, &format!("{rule} {rule}"));
     assert_eq!(checked.steps().len(), 1, "{:?}", checked.steps());
     Ok(())
