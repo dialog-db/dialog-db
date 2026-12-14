@@ -950,6 +950,7 @@ mod tests {
             Error::Undeclared(_) => "undeclared",
             Error::Unfitting(..) => "unfitting",
             Error::Forged(_) => "forged",
+            Error::Concluded(_) => "concluded",
             Error::Subjectless(_) => "subjectless",
             Error::Ambiguous(..) => "ambiguous",
             Error::Refused(_) => "refused",

@@ -331,6 +331,7 @@ impl Error {
             Error::Unfitting(a, claims) => Error::Unfitting(a, claims),
             // The fact is shown as written.
             Error::Forged(a) => Error::Forged(a),
+            Error::Concluded(a) => Error::Concluded(a),
             Error::Subjectless(a) => Error::Subjectless(a),
             Error::Refused(a) => Error::Refused(say(&a)),
             Error::Unplaced(a) => Error::Unplaced(say(&a)),
@@ -483,6 +484,17 @@ pub enum Error {
          `:channel` through `claim/many`"
     )]
     Forged(String),
+    /// A deduction whose head concludes a fact of a command's attribute,
+    /// the fact as written: a command is sent, written once by a handler,
+    /// a send or an `induce`, and a deduction holds what it concludes for
+    /// as long as its premises do, so it would hold a command standing
+    /// that no send made.
+    #[error(
+        "{0} concludes a command, which a deduction does not: a command is sent, `(:relation \
+         {{…}})`, from a handler, as data or in an `induce`'s head, once; a deduction would hold \
+         it for as long as its premises hold"
+    )]
+    Concluded(String),
     /// A fact written with no entity, the fact given as written: of a
     /// relation that is no command, or a send where a rule retracts. A
     /// send writes; a rule reads a command as a fact of its invocation,

@@ -1049,10 +1049,22 @@ impl Rules {
             .unwrap_or_else(|| vec![last.clone()]);
         let mut written = Vec::new();
         let mut claims = Vec::new();
+        let of_several = forms.len() > 1;
         for each in forms {
             match each.applies() {
                 Some("claim") => claims.push(each),
                 Some("deduce" | "induce") => written.push(each),
+                // One of several forms that is no core form is refused as
+                // a single one is, said as that form: none is dropped.
+                _ if of_several => {
+                    return Err((
+                        Path::new(),
+                        Error::Refused(format!(
+                            "{form} expands to {each}, which is no core form: a rule about \
+                             syntax expands at last to `(deduce {{…}})` or `(induce {{…}})`"
+                        )),
+                    ));
+                }
                 _ => {}
             }
         }

@@ -727,6 +727,111 @@ async fn it_reads_the_entity_of_the_command_that_fired() -> Result<()> {
     Ok(())
 }
 
+/// A command's attribute holds only what a send writes, whichever claim a
+/// write goes through: a second claim over it, of either cardinality and
+/// in any layer, writes no invocation under an entity of the author's
+/// choosing, at the top level or from a rule's head, `Error::Forged`; and
+/// a deduction concludes no command, `Error::Concluded`. Nothing is
+/// written, and the rule reading the command does not fire.
+#[dialog_common::test]
+async fn it_refuses_a_command_written_through_another_claim_or_concluded() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            r#"(claim (:todo/list entity) :xyz.todo/list)
+               (claim (:todo/text text) :xyz.todo/text)
+               (command (:todo/add! {:list entity :text text}) :xyz.todo/add)
+               (assert (?c :todo/list ?l :todo/text ?x)
+                 (?c :todo/add! {:list ?l :text ?x}))
+               (assert (todo:1 :todo/list list:home))"#,
+        )
+        .await?;
+    let refused = |given: &Result<_, anyhow::Error>, forged: &str| match given {
+        Err(error) => match error.downcast_ref::<Error>() {
+            Some(Error::Forged(_)) => forged == "forged",
+            Some(Error::Concluded(_)) => forged == "concluded",
+            _ => false,
+        },
+        Ok(_) => false,
+    };
+    for (claim, attempts) in [
+        (
+            r#"(claim (:todo/fake {:text text}) {:the :xyz.todo/add :cardinality :one :in :channel})"#,
+            "todo/fake",
+        ),
+        (
+            r#"(claim (:todo/fake2* {:text text}) {:the :xyz.todo/add :cardinality :many :in :channel})"#,
+            "todo/fake2*",
+        ),
+        (
+            r#"(claim (:todo/fake3 {:text text}) {:the :xyz.todo/add :cardinality :one})"#,
+            "todo/fake3",
+        ),
+    ] {
+        for (written, variant) in [
+            (
+                format!(r#"{claim} (assert (todo:9 :{attempts} {{:text "forged"}}))"#),
+                "forged",
+            ),
+            (
+                format!(r#"{claim} (assert (?t :{attempts} {{:text "r"}}) (?t :todo/list ?l))"#),
+                "forged",
+            ),
+            (
+                format!(r#"{claim} (deduce (?t :{attempts} {{:text "d"}}) (?t :todo/list ?l))"#),
+                "concluded",
+            ),
+        ] {
+            let given = notebook.submit(&written).await;
+            assert!(refused(&given, variant), "{written}: {given:?}");
+            assert_eq!(
+                report(&mut notebook, "(select (?t :todo/text ?x))").await?,
+                Vec::<String>::new(),
+                "{written}: nothing is written"
+            );
+        }
+    }
+    // A deduction concluding the command through its own claim.
+    for written in [
+        r#"(deduce (?t :todo/add! {:list ?l :text "d"}) (?t :todo/list ?l))"#,
+        r#"(deduce (?t :todo/add! {:list ?l :text "d"}) (?t :todo/list ?l)
+             ({:relation :xyz.todo/add :payload {:list ?l :text "d"}} entity/from ?t))"#,
+    ] {
+        let given = notebook.submit(written).await;
+        assert!(refused(&given, "concluded"), "{written}: {given:?}");
+        assert_eq!(
+            report(&mut notebook, "(select (?t :todo/text ?x))").await?,
+            Vec::<String>::new(),
+            "{written}: nothing is written"
+        );
+    }
+    // Written as the primitive fact, through either selector.
+    for selector in ["claim/one", "claim/many"] {
+        let written = format!(
+            r#"(induce {{:assert #{{(:channel {selector} {{:the :xyz.todo/add :of todo:9
+                 :is {{:list list:home :text "p"}}}})}}}})"#
+        );
+        let given = notebook.submit(&written).await;
+        assert!(refused(&given, "forged"), "{written}: {given:?}");
+        assert_eq!(
+            report(&mut notebook, "(select (?t :todo/text ?x))").await?,
+            Vec::<String>::new(),
+            "{written}: nothing is written"
+        );
+    }
+    // A send of the command still runs.
+    notebook
+        .submit(r#"(:todo/add! {:list list:home :text "Buy milk"})"#)
+        .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (?t :todo/text ?x))")
+            .await?
+            .len(),
+        1
+    );
+    Ok(())
+}
+
 /// A view, selected, checks to its subscription, which nothing writes:
 /// a document that defines and selects one is written, and the select
 /// answered with the view's value, its rendering left to whoever draws it.
@@ -2668,24 +2773,38 @@ async fn it_asserts_and_retracts_from_two_rules_of_one_head() -> Result<()> {
     Ok(())
 }
 
-/// The same move with its condition given a name: one rule deduces a
-/// command that carries what the condition bound, which holds in the
-/// tick while the condition does, and two rules of one head read it.
-/// Nothing stores the deduced command.
+/// The same move with its condition given a name: a concept names what
+/// the command and the to-do's list bind, which holds in the tick while
+/// the command does, and two rules of one head read it. Nothing stores
+/// it. A deduction concluding a command for it, as this test once
+/// wrote, is refused, `Error::Concluded`: a command is sent.
 #[dialog_common::test]
 async fn it_asserts_and_retracts_on_a_command_a_rule_deduces() -> Result<()> {
     let mut notebook = Notebook::open().await?;
-    notebook
+    let concluded = notebook
         .submit(&format!(
             "{MOVE}
              (command (:todo/moved! {{:todo entity :to entity :from entity}}) :xyz.todo/moved)
              (deduce (?t :todo/moved! {{:todo ?t :to ?to :from ?from}})
                (_ :todo/move! {{:todo ?t :list ?to}})
+               (?t :todo/list ?from))"
+        ))
+        .await
+        .map_err(|error| error.downcast::<Error>());
+    assert!(
+        matches!(&concluded, Err(Ok(Error::Concluded(_)))),
+        "{concluded:?}"
+    );
+    notebook
+        .submit(&format!(
+            "{MOVE}
+             (concept (?t :todo/moving* {{:to ?to :from ?from}})
+               (_ :todo/move! {{:todo ?t :list ?to}})
                (?t :todo/list ?from))
              (assert (?t :todo/list ?to)
-               (_ :todo/moved! {{:todo ?t :to ?to}}))
+               (?t :todo/moving* {{:to ?to}}))
              (retract (?t :todo/list ?from)
-               (_ :todo/moved! {{:todo ?t :from ?from}}))
+               (?t :todo/moving* {{:from ?from}}))
              (assert (todo:1 :todo/list list:home))"
         ))
         .await?;
@@ -2697,7 +2816,7 @@ async fn it_asserts_and_retracts_on_a_command_a_rule_deduces() -> Result<()> {
         vec!["(xyz.todo todo:1 list: list:work)"]
     );
     assert!(
-        report(&mut notebook, "(select (?c :todo/moved! {:todo ?t}))")
+        report(&mut notebook, "(select (?t :todo/moving* {:to ?to}))")
             .await?
             .is_empty()
     );

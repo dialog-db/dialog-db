@@ -479,6 +479,61 @@ fn it_refuses_all_as_any_name_nothing_defines() -> Result<()> {
     Ok(())
 }
 
+/// A rule about syntax concluding several `(syntax …)` drops none: a
+/// member that is no core form, a word nothing defines, a constant or a
+/// `select`, is refused as the single conclusion is, `Error::Refused`
+/// with the same words, said as that member and never as the name that
+/// holds several. Nothing of the use is written, its assert included.
+#[dialog_common::test]
+async fn a_rule_concluding_several_forms_refuses_one_that_is_no_core_form() -> Result<()> {
+    let rule = |conclusions: &str| {
+        format!(
+            "(deduce {{:when #{{(expand (twice ?a))}} :assert #{{{conclusions}}} :name :twice}})"
+        )
+    };
+    let use_ = "(twice (item:1 :grocery/done true))";
+    for (several, single) in [
+        (
+            "(syntax (assert ?a)) (syntax (frobnicate ?a))",
+            "(syntax (frobnicate ?a))",
+        ),
+        ("(syntax (assert ?a)) (syntax 42)", "(syntax 42)"),
+        (
+            "(syntax (assert ?a)) (syntax (select ?a))",
+            "(syntax (select ?a))",
+        ),
+    ] {
+        let both = refusals(&format!("{}\n{use_}", rule(several)))?;
+        let one = refusals(&format!("{}\n{use_}", rule(single)))?;
+        let ([Error::Refused(both_said)], [Error::Refused(one_said)]) =
+            (both.as_slice(), one.as_slice())
+        else {
+            panic!("{several}: {both:?} beside {one:?}");
+        };
+        assert_eq!(both_said, one_said, "{several}");
+        assert!(
+            !both_said.contains(phase::expand::SEVERAL),
+            "{several}: {both_said}"
+        );
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(GROCERY).await?;
+        let given = notebook
+            .submit(&format!("{}\n{use_}", rule(several)))
+            .await
+            .map_err(|error| error.downcast::<Error>());
+        assert!(
+            matches!(&given, Err(Ok(Error::Refused(_)))),
+            "{several}: {given:?}"
+        );
+        assert_eq!(
+            notebook.submit("(select (?i :grocery/done ?d))").await?.0,
+            Vec::<String>::new(),
+            "{several}: nothing is written"
+        );
+    }
+    Ok(())
+}
+
 /// A rule about syntax the prelude writes refuses a form at the part the
 /// author wrote: the head of `assert*` not in a list, and the relation a
 /// concept says after `:the`.
