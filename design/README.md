@@ -124,8 +124,9 @@ Backtracking moves a topic to an earlier phase and says so in its journal.
   **Directing**, Deciding. An action's cause and its effects cannot be
   defined, found and removed apart: a `command` is not stored, and an
   effect is removed only by its hash. Six approaches in a
-  [matrix](updates/direction.md); recommended, not decided: E (the
-  cause stored, effects named and revocable, dormancy, retraction by
-  pattern), with F (effects on actions, storing as a claim's built-in
-  effect, `!` an assertion that holds one round) as the surface to put
-  on it.
+  [matrix](updates/direction.md). Direction (2026-12-14), agreed to by
+  the maintainer as a whole, details to confirm: `effect` as a prelude
+  macro over `induce`, its writes `(assert …)` and `(retract …)`, a cause
+  a claim in the channel in place of `command`, `!` no rule, on E's
+  storage work (an effect's name stored, retraction by pattern,
+  dormancy).

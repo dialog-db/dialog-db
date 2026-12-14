@@ -82,6 +82,37 @@ name that holds a set of effects.
 | Q22 | narrowed: a `!` on a concept's relation |
 | the rest | as in the tables above |
 
+Revised a sixth time, 2026-12-14, with the direction
+([read and write](read-and-write.md#the-direction-2026-12-14)): `effect`
+is a macro over `induce` with `(assert …)` and `(retract …)` in its
+body; a claim's layer says whether it is retained, a claim in the
+channel replacing `command`; `!` is no rule of the language. The
+maintainer agreed to it as a whole ("effect as a macro seems visible now
+and arguably a better choice", meaning viable); the closings below that
+rest on a line he has not spoken to directly are the coordinator's
+reading, to confirm.
+
+| question | state after this revision |
+|---|---|
+| Q1 | open, unchanged: `effect` is a macro beside `assert`, which the direction does not retire |
+| Q2 | answered in the direction: an omitted subject is derived from the relation's name and value; whether a declared subject is checked against sends stays open |
+| Q3 | changed: the cause is a claim in the channel, not a `command`; the refusal of an effect over an undeclared relation stays recommended |
+| Q4 | open on before-state or after-state |
+| Q5 | closed: the writes are in the body, `(assert …)` and `(retract …)` (his (b)) |
+| Q6, Q11 | closed: the word is `effect` (he wrote it, (a) and (e)) |
+| Q7 | changed: an effect is removed by a retraction found by a query on its stored name or trigger, from (a); needs retraction by pattern and a stored name |
+| Q8 | closed as "adds": a name is an attribute of each effect and holds a set (coordinator's reading of (a), to confirm) |
+| Q9 | open: dormancy on a revoked trigger |
+| Q12 | closed: `retract`, in the body; `void` withdrawn (coordinator's reading, to confirm) |
+| Q13 | closed: persisting is what `assert` on a retained claim does; an effect on a claim reacts in addition |
+| Q15 | closed: reading an instant answers within its round; a concept reading one is just a concept |
+| Q17 | moot: `void` withdrawn |
+| Q18, Q22 | superseded: `!` is no rule of the language, so there is nothing to tell apart and nothing to refuse |
+| Q19 | the coordinator's formulation, to confirm: a claim in `channel:` is the loopback, `:in channel:<name>` an outside consumer |
+| Q20 | open on audience, by a field or by the layer an effect is held in; its sub-question about a pull into the primary is set aside as not relevant to the direction (the coordinator) |
+| Q21 | decided, and kept by Q25's reading |
+| Q23 to Q27 | new, open |
+
 ## Q1. Does the premised top-level `assert` stay?
 
 Example: `(assert (?n :note/echo ?t) (?n :note/title ?t))` from
@@ -104,6 +135,8 @@ adds little beyond a spelling ([approaches](approaches.md), "Does
 **Recommendation:** keep it now. Revisit only if `update` is adopted.
 
 ## Q2. Actions without a natural subject
+
+*2026-12-14: the direction keeps the shortcut: an omitted subject is derived from the relation's name and value (coordinator's formulation, from his words of 2026-12-13). Whether a declared subject is checked against sends stays open.*
 
 Example: the host posts `(:page/begun! {})` when it sends a page its
 stream from `Begin`. It knows the command's name, not what the notebook
@@ -135,6 +168,8 @@ thing each time carries something distinct, as the layered todo's
 subject, when there is one, is checked against sends (F1(b)).
 
 ## Q3. The cause is a declared `command`
+
+*2026-12-14: the cause is a claim in the channel; `command` goes. Read `command` below as that claim. The refusal of an effect over an undeclared relation stays the recommendation; today it is refused as a read of an undeclared relation.*
 
 Changed. The first draft proposed inferring the payload's types from
 `update` heads. That is withdrawn: a cause inferred from its effects
@@ -183,6 +218,8 @@ runaway loops". The next round stays the recommendation.
 
 ## Q5. If `update` is adopted: effects in the body (B) or in the head (C)?
 
+*Closed 2026-12-14: the body. `effect` writes `(assert FACT)` and `(retract FACT)` among its premises, as B did; the maintainer, (b): "Maybe effect can then go back to having (assert (…)) and (retract (…))".*
+
 ```clj
 (update (?todo :todo/rename! {:title ?title})
   (cfg:sidebar :sidebar/editing {:layer ?layer})
@@ -202,11 +239,15 @@ runaway loops". The next round stays the recommendation.
 
 ## Q6. If `update` is adopted: the word
 
+*Closed 2026-12-14: the word is `effect`, which the maintainer wrote in his sketch (a) and in (e).*
+
 `update` is Elm's word for this and the maintainer's. `on` and `handle`
 read as event handlers. `when` is a former word, refused in the older
 spelling. **Recommendation:** `update`.
 
 ## Q7. Revoking one effect
+
+*Changed 2026-12-14, from the maintainer's sketch (a): an effect is an entity with facts about it, its name and its trigger, so one effect is removed by an ordinary retraction found by a query, by name, by trigger, or both (coordinator's reading, to confirm). Needs a stored name and a retraction that selects its targets by premises, neither built. Whether `(_ :dialog.effect! ?effect)` in his sketch installs or reads is Q23.*
 
 Changed. Example: the audit-log effect of `:todo/toggle!`, `:name
 :audit/toggle`, is removed, and the status effect stays.
@@ -288,6 +329,8 @@ removes that one effect" becomes "removes every effect under it".
 
 ## Q8. Does defining an effect again add or replace?
 
+*Closed 2026-12-14 as "adds" (coordinator's reading of the maintainer's sketch (a), to confirm): a name is an attribute of each effect, so a name holds a set, as recommended below; consistent with his words of 2026-12-02.*
+
 Example: an edited document applied again holds a changed status
 effect. A rule is named by its content, so the edited one is a new
 rule, and the old one still fires.
@@ -334,6 +377,8 @@ text or retracts the name and applies again. Q8 stays open.
 
 ## Q9. Revoking the cause
 
+*2026-12-14: open, and one of the three things the engine must build under the direction (dormancy on a revoked trigger). The maintainer, (a): "if no one asserts that relation effect will have nothing to do and will have no overhead"; fact: an effect whose relation is never asserted is never loaded (`induce.rs` module doc, lines 1 and 9 to 13). Read `command` below as a claim in the channel.*
+
 New. The maintainer liked the "ability to revoke :todo/toggle! removing
 the rule". With effects attached apart, the cause and its effects are
 separate definitions.
@@ -378,6 +423,8 @@ What dormant means in each place:
 **Recommendation:** dormant, with delete as the alternative.
 
 ## Q10. If F: is `!` part of a relation's name, or a mode on a mention?
+
+*Superseded 2026-12-14: `!` is no rule of the language, neither part of a name's meaning nor a mode.*
 
 **Closed 2026-12-13, into Q18.** The maintainer's idea of `!` relations
 as "single time stamp ones" gives `!` one meaning: `(s :r! v)` is a fact
@@ -424,6 +471,8 @@ Both readings on one example ([read and write](read-and-write.md#j-the--suffix-p
 
 ## Q11. If F: the word for the defining form
 
+*Closed 2026-12-14: `effect`, the maintainer's word in (a) and (e).*
+
 Example: `(effect (?todo :todo/status! {:done ?done}) …)` beside
 `(concept (?todo :todo/status {:done ?done}) …)`.
 
@@ -440,6 +489,8 @@ Example: `(effect (?todo :todo/status! {:done ?done}) …)` beside
 **Recommendation:** `effect`; `update` second; not `assert`.
 
 ## Q12. If F: how a retraction is written
+
+*Closed 2026-12-14 (coordinator's reading, to confirm): removal is `(retract FACT)` in an effect's body, `_` for any value; the word stays `retract`, and the `void` proposal is withdrawn by this. The maintainer's (b) names `(retract (…))`; nothing he has said since 2026-12-13 returns to `void`.*
 
 The shape is recommended, the word is open. The maintainer's wrapper,
 `(s :r! (WORD v))`, `(WORD _)` for whatever is there, remains the
@@ -500,6 +551,8 @@ One thing it now has to weigh: the wrapper puts a retraction inside a
 nested `(retract (s :r v))` keeps `!` for assertions alone.
 
 ## Q13. If F: an effect on a claim reacts in addition to storing
+
+*Closed 2026-12-14: persisting is what `assert` on a retained claim does, as today; an effect on a claim reacts in addition. The "built-in effect" wording below is superseded.*
 
 *Predates the 2026-12-13 correction, and agrees with it:* the
 maintainer's "every claim has builtin effect because well that is what
@@ -575,6 +628,8 @@ what is marked.
 
 ## Q15. If F: what a read of a command answers
 
+*Closed 2026-12-14 (coordinator's formulation, to confirm): a cause is a claim in the channel, and a read of it answers within its round; a concept that reads an instant is just a concept and holds while its premises do. Nothing is refused.*
+
 *Predates the 2026-12-13 correction.* Under Q18's formulation an effect
 is triggered by any relation, so `(_ :todo/add! {…})` read in a premise
 is the row of this round, the same thing an effect's head names; what
@@ -639,6 +694,8 @@ common.
 
 ## Q17. A consideration under `void` (Q12): voiding a claim, or a fact?
 
+*Moot 2026-12-14: `void` is withdrawn with Q12.*
+
 Not a decision to make now: it arises only if `void` is chosen for
 Q12's word, and weighs on that choice. The maintainer's proposal: "call
 it voiding a claim instead of retracting a claim". In the notation,
@@ -655,6 +712,8 @@ a different act. The engine calls an asserted fact a claim
 **If `void` is chosen:** "voiding a fact"; the declaration stays a claim.
 
 ## Q18. Is `!` a fact that lives one round?
+
+*Superseded 2026-12-14 by the direction: the claim absorbs `command` as answered, but the layer, not `!`, says a claim is not retained, and `!` is no rule of the language. The list below of where a declaration's `!` and a mention's `!` must be told apart no longer applies.*
 
 *Answered 2026-12-13, below: `!` asserts the relation; a `claim`
 declares a relation asserted with `!`, and a `!` on the declared name
@@ -804,6 +863,8 @@ spelling.
 
 ## Q19. Do named channels have uses that still need the explicit spelling?
 
+*2026-12-14, in the direction (coordinator's formulation, to confirm): a claim in `channel:` is the loopback; `:in channel:<name>` addresses an outside consumer.*
+
 New 2026-12-13. If `!` facts are rows of `channel:`, does anything still
 need `channel:<name>` written out? What was found (facts, with sources):
 
@@ -883,6 +944,8 @@ relied on.
 
 ## Q20. Can an effect be held where only this machine reacts?
 
+*2026-12-14: open on how an audience is said, by a field or by the layer an effect is held in. The sub-question below about what a pull brings into the primary is set aside by the coordinator as not relevant to the direction.*
+
 *Scope, 2026-12-13:* the main rule for who reacts is the maintainer's,
 "! assertion is command so it isn't retained hence does not replicate
 and therefor other peers can't react" (Q16). This question is only
@@ -910,6 +973,8 @@ recipient is. A test of a session-held effect over a pulled fact
 decides the first.
 
 ## Q21. Must an effect's trigger be one relation?
+
+*2026-12-14: the maintainer reopened it in (b), "perhaps no ?", then "giving a state a name isn't actually a bad idea". Recorded as: a head is required (coordinator's reading, to confirm), Q25.*
 
 **Decided by the maintainer, 2026-12-13:** "I'm ok requiring that you
 have to define concept to describe a circumstance". An effect has one
@@ -949,6 +1014,8 @@ still lets the body narrow it; the question is only what the trigger is.
 circumstance has several conditions, as he called principled.
 
 ## Q22. Is a `!` on a relation with neither a claim nor an effect refused?
+
+*Superseded 2026-12-14: with `!` no rule of the language, there is nothing to refuse.*
 
 **Narrowed 2026-12-13, after Q18's remaining part.** Every relation
 asserted with `!` is declared by a claim (the maintainer: "I think it
@@ -990,3 +1057,98 @@ relation does, since a concept has no claim and its relation is
 derived.
 
 **Recommendation (coordinator, to confirm):** refuse at the check.
+
+## Q23. Is `(_ :dialog.effect! ?effect)` an installation or a read?
+
+New 2026-12-14. Put to the maintainer by the coordinator; not yet
+answered. In his sketch (a):
+
+```clj
+(_ :dialog.effect! ?effect)
+(?effect
+    effect/match '(?todo :todo/toggle! {})
+    dialog.meta/name :audit/log-toggle)
+```
+
+- *An installation.* The two forms assert an effect as data: an entity
+  that is an effect, its trigger and its name. `effect` the macro would
+  then write these facts, and a document or a peer could write them
+  directly.
+- *A read.* The two forms are premises that find installed effects, by
+  trigger and by name, so that a retraction can select them: his
+  framing, "a way to express what to retract clearly".
+
+Agent's reading: the second fits the sentence that introduces it, and
+the first is what the stored facts would be in either case; both need
+an effect stored as an entity with its name and trigger. No
+recommendation until he answers.
+
+## Q24. How `:name` is written after the head
+
+New 2026-12-14. His sketch writes the name as an attribute after the
+head, `(effect (?todo :todo/toggle! {}) :name :app.todo/flip-status
+…)`, which is how a definition's attribute is written today: "a keyword
+and a value written right after the head, `:name :grocery/flip`" (fact,
+`phase/expand.rs`, module doc). The same sketch stores it as
+`dialog.meta/name`, where approach E wrote `dialog.rule/name`.
+
+Open: whether `:name` after the head is the spelling (the
+coordinator's example uses it), and which attribute stores it,
+`dialog.meta/name` (his sketch) or a rule-specific one. **Recommendation
+(agent's opinion):** `:name` after the head, as every definition's
+attribute is written today; the stored attribute is his to pick.
+
+## Q25. Must an effect have a head?
+
+New 2026-12-14. The maintainer, (b): "Aah good point perhaps no ?
+Although we kind of said that giving a state a name isn't actually a bad
+idea". Recorded as: a head is required (the coordinator's reading, to
+confirm), one relation as the trigger, which keeps Q21's decision.
+
+- *Head required.* The trigger is known at the check and stored as the
+  effect's trigger (Q26); a circumstance of several conditions is a
+  concept, named and reused.
+- *No head.* An effect of premises alone, which is today's `induce`
+  written out; nothing would name what it reacts to, so it is not
+  found by trigger.
+
+## Q26. How an effect's trigger is stored
+
+New 2026-12-14. His sketch stores a quoted pattern, `effect/match
+'(?todo :todo/toggle! {})`. **The coordinator recommends**, to confirm,
+storing the relation's name, `effect/on`: two patterns that differ only
+in a variable's name, `'(?todo :todo/toggle {})` and `'(?t :todo/toggle
+{})`, would not compare equal, so a retraction found by trigger would
+miss one; and the dispatch index already keys on the attribute (fact,
+`dialog.rule/on`, `induce.rs` module doc, lines 9 to 13).
+
+## Q27. How a claim in the channel is written
+
+New 2026-12-14, the agent's, from the code. The direction's example is
+`(claim (:todo/toggle {}) :in :channel)`. Facts about today:
+
+- a written claim must say its attribute after its head; a claim of the
+  head alone, or of the head followed by `:in :channel`, is refused as
+  no claim (`phase/claim.rs`, `declared`, around line 532);
+- a claim's layer may end its head, `(claim (:todo/toggle {} :in
+  :channel) :app.todo/toggle)`, or sit in its map (the same file, the
+  module doc and lines 544 to 558);
+- `command`'s claim says `:cardinality :many`, and a claim a document
+  writes with `:cardinality :many` and no star is refused
+  (`Claim::unstarred_many`, named in the doc comment above `declared`);
+- a concept's own claim, where no claim declares the name, gets an
+  inferred attribute under `concept.` (`Claim::inferred`, line 864;
+  `INFERRED`, line 367), which today trims a trailing `!`.
+
+So the example needs two changes, or the author writes more:
+
+- *The attribute.* Inferred, as a concept's is, when a claim in the
+  channel names none; or required, as today.
+- *The cardinality.* Many by the layer, as `command`'s claim is; or one,
+  as any claim with no star, so two instants of one relation and one
+  subject in a round supersede each other.
+
+**Recommendation (agent's opinion):** accept `:in :channel` after the
+head; infer the attribute when none is said; a claim in the channel is
+many by its layer, as `command`'s is, so the port changes nothing that
+runs.

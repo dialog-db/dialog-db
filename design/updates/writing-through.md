@@ -1,5 +1,10 @@
 # Writing through a concept
 
+**2026-12-14: still not part of F.** Under the direction a concept has
+no write side, and a concept that reads an instant is just a concept;
+`!` is no rule, so the spelling below, a `!` on a concept's relation,
+has no meaning. Kept as the record of the agent's extension.
+
 **Revised again 2026-12-13: not part of F.** The maintainer did not
 propose a write side for concepts: "I did not mean to imply that every
 concept has write either" (maintainer statement). F is effects on

@@ -1,8 +1,94 @@
 # Actions as relations whose definitions own their effects
 
-**Status: Deciding.** Phase: Directing. The problem, the survey, six
-approaches, a matrix and a recommendation are written. Nothing here is
-decided. The shape recommended below is the coordinator's suggestion,
+**Status: Deciding.** Phase: Directing. The design skill's vocabulary
+has no state for "direction chosen, details to confirm": Designing
+needs the approach decided, and the maintainer's agreement below is to
+a direction he called "arguably a better choice", with lines of it
+still to confirm. So the status stays Deciding.
+
+## Direction (2026-12-14)
+
+The coordinator's formulation, which the maintainer agreed to as a
+whole: "Yeah I think effect as a macro seems visible now and arguably a
+better choice" (he meant viable). A line he has not spoken to directly
+is to confirm. In full, with his messages quoted, in
+[read and write](updates/read-and-write.md#the-direction-2026-12-14).
+
+- **A claim's layer says whether it is retained.** A claim in the
+  channel is an *instant*: it holds one round, is not retained, and does
+  not replicate (his: "if we say it stick for one turn it won't have to
+  replicate"; "maybe target layer was enough"). That is what `command`
+  expands to today (fact, `phase/expand.rs`, the module table, line 13).
+- **`command` is removed** as a form: it is a claim in the channel.
+- **`!` is no rule of the language.** It is a character a name may hold
+  by habit; nothing enforces or interprets it, and the derived attribute
+  stops trimming it (`phase/claim.rs`, `Claim::inferred`, line 864). A
+  concept that reads an instant is just a concept.
+- **`effect` is a prelude macro over `induce`**: one relation in its
+  head as its trigger, further premises in its body, its writes
+  `(assert FACT)` and `(retract FACT)` in the body, `_` for any value in
+  a retraction (his (b): "Maybe effect can then go back to having
+  (assert (…)) and (retract (…))"). Asserting an instant sends it;
+  asserting a retained claim persists it.
+
+  ```clj
+  (claim (:todo/toggle {}) :in :channel)
+
+  (effect (?todo :todo/toggle {}) :name :app.todo/flip-status
+    (?todo :todo/status ?s)
+    (?s boolean/not ?next)
+    (assert (?todo :todo/status ?next)))
+  ```
+
+  Removal is `retract`; the word stays and `void` is withdrawn
+  (coordinator's reading, to confirm; nothing in his words says
+  otherwise).
+- **Several effects on one relation all fire.** An effect is stored with
+  its name and trigger as facts, so it is removed by a retraction found
+  by a query (from his sketch of 2026-12-14); a name holds a set (Q8,
+  "adds", coordinator's reading, to confirm).
+- **Who reacts.** An instant is local by construction; a retained claim
+  replicates, and an effect on it runs wherever the persisted fact
+  arrives; an audience is said by a field or by the layer the effect is
+  held in.
+- **Channels.** A claim in `channel:` is the loopback; `:in
+  channel:<name>` addresses an outside consumer.
+- **Omitted subject:** derived from the relation's name and value.
+- **Macros are data** (R33, `design/notation-requirements.md` on branch
+  `origin/docs/notation-requirements`), so `effect` is a prelude macro
+  like `concept`. What the engine must build is only an effect's name
+  stored, retraction by pattern, and dormancy on a revoked trigger
+  ([migration](updates/migration.md)).
+
+The layered todo in this spelling: 44 forms (18 claims in the channel,
+26 effects), 131 code lines, the same as the 2026-12-13 spelling
+([approaches](updates/approaches.md#f-effect-as-a-macro-over-induce-a-claims-layer-says-whether-it-is-retained)).
+
+**What remains open** ([questions](updates/questions.md)):
+
+- Q23: whether `(_ :dialog.effect! ?effect)` in his sketch installs an
+  effect or reads installed ones (put to him, not answered);
+- Q24: the exact spelling of `:name` after the head, and the attribute
+  that stores it;
+- Q25: whether an effect may have no head; recorded as required, to
+  confirm (his "perhaps no ?", then "giving a state a name isn't
+  actually a bad idea");
+- Q26: the trigger stored as the relation's name (`effect/on`,
+  recommended) or as a quoted pattern;
+- Q27: how a claim in the channel is written, its attribute and
+  cardinality (today's claim needs both said);
+- Q9: dormancy, what revoking a trigger does to its effects;
+- still open from before: Q1, Q2's subject check, Q4, Q19, Q20.
+
+## How the topic got here
+
+Everything below predates the direction and is kept as the record. Where
+it speaks of `!` as an assertion or a write mode, of a claim's built-in
+effect, or of a `!`-named not-retained claim, the direction supersedes
+it (2026-12-14).
+
+The problem, the survey, six
+approaches, a matrix and a recommendation are written. The shape recommended below is the coordinator's suggestion,
 examined as one column; it is the maintainer's to accept, change or
 drop. Revised the same day after the maintainer's answer to the first
 draft: "I'm not actually convinced that having no way to define command
@@ -125,8 +211,15 @@ an audit effect in two more, a replica with the cause alone):
 - **D. Effects as a derived relation.** Rules derive effect records
   that the system applies at the end of the tick, as Dedalus and Bloom
   defer their writes.
-- **F. Effects on actions, and a claim's built-in effect** (the
-  maintainer, later the same day; scope corrected the same day). An
+- **F, the direction (2026-12-14).** `effect` as a prelude macro over
+  `induce`, writes `(assert …)` and `(retract …)` in the body, a cause a
+  claim in the channel, `!` no rule; above, under Direction. It is B's
+  `update` under the word `effect`, on E's storage work. What follows
+  is F as written on 2026-12-13, superseded 2026-12-14 and kept as
+  history.
+- **F as of 2026-12-13: effects on actions, and a claim's built-in
+  effect** (the maintainer, later the same day; scope corrected the
+  same day). An
   `effect` is a rule whose head is what triggers it and whose body
   reads, and writes with `!`. A claim's built-in effect is storing: "every
   claim has builtin effect because well that is what asserting claim
@@ -149,7 +242,15 @@ an audit effect in two more, a replica with the cause alone):
 
 ## Approach
 
-Not decided. The [matrix](updates/direction.md) finds that every
+**2026-12-14:** the direction above, F as the macro over E's storage
+work, agreed to by the maintainer as a whole, its details to confirm.
+The order of work is the [migration](updates/migration.md): remove
+`command` in favour of a claim in the channel; stop trimming `!`; add
+the `effect` macro; store an effect's name; retraction by pattern;
+dormancy. What follows is the approach as written before the direction,
+kept as history.
+
+Not decided (as of 2026-12-13). The [matrix](updates/direction.md) finds that every
 approach decomposes effects already, because each compiles an effect to
 its own rule. What decomposition lacks is a cause that is data, and a
 name an effect is revoked by. Both are storage work that no effect form

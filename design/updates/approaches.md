@@ -12,7 +12,11 @@ the maintainer's effects on actions with storing as a claim's built-in
 effect, is given whole too; its model and semantics are in
 [read and write](read-and-write.md). (F was first written as "every
 relation has a read definition and a write definition", which he did not
-propose; corrected 2026-12-13.) The last two
+propose; corrected 2026-12-13.) Rewritten again 2026-12-14 as the
+direction ([F](#f-effect-as-a-macro-over-induce-a-claims-layer-says-whether-it-is-retained)):
+`effect` is a macro over `induce`, its writes `(assert FACT)` and
+`(retract FACT)`, and a claim in the channel replaces `command`; the
+earlier F spellings stay in that section as history. The last two
 sections show every approach on that requirement and ask whether
 `update` still earns its place.
 
@@ -30,7 +34,8 @@ fixture and over the rewrites as written here.
 | B with retraction by pattern, `(retract (s :a _))` | 44 (18 `command`, 26 `update`) | 128 | 18 |
 | C, effects in the head | as B: the effects move, the count does not | as B | as B |
 | D, effects as derived records | about A's: one deduction per group of effects with one body, as `assert*` groups them today | about A's | 18 |
-| F, effects on actions, `effect` with `!` assertions and retraction by pattern | 44 (18 `claim` named with `!`, 26 `effect`) | 131 | 18 (as not-retained claims) |
+| F, the direction of 2026-12-14: `effect` as a macro, writes `(assert …)` and `(retract …)`, causes claims in the channel | 44 (18 `claim` in the channel, 26 `effect`) | 131 | 18 (as claims in the channel) |
+| F as written 2026-12-13, superseded: `effect` with `!` assertions | 44 (18 `claim` named with `!`, 26 `effect`) | 131 | 18 (as not-retained claims) |
 
 The `command` declarations are counted in every row. The cause is always
 declared, so it costs the same 18 lines in each.
@@ -924,7 +929,206 @@ retract so it again does not hold more than once". What D changes is
 that a deduction re-derives its records on every tick, whether or not
 anything it reads was touched.
 
-## F. Effects on actions, and a claim's built-in effect
+## F. `effect` as a macro over `induce`; a claim's layer says whether it is retained
+
+**The direction, 2026-12-14.** The coordinator's formulation, which the
+maintainer agreed to as a whole: "Yeah I think effect as a macro seems
+visible now and arguably a better choice" (he meant viable). Each line
+is to confirm where he has not spoken to it directly; the whole is
+stated in [read and write](read-and-write.md#the-direction-2026-12-14).
+In short:
+
+- a cause is a claim in the channel, an *instant*: it holds one round,
+  is not retained and does not replicate; `command` goes;
+- `!` is no rule of the language, only a character a name may hold;
+- `effect` is a prelude macro over `induce`: one relation in its head as
+  trigger, premises in its body, its writes `(assert FACT)` and
+  `(retract FACT)` in the body, `_` for any value in a retraction.
+
+The layered todo in this spelling. The 18 `command` declarations become
+claims in the channel, one line each, for example:
+
+```clj
+(claim (:todo/rename! {:title text}) :in :channel)
+(claim (:page/begun! {}) :in :channel)
+```
+
+The names keep the `!` the fixture gives them: the agent's choice for
+this rewrite, since nothing interprets the character and keeping it
+renames no send, no handler and nothing the host posts
+(`:page/begun!`). A document may drop it; the toggle example below does.
+How such a claim is written is not settled: today a claim must say its
+attribute after its head and takes no `:in` there (fact,
+`phase/claim.rs`, `declared`, around line 532), and a claim a document
+writes with `:cardinality :many` and no star is refused, while
+`command`'s claim says `:many` (fact, `Claim::unstarred_many`, the doc
+comment above `declared`); see [Q27](questions.md#q27-how-a-claim-in-the-channel-is-written).
+
+The effects, whole:
+
+```clj
+(effect (cfg:sidebar :todo/create-layer! {:name ?name})
+  ({:name ?name} layer/memory ?layer)
+  (unless (?layer :layer/rank _))
+  (cfg:sidebar :sidebar/top {:at ?top})
+  ({:member ?layer :after ?top :before ""} dialog/position ?at)
+  (assert (?layer :layer/type :branch :layer/label ?name :layer/position ?at))
+  (assert (cfg:sidebar :sidebar/layer* ?layer)))
+
+(effect (?layer :todo/lower-layer! {})
+  (?layer :layer/below {:layer ?next :at ?hi})
+  (?next :layer/below {:at ?lo})
+  ({:member ?layer :after ?lo :before ?hi} dialog/position ?at)
+  (assert (?layer :layer/position ?at)))
+(effect (?layer :todo/lower-layer! {})
+  (?layer :layer/below {:layer ?next :at ?hi})
+  (unless (?next :layer/below _))
+  ({:member ?layer :after "" :before ?hi} dialog/position ?at)
+  (assert (?layer :layer/position ?at)))
+(effect (?layer :todo/raise-layer! {})
+  (?next :layer/below {:layer ?layer})
+  (?next :layer/rank {:at ?lo})
+  (?over :layer/below {:layer ?next})
+  (?over :layer/rank {:at ?hi})
+  ({:member ?layer :after ?lo :before ?hi} dialog/position ?at)
+  (assert (?layer :layer/position ?at)))
+(effect (?layer :todo/raise-layer! {})
+  (?next :layer/below {:layer ?layer})
+  (?next :layer/rank {:at ?lo})
+  (unless (?next :layer/covered _))
+  ({:member ?layer :after ?lo :before ""} dialog/position ?at)
+  (assert (?layer :layer/position ?at)))
+
+(effect (?layer :todo/hide-layer! {:hidden ?hidden})
+  (assert (?layer :layer/hidden ?hidden)))
+(effect (?layer :todo/select-layer! {})
+  (assert (cfg:sidebar :sidebar/destination ?layer)))
+
+(effect (?layer :todo/drag-layer! {})
+  (assert (cfg:sidebar :sidebar/dragging ?layer)))
+(effect (?layer :todo/drag-enter! {})
+  (assert (cfg:sidebar :sidebar/over ?layer)))
+(effect (?layer :todo/drag-leave! {})
+  (cfg:sidebar :sidebar/over ?layer)
+  (retract (cfg:sidebar :sidebar/over ?layer)))
+(effect (?onto :todo/drop-layer! {})
+  (cfg:sidebar :sidebar/dragging ?layer)
+  (?layer != ?onto)
+  (?over :layer/below {:layer ?onto})
+  (?over != ?layer)
+  (?onto :layer/rank {:at ?lo})
+  (?over :layer/rank {:at ?hi})
+  ({:member ?layer :after ?lo :before ?hi} dialog/position ?at)
+  (assert (?layer :layer/position ?at)))
+(effect (?onto :todo/drop-layer! {})
+  (cfg:sidebar :sidebar/dragging ?layer)
+  (?layer != ?onto)
+  (unless (?onto :layer/covered _))
+  (?onto :layer/rank {:at ?lo})
+  ({:member ?layer :after ?lo :before ""} dialog/position ?at)
+  (assert (?layer :layer/position ?at)))
+
+; The drag's state goes when it ends, lands, or the page begins again.
+(effect (?onto :todo/drop-layer! {})
+  (retract (cfg:sidebar :sidebar/dragging _))
+  (retract (cfg:sidebar :sidebar/over _)))
+(effect (cfg:sidebar :todo/drag-end! {})
+  (retract (cfg:sidebar :sidebar/dragging _))
+  (retract (cfg:sidebar :sidebar/over _)))
+(effect (:page/begun! {})
+  (retract (cfg:sidebar :sidebar/dragging _))
+  (retract (cfg:sidebar :sidebar/over _))
+  (retract (cfg:sidebar :list/dragging _)))
+
+(effect (cfg:sidebar :todo/add! {:title ?title :at ?at})
+  ({:title ?title :at ?at} entity/from ?todo)
+  (cfg:sidebar :sidebar/editing {:layer ?layer})
+  (assert (?todo :todo/title ?title :in ?layer)))
+(effect (cfg:sidebar :todo/add! {:title ?title :at ?at})
+  ({:title ?title :at ?at} entity/from ?todo)
+  (cfg:sidebar :todo/last {:at ?last})
+  ({:member ?todo :after ?last :before ""} dialog/position ?place)
+  (assert (cfg:sidebar :todo/item* ?todo))
+  (assert (?todo :todo/position ?place)))
+(effect (cfg:sidebar :todo/add! {:title ?title :at ?at})
+  ({:title ?title :at ?at} entity/from ?todo)
+  (unless (cfg:sidebar :todo/last _))
+  ({:member ?todo :after "" :before ""} dialog/position ?place)
+  (assert (cfg:sidebar :todo/item* ?todo))
+  (assert (?todo :todo/position ?place)))
+(effect (?todo :todo/remove! {})
+  (cfg:sidebar :todo/item* ?todo)
+  (retract (cfg:sidebar :todo/item* ?todo)))
+
+(effect (?todo :todo/drag-todo! {})
+  (assert (cfg:sidebar :list/dragging ?todo)))
+(effect (?onto :todo/drop-todo! {})
+  (cfg:sidebar :list/dragging ?todo)
+  (?todo != ?onto)
+  (?onto :todo/previous {:item ?above :at ?lo})
+  (?above != ?todo)
+  (?onto :todo/position ?hi)
+  ({:member ?todo :after ?lo :before ?hi} dialog/position ?at)
+  (assert (?todo :todo/position ?at)))
+(effect (?onto :todo/drop-todo! {})
+  (cfg:sidebar :list/dragging ?todo)
+  (?todo != ?onto)
+  (unless (?onto :todo/previous _))
+  (?onto :todo/position ?hi)
+  ({:member ?todo :after "" :before ?hi} dialog/position ?at)
+  (assert (?todo :todo/position ?at)))
+(effect (?onto :todo/drop-todo! {})
+  (retract (cfg:sidebar :list/dragging _)))
+(effect (cfg:sidebar :todo/drag-todo-end! {})
+  (retract (cfg:sidebar :list/dragging _)))
+
+(effect (?todo :todo/rename! {:title ?title})
+  (cfg:sidebar :sidebar/editing {:layer ?layer})
+  (assert (?todo :todo/title ?title :in ?layer)))
+(effect (?todo :todo/check! {:done ?done})
+  (cfg:sidebar :sidebar/editing {:layer ?layer})
+  (assert (?todo :todo/done ?done :in ?layer)))
+```
+
+Counted with the same script, recounted 2026-12-14: 26 effects in 113
+code lines; with the 18 claims, 44 forms and 131 lines. The same as the
+2026-12-13 spelling: every write that was `(s :a! v)` is now
+`(assert (s :a v))` on its line, and every `(s :a! (retract v))` is
+`(retract (s :a v))`, so the shape of a line changes and the number
+does not. No effect is named here; a `:name` written after the head is
+on the head's line and adds none. The drag's cleanup is 5 effects and
+14 lines, as before (E's is 5 rules and 8 lines). The views' handlers do
+not change: every send keeps its name.
+
+Today's prelude already has a form close to this: `(rule (assert fact)
+premise…)` and `(rule (retract fact) …)` expand to `induce`
+(`phase/expand.rs`, the module table). `effect` differs in putting the
+trigger first and the writes among the premises, several of either kind
+in one firing (fact for `rule`, from the table; the rest is the
+coordinator's formulation).
+
+Toggle, which the fixture does not have (2 forms more), in the example
+the coordinator gave:
+
+```clj
+(claim (:todo/toggle {}) :in :channel)
+
+(effect (?todo :todo/toggle {}) :name :app.todo/flip-status
+  (?todo :todo/status ?s)
+  (?s boolean/not ?next)
+  (assert (?todo :todo/status ?next)))
+```
+
+Here `:todo/status` is a retained claim, so asserting it persists it.
+
+### F as written on 2026-12-13, superseded 2026-12-14
+
+*Superseded by the direction above. Kept as history: what follows wrote
+the writes as `!` mentions, made storing a claim's "built-in effect",
+and marked a not-retained claim by a `!` on its name. Each of those is
+replaced: the writes are `(assert …)` and `(retract …)`, persisting is
+what `assert` on a retained claim does, and the layer says whether a
+claim is retained.*
 
 The maintainer's idea of 2026-12-13, worked in
 [read and write](read-and-write.md): effects are defined on actions,
@@ -1137,8 +1341,8 @@ must carry:
 - a third replica holds only the declaration.
 
 The base document, the same in A, E, B1 and D (B and C add the subject;
-F adds it and declares it by a `claim` that keeps the `!`, revised
-2026-12-13 after the maintainer's answer to Q18):
+F declares it by a `claim` in the channel, revised 2026-12-14 with the
+direction):
 
 ```clj
 (command (:todo/toggle! {:item entity}) :app.todo/toggle)
@@ -1227,6 +1431,49 @@ The effects decompose as deductions do. Revoking either is revoking a
 deductive rule, by hash today, by name once names are stored.
 
 ### F
+
+The direction of 2026-12-14 (coordinator's formulation, agreed to as a
+whole by the maintainer; the stored-effect lines from his sketch (a)):
+
+```clj
+; base document: the cause, an instant
+(claim (:todo/toggle {:at float}) :in :channel)
+
+; status document
+(effect (?todo :todo/toggle {}) :name :todo/toggle-status
+  (?todo :todo/status {:done ?done})
+  (?done boolean/not ?next)
+  (cfg:sidebar :sidebar/editing {:layer ?layer})
+  (assert (?todo :todo/done ?next :in ?layer)))
+
+; audit document
+(effect (?todo :todo/toggle {:at ?at}) :name :audit/toggle
+  ({:todo ?todo :at ?at} entity/from ?entry)
+  (assert (cfg:audit :audit/entry* ?entry))
+  (assert (?entry :audit/item ?todo)))
+```
+
+- The cause is a claim in the channel: it holds one round, is not
+  retained and does not replicate. Each effect is its own `induce`,
+  stored with its name and its trigger as facts, so the audit is removed
+  by a retraction that finds it by name, by trigger, or both (the
+  coordinator's reading of the maintainer's sketch (a), to confirm; the
+  retraction by premises is not built). Two effects under one name are
+  removed together (Q8, "adds").
+- On the third replica, an assertion of `:todo/toggle` is accepted and
+  writes nothing until an effect arrives; the dispatch never loads an
+  effect whose trigger is not asserted (fact, `induce.rs` module doc,
+  lines 1 and 9 to 13), and the maintainer: "if no one asserts that
+  relation effect will have nothing to do and will have no overhead".
+- The audit is triggered by an instant, so it runs only on the replica
+  where the toggle was asserted. A fourth document could audit
+  `:todo/done` instead, a retained claim, and that effect runs wherever
+  the persisted fact arrives.
+
+#### F as written on 2026-12-13, superseded 2026-12-14
+
+*Kept as history: the cause was a claim named with `!`, and the writes
+were `!` mentions.*
 
 ```clj
 ; base document: :todo/toggle! is claimed, and its `!` says it is not retained
@@ -1319,3 +1566,13 @@ assertion of the relation that holds one round, which a claim's
 built-in effect persists; the maintainer's answer to Q18's core) and
 effects triggered by any relation, stored state included,
 which the queue needs ([read and write](read-and-write.md#effects-triggered-by-stored-state-the-queue)).
+
+Revised 2026-12-14 with the direction. `effect` is now B's `update`
+under another word: one relation as trigger, premises in the body, the
+writes `(assert …)` and `(retract …)` among them (Q5 answered "body").
+`!` is no longer part of it. What F adds over E is then the form itself,
+a prelude macro like `concept` (macros are data, stored and synced: R33
+in `design/notation-requirements.md` on branch
+`origin/docs/notation-requirements`), and the claim in the channel in
+place of `command`. The storage work (a stored name, retraction by
+pattern, dormancy) is E's and is what the engine must build.

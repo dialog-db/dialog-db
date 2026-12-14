@@ -2,8 +2,8 @@
 
 |  | Understanding | Activity |
 |---|---|---|
-| **Status** | Decomposition is a requirement: a cause stands alone, and effects attach apart and are revoked one by one. Every approach already compiles an effect to its own rule; what is missing is a stored cause and a stored effect name (E). F, as the maintainer corrected it, is effects on actions with storing as a claim's built-in effect, on E's storage; concepts get no write side. `!` asserts the relation for one round (the maintainer): a claim persists it, a relation with no storage only triggers its effects, and "once" does not apply to a concept. An effect may be triggered by any relation, stored state included (the queue), with one relation in its head, and a circumstance of several conditions is a concept (decided, Q21); several effects on one relation all fire. There is no `command` form: a `claim` declares a `!`-asserted relation, and a `!` on the declared name means it is not retained, so it does not replicate and other peers cannot react to it (the maintainer). Rules fire while they hold, in rounds where what they watch is touched; the existing bound ends runaways. Rule heads can retract today. | Directing, Deciding: six approaches, the decomposition use case on each, a matrix (F re-rated after Q18's answer), a recommendation (E, with F as the surface to put on it if one is). Nothing decided beyond the maintainer's answers. |
-| **Agenda** | Whether H1 holds (an action is seen in the first round only), H10 (dormancy costs nothing seen), H12 (F's macro changes no behaviour); H11 answered as read, a test still owed; confirming the not-retained claim's spelling (Q18) first, then Q22 (is a `!` on a concept's relation refused), Q8 (a name holds a set of effects), Q19, Q20, Q12 and the open ones of Q1 to Q17. | The maintainer confirms the claim spelling, Q22 and Q8. Then a test for H1, a test of a session-held effect over a pulled fact (Q20), a notation test of a send written `:in channel:<name>`, subjectless included (Q19), and migration step 1 (retraction by pattern), common to E and F and needing no decision. |
+| **Status** | Decomposition is a requirement: a cause stands alone, and effects attach apart and are revoked one by one. The direction (2026-12-14, the coordinator's formulation, agreed to by the maintainer as a whole): `effect` is a prelude macro over `induce`, one relation in its head as trigger, premises in its body, its writes `(assert FACT)` and `(retract FACT)`; a claim's layer says whether it is retained, a claim in the channel being an instant that holds one round and does not replicate, in place of `command`; `!` is no rule of the language. An effect is stored with its name and trigger as facts and removed by a retraction found by a query; a name holds a set. What the engine must build is E's: an effect's name stored, retraction by pattern, dormancy. Macros are data (R33). An effect whose relation is never asserted is never loaded. Rule heads can retract today. | Directing, Deciding: a direction agreed to as a whole, its lines to confirm. The skill's vocabulary has no state for "direction chosen, details to confirm" (Designing needs the approach decided), so the status stays Deciding. |
+| **Agenda** | Q23 (`(_ :dialog.effect! ?effect)`: installation or read), Q24 (`:name`'s spelling and attribute), Q25 (head required, to confirm), Q26 (trigger as a relation name or a pattern), Q27 (how a claim in the channel says its attribute and cardinality), Q9 (dormancy); the lines of the direction he has not spoken to directly; H1, H10, H12; H11's test; still open from before: Q1, Q2's subject check, Q4, Q19, Q20. | The maintainer answers Q23, then confirms the lines marked "to confirm". Then migration step 5 (retraction by pattern), which needs no decision, a test for H1, and Q27 decided before step 1. |
 
 ## 2026-12-13, Directing: from the maintainer's idea to four approaches and a matrix
 
@@ -431,4 +431,71 @@ hence does not replicate and therefor other peers can't react".
 **Decided.** By the maintainer: no `command` form, a claim declares a
 `!`-asserted relation (Q18), and Q21. By the topic, nothing; the status
 stays Deciding. Open: the claim's spelling, Q22 and Q8.
+
+## 2026-12-14, Directing: a direction, `effect` as a macro, the layer says what is retained
+
+**Asked.** The coordinator put a reduction to the maintainer, and asked
+whether `(_ :dialog.effect! ?effect)` in his sketch installs an effect
+or reads installed ones (not yet answered). His messages, in order,
+quoted whole in [read and write](read-and-write.md#what-the-maintainer-said-in-order-2026-12-14):
+(a) a sketch for retraction, an effect with `:name` after its head and
+effects found by `effect/match` and `dialog.meta/name`, and "if no one
+asserts that relation effect will have nothing to do and will have no
+overhead"; (b) "perhaps no ?" on one relation as trigger, then "giving
+a state a name isn't actually a bad idea", and "Maybe effect can then go
+back to having (assert (…)) and (retract (…))"; (c) "if we say it stick
+for one turn it won't have to replicate"; (d) "Does ! suffix even needed
+at this point ? … maybe target layer was enough ?"; (e) on the
+reduction: "Yeah I think effect as a macro seems visible now and
+arguably a better choice" (he meant viable).
+
+**Learned.**
+- The direction, the coordinator's formulation agreed to as a whole in
+  (e): a claim's layer says whether it is retained, a claim in the
+  channel being an instant (what `command` expands to today,
+  `phase/expand.rs`, line 13); `command` is removed; `!` is no rule;
+  `effect` is a prelude macro over `induce` with `(assert …)` and
+  `(retract …)` in its body; several effects on one relation all fire,
+  each stored with its name and trigger; an instant is local, a
+  retained claim replicates; `channel:` is the loopback and `:in
+  channel:<name>` an outside consumer; an omitted subject is derived;
+  macros are data (R33), so the engine must build only a stored name,
+  retraction by pattern and dormancy.
+- Superseded by it, kept as history and marked with the date: `!` as a
+  write mode, as a one-round assertion, and as a mark of a not-retained
+  claim; the claim's "built-in effect" wording; the refusal of declaring
+  both `:r` and `:r!`; Q22. The claim absorbing `command` stands, with
+  the layer saying what `!` was to say.
+- Closed: Q5 (body), Q6 and Q11 (`effect`), Q13 (persisting is what
+  `assert` on a retained claim does), Q15 (a concept reading an instant
+  is a concept); and, on the coordinator's reading, to confirm, Q8
+  ("adds") and Q12 (`retract`, `void` withdrawn). Q17 is moot; Q10, Q18
+  and Q22 are superseded. New: Q23 to Q27.
+- Fact found here: the example claim, `(claim (:todo/toggle {}) :in
+  :channel)`, is not accepted today. A claim must say its attribute, and
+  a document's claim that says `:cardinality :many` with no star is
+  refused, while `command`'s claim says `:many` (`phase/claim.rs`,
+  `declared`, `Claim::unstarred_many`). That is Q27.
+- Fact: the maintainer's "no overhead" holds on the engine as it is;
+  dispatch is trigger-indexed, and a rule that watches no touched
+  attribute is never loaded (`induce.rs` module doc, lines 1 and 9 to
+  13).
+- The layered todo rewritten in the direction's spelling, its names kept
+  as the fixture has them: 44 forms (18 claims in the channel, 26
+  effects), 131 code lines, the same as the 2026-12-13 spelling; nothing
+  renamed.
+- Checked against the reduction: (b)'s "perhaps no ?" leans away from a
+  required head, which the reduction keeps (Q21, Q25), and (b)'s "a
+  concept should be able to have relation with ! In the body" is
+  answered by `!` being no rule rather than by allowing it. (a) writes
+  the writes as `!` mentions, `(?todo :todo/status! ?next)`, and the
+  trigger as a quoted pattern; both predate (b) and the reduction, which
+  replace them with `(assert …)` and `effect/on` (Q26). Nothing in (a)
+  to (e) contradicts the reduction outright.
+
+**Decided.** By the maintainer, on an opinion: the direction as a whole,
+"arguably a better choice". Its lines he has not spoken to directly stay
+to confirm. The status stays Deciding: the skill has no state for
+"direction chosen, details to confirm", and Designing needs the approach
+decided.
 

@@ -1,5 +1,68 @@
 # Migration sketch
 
+## The path under the direction, 2026-12-14
+
+The steps are the coordinator's, with the direction
+([read and write](read-and-write.md#the-direction-2026-12-14)); the
+detail under each is the agent's, marked where it rests on an open
+question. Each lands alone and keeps every test green. Steps 4 to 6 are
+the engine work the direction leaves (an effect's name stored,
+retraction by pattern, dormancy); steps 1 to 3 are notation. Step 5
+needs no decision and can land first (agent's opinion), as the earlier
+sketch's step 1 said.
+
+1. **Remove `command` in favour of a claim in the channel.** A claim
+   whose layer is `:channel` is the cause. Today `command` expands to
+   `(claim … {:the attr :cardinality :many :in :channel})` (fact,
+   `phase/expand.rs`, the module table, line 13), so what it ran stays.
+   What changes in the claim form waits on Q27: accepting `:in
+   :channel` after the head, an attribute inferred when none is said,
+   and a channel claim many by its layer (today a document's
+   unstarred `:many` claim is refused, `Claim::unstarred_many`). Port
+   the 37 `command` declarations in the fixtures (18 in the layered
+   todo) to claims; their names, sends and handlers do not change.
+   `command` is removed with no special refusal (a removed form fails as
+   any unknown form does, the maintainer's rule of 2026-12-13 on
+   `query`). Tests: `tests/layered_todo.rs` passes unchanged; a claim in
+   the channel is not retained after its commit and does not sync.
+2. **Stop trimming `!`.** `Claim::inferred` (`phase/claim.rs`, line
+   864) trims a trailing `*` and `!` from a name to derive its
+   attribute; it stops trimming `!`. To check before it lands: whether
+   any attribute stored by v0.5.0 was derived from a name that ended in
+   `!`. If one was, this is a storage change and gets a compatibility
+   bullet in `CHANGELOG.md`.
+3. **Add the `effect` macro** to the prelude, a rule about syntax like
+   `concept` (macros are data, R33). The shape is B1's: one rule moving
+   each `(assert FACT)` premise into `:assert` and each `(retract FACT)`
+   into `:retract`, a fresh variable for each `_`, and a last rule
+   making the `induce` with the head among its premises and `:name`
+   carried. With no `!` to take off, no Rust formula is needed (the
+   earlier step 8 needed one). Port the 50 rules of the fixtures to
+   effects. Tests: the layered todo ported to `effect` passes
+   `tests/layered_todo.rs` unchanged (H12).
+4. **Store an effect's name**, as the earlier step 2 below, with its
+   trigger stored beside it (Q24 for the spelling and the attribute,
+   Q26 for the trigger as a relation name or a pattern). A name holds a
+   set (Q8).
+5. **Retraction by pattern**: a retraction that selects its targets by
+   premises, `(retract (s :a _))` for the drag's cleanup (the earlier
+   step 1 below), and the same mechanism removing effects found by
+   name, by trigger, or both (the maintainer's sketch (a); how it is
+   written waits on Q23).
+6. **Dormancy on a revoked trigger**, as the earlier step 4 below,
+   with a claim in the channel as the cause (Q9). An effect whose
+   relation is never asserted already costs nothing (fact, `induce.rs`
+   module doc, lines 1 and 9 to 13).
+
+The earlier sketch follows as history. Its steps 1, 2 and 4 are steps 5,
+4 and 6 above; its step 3 (storing the cause) depends on whether claims
+are stored and synced, an open row of `design/notation-integration.md`
+§5; its step 5's refusals stay recommended with "`command`" read as "a
+claim in the channel"; its steps 7 and 8 are superseded by steps 1 to 3
+above.
+
+## The earlier sketch, as of 2026-12-13
+
 Revised 2026-12-13 for the recommendation E: causes declared apart from
 their effects. In order. Each step lands alone, keeps every test green,
 and is useful without the next. The first draft's step "an `update`
@@ -98,6 +161,10 @@ write path either way. If F is chosen, step 8 takes this one's place:
 `effect` is the same macro with writes marked by `!`.
 
 ## 8. If F is chosen: its surface, over E
+
+*Superseded 2026-12-14 by steps 1 to 3 of the path above: no `!` in
+resolve, no `!`-named claim, no refusal of a `!` on a concept's
+relation.*
 
 Rewritten 2026-12-13 after the correction of F's scope
 ([read and write](read-and-write.md#correction-2026-12-13-what-the-maintainer-proposed))
