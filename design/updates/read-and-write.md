@@ -133,7 +133,8 @@ effect. This could potentially remove need for builtin channel?
 definitely remove need for commands I think. Or maybe `:job/done!` is
 just a sugar for relation on the :channel?"
 
-**The coordinator's formulation, to be confirmed (Q18):**
+**The coordinator's formulation, put to him as Q18 (its core answered
+below):**
 
 - `(s :r! v)` is a fact that lives one round. It is never stored and
   never synced.
@@ -158,20 +159,50 @@ sends it, `(effect (?job :job/pending {}) (?job :job/pending! {}))`. It
 is evaluated again whenever what it reads is touched, and it repeats
 until a write makes the condition false.
 
-What follows from the formulation (agent's reading, open with Q18):
+**The maintainer's answer to the core (statement, 2026-12-13):** "You
+are right there is no difference for the concept because it derives
+whenever conditions are true so once is not a thing there. So I guess !
+just means assert relation and when claim is asserted builtin effect
+persists it". So:
 
-- Q10 has no two sides left. `:r!` is a relation of its own, and a fact
-  of it is how `:r` is written. The 27 declarations named with `!` keep
-  their names. If a command must be a `!` relation, the 10 commands of
-  the agreed fixtures named without `!` gain one, in their declaration
-  and their sends. The note's count of "27 declarations renamed" ((j),
-  [direction](direction.md), cost row) predates this.
+- `(s :r! v)` asserts the relation `:r`; the assertion holds for one
+  round.
+- When `:r` is a claim, its built-in effect persists the fact.
+- When `:r` has no storage, nothing is persisted, and the assertion
+  only triggers the effects defined on it.
+- A derived relation holds while its conditions do, so "once" does not
+  apply to a concept.
+- `!` only asserts. How a removal is spelled, and its word (`retract` or
+  `void`), is unchanged and open ((h), Q12).
+
+What follows, as the coordinator reads it (to confirm, Q18's remaining
+part): `command` as a separate kind goes away, since a command is a
+relation asserted with `!` that has no claim. A declaration of its
+payload's types is still needed so that a send is typed at the check,
+and the name of that declaring form is open. Also open: whether a
+declaration names the relation with or without `!`, and so whether the
+10 commands of the agreed fixtures named without `!` gain one. New with
+it, a coordinator recommendation to confirm: a `!` on a relation with
+neither a claim nor an effect is refused at the check, an assertion
+nothing reacts to (Q22).
+
+What follows from the formulation (agent's reading, written before the
+answer and revised by it):
+
+- Q10 has no two sides left. Read literally, "`!` just means assert
+  relation" names the relation `:r` and makes `!` the mark of its
+  assertion, which is (j)'s reading 2. Under that reading the 27
+  declarations named with `!` lose it, and the sends and handlers of the
+  10 commands named without `!` gain one. (Written before the answer,
+  this bullet said the 27 keep their names, `:r!` being a relation of
+  its own; that is not what "assert relation" says.) Whether a
+  declaration carries `!` is Q18's open part.
 - The built-in effect need not cost a round. Compiled as today's durable
   head, a `!` fact of a claim is stored at the end of its round and read
   from the next (`induce.rs`, step 3), as an `induce` head is now.
-- Whether `command` stays the form that declares a `!` relation with no
-  stored counterpart is open. The maintainer: "definitely remove need
-  for commands I think".
+- `command` goes as a separate kind (above); the form that declares a
+  payload's types is open. The maintainer: "definitely remove need for
+  commands I think".
 - Whether named channels, `channel:<name>`, have uses that still need
   the explicit spelling: today they are the boundary with the host and
   other consumers outside the dispatch, and no fixture uses one (Q19,
@@ -427,7 +458,12 @@ write:
   a retract of one fact in one round: what the commit does is not known
   here (H11). **Recommendation:** refuse at the check an effect that
   asserts and retracts the same terms; pin the run-time case with a
-  test before building.
+  test before building. (Revised 2026-12-13, fact as read: the engine
+  says what it does. `induce.rs` lines 565 to 576: "a claim one rule
+  retracts and another asserts in it is retracted and asserted at once,
+  and holds afterwards", and a `retract!` head's retraction of a claim
+  the view holds while another asserts it is withdrawn, "so the claim
+  keeps the row it had". H11 is answered as read, not by a test.)
 
 **Recommendation:** as above. It is today's `induce`, unchanged.
 
@@ -931,9 +967,11 @@ nothing stores.
 premise on a command keeps today's meaning, so the 50 rules run while
 they are ported.
 
-*Predates the correction.* Under the one-round formulation (Q18, to
-confirm), `!` has one meaning and the two readings below no longer
-compete ([the correction](#-as-a-one-round-relation)).
+*Predates the correction.* The maintainer answered Q18's core: "`!`
+just means assert relation", so `!` has one meaning, an assertion of
+the relation. Read literally, that is reading 2 above, the relation
+named without `!`; whether a declaration carries `!` is Q18's open
+part ([the correction](#-as-a-one-round-relation)).
 
 **Recommendation on (j):** reading 2, `!` as a mode on a mention, with
 `*!` when both apply. The coordinator leaned this way; it holds up on
@@ -1039,7 +1077,7 @@ What says "retract" and is not the notation's word:
 | what | count | stays? |
 |---|---|---|
 | the engine's word for removing a fact: `dialog-corpus` `Instruction::Retract`, `Update::Retract`, `Update::retract`, `withdraw_retractions`, `history::Record::Retract`; `dialog-query` `Retraction`, `StatementExt::revert`, `RetractInDeduction`, `InductiveRule::retracting`, `fixpoint::retract`; `dialog-repository` `Transaction::retract`, `StackTransaction::retract`, `Attempt::retract` and `Invocation::retract` (`stack/invoke.rs`), `RetractError` | `dialog-repository` 2438 mentions in 106 files, `dialog-query` 342 in 34, `dialog-corpus` 318 in 22, `dialog-search-tree` 148 in 11 | stays |
-| the stored rule descriptor's head key `retract!` (`dialog-repository` `rules/layer_names.rs` line 201, `HEADS`; `dialog-query` `error.rs` lines 26 to 32), which `compile.rs` line 1172 writes | part of every stored inductive rule | stays: it is what a replica stores and syncs, so renaming it is a storage change, owed compatibility with what v0.5.0 stored |
+| the stored rule descriptor's head key `retract!` (`dialog-repository` `rules/layer_names.rs` line 201, `HEADS`; `dialog-query` `error.rs` lines 26 to 32), which `rust/dialog-notation/src/compile.rs` line 1172 writes (not `phase/compile.rs`; checked 2026-12-13, and the engine applies it: `induce.rs` lines 2139 to 2143) | part of every stored inductive rule that retracts | stays: it is what a replica stores and syncs, so renaming it is a storage change, owed compatibility with what v0.5.0 stored |
 | removals of other things: `RetractDelegation`, `RetractBlob`, `memory::Retract` (a cell) | | stays: not claims |
 | a view's row that stopped holding: `view::mount::LevelChange::Retracted`, `leveled.rs` `Changed::Retracted` (in `dialog-notation`) | 2 names | stays: it is a row of a view's diff, not a voided fact; a rename there, if any, is a separate change |
 

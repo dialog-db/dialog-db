@@ -2,8 +2,8 @@
 
 |  | Understanding | Activity |
 |---|---|---|
-| **Status** | Decomposition is a requirement: a cause stands alone, and effects attach apart and are revoked one by one. Every approach already compiles an effect to its own rule; what is missing is a stored cause and a stored effect name (E). F, as the maintainer corrected it, is effects on actions with storing as a claim's built-in effect, on E's storage; concepts get no write side. Under the coordinator's formulation (to confirm), `!` names a fact that lives one round, and an effect may be triggered by any relation, stored state included (the queue). Rules fire while they hold, in rounds where what they watch is touched; the existing bound ends runaways. | Directing, Deciding: six approaches, the decomposition use case on each, a matrix (partly predating the correction), a recommendation (E, with F as the surface to put on it if one is). Nothing decided. |
-| **Agenda** | Whether H1 holds (an action is seen in the first round only), H10 (dormancy costs nothing seen), H11 (an assert and a retract of one fact in one round), H12 (F's macro changes no behaviour); the maintainer's answers to Q18 first, then Q19 to Q21 and the open ones of Q1 to Q17. | The maintainer confirms or corrects Q18. Then a test for H1, a test of a session-held effect over a pulled fact (Q20), and migration step 1 (retraction by pattern), common to E and F and needing no decision. |
+| **Status** | Decomposition is a requirement: a cause stands alone, and effects attach apart and are revoked one by one. Every approach already compiles an effect to its own rule; what is missing is a stored cause and a stored effect name (E). F, as the maintainer corrected it, is effects on actions with storing as a claim's built-in effect, on E's storage; concepts get no write side. `!` asserts the relation for one round (the maintainer): a claim persists it, a relation with no storage only triggers its effects, and "once" does not apply to a concept. An effect may be triggered by any relation, stored state included (the queue). Rules fire while they hold, in rounds where what they watch is touched; the existing bound ends runaways. Rule heads can retract today. | Directing, Deciding: six approaches, the decomposition use case on each, a matrix (F re-rated after Q18's core), a recommendation (E, with F as the surface to put on it if one is). Nothing decided. |
+| **Agenda** | Whether H1 holds (an action is seen in the first round only), H10 (dormancy costs nothing seen), H12 (F's macro changes no behaviour); H11 answered as read, a test still owed; the maintainer's answers to Q18's remaining part (the payload declaration's form, whether it carries `!`) first, then Q22, Q19 to Q21, Q12 and the open ones of Q1 to Q17. | The maintainer answers Q18's remaining part and Q22. Then a test for H1, a test of a session-held effect over a pulled fact (Q20), and migration step 1 (retraction by pattern), common to E and F and needing no decision. |
 
 ## 2026-12-13, Directing: from the maintainer's idea to four approaches and a matrix
 
@@ -289,4 +289,52 @@ marked as predating this revision, not recomputed.
 maintainer's, was the agent's; the column is re-scoped, its rewrite of
 the layered todo kept with the parts that rested on a concept's write
 side marked.
+
+## 2026-12-13, Directing: `!` just asserts; F re-rated; rule heads can retract
+
+**Asked.** Nothing was put to him. His answer to Q18's core, relayed by
+the coordinator: "You are right there is no difference for the concept
+because it derives whenever conditions are true so once is not a thing
+there. So I guess ! just means assert relation and when claim is
+asserted builtin effect persists it".
+
+**Learned.**
+- `(s :r! v)` asserts the relation `:r` for one round. A claim's
+  built-in effect persists it; a relation with no storage persists
+  nothing and its assertion only triggers its effects. "Once" does not
+  apply to a concept. `!` only asserts; removal's spelling and word stay
+  open (Q12), and the retraction wrapper inside a `!` mention now has to
+  be weighed against an assertion-only `!`.
+- Read literally, "assert relation" names the relation `:r` and puts
+  `!` on the mention, so the previous entry's reading that the 27
+  `!`-named declarations keep their names does not follow; whether a
+  declaration carries `!` is open.
+- The coordinator's reading, to confirm: `command` goes as a separate
+  kind; a payload declaration stays so sends are typed, its form's name
+  open. And a recommendation, to confirm: a `!` on a relation with
+  neither a claim nor an effect is refused at the check (Q22).
+- With the core answered, F's cells in the matrix could be re-rated
+  (header, lifetime, typing, chaining, standing reactions, sync, what is
+  accepted runs, a write to a concept, cost), and E to C's chaining cell
+  and E's accepted-runs cell lost the cycle refusal. The decomposition
+  example and the toggle example in F no longer write through the status
+  concept; they assert `:todo/done` into the editing layer. Migration
+  step 8 is rewritten, dropping the cycle check and writing through.
+- Rule heads can retract today, checked in the code: the stored
+  descriptor's `retract!` head (`dialog-query`
+  `rule/inductive/descriptor.rs` lines 39 to 44), written by
+  `rust/dialog-notation/src/compile.rs` line 1172, applied by `induce.rs`
+  lines 2139 to 2143 and tested (`it_consumes_a_message_via_a_retract_rule`).
+  The `induce.rs` module comment (lines 66 to 69) listing "the `retract!`
+  head polarity" as not here yet is stale; the note was right, and its
+  path is now given in full. `induce.rs` lines 565 to 576 also answer
+  H11 as read.
+
+**Decided.** Nothing by the topic; the status stays Deciding. Q18's
+core is answered by the maintainer; its remaining part (the payload
+declaration's form, whether a declaration carries `!`) stays open. Q22
+is new. Still marked as depending on open questions: migration step 8's
+sub-steps 1 (the retraction wrapper, Q12), 3 and 4 (Q18) and 5 (Q22);
+the declarations in F's rewrite, written without `!` and with
+`command` standing in; the cost cell of F in the matrix.
 

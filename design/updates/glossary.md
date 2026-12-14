@@ -36,14 +36,21 @@
   (`induce.rs`, module comment; revised 2026-12-13 from "whenever its
   match comes to hold"). The queue is one, written as an effect
   triggered by a concept.
-- **One-round relation.** In the coordinator's formulation of the
-  maintainer's idea (Q18, to confirm): `:r!`, whose facts live one
-  round, never stored, never synced. A command is one with no stored
-  counterpart.
-- **Built-in effect (of a claim).** Storing: "every claim has builtin
-  effect because well that is what asserting claim does" (the
-  maintainer, 2026-12-13). Under Q18, "when `:r!` is seen, store `:r`".
-  A user-defined effect does not replace or intercept it.
+- **One-round relation.** Superseded 2026-12-13 by the maintainer's
+  answer to Q18's core, "`!` just means assert relation": there is no
+  separate one-round relation. `(s :r! v)` is an **assertion** of the
+  relation `:r`, which holds for one round: never stored by itself,
+  never synced. A relation asserted with `!` that has no claim is what a
+  command was; its payload declaration's form is open (Q18). "Once"
+  does not apply to a concept, which holds while its conditions do.
+- **Assertion (`!`).** `(s :r! v)`: the relation `:r` holds for one
+  round. `!` only asserts; removal is spelled otherwise (Q12, open).
+- **Built-in effect (of a claim).** Persisting what is asserted: "every
+  claim has builtin effect because well that is what asserting claim
+  does"; "when claim is asserted builtin effect persists it" (the
+  maintainer, 2026-12-13). A relation with no claim has none, so its
+  assertion persists nothing and only triggers the effects defined on
+  it. A user-defined effect does not replace or intercept it.
 - **Revoke.** Retract an effect by its stored name, or a cause by its
   declaration (which makes its effects dormant).
 - **Chaining.** An effect that sends another action.

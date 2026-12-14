@@ -17,6 +17,15 @@ would be left to decide is whether the check lets a command share its
 name with a concept; nothing in resolve would route a write of a
 derived relation.
 
+Revised later on 2026-12-13, after the maintainer answered Q18's core,
+"`!` just means assert relation". `(?todo :todo/status! {…})` then
+asserts the relation `:todo/status` itself, which is a concept: derived
+whenever its conditions hold, with no claim to persist an assertion.
+What an assertion of a concept's relation does (refused, or held one
+round and triggering the effects defined on it) is open under Q22. The
+paragraph above, which read `:todo/status!` as a separate relation, no
+longer follows from the answer.
+
 Revised 2026-12-13 for approach F ([read and write](read-and-write.md)).
 The first version of this file kept writing through a concept as a
 separate, later step, with an `update` whose head was the concept's

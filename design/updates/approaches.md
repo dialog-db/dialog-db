@@ -937,24 +937,30 @@ definition", with a write side for concepts; he did not propose that
 the correction is in
 [read and write](read-and-write.md#correction-2026-12-13-what-the-maintainer-proposed).
 The rewrite below holds under the correction, except where marked. A
-command is a relation with effects and no storage; a send is a
-write to it. Spelled with the recommendations of that file: the word
-`effect` ((i)), `!` a mode on a mention meaning "this is a write" ((j),
-reading 2), and a retraction a `!` write whose value is wrapped,
+command is a relation with effects and no storage; a send is an
+assertion of it. Spelled with the recommendations of that file: the word
+`effect` ((i)), `!` an assertion of the relation (the maintainer,
+2026-12-13: "! just means assert relation and when claim is asserted
+builtin effect persists it"; (j)'s reading 2 as read literally), and a
+retraction a `!` write whose value is wrapped,
 `(s :a! (retract v))`, with `(retract _)` for whatever value is there
 ((h): the maintainer's wrapper shape). The wrapper's word is open
 (`retract` or `void`, Q12); the examples write `retract`, the language
-today. Subjects as B: the thing acted on, declared by `command`
+today. `!` only asserts; whether a retraction wrapped inside a `!`
+mention fits that, or removal gets another spelling, is part of Q12,
+open. Subjects as B: the thing acted on, declared by `command`
 (Q2); that is E's work, and orthogonal to F.
 
-The 18 `command` declarations stay, each without its `!` and with its
-subject, as reading 2 has it: `(command (entity :todo/rename {:title
+The 18 payload declarations stay, each naming the relation without its
+`!` and with its subject: `(command (entity :todo/rename {:title
 text}) :app.todo/rename)`, and `(command (:page/begun {}) :app.page/begun)`
-with none. They are counted, not repeated. (Predates the correction:
-under the one-round formulation, Q18, to confirm, a command is a `!`
-relation, so the 18 declarations keep their `!` and are not renamed.
-The counts do not change: each declaration is one line either way.) The
-effects, whole:
+with none. They are counted, not repeated. Two things in them are still
+open (Q18's remaining part): the word `command`, since a command is no
+longer a separate kind but a relation asserted with `!` that has no
+claim, and the declaring form's name is not chosen; and whether a
+declaration carries `!`, written here without it as "`!` just means
+assert relation" reads literally. Either way the counts do not change:
+each declaration is one line. The effects, whole:
 
 ```clj
 (effect (cfg:sidebar :todo/create-layer! {:name ?name})
@@ -1095,34 +1101,27 @@ of them ([read and write](read-and-write.md#a-a-body-mixes-reads-and-writes), (a
 The views' handlers change only where a send had no `!` (none here):
 `:onclick (?layer :todo/raise-layer! {})`, as B writes them.
 
-Toggle, which the fixture does not have, written through the status (2
-forms more for toggle, 1 more for the status's write side; check
-becomes 2 lines). *Predates the correction:* the status's write side is
-a write definition on a concept, which the maintainer did not propose,
-so this example is the agent's extension, not F
-([writing through](writing-through.md)). Under the one-round
-formulation it would be a command named `:todo/status!` with no stored
-counterpart, whose effect writes `:todo/done`, and nothing more:
+Toggle, which the fixture does not have (2 forms more). Revised
+2026-12-13: this example first wrote the toggle and check through a
+write side of the status concept, which the maintainer did not propose
+(it stays the agent's extension, [writing through](writing-through.md)).
+In F as corrected, the toggle asserts `:todo/done` into the editing
+layer itself, as check does above, and the claim's built-in effect
+persists it:
 
 ```clj
 (command (entity :todo/toggle {}) :app.todo/toggle)
 
-; How a write of the status is interpreted: into the layer edits go to.
-(effect (?todo :todo/status! {:done ?done})
-  (cfg:sidebar :sidebar/editing {:layer ?layer})
-  (?todo :todo/done! ?done :in ?layer))
-
 (effect (?todo :todo/toggle! {})
   (?todo :todo/status {:done ?done})
   (?done boolean/not ?next)
-  (?todo :todo/status! {:done ?next}))
-(effect (?todo :todo/check! {:done ?done})
-  (?todo :todo/status! {:done ?done}))
+  (cfg:sidebar :sidebar/editing {:layer ?layer})
+  (?todo :todo/done! ?next :in ?layer))
 ```
 
-The write to `:todo/status` is a chained write: its effect fires in the
-next round of the same commit ((b)). Reading the status back after the
-write need not give what was written ((e)).
+The toggle reads the status, elected over the shown layers, and asserts
+into the editing layer, so reading the status back need not give what
+was asserted when a higher shown layer says otherwise ((e)).
 
 ## Decomposition: one cause, effects attached apart
 
@@ -1228,19 +1227,17 @@ deductive rule, by hash today, by name once names are stored.
 ### F
 
 ```clj
-; base document
+; base document: the payload of :todo/toggle, a relation with no claim
+; (the declaring form's name is open, Q18; `command` stands in for it)
 (command (entity :todo/toggle {:at float}) :app.todo/toggle)
 
-; status document: how a toggle writes, and how a status is written
+; status document: what asserting a toggle does
 (effect (?todo :todo/toggle! {})
   :name :todo/toggle-status
   (?todo :todo/status {:done ?done})
   (?done boolean/not ?next)
-  (?todo :todo/status! {:done ?next}))
-(effect (?todo :todo/status! {:done ?done})
-  :name :todo/status-write
   (cfg:sidebar :sidebar/editing {:layer ?layer})
-  (?todo :todo/done! ?done :in ?layer))
+  (?todo :todo/done! ?next :in ?layer))
 
 ; audit document
 (effect (?todo :todo/toggle! {:at ?at})
@@ -1252,19 +1249,20 @@ deductive rule, by hash today, by name once names are stored.
 
 - The cause is the relation `:todo/toggle`, declared once. Each effect
   is its own rule, named, and revoked by its name as in E (the spelling
-  open, Q7). Retracting the declaration makes all three dormant (Q9).
+  open, Q7). Retracting the declaration makes both dormant (Q9).
 - As in B, the subject is the todo, so the audit derives its entry from
   a time in the payload.
-- The status document defines a second relation's write side,
-  `:todo/status`, which the toggle writes through. That is writing
-  through a concept, with no form beyond `effect`. (Predates the
-  correction: a write side for a concept is the agent's extension, not
-  the maintainer's proposal; read the status document's second effect
-  as an effect of a command `:todo/status!`.) A fourth document
-  could attach an audit to writes of the status itself, and it would
-  then see writes from the toggle and from check alike.
-- On the third replica, a write of `:todo/toggle` is accepted and writes
-  nothing, as in E.
+- Revised 2026-12-13: the status document wrote the toggle through a
+  second effect on `:todo/status`, a write side for a concept, which the
+  maintainer did not propose. It now asserts `:todo/done` into the
+  editing layer itself; the claim's built-in effect persists it. A
+  fourth document could attach an audit triggered by `:todo/done!`,
+  seeing every local assertion of it, or by `:todo/done`, seeing it
+  hold whoever wrote it.
+- On the third replica, an assertion of `:todo/toggle` is accepted and
+  persists nothing, as in E: the relation has no claim. (If Q22's
+  refusal is taken, it stays accepted here, since its payload is
+  declared.)
 
 ### What the case shows
 
@@ -1315,7 +1313,8 @@ claim. That is the reason to take a form at all, if one is taken
 
 Revised 2026-12-13 after the correction of F's scope: a write to a
 concept is not part of F (the maintainer did not propose it). What F
-adds beyond `update`, as corrected, is one meaning for `!` (a fact that
-lives one round, which a claim's built-in effect stores; Q18, to
-confirm) and effects triggered by any relation, stored state included,
+adds beyond `update`, as corrected, is one meaning for `!` (an
+assertion of the relation that holds one round, which a claim's
+built-in effect persists; the maintainer's answer to Q18's core) and
+effects triggered by any relation, stored state included,
 which the queue needs ([read and write](read-and-write.md#effects-triggered-by-stored-state-the-queue)).

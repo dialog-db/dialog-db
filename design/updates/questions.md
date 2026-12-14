@@ -36,6 +36,20 @@ Q15 predate this revision and are marked where it bears on them.
 | Q16 | closed: the trigger's spelling decides |
 | Q18 to Q21 | new, open |
 
+Revised a third time the same day: the maintainer answered Q18's core,
+"`!` just means assert relation and when claim is asserted builtin
+effect persists it". Q18 stays open on its remaining part (the form
+that declares a payload once `command` goes, and whether a declaration
+carries `!`). Q22 is new: is a `!` on a relation with neither a claim
+nor an effect refused. Q12, how a removal is spelled, is unchanged: `!`
+only asserts.
+
+| question | state after this revision |
+|---|---|
+| Q18 | core answered; remaining part open |
+| Q22 | new, open |
+| the rest | as in the table above |
+
 ## Q1. Does the premised top-level `assert` stay?
 
 Example: `(assert (?n :note/echo ?t) (?n :note/title ?t))` from
@@ -255,6 +269,10 @@ that lives one round, and a claim `:r` stores `:r` when it sees `:r!`.
 Under it, `:r!` is a relation of its own and a fact of it is how `:r` is
 written, so the two readings below no longer compete. Whether that
 formulation is the one he means is Q18. Kept below as it was.
+(Later the same day he answered Q18's core: "`!` just means assert
+relation". Read literally, the relation is `:r` and `!` marks its
+assertion, which is reading 2 below; whether a declaration carries `!`
+is Q18's remaining part.)
 
 The maintainer: "Maybe relation name itself needs ! suffix not sure".
 Both readings on one example ([read and write](read-and-write.md#j-the--suffix-part-of-the-name-or-a-mode-on-a-mention)):
@@ -357,6 +375,13 @@ The layered todo's counts do not change with the spelling (44 forms,
 
 **Recommendation:** the wrapper shape. The word is open: `retract` or
 `void`, the maintainer's to choose.
+
+**Unchanged and open after 2026-12-13.** The maintainer's answer to
+Q18's core, "`!` just means assert relation", makes `!` an assertion
+only. How a removal is spelled, and its word, are still this question.
+One thing it now has to weigh: the wrapper puts a retraction inside a
+`!` mention, which an assertion-only `!` does not obviously carry; the
+nested `(retract (s :r v))` keeps `!` for assertions alone.
 
 ## Q13. If F: an effect on a claim reacts in addition to storing
 
@@ -505,6 +530,10 @@ a different act. The engine calls an asserted fact a claim
 
 ## Q18. Is `!` a fact that lives one round?
 
+*Core answered 2026-12-13, below: `!` asserts the relation. Open: the
+form that declares a payload once `command` goes, and whether a
+declaration carries `!`.*
+
 New 2026-12-13. The maintainer: "perhaps we could define `:job/pending!`
 relations as single time stamp ones that way you could derive them
 which would be like firing a command and react to them via effect. This
@@ -539,6 +568,40 @@ Points inside it, open:
 Worked in [read and write](read-and-write.md#-as-a-one-round-relation).
 **Recommendation:** confirm it as written. It gives `!` one meaning,
 needs no new engine mechanism, and closes Q10.
+
+**Core answered 2026-12-13 (maintainer statement):** "You are right
+there is no difference for the concept because it derives whenever
+conditions are true so once is not a thing there. So I guess ! just
+means assert relation and when claim is asserted builtin effect
+persists it". So:
+
+- `(s :r! v)` asserts the relation `:r`, and the assertion holds for one
+  round;
+- when `:r` is a claim, its built-in effect persists the fact;
+- when `:r` has no storage, nothing is persisted, and the assertion only
+  triggers the effects defined on it;
+- a derived relation holds while its conditions do, so "once" does not
+  apply to a concept.
+
+`!` only asserts. How a removal is spelled, and its word (`retract` or
+`void`), is unchanged and open (Q12).
+
+**Still open: the remaining part (coordinator's reading, to confirm).**
+
+- `command` as a separate kind goes away: a command is a relation
+  asserted with `!` that has no claim. A declaration of its payload's
+  types is still needed, so that a send is typed at the check. The name
+  of that declaring form is open.
+- Whether a declaration names the relation with or without `!`. Read
+  literally, "`!` just means assert relation" makes `!` the mark of an
+  assertion and the relation `:r` (Q10's reading 2; agent's reading).
+  Then the 27 declarations named with `!` lose it, and the sends and
+  handlers of the 10 commands named without `!` gain one; the
+  declarations of those 10 keep their names. If instead a declaration
+  keeps `!` in the name, those 10 gain one in their declarations too.
+
+The first two sub-points of the list above (sugar on `:channel`;
+whether `command` stays) are answered by the core and the first bullet.
 
 ## Q19. Do named channels have uses that still need the explicit spelling?
 
@@ -627,3 +690,31 @@ Note that the body already reads state, so "one relation in the head"
 still lets the body narrow it; the question is only what the trigger is.
 **Recommendation (agent's opinion):** one relation, a concept where the
 circumstance has several conditions, as he called principled.
+
+## Q22. Is a `!` on a relation with neither a claim nor an effect refused?
+
+New 2026-12-13, after Q18's core. Example: `(?todo :todo/archive! {})`
+in a handler, where nothing claims `:todo/archive` and no effect is
+triggered by it. The assertion holds one round; nothing persists it and
+nothing reacts to it.
+
+- *Refused at the check* (coordinator recommendation, to confirm): an
+  assertion nothing reacts to is refused with a specific error naming
+  both remedies, a claim or an effect. Under "what is accepted runs",
+  an accepted assertion that can do nothing is the typo case.
+- *Accepted and inert*, as a send of a cause with no effect is today
+  (migration step 5 keeps "no rule reads this command" a warning,
+  since the effects may live in another document or arrive from a
+  peer).
+
+The two pull against each other on decomposition, which is a
+requirement: a cause declared in one document and its effect in
+another. So "has an effect" would be judged over the branch's stored
+effects as well as the document's, and a relation whose payload is
+declared (Q18's declaring form) but has no effect yet would count as
+declared. The refusal then catches a relation with no claim, no
+declaration and no effect. Also open here: what a `!` on a concept's
+relation does, since a concept has no claim and its relation is
+derived.
+
+**Recommendation (coordinator, to confirm):** refuse at the check.

@@ -127,5 +127,5 @@ Backtracking moves a topic to an earlier phase and says so in its journal.
   [matrix](updates/direction.md); recommended, not decided: E (the
   cause stored, effects named and revocable, dormancy, retraction by
   pattern), with F (effects on actions, storing as a claim's built-in
-  effect, `!` a fact that lives one round, to confirm) as the surface to
-  put on it.
+  effect, `!` an assertion that holds one round) as the surface to put
+  on it.

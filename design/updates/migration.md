@@ -99,18 +99,21 @@ write path either way. If F is chosen, step 8 takes this one's place:
 
 ## 8. If F is chosen: its surface, over E
 
-*Predates the 2026-12-13 correction of F's scope*
-([read and write](read-and-write.md#correction-2026-12-13-what-the-maintainer-proposed)).
-Under it: sub-step 2 changes if Q18 is confirmed (`!` names a one-round
-relation rather than a write mode, and the 27 `!`-named declarations
-keep their names); sub-step 4 is dropped, since the existing bound
-answers termination (Q14); sub-step 5 is not part of F (writing through
-a concept is the agent's extension). Not rewritten until Q18 is
-answered.
+Rewritten 2026-12-13 after the correction of F's scope
+([read and write](read-and-write.md#correction-2026-12-13-what-the-maintainer-proposed))
+and the maintainer's answer to Q18's core: "! just means assert
+relation and when claim is asserted builtin effect persists it". The
+earlier version had a cycle check over every relation with effects
+(dropped: the existing bound answers termination, Q14) and writing
+through a concept (dropped: not part of F). Still marked below where
+they depend on open questions: the payload declaration's form and
+whether it carries `!` (Q18), the refusal of an assertion nothing
+reacts to (Q22), and the retraction wrapper (Q12).
 
 F ([read and write](read-and-write.md)) reuses steps 1 to 5 whole: the
-stored declaration, stored effect names, dormancy, the check's refusals,
-retraction by pattern. What it adds, in order:
+stored declaration, stored effect names, dormancy, the check's refusals
+but for the cycle refusal (withdrawn), retraction by pattern. What it
+adds, in order:
 
 1. **`effect` as a prelude macro over today's `induce`.** The same shape
    as B1's: an intermediate form holding the head, the premises and the
@@ -129,34 +132,44 @@ retraction by pattern. What it adds, in order:
    needs the rule to take each relation in turn, or a refusal of mixed
    reads and writes in one fact.
    Tests: the layered todo ported to F passes `tests/layered_todo.rs`
-   unchanged (H12).
-2. **`!` as a mode on a mention, in resolve (Q10).** A mention `:R!` in a
-   write position (a body's write, an effect's head, a send, a handler)
-   names R; in a read position it is refused, naming R. A declaration
-   written with `!`, `(command (:todo/add! {…}) …)`, is accepted as the
-   name without it, so documents port one at a time. `*!` when both
-   apply; `!*` refused, naming `*!` (`phase/claim.rs`, `undeclared`, whose
-   near names change). Handlers in markup are expanded in Rust, not by
-   the prelude (`expand.rs`, "Not a rule about syntax"), so they change
-   there.
-3. **Port the fixtures.** 27 declarations lose their `!`
-   (`layered-todo.clj`, `table-views.clj`); the sends and handlers of the
-   10 other commands gain one; the 50 rules become effects. Then a read
-   of a command is refused (Q15), and the transitional declaration with
-   `!` is refused, naming the name without it.
-4. **The cycle check over every relation with effects** (Q14), reading
-   the branch's stored effects as well as the document's: E's step 5,
-   widened from causes to relations.
-5. **Writing through a concept** ([writing through](writing-through.md)):
-   resolve routes a write of a derived relation to a row of `channel:`
-   under an attribute its name derives. Engine work, if any, is in
-   making that row the stimulus of a round, which today's channel rows
-   already are. Build it for one relation first, the status.
+   unchanged (H12). The `:retract` rule waits on Q12: `!` only asserts,
+   and whether a retraction is still written wrapped inside a `!`
+   mention is open.
+2. **`!` as an assertion of the relation, in resolve.** A mention `:R!`
+   in an assertion position (a body's assertion, an effect's head, a
+   send, a handler) asserts R for one round: for a claim, as a durable
+   head, persisted by its built-in effect (stored at the end of the
+   round, read from the next, `induce.rs` step 3); for a relation with
+   no claim, as a row of `channel:`, persisting nothing. `*!` when both
+   apply; `!*` refused, naming `*!` (`phase/claim.rs`, `undeclared`,
+   whose near names change). Handlers in markup are expanded in Rust,
+   not by the prelude (`expand.rs`, "Not a rule about syntax"), so they
+   change there.
+3. **The payload declaration in place of `command`** (Q18's open part,
+   marked). A relation with no claim that is asserted with `!` still
+   declares its payload's types, so a send is typed at the check. The
+   form's name is open, and so is whether it names the relation with
+   `!`. Until both are answered, `command` stays as that form.
+4. **Port the fixtures** (marked: depends on whether a declaration
+   carries `!`). If it does not, as "`!` just means assert relation"
+   reads literally: 27 declarations lose their `!` (`layered-todo.clj`,
+   `table-views.clj`), the sends and handlers of the 10 other commands
+   gain one, and a declaration written with `!` is accepted as the name
+   without it during the port, then refused. If it does, the 27 stay
+   and the 10 gain `!` in their declarations too. Either way the 50
+   rules become effects, and a read of a command without `!` is refused
+   (Q15).
+5. **Refuse a `!` nothing reacts to** (Q22, a coordinator
+   recommendation, marked): an assertion of a relation with neither a
+   claim, a payload declaration nor an effect (on the branch or in the
+   document), refused at the check with a specific error.
 
 What is a macro and what is not: step 1 is a macro but for one formula;
-steps 2, 4 and 5 are resolve and check work in Rust; step 3 is porting.
+steps 2, 3 and 5 are resolve and check work in Rust; step 4 is porting.
 Nothing in F needs the engine beyond what E needs, unless H1 fails.
 
 ## Not on this path
 
-D. Writing through a concept, outside F ([writing through](writing-through.md)).
+D. Writing through a concept, which is not part of F
+([writing through](writing-through.md)). A cycle refusal at the check
+(the existing bound answers termination, Q14).

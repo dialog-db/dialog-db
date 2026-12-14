@@ -22,6 +22,14 @@ queue case, an effect triggered by stored state; `!` as a fact that
 lives one round (his idea, the coordinator's formulation, to confirm);
 how firing works; who reacts; and an action with no known entity
 ([the correction](updates/read-and-write.md#correction-2026-12-13-what-the-maintainer-proposed)).
+He then answered the core of `!` (2026-12-13): "So I guess ! just means
+assert relation and when claim is asserted builtin effect persists it".
+`(s :r! v)` asserts `:r` for one round; a claim persists it, a relation
+with no storage persists nothing and only triggers its effects; "once"
+does not apply to a concept. Open: the form that declares a payload
+once `command` goes, whether a declaration carries `!` (Q18), whether a
+`!` nothing claims or reacts to is refused (Q22), and how a removal is
+spelled (Q12): `!` only asserts.
 
 Working material: [journal](updates/journal.md),
 [claims](updates/claims.md), [glossary](updates/glossary.md),
@@ -119,11 +127,15 @@ an audit effect in two more, a replica with the cause alone):
   storing. A command is a relation with effects and no storage, and a
   send is a write to it: `(effect (?todo :todo/toggle! {}) (?todo
   :todo/status {:done ?d}) (?d boolean/not ?n) (?todo :todo/done!
-  ?n))`. Under the coordinator's formulation, to confirm (Q18), `(s :r!
-  v)` is a fact that lives one round, a claim stores `:r` when it sees
-  `:r!`, and an effect may be triggered by any relation, stored state
-  included (the queue). Concepts get no write side: that was the
-  agent's generalisation.
+  ?n))`. `!` asserts (the maintainer, 2026-12-13: "! just means assert
+  relation and when claim is asserted builtin effect persists it"):
+  `(s :r! v)` asserts `:r` for one round, a claim's built-in effect
+  persists it, and a relation with no storage persists nothing and only
+  triggers its effects. An effect may be triggered by any relation,
+  stored state included (the queue). Concepts get no write side: that
+  was the agent's generalisation. `command` as a separate kind goes
+  away, with the form that declares a payload open (coordinator's
+  reading, Q18).
 
 ## Approach
 
@@ -178,10 +190,11 @@ replaces:
   another machine can write what this one reacts to (the queue).
 
 It costs a resolve change (`!` as a write mode), a rename of 27 command
-declarations, and the answers to Q10 to Q16. (Predates the correction:
-under the one-round formulation, Q18, `!` is not a write mode, the 27
-declarations keep their names, and Q10, Q14 and Q16 are closed; see
-[questions](updates/questions.md).) For the layered todo it is
+declarations, and the answers to Q10 to Q16. (Revised 2026-12-13:
+with Q18's core answered, resolve reads `!` as an assertion of the
+relation; whether the 27 `!`-named declarations are renamed depends on
+whether a declaration carries `!`, Q18's open part; Q10, Q14 and Q16
+are closed; see [questions](updates/questions.md).) For the layered todo it is
 B's size (131 lines; E's is 123). So:
 
 1. **Build E first.** Its steps 1 to 5 are common to both, and the
@@ -190,8 +203,9 @@ B's size (131 lines; E's is 123). So:
    The next common step is storing an effect's name (step 2).
 2. **Decide F's surface on Q10 first** (`!` part of the name, or a mode
    on a mention; recommended: a mode; revised 2026-12-13: Q10 is
-   closed into Q18, `!` as a fact that lives one round, which is the
-   first decision now), then Q11 (the word; recommended:
+   closed into Q18, whose core is answered, `!` asserts; its open part,
+   the payload declaration's form and whether it carries `!`, is the
+   first decision now, then Q22), then Q11 (the word; recommended:
    `effect`) and Q12 (retraction; recommended: the maintainer's wrapper
    shape, `(s :r! (WORD v))`, `(WORD _)` for whatever is there, with the
    word open: `retract`, or `void` with the rename it implies,
