@@ -452,9 +452,13 @@ impl Query {
     }
 
     /// Every rule laid over the branch for this query: the folds its
-    /// premises read, then the rule deriving its report.
-    pub fn rules(&self) -> Vec<DeductiveRule> {
-        self.laid.iter().chain(&self.rule).cloned().collect()
+    /// premises read, then the rule deriving its report. Borrowed where
+    /// no fold is laid, as for nearly every query.
+    pub fn rules(&self) -> std::borrow::Cow<'_, [DeductiveRule]> {
+        match self.laid.is_empty() {
+            true => std::borrow::Cow::Borrowed(self.rule.as_slice()),
+            false => self.laid.iter().chain(&self.rule).cloned().collect(),
+        }
     }
 }
 

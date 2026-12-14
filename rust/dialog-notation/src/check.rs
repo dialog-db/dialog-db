@@ -252,7 +252,7 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
             }
         }
     }
-    let laid = lay_folds(&mut steps, &mut forms, &trial.folded(), &trial.sets());
+    let laid = lay_folds(&mut steps, &mut forms, trial.folded(), trial.sets());
     stored.retain(|(origin, _, rules)| {
         !rules
             .iter()
@@ -299,12 +299,35 @@ fn lay_folds(
     sets: &crate::compile::Sets,
 ) -> BTreeSet<(usize, dialog_corpus::Entity)> {
     let mut entities = BTreeSet::new();
+    // What a select reports of a fold or a set, where the analyzer has
+    // met one.
+    if !folded.is_empty() || !sets.is_empty() {
+        for step in steps.iter_mut() {
+            if let Step::Query(query) = step {
+                query.answer_folds(folded);
+                query.answer_sets(sets);
+            }
+        }
+    }
     let asking: BTreeSet<usize> = steps
         .iter()
         .zip(forms.iter())
         .filter(|(step, _)| matches!(step, Step::Query(_) | Step::Write(_)))
         .map(|(_, origin)| *origin)
         .collect();
+    // A document whose forms that ask install no rule, and that installs
+    // no rule twice, the document of nearly every check, moves nothing.
+    let mut seen = BTreeSet::new();
+    let moves = steps
+        .iter()
+        .zip(forms.iter())
+        .any(|(step, origin)| match step {
+            Step::Deduce(rule) => asking.contains(origin) || !seen.insert(rule.this()),
+            _ => false,
+        });
+    if !moves {
+        return entities;
+    }
     let mut moved: BTreeMap<usize, Vec<dialog_query::DeductiveRule>> = BTreeMap::new();
     let mut installing: BTreeSet<dialog_corpus::Entity> = BTreeSet::new();
     let mut kept_steps = Vec::with_capacity(steps.len());
@@ -326,10 +349,6 @@ fn lay_folds(
         }
     }
     for (step, origin) in kept_steps.iter_mut().zip(&kept_forms) {
-        if let Step::Query(query) = step {
-            query.answer_folds(folded);
-            query.answer_sets(sets);
-        }
         let Some(rules) = moved.get(origin) else {
             continue;
         };
@@ -647,8 +666,8 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
     lay_folds(
         &mut checked.steps,
         &mut checked.step_forms,
-        &analyzer.folded(),
-        &analyzer.sets(),
+        analyzer.folded(),
+        analyzer.sets(),
     );
     checked.repeats = analysis
         .repeats

@@ -1085,3 +1085,29 @@ async fn it_binds_a_set_where_a_premise_folds_distinct_as_a_head_does() -> Resul
     );
     Ok(())
 }
+
+/// A document reading no fold pays for none (C31 item 8): a select lays
+/// no rule, and the rules it is asked with are its own report rule,
+/// borrowed, not copied.
+#[dialog_common::test]
+fn it_borrows_the_rules_of_a_select_where_nothing_folds() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    let checked = check(
+        &mut analyzer,
+        &format!("{SCORES}\n(select (?b :board/name ?m) (?b :board/score* ?s))"),
+    );
+    if let Some(refused) = checked.refusals().next() {
+        bail!("{}", refused.message);
+    }
+    let query = checked
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Query(query) => Some(query),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow::anyhow!("a select"))?;
+    assert!(query.laid.is_empty());
+    assert!(matches!(query.rules(), std::borrow::Cow::Borrowed(_)));
+    Ok(())
+}

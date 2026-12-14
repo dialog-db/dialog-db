@@ -481,12 +481,23 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     // premises is a fold and no spread; the claims the document declares
     // say what each relation folded holds.
     let mut folds: BTreeMap<usize, Vec<Syntax>> = BTreeMap::new();
-    let mut declared = relations.clone();
-    for tree in &trees {
-        if let Some((claim, command)) = written_claim(tree, rules)
-            && let Ok(claim) = Claim::read_as(&claim, command)
-        {
-            declared.declare(claim);
+    // What the claims say is read only where a form folds or its head
+    // gathers a set: a document with neither, nearly every one, copies
+    // nothing.
+    let folding = trees.iter().any(|tree| {
+        super::fold::reads_a_fold(tree) || !super::fold::head_sets(tree, &[]).is_empty()
+    });
+    let mut declared = match folding {
+        true => relations.clone(),
+        false => Relations::default(),
+    };
+    if folding {
+        for tree in &trees {
+            if let Some((claim, command)) = written_claim(tree, rules)
+                && let Ok(claim) = Claim::read_as(&claim, command)
+            {
+                declared.declare(claim);
+            }
         }
     }
     for (at, tree) in trees.iter_mut().enumerate() {

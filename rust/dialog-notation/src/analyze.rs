@@ -121,14 +121,14 @@ impl Analyzer {
 
     /// What each fold a premise reads in an aggregator's place is answered
     /// as by a select reporting it ([`crate::phase::Relations::folded`]).
-    pub(crate) fn folded(&self) -> std::collections::BTreeMap<String, (String, String)> {
-        self.expander.relations.folded().clone()
+    pub(crate) fn folded(&self) -> &std::collections::BTreeMap<String, (String, String)> {
+        self.expander.relations.folded()
     }
 
     /// The places of each relation's value answered as a set
     /// ([`crate::phase::Relations::sets`]).
-    pub(crate) fn sets(&self) -> crate::compile::Sets {
-        self.expander.relations.sets().clone()
+    pub(crate) fn sets(&self) -> &crate::compile::Sets {
+        self.expander.relations.sets()
     }
 
     /// Keep `tree`, the analyzed tree of a rule kept on a branch as the
