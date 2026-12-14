@@ -73,12 +73,28 @@ What this changes for you:
   `RuleRegistry::derives_relation` takes a `&Reach`. New:
   `DeductiveRule::reading_collections`, `Reach::half`, and
   `From<NameShape> for Keyed`.
+- `DeductiveRule::reading_derived` (in v0.5.0) also rewrites a premise
+  reading an entry of a keyed collection `derived` holds, at a text key
+  or at a variable key, into a read of the collection's attribute
+  concept at that key; it left such a premise as an attribute read. A
+  caller passing a `derived` that answers `true` for a
+  `The::Collection` gets the rewritten rule, where it got `None` or the
+  premise unchanged.
 - A read of a relation no rule reaches still asks for no rules and
   builds nothing: the branch marks the domains a rule concludes entries
   of in the set of derived relations it keeps.
 
 Why: what the checker accepts must run; a keyed read in a rule was
 accepted and answered less than the same read in a select.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A rule is stored as it was written; the
+  rewrite of its keyed reads is made when a branch assembles the rules a
+  read reaches, so a rule v0.5.0 stored reads concluded entries after
+  the upgrade with nothing run, and v0.5.0 reads the rules this release
+  stores as before (it answers their keyed reads from written entries
+  alone).
 
 ### `Live` keeps a select of facts or a concept standing; a fold no field takes is `Error::Unfolded`
 
