@@ -1237,6 +1237,7 @@ mod tests {
     use super::*;
     use crate::attribute::{AttributeDescriptor, Cardinality, Type};
     use crate::concept::query::ConceptQuery;
+    use crate::rule::DeductiveRuleDescriptor;
     use crate::session::RuleRegistry;
     use crate::types::Any;
     use crate::{ConceptFieldDescriptor, Parameters, Term};
@@ -1525,18 +1526,17 @@ mod tests {
 
     /// `x/v` derived from `x/<from>`, typed `as`.
     fn typed(from: &str, as_: &str) -> DeductiveRule {
-        let descriptor: crate::rule::DeductiveRuleDescriptor =
-            serde_json::from_value(serde_json::json!({
-                "deduce": { "with": { "v": { "the": "x/v", "as": as_ } } },
-                "when": [{
-                    "assert": { "with": { "value": { "the": format!("x/{from}"), "as": as_ } } },
-                    "where": {
-                        "this": { "?": { "name": "this" } },
-                        "value": { "?": { "name": "v" } }
-                    }
-                }]
-            }))
-            .expect("a rule descriptor");
+        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "v": { "the": "x/v", "as": as_ } } },
+            "when": [{
+                "assert": { "with": { "value": { "the": format!("x/{from}"), "as": as_ } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "value": { "?": { "name": "v" } }
+                }
+            }]
+        }))
+        .expect("a rule descriptor");
         descriptor.compile().expect("the rule compiles")
     }
 

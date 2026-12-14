@@ -15,7 +15,7 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
-use dialog_query::types::Any;
+use dialog_query::types::{Any, Scalar};
 use dialog_query::{ConceptDescriptor, ConceptQuery, DeductiveRule, Parameters, Term, the};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -74,7 +74,7 @@ async fn pull<S: PeerSpace>(
 }
 
 /// The values of `the` read of `of` through `branch`, typed `as`.
-async fn read<S: PeerSpace, T: dialog_query::types::Scalar + Ord>(
+async fn read<S: PeerSpace, T: Scalar + Ord>(
     branch: &Branch,
     operator: &Peer<S, Session>,
     the: &str,
@@ -102,7 +102,7 @@ async fn read<S: PeerSpace, T: dialog_query::types::Scalar + Ord>(
 
 /// The rules `branch` answers under `attribute`, with what each is
 /// answered with, typed `as`, sorted.
-async fn answered<S: PeerSpace, T: dialog_query::types::Scalar + Ord>(
+async fn answered<S: PeerSpace, T: Scalar + Ord>(
     branch: &Branch,
     operator: &Peer<S, Session>,
     attribute: &str,
