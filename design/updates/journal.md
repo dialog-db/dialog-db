@@ -773,3 +773,27 @@ coordinator's question is answered (an unmarked read does not see the
 channel). Not verified in the code by the coordinator: what an unmarked
 read covers today; milestone 1's rules read a command unmarked because
 its declaration carries the channel.
+
+**More from him, same day.** Invocation entity, decided for now: "I
+would start with attribute identifier + payload and consider adding
+revision in the future if it proves problematic. Reality is revision
+itself could be carried by the payload and often it probably should.
+Perhaps we should expose general context into the handlers so they
+could easily be added to the payload, but again we should not solve
+this right now." Cardinality: he is "not opposed" to the star in the
+claim but fears "people may not add * suffix and not realize that
+election takes place". A concept's claim: "I'm ok with not requiring it
+and inferring it instead"; open, his question: a claim and a concept of
+one name and different types, forbidden locally perhaps, but "how to
+deal with two emerging after pull is not obvious to me".
+
+**Coordinator's suggestions, to confirm.** Election: keep the unstarred
+name as one value by the default elector, say in the spec that it is
+short for a concept electing among candidates, and let a starred read
+of it show every candidate, so the election is inspectable. Same name,
+two types: the attribute is its identifier and its type together (the
+code already identifies a claim by name and signature), so two types
+are two attributes and both answer, each read seeing the one its terms
+fit; refuse two types of one identifier in one document at the check;
+after a pull, keep both and answer a query listing identifiers held
+under more than one type.
