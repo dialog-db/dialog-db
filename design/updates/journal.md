@@ -553,3 +553,41 @@ on last one, but I'm not super worried about it either way".
 
 **Decided.** By the maintainer: Q23, Q24 (by his rule R40) and Q25 (for
 now). By the topic, nothing; the status stays Deciding.
+
+## 2026-12-13, Directing: `:in` stays in a claim's head; `command` may be a macro over `claim`
+
+**The maintainer's words** on the coordinator's Q27 recommendation,
+`(claim (:todo/toggle {}) :in :channel)`: "Clever but inconsistent with
+other claims where I think :in was in the head to convey an idea that
+you can pass it if not set. Maybe lets consider what claims expand to
+and then decide how to align it with commands. Maybe we even bring
+command as macro that expands to claim".
+
+**Result.** The coordinator's recommendation is withdrawn: `:in` after
+the head contradicts what `:in` in a head means, a parameter a fact may
+pass and the claim's layer where it does not.
+
+**Facts** (`rust/dialog-notation/src/phase/prelude.clj`, the rules named
+`:command`; `src/phase/claim.rs` module doc), read on `feat/m1-view`:
+
+- `command` is already a macro in the built-in prelude, not a core form.
+  `(command (:todo/create {:title text}) :app.todo/create)` expands to
+  `(claim (:todo/create {:title text}) {:the :app.todo/create
+  :cardinality :many :in :channel})`.
+- A claim's layer may already end its head:
+  `(claim (:grocery/done boolean :in :memory) :demo.grocery/done)`.
+- A claim does not expand further: the analyzer keeps it as the record
+  of a short name, its type, its layer and its attribute.
+- What a command has beyond its claim is in Rust, not in the expansion:
+  a premise may read it with no subject (`Claim::command`), a send's
+  entity is derived from the attribute and payload (`invocation`), and
+  the view branch tells a command by shape (`Claim::marks_command`).
+
+**Coordinator's recommendation, to confirm.** A claim in the channel is
+written as any claim with a layer, `(claim (:todo/toggle {} :in
+:channel) :app.todo/toggle)`; `command` stays as the prelude macro that
+writes exactly that; and the three behaviours above stop being a
+command's and become any claim's (a fact written with no subject
+derives one from the relation and the value, which he accepted on
+2026-12-14). Open inside it: whether the expansion still needs
+`:cardinality :many` once the subject is derived from the payload.
