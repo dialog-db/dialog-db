@@ -629,6 +629,78 @@ async fn it_never_answers_from_a_missing_fold_rule_on_a_filesystem_branch() -> R
     never_answers_from_a_missing_fold_rule(operator, here, there).await
 }
 
+/// A fold rule a peer took away arrives again by sync: the peer stores
+/// the definition again, which stores its fold's rule again, and the
+/// replica that only pulls, never checking the definition, answers
+/// every board's count again, and `dialog.rule/error` answers nothing.
+async fn need_arrives_again_by_sync<E: Writer + Pulls + Clone>(
+    operator: E,
+    here: Branch,
+    there: Branch,
+) -> Result<()> {
+    let tally = "(claim (:p/tally {:n any}) :app.p/tally)
+(concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+    let mut here = Replica::new(operator.clone(), here)?;
+    here.write(SCORES).await?;
+    let rule = fold_rule(&here.analyzer, tally)?;
+    let (definition, needed) = needing_rule(&here.analyzer, tally)?;
+    here.write(tally).await?;
+    let mut there = Replica::new(operator, there)?;
+    there.pull(&here).await?;
+    there
+        .write(
+            "(claim (:board/name text) :app.board/name)\n\
+             (claim (:board/score* integer) :app.board/score)\n\
+             (claim (:p/tally {:n any}) :app.p/tally)",
+        )
+        .await?;
+    let select = "(select (?b :p/tally ?v))";
+    assert_eq!(there.rows(select).await?, TALLIES);
+    retracted_as_a_peer(&here.branch, &here.operator, &rule).await?;
+    there.pull(&here).await?;
+    let (rows, left) = left_out_of(&there.branch, &there.analyzer, &there.operator, select).await?;
+    assert!(rows.is_empty(), "{rows:?}");
+    assert!(needs_left_out(&left, &definition, &needed), "{left:?}");
+
+    // The peer stores the definition again; the replica only pulls.
+    here.write(tally).await?;
+    there.pull(&here).await?;
+    let (rows, left) = left_out_of(&there.branch, &there.analyzer, &there.operator, select).await?;
+    assert_eq!(rows, TALLIES, "the counts return by sync");
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(
+        there
+            .rows("(select (dialog.rule/error of: ?r is: ?v))")
+            .await?,
+        Vec::<String>::new(),
+        "no rule is reported"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_answers_a_fold_whose_rule_arrives_again_by_sync_on_a_volatile_branch() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let here = repo.branch("here").open().perform(&operator).await?;
+    let there = repo.branch("there").open().perform(&operator).await?;
+    need_arrives_again_by_sync(operator, here, there).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_answers_a_fold_whose_rule_arrives_again_by_sync_on_a_filesystem_branch() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (operator, mut branches) =
+        support::filesystem::branches(root.path(), &["here", "there"]).await?;
+    let (Some(there), Some(here)) = (branches.pop(), branches.pop()) else {
+        bail!("two branches");
+    };
+    need_arrives_again_by_sync(operator, here, there).await
+}
+
 /// A count joined with a value read at another kind of number is
 /// refused at the check (C31 item 4), as Dialog-DB refuses a variable
 /// read at two kinds of number, `(?b :board/limit ?n) (?b :board/cap
@@ -1219,6 +1291,69 @@ async fn it_answers_a_premise_fold_after_the_replica_is_opened_again() -> Result
     assert_eq!(
         replica.rows("(select (?b :p/tally ?v))").await?,
         [TALLIES[0], "(app.p b:2 tally: {:n 1})", TALLIES[2]]
+    );
+    Ok(())
+}
+
+/// A replica opened again from its directory with the rule of a fold
+/// taken away by a peer sets the definition reading the fold aside:
+/// Dialog-DB reports the rule skipped, `RuleError::Needs` naming the
+/// fold's relation, and the definition answers nothing. Native only:
+/// the filesystem provider is the native one, and a pulled replica sets
+/// it aside on both providers in `it_never_answers_from_a_missing_fold_rule_*`.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_sets_aside_a_fold_reader_when_opened_again_without_its_rule() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let tally = "(claim (:p/tally {:n any}) :app.p/tally)
+(concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+    let (definition, needed) = {
+        let (operator, branch) = store::open(root.path()).await?;
+        let mut replica = Replica::new(operator, branch)?;
+        replica.write(SCORES).await?;
+        let rule = fold_rule(&replica.analyzer, tally)?;
+        let needing = needing_rule(&replica.analyzer, tally)?;
+        replica.write(tally).await?;
+        assert_eq!(replica.rows("(select (?b :p/tally ?v))").await?, TALLIES);
+        retracted_as_a_peer(&replica.branch, &replica.operator, &rule).await?;
+        needing
+    };
+    let (operator, branch) = store::open(root.path()).await?;
+    let mut replica = Replica::new(operator, branch)?;
+    replica
+        .write(
+            "(claim (:board/name text) :app.board/name)\n\
+             (claim (:board/score* integer) :app.board/score)\n\
+             (claim (:p/tally {:n any}) :app.p/tally)",
+        )
+        .await?;
+    let query = kept(&replica.analyzer, "(select (?b :p/tally ?v))")?;
+    let mut layer = replica.branch.query();
+    for rule in query.rules().iter() {
+        layer = layer.with(rule.clone());
+    }
+    let (rows, report) = layer
+        .select(query.select.clone())
+        .perform(&replica.operator)
+        .try_report()
+        .await?;
+    assert!(rows.is_empty(), "no count is answered: {rows:?}");
+    let entries = report.entries();
+    assert!(
+        entries.iter().any(|entry| matches!(
+            entry,
+            dialog_repository::Entry::RuleSkipped {
+                rule,
+                reason: dialog_repository::RuleError::Needs { relation },
+                ..
+            } if *rule == definition && *relation == needed
+        )),
+        "{entries:?}"
+    );
+    assert_eq!(
+        replica.rows("(select (?b :board/name ?m))").await?.len(),
+        3,
+        "other reads answer as before"
     );
     Ok(())
 }
