@@ -14,6 +14,29 @@ says how to cut a release.
 
 ## Unreleased
 
+### The check refuses what the commit would: writes into `dialog.`, invalid attribute names, forged sends, unlisted cases through a variable
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (calls table, 2026-12-13, "The check refuses a write into `dialog.`" and the rows after it).
+
+The agreed spelling now refuses at the check what the older pipeline refused and the agreed one let through to the commit or past it. Which attributes under `dialog.` an application may write is one predicate, the engine's (`dialog_corpus::tree::reserved`), which the commit's gate and the notation's check both ask. Under `dialog.rule/` it admits only what a rule is stored as (`source`, `conclusion`, `derives`, `reads`, `induces`, `on`).
+
+What this changes for you:
+
+- A write, asserted or retracted, at the top level or in an `induce`'s head, of an attribute Dialog-DB keeps for itself, `(claim (:m/x text) :dialog.meta/x) (assert (x:1 :m/x "v"))`, is refused at the check, `Error::DialogOwned`, and nothing of the document is written. It was accepted and then failed at the commit (`ReservedRelation`), or, for an installed rule, when it fired. A claim over one, and a read of it, are taken.
+- A commit writing `dialog.rule/x`, or a report a branch answers of its rules (`dialog.rule/invalid`, `quarantined`, `error`, `set-aside`), is refused, `CommitError::Fact(DialogCorpusError::ReservedRelation)`, nothing written. Before, everything under `dialog.rule/` was admitted. `dialog_corpus::tree::reserved` is new and public.
+- A claim naming an attribute Dialog-DB cannot keep, `:Xyz.t/name`, `:xyz.t/Name`, `:xyz.t/na_me`, `:xyz.t/name-`, is refused, `Error::InvalidRelation`, with Dialog-DB's own reason (`invalid relation "xyz.t/Name": name must start with a lowercase letter`). `:xyz.t/Name` was accepted at the check and refused when compiled.
+- A send written under a subject, `(todo:9 :todo/add! {…})`, at the top level or in a rule's head, is refused, `Error::Forged`; it was accepted and fired under `todo:9`. A send's entity is the one `({:relation :xyz.todo/add :payload {…}} entity/from ?c)` derives, which a rule writes to name it.
+- An `induce` writing into a listed type, `(claim (:k/lvl [:low :mid :high]) …)`, a variable its premises read only as a wider type, an `entity` field of a command, is refused, `Error::Unlisted`; it was installed and stored the unlisted case a command carried. Read the variable through a claim of the listing.
+- A retraction of a value the claim's type does not hold, `(retract (x:1 :k/lvl :huge))`, is taken: what is stored is taken back whatever the claim says. It was refused, "`:huge` is no [:low :mid :high]". That refusal now puts the value in backticks.
+- A send of a command no rule installed so far reads warns "no rule reads this command" at the send, as the older spelling did.
+- `Relations::fitting` takes a fourth argument, whether the use retracts.
+
+Why: what is accepted runs, and data never breaks a working system (`.claude/rules/design-principles.md`).
+
+#### Compatibility and migration
+
+- Nothing stored changes shape and nothing is rewritten. A replica holding `dialog.rule/x` or a stored report under `dialog.rule/` (which no release wrote: v0.5.0 stored only `source`, `conclusion`, `derives`, `reads`, `induces` and `on`) keeps it; it arrives by sync past the gate, is read as a fact, and breaks no rule. Only a local commit writing one is refused.
+
 ### A concept reads a gathering concept by its fields; one concept's definitions give one record in every document
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (§3 A1; calls table, 2026-12-13).

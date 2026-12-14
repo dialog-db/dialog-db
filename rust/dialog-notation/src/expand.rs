@@ -1861,6 +1861,9 @@ pub struct Expander {
     asking: bool,
     /// The domains some installed rule reads.
     reads: BTreeSet<String>,
+    /// The attributes some installed rule of the agreed spelling reads:
+    /// what says a command sent is read ([`Self::unread_sends`]).
+    agreed_reads: BTreeSet<String>,
     /// Every form the rules were asked about since the last report,
     /// and which tree of the document it was asked for.
     asked: Vec<(Syntax, Position, usize)>,
@@ -2424,8 +2427,65 @@ impl Expander {
         let mut diagnostics: Vec<Diagnostic> = refused.into_values().collect();
         diagnostics.extend(self.superseded_queries(&trees, &forgotten));
         diagnostics.extend(self.diagnose());
+        diagnostics.extend(self.unread_sends(&primitives));
         diagnostics.extend(self.unconcluded(reads, &trees));
         (primitives, diagnostics)
+    }
+
+    /// A warning on each send of the agreed spelling, a command written
+    /// at the top level or in a rule's head (not a view's handler, which
+    /// a page posts), that no rule installed so
+    /// far reads, this document's included: it is issued all the same,
+    /// and said so, "no rule reads this command", at the form that sends
+    /// it. A send is what an `induce` asserts into the channel through
+    /// `claim/many`; a rule reads it as a premise of its attribute.
+    fn unread_sends(&mut self, primitives: &[Syntax]) -> Vec<Diagnostic> {
+        use crate::phase::primitive::{Definition, Premise, Selector, The};
+        let definitions: Vec<(usize, Definition)> = primitives
+            .iter()
+            .zip(&self.origin)
+            .filter_map(|(form, at)| Some((*at, Definition::read(form).ok()?)))
+            .collect();
+        for (_, definition) in &definitions {
+            for premise in definition.when.iter().chain(&definition.unless) {
+                if let Premise::Fact(fact) = premise
+                    && let The::Attribute(attribute) = &fact.the
+                {
+                    self.agreed_reads.insert(attribute.clone());
+                }
+            }
+        }
+        let mut diagnostics: Vec<Diagnostic> = Vec::new();
+        for (at, definition) in &definitions {
+            // A handler a view holds is posted by a page, not sent here.
+            if definition.kind != crate::phase::core::Kind::Induce
+                || self.document.get(*at).and_then(Syntax::applies) == Some("view")
+            {
+                continue;
+            }
+            for fact in &definition.assert {
+                let (Some(crate::primitive::CHANNEL), Selector::Many, The::Attribute(attribute)) =
+                    (fact.layer.as_label(), fact.selector, &fact.the)
+                else {
+                    continue;
+                };
+                if self.agreed_reads.contains(attribute) {
+                    continue;
+                }
+                let diagnostic = Diagnostic {
+                    form: self.document.get(*at).cloned(),
+                    message: "no rule reads this command".into(),
+                    path: vec![Segment::Item(*at)],
+                    span: None,
+                    refusal: None,
+                    left_out: None,
+                };
+                if !diagnostics.contains(&diagnostic) {
+                    diagnostics.push(diagnostic);
+                }
+            }
+        }
+        diagnostics
     }
 
     /// A warning on each tree of the document that defines a query a

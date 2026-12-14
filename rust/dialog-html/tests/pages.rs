@@ -318,7 +318,7 @@ async fn a_fired_read_that_does_not_convert_is_refused_naming_the_field() -> Res
     assert!(
         refused.iter().any(
             |error| matches!(error, dialog_notation::Error::Refused(said)
-            if said.contains(":title 3") && said.contains("3 is no text"))
+            if said.contains(":title 3") && said.contains("`3` is no text"))
         ),
         "{refused:?}"
     );

@@ -127,7 +127,8 @@ fn it_refuses_a_misspelled_or_undeclared_handler_in_a_view() -> Result<()> {
 
 /// A handler a view holds, wherever it writes its markup and in either
 /// form, is bound by the page, and fired it sends its command, which
-/// writes what the command's rule writes.
+/// writes what the command's rule writes: a rule reads it, so sending it
+/// warns of nothing.
 #[dialog_common::test]
 async fn it_fires_a_handler_a_view_holds_wherever_it_writes_its_markup() -> Result<()> {
     for place in VIEWS {
@@ -139,7 +140,8 @@ async fn it_fires_a_handler_a_view_holds_wherever_it_writes_its_markup() -> Resu
             let mut notebook = Notebook::open().await?;
             let (_, said) = notebook
                 .submit(&format!(
-                    "{CLAIMS}\n{view}\n(assert (app:main :app/name \"Main\"))"
+                    "{CLAIMS}\n{view}\n(assert (app:main :app/name \"Main\"))
+                     (assert (?i :item/done ?d) (_ :item/check! {{:item ?i :done ?d}}))"
                 ))
                 .await?;
             assert!(said.is_empty(), "{view}: {said:?}");

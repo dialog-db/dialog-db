@@ -158,8 +158,12 @@ pub struct Resolved {
 pub(crate) enum Role {
     /// Read, in `:when` or `:unless`.
     Read,
-    /// Asserted or retracted by an `induce`.
+    /// Asserted by an `induce`.
     Write,
+    /// Retracted by an `induce`: a value is taken back whatever type the
+    /// claim gives it, since what is stored may be what a peer, a release
+    /// or a rule wrote before the claim said otherwise.
+    Retract,
     /// Concluded by a `deduce`.
     Conclude,
 }
@@ -212,13 +216,18 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
             return Err(refused);
         }
     }
+    if core.kind == Kind::Induce
+        && let Some(refused) = unlisted(&core.assert, &primitive.when, relations)
+    {
+        return Err(refused);
+    }
     for (set, members, into) in [
         ("assert", &core.assert, &mut primitive.assert),
         ("retract", &core.retract, &mut primitive.retract),
     ] {
         for (at, member) in members.iter().enumerate() {
             if let Some(fact) = primitive_fact(member)? {
-                if role == Role::Write && fact.layer == Syntax::Blank {
+                if matches!(role, Role::Write | Role::Retract) && fact.layer == Syntax::Blank {
                     return Err((
                         member.written(&[Segment::Operator]),
                         Error::Unplaced(member.form.to_string()),
@@ -237,6 +246,10 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
                     )),
                 ));
             }
+            let role = match (role, set) {
+                (Role::Write, "retract") => Role::Retract,
+                (role, _) => role,
+            };
             let (fact, mut used) = fact(member, relations, role)?;
             placed(&fact, member)?;
             used.produced = (set.into(), at);
@@ -336,7 +349,7 @@ fn mistyped(asserted: &[Member], when: &[Premise], relations: &Relations) -> Opt
         };
         let Some(claim) = relation
             .as_label()
-            .and_then(|name| relations.fitting(name, subject, &value).ok())
+            .and_then(|name| relations.fitting(name, subject, &value, false).ok())
         else {
             continue;
         };
@@ -354,6 +367,89 @@ fn mistyped(asserted: &[Member], when: &[Premise], relations: &Relations) -> Opt
                     })),
                 ));
             }
+        }
+    }
+    None
+}
+
+/// The first write of `asserted` whose value, or a member of its record,
+/// is a variable its claim types with a listing, `[:low :mid :high]`, and
+/// which the premises `when` read only as a type wider than that
+/// listing, an `entity` field of a command: a case the listing does not
+/// list, `:huge`, would be stored under the listed type, which no write
+/// of a constant may do ([`Error::Unlisted`]). A variable a premise reads
+/// through a listing within the claim's is bound to a listed case; one
+/// no fact premise reads, bound by a formula or an equality, is not known
+/// here and refuses nothing.
+fn unlisted(asserted: &[Member], when: &[Premise], relations: &Relations) -> Option<Refusal> {
+    // Each variable a value of `kind` holds in `value`, with that kind.
+    fn kinds<'a>(value: &'a Syntax, kind: &'a Type, found: &mut Vec<(String, &'a Type)>) {
+        let value = option(value).unwrap_or(value);
+        let value = typed(value).map_or(value, |(_, inner)| inner);
+        match (value, kind) {
+            (Syntax::Variable(name), kind) => found.push((name.clone(), kind)),
+            (Syntax::Map(entries), Type::Record(members)) => {
+                for (key, member_value) in entries {
+                    if let Some((_, field)) =
+                        member(key).and_then(|name| members.iter().find(|(known, _)| known == name))
+                    {
+                        kinds(member_value, &field.kind, found);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // What the premises read each variable as, by the claims of the
+    // attribute each reads.
+    let mut read: Vec<(String, Type)> = Vec::new();
+    for premise in when {
+        let Premise::Fact(fact) = premise else {
+            continue;
+        };
+        let super::primitive::The::Attribute(attribute) = &fact.the else {
+            continue;
+        };
+        for claim in relations.kept_under(attribute) {
+            let mut found = Vec::new();
+            kinds(&fact.is, &claim.value, &mut found);
+            read.extend(found.into_iter().map(|(name, kind)| (name, kind.clone())));
+        }
+    }
+    for member in asserted {
+        let Some((Some(subject), relation, value)) = fact_parts(&member.form) else {
+            continue;
+        };
+        let Some(claim) = relation
+            .as_label()
+            .and_then(|name| relations.fitting(name, subject, &value, false).ok())
+        else {
+            continue;
+        };
+        let mut written = Vec::new();
+        kinds(&value, &claim.value, &mut written);
+        for (variable, kind) in written {
+            let Type::Enum(listing) = kind else {
+                continue;
+            };
+            let reads: Vec<&Type> = read
+                .iter()
+                .filter(|(name, _)| *name == variable)
+                .map(|(_, kind)| kind)
+                .collect();
+            let listed = |kind: &Type| matches!(kind, Type::Enum(cases) if cases.iter().all(|case| listing.contains(case)));
+            if reads.is_empty() || reads.iter().any(|kind| listed(kind)) {
+                continue;
+            }
+            return Some((
+                member.written(&[]),
+                Error::Unlisted(Box::new(crate::Unlisted {
+                    write: member.form.to_string(),
+                    variable: format!("?{variable}"),
+                    listing: kind.form().to_string(),
+                    bound: reads[0].form().to_string(),
+                })),
+            ));
         }
     }
     None
@@ -570,7 +666,7 @@ fn derivation(
     }
     let payload = &entries[payload_at].1;
     let claim = relations
-        .fitting(short, output, payload)
+        .fitting(short, output, payload, false)
         .map_err(|(_, error)| (member.written(&[]), error))?;
     let used = Use {
         name: keyword(short),
@@ -737,7 +833,7 @@ fn resolved(
         ));
     }
     let claim = relations
-        .fitting(name, subject, value)
+        .fitting(name, subject, value, role == Role::Retract)
         .map_err(|(part, error)| {
             let inside = match part {
                 Some(_) => value_at.clone(),
@@ -767,7 +863,7 @@ fn resolved(
     } else {
         match (&claim.layer, role) {
             (Some(layer), _) => keyword(layer),
-            (None, Role::Write) => keyword(crate::primitive::MEMORY),
+            (None, Role::Write | Role::Retract) => keyword(crate::primitive::MEMORY),
             (None, _) => Syntax::Blank,
         }
     };
@@ -1016,7 +1112,7 @@ fn claimed(written: &[Member], relations: &Relations) -> Vec<(String, Type, bool
         };
         let Some(claim) = relation
             .as_label()
-            .and_then(|name| relations.fitting(name, subject, &value).ok())
+            .and_then(|name| relations.fitting(name, subject, &value, false).ok())
         else {
             continue;
         };

@@ -1055,26 +1055,9 @@ fn writes_reserved(form: &Syntax) -> Option<Result<Error, Error>> {
 }
 
 /// Whether Dialog-DB refuses to commit a write of `attribute` from an
-/// application: one under `dialog.`, but for the facts of rules,
-/// concepts, layers, commands and providers and a branch's revision and
-/// tree. A copy of the check in dialog-corpus's `tree.rs`, which has no
-/// predicate of its own to call;
-/// `it_refuses_the_writes_into_dialog_that_dialog_db_refuses`
-/// (`tests/notation.rs`) commits each on a real branch and fails when
-/// the two part.
+/// application: the engine's own predicate, so the two cannot part.
 fn writes_into_dialog(attribute: &str) -> bool {
-    attribute.starts_with("dialog.")
-        && ![
-            "dialog.rule/",
-            "dialog.concept/",
-            "dialog.layer/",
-            "dialog.command/",
-            "dialog.provider/",
-        ]
-        .iter()
-        .any(|allowed| attribute.starts_with(allowed))
-        && attribute != "dialog.branch/revision"
-        && attribute != "dialog.branch/tree"
+    dialog_corpus::tree::reserved(attribute)
 }
 
 /// [`compile`], with no check of what `form` names and its refusals as

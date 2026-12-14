@@ -321,7 +321,7 @@ impl Type {
                     (Type::Word(word), Value::Bytes(_)) => word == "bytes",
                     _ => false,
                 };
-                (!fits).then(|| format!("{value} is no {}", kind.form()))
+                (!fits).then(|| format!("`{value}` is no {}", kind.form()))
             }
             _ => None,
         }
@@ -708,6 +708,16 @@ impl Claim {
                         let attribute = said
                             .as_label()
                             .filter(|attribute| attribute_shape(attribute));
+                        // Dialog-DB's own reason for a name it cannot
+                        // keep, asked of its own validation: the check
+                        // keeps no copy of the rules.
+                        if let Some(Err(invalid)) = said
+                            .as_label()
+                            .filter(|label| label.contains('/'))
+                            .map(dialog_query::attribute::Relation::validate)
+                        {
+                            return Err((path(at), Error::InvalidRelation(invalid.to_string())));
+                        }
                         let Some(attribute) = attribute else {
                             return Err(refused(
                                 path(at),
@@ -1032,6 +1042,16 @@ impl Relations {
         })
     }
 
+    /// The claims that keep their facts under `attribute`, every short
+    /// name's.
+    pub(crate) fn kept_under(&self, attribute: &str) -> Vec<&Claim> {
+        self.claims
+            .values()
+            .flatten()
+            .filter(|claim| claim.the == attribute)
+            .collect()
+    }
+
     /// The claims of the short name `name`, every signature.
     pub fn claims(&self, name: &str) -> &[Claim] {
         self.claims.get(name).map(Vec::as_slice).unwrap_or_default()
@@ -1070,11 +1090,18 @@ impl Relations {
     /// why; one of several, by naming them all. A use that fits more
     /// than one is refused, naming those it fits. The refusal says which
     /// part it is about: `Some(2)` the value, `None` the relation.
+    ///
+    /// A retraction, `retracts`, of a value the one claim of `name` does
+    /// not type is that claim's: what is stored is taken back whatever the
+    /// claim says of it now, since it may be what was written before the
+    /// claim said otherwise, or what a peer wrote (data never breaks a
+    /// working system).
     pub fn fitting(
         &self,
         name: &str,
         subject: &Syntax,
         value: &Syntax,
+        retracts: bool,
     ) -> Result<&Claim, (Option<usize>, Error)> {
         let claims: Vec<&Claim> = self.claims(name).iter().collect();
         if claims.is_empty() {
@@ -1089,6 +1116,7 @@ impl Relations {
             .collect();
         match (fits.as_slice(), claims.as_slice()) {
             ([one], _) => Ok(one),
+            ([], [only]) if retracts => Ok(only),
             ([], [only]) => {
                 let why = misfit(only).unwrap_or_default();
                 Err((Some(2), Error::Refused(format!("{written} {why}"))))

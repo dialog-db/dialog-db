@@ -341,6 +341,9 @@ fn word(error: &Error) -> &'static str {
         Error::Handler(..) => "handler",
         Error::Unbuilt(..) => "unbuilt",
         Error::Inert(_) => "inert",
+        Error::DialogOwned(_) => "dialog-owned",
+        Error::InvalidRelation(_) => "invalid-relation",
+        Error::Unlisted(_) => "unlisted",
     }
 }
 
