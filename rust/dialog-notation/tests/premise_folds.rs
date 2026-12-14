@@ -1099,7 +1099,8 @@ fn it_refuses_each_fold_it_cannot_make_and_stages_nothing() -> Result<()> {
 (claim (:nb/name text) :app.nb/name)
 (claim (:nb/block* {{text entity}}) :app.nb.block)"
     );
-    let cases: [(&str, fn(&Error) -> bool); 4] = [
+    type Expected = fn(&Error) -> bool;
+    let cases: [(&str, Expected); 4] = [
         (
             "(select (?b :board/name ?m) (?b :board/score* (count ?n) :in ?l))",
             |error| matches!(error, Error::Unsupported(message) if message.contains("in the layer ?l")),
