@@ -33,8 +33,9 @@ polled inside 16 others is polled from the top of the outermost read's
 poll instead, so a chain of two hundred concepts each reading the next
 answers through a select, a view and a peer's sync, on a bounded stack.
 A read handed over that way wakes the task that polled it when it
-yields, so it answers beneath a combinator that polls only the children
-it was woken for. Were a cycle ever missed by the analysis, the read
+yields, and when the outermost read's poll ends without polling it, so
+it answers beneath a combinator that polls only the children it was
+woken for. Were a cycle ever missed by the analysis, the read
 that finds its deriving read's concept on its own derivation path fails
 with `EvaluationError::ReadsItself`, naming the cycle; a read feeding
 another its input is not on that path, so a concept read by every link
@@ -59,7 +60,31 @@ What this changes for you:
   answered under `dialog.rule/quarantined` and `dialog.rule/error`, from
   the first read that meets the cycle until a rule fact changes. A read
   that had already yielded rows when it met the cycle ends with
-  `EvaluationError::ReadsItself`; the next read answers without the rule.
+  `EvaluationError::ReadsItself` after them, its report empty, and the
+  next read answers each row once without the rule. Which rule is set
+  aside depends on the cycle the read meets, not on where the read
+  entered it, so replicas holding the same rules set aside the same
+  rules whatever order they read in. Two rules committed concurrently on
+  two replicas are equally new: the hash of the version carrying each
+  breaks the tie, alike on every replica.
+- What is set aside for a cycle the analysis missed is kept in memory
+  only: each process holding the branch, and each replica, learns it
+  again from the first read that meets the cycle.
+- A commit no longer fails when what it evaluates goes round such a
+  cycle: an inductive rule's body (in full, seeded by the commit's
+  writes, or a command premise asked alone) and the read a write under
+  cardinality one makes to succeed a derived value. The rule is set aside
+  and reported as a read reports it, and the commit lands with its own
+  facts and what its rules derive without it. Before, the commit failed
+  with `CommitError::Induction` or `CommitError::Succession` naming the
+  cycle.
+- `dialog_query`'s `it_reads_a_deep_chain_reading_each_concept_a_few_times`
+  was rebuilt: it nested a concept's read inside its own read as a
+  derivation, and that is now the definition of a cycle, which fails with
+  `EvaluationError::ReadsItself`. It now reads each concept a few times
+  as input, which is no cycle.
+- The `helpers` feature's `hide_from_analysis` takes the branch to hide
+  the relation on, and hides it on that branch only.
 - An evaluation environment (`dialog_query::Scope`) provides the new
   `dialog_query::source::SetAside`, which an environment whose analysis
   sees every rule answers with `false`.

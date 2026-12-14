@@ -962,33 +962,17 @@ where
         .await
 }
 
-/// The relations whose rules the program analysis is not shown, by the
-/// `on:` entity it names a relation by: see [`hide_from_analysis`].
-static UNSEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-/// Whether any relation is hidden, so the analysis of a test hiding none
-/// takes no lock.
-static HIDING: AtomicBool = AtomicBool::new(false);
-
-/// Hide the rules deriving `relation` (`domain/name`) from the program
-/// analysis, in every branch of this process, as the analysis would not
-/// see a cycle a peer's rules close through an edge it does not model.
-/// Evaluation still follows them: a read going round the cycle meets
-/// what the analysis missed. A test hides a relation of its own, which no
-/// other test reads.
-pub fn hide_from_analysis(relation: &str) {
-    UNSEEN.lock().push(format!("on:{relation}"));
-    HIDING.store(true, Ordering::Release);
-}
-
-/// Whether the rules of the relation `node` names are hidden from the
-/// analysis ([`hide_from_analysis`]).
-pub(crate) fn unseen(node: &dialog_corpus::Entity) -> bool {
-    if !HIDING.load(Ordering::Acquire) {
-        return false;
-    }
-    let node = node.to_string();
-    UNSEEN.lock().contains(&node)
+/// Hide the rules deriving `relation` (`domain/name`) from `branch`'s
+/// program analysis, as the analysis would not see a cycle a peer's rules
+/// close through an edge it does not model. Evaluation still follows
+/// them: a read going round the cycle meets what the analysis missed.
+/// Only `branch` is affected, for as long as it is held, so no other
+/// test's branch is.
+pub fn hide_from_analysis(branch: &crate::Branch, relation: &str) {
+    let node: dialog_corpus::Entity = format!("on:{relation}")
+        .parse()
+        .expect("a relation names an `on:` entity");
+    branch.rule_cache().hide(node);
 }
 
 #[cfg(test)]

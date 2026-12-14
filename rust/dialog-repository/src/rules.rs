@@ -568,7 +568,18 @@ struct RuleCacheInner {
     /// rule facts: learned as reads meet such cycles, kept for the newest
     /// few keys, and gone with them, so a cycle a rule's retraction
     /// opens is not held against the rules that remain.
+    ///
+    /// Kept in memory only: nothing about it is written, so each process
+    /// holding the branch, and each replica, learns it again on its first
+    /// read that meets the cycle, and reports it from then on.
     learned: Vec<(RuleKey, Vec<Quarantine>)>,
+    /// The relations, by their `on:` entities, whose rules this branch's
+    /// program analysis is not shown: a test's stand-in for a cycle the
+    /// analysis does not see (see [`hide_from_analysis`]).
+    ///
+    /// [`hide_from_analysis`]: crate::helpers::hide_from_analysis
+    #[cfg(any(test, feature = "helpers"))]
+    hidden: Vec<Entity>,
     /// The relations some rule derives over layers holding these rule
     /// facts, kept beside the rule sets assembled over them and keyed
     /// alike, so it stands exactly as long as they do: a write of a rule
@@ -851,6 +862,24 @@ impl RuleCache {
             .find(|(at, _)| at == key)
             .map(|(_, learned)| learned.clone())
             .unwrap_or_default()
+    }
+
+    /// Hide the rules deriving the relation `node` names from this
+    /// branch's program analysis (see [`hidden`](Self::hidden)).
+    #[cfg(any(test, feature = "helpers"))]
+    pub(crate) fn hide(&self, node: Entity) {
+        let mut inner = self.inner.write();
+        inner.hidden.push(node);
+        inner.bundles.clear();
+        inner.quarantined = None;
+    }
+
+    /// The relations whose rules are hidden from this branch's program
+    /// analysis, by their `on:` entities: empty, and no allocation, where
+    /// none is.
+    #[cfg(any(test, feature = "helpers"))]
+    pub(crate) fn hidden(&self) -> Vec<Entity> {
+        self.inner.read().hidden.clone()
     }
 
     /// Whether any rule was set aside so, over any layers.

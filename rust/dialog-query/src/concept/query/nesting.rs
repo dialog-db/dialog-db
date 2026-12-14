@@ -81,7 +81,7 @@ fn named(identity: &Identity) -> Option<&Entity> {
 /// that moved anything.
 trait Advance {
     fn advance(self: Pin<&mut Self>, cx: &mut Context<'_>) -> bool;
-    /// Let go by the driver without being advanced.
+    /// Let go by the driver without being advanced, its reader woken.
     fn let_go(self: Pin<&mut Self>);
 }
 
@@ -357,11 +357,20 @@ where
         }
     }
 
+    /// The read's reader is woken: it polled the read and was told to
+    /// wait for the driver, which ended its poll without advancing it.
+    /// A reader that polls only the children woken (a join, a select of
+    /// several) would otherwise never poll it again, and the read would
+    /// never hand itself over again. Polled again, it hands itself over
+    /// with the waker of that poll.
     fn let_go(self: Pin<&mut Self>) {
         // Safety: nothing is moved out of the pinned read.
         let this = unsafe { self.get_unchecked_mut() };
         if let Some(handed) = this.handed.as_mut() {
             handed.waiting = false;
+            if let Some(waker) = handed.waker.take() {
+                waker.wake();
+            }
         }
     }
 }
@@ -589,6 +598,59 @@ mod tests {
         Err(format!("still pending after {limit} polls"))
     }
 
+    /// Every item of `rows`, polled as a task polls it; an error where an
+    /// item failed, where it is pending with no wake registered, or where
+    /// it is still pending after `limit` polls.
+    fn all(mut rows: BoxStream<'static, Item>, limit: usize) -> Result<usize, String> {
+        let count = Arc::new(Count(AtomicUsize::new(0)));
+        let waker = waker(count.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut items = 0;
+        for polls in 1..=limit {
+            match rows.as_mut().poll_next(&mut cx) {
+                Poll::Ready(Some(item)) => {
+                    item.map_err(|error| format!("{error:?}"))?;
+                    items += 1;
+                }
+                Poll::Ready(None) => return Ok(items),
+                Poll::Pending => {
+                    if count.0.swap(0, Ordering::SeqCst) == 0 {
+                        return Err(format!(
+                            "pending after {polls} polls and {items} items with nothing to wake it"
+                        ));
+                    }
+                }
+            }
+        }
+        Err(format!("still pending after {limit} polls"))
+    }
+
+    /// A join of `width` reads, each twenty deep, polled through
+    /// `try_join_all`, which past thirty polls only the children it is
+    /// woken for; one row once every read answered.
+    fn wide_join(width: usize, seed: &mut usize) -> BoxStream<'static, Item> {
+        let children: Vec<BoxStream<'static, Item>> = (0..width)
+            .map(|_| {
+                let concepts = (0..20)
+                    .map(|_| {
+                        *seed += 1;
+                        concept(*seed)
+                    })
+                    .collect();
+                path(concepts, one())
+            })
+            .collect();
+        Box::pin(stream::once(async move {
+            try_join_all(
+                children
+                    .into_iter()
+                    .map(|mut child| async move { child.next().await.expect("a row") }),
+            )
+            .await?;
+            Ok(Match::new())
+        }))
+    }
+
     /// A chain of reads far deeper than a stack holds answers.
     #[dialog_common::test]
     async fn it_reads_a_chain_of_any_depth() {
@@ -699,6 +761,53 @@ mod tests {
                 "a join of {width} answered after {polls} polls"
             );
         }
+    }
+
+    /// Reads handed over beneath a join of woken children, beside a
+    /// branch of a `select` that yields in the same poll, answer: the
+    /// driver returns that row and lets the handed reads go, and a read
+    /// let go wakes the child that polled it, so the join polls it again.
+    #[dialog_common::test]
+    fn it_answers_a_read_let_go_beneath_a_select() {
+        for width in [30usize, 31, 64] {
+            let mut seed = 0;
+            let selected: BoxStream<'static, Item> =
+                Box::pin(stream::select(wide_join(width, &mut seed), one()));
+            let top = path(
+                (0..4)
+                    .map(|k| concept(1_000_000 + width * 10 + k))
+                    .collect(),
+                selected,
+            );
+            let items =
+                all(top, 10_000).unwrap_or_else(|error| panic!("a join of {width}: {error}"));
+            assert_eq!(items, 2, "a join of {width}");
+        }
+    }
+
+    /// The same beneath `stream_select!`, which the disjunction and a
+    /// concept read's merge of its folds and its plan poll through.
+    #[dialog_common::test]
+    fn it_answers_a_read_let_go_beneath_stream_select() {
+        let mut seed = 5_000;
+        let joined = wide_join(31, &mut seed);
+        let selected: BoxStream<'static, Item> =
+            Box::pin(crate::stream::stream_select!(joined, one()));
+        let top = path((0..4).map(|k| concept(2_000_000 + k)).collect(), selected);
+        assert_eq!(all(top, 10_000), Ok(2));
+    }
+
+    /// A read of a concept derived directly inside a read of the same
+    /// concept is a cycle, deep enough to be checked: the inner read is
+    /// derived in the outer one's body, as a rule reading its own
+    /// conclusion is.
+    #[dialog_common::test]
+    fn it_fails_a_read_derived_inside_a_read_of_its_own_concept() {
+        let own = concept(9_000);
+        let mut reads = concepts(50);
+        reads.extend([own.clone(), own, concept(9_001)]);
+        let error = all(path(reads, one()), 10_000).expect_err("a cycle");
+        assert!(error.contains("ReadsItself"), "{error}");
     }
 
     /// A read handed over that waits on something wakes when that does,

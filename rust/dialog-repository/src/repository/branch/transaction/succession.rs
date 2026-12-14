@@ -510,19 +510,30 @@ async fn derived_candidates(
     if rules.installed().is_empty() {
         return Ok(Vec::new());
     }
-    let mut terms = Parameters::new();
-    terms.insert("this".to_string(), Term::<Any>::constant(of.clone()));
-    terms.insert(
-        ConceptDescriptor::VALUE.to_string(),
-        Term::<Any>::var(ConceptDescriptor::VALUE),
-    );
-    let rows: Vec<Match> = Box::pin(
+    let query = |predicate| {
+        let mut terms = Parameters::new();
+        terms.insert("this".to_string(), Term::<Any>::constant(of.clone()));
+        terms.insert(
+            ConceptDescriptor::VALUE.to_string(),
+            Term::<Any>::var(ConceptDescriptor::VALUE),
+        );
         ConceptQuery { terms, predicate }
-            .evaluate(Match::new().seed(), view)
-            .try_vec(),
-    )
-    .await
-    .map_err(|error| failed(&error))?;
+    };
+    let mut predicate = Some(predicate);
+    let rows: Vec<Match> = view
+        .setting_aside(|| {
+            // The first run takes the predicate made above; a run again,
+            // once a rule of a cycle the read went round is set aside,
+            // makes it afresh.
+            let predicate = predicate.take().unwrap_or_else(|| relation_predicate(the));
+            Box::pin(
+                query(predicate)
+                    .evaluate(Match::new().seed(), view)
+                    .try_vec(),
+            )
+        })
+        .await
+        .map_err(|error| failed(&error))?;
     Ok(rows
         .into_iter()
         .filter_map(|row| match row.get(ConceptDescriptor::VALUE) {

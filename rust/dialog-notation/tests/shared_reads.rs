@@ -197,3 +197,265 @@ async fn a_wide_merge_of_reads_through_a_chain_answers() -> Result<()> {
     }
     Ok(())
 }
+
+/// The concepts of a chain `depth` long whose `c0` reads `first`, each
+/// `cN` reading `c(N-1)`, with `extra` added to every link's body.
+fn links(depth: usize, first: &str, extra: &str) -> String {
+    let mut text = String::new();
+    for at in 0..depth {
+        let previous = match at {
+            0 => first.to_string(),
+            _ => format!("(?x :chain/c{}* {{:v ?v}})", at - 1),
+        };
+        text.push_str(&format!(
+            "(concept (?x :chain/c{at}* {{:v ?v}}) {previous} {extra})\n"
+        ));
+    }
+    text
+}
+
+/// The one row the end of a chain `depth` long answers for `node:a`.
+fn one(depth: usize, value: &str) -> Vec<String> {
+    vec![format!(
+        "(concept.chain node:a c{}: {{:v {value}}})",
+        depth - 1
+    )]
+}
+
+/// A recursive concept, sent to its fixpoint, read at the bottom of a
+/// chain shallower and deeper than a read starts checking for a cycle
+/// from, answers the reach the fixpoint derives.
+#[dialog_common::test]
+async fn a_recursive_concept_under_a_deep_chain_answers() -> Result<()> {
+    let graph = r#"
+(claim (:g/edge* entity) :xyz.g/edge)
+(claim (:g/reach* {:to entity}) :xyz.g/reach)
+(assert (node:a :g/edge* node:b))
+(assert (node:b :g/edge* node:c))
+(concept (?x :g/reach* {:to ?y}) (?x :g/edge* ?y))
+(concept (?x :g/reach* {:to ?z}) (?x :g/reach* {:to ?y}) (?y :g/edge* ?z))
+"#;
+    for depth in [10usize, 60] {
+        let end = depth - 1;
+        assert_eq!(
+            answers(
+                &[
+                    BASE.to_string(),
+                    graph.to_string(),
+                    links(depth, "(?x :g/reach* {:to ?v})", "")
+                ],
+                &format!("(select (?x :chain/c{end}* {{:v ?v}}))"),
+            )
+            .await?,
+            vec![
+                format!("(concept.chain node:a c{end}: {{:v node:b}})"),
+                format!("(concept.chain node:a c{end}: {{:v node:c}})"),
+                format!("(concept.chain node:b c{end}: {{:v node:c}})"),
+            ],
+            "a chain {depth} deep"
+        );
+    }
+    Ok(())
+}
+
+/// Every link of a chain negating a read of one derived concept answers:
+/// the concept is read at every link, beneath reads of other concepts.
+#[dialog_common::test]
+async fn a_chain_negating_one_concept_at_every_link_answers() -> Result<()> {
+    let flag = r#"(claim (:chain/flag* text) :xyz.chain/flag)
+(deduce (?x :chain/flag* "f") (?x :chain/tag* {:t "nope"}))"#;
+    for depth in [10usize, 60] {
+        assert_eq!(
+            answers(
+                &[
+                    BASE.to_string(),
+                    flag.to_string(),
+                    links(depth, "(?x :chain/base ?v)", "(unless (?x :chain/flag* _))"),
+                ],
+                &format!("(select (?x :chain/c{}* {{:v ?v}}))", depth - 1),
+            )
+            .await?,
+            one(depth, "\"one\""),
+            "a chain {depth} deep"
+        );
+    }
+    Ok(())
+}
+
+/// Diamonds beneath a deep chain answer: each `dN` reads `lN` and `rN`,
+/// both reading `d(N-1)`, so every `d` is read twice along a descent.
+#[dialog_common::test]
+async fn diamonds_under_a_deep_chain_answer() -> Result<()> {
+    let mut text = String::new();
+    for at in 0..6 {
+        let previous = match at {
+            0 => "(?x :chain/base ?v)".to_string(),
+            _ => format!("(?x :chain/d{}* {{:v ?v}})", at - 1),
+        };
+        text.push_str(&format!(
+            "(concept (?x :chain/l{at}* {{:v ?v}}) {previous})\n(concept (?x :chain/r{at}* {{:v ?v}}) {previous})\n(concept (?x :chain/d{at}* {{:v ?v}}) (?x :chain/l{at}* {{:v ?v}}) (?x :chain/r{at}* {{:v ?v}}))\n"
+        ));
+    }
+    text.push_str(&links(60, "(?x :chain/d5* {:v ?v})", ""));
+    assert_eq!(
+        answers(
+            &[BASE.to_string(), text],
+            "(select (?x :chain/c59* {:v ?v}))"
+        )
+        .await?,
+        one(60, "\"one\"")
+    );
+    Ok(())
+}
+
+/// A keyed collection, with a rule concluding into it, read at every
+/// link of a deep chain answers.
+#[dialog_common::test]
+async fn a_keyed_read_at_every_link_of_a_deep_chain_answers() -> Result<()> {
+    let keyed = r#"
+(claim (:list/item* {text entity}) :xyz.list.item)
+(claim (:todo/title text) :xyz.todo/title)
+(assert (todo:a :todo/title "a"))
+(deduce (list:todos :list/item* {?title ?t}) (?t :todo/title ?title))
+(concept (?l :list/keyed* {:key ?k :member ?r}) (?l :list/item* {?k ?r}))
+"#;
+    let mut text = String::new();
+    for at in 0..60 {
+        let previous = match at {
+            0 => "(?x :list/keyed* {:key ?v :member _})".to_string(),
+            _ => format!(
+                "(?x :chain/c{}* {{:v ?v}}) (?x :list/keyed* {{:key _ :member _}})",
+                at - 1
+            ),
+        };
+        text.push_str(&format!(
+            "(concept (?x :chain/c{at}* {{:v ?v}}) {previous})\n"
+        ));
+    }
+    assert_eq!(
+        answers(
+            &[keyed.to_string(), text],
+            "(select (?x :chain/c59* {:v ?v}))"
+        )
+        .await?,
+        vec!["(concept.chain list:todos c59: {:v \"a\"})".to_string()]
+    );
+    Ok(())
+}
+
+/// One concept with two definitions, polled together: a merge of 31
+/// derived attributes each read through a chain twenty deep, and a
+/// definition answering at once for every entity. The shallow definition
+/// answers while reads of the deep one wait for the outermost read,
+/// whose poll ends without polling them; they are woken, polled again,
+/// and the merge answers too. Each variant adds a relation, so each
+/// program is told apart.
+#[dialog_common::test]
+async fn a_shallow_definition_beside_a_wide_deep_merge_answers() -> Result<()> {
+    let base = r#"
+(claim (:chain/base text) :xyz.chain/base)
+(assert (node:a :chain/base "one"))
+(assert (node:b :chain/base "two"))
+(assert (node:c :chain/base "three"))
+(assert (node:d :chain/base "four"))
+"#;
+    let width = 31usize;
+    for variant in 0..4usize {
+        let mut text = links(20, "(?x :chain/base ?v)", "");
+        text.push_str(&format!(
+            "(claim (:chain/k{variant} text) :xyz.chain/k{variant})\n"
+        ));
+        for node in ["a", "b", "c", "d"] {
+            text.push_str(&format!("(assert (node:{node} :chain/k{variant} \"k\"))\n"));
+        }
+        let mut fields = Vec::new();
+        let mut reads = Vec::new();
+        for k in 0..width {
+            text.push_str(&format!(
+                "(claim (:chain/f{k}* text) :xyz.chain/f{k})\n(deduce (?x :chain/f{k}* ?v) (?x :chain/c19* {{:v ?v}}))\n"
+            ));
+            fields.push(format!(":f{k}"));
+            reads.push(format!("(?x :chain/f{k}* ?v{k})"));
+        }
+        text.push_str(&format!(
+            "(claim (:chain/big* {{{}}}) :xyz.chain/big)\n(concept (?x :chain/big* {{{}}}) {})\n(concept (?x :chain/big* {{{}}}) (?x :chain/base ?v) (?x :chain/k{variant} _))\n",
+            fields.iter().map(|f| format!("{f} text")).collect::<Vec<_>>().join(" "),
+            fields
+                .iter()
+                .enumerate()
+                .map(|(k, f)| format!("{f} ?v{k}"))
+                .collect::<Vec<_>>()
+                .join(" "),
+            reads.join(" "),
+            fields.iter().map(|f| format!("{f} ?v")).collect::<Vec<_>>().join(" "),
+        ));
+        let rows = answers(
+            &[base.to_string(), text],
+            "(select (?x :chain/big* {:f0 ?v}))",
+        )
+        .await?;
+        let found = [
+            ("node:a", "one"),
+            ("node:b", "two"),
+            ("node:c", "three"),
+            ("node:d", "four"),
+        ]
+        .into_iter()
+        .filter(|(node, value)| {
+            rows.iter().any(|row| {
+                row.contains(&format!("{node} big:")) && row.contains(&format!(":f0 \"{value}\""))
+            })
+        })
+        .count();
+        assert_eq!(rows.len(), 4, "variant {variant}: {rows:?}");
+        assert_eq!(found, 4, "variant {variant}: each node its value: {rows:?}");
+    }
+    Ok(())
+}
+
+/// A claimed relation whose concept reads a derived concept (`tag2*`
+/// reads `d*`), or a concept doing so without a claim (`tag3*` reads
+/// `e*`), read at every link of a chain, before or after the link it
+/// follows, answers: something is derived beneath the relation's read at
+/// every link.
+#[dialog_common::test]
+async fn a_relation_whose_rule_reads_a_derived_concept_at_every_link_answers() -> Result<()> {
+    let defs = r#"
+(claim (:chain/base text) :xyz.chain/base)
+(assert (node:a :chain/base "one"))
+(claim (:chain/d* {:v text}) :xyz.chain/d)
+(concept (?x :chain/d* {:v ?v}) (?x :chain/base ?v))
+(claim (:chain/tag2* {:t text}) :xyz.chain/tag2)
+(concept (?x :chain/tag2* {:t ?t}) (?x :chain/d* {:v ?t}))
+(concept (?x :chain/e* {:v ?v}) (?x :chain/base ?v))
+(concept (?x :chain/tag3* {:t ?t}) (?x :chain/e* {:v ?t}))
+"#;
+    for depth in [5usize, 60] {
+        for shared in ["(?x :chain/tag2* {:t _})", "(?x :chain/tag3* {:t _})"] {
+            for first in [false, true] {
+                let mut text = String::new();
+                for at in 0..depth {
+                    let previous = match at {
+                        0 => "(?x :chain/base ?v)".to_string(),
+                        _ => format!("(?x :chain/c{}* {{:v ?v}})", at - 1),
+                    };
+                    let body = match first {
+                        true => format!("{shared} {previous}"),
+                        false => format!("{previous} {shared}"),
+                    };
+                    text.push_str(&format!("(concept (?x :chain/c{at}* {{:v ?v}}) {body})\n"));
+                }
+                assert_eq!(
+                    answers(
+                        &[defs.to_string(), text],
+                        &format!("(select (?x :chain/c{}* {{:v ?v}}))", depth - 1),
+                    )
+                    .await?,
+                    one(depth, "\"one\""),
+                    "{depth} deep, {shared}, first {first}"
+                );
+            }
+        }
+    }
+    Ok(())
+}

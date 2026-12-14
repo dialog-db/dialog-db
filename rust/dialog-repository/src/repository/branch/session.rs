@@ -2612,6 +2612,40 @@ impl Provider<SetAside> for QueryEnv<'_> {
     }
 }
 
+impl QueryEnv<'_> {
+    /// What `evaluate` finds over this view, where a read in it went round
+    /// a cycle the program analysis did not see: a rule of the cycle set
+    /// aside ([`SetAside`]) and `evaluate` run again without it, until it
+    /// meets no cycle. What a commit evaluates over its rounds (a rule's
+    /// body, a read a write succeeds) goes through here, as a query's
+    /// select does through its application, so a cycle a peer's rules
+    /// close stops no commit: the rule is set aside and reported as a
+    /// read reports it. Each run again has set one more rule aside, so it
+    /// ends; a cycle no rule can be set aside of fails as it was met.
+    ///
+    /// `evaluate` collects what it reads before it returns, so a run that
+    /// met the cycle leaves nothing behind it.
+    pub(crate) async fn setting_aside<T, F, Fut>(
+        &self,
+        mut evaluate: F,
+    ) -> Result<T, EvaluationError>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<T, EvaluationError>>,
+    {
+        loop {
+            match evaluate().await {
+                Err(EvaluationError::ReadsItself { concept, cycle }) => {
+                    if !Provider::<SetAside>::execute(self, cycle.clone()).await? {
+                        return Err(EvaluationError::ReadsItself { concept, cycle });
+                    }
+                }
+                evaluated => return evaluated,
+            }
+        }
+    }
+}
+
 #[dialog_capability::provider]
 impl Provider<DerivesRelation> for QueryEnv<'_> {
     /// Whether some rule on any layer derives `input`, answered from the
@@ -3671,11 +3705,15 @@ impl<'a> QueryEnv<'a> {
         // cycle the analysis cannot see would be, to check what a read
         // going round it does.
         #[cfg(any(test, feature = "helpers"))]
+        if let Some(cache) = self
+            .sources
+            .first()
+            .map(|source| source.as_view().rule_cache())
         {
-            use crate::helpers::unseen;
+            let hidden = cache.hidden();
             for (entity, _, bundle) in entries.iter_mut() {
-                if unseen(entity) {
-                    let hidden: Vec<Quarantine> = bundle
+                if hidden.contains(entity) {
+                    let unseen: Vec<Quarantine> = bundle
                         .installed()
                         .iter()
                         .filter_map(DeductiveRule::compiled_identity)
@@ -3686,7 +3724,7 @@ impl<'a> QueryEnv<'a> {
                             tested: None,
                         })
                         .collect();
-                    *bundle = bundle.clone().without(&hidden);
+                    *bundle = bundle.clone().without(&unseen);
                 }
             }
         }
