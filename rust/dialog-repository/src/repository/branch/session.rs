@@ -20,7 +20,6 @@ use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
 use dialog_effects::archive::{ArchiveError, Get, Put};
 use dialog_effects::authority::{Identify, Operator, OperatorExt as _};
 use dialog_effects::memory::Resolve;
-use dialog_query::DeductiveRule;
 use dialog_query::attribute::The;
 use dialog_query::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use dialog_query::concept::query::fixpoint::Continuation;
@@ -31,6 +30,7 @@ use dialog_query::recall::{BodyMemo, Memo};
 use dialog_query::rule::statement::{Reach, on_entity};
 use dialog_query::session::{ProgramAnalysis, Quarantine};
 use dialog_query::source::{DerivesRelation, SelectRules};
+use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
 use futures_util::future::try_join_all;
@@ -2610,7 +2610,17 @@ impl Provider<DerivesRelation> for QueryEnv<'_> {
         };
         if let Some(demand) = &self.demand {
             let manifest = &self.format().await?.manifest;
-            for on in input.probes() {
+            // The relation's own key, and the key of the collection it is
+            // an entry of, so a rule installed later for either wakes the
+            // read; a domain half has its key alone.
+            let (own, cover) = match &input {
+                Reach::Relation(_) => (
+                    input.on_entity(),
+                    input.half().and_then(|half| half.on_entity()),
+                ),
+                Reach::Domain { .. } => (input.on_entity(), None),
+            };
+            for on in own.into_iter().chain(cover) {
                 demand.record_rules(&derives_selector(&on), manifest);
             }
         }
@@ -2626,6 +2636,11 @@ fn collected(relation: &CorpusRelation) -> &str {
     let name = relation.as_str();
     &name[..(relation.domain().len() + 1).min(name.len())]
 }
+
+/// The mark [`gather_derivations`](QueryEnv::gather_derivations) keeps
+/// in a set of derived relations where some rule concludes entries of
+/// any keyed collection: `/`, which names no relation.
+const COLLECTED: &str = "/";
 
 /// Whether `derivations` holds a rule deriving `the`: a relation by its
 /// name, a keyed collection by the half of its domain.
@@ -2697,6 +2712,7 @@ impl QueryEnv<'_> {
                         && half.starts_with('_')
                     {
                         relations.insert(format!("{domain}/"));
+                        relations.insert(COLLECTED.to_string());
                     }
                     relations.insert(relation.to_string());
                 }
@@ -3292,14 +3308,27 @@ impl<'a> QueryEnv<'a> {
                 // entries of reads it through the collection's attribute
                 // concept, so a recursion through the collection is one
                 // the analysis sees and a subscription follows.
-                let derivations = self.derivations().await?;
-                let derived = |the: &The| derives(&derivations, the);
-                for (rule, installed) in self.resolve_rules(Index::Deriving, &on, skipped).await? {
+                // Where no rule derives the relation, the set of derived
+                // relations is not read; where no rule concludes entries
+                // of any collection, no head reads one, and none is
+                // looked at.
+                let rules = self.resolve_rules(Index::Deriving, &on, skipped).await?;
+                let derivations = match rules.is_empty() {
+                    true => None,
+                    false => Some(self.derivations().await?),
+                };
+                let collected = derivations
+                    .as_ref()
+                    .filter(|derivations| derivations.contains(COLLECTED));
+                for (rule, installed) in rules {
                     for head in self.head_for(&rule, &on)?.iter() {
-                        let head = head
-                            .reading_collections(&derived)
-                            .map_err(|error| EvaluationError::Store(error.to_string()))?
-                            .unwrap_or_else(|| head.clone());
+                        let read = match collected {
+                            Some(derivations) => head
+                                .reading_collections(&|the: &The| derives(derivations, the))
+                                .map_err(|error| EvaluationError::Store(error.to_string()))?,
+                            None => None,
+                        };
+                        let head = read.unwrap_or_else(|| head.clone());
                         note(&head);
                         bundle.install_at(head, installed.clone());
                     }
@@ -3462,28 +3491,57 @@ impl<'a> QueryEnv<'a> {
     ) -> Result<Arc<ProgramAnalysis>, EvaluationError> {
         // What each rule's body reads, as the analysis draws its edges
         // (`ProgramAnalysis::reads`): a concept premise's concept, and an
-        // attribute premise's relation and the keyed collection it reads
-        // an entry of, each where some rule derives it, since evaluation
-        // reads what no rule derives as the facts written and reaches no
-        // rule through it. Following only concept premises would leave a
-        // cycle through an attribute premise seen from one end alone, and
-        // the end that does not see it would evaluate it top-down.
-        let derivations = self.derivations().await?;
-        let referenced = |bundle: &ConceptRules, queue: &mut Vec<ConceptDescriptor>| {
-            for rule in bundle.rules() {
-                queue.extend(ProgramAnalysis::reads(rule).filter(|read| {
-                    read.attribute_field()
-                        .is_none_or(|(_, field)| derives(&derivations, field.the()))
+        // installed rule's attribute premise's relation and the keyed
+        // collection it reads an entry of, each where some rule derives
+        // it, since evaluation reads what no rule derives as the facts
+        // written and reaches no rule through it. Following only concept
+        // premises would leave a cycle through an attribute premise seen
+        // from one end alone, and the end that does not see it would
+        // evaluate it top-down. A concept's implicit rule reads every
+        // derived attribute through a concept premise, so its attribute
+        // premises reach no rule, and a walk meeting no installed rule
+        // asks nothing of the derived relations.
+        let mut derivations: Option<Derivations> = None;
+        async fn referenced(
+            env: &QueryEnv<'_>,
+            derivations: &mut Option<Derivations>,
+            seen: &HashSet<Entity>,
+            bundle: &ConceptRules,
+            queue: &mut Vec<ConceptDescriptor>,
+        ) -> Result<(), EvaluationError> {
+            let implicit = bundle.rules().count() - bundle.installed().len();
+            for rule in bundle.rules().take(implicit) {
+                for premise in rule.analysis().premises() {
+                    if let Premise::Assert(Proposition::Concept(query))
+                    | Premise::Unless(Negation(Proposition::Concept(query))) = premise
+                    {
+                        queue.push(query.predicate.clone());
+                    }
+                }
+            }
+            if bundle.installed().is_empty() {
+                return Ok(());
+            }
+            let derivations = match derivations {
+                Some(derivations) => derivations,
+                None => derivations.insert(env.derivations().await?),
+            };
+            let relation = |name: &str| derivations.contains(name);
+            let derived = |the: &The| derives(derivations, the);
+            for rule in bundle.installed() {
+                queue.extend(ProgramAnalysis::reads(rule, &relation, &derived, &|node| {
+                    seen.contains(node)
                 }));
             }
-        };
+            Ok(())
+        }
 
         let mut entries: Vec<(Entity, ConceptDescriptor, ConceptRules)> = Vec::new();
         let mut seen = HashSet::new();
         let mut queue = Vec::new();
 
         seen.insert(ProgramAnalysis::node(root));
-        referenced(root_bundle, &mut queue);
+        referenced(self, &mut derivations, &seen, root_bundle, &mut queue).await?;
         entries.push((
             ProgramAnalysis::node(root),
             root.clone(),
@@ -3519,7 +3577,7 @@ impl<'a> QueryEnv<'a> {
                 }))
                 .await?;
             for (entity, descriptor, bundle) in resolved {
-                referenced(&bundle, &mut queue);
+                referenced(self, &mut derivations, &seen, &bundle, &mut queue).await?;
                 entries.push((entity, descriptor, bundle));
             }
         }

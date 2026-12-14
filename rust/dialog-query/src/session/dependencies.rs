@@ -64,6 +64,7 @@
 
 use crate::Cardinality;
 use crate::Entity;
+use crate::attribute::The;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::{ConceptQuery, ConceptRules, Installed};
 use crate::constraint::Constraint;
@@ -72,7 +73,7 @@ use crate::negation::Negation;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::rule::deductive::DeductiveRule;
-use crate::rule::statement::Reach;
+use crate::rule::statement::{Reach, on_entity};
 use crate::term::Term;
 use crate::types::Any;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -250,9 +251,9 @@ fn rule_edges(rule: &DeductiveRule) -> Vec<(ConceptDescriptor, Polarity)> {
     rule.analysis()
         .premises()
         .enumerate()
-        .filter_map(|(index, premise)| match premise {
+        .flat_map(|(index, premise)| match premise {
             Premise::Assert(Proposition::Concept(query)) if query.widens() => {
-                Some(vec![(query.predicate.clone(), Polarity::Optional)])
+                [Some((query.predicate.clone(), Polarity::Optional)), None]
             }
             Premise::Assert(Proposition::Concept(query)) => {
                 let one = query
@@ -275,10 +276,10 @@ fn rule_edges(rule: &DeductiveRule) -> Vec<(ConceptDescriptor, Polarity)> {
                 } else {
                     positive
                 };
-                Some(vec![(query.predicate.clone(), polarity)])
+                [Some((query.predicate.clone(), polarity)), None]
             }
             Premise::Unless(Negation(Proposition::Concept(query))) => {
-                Some(vec![(query.predicate.clone(), Polarity::Negative)])
+                [Some((query.predicate.clone(), Polarity::Negative)), None]
             }
             // An attribute premise reads what rules deduce into its
             // relation as the relation's attribute concept does, so it
@@ -292,15 +293,15 @@ fn rule_edges(rule: &DeductiveRule) -> Vec<(ConceptDescriptor, Polarity)> {
                 } else {
                     positive
                 };
-                Some(attribute_edges(read, polarity))
+                attribute_edges(read, polarity)
             }
             Premise::Assert(Proposition::OptionalAttribute(read)) => {
-                Some(attribute_edges(read.query(), Polarity::Optional))
+                attribute_edges(read.query(), Polarity::Optional)
             }
             Premise::Unless(Negation(Proposition::Attribute(read))) => {
-                Some(attribute_edges(read, Polarity::Negative))
+                attribute_edges(read, Polarity::Negative)
             }
-            _ => None,
+            _ => [None, None],
         })
         .flatten()
         .collect()
@@ -311,7 +312,9 @@ fn rule_edges(rule: &DeductiveRule) -> Vec<(ConceptDescriptor, Polarity)> {
 /// read gathers derived candidates of as that concept does, and one to
 /// the attribute concept of the keyed collection it reads an entry of,
 /// which it reads where some rule concludes entries of the collection
-/// ([`AttributeQuery::evaluate`](crate::AttributeQuery)).
+/// ([`AttributeQuery::evaluate`](crate::AttributeQuery)), where it is a
+/// read no rewrite turns into a concept premise
+/// ([`unrewritten_collection_read`](crate::AttributeQuery::unrewritten_collection_read)).
 ///
 /// A read of a collection is evaluated top-down, whatever cycle it is
 /// on: the fixpoint joins a recursive occurrence from its answer table
@@ -324,20 +327,19 @@ fn rule_edges(rule: &DeductiveRule) -> Vec<(ConceptDescriptor, Polarity)> {
 fn attribute_edges(
     read: &crate::AttributeQuery,
     polarity: Polarity,
-) -> Vec<(ConceptDescriptor, Polarity)> {
-    let mut edges = Vec::new();
-    if let Some((query, _)) = read.relation_read() {
-        edges.push((query.predicate, polarity));
-    }
-    if let Some((query, _, _)) = read.collection_read() {
+) -> [Option<(ConceptDescriptor, Polarity)>; 2] {
+    let relation = read
+        .relation_read()
+        .map(|(query, _)| (query.predicate, polarity));
+    let collection = read.unrewritten_collection_read().map(|(query, _, _)| {
         let polarity = if polarity.tests_absence() {
             polarity
         } else {
             Polarity::Opaque
         };
-        edges.push((query.predicate, polarity));
-    }
-    edges
+        (query.predicate, polarity)
+    });
+    [relation, collection]
 }
 
 /// Whether `rule` decides on the value its premise `index`, a read of
@@ -1006,15 +1008,56 @@ impl ProgramAnalysis {
     }
 
     /// The concepts `rule`'s body reads, each once per premise reading
-    /// it: the targets of the edges the analysis draws from the rule,
-    /// concept premises and attribute premises alike (an attribute
-    /// premise reads its relation's attribute concept and the attribute
-    /// concept of the keyed collection it reads an entry of). A walk of
-    /// the program that resolves these reaches every rule an evaluation
-    /// of `rule` can reach, so an analysis rooted anywhere on a cycle
-    /// sees the whole cycle.
-    pub fn reads(rule: &DeductiveRule) -> impl Iterator<Item = ConceptDescriptor> {
-        rule_edges(rule).into_iter().map(|(target, _)| target)
+    /// it: the targets of the edges the analysis draws
+    /// from the rule ([`rule_edges`]), concept premises and attribute
+    /// premises alike. A concept premise reads its concept, whatever
+    /// derives it. An attribute premise reads its
+    /// relation's attribute concept where `relation` says some rule
+    /// derives the relation (by its name), and the attribute concept of
+    /// the keyed collection it reads an entry of where it stays an
+    /// attribute read and `derived` says some rule concludes entries of
+    /// the collection. A relation whose node `known` holds is left out,
+    /// so a walk that reached it builds no read of it again. A walk of the
+    /// program that resolves these reaches every rule an evaluation of
+    /// `rule` can reach, so an analysis rooted anywhere on a cycle sees
+    /// the whole cycle; what no rule derives is read as written and
+    /// reaches no rule, and no read of it is built.
+    pub fn reads(
+        rule: &DeductiveRule,
+        relation: &dyn Fn(&str) -> bool,
+        derived: &dyn Fn(&The) -> bool,
+        known: &dyn Fn(&Entity) -> bool,
+    ) -> Vec<ConceptDescriptor> {
+        let mut reads = Vec::new();
+        for premise in rule.analysis().premises() {
+            let read = match premise {
+                Premise::Assert(Proposition::Concept(query))
+                | Premise::Unless(Negation(Proposition::Concept(query))) => {
+                    reads.push(query.predicate.clone());
+                    continue;
+                }
+                Premise::Assert(Proposition::Attribute(read))
+                | Premise::Unless(Negation(Proposition::Attribute(read))) => &**read,
+                Premise::Assert(Proposition::OptionalAttribute(read)) => read.query(),
+                _ => continue,
+            };
+            if let Term::Constant(crate::Value::Symbol(name)) = read.the()
+                && relation(name.as_str())
+                && on_entity(name).is_some_and(|node| !known(&node))
+                && let Some((query, _)) = read.relation_read()
+            {
+                reads.push(query.predicate);
+            }
+            if let Some((query, _, _)) = read.unrewritten_collection_read()
+                && query
+                    .predicate
+                    .attribute_field()
+                    .is_some_and(|(_, field)| derived(field.the()))
+            {
+                reads.push(query.predicate);
+            }
+        }
+        reads
     }
 
     /// The node a question about `concept` is asked of: the concept's

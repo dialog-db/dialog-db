@@ -823,30 +823,33 @@ where
         // A named relation is read through its attribute concept, and,
         // where some rule concludes entries of the keyed collection it
         // is an entry of, through the collection's too; a variable one
-        // over a collection's entries through the collection's.
-        let collection = query.collection_read().map(|(read, _, _)| read.predicate);
-        match (query.the(), query.relation_read()) {
-            (Term::Constant(Value::Symbol(relation)), Some((read, _))) => {
-                let reach = Reach::Relation(relation.clone());
-                if !Provider::<DerivesRelation>::execute(env, reach).await? {
-                    continue;
-                }
+        // over a collection's entries through the collection's. Each
+        // read is built only once something is found to derive it.
+        if query.written_only() {
+            continue;
+        }
+        if let Term::Constant(Value::Symbol(relation)) = query.the() {
+            let reach = Reach::Relation(relation.clone());
+            if !Provider::<DerivesRelation>::execute(env, reach).await? {
+                continue;
+            }
+            if let Some((read, _)) = query.relation_read() {
                 reads.push(DerivedRead {
                     premise: at,
                     concept: read.predicate,
                 });
             }
-            _ if collection.is_none() => continue,
-            _ => {}
         }
-        if let Some((collection, concept)) = query.collection().zip(collection) {
-            let reach = Reach::of(&collection.0);
-            if Provider::<DerivesRelation>::execute(env, reach).await? {
-                reads.push(DerivedRead {
-                    premise: at,
-                    concept,
-                });
-            }
+        let Some((collection, _)) = query.collection() else {
+            continue;
+        };
+        if Provider::<DerivesRelation>::execute(env, Reach::of(&collection)).await?
+            && let Some((read, _, _)) = query.collection_read()
+        {
+            reads.push(DerivedRead {
+                premise: at,
+                concept: read.predicate,
+            });
         }
     }
     Ok(reads)

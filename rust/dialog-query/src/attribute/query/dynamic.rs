@@ -513,6 +513,25 @@ impl DynamicAttributeQuery {
         Some((read, ranking, attribute))
     }
 
+    /// [`collection_read`](Self::collection_read) where this read stays
+    /// an attribute read once a rule holding it is rewritten to read the
+    /// collections rules conclude entries of
+    /// ([`DeductiveRule::reading_derived`](crate::DeductiveRule::reading_derived)):
+    /// a read whose attribute is a variable, or one asking for a fact's
+    /// cause, layer or whether it was deduced, which no rewrite turns into
+    /// a concept read. Any other read of an entry is rewritten wherever
+    /// some rule concludes entries of its collection, so it reads the
+    /// collection's attribute concept as a concept premise, and none is
+    /// built for it here.
+    pub(crate) fn unrewritten_collection_read(&self) -> Option<CollectionRead> {
+        let asks =
+            !self.cause().is_blank() || !self.layer().is_blank() || !self.deduced().is_blank();
+        if matches!(self.the(), Term::Constant(_)) && !asks {
+            return None;
+        }
+        self.collection_read()
+    }
+
     /// The read of the attribute concept over `relation` this read makes,
     /// at `key` where `relation` is a keyed collection.
     fn read_of(&self, relation: The, key: Option<Term<Any>>) -> (ConceptQuery, Option<Ranking>) {

@@ -10,6 +10,7 @@ use crate::source::{DerivesRelation, SelectRules};
 use dialog_capability::Provider;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 /// Thread-safe registry of *deductive* rules, keyed by the relation
@@ -41,6 +42,11 @@ pub struct RuleRegistry {
     /// The order rules were registered in, by each head's identity: what
     /// the program analysis sets the newest rule of a cycle aside by.
     registered: Arc<RwLock<HashMap<Entity, u64>>>,
+    /// Whether some rule here concludes entries of a keyed collection:
+    /// where none does, a relation is never reached as an entry of one,
+    /// and [`derives_relation`](Self::derives_relation) asks no more
+    /// than the relation's own key.
+    collections: Arc<AtomicBool>,
     /// Bundles assembled per queried concept, keyed by the concept's
     /// entity and cleared whenever the rule set changes.
     bundles: Arc<RwLock<HashMap<Entity, ConceptRules>>>,
@@ -106,6 +112,9 @@ impl RuleRegistry {
             if let Some(identity) = head.rule.compiled_identity() {
                 registered.entry(identity).or_insert(order);
             }
+            if matches!(head.field.the(), The::Collection { .. }) {
+                self.collections.store(true, Ordering::Relaxed);
+            }
             let key = relation_key(&head.field);
             let rules = index.entry(key).or_default();
             if !rules.iter().any(|existing| existing.same(&head.rule)) {
@@ -146,6 +155,9 @@ impl RuleRegistry {
             && on_entity(relation).is_some_and(|on| index.contains_key(&on))
         {
             return Ok(true);
+        }
+        if matches!(reach, Reach::Relation(_)) && !self.collections.load(Ordering::Relaxed) {
+            return Ok(false);
         }
         Ok(reach
             .half()
@@ -300,6 +312,9 @@ impl RuleRegistry {
         }
         drop(ours);
         drop(theirs);
+        if other.collections.load(Ordering::Relaxed) {
+            self.collections.store(true, Ordering::Relaxed);
+        }
         // Rules merged in register after ours, in the order they were
         // registered there.
         let mut order: Vec<(u64, Entity)> = other
