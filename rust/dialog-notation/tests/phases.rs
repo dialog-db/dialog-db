@@ -345,6 +345,7 @@ fn it_has_a_rule_for_each_written_form_and_no_other() {
             "deduce",
             "deduce*",
             "deduce*",
+            "markup",
             "max-field",
             "min-field",
             "concept",

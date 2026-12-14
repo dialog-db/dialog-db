@@ -980,6 +980,8 @@ mod tests {
             Error::Handler(..) => "handler",
             Error::Unbuilt(..) => "unbuilt",
             Error::Inert(_) => "inert",
+            Error::Builtin(..) => "builtin",
+            Error::MarkupTwice(..) => "markup-twice",
         }
     }
 

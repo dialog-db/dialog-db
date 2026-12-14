@@ -68,29 +68,40 @@ impl Macro for Html {
                 )),
             ));
         }
-        let view = match inline(&read)? {
-            // The view's markup is in its head, each handler lowered; one
-            // anywhere in its premises is drawn by nothing.
-            Some(view) => {
-                let premises = view
-                    .operand()
-                    .map(|operand| operand.items[1..].to_vec())
-                    .unwrap_or_default();
-                if let Some(error) = premises.iter().find_map(super::expand::stray_handler) {
-                    return Err((Vec::new(), error));
-                }
-                view
-            }
-            None => {
-                if let Some(error) = super::expand::stray_handler(&read) {
-                    return Err((Vec::new(), error));
-                }
-                read
-            }
-        };
+        // Every refusal of the markup and its handlers, the head's
+        // star, and markup bound twice, is said here, at check.
+        inline(&read)?;
+        let (view, markup) = lowered(&read)?;
         let Syntax::Application(_, operand) = view else {
             unreachable!("a form of a word is an application")
         };
+        // A handler anywhere but the markup the display draws, another
+        // field of the head as much as a premise, is drawn by nothing.
+        let head = &operand.items[0];
+        let fields = fact_parts(head)
+            .map(|(_, _, value)| match value {
+                Syntax::Map(entries) => entries
+                    .into_iter()
+                    .filter(|(key, _)| member(key) != Some("html"))
+                    .map(|(_, entry)| entry)
+                    .collect(),
+                other => vec![other],
+            })
+            .unwrap_or_default();
+        if let Some(error) = fields.iter().find_map(super::expand::stray_handler) {
+            return Err((vec![Segment::Item(0)], error));
+        }
+        let stray = operand.items[1..]
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| Some(at + 1) != markup)
+            .find_map(|(at, premise)| Some((at + 1, super::expand::stray_handler(premise)?)));
+        if let Some((at, error)) = stray {
+            return Err((vec![Segment::Item(at)], error));
+        }
+        // The markup stays where it is written: a concept puts markup an
+        // `=` binds to a field of its head in the head
+        // (`syntax/markup`), a concept written by hand as much as this.
         Ok(Syntax::Application(
             Box::new(Syntax::Reference("concept".into())),
             operand,
@@ -128,17 +139,97 @@ fn html_of(value: &Syntax) -> Option<&str> {
         })
 }
 
-/// Where among `premises` the one constraint that binds `html` to markup
-/// is, `(?html = [:ul …])`; `None` where there is none, or several.
-fn markup_at(premises: &[Syntax], html: &str) -> Option<usize> {
-    let mut found = premises.iter().enumerate().filter(|(_, premise)| {
-        matches!(formula_parts(premise),
-            Some((Syntax::Variable(left), "=", _)) if left == html)
-    });
-    match (found.next(), found.next()) {
-        (Some((at, _)), None) => Some(at),
-        _ => None,
+/// Where among `premises` the one constraint that binds the field
+/// `:html` of the head's record `value` to markup is, `(?html = [:ul
+/// …])`; `None` where none does, or the field is no variable. Two
+/// constraints binding it where either is markup are refused,
+/// [`Error::MarkupTwice`], said at the second by its index: a field holds
+/// one tree. The same for a concept and for the view a display macro
+/// expands to one (`syntax/markup`).
+pub(crate) fn markup_at(
+    value: &Syntax,
+    premises: &[Syntax],
+) -> Result<Option<usize>, (usize, Error)> {
+    let Some(html) = html_of(value) else {
+        return Ok(None);
+    };
+    let found: Vec<(usize, &Syntax, &Syntax)> = premises
+        .iter()
+        .enumerate()
+        .filter_map(|(at, premise)| match formula_parts(premise) {
+            Some((Syntax::Variable(left), "=", right)) if left == html => {
+                Some((at, premise, right))
+            }
+            _ => None,
+        })
+        .collect();
+    match found.as_slice() {
+        [] => Ok(None),
+        [(at, _, Syntax::Tuple(_))] => Ok(Some(*at)),
+        [_] => Ok(None),
+        [(_, first, _), (at, second, _), ..]
+            if found
+                .iter()
+                .any(|(_, _, right)| matches!(right, Syntax::Tuple(_))) =>
+        {
+            Err((
+                *at,
+                Error::MarkupTwice(html.to_string(), first.to_string(), second.to_string()),
+            ))
+        }
+        _ => Ok(None),
     }
+}
+
+/// `tree`, a view, with each handler of its markup the event a page
+/// posts ([`events`]), where the markup is written: in its head, or in
+/// the premise that binds the head's `:html` ([`markup_at`]), whose
+/// index among the view's items is given beside it.
+fn lowered(tree: &Syntax) -> Result<(Syntax, Option<usize>), Refusal> {
+    let Syntax::Application(word, operand) = tree else {
+        return Ok((tree.clone(), None));
+    };
+    let mut items = operand.items.clone();
+    let Some(head) = items.first() else {
+        return Ok((tree.clone(), None));
+    };
+    let mut from = 1;
+    while from + 1 < items.len() && items[from].as_label().is_some() {
+        from += 2;
+    }
+    let mut markup = None;
+    match literal(head)? {
+        Some(head) => items[0] = head,
+        None => {
+            let value = fact_parts(head).map(|(_, _, value)| value);
+            let at = match value {
+                Some(value) => markup_at(&value, &items[from..])
+                    .map_err(|(at, error)| (vec![Segment::Item(from + at)], error))?,
+                None => None,
+            };
+            if let Some(at) = at {
+                let at = from + at;
+                let place = |error| (vec![Segment::Item(at), Segment::Item(1)], error);
+                if let Some((left, _, right)) = formula_parts(&items[at]) {
+                    let right = crate::view::shape::spread::collapsed(right)
+                        .map_err(|error| place(error.into()))?;
+                    let right = events(&right).map_err(place)?;
+                    items[at] = super::apply_parts(left.clone(), "=", right);
+                    markup = Some(at);
+                }
+            }
+        }
+    }
+    Ok((
+        Syntax::Application(
+            word.clone(),
+            Parameters {
+                items,
+                terms: operand.terms.clone(),
+            },
+        ),
+        markup,
+    ))
 }
 
 /// `tree`, a view, as the view whose head holds its markup
@@ -167,7 +258,7 @@ fn inline(tree: &Syntax) -> Result<Option<Syntax>, Refusal> {
     while from + 1 < items.len() && items[from].as_label().is_some() {
         from += 2;
     }
-    let inlined = match literal(head).map_err(|error| (vec![Segment::Item(0)], error))? {
+    let inlined = match literal(head)? {
         Some(head) => Some((head, items[from..].to_vec())),
         None => inlined(head, &items[from..])
             .map_err(|(at, error)| (vec![Segment::Item(from + at)], error))?,
@@ -191,7 +282,7 @@ fn inline(tree: &Syntax) -> Result<Option<Syntax>, Refusal> {
 /// {:html [:h1 "Hi"]})`, with each handler in the markup the event a page
 /// posts ([`events`]); `None` for any other head. Asked of a view as its
 /// author wrote it, once: what it gives is lowered.
-fn literal(head: &Syntax) -> Result<Option<Syntax>, Error> {
+fn literal(head: &Syntax) -> Result<Option<Syntax>, Refusal> {
     let Syntax::Application(subject, parts) = head else {
         return Ok(None);
     };
@@ -204,13 +295,24 @@ fn literal(head: &Syntax) -> Result<Option<Syntax>, Error> {
     if !parts.terms.is_empty() || !entries.iter().any(|(key, entry)| markup(key, entry)) {
         return Ok(None);
     }
+    // A refusal is said at the markup, the view's head's item 0, the
+    // record its item 1.
     let value = entries
         .iter()
-        .map(|(key, entry)| match markup(key, entry) {
-            true => Ok((key.clone(), events(entry)?)),
+        .enumerate()
+        .map(|(at, (key, entry))| match markup(key, entry) {
+            true => Ok((
+                key.clone(),
+                events(entry).map_err(|error| {
+                    (
+                        vec![Segment::Item(0), Segment::Item(1), Segment::Value(at)],
+                        error,
+                    )
+                })?,
+            )),
             false => Ok((key.clone(), entry.clone())),
         })
-        .collect::<Result<_, Error>>()?;
+        .collect::<Result<_, Refusal>>()?;
     Ok(Some(Syntax::Application(
         subject.clone(),
         Parameters {
@@ -245,7 +347,7 @@ pub(crate) fn inlined(
     let (Some(html), Syntax::Map(entries)) = (html_of(value), value) else {
         return Ok(None);
     };
-    let Some(at) = markup_at(premises, html) else {
+    let Some(at) = markup_at(value, premises)? else {
         return Ok(None);
     };
     let Some((_, _, markup)) = formula_parts(&premises[at]) else {

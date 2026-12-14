@@ -112,7 +112,7 @@ impl Macro for Lines {
 fn analyzer() -> Result<Analyzer> {
     Ok(Analyzer::new()?
         .with_policies(dialog_html::policies())
-        .with_macro(Lines))
+        .with_macro(Lines)?)
 }
 
 const DOCUMENT: &str = r#"
@@ -187,21 +187,60 @@ async fn a_second_display_macro_refuses_what_its_display_does_not_hold() -> Resu
     Ok(())
 }
 
-/// A document may write no rule about syntax for a display macro's word:
-/// the macro would be tried first, and the rule would never apply.
+/// A document may write no rule about syntax for a display macro's word,
+/// a host's or `view/html`: the macro would be tried first, and the rule
+/// would never apply. It is refused at check, `Error::Builtin`, and
+/// nothing of the document is kept.
 #[dialog_common::test]
 fn a_document_writes_no_rule_for_a_display_macros_word() -> Result<()> {
-    let checked = check(
-        &mut analyzer()?,
-        r#"(deduce {:when #{(expand (view/lines ?x))} :assert #{(syntax (frob ?x))} :name :lines})"#,
-    );
-    let refusal = checked
-        .refusals()
-        .find_map(|diagnostic| diagnostic.refusal.clone());
-    assert!(
-        matches!(&refusal, Some(Error::Refused(why)) if why.contains("`view/lines`")),
-        "{refusal:?}"
-    );
+    for word in ["view/lines", "view/html"] {
+        let checked = check(
+            &mut analyzer()?,
+            &format!(
+                r#"(deduce {{:when #{{(expand ({word} ?x))}} :assert #{{(syntax (frob ?x))}} :name :lines}})"#
+            ),
+        );
+        let refusal = checked
+            .refusals()
+            .find_map(|diagnostic| diagnostic.refusal.clone());
+        assert!(
+            matches!(&refusal, Some(Error::Builtin(taken, why))
+                if taken == word && why.contains(&format!("`{word}`"))),
+            "{word}: {refusal:?}"
+        );
+        assert_eq!(checked.steps().len(), 0);
+    }
+    Ok(())
+}
+
+/// A document may name no rule about syntax by a built-in macro's word,
+/// whatever word it expands: a step is said by the name of the rule that
+/// took it, and the analyzer would read the rule's steps as the macro's.
+/// It is refused at check, `Error::Builtin`, at the name, and nothing of
+/// the document is kept: the form it would expand is unknown.
+#[dialog_common::test]
+fn a_document_names_no_rule_by_a_display_macros_word() -> Result<()> {
+    for word in ["view/html", "view/lines"] {
+        let checked = check(
+            &mut analyzer()?,
+            &format!(
+                r#"(claim (:app/title text) :demo.app/title)
+                   (deduce {{:when #{{(expand (frob ?x))}}
+                             :assert #{{(syntax (assert (?x :app/title "a")))}}
+                             :name :{word}}})
+                   (frob app:main)"#
+            ),
+        );
+        let refusal = checked
+            .refusals()
+            .find_map(|diagnostic| diagnostic.refusal.clone());
+        assert!(
+            matches!(&refusal, Some(Error::Builtin(taken, why))
+                if taken == word && why.contains("named")),
+            "{word}: {refusal:?}"
+        );
+        assert_eq!(checked.steps().len(), 0);
+    }
     Ok(())
 }
 
@@ -317,5 +356,319 @@ fn a_plain_view_fails_as_any_undefined_form_does() -> Result<()> {
         frobnicate.to_string()
     );
     assert_eq!(kept, 0);
+    Ok(())
+}
+
+/// The claims of a page whose button opens it, and of a second page.
+const PAGES: &str = r#"
+(claim (:app/title text) :demo.app/title)
+(claim (:app/page {:html any}) :demo.app/page)
+(claim (:app/aside {:html any}) :demo.app/aside)
+(command (:app/open! {:page entity}) :demo.app/open)"#;
+
+/// A document's rule about syntax that writes a view of the markup it
+/// is given: `(page ?p ?t MARKUP)`.
+const PAGE_RULE: &str = r#"(deduce {:when   #{(expand (page ?p ?t ?m))}
+         :assert #{(syntax (view/html (?p :app/page {:html ?m}) (?p :app/title ?t)))}
+         :name   :page})"#;
+
+/// The refusals of `document` checked whole, after [`PAGES`], asserting
+/// nothing of it is kept.
+fn refusals_of(document: &str) -> Result<Vec<(Error, Vec<Segment>)>> {
+    let checked = check(&mut analyzer()?, &format!("{PAGES}\n{document}"));
+    let refusals: Vec<(Error, Vec<Segment>)> = checked
+        .refusals()
+        .filter_map(|said| Some((said.refusal.clone()?, said.path.clone())))
+        .collect();
+    if !refusals.is_empty() {
+        assert_eq!(checked.steps().len(), 0, "a refused document keeps nothing");
+    }
+    Ok(refusals)
+}
+
+/// What a refusal is expected to be.
+type Expected = fn(&Error) -> bool;
+
+/// A display macro's refusal is kept wherever the walk reaches the
+/// macro: through a document's rule about syntax, and as one of `(all
+/// form…)`, nested or not. Each is the macro's own variant, `EventRead`,
+/// `Inert`, `EventKey`, said at the handler as written, and never the
+/// `Handler` of markup no display checked.
+#[dialog_common::test]
+fn it_keeps_a_display_macros_refusal_wherever_the_macro_is_reached() -> Result<()> {
+    let through_rule =
+        |handler: &str| format!("{PAGE_RULE}\n(page app:main ?t [:h1 {{{handler}}} ?t])");
+    let view = |handler: &str| {
+        format!("(view/html (?p :app/page {{:html [:h1 {{{handler}}} ?t]}}) (?p :app/title ?t))")
+    };
+    let cases: Vec<(String, Expected)> = vec![
+        (
+            through_rule(":onclick (:app/open! {:page .target.nope})"),
+            |error| matches!(error, Error::EventRead(read, _) if read.contains(".target.nope")),
+        ),
+        (
+            through_rule(":onclick {}"),
+            |error| matches!(error, Error::Inert(handler) if handler.contains(":onclick {}")),
+        ),
+        (
+            through_rule(":on-click (:app/open! {:page ?p})"),
+            |error| matches!(error, Error::EventKey(key, instead) if key == ":on-click" && instead == ":onclick"),
+        ),
+        (
+            format!("(all {})", view(":on-click (:app/open! {:page ?p})")),
+            |error| matches!(error, Error::EventKey(key, _) if key == ":on-click"),
+        ),
+        (
+            format!("(all (all {}))", view(":on-click (:app/open! {:page ?p})")),
+            |error| matches!(error, Error::EventKey(key, _) if key == ":on-click"),
+        ),
+        (format!("(all (all {}))", view(":onclick {}")), |error| {
+            matches!(error, Error::Inert(_))
+        }),
+    ];
+    for (document, expected) in cases {
+        let refusals = refusals_of(&document)?;
+        let [(error, path)] = refusals.as_slice() else {
+            panic!("{document}: one refusal: {refusals:?}");
+        };
+        assert!(expected(error), "{document}: {error:?}");
+        // Said at the part written: the handler's markup, inside the
+        // form after the claims, not the form as a whole.
+        assert!(path.len() > 1, "{document}: {path:?}");
+    }
+    Ok(())
+}
+
+/// A rule about syntax that writes a view beside a concept, `(all
+/// (view/html …) (concept …))`, has every form checked: the view by its
+/// macro, and a handler in the concept, which no display checked, is
+/// refused as `Error::Handler`, and nothing of the document is kept.
+#[dialog_common::test]
+fn it_refuses_a_handler_a_rule_writes_beside_a_view() -> Result<()> {
+    let refusals = refusals_of(
+        r#"(deduce {:when   #{(expand (pages ?p ?t ?m))}
+                     :assert #{(syntax (all (view/html (?p :app/page {:html [:h1 ?t]}) (?p :app/title ?t))
+                                            (concept (?p :app/aside {:html ?m}) (?p :app/title ?t))))}
+                     :name   :pages})
+           (pages ?p ?t [:h1 {:onclick (:app/open! {:page ?p})} ?t])"#,
+    )?;
+    assert!(
+        matches!(refusals.as_slice(), [(Error::Handler(handler, why), _)]
+            if handler.contains(":onclick") && why.contains("display macro")),
+        "{refusals:?}"
+    );
+    // The same rule with no handler beside the view is accepted.
+    let refusals = refusals_of(
+        r#"(deduce {:when   #{(expand (pages ?p ?t ?m))}
+                     :assert #{(syntax (all (view/html (?p :app/page {:html [:h1 ?t]}) (?p :app/title ?t))
+                                            (concept (?p :app/aside {:html ?m}) (?p :app/title ?t))))}
+                     :name   :pages})
+           (pages ?p ?t [:h2 ?t])"#,
+    )?;
+    assert!(refusals.is_empty(), "{refusals:?}");
+    Ok(())
+}
+
+/// A handler a view holds, written through a document's rule about
+/// syntax, is checked by the macro and accepted: the page selects and
+/// draws it, and fired it posts its command, which is accepted as data.
+#[dialog_common::test]
+async fn a_handler_a_rule_about_syntax_writes_into_a_view_draws_and_fires() -> Result<()> {
+    let mut notebook = Notebook::open_analyzed(analyzer()?).await?;
+    let (_, said) = notebook
+        .submit(&format!(
+            r#"{PAGES}
+               {PAGE_RULE}
+               (assert (app:main :app/title "Home"))
+               (page app:main ?t [:h1 {{:onclick (:app/open! {{:page app:main}})}} ?t])"#
+        ))
+        .await?;
+    assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+    let (rows, _) = notebook
+        .submit("(select (app:main :app/page ?page))")
+        .await?;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let mut page = notebook
+        .page(
+            "(select (app:main :app/page {:html ?h}))",
+            dialog_html::StringHost::default(),
+        )
+        .await?;
+    notebook.frame(&mut page).await?;
+    assert!(
+        page.html.host().html().contains("<h1>Home</h1>"),
+        "{}",
+        page.html.host().html()
+    );
+    let sent = page
+        .html
+        .fired(&dialog_html::Fired {
+            binding: 0,
+            data: Vec::new(),
+        })?
+        .text()?;
+    assert_eq!(sent, "(:app/open! {:page app:main})");
+    let (_, said) = notebook.submit(&sent).await?;
+    assert!(said.is_empty(), "{said:?}");
+    Ok(())
+}
+
+/// A rule about syntax that declares a command and writes a view whose
+/// handler posts it, `(all (command …) (view/html …))`, is accepted: the
+/// command the expansion declares is declared before the macro checks
+/// the handler, and the page draws and fires it.
+#[dialog_common::test]
+async fn a_view_posts_a_command_the_same_expansion_declares() -> Result<()> {
+    let mut notebook = Notebook::open_analyzed(analyzer()?).await?;
+    let (_, said) = notebook
+        .submit(
+            r#"(claim (:app/title text) :demo.app/title)
+               (claim (:app/page {:html any}) :demo.app/page)
+               (deduce {:when   #{(expand (go-page ?p ?t ?m))}
+                        :assert #{(syntax (all (command (:app/go! {:page entity}) :demo.app/go)
+                                               (view/html (?p :app/page {:html ?m}) (?p :app/title ?t))))}
+                        :name   :go-page})
+               (assert (app:main :app/title "Home"))
+               (go-page app:main ?t [:h1 {:onclick (:app/go! {:page app:main})} ?t])"#,
+        )
+        .await?;
+    assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+    let mut page = notebook
+        .page(
+            "(select (app:main :app/page {:html ?h}))",
+            dialog_html::StringHost::default(),
+        )
+        .await?;
+    notebook.frame(&mut page).await?;
+    assert!(page.html.host().html().contains("<h1>Home</h1>"));
+    let sent = page
+        .html
+        .fired(&dialog_html::Fired {
+            binding: 0,
+            data: Vec::new(),
+        })?
+        .text()?;
+    assert_eq!(sent, "(:app/go! {:page app:main})");
+    let (_, said) = notebook.submit(&sent).await?;
+    assert!(said.is_empty(), "{said:?}");
+    // A command the expansion does not declare is still refused.
+    let refusals = refusals_of(
+        r#"(deduce {:when   #{(expand (go-page ?p ?t ?m))}
+                    :assert #{(syntax (view/html (?p :app/page {:html ?m}) (?p :app/title ?t)))}
+                    :name   :go-page})
+           (go-page app:main ?t [:h1 {:onclick (:app/gone! {:page app:main})} ?t])"#,
+    )?;
+    assert!(
+        matches!(refusals.as_slice(), [(Error::Refused(why), _)]
+            if why.contains("app/gone!") && why.contains("no command declared")),
+        "{refusals:?}"
+    );
+    Ok(())
+}
+
+/// A concept whose premise binds its head's markup, `(?h = [:h1 ?t])`,
+/// is the concept a view of the same body expands to: both select the
+/// same markup and both draw it.
+#[dialog_common::test]
+async fn a_concept_binding_its_markup_by_a_premise_draws_as_the_view_does() -> Result<()> {
+    for definition in [
+        "(concept (?p :app/page {:html ?h}) (?p :app/title ?t) (?h = [:h1 ?t]))",
+        "(view/html (?p :app/page {:html ?h}) (?p :app/title ?t) (?h = [:h1 ?t]))",
+    ] {
+        let mut notebook = Notebook::open_analyzed(analyzer()?).await?;
+        let (_, said) = notebook
+            .submit(&format!(
+                r#"{PAGES}
+                   (assert (app:main :app/title "Home"))
+                   {definition}"#
+            ))
+            .await?;
+        assert!(said.is_empty(), "{definition}: {said:?}");
+        let (rows, _) = notebook
+            .submit("(select (app:main :app/page ?page))")
+            .await?;
+        assert_eq!(rows.len(), 1, "{definition}: {rows:?}");
+        assert!(
+            rows[0].contains(r#"[:h1 "Home"]"#),
+            "{definition}: {rows:?}"
+        );
+        let mut page = notebook
+            .page(
+                "(select (app:main :app/page {:html ?h}))",
+                dialog_html::StringHost::default(),
+            )
+            .await?;
+        notebook.frame(&mut page).await?;
+        assert_eq!(page.html.host().html(), "<h1>Home</h1>", "{definition}");
+    }
+    Ok(())
+}
+
+/// Markup bound twice to one head field, `(?h = [:h1 …]) (?h = [:h2
+/// …])`, is refused at check, `Error::MarkupTwice`, in a concept and in a
+/// view alike, and nothing of the document is kept.
+#[dialog_common::test]
+fn it_refuses_markup_bound_twice_in_a_concept_and_a_view() -> Result<()> {
+    for word in ["concept", "view/html"] {
+        let refusals = refusals_of(&format!(
+            "({word} (?p :app/page {{:html ?h}}) (?p :app/title ?t) (?h = [:h1 ?t]) (?h = [:h2 ?t]))"
+        ))?;
+        assert!(
+            matches!(refusals.as_slice(), [(Error::MarkupTwice(name, first, second), _)]
+                if name == "h" && first.contains(":h1") && second.contains(":h2")),
+            "{word}: {refusals:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Two views of one relation in one document are two rules kept as the
+/// shape of one relation: refused at check, `ShapeError::Redefined`, and
+/// nothing kept. Electing among shaped definitions is not built.
+#[dialog_common::test]
+fn it_refuses_two_views_of_one_relation_in_one_document() -> Result<()> {
+    let refusals = refusals_of(
+        "(view/html (?p :app/page {:html [:h1 ?t]}) (?p :app/title ?t))
+         (view/html (?p :app/page {:html [:h2 ?t]}) (?p :app/title ?t))",
+    )?;
+    assert!(
+        refusals.iter().any(|(error, _)| matches!(error,
+            Error::Shape(dialog_notation::view::shape::ShapeError::Redefined { relation })
+                if relation == "demo.app/page")),
+        "{refusals:?}"
+    );
+    Ok(())
+}
+
+/// A macro for a word another expands, the prelude's `concept` or the
+/// built-in `view/html`, or a host's macro registered twice, is refused
+/// by `Analyzer::with_macro`, `Error::Builtin`, and replaces nothing.
+#[dialog_common::test]
+fn it_refuses_a_macro_for_a_word_already_expanded() -> Result<()> {
+    #[derive(Debug)]
+    struct Named(&'static str);
+    impl Macro for Named {
+        fn word(&self) -> &str {
+            self.0
+        }
+        fn expand(&self, form: &Syntax) -> Result<Syntax, Refusal> {
+            Ok(form.clone())
+        }
+    }
+    for word in ["concept", "view/html"] {
+        let refused = Analyzer::new()?.with_macro(Named(word));
+        assert!(
+            matches!(&refused, Err(Error::Builtin(taken, _)) if taken == word),
+            "{word}: {refused:?}"
+        );
+    }
+    let refused = analyzer()?.with_macro(Named("view/lines"));
+    assert!(
+        matches!(&refused, Err(Error::Builtin(taken, why))
+            if taken == "view/lines" && why.contains("already registered")),
+        "{refused:?}"
+    );
+    // A word nothing expands is registered.
+    assert!(analyzer()?.with_macro(Named("view/other")).is_ok());
     Ok(())
 }

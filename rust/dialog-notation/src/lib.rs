@@ -336,6 +336,8 @@ impl Error {
             Error::Unfolded(a) => Error::Unfolded(say(&a)),
             Error::Unsupported(a) => Error::Unsupported(say(&a)),
             Error::Inert(a) => Error::Inert(say(&a)),
+            Error::Builtin(word, why) => Error::Builtin(word, say(&why)),
+            Error::MarkupTwice(name, a, b) => Error::MarkupTwice(name, say(&a), say(&b)),
             Error::Shape(refused) => Error::Shape(refused.said(say)),
             // The command, its field and the variable are shown as written.
             Error::Unfilled(a, b, c, d) => Error::Unfilled(a, b, c, d),
@@ -713,6 +715,25 @@ pub enum Error {
          `{{:prevent-default true}}`; one that posts holds its send under `:assert`"
     )]
     Inert(String),
+    /// A word a built-in macro expands, or would, taken by something
+    /// else that expands it: the word, and why. A host's macro for a word
+    /// a rule about syntax already expands, or a built-in macro already
+    /// registered expands (`Analyzer::with_macro`); a document's rule
+    /// about syntax for a built-in macro's word, or named by it. The
+    /// macro is tried first, so the other would never apply, or a step
+    /// it took would be read as the macro's.
+    #[error("{1}")]
+    Builtin(String, String),
+    /// A head field bound to markup by more than one `=` among a
+    /// concept's premises, `(?h = [:h1 …]) (?h = [:h2 …])`: the variable
+    /// and the first two bindings as written. A field of a head holds one
+    /// tree, so which one it holds would depend on the order they are
+    /// written in.
+    #[error(
+        "?{0} is bound to markup twice, by {1} and by {2}: a field of a head holds one tree, so \
+         bind it once"
+    )]
+    MarkupTwice(String, String, String),
     /// A rule whose value is kept as a shape, and that cannot be: the
     /// refusal says which way (`design/views/differential-subscriptions.md`).
     #[error("{0}")]

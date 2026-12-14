@@ -25,7 +25,10 @@ What this changes for you:
 - Write `(view/html …)` where you wrote `(view …)`. `(view …)` now fails as any form nothing defines does, `(frobnicate …)`; so does the older `(view ?x template)`, which was refused as `Error::Retired`.
 - A view's claim is of cardinality one, as any unstarred concept's: a view written with its relation in full, `(view/html (?p :demo.app/page {:html …}) …)`, declares `{:cardinality :one}` where it declared `:many`.
 - New: `phase::Macro`, `Rules::with_macro`, `Rules::builtin`, `Analyzer::with_macro`. `Rules::prelude()` returns the rules by value, the `view/html` macro among them; the prelude's `view` rules, its `:markup` rule and the formula `syntax/view` are gone.
-- A document may write no rule about syntax for a built-in macro's word, `view/html`.
+- A document may write no rule about syntax for a built-in macro's word, `view/html`, nor name one by it: both are refused, `Error::Builtin` (new).
+- `Analyzer::with_macro` and `Rules::with_macro` return `Result`: a macro for a word a rule about syntax or a registered macro already expands is refused, `Error::Builtin`, where it replaced the earlier one.
+- A concept whose premise binds its head's `:html` field to markup, `(concept (?p :app/page {:html ?h}) … (?h = [:h1 ?t]))`, holds the markup in its head and is drawn as the same `view/html` is; it was a query answering the markup as a value. The field bound to markup twice is refused, `Error::MarkupTwice` (new), in a concept and a view.
+- A display macro reached through a document's rule about syntax, or inside `(all …)`, nested or not, refuses with its own variant (`EventRead`, `Inert`, `EventKey`, …) where it said `Error::Handler`; a valid handler written that way is accepted and drawn. A handler in a form a rule writes beside a view is refused, `Error::Handler`. A command a rule about syntax declares beside a view may be posted by its handlers. `Expansion` has a new field, `builtin`.
 - The example host draws the select of its own display, the view whose value holds `{:html …}`, and leaves a select of another display's view to that display's host.
 
 Why: the maintainer decided a view is a macro for a concept that refuses the star, and that the macro keeps the compile-time checks of its display, so a second display is a second macro (2026-12-13).

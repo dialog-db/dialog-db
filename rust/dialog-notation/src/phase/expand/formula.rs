@@ -9,12 +9,13 @@
 //!
 //! | formula | gives |
 //! |---|---|
+//! | `syntax/markup` | a concept whose head binds its `:html` field to markup an `=` among its premises writes, as the concept whose head holds the markup ([`markup`]) |
 //! | `syntax/min-field` | as `syntax/max-field`, a field `(min ?rank)` ([`min_field`]) |
 //! | `syntax/max-field` | a concept's head record that elects by a field, `{:rank (max ?rank) …}`: the rank variable, the record, and the attributes the election keeps its candidates under ([`max_field`]) |
 //!
 //! A pattern takes a form apart where its shape says where each part
-//! is. Which field of a head record elects, no shape says, so it is
-//! worked out here.
+//! is. Which field of a head record elects, and which premise binds a
+//! head's markup, no shape says, so it is worked out here.
 
 use crate::Error;
 use crate::syntax::Syntax;
@@ -22,7 +23,11 @@ use crate::syntax::Syntax;
 use super::super::member;
 
 /// The formulas a rule about syntax may name.
-pub(crate) const FORMULAS: [&str; 2] = [MAX_FIELD, MIN_FIELD];
+pub(crate) const FORMULAS: [&str; 3] = [MARKUP, MAX_FIELD, MIN_FIELD];
+
+/// The formula that puts the markup a concept's premise binds to a
+/// field of its head in the head (`prelude.clj`, `:markup`).
+const MARKUP: &str = "syntax/markup";
 
 /// The formula that splits a head record electing by a field
 /// (`prelude.clj`, `:max-field`).
@@ -36,6 +41,7 @@ const MIN_FIELD: &str = "syntax/min-field";
 /// where it gives nothing.
 pub(crate) fn evaluate(name: &str, input: &Syntax) -> Result<Option<Syntax>, Error> {
     match name {
+        MARKUP => markup(input),
         MAX_FIELD => max_field(input),
         MIN_FIELD => min_field(input),
         other => Err(Error::Refused(format!(
@@ -63,6 +69,77 @@ fn part<'a>(input: &'a Syntax, name: &str) -> Option<&'a Syntax> {
             .map(|(_, value)| value),
         _ => None,
     }
+}
+
+/// `syntax/markup`: a concept whose head's record binds `:html` to a
+/// variable an `=` among its premises binds to markup, `(?view = [:ul
+/// ... #{[:li ?title]}])` or `(?view = [:h1 ?name])`, as the concept
+/// whose head holds the markup, its spreads of rows read as the repeats
+/// a shape reads (`crate::view::shape::spread`), and the premises but
+/// that one. The field bound to markup twice is refused,
+/// [`Error::MarkupTwice`] (`super::super::view::markup_at`). A concept
+/// so written, by hand or by a display macro, is one concept.
+///
+/// ```clj
+/// ({:head (?list :list/view {:html ?view})
+///   :body [(?list :list/item* ?todo)
+///          (?todo :todo/title ?title)
+///          (?view = [:ul ... #{[:li ?title]}])]}
+///  syntax/markup
+///  {:head (?list :list/view {:html [:ul ... #{[:li ?title]}]})
+///   :body [(?list :list/item* ?todo) (?todo :todo/title ?title)]})
+/// ```
+///
+/// A head with no such field, or whose markup is in it, gives nothing.
+fn markup(input: &Syntax) -> Result<Option<Syntax>, Error> {
+    let (Some(Syntax::Application(subject, parts)), Some(Syntax::Tuple(body))) =
+        (part(input, "head"), part(input, "body"))
+    else {
+        return Ok(None);
+    };
+    let [relation, value] = parts.items.as_slice() else {
+        return Ok(None);
+    };
+    if !parts.terms.is_empty() || relation.as_label().is_none() {
+        return Ok(None);
+    }
+    let Some(at) = super::super::view::markup_at(value, body).map_err(|(_, error)| error)? else {
+        return Ok(None);
+    };
+    let Some((Syntax::Variable(html), _, markup)) = super::super::formula_parts(&body[at]) else {
+        return Ok(None);
+    };
+    let markup = crate::view::shape::spread::collapsed(markup).map_err(Error::from)?;
+    let Syntax::Map(entries) = value else {
+        return Ok(None);
+    };
+    let value = Syntax::Map(
+        entries
+            .iter()
+            .map(|(key, entry)| match entry {
+                Syntax::Variable(name) if name == html => (key.clone(), markup.clone()),
+                _ => (key.clone(), entry.clone()),
+            })
+            .collect(),
+    );
+    let head = Syntax::Application(
+        subject.clone(),
+        crate::syntax::Parameters {
+            items: vec![relation.clone(), value],
+            terms: Default::default(),
+        },
+    );
+    let rest = body
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != at)
+        .map(|(_, premise)| premise.clone())
+        .collect();
+    let named = |name: &str| Syntax::Reference(name.to_string());
+    Ok(Some(Syntax::Map(vec![
+        (named("head"), head),
+        (named("body"), Syntax::Tuple(rest)),
+    ])))
 }
 
 /// `syntax/max-field`: a concept's head record with a field written

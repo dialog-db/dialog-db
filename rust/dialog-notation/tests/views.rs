@@ -91,8 +91,10 @@ fn refusals(text: &str) -> Result<Vec<(Vec<Segment>, Error)>> {
 }
 
 /// The row view expands first, by its display macro, to the concept
-/// whose head holds its markup, the handler in it the event a page
-/// posts, `:on/change`, and then to a `deduce` in short names; resolved, its reads and its head are in the
+/// whose premise binds its markup, the handler in it the event a page
+/// posts, `:on/change`; the concept's `markup` rule puts the markup in
+/// its head, as it does for a concept written so by hand, and then it is
+/// a `deduce` in short names; resolved, its reads and its head are in the
 /// primitive spelling and the handler stays the event it is.
 #[dialog_common::test]
 fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
@@ -101,16 +103,16 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
         .map_err(|(_, error)| error)?
         .expect("a step");
     assert_eq!(step.rule, "view/html");
-    let [inlined] = step.forms().try_into().expect("one form");
+    let [lowered] = step.forms().try_into().expect("one form");
     assert_eq!(
-        inlined,
-        one(r#"(concept (?item :grocery/row
-                       {:html [:li
-                               [:input {:type "checkbox" :checked ?done
-                                        :on/change (grocery/toggle item: ?item)}]
-                               ?name]})
+        lowered,
+        one(r#"(concept (?item :grocery/row {:html ?view})
                  :description "An item as a line of the list."
-                 (?item :grocery/item {:name ?name :done ?done}))"#)
+                 (?item :grocery/item {:name ?name :done ?done})
+                 (?view = [:li
+                           [:input {:type "checkbox" :checked ?done
+                                    :on/change (grocery/toggle item: ?item)}]
+                           ?name]))"#)
     );
     let core = phase::expand(&view)
         .map_err(|(_, error)| error)?

@@ -65,8 +65,10 @@ fn view() -> Result<Syntax> {
         .ok_or_else(|| anyhow!("no view"))
 }
 
-/// The view, written in the agreed spelling, expands in two steps, the
-/// display macro and then the rule `concept`, to one core form: the deduction of
+/// The view, written in the agreed spelling, expands in three steps, the
+/// display macro, the rule `markup` that puts the markup a premise binds
+/// in the concept's head, and then the rule `concept`, to one core form:
+/// the deduction of
 /// the list's view whose head holds its markup, the repeat in it, and
 /// the button in a row the event a page posts, `:on/click`, with the
 /// row's task.
@@ -78,7 +80,7 @@ fn it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup() -> R
         .into_iter()
         .map(|step| step.rule)
         .collect();
-    assert_eq!(steps, ["view/html", "concept"]);
+    assert_eq!(steps, ["view/html", "markup", "concept"]);
     let cores: Vec<String> = phase::expand_all(&view)
         .map_err(|(_, error)| error)?
         .iter()
@@ -110,7 +112,7 @@ fn it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup() -> R
             .into_iter()
             .map(|step| step.rule)
             .collect::<Vec<_>>(),
-        ["view/html", "concept"]
+        ["view/html", "markup", "concept"]
     );
     let cores: Vec<String> = phase::expand_all(&plain)
         .map_err(|(_, e)| e)?
