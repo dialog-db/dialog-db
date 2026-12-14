@@ -10,15 +10,24 @@ without its effect is a good thing, the opposite is true actually. I
 want to be able to decompose so you can define causes separately from
 their effects." Decomposition is now a requirement, and the
 recommendation changed with it (see the [journal](updates/journal.md)).
-Extended later the same day with approach F, the maintainer's idea that
-every relation has a read definition and a write definition
-([read and write](updates/read-and-write.md)).
+Extended later the same day with approach F
+([read and write](updates/read-and-write.md)). F was first written as
+"every relation has a read definition and a write definition"; the
+maintainer did not propose that ("I'm not sure I recall proposing
+this"; "I did not mean to imply that every concept has write either").
+Corrected the same day: effects are defined on actions, and "every
+claim has builtin effect because well that is what asserting claim
+does" (maintainer statement, 2026-12-13). The same revision records his
+queue case, an effect triggered by stored state; `!` as a fact that
+lives one round (his idea, the coordinator's formulation, to confirm);
+how firing works; who reacts; and an action with no known entity
+([the correction](updates/read-and-write.md#correction-2026-12-13-what-the-maintainer-proposed)).
 
 Working material: [journal](updates/journal.md),
 [claims](updates/claims.md), [glossary](updates/glossary.md),
 [survey of today](updates/survey.md), [prior art](updates/prior-art.md),
 [approaches, rewritten](updates/approaches.md),
-[approach F, read and write](updates/read-and-write.md),
+[approach F, effects on actions](updates/read-and-write.md),
 [decision matrix](updates/direction.md),
 [writing through a concept](updates/writing-through.md) (part of F; a
 later step otherwise),
@@ -101,15 +110,20 @@ an audit effect in two more, a replica with the cause alone):
 - **D. Effects as a derived relation.** Rules derive effect records
   that the system applies at the end of the tick, as Dedalus and Bloom
   defer their writes.
-- **F. Every relation has a read definition and a write definition**
-  (the maintainer, later the same day). A `concept` says how a relation
-  is read; an `effect` says how a write to it is interpreted, its head
-  the write, its body reads and writes, a write marked by `!`; a claim
-  is read from storage and stored when written, without declaring
-  either. A command is a relation with effects and no storage, a send a
-  write to it, and a write to a concept means what its effects say:
-  `(effect (?todo :todo/toggle! {}) (?todo :todo/status {:done ?d})
-  (?d boolean/not ?n) (?todo :todo/status! {:done ?n}))`.
+- **F. Effects on actions, and a claim's built-in effect** (the
+  maintainer, later the same day; scope corrected the same day). An
+  `effect` is a rule whose head is what triggers it and whose body
+  reads, and writes with `!`. A claim's built-in effect is storing: "every
+  claim has builtin effect because well that is what asserting claim
+  does". A user-defined effect does not replace or intercept that
+  storing. A command is a relation with effects and no storage, and a
+  send is a write to it: `(effect (?todo :todo/toggle! {}) (?todo
+  :todo/status {:done ?d}) (?d boolean/not ?n) (?todo :todo/done!
+  ?n))`. Under the coordinator's formulation, to confirm (Q18), `(s :r!
+  v)` is a fact that lives one round, a claim stores `:r` when it sees
+  `:r!`, and an effect may be triggered by any relation, stored state
+  included (the queue). Concepts get no write side: that was the
+  agent's generalisation.
 
 ## Approach
 
@@ -134,7 +148,9 @@ costs the engine and the check.
    deletes its effects.
 4. The check refuses an effect over an undeclared cause (naming
    `command`), a send or premise that does not match the cause's
-   subject (F1(b)), and a cycle among causes.
+   subject (F1(b)), and a cycle among causes. (Revised 2026-12-13: the
+   cycle refusal is withdrawn. The maintainer: "We already have limit on
+   induction to oscillating cases or runaway loops"; Q4 and Q14.)
 5. Retraction by pattern, `(retract (s :a _))`, for the cleanup.
 
 `update` is not needed for any of it. The order of work is in the
@@ -154,12 +170,18 @@ replaces:
   writes in its body are all `(s :r! v)`, and a read is the same mention
   without `!`;
 - a meaning for a write to a concept, by the mechanism a send already
-  uses, where B kept that a separate later step;
+  uses, where B kept that a separate later step (withdrawn 2026-12-13:
+  the maintainer did not propose a write side for concepts);
 - standing reactions as effects on claims, so the premised top-level
-  `assert` could be retired (Q1) without losing them.
+  `assert` could be retired (Q1) without losing them. As corrected: an
+  effect may be triggered by any relation, stored state included, so
+  another machine can write what this one reacts to (the queue).
 
 It costs a resolve change (`!` as a write mode), a rename of 27 command
-declarations, and the answers to Q10 to Q16. For the layered todo it is
+declarations, and the answers to Q10 to Q16. (Predates the correction:
+under the one-round formulation, Q18, `!` is not a write mode, the 27
+declarations keep their names, and Q10, Q14 and Q16 are closed; see
+[questions](updates/questions.md).) For the layered todo it is
 B's size (131 lines; E's is 123). So:
 
 1. **Build E first.** Its steps 1 to 5 are common to both, and the
@@ -167,12 +189,15 @@ B's size (131 lines; E's is 123). So:
    ([migration](updates/migration.md), step 1), which needs no decision.
    The next common step is storing an effect's name (step 2).
 2. **Decide F's surface on Q10 first** (`!` part of the name, or a mode
-   on a mention; recommended: a mode), then Q11 (the word; recommended:
+   on a mention; recommended: a mode; revised 2026-12-13: Q10 is
+   closed into Q18, `!` as a fact that lives one round, which is the
+   first decision now), then Q11 (the word; recommended:
    `effect`) and Q12 (retraction; recommended: the maintainer's wrapper
    shape, `(s :r! (WORD v))`, `(WORD _)` for whatever is there, with the
    word open: `retract`, or `void` with the rename it implies,
    [read and write](updates/read-and-write.md#what-choosing-void-would-rename)). If F is taken, its surface is migration step 8, in place
    of the optional `update`.
 
-Writing through a concept is part of F, and a later step otherwise
-([writing through](updates/writing-through.md)).
+Writing through a concept is not part of F as the maintainer proposed
+it (corrected 2026-12-13). It stays the agent's extension, a later step
+if ever ([writing through](updates/writing-through.md)).

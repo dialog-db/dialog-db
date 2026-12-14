@@ -74,6 +74,8 @@ F, and step 1 is the smallest first step for both.
   [approaches](approaches.md), B1.
 - A cycle among causes, an effect that sends its own cause directly or
   through others, is refused at check, naming the causes on it (Q4).
+  (Withdrawn 2026-12-13: the existing `MAX_ROUNDS` bound is the answer,
+  the maintainer's; Q14.)
 - A send of a cause with no effect is accepted and writes nothing. The
   warning the older pipeline gave, "no rule reads this command" (port
   findings F2 and F3), stays a warning, not a refusal: the cause may be
@@ -96,6 +98,15 @@ write path either way. If F is chosen, step 8 takes this one's place:
 `effect` is the same macro with writes marked by `!`.
 
 ## 8. If F is chosen: its surface, over E
+
+*Predates the 2026-12-13 correction of F's scope*
+([read and write](read-and-write.md#correction-2026-12-13-what-the-maintainer-proposed)).
+Under it: sub-step 2 changes if Q18 is confirmed (`!` names a one-round
+relation rather than a write mode, and the 27 `!`-named declarations
+keep their names); sub-step 4 is dropped, since the existing bound
+answers termination (Q14); sub-step 5 is not part of F (writing through
+a concept is the agent's extension). Not rewritten until Q18 is
+answered.
 
 F ([read and write](read-and-write.md)) reuses steps 1 to 5 whole: the
 stored declaration, stored effect names, dormancy, the check's refusals,

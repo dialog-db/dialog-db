@@ -30,19 +30,36 @@
 - **Statement.** A top-level write with no premise, made once where it
   stands in the document (`compile.rs`, `Step::Assert`, `Step::Retract`).
 - **Standing reaction.** An inductive rule premised on state alone, not
-  on an action, that writes whenever its match comes to hold, for as
-  long as it is stored.
+  on an action, for as long as it is stored. It is evaluated in each
+  round in which an attribute it watches is touched, writes while its
+  match holds, and stops contributing once a write changes nothing
+  (`induce.rs`, module comment; revised 2026-12-13 from "whenever its
+  match comes to hold"). The queue is one, written as an effect
+  triggered by a concept.
+- **One-round relation.** In the coordinator's formulation of the
+  maintainer's idea (Q18, to confirm): `:r!`, whose facts live one
+  round, never stored, never synced. A command is one with no stored
+  counterpart.
+- **Built-in effect (of a claim).** Storing: "every claim has builtin
+  effect because well that is what asserting claim does" (the
+  maintainer, 2026-12-13). Under Q18, "when `:r!` is seen, store `:r`".
+  A user-defined effect does not replace or intercept it.
 - **Revoke.** Retract an effect by its stored name, or a cause by its
   declaration (which makes its effects dormant).
 - **Chaining.** An effect that sends another action.
 - **Read side (of a relation).** How it is read: a `concept`'s
-  definitions, or, for a claim with none, its stored facts. Approach F.
+  definitions, or, for a claim with none, its stored facts. Approach F
+  as first written; the correction of 2026-12-13 gives no relation a
+  second, write definition.
 - **Write side (of a relation).** How a write to it is interpreted: its
-  effects, and, for a claim, storing. Approach F.
+  effects, and, for a claim, storing. Approach F as first written. As
+  corrected, effects are defined on actions, and a concept has no write
+  side.
 - **Write mention.** In F, reading 2 of Q10: a relation written with a
   trailing `!` at a use site, `(?todo :todo/status! {:done true})`,
   meaning "this is a write". The relation is `:todo/status`; `!` is not
-  part of its name. With a star, `*!`.
+  part of its name. With a star, `*!`. Q10 is closed into Q18, where
+  `!` names a one-round relation.
 - **Tick.** A round of one commit's induction: what a round writes is
   read by the next (`stack.rs`). Dedalus's timestep, in one commit.
 - **Void.** A candidate word, the maintainer's, for the retraction

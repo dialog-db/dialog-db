@@ -1,5 +1,22 @@
 # Writing through a concept
 
+**Revised again 2026-12-13: not part of F.** The maintainer did not
+propose a write side for concepts: "I did not mean to imply that every
+concept has write either" (maintainer statement). F is effects on
+actions, with storing as a claim's built-in effect
+([the correction](read-and-write.md#correction-2026-12-13-what-the-maintainer-proposed)).
+What follows is the agent's extension, kept as a possible later step
+and not recommended now. The text below predates this revision; where
+it says "In F", read "in this extension".
+
+Agent's reading, under the one-round formulation (Q18, to confirm):
+the extension may need no mechanism of its own. `:todo/status!` would
+be a `!` relation with no stored counterpart, which is what a command
+is, and its effect writes `:todo/done` into the editing layer. What
+would be left to decide is whether the check lets a command share its
+name with a concept; nothing in resolve would route a write of a
+derived relation.
+
 Revised 2026-12-13 for approach F ([read and write](read-and-write.md)).
 The first version of this file kept writing through a concept as a
 separate, later step, with an `update` whose head was the concept's

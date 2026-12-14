@@ -2,8 +2,8 @@
 
 |  | Understanding | Activity |
 |---|---|---|
-| **Status** | Decomposition is a requirement: a cause stands alone, and effects attach apart and are revoked one by one. Every approach already compiles an effect to its own rule; what is missing is a stored cause and a stored effect name (E). F, every relation with a read and a write definition, is E's storage plus a surface: `!` marks a write, a send and an effect's head are one notation, a write to a concept is interpreted by its effects, and an effect on a claim is a standing reaction. | Directing, Deciding: six approaches, the decomposition use case on each, a matrix, a recommendation (E, with F as the surface to put on it if one is). Nothing decided. |
-| **Agenda** | Whether H1 holds (an action is seen in the first round only), H10 (dormancy costs nothing seen), H11 (an assert and a retract of one fact in one round), H12 (F's macro changes no behaviour); the maintainer's answers to Q1 to Q16, Q9 and Q10 first. | The maintainer reads F and Q10 to Q16. Then a test for H1, and migration step 1 (retraction by pattern), common to E and F and needing no decision. |
+| **Status** | Decomposition is a requirement: a cause stands alone, and effects attach apart and are revoked one by one. Every approach already compiles an effect to its own rule; what is missing is a stored cause and a stored effect name (E). F, as the maintainer corrected it, is effects on actions with storing as a claim's built-in effect, on E's storage; concepts get no write side. Under the coordinator's formulation (to confirm), `!` names a fact that lives one round, and an effect may be triggered by any relation, stored state included (the queue). Rules fire while they hold, in rounds where what they watch is touched; the existing bound ends runaways. | Directing, Deciding: six approaches, the decomposition use case on each, a matrix (partly predating the correction), a recommendation (E, with F as the surface to put on it if one is). Nothing decided. |
+| **Agenda** | Whether H1 holds (an action is seen in the first round only), H10 (dormancy costs nothing seen), H11 (an assert and a retract of one fact in one round), H12 (F's macro changes no behaviour); the maintainer's answers to Q18 first, then Q19 to Q21 and the open ones of Q1 to Q17. | The maintainer confirms or corrects Q18. Then a test for H1, a test of a session-held effect over a pulled fact (Q20), and migration step 1 (retraction by pattern), common to E and F and needing no decision. |
 
 ## 2026-12-13, Directing: from the maintainer's idea to four approaches and a matrix
 
@@ -210,4 +210,83 @@ of choosing `void`, without a special refusal for the old word: a
 removed form fails as any unknown form does (his rule of 2026-12-13, on
 removing `query`). Q17 is a consideration under `void`, not a decision
 to make now.
+
+## 2026-12-13, Directing (backtracked within F): F's scope corrected, the queue, `!` as one round
+
+**Asked.** Nothing was put to him. His messages, relayed by the
+coordinator. On F's scope: "I'm not sure I recall proposing this"; "I
+did not mean to imply that every concept has write either"; effects are
+defined on actions, and "every claim has builtin effect because well
+that is what asserting claim does". On reacting to state: "in dedalus …
+you can define queues that come to existence when certain conditions
+emerge"; "it seems desirable to have an ability to allow other machine
+to write a something that my machine reacts to"; on one condition in an
+effect's head, "you should have a concept to define that circumstance
+… Which does sound principled even if sometimes inconvenient". On `!`:
+"perhaps we could define `:job/pending!` relations as single time stamp
+ones … definitely remove need for commands I think. Or maybe
+`:job/done!` is just a sugar for relation on the :channel?" On firing:
+"our model is also while holds, but we simply use channels so it holds
+for single run and in other cases we retract so it again does not hold
+more than once"; "We already have limit on induction to oscillating
+cases or runaway loops". On who reacts: "if you do `:todo/toggle!` it
+would happen locally because it lives for a tick, but if you do
+`:todo/toggle` then it's up to you to capture audience either in a field
+or by placing it in the layer where recipient reacts". On an unknown
+entity: "say that you could omit entity"; "I like idea of omitted entity
+implying derive from relation name + value as shortcut."
+
+**Learned.**
+- "Every relation has a read definition and a write definition" was the
+  agent's generalisation of his idea, recorded as his. F is corrected:
+  effects on actions, storing as a claim's built-in effect, which a
+  user-defined effect does not replace or intercept. Writing through a
+  concept leaves F and stays the agent's extension.
+- The coordinator's earlier recommendation to refuse effects triggered
+  by stored state is withdrawn. The queue needs them: a concept of the
+  circumstance and an effect triggered by it.
+- As read in `induce.rs`, the queue runs on the engine as it is: a
+  pulled fact enters the next local commit as watermark lag, the concept
+  over it changed derivedly so the effect is evaluated in full, and the
+  write of `:job/done` makes the concept stop holding. Not tested.
+- How a rule fires, from `induce.rs`'s module comment: evaluated in a
+  round only if an attribute it watches was touched, then against all
+  that holds, a write that changes nothing contributing nothing, the
+  loop bounded by `MAX_ROUNDS`. "Edge-triggered" in approaches (D) and
+  prior art was loose; replaced. Transients being "visible to rule
+  bodies for exactly one round" (the doc comment of `induce`) supports
+  H1 as read; H1 stays a hypothesis until tested.
+- The coordinator's formulation of `!` as a one-round relation gives
+  `!` one meaning, so Q10's two readings no longer compete; a command is
+  a `!` relation with no stored counterpart. Caveat: a concept cannot
+  derive a one-round event, since it holds as long as its premises; an
+  effect sends it.
+- Who reacts follows from the relation: a `!` fact never syncs, so its
+  effects are local; a stored relation's effects fire on peers' writes,
+  addressed by a field or a layer. That closes Q16. Rules already run
+  from session layers, which are not synced (NI §2 L0; `stack.rs`), so
+  a session-held effect is local; whether it fires on pulled facts is
+  not established (Q20).
+- Named channel layers are used in the code at the host boundary
+  (`channel:box`, `channel:view`, `channel:host`), and in no fixture
+  (Q19).
+- An omitted subject derived from the relation and value is how a
+  subjectless send is read today (the prelude's `:send`); two identical
+  sends are one entity.
+
+**Decided.** Nothing by the topic; the status stays Deciding. Closed by
+the maintainer's statements: Q14 (the existing bound, so T1 and the
+cycle refusals of Q4, the recommendation's item 4 and migration step
+5 are withdrawn) and Q16 (the
+trigger's spelling decides who reacts). Q10 closed into Q18, which is
+open. New and open: Q18 (confirm the one-round formulation), Q19 (named
+channels' other uses), Q20 (an effect held in a session layer), Q21
+(one relation as an effect's trigger, or several conditions). The
+matrix cells and migration step 8 that rest on the generalisation are
+marked as predating this revision, not recomputed.
+
+**Backtracked.** Within Directing: F's model, recorded as the
+maintainer's, was the agent's; the column is re-scoped, its rewrite of
+the layered todo kept with the parts that rested on a concept's write
+side marked.
 

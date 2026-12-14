@@ -8,9 +8,11 @@ layers and of todos. Claims, concepts and views stay as they are, except
 where a send changes shape. B1 is given whole, so its counts can be
 checked. E, added after the maintainer asked that causes be declared
 apart from their effects, changes A only where the duplication is. F,
-added after the maintainer proposed that every relation have a read
-definition and a write definition, is given whole too; its model and
-semantics are in [read and write](read-and-write.md). The last two
+the maintainer's effects on actions with storing as a claim's built-in
+effect, is given whole too; its model and semantics are in
+[read and write](read-and-write.md). (F was first written as "every
+relation has a read definition and a write definition", which he did not
+propose; corrected 2026-12-13.) The last two
 sections show every approach on that requirement and ask whether
 `update` still earns its place.
 
@@ -28,7 +30,7 @@ fixture and over the rewrites as written here.
 | B with retraction by pattern, `(retract (s :a _))` | 44 (18 `command`, 26 `update`) | 128 | 18 |
 | C, effects in the head | as B: the effects move, the count does not | as B | as B |
 | D, effects as derived records | about A's: one deduction per group of effects with one body, as `assert*` groups them today | about A's | 18 |
-| F, a read and a write definition per relation, `effect` with `!` writes and retraction by pattern | 44 (18 `command`, 26 `effect`) | 131 | 18 |
+| F, effects on actions, `effect` with `!` writes and retraction by pattern | 44 (18 `command`, 26 `effect`) | 131 | 18 |
 
 The `command` declarations are counted in every row. The cause is always
 declared, so it costs the same 18 lines in each.
@@ -904,16 +906,38 @@ claim's layer, only when both are constants, as they are above. Where
 either comes from data, the record is checked when it is applied, and
 set aside if it fails. And a D rule over state alone, with no action
 among its premises, derives its effect on every tick its premises hold.
-That is Dedalus's persistence, level-triggered. Today's `induce` fires
-when a match comes to hold, which is edge-triggered.
+That is Dedalus's persistence. (Revised 2026-12-13: this paragraph said
+that today's `induce` "fires when a match comes to hold, which is
+edge-triggered". That was loose.) What `induce` does (fact,
+`rust/dialog-repository/src/repository/branch/transaction/induce.rs`,
+module comment, steps 1 to 4): a rule is evaluated in a round only if
+an attribute it watches was touched in that round; it is then evaluated
+against everything that holds in the round's view, seeded by the
+round's rows or in full; a durable head passes a novelty check, so a
+write that changes nothing contributes nothing; and the loop ends when
+a round produces no novelty and no transients, or errors after
+`MAX_ROUNDS`. So `induce` fires while its match holds, in each round in
+which something it watches was touched, until a write leaves nothing
+new. The maintainer (2026-12-13): "our model is also while holds, but
+we simply use channels so it holds for single run and in other cases we
+retract so it again does not hold more than once". What D changes is
+that a deduction re-derives its records on every tick, whether or not
+anything it reads was touched.
 
-## F. Every relation has a read definition and a write definition
+## F. Effects on actions, and a claim's built-in effect
 
 The maintainer's idea of 2026-12-13, worked in
-[read and write](read-and-write.md): a `concept` says how a relation is
-read, an `effect` says how a write to it is interpreted, and a claim gets
-both defaults (read from storage, stored when written) without declaring
-them. A command is a relation with effects and no storage; a send is a
+[read and write](read-and-write.md): effects are defined on actions,
+and "every claim has builtin effect because well that is what asserting
+claim does" (maintainer statement, 2026-12-13). A user-defined effect
+does not replace or intercept a claim's storing. This section was first
+written as "every relation has a read definition and a write
+definition", with a write side for concepts; he did not propose that
+("I did not mean to imply that every concept has write either"), and
+the correction is in
+[read and write](read-and-write.md#correction-2026-12-13-what-the-maintainer-proposed).
+The rewrite below holds under the correction, except where marked. A
+command is a relation with effects and no storage; a send is a
 write to it. Spelled with the recommendations of that file: the word
 `effect` ((i)), `!` a mode on a mention meaning "this is a write" ((j),
 reading 2), and a retraction a `!` write whose value is wrapped,
@@ -926,7 +950,11 @@ today. Subjects as B: the thing acted on, declared by `command`
 The 18 `command` declarations stay, each without its `!` and with its
 subject, as reading 2 has it: `(command (entity :todo/rename {:title
 text}) :app.todo/rename)`, and `(command (:page/begun {}) :app.page/begun)`
-with none. They are counted, not repeated. The effects, whole:
+with none. They are counted, not repeated. (Predates the correction:
+under the one-round formulation, Q18, to confirm, a command is a `!`
+relation, so the 18 declarations keep their `!` and are not renamed.
+The counts do not change: each declaration is one line either way.) The
+effects, whole:
 
 ```clj
 (effect (cfg:sidebar :todo/create-layer! {:name ?name})
@@ -1069,7 +1097,12 @@ The views' handlers change only where a send had no `!` (none here):
 
 Toggle, which the fixture does not have, written through the status (2
 forms more for toggle, 1 more for the status's write side; check
-becomes 2 lines):
+becomes 2 lines). *Predates the correction:* the status's write side is
+a write definition on a concept, which the maintainer did not propose,
+so this example is the agent's extension, not F
+([writing through](writing-through.md)). Under the one-round
+formulation it would be a command named `:todo/status!` with no stored
+counterpart, whose effect writes `:todo/done`, and nothing more:
 
 ```clj
 (command (entity :todo/toggle {}) :app.todo/toggle)
@@ -1224,7 +1257,10 @@ deductive rule, by hash today, by name once names are stored.
   a time in the payload.
 - The status document defines a second relation's write side,
   `:todo/status`, which the toggle writes through. That is writing
-  through a concept, with no form beyond `effect`. A fourth document
+  through a concept, with no form beyond `effect`. (Predates the
+  correction: a write side for a concept is the agent's extension, not
+  the maintainer's proposal; read the status document's second effect
+  as an effect of a command `:todo/status!`.) A fourth document
   could attach an audit to writes of the status itself, and it would
   then see writes from the toggle and from check alike.
 - On the third replica, a write of `:todo/toggle` is accepted and writes
@@ -1276,3 +1312,10 @@ a write to a concept is interpreted by the concept's effects, by the
 same mechanism as a send, and a standing reaction is an effect on a
 claim. That is the reason to take a form at all, if one is taken
 ([read and write](read-and-write.md)).
+
+Revised 2026-12-13 after the correction of F's scope: a write to a
+concept is not part of F (the maintainer did not propose it). What F
+adds beyond `update`, as corrected, is one meaning for `!` (a fact that
+lives one round, which a claim's built-in effect stores; Q18, to
+confirm) and effects triggered by any relation, stored state included,
+which the queue needs ([read and write](read-and-write.md#effects-triggered-by-stored-state-the-queue)).

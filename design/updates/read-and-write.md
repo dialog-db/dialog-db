@@ -1,4 +1,10 @@
-# F. Every relation has a read definition and a write definition
+# F. Effects on actions, and a claim's built-in effect
+
+This file was titled "Every relation has a read definition and a write
+definition". That was the agent's generalisation, not the maintainer's
+proposal. [The correction](#correction-2026-12-13-what-the-maintainer-proposed)
+says what he proposed, and it supersedes the model below wherever the
+two differ.
 
 The maintainer, 2026-12-13, after the first five approaches:
 
@@ -26,7 +32,7 @@ in dedalus it happens in next tick" (worked in [(c)](#c-a-write-to-r-inside-rs-o
 
 This file states the model, rewrites the layered todo in it, and works
 through the semantics it leaves open. The rewrite also sits in
-[approaches](approaches.md#f-every-relation-has-a-read-definition-and-a-write-definition),
+[approaches](approaches.md#f-effects-on-actions-and-a-claims-built-in-effect),
 beside the others, and F is a column of the [matrix](direction.md).
 Everything here is the agent's reading of the idea, examined as a
 column. Recommendations are marked as recommendations. Nothing is
@@ -44,7 +50,244 @@ maintainer wrote `assert` and no `!` on the head; the examples follow
 the recommendations, and each section says what the other spellings
 would read like.
 
+## Correction, 2026-12-13: what the maintainer proposed
+
+Added after his messages of 2026-12-13. Each claim is marked: the
+maintainer's statement (quoted), the coordinator's formulation or
+recommendation, the agent's reading, or a fact with its source. Nothing
+here is decided.
+
+### Scope: effects on actions, and storing as a claim's built-in effect
+
+**Maintainer statement (2026-12-13).** This file said "every relation
+has a read definition and a write definition". He did not propose that:
+"I'm not sure I recall proposing this"; "I did not mean to imply that
+every concept has write either". What he proposed: effects are defined
+on actions, and "every claim has builtin effect because well that is
+what asserting claim does".
+
+What that withdraws from this file (agent's reading):
+
+- **Write definitions on concepts.** A concept is not given a write side
+  in F. "Writing through a concept", the table's last row and (f)'s
+  rows for it, is the agent's extension, outside F
+  ([writing through](writing-through.md), revised again).
+- **An effect as a trigger on a stored relation that intercepts its
+  storing** (the `INSTEAD OF` reading). A claim's storing is its
+  built-in effect, and a user-defined effect does not replace or
+  intercept it. (d) already said that storing stays; it now holds as
+  the maintainer's model, not as a consequence of the engine alone.
+- **"A claim gets both defaults"** as a case of a general two-sided
+  relation. A claim has one built-in effect, storing. Effects are
+  defined on actions, and on any relation an effect is triggered by
+  (below).
+
+### Effects triggered by stored state: the queue
+
+**The coordinator's earlier recommendation, to refuse effects triggered
+by stored state, is withdrawn.** It was made to the maintainer in
+conversation and is not written elsewhere in this note. The reason is
+his queue case (maintainer statement, 2026-12-13): "in dedalus … you can
+define queues that come to existence when certain conditions emerge";
+"it seems desirable to have an ability to allow other machine to write
+a something that my machine reacts to".
+
+The queue is a concept, and draining it is an effect triggered by that
+relation (the coordinator's shape):
+
+```clj
+(concept (?job :job/pending {})
+  (?job :job/requested ?kind)
+  (unless (?job :job/done _)))
+
+(effect (?job :job/pending {})
+  (?job :job/done! true))
+```
+
+On the head holding one condition (maintainer statement): "promoting
+just one to a head seems kind of odd … maybe point you're making is you
+should have a concept to define that circumstance and then it can fit
+an effect framing. Which does sound principled even if sometimes
+inconvenient." Whether a concept is required as an effect's trigger, or
+an effect may list several conditions, is open (Q21).
+
+How the queue runs on the engine as it is (fact, as read in
+`rust/dialog-repository/src/repository/branch/transaction/induce.rs`; no
+test of this shape was run): a peer's `:job/requested` enters this
+replica by a pull. The next local commit's first round reads it as "the
+watermark lag" (`induce.rs`, the comment on the round 1 stimulus,
+lines 202 to 206). `:job/pending` changed derivedly from a touched
+attribute, so the effect is evaluated in full (module comment, the
+paragraph on seeded and full evaluation). It writes `:job/done`. The
+next round touches `:job/done`, the effect is evaluated again,
+`:job/pending` no longer holds for that job, and nothing is written. So
+the queue drains at this replica's next commit after the pull, not at
+the pull itself.
+
+### `!` as a one-round relation
+
+**The maintainer's idea (2026-12-13):** "perhaps we could define
+`:job/pending!` relations as single time stamp ones that way you could
+derive them which would be like firing a command and react to them via
+effect. This could potentially remove need for builtin channel?
+definitely remove need for commands I think. Or maybe `:job/done!` is
+just a sugar for relation on the :channel?"
+
+**The coordinator's formulation, to be confirmed (Q18):**
+
+- `(s :r! v)` is a fact that lives one round. It is never stored and
+  never synced.
+- A claim `:r` has the built-in effect "when `:r!` is seen, store
+  `:r`". So `!` has one meaning. The note had two: a write mode on a
+  mention ((j), reading 2) and part of an action's name ((j), reading
+  1).
+- A command is a `!` relation with no stored counterpart.
+- An effect is a rule triggered by any relation: a `!` relation (an
+  event), a claim, or a concept.
+- The channel stays the mechanism. A `!` fact is a row of `channel:` for
+  one round, as a command is today (`rust/dialog-repository/src/stack.rs`,
+  module comment: a command "is the stimulus of the next tick, read as a
+  row of `channel:` by a rule premised on it, and gone after that
+  tick").
+
+**A caveat to record (coordinator).** A derived relation holds as long
+as its premises hold. A concept deriving `:job/pending!` from conditions
+would hold in every round those conditions hold, so it is not a
+one-round event. A one-round event from conditions is an effect that
+sends it, `(effect (?job :job/pending {}) (?job :job/pending! {}))`. It
+is evaluated again whenever what it reads is touched, and it repeats
+until a write makes the condition false.
+
+What follows from the formulation (agent's reading, open with Q18):
+
+- Q10 has no two sides left. `:r!` is a relation of its own, and a fact
+  of it is how `:r` is written. The 27 declarations named with `!` keep
+  their names. If a command must be a `!` relation, the 10 commands of
+  the agreed fixtures named without `!` gain one, in their declaration
+  and their sends. The note's count of "27 declarations renamed" ((j),
+  [direction](direction.md), cost row) predates this.
+- The built-in effect need not cost a round. Compiled as today's durable
+  head, a `!` fact of a claim is stored at the end of its round and read
+  from the next (`induce.rs`, step 3), as an `induce` head is now.
+- Whether `command` stays the form that declares a `!` relation with no
+  stored counterpart is open. The maintainer: "definitely remove need
+  for commands I think".
+- Whether named channels, `channel:<name>`, have uses that still need
+  the explicit spelling: today they are the boundary with the host and
+  other consumers outside the dispatch, and no fixture uses one (Q19,
+  with the facts found).
+- An effect triggered by `:r!` reacts to a write where it is made. An
+  effect triggered by `:r` reacts to the relation holding, whoever wrote
+  it. That answers Q16 by how the trigger is spelled (below, "Who
+  reacts").
+
+### How firing works
+
+The wording "edge-triggered", in [approaches](approaches.md) (D) and
+[prior art](prior-art.md), was loose. What the engine does (fact,
+`induce.rs`, module comment, steps 1 to 4 and the paragraph after them):
+
+1. A rule is evaluated in a round only if an attribute it watches was
+   touched in that round. The round's stimulus yields the touched
+   attributes, which probe the `dialog.rule/on` trigger index; "Rules
+   that don't watch a touched attribute are never loaded, planned, or
+   evaluated".
+2. It is then evaluated against everything that holds in the round's
+   view, "branch ⊕ durable changes ⊕ this round's transients", either
+   *seeded* (the round's rows bound into the premises that read them)
+   or *in full* (a premise on an attribute that changed derivedly, or
+   that reads a touched attribute directly).
+3. A durable head passes a novelty check: "an instruction that leaves
+   the view unchanged contributes nothing".
+4. The loop ends when a round produces no novelty and no transients, or
+   errors after `MAX_ROUNDS` (16) rounds. Transients "are visible to
+   rule bodies for exactly one round" (`induce.rs`, the doc comment of
+   `induce`).
+
+So a rule fires while it holds, in each round in which something it
+watches was touched; a write that changes nothing stops it. The
+maintainer (2026-12-13): "our model is also while holds, but we simply
+use channels so it holds for single run and in other cases we retract
+so it again does not hold more than once"; and, on termination, "We
+already have limit on induction to oscillating cases or runaway loops".
+That answers the cycle question: the existing bound is the answer (Q14,
+closed), and (c)'s recommendation T1 is withdrawn. Per `MAX_ROUNDS`'s
+doc comment, the rules still deriving are set aside and the rounds run
+again without them, and a rule the commit installs itself fails that
+commit, where its writer can act. Step 4 with "exactly one round" also
+bears on H1 (a rule premised on a command is not re-fired in a later
+round): as read, the command's row is not in a later round's view.
+H1 stays a hypothesis until a test pins it.
+
+### Who reacts
+
+**Maintainer statement (2026-12-13):** "in most cases if you do
+`:todo/toggle!` it would happen locally because it lives for a tick, but
+if you do `:todo/toggle` then it's up to you to capture audience either
+in a field or by placing it in the layer where recipient reacts".
+
+So a `!` relation is local by construction: it is never stored and never
+synced, so only the replica that wrote it reacts. A stored relation
+names its audience: by a field, `(?job :job/for ?machine)` read in the
+effect, or by a layer the recipient's rules run from.
+
+Prior art, cited by name only and not checked here (from general
+knowledge, unverified): the location specifiers of Bloom and Dedalus, in
+which a fact names the node it lives at, and a rule whose head is at
+another node is a send to it.
+
+Whether a rule can be held where only this machine reacts (fact, from
+the spec and the code): yes, today. Rules, deductive and inductive, run
+from the session layers `session:` and `session:<name>` and from the
+memory layers, and from nowhere else (`design/notation-integration.md`
+§2, L0, "Where rules run from", the maintainer's call of 2026-12-13;
+`stack.rs` module comment; tests
+`stack/rule_layers_tests.rs` `it_runs_an_inductive_rule_from_session_and_memory_layers_alone`
+and `layer_names_tests.rs` `it_fires_an_inductive_rule_written_into_a_session_layer`).
+A session layer is the stack's own, in memory (`stack.rs` module
+comment), and `Stack::sync` pulls and pushes the primary and the trees
+it points at, not session layers (same comment). So an effect held in a
+session layer fires on this stack alone, and lasts as long as the
+session store does. Not established here: whether an effect held there
+fires on what a pull brings into the primary. NI says that a peer's rule
+a pull brings into a durable layer "is not run over what the pull
+brought, which the primary's lag catch-up covers for the primary
+alone", and says nothing of a rule held in a session layer. That is
+Q20.
+
+### An action with no known entity
+
+**Maintainer statement (2026-12-13):** "we need a way to express
+:todo/create! where entity … isn't known … say that you could omit
+entity"; and "I like idea of omitted entity implying derive from
+relation name + value as shortcut."
+
+```clj
+(:todo/create! {:title "hello world"})
+
+(effect (?todo :todo/create! {:title ?title})
+  (?todo :todo/title! ?title))
+```
+
+The subject is derived from the relation's name and the value. Fact:
+this is how a send with no subject is read today. The prelude's `:send`
+rule derives the invocation's entity, `({:relation ?relation :payload
+{... ?fields}} entity/from ?invocation)`
+(`rust/dialog-notation/src/phase/prelude.clj`, the `:send` rules). What
+the shortcut adds is that an effect may take that entity as the thing
+created.
+
+The consequence to state: two identical sends are one entity. A payload
+that should make a new thing each time needs something distinct in it.
+The layered todo's `:todo/add!` carries `:at`
+(`(command (:todo/add! {:title text :at float}) :app.todo/add)`,
+`layered-todo.clj` line 48) and derives the todo from `{:title ?title
+:at ?at}`.
+
 ## The model
+
+*Predates the correction above.* Where it gives a concept a write side,
+or calls `!` a mode on a mention, the correction supersedes it.
 
 A relation has two sides.
 
@@ -91,7 +334,8 @@ So:
   effect's head, because both are a write of that relation.
 - **Writing through a concept is the same mechanism**, not a later step
   ([writing through](writing-through.md), revised): an effect whose head
-  is a concept's relation.
+  is a concept's relation. *Withdrawn from F by the correction above:
+  the maintainer did not propose a write side for concepts.*
 - **A claim gets both defaults without declaring them**: read from
   storage, stored when written. An effect on a claim reacts in addition
   to storing and cannot replace it ([(d)](#d-a-claim-with-effects-storing-stays)).
@@ -147,7 +391,7 @@ claim is one ([(d)](#d-a-claim-with-effects-storing-stays)).
 
 ## The layered todo in F
 
-In [approaches](approaches.md#f-every-relation-has-a-read-definition-and-a-write-definition),
+In [approaches](approaches.md#f-effects-on-actions-and-a-claims-built-in-effect),
 whole, as B1 is, so its counts can be checked. 44 forms (18 `command`, 26
 `effect`) and 131 code lines, against A's 48 and 142, E's 44 and 123, and
 B's 45 and 132. The drag's cleanup is 5 effects and 14 lines.
@@ -328,7 +572,12 @@ first value was stored meanwhile. Where those go:
   Writers write `:todo/name`; the stored `:todo/title` only ever holds
   values one effect trimmed, as long as nothing writes it directly.
 
-**Recommendation (agent's opinion): T1.** Every `!` write is persisted
+*Superseded 2026-12-13.* The maintainer answered termination: "We
+already have limit on induction to oscillating cases or runaway loops".
+The existing bound, T2, is the answer, and the recommendation below is
+withdrawn ([the correction](#how-firing-works); Q14, closed).
+
+**Recommendation (agent's opinion, withdrawn): T1.** Every `!` write is persisted
 (for a claim) after its round and interpreted in the next, the effect's
 own relation included, so (b) and (c) are one rule. A cycle in the graph
 of relations with effects, a self-write included, is refused at the
@@ -682,6 +931,10 @@ nothing stores.
 premise on a command keeps today's meaning, so the 50 rules run while
 they are ported.
 
+*Predates the correction.* Under the one-round formulation (Q18, to
+confirm), `!` has one meaning and the two readings below no longer
+compete ([the correction](#-as-a-one-round-relation)).
+
 **Recommendation on (j):** reading 2, `!` as a mode on a mention, with
 `*!` when both apply. The coordinator leaned this way; it holds up on
 the examples. It keeps one name per relation, makes the head, the send
@@ -735,7 +988,11 @@ cost is E's dormancy test (H10).
   runs twice, once on each replica: an audit entry with an identity
   derived from its inputs dedups; one with a fresh identity doubles. This
   is today's behaviour for any synced standing reaction; F makes it
-  common, since every effect on a claim is one (Q16).
+  common, since every effect on a claim is one (Q16). *Revised by the
+  correction:* an effect triggered by `:r!` reacts only where the write
+  is made, since a `!` fact never syncs; one triggered by `:r` reacts to
+  what a peer wrote, which is what the queue wants ([who
+  reacts](#who-reacts)).
 - What is accepted runs, refused at the check: a `!` write to a relation
   with no write side (a concept with no effect), naming `effect`; a read
   of a command (j); a write mention in a read position, or a handler
@@ -743,7 +1000,10 @@ cost is E's dormancy test (H10).
   a command; an effect that writes nothing; a subject or payload that
   does not match the declaration (F1(b)); an `:in` on a write of a
   relation with no storage whose effects take none (f). Not checked, by
-  design: whether the read side gives back the write (e).
+  design: whether the read side gives back the write (e). *Predates the
+  correction:* the cycle refusal is withdrawn (the existing bound
+  answers it, Q14), and the refusals about a concept's write side go
+  with that write side.
 
 ## What choosing `void` would rename
 

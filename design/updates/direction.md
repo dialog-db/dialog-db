@@ -16,6 +16,29 @@ write definition (an effect, or storing for a claim), with `!` marking a
 write ([read and write](read-and-write.md)). One row is added for it, a
 write to a concept, which no other column gives a meaning.
 
+Revised a third time the same day, after the maintainer corrected F's
+scope: he proposed effects on actions, with storing as a claim's
+built-in effect, not a read and a write definition for every relation
+([the correction](read-and-write.md#correction-2026-12-13-what-the-maintainer-proposed)).
+The table was not recomputed. These cells predate the correction:
+
+- F's header, and the row "a write to a concept": a concept has no write
+  side in F; that row's F cell describes the agent's extension
+  ([writing through](writing-through.md)).
+- "chaining and termination", E to C and F: the cycle refusal at the
+  check is withdrawn; the existing bound, `MAX_ROUNDS`, is the answer
+  (the maintainer; Q14).
+- "standing reactions to state", F: an effect may be triggered by any
+  relation, stored state included (the queue), not only by writes of a
+  claim.
+- "sync and peers", F: an effect triggered by a `!` relation reacts only
+  where the write is made; one triggered by a stored relation reacts to
+  a peer's writes (Q16, closed).
+- "cost to build", F: under the one-round formulation (Q18), the 27
+  declarations named with `!` keep their names, and `!` is not a write
+  mode in resolve; the cycle check and writing through a concept drop
+  out.
+
 The columns are the approaches in [approaches](approaches.md).
 
 | criterion \ approach | A. Status quo: `command` plus `assert`/`retract` rules premised on it | E. A decomposed: the cause stored, effects named, retraction by pattern | B1. `update` as a prelude macro to `induce` | B. `update`, subject-shaped | C. as B, effects listed after the action | D. rules derive effect records the system applies | F. a read and a write definition per relation: `concept` reads, `effect` interprets a write, `!` marks writes |

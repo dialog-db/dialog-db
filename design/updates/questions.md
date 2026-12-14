@@ -18,6 +18,24 @@ and Q14 were revised later the same day, after the maintainer pointed out
 that storing is already a persistence rule and proposed a wrapper for
 retraction.
 
+Revised again the same day after the maintainer's messages correcting
+F's scope ([the correction](read-and-write.md#correction-2026-12-13-what-the-maintainer-proposed)).
+Closed: Q10 (into Q18), Q14 and Q16, each by a statement of his; the
+cycle part of Q4 with Q14. Changed: Q2 (an omitted subject is derived
+from the relation's name and value). New and open: Q18 to Q21. Q13 and
+Q15 predate this revision and are marked where it bears on them.
+
+| question | state after this revision |
+|---|---|
+| Q1, Q3, Q5 to Q9, Q11, Q12, Q17 | open, unchanged |
+| Q2 | open; the maintainer's shortcut for an omitted subject recorded |
+| Q4 | open on before-state or after-state; the cycle refusal closed with Q14 |
+| Q10 | closed into Q18 |
+| Q13, Q15 | open; predate this revision |
+| Q14 | closed: the existing bound |
+| Q16 | closed: the trigger's spelling decides |
+| Q18 to Q21 | new, open |
+
 ## Q1. Does the premised top-level `assert` stay?
 
 Example: `(assert (?n :note/echo ?t) (?n :note/title ?t))` from
@@ -54,6 +72,21 @@ calls its root.
   avoided.
 
 **Recommendation:** subject optional, declared by `command`.
+
+**Revised 2026-12-13.** The maintainer: "we need a way to express
+:todo/create! where entity … isn't known … say that you could omit
+entity"; and "I like idea of omitted entity implying derive from
+relation name + value as shortcut." So `(:todo/create! {:title "hello
+world"})` has a subject derived from the relation's name and the value.
+That is how a send with no subject is read today (fact: the prelude's
+`:send` rules, `({:relation ?relation :payload …} entity/from
+?invocation)`, `phase/prelude.clj`); the shortcut lets an effect take
+that entity as the thing created, `(effect (?todo :todo/create!
+{:title ?title}) (?todo :todo/title! ?title))`. Consequence: two
+identical sends are one entity, so a payload that should make a new
+thing each time carries something distinct, as the layered todo's
+`:todo/add!` carries `:at`. What stays open is whether a declared
+subject, when there is one, is checked against sends (F1(b)).
 
 ## Q3. The cause is a declared `command`
 
@@ -97,6 +130,10 @@ Example: a drop ends the drag. Today, `(assert (:sidebar/clear-drag!
 
 **Recommendation:** keep the next round. Refuse a cycle among causes at
 check, naming the causes on it.
+
+**Revised 2026-12-13.** The cycle refusal is closed with Q14: the
+maintainer, "We already have limit on induction to oscillating cases or
+runaway loops". The next round stays the recommendation.
 
 ## Q5. If `update` is adopted: effects in the body (B) or in the head (C)?
 
@@ -212,6 +249,13 @@ What dormant means in each place:
 
 ## Q10. If F: is `!` part of a relation's name, or a mode on a mention?
 
+**Closed 2026-12-13, into Q18.** The maintainer's idea of `!` relations
+as "single time stamp ones" gives `!` one meaning: `(s :r! v)` is a fact
+that lives one round, and a claim `:r` stores `:r` when it sees `:r!`.
+Under it, `:r!` is a relation of its own and a fact of it is how `:r` is
+written, so the two readings below no longer compete. Whether that
+formulation is the one he means is Q18. Kept below as it was.
+
 The maintainer: "Maybe relation name itself needs ! suffix not sure".
 Both readings on one example ([read and write](read-and-write.md#j-the--suffix-part-of-the-name-or-a-mode-on-a-mention)):
 
@@ -316,6 +360,13 @@ The layered todo's counts do not change with the spelling (44 forms,
 
 ## Q13. If F: an effect on a claim reacts in addition to storing
 
+*Predates the 2026-12-13 correction, and agrees with it:* the
+maintainer's "every claim has builtin effect because well that is what
+asserting claim does" makes storing a claim's built-in effect, which a
+user-defined effect does not replace or intercept. The "concept with a
+write definition" offered below as a place for transformation is the
+agent's extension, not part of F; a command is the place.
+
 Revised the same day: this is no longer a choice. The maintainer: "all
 asserted facts get persisted afterwards and not visible to rules in same
 round." The engine already does so: a round reads one frozen view, and
@@ -339,6 +390,18 @@ from `:todo/title` and written through to it, trimmed).
 confirm that transformations go on relations without storage.
 
 ## Q14. If F: a write to a relation inside its own effect, and chains
+
+**Closed 2026-12-13: the existing bound is the answer.** The maintainer:
+"We already have limit on induction to oscillating cases or runaway
+loops", and "our model is also while holds, but we simply use channels
+so it holds for single run and in other cases we retract so it again
+does not hold more than once". Next round for self-writes and chains, as
+below; no cycle refusal at the check; `MAX_ROUNDS` as it is (fact,
+`induce.rs`, its doc comment: the rules still deriving are set aside and
+the rounds run again without them, and a rule the commit installs
+itself fails that commit). How a rule fires is in
+[read and write](read-and-write.md#how-firing-works). The
+recommendation below, a cycle refused at the check, is withdrawn.
 
 The maintainer: "Or like in dedalus it happens in next tick." Example:
 `(effect (?c :counter/count! ?n) ({:of ?n :with 1} math/sum ?m) (?c
@@ -371,6 +434,12 @@ what is marked.
 
 ## Q15. If F: what a read of a command answers
 
+*Predates the 2026-12-13 correction.* Under Q18's formulation an effect
+is triggered by any relation, so `(_ :todo/add! {…})` read in a premise
+is the row of this round, the same thing an effect's head names; what
+is left of this question is a read of `:todo/add` without `!`, a
+relation nothing stores.
+
 Example: `(?task :todo/add {:title ?t})`, with no `!`, in a concept.
 
 - *Refused at the check*: a command holds nothing to read; its effects
@@ -383,6 +452,21 @@ premise on a command keeps today's meaning, so the 50 rules run while
 they are ported.
 
 ## Q16. If F: an effect on a claim fires on a peer's writes
+
+**Closed 2026-12-13.** Firing on what a peer wrote is wanted: "it seems
+desirable to have an ability to allow other machine to write a
+something that my machine reacts to" (maintainer). And who reacts is
+said by the relation: "in most cases if you do `:todo/toggle!` it would
+happen locally because it lives for a tick, but if you do `:todo/toggle`
+then it's up to you to capture audience either in a field or by placing
+it in the layer where recipient reacts" (maintainer). So an effect
+triggered by a `!` relation reacts only where the write is made, since a
+`!` fact is never stored or synced; one triggered by a stored relation
+reacts on every replica where it holds, at that replica's next commit
+after the pull (`induce.rs`, the watermark lag), and an author who wants
+one recipient names it by a field or a layer. The guide's note on
+deriving identities from inputs, recommended below, still applies to
+effects triggered by stored relations. Kept below as it was.
 
 Example: two replicas both hold an audit effect on `:todo/title`. A
 title written on one is audited there, syncs, and the other's next
@@ -418,3 +502,128 @@ a different act. The engine calls an asserted fact a claim
 - *"Claim" for both*, with the glossary saying which is meant where.
 
 **If `void` is chosen:** "voiding a fact"; the declaration stays a claim.
+
+## Q18. Is `!` a fact that lives one round?
+
+New 2026-12-13. The maintainer: "perhaps we could define `:job/pending!`
+relations as single time stamp ones that way you could derive them
+which would be like firing a command and react to them via effect. This
+could potentially remove need for builtin channel? definitely remove
+need for commands I think. Or maybe `:job/done!` is just a sugar for
+relation on the :channel?" The coordinator's formulation, to confirm:
+
+- `(s :r! v)` is a fact that lives one round, never stored, never
+  synced;
+- a claim `:r` has the built-in effect "when `:r!` is seen, store
+  `:r`", so `!` has one meaning;
+- a command is a `!` relation with no stored counterpart;
+- an effect is a rule triggered by any relation;
+- the channel stays the mechanism: a `!` fact is a row of `channel:` for
+  one round.
+
+Caveat: a derived relation holds as long as its premises, so a
+one-round event from conditions is not a concept but an effect that
+sends it, evaluated again when what it reads is touched, repeating
+until a write makes the condition false.
+
+Points inside it, open:
+
+- Is this the formulation he means, or is `:r!` "sugar for relation on
+  the :channel", a relation the channel holds?
+- Does `command` stay as the form that declares a `!` relation with no
+  stored counterpart ("definitely remove need for commands I think")?
+  If not, what declares its payload's types, which the check needs.
+- The 10 commands of the agreed fixtures named without `!`: under this
+  formulation they gain one, in declaration and sends.
+
+Worked in [read and write](read-and-write.md#-as-a-one-round-relation).
+**Recommendation:** confirm it as written. It gives `!` one meaning,
+needs no new engine mechanism, and closes Q10.
+
+## Q19. Do named channels have uses that still need the explicit spelling?
+
+New 2026-12-13. If `!` facts are rows of `channel:`, does anything still
+need `channel:<name>` written out? What was found (facts, with sources):
+
+- **Fixtures:** none uses a named channel layer. The only `:in
+  :channel` is `haiku-todo.clj`'s `(claim (:command/status [:done
+  :failed]) {… :in :channel})`, the loopback. `core.clj` names
+  `channel:` in comments only. `channel:general` in `chat.clj` (a
+  comment) and `channel:random` in `tests/chat.rs` are chat channels,
+  entities of the chat, not layers.
+- **The spec:** NI §2, L0, lists `channel:` and `channel:<name>` as "a
+  one-tick channel" that exists on its first write or when the host
+  opens it, and says a rule body written into one is the channel's data,
+  never run ("Where rules run from"). EB and DS name no layer channel.
+- **The code:** a named channel has two ends (`stack.rs` module
+  comment). Its outside end is how something outside the dispatch reads
+  or writes: a dispatch writing into `channel:box` lands rows on its
+  outside end for a reader (`it_lands_what_a_dispatch_wrote_into_a_channel_on_its_outside_end`);
+  what the outside end of `channel:box` sends is read by the next
+  dispatch's first tick (`it_reads_a_send_at_the_next_dispatchs_first_tick_alone`);
+  a renderer sends view events into `channel:view`, which a rule maps to
+  a command on `channel:` (`it_dispatches_a_command_from_an_event_on_the_view_channel`);
+  `channel:host` is "a layer for a consumer outside the invoke loop".
+  A channel's log keeps each tick for every reader
+  (`it_keeps_a_channels_ticks_for_every_reader`).
+
+So named channels are used today at the boundary with the host and
+other consumers, not in notebooks. A `!` fact is local and lives one
+round inside the dispatch; it does not give an outside end. **Open:**
+whether `:r!` written `:in channel:<name>` stays the spelling of a
+message to an outside consumer, or that boundary gets its own form.
+**Recommendation (agent's opinion):** keep named channels as the
+host boundary, written explicitly; `!` without a layer is the loopback.
+
+## Q20. Can an effect be held where only this machine reacts?
+
+New 2026-12-13, from "Who reacts". Facts: rules, deductive and
+inductive, run from `session:`, `session:<name>` and the memory layers
+(NI §2, L0, "Where rules run from", the maintainer's call of
+2026-12-13; `stack/rule_layers_tests.rs`
+`it_runs_an_inductive_rule_from_session_and_memory_layers_alone`;
+`layer_names_tests.rs` `it_fires_an_inductive_rule_written_into_a_session_layer`).
+A session layer is the stack's own, in memory, and `Stack::sync` moves
+the primary and the trees it points at, not session layers (`stack.rs`
+module comment). So an effect held in a session layer fires on this
+stack alone, for as long as its session store lives.
+
+**Unknown, not established here:** whether such an effect fires on what
+a pull brings into the primary (NI says a peer's rule that a pull brings
+into a durable layer "is not run over what the pull brought, which the
+primary's lag catch-up covers for the primary alone", and says nothing
+of a rule held in a session layer), and whether a session layer is
+the spelling to recommend for "only I react", or a field naming the
+recipient is. A test of a session-held effect over a pulled fact
+decides the first.
+
+## Q21. Must an effect's trigger be one relation?
+
+New 2026-12-13. The queue's effect has one condition in its head, a
+concept naming the circumstance:
+
+```clj
+(concept (?job :job/pending {})
+  (?job :job/requested ?kind)
+  (unless (?job :job/done _)))
+(effect (?job :job/pending {})
+  (?job :job/done! true))
+```
+
+The maintainer: "promoting just one to a head seems kind of odd … maybe
+point you're making is you should have a concept to define that
+circumstance and then it can fit an effect framing. Which does sound
+principled even if sometimes inconvenient."
+
+- *One relation in the head.* A circumstance of several conditions is a
+  concept, named, queryable and reused. The trigger is known at the
+  check and is what `dialog.rule/on` indexes. Inconvenient for a
+  one-off.
+- *Several conditions.* `(effect [(?job :job/requested ?kind) (unless
+  (?job :job/done _))] …)`, or the head's relation plus premises in the
+  body, as today's `induce` has. Shorter; the circumstance has no name.
+
+Note that the body already reads state, so "one relation in the head"
+still lets the body narrow it; the question is only what the trigger is.
+**Recommendation (agent's opinion):** one relation, a concept where the
+circumstance has several conditions, as he called principled.

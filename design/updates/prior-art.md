@@ -71,7 +71,21 @@ What it implies here:
   one form for both is a choice of spelling, not of engine (Q1).
 - Bloom's deferred statements are level-triggered: they fire on every
   timestep their body holds. Today's `induce` fires when a match comes
-  to hold. D would change that for standing reactions.
+  to hold. D would change that for standing reactions. (Revised
+  2026-12-13: "fires when a match comes to hold" was loose. `induce`
+  evaluates a rule in a round only if an attribute it watches was
+  touched, against everything that holds in that round, and a write
+  that changes nothing contributes nothing (`induce.rs`, module
+  comment). So it fires while its match holds, in the rounds something
+  it watches is touched. The maintainer: "our model is also while
+  holds, but we simply use channels so it holds for single run and in
+  other cases we retract so it again does not hold more than once".)
+- Location specifiers, added 2026-12-13 and cited from general
+  knowledge, not checked here: in Bloom and Dedalus a fact can name the
+  node it lives at, and a rule whose head is at another node is a send
+  there. That is the shape of the maintainer's answer to who reacts: a
+  `!` relation is local, and a stored one names its audience by a field
+  or a layer ([read and write](read-and-write.md#who-reacts)).
 
 ## Eve: `bind` and `commit`
 
@@ -113,7 +127,9 @@ it.
 What it implies here: chained updates are active rules, and their
 termination is the known hard part. The simplest decidable answer, and
 the one this topic recommends, is to refuse a cycle among actions at the
-check (Q4).
+check (Q4). (Revised 2026-12-13: that recommendation is withdrawn. The
+maintainer: "We already have limit on induction to oscillating cases or
+runaway loops"; Q14, closed.)
 
 ## Also: Transaction Logic
 

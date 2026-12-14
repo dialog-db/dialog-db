@@ -126,5 +126,6 @@ Backtracking moves a topic to an earlier phase and says so in its journal.
   effect is removed only by its hash. Six approaches in a
   [matrix](updates/direction.md); recommended, not decided: E (the
   cause stored, effects named and revocable, dormancy, retraction by
-  pattern), with F (a read and a write definition for every relation,
-  `!` marking a write) as the surface to put on it.
+  pattern), with F (effects on actions, storing as a claim's built-in
+  effect, `!` a fact that lives one round, to confirm) as the surface to
+  put on it.
