@@ -591,3 +591,31 @@ command's and become any claim's (a fact written with no subject
 derives one from the relation and the value, which he accepted on
 2026-12-14). Open inside it: whether the expansion still needs
 `:cardinality :many` once the subject is derived from the payload.
+
+## 2026-12-13, Directing: Q27 decided; a command is a claim in the channel, cardinality one
+
+**The maintainer's words.** "I think command can't be cardinality many
+or we are violating * suffix rule. Also seems like `(command
+(:todo/create {:title text}) :app.todo/create)` Could expand to `(claim
+(:todo/create {:title text} :in :channel) :app.todo/create)` I agree
+with your recommendations".
+
+**Decided, by him.**
+
+- Q27: a claim in the channel is written with its layer ending its
+  head, `(claim (:todo/toggle {} :in :channel) :app.todo/toggle)`.
+- `command` stays as a macro in the built-in prelude and expands to
+  exactly that claim. The expansion no longer writes `:cardinality
+  :many`: an unstarred name holds one value a subject, a command's too.
+- What was a command's alone becomes any claim's: a fact or premise
+  written with no subject derives one from the relation and the value;
+  nothing tells a command from another claim by shape
+  (`Claim::marks_command` goes).
+
+**What follows, coordinator's reading.** Two sends of one command with
+different payloads in one turn are two subjects, so both hold with
+cardinality one. Two with the same payload are one fact (already the
+coordinator's call "two identical sends in one document are one send").
+A send written with an explicit subject, `(?todo :todo/toggle {})`,
+holds one payload a subject a turn; a second, different payload on the
+same subject supersedes the first, as for any unstarred relation.
