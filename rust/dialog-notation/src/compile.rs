@@ -426,6 +426,7 @@ impl Query {
     }
 }
 
+#[cfg(feature = "repository")]
 impl Query {
     /// What a read of this query left out, said in the author's terms:
     /// the relation the rule concludes by the name it was written with,
