@@ -1,5 +1,7 @@
 # Dialog notation — cardinality, election, and layers
 
+The goals, the maintainer's requirements and the milestones this spec serves are in [`notation-requirements.md`](notation-requirements.md); read it first, and where the two differ on what is required, that file holds the decision and this one is to be fixed.
+
 Design draft for the notation integration branch. Examples describe observable behavior for the compiler, a one-shot read, and a subscription. They are conformance cases, including behavior still to implement. Rules marked **proposed** or **open** need a design decision. Each example is an independent document unless it explicitly combines definitions. Facts in the fixtures use short names for entity IDs.
 
 Authors define derived relations with `concept`, markup with `view`, and writes with `assert`. A host can subscribe to the result of selecting a relation. The historical `(query …)` definition is retired. The compiler still accepts it, because two of its folds have no home outside it yet: the set collect, `(distinct ?x)`, and the count, `(count ?x)` (a shape's repeat gives a list, and counts beside rows are not built, `views/differential-subscriptions.md` §3.6). Its view, `(query … (view …))`, is refused (`Error::Retired`). Every other use of `query` has a `concept` or rule counterpart and is owed a port; it is still accepted until those fixtures and tests move (calls table, the `(query ...)` row). See the [decision journal](layer-resolution/journal.md).

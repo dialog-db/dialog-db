@@ -120,3 +120,7 @@ Backtracking moves a topic to an earlier phase and says so in its journal.
   a scroll. A list is a keyed collection, and a scan takes its range
   from the incoming row (B, not built). How a window and a scroll are
   said is in `window-bounds/sketch.md`, awaiting confirmation.
+- [Notation: goals, requirements and milestones](notation-requirements.md):
+  the maintainer's requirements for the notation integration, each with
+  his words and its state, and the milestones it is assessed and demoed
+  against; the spec is [`notation-integration.md`](notation-integration.md).
