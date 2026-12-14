@@ -2197,11 +2197,21 @@ impl Expander {
         }
         // A rule, a concept or a query written again installs nothing
         // new, and is kept once. A write written again writes again: a
-        // document is a sequence, so each is kept in its place.
+        // document is a sequence, so each is kept in its place. The rule
+        // of a fold a form reads is that form's own, though another form
+        // reads it too (`crate::phase::fold`): a select lays it over its
+        // read alone and a definition stores it, so each form is given
+        // it, and `check` installs it once.
         let mut primitives = Vec::new();
         for (at, rules) in done {
+            let folds = relations.folds.get(&at);
             for rule in rules {
+                let own_fold = folds.is_some_and(|folds| folds.contains(&rule));
                 match primitives.iter().position(|kept| *kept == rule) {
+                    Some(first) if own_fold && self.origin[first] != at => {
+                        primitives.push(rule);
+                        self.origin.push(at);
+                    }
                     Some(first) if !writes(&rule) => {
                         let earlier = self.origin[first];
                         if earlier != at && !self.repeats.contains(&(at, earlier)) {

@@ -1,0 +1,215 @@
+//! An aggregator read in a premise, `(?b :board/score* (count ?n))`
+//! (`design/notation-integration.md`, "Electors and aggregators";
+//! `dialog_notation::phase::fold`): what a fold answers does not depend
+//! on which other forms read it, on another replica's claims, or on a
+//! rule a peer removed.
+//!
+//! Each case runs on the volatile provider and, natively, on the
+//! filesystem one (`.claude/rules/authority-tests.md`); in the browser a
+//! peer is kept in IndexedDB, and the volatile case covers the web.
+
+use anyhow::{Result, bail};
+use dialog_notation::apply::Writer;
+use dialog_notation::{Analyzer, Checked, Step, apply, check, check_forms};
+use dialog_peer::helpers::{test_repo, test_session_with_peer};
+use dialog_repository::Branch;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+/// Boards: two with a name, b:1 with two scores, b:2 with none, b:3
+/// with one.
+const SCORES: &str = r#"
+(claim (:board/name text) :app.board/name)
+(claim (:board/score* integer) :app.board/score)
+(assert (b:1 :board/name "Home"))
+(assert (b:2 :board/name "Away"))
+(assert (b:3 :board/name "Solo"))
+(assert (b:1 :board/score* 1))
+(assert (b:1 :board/score* 3))
+(assert (b:3 :board/score* 5))"#;
+
+/// A branch, the operator it is applied through, and the analyzer of
+/// what was written to it.
+struct Replica<E> {
+    operator: E,
+    branch: Branch,
+    analyzer: Analyzer,
+}
+
+impl<E: Writer> Replica<E> {
+    fn new(operator: E, branch: Branch) -> Result<Self> {
+        Ok(Replica {
+            operator,
+            branch,
+            analyzer: Analyzer::new()?.with_policies(dialog_html::policies()),
+        })
+    }
+
+    /// `text` checked and applied: the rows each form answers, a list a
+    /// form, each sorted.
+    async fn write(&mut self, text: &str) -> Result<Vec<Vec<String>>> {
+        let checked = check(&mut self.analyzer, text);
+        if let Some(refused) = checked.refusals().next() {
+            bail!("{text}: {}", refused.message);
+        }
+        let applied = apply(&self.branch, &checked, &self.operator).await?;
+        let mut forms = Vec::new();
+        for form in applied.answers.forms {
+            let mut rows: Vec<String> = form.answered?.iter().map(ToString::to_string).collect();
+            rows.sort();
+            forms.push(rows);
+        }
+        Ok(forms)
+    }
+
+    /// The rows `select` answers, sorted; nothing of it is kept.
+    async fn rows(&self, select: &str) -> Result<Vec<String>> {
+        let mut analyzer = self.analyzer.clone();
+        let checked = check(&mut analyzer, select);
+        if let Some(refused) = checked.refusals().next() {
+            bail!("{select}: {}", refused.message);
+        }
+        let applied = apply(&self.branch, &checked, &self.operator).await?;
+        let mut rows = Vec::new();
+        for form in applied.answers.forms {
+            rows.extend(form.answered?.iter().map(ToString::to_string));
+        }
+        rows.sort();
+        Ok(rows)
+    }
+}
+
+/// The counts each board's tally answers, as `b:N n` text.
+const TALLIES: [&str; 3] = [
+    "(app.p b:1 tally: {:n 2})",
+    "(app.p b:2 tally: {:n 0})",
+    "(app.p b:3 tally: {:n 1})",
+];
+
+/// A fold two forms of one document read is given to each (C31 item 1).
+/// A select laying the fold and a concept storing it, in either order:
+/// the select answers its boards and the concept every board's count;
+/// two selects of one fold each answer. A later document reading the
+/// fold the concept stored answers as well.
+async fn shares_a_fold_between_forms<E: Writer>(operator: E, branch: Branch) -> Result<()> {
+    let mut replica = Replica::new(operator, branch)?;
+    replica
+        .write(&format!(
+            "{SCORES}\n(claim (:p/tally {{:n any}}) :app.p/tally)\n\
+             (claim (:p/again {{:n any}}) :app.p/again)"
+        ))
+        .await?;
+    let select = "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n > 1))";
+    let busy = ["(app.board b:1 name: \"Home\")"];
+    // Two selects of one fold, while nothing stores it.
+    let answers = replica
+        .write(&format!(
+            "{select}\n(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n = 0))"
+        ))
+        .await?;
+    assert_eq!(
+        answers,
+        [busy.to_vec(), vec!["(app.board b:2 name: \"Away\")"]],
+        "each select is laid the fold"
+    );
+    let tally = "(concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+    // The select first, then the concept.
+    let answers = replica.write(&format!("{select}\n{tally}")).await?;
+    assert_eq!(answers, [busy.to_vec()], "the select answers");
+    assert_eq!(
+        replica.rows("(select (?b :p/tally ?v))").await?,
+        TALLIES,
+        "the concept the select's fold was laid beside is stored with it"
+    );
+    // The concept first, then the select.
+    let again = "(concept (?b :p/again {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+    let answers = replica.write(&format!("{again}\n{select}")).await?;
+    assert_eq!(answers, [busy.to_vec()], "the select answers");
+    assert_eq!(
+        replica.rows("(select (?b :p/again ?v))").await?,
+        TALLIES.map(|row| row.replace("tally", "again")),
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_shares_a_fold_between_forms_on_a_volatile_branch() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    shares_a_fold_between_forms(operator, branch).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_shares_a_fold_between_forms_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = support::filesystem::branch(root.path()).await?;
+    shares_a_fold_between_forms(operator, branch).await
+}
+
+/// What a document's steps make of a fold two forms read, checked
+/// whole and form by form alike: the select lays the fold's rule over its
+/// read, and the concept stores it, once, in either order; two selects
+/// each lay it.
+#[dialog_common::test]
+fn it_gives_each_form_reading_a_fold_its_rule() -> Result<()> {
+    let select = "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n > 1))";
+    let tally = "(claim (:p/tally {:n any}) :app.p/tally)\n\
+                 (concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+    // Each query's laid rules, and the rules stored, by entity.
+    let made = |checked: &Checked| {
+        let mut laid = Vec::new();
+        let mut stored = Vec::new();
+        for step in checked.steps() {
+            match step {
+                Step::Query(query) => laid.push(query.laid.len()),
+                Step::Deduce(rule) => stored.push(rule.this()),
+                _ => {}
+            }
+        }
+        (laid, stored)
+    };
+    for whole in [true, false] {
+        let checking = |text: &str| -> Result<Checked> {
+            let mut analyzer = Analyzer::new()?;
+            let checked = match whole {
+                true => check(&mut analyzer, text),
+                false => check_forms(&mut analyzer, text),
+            };
+            if let Some(refused) = checked.refusals().next() {
+                bail!("{text}: {}", refused.message);
+            }
+            Ok(checked)
+        };
+        for text in [
+            format!("{SCORES}\n{select}\n{tally}"),
+            format!("{SCORES}\n{tally}\n{select}"),
+        ] {
+            let (laid, stored) = made(&checking(&text)?);
+            assert_eq!(laid, [1], "{text}: the select lays the fold");
+            let mut once = stored.clone();
+            once.dedup();
+            once.sort();
+            assert_eq!(
+                stored.len(),
+                2,
+                "{text}: the fold and the concept, each once"
+            );
+            assert_eq!(once.len(), 2, "{text}");
+        }
+        let (laid, stored) = made(&checking(&format!(
+            "{SCORES}\n{select}\n(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n = 0))"
+        ))?);
+        assert_eq!(laid, [1, 1], "each select lays the fold");
+        assert!(stored.is_empty(), "a select stores nothing");
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod support {
+    pub mod filesystem;
+}
