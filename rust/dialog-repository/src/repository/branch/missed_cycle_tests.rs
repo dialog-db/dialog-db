@@ -69,12 +69,12 @@ fn negating_into(to: &str) -> Result<DeductiveRule> {
 }
 
 /// `unseen/p(x) := base :- unseen/base(x) = base, unless unseen/q(x) = true`.
-fn negating() -> Result<DeductiveRule> {
+pub(super) fn negating() -> Result<DeductiveRule> {
     negating_into("p")
 }
 
 /// `unseen/{to}(x) := v :- unseen/{from}(x) = v`.
-fn link(to: &str, from: &str) -> Result<DeductiveRule> {
+pub(super) fn link(to: &str, from: &str) -> Result<DeductiveRule> {
     rule(json!({
         "deduce": { "with": { "v": { "the": format!("unseen/{to}"), "as": "boolean:" } } },
         "when": [{
@@ -85,7 +85,7 @@ fn link(to: &str, from: &str) -> Result<DeductiveRule> {
 }
 
 /// `unseen/q(x) := p :- unseen/p(x) = p`, which closes the cycle.
-fn closing() -> Result<DeductiveRule> {
+pub(super) fn closing() -> Result<DeductiveRule> {
     link("q", "p")
 }
 
@@ -108,7 +108,7 @@ fn closing_both() -> Result<DeductiveRule> {
 }
 
 /// `the` of `?this`, as `name`, read as `kind`.
-fn read_of(the: &str, name: &str, kind: &str) -> Result<ConceptQuery> {
+pub(super) fn read_of(the: &str, name: &str, kind: &str) -> Result<ConceptQuery> {
     let predicate: ConceptDescriptor = serde_json::from_value(json!({ "with": {
         name: { "the": the, "as": kind }
     }}))?;
@@ -119,12 +119,12 @@ fn read_of(the: &str, name: &str, kind: &str) -> Result<ConceptQuery> {
 }
 
 /// The read of `unseen/{relation}`.
-fn unseen(relation: &str) -> Result<ConceptQuery> {
+pub(super) fn unseen(relation: &str) -> Result<ConceptQuery> {
     read_of(&format!("unseen/{relation}"), relation, "boolean:")
 }
 
 /// `doc:1`, whose `unseen/base` is true.
-fn document() -> Entity {
+pub(super) fn document() -> Entity {
     "doc:1".parse().expect("an entity")
 }
 
@@ -186,7 +186,7 @@ async fn commit<S: PeerSpace>(
 }
 
 /// `unseen/base(doc:1) = true` and a note no rule reads.
-fn base() -> Result<Changes> {
+pub(super) fn base() -> Result<Changes> {
     let mut changes = Changes::new();
     changes.associate(
         "unseen/base".parse()?,
@@ -215,7 +215,7 @@ async fn seeded<S: PeerSpace>(
 
 /// Each rule the entries report set aside for going round a cycle, with
 /// the concept it concludes and the cycle.
-fn set_aside_all(entries: &[Entry]) -> Vec<(Entity, Entity, Vec<Entity>)> {
+pub(super) fn set_aside_all(entries: &[Entry]) -> Vec<(Entity, Entity, Vec<Entity>)> {
     entries
         .iter()
         .filter_map(|entry| match entry {
@@ -841,7 +841,7 @@ async fn a_commit_reading_a_command_round_the_cycle<S: PeerSpace>(
 
 /// `unseen/seen(x) := p` whenever `unseen/poke(x)` is written and
 /// `unseen/p(x) = p`: an inductive rule whose body reads round the cycle.
-fn seeing() -> Result<InductiveRule> {
+pub(super) fn seeing() -> Result<InductiveRule> {
     Ok(serde_json::from_value(json!({
         "assert!": { "with": { "seen": { "the": "unseen/seen", "as": "boolean:" } } },
         "when": [

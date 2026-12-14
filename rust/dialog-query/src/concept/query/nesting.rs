@@ -20,6 +20,11 @@
 //! polls only the children it was woken for (a `FuturesUnordered`, say)
 //! polls the read again to take the row.
 //!
+//! A waker is the reader's code, and may do anything a reader may: drop
+//! the read it wakes for, or a read beside it. So the driver wakes with
+//! no pointer into a read in hand: it takes what it needs of a read
+//! first, and wakes after.
+//!
 //! A program on a cycle of rules never descends without end, since the
 //! program analysis sends a cycle to its fixpoint or sets a rule of it
 //! aside. Were a cycle ever missed, the descent would read a concept
@@ -79,10 +84,17 @@ fn named(identity: &Identity) -> Option<&Entity> {
 /// A read the driver polls for it: its rows polled once, from the top of
 /// the driver's poll, and what they yielded kept for the read. Whether
 /// that moved anything.
+///
+/// Neither method wakes: each hands back the waker to wake, which the
+/// driver wakes once it holds no pointer into the read (a waker may drop
+/// the read).
 trait Advance {
-    fn advance(self: Pin<&mut Self>, cx: &mut Context<'_>) -> bool;
-    /// Let go by the driver without being advanced, its reader woken.
-    fn let_go(self: Pin<&mut Self>);
+    /// Whether that moved anything, and the reader to wake for a row it
+    /// has not been polled to take.
+    fn advance(self: Pin<&mut Self>, cx: &mut Context<'_>) -> (bool, Option<Waker>);
+    /// Let go by the driver, whose own task `driver` wakes, without
+    /// being advanced: the reader to wake, where one must be.
+    fn let_go(self: Pin<&mut Self>, driver: &Waker) -> Option<Waker>;
 }
 
 /// A read being polled on this thread.
@@ -214,13 +226,19 @@ impl Drop for Entered {
     }
 }
 
-/// The driver's poll: whatever reads were handed to it and not advanced
-/// when it ends, by an answer or a panic, are let go, to hand themselves
-/// over again when next polled.
-struct Driving;
+/// The driver's poll, under the waker it was polled with: whatever reads
+/// were handed to it and not advanced when it ends, by an answer or a
+/// panic, are let go, to hand themselves over again when next polled.
+struct Driving<'a>(&'a Waker);
 
-impl Drop for Driving {
+impl Drop for Driving<'_> {
     fn drop(&mut self) {
+        // In two passes. The first marks every read let go and takes the
+        // wakers to wake; the second wakes them. A waker runs the
+        // reader's code, which may drop any read, one still to be let go
+        // among them, and a read dropped once `waiting` was taken has
+        // nowhere to take itself out of.
+        let mut wakers: Vec<Waker> = Vec::new();
         let _ = DESCENT.try_with(|descent| {
             let waiting: Vec<_> = {
                 let mut descent = descent.borrow_mut();
@@ -229,11 +247,20 @@ impl Drop for Driving {
                 take(&mut descent.waiting)
             };
             for read in waiting {
-                // Safety: a read waiting is pinned and alive; a read
-                // dropped took itself out of `waiting` first.
-                unsafe { Pin::new_unchecked(&mut *read) }.let_go();
+                // Safety: every pointer in `waiting` is to a read pinned
+                // and alive when `waiting` was taken, since a read
+                // dropped before then took itself out first. None is
+                // dropped during this loop: it runs no code but
+                // `let_go`, which clears a flag and moves a waker out,
+                // and neither polls, wakes nor drops anything. Each
+                // pointer is used once and gone when the loop ends,
+                // before any waker runs.
+                wakers.extend(unsafe { Pin::new_unchecked(&mut *read) }.let_go(self.0));
             }
         });
+        for waker in wakers {
+            waker.wake();
+        }
     }
 }
 
@@ -300,15 +327,15 @@ impl<S> Advance for Nested<S>
 where
     S: Stream<Item = Item>,
 {
-    fn advance(self: Pin<&mut Self>, cx: &mut Context<'_>) -> bool {
+    fn advance(self: Pin<&mut Self>, cx: &mut Context<'_>) -> (bool, Option<Waker>) {
         // Safety: nothing is moved out of the pinned read.
         let this = unsafe { self.get_unchecked_mut() };
         let Some(handed) = this.handed.as_mut() else {
-            return false;
+            return (false, None);
         };
         handed.waiting = false;
         if handed.ready.is_some() {
-            return false;
+            return (false, None);
         }
         // The rows are polled under the read's lineage, at the top of
         // the driver's stack, and under the waker its reader polled it
@@ -335,42 +362,55 @@ where
             descent.base = 0;
         });
         let Some(handed) = this.handed.as_mut() else {
-            return false;
+            return (false, None);
         };
         match polled {
             Poll::Ready(item) => {
                 handed.ready = Some(item);
                 // The reader polls the read again only when woken, where
-                // it polled with a waker other than the driver's.
-                if let Some(waker) = &waker
-                    && !waker.will_wake(cx.waker())
-                {
-                    waker.wake_by_ref();
+                // it polled with a waker other than the driver's. That
+                // waker is given to the driver to wake, once nothing
+                // here points into the read; polled again, the read
+                // keeps the waker of that poll.
+                match waker {
+                    Some(waker) if !waker.will_wake(cx.waker()) => (true, Some(waker)),
+                    waker => {
+                        handed.waker = waker;
+                        (true, None)
+                    }
                 }
-                handed.waker = waker;
-                true
             }
             Poll::Pending => {
                 handed.waker = waker;
-                false
+                (false, None)
             }
         }
     }
 
-    /// The read's reader is woken: it polled the read and was told to
-    /// wait for the driver, which ended its poll without advancing it.
-    /// A reader that polls only the children woken (a join, a select of
-    /// several) would otherwise never poll it again, and the read would
-    /// never hand itself over again. Polled again, it hands itself over
-    /// with the waker of that poll.
-    fn let_go(self: Pin<&mut Self>) {
+    /// The read's reader is to be woken: it polled the read and was told
+    /// to wait for the driver, which ended its poll without advancing
+    /// it. A reader that polls only the children woken (a join, a select
+    /// of several) would otherwise never poll it again, and the read
+    /// would never hand itself over again. Polled again, it hands itself
+    /// over with the waker of that poll.
+    ///
+    /// Not where the reader polled it with the driver's own waker: that
+    /// reader is polled whenever the driver is, having no waker of its
+    /// own to tell its children apart by, and the driver lets go only as
+    /// its poll ends with an answer (a row, the end or a panic; a poll
+    /// that ends pending advanced every read handed over first). Whoever
+    /// polled the driver has its answer and is owed no wake for it: it
+    /// polls again when it wants the next row, and that poll reaches the
+    /// read. Waking it would schedule one more poll of the task per row
+    /// answered, for nothing.
+    fn let_go(self: Pin<&mut Self>, driver: &Waker) -> Option<Waker> {
         // Safety: nothing is moved out of the pinned read.
         let this = unsafe { self.get_unchecked_mut() };
-        if let Some(handed) = this.handed.as_mut() {
-            handed.waiting = false;
-            if let Some(waker) = handed.waker.take() {
-                waker.wake();
-            }
+        let handed = this.handed.as_mut()?;
+        handed.waiting = false;
+        match &handed.waker {
+            Some(waker) if waker.will_wake(driver) => None,
+            _ => handed.waker.take(),
         }
     }
 }
@@ -429,7 +469,7 @@ where
             return this.yielded(polled);
         }
         // The outermost read: the driver of every read handed over.
-        let _driving = Driving;
+        let _driving = Driving(cx.waker());
         loop {
             let polled = this.poll_rows(cx);
             if polled.is_ready() {
@@ -438,8 +478,18 @@ where
             let mut moved = false;
             while let Some(read) = DESCENT.with(|descent| descent.borrow_mut().waiting.pop()) {
                 // Safety: a read waiting is pinned and alive; a read
-                // dropped took itself out of `waiting` first.
-                moved |= unsafe { Pin::new_unchecked(&mut *read) }.advance(cx);
+                // dropped took itself out of `waiting` first. The
+                // pointer is used for this call alone, which wakes
+                // nothing: the reads its rows drop as they are polled
+                // are other reads, taking themselves out of `waiting`,
+                // which is read afresh for the next.
+                let (advanced, wake) = unsafe { Pin::new_unchecked(&mut *read) }.advance(cx);
+                moved |= advanced;
+                // Woken with no pointer into a read in hand: the waker
+                // may drop the read just advanced, or any other.
+                if let Some(waker) = wake {
+                    waker.wake();
+                }
             }
             if !moved {
                 return Poll::Pending;
@@ -850,5 +900,188 @@ mod tests {
         );
         let polled = rows.as_mut().poll_next(&mut cx);
         assert!(matches!(polled, Poll::Ready(Some(Ok(_)))), "{polled:?}");
+    }
+
+    /// `count` rows, at hand.
+    fn many(count: usize) -> BoxStream<'static, Item> {
+        Box::pin(stream::iter((0..count).map(|_| Ok(Match::new()))))
+    }
+
+    /// A read held where its reader's waker can reach it.
+    type Held = Arc<Mutex<Option<BoxStream<'static, Item>>>>;
+
+    /// A reader's waker that drops the read it holds when woken, as a
+    /// reader cancelling a read from its wake does, and counts its wakes.
+    struct Dropping {
+        held: Held,
+        wakes: AtomicUsize,
+    }
+
+    impl ArcWake for Dropping {
+        fn wake_by_ref(arc: &Arc<Self>) {
+            arc.wakes.fetch_add(1, Ordering::SeqCst);
+            let dropped = arc.held.lock().expect("the read").take();
+            drop(dropped);
+        }
+    }
+
+    /// Two reads wait for the driver, whose poll ends with a row before
+    /// it advances either, so both are let go. The first was polled with
+    /// a waker that drops the second when woken. The driver takes what
+    /// it needs of both before it wakes either: the second read's waker
+    /// is woken once and released, where waking the first while still
+    /// holding a pointer to the second would reach into a read dropped.
+    #[dialog_common::test]
+    fn it_lets_go_of_a_read_whose_waker_drops_the_read_beside_it() {
+        let second: Held = Arc::new(Mutex::new(Some(path(concepts(30), one()))));
+        let dropping = Arc::new(Dropping {
+            held: second.clone(),
+            wakes: AtomicUsize::new(0),
+        });
+        let beside = Arc::new(Count(AtomicUsize::new(0)));
+        let (first_waker, second_waker) = (waker(dropping.clone()), waker(beside.clone()));
+        let mut first = Some(path(
+            (0..30).map(|at| concept(100_000 + at)).collect(),
+            one(),
+        ));
+        let held = second.clone();
+        let mut polled_both = false;
+        let reader: BoxStream<'static, Item> = Box::pin(stream::poll_fn(move |_| {
+            let Some(rows) = first.as_mut() else {
+                return Poll::Ready(None);
+            };
+            let polled = rows
+                .as_mut()
+                .poll_next(&mut Context::from_waker(&first_waker));
+            if !polled_both {
+                polled_both = true;
+                assert!(polled.is_pending(), "the first read waits for the driver");
+                let mut second = held.lock().expect("the read");
+                let second = second.as_mut().expect("the second read");
+                let polled = second
+                    .as_mut()
+                    .poll_next(&mut Context::from_waker(&second_waker));
+                assert!(polled.is_pending(), "the second read waits for the driver");
+                // A row at once: the driver's poll ends with both waiting.
+                return Poll::Ready(Some(Ok(Match::new())));
+            }
+            if let Poll::Ready(Some(_)) = &polled {
+                first = None;
+            }
+            polled
+        }));
+        let mut top = path((0..3).map(|at| concept(200_000 + at)).collect(), reader);
+        let count = Arc::new(Count(AtomicUsize::new(0)));
+        let task = waker(count.clone());
+        let mut cx = Context::from_waker(&task);
+
+        let polled = top.as_mut().poll_next(&mut cx);
+        assert!(matches!(polled, Poll::Ready(Some(Ok(_)))), "{polled:?}");
+        assert_eq!(
+            dropping.wakes.load(Ordering::SeqCst),
+            1,
+            "the first read's reader is woken"
+        );
+        assert!(
+            second.lock().expect("the read").is_none(),
+            "and its waker dropped the second read"
+        );
+        assert_eq!(
+            beside.0.load(Ordering::SeqCst),
+            1,
+            "the second read's reader is woken once, by the waker taken from it before"
+        );
+        // This test's handle and the waker the reader polls with: the
+        // clone the second read kept was woken and released exactly once.
+        assert_eq!(
+            Arc::strong_count(&beside),
+            2,
+            "nothing reached into the read dropped for its waker"
+        );
+
+        // The first read still answers: handed over again, advanced, and
+        // its reader woken for the row (and once more for each read
+        // nested in it that was handed over in turn).
+        let polled = top.as_mut().poll_next(&mut cx);
+        assert!(matches!(polled, Poll::Ready(Some(Ok(_)))), "{polled:?}");
+        assert!(dropping.wakes.load(Ordering::SeqCst) > 1);
+        assert!(matches!(top.as_mut().poll_next(&mut cx), Poll::Ready(None)));
+    }
+
+    /// A read the driver advances to a row wakes its reader, whose waker
+    /// drops that very read. The driver wakes once it holds nothing of
+    /// the read: the waker the read kept is woken and released exactly
+    /// once, where putting it back into the read after the wake would
+    /// write into a read dropped, and never release it.
+    #[dialog_common::test]
+    fn it_advances_a_read_whose_waker_drops_it() {
+        let held: Held = Arc::new(Mutex::new(Some(path(concepts(30), one()))));
+        let dropping = Arc::new(Dropping {
+            held: held.clone(),
+            wakes: AtomicUsize::new(0),
+        });
+        let reader_waker = waker(dropping.clone());
+        let read = held.clone();
+        let reader: BoxStream<'static, Item> = Box::pin(stream::poll_fn(move |_| {
+            let mut read = read.lock().expect("the read");
+            match read.as_mut() {
+                Some(rows) => rows
+                    .as_mut()
+                    .poll_next(&mut Context::from_waker(&reader_waker)),
+                None => Poll::Ready(None),
+            }
+        }));
+        let mut top = path((0..3).map(|at| concept(300_000 + at)).collect(), reader);
+        let count = Arc::new(Count(AtomicUsize::new(0)));
+        let task = waker(count.clone());
+        let mut cx = Context::from_waker(&task);
+
+        // The read hands itself over, the driver advances it to its row
+        // and wakes its reader, which drops it; polled again in the same
+        // poll, the reader has no read left.
+        let polled = top.as_mut().poll_next(&mut cx);
+        assert!(matches!(polled, Poll::Ready(None)), "{polled:?}");
+        assert_eq!(dropping.wakes.load(Ordering::SeqCst), 1);
+        assert!(held.lock().expect("the read").is_none());
+        // This test's handle and the waker the reader polls with.
+        assert_eq!(
+            Arc::strong_count(&dropping),
+            2,
+            "the waker the read kept was released, not written back into the read dropped"
+        );
+    }
+
+    /// A deep read of many rows beside a branch that answers in the same
+    /// poll, both polled with the driver's own waker (a `select` has none
+    /// of its own): each poll ends with a row of the branch while the
+    /// deep read waits for the driver, and is let go. Its reader is the
+    /// task being polled, which polls again for the next row whatever
+    /// wakes it, so letting go wakes nothing: no wake per row.
+    #[dialog_common::test]
+    fn it_wakes_nothing_letting_go_of_a_read_polled_by_the_drivers_own_task() {
+        const ROWS: usize = 1001;
+        let deep = path(concepts(40), many(ROWS));
+        let selected: BoxStream<'static, Item> = Box::pin(stream::select(deep, many(ROWS)));
+        let mut top = path((0..4).map(|at| concept(400_000 + at)).collect(), selected);
+        let count = Arc::new(Count(AtomicUsize::new(0)));
+        let task = waker(count.clone());
+        let mut cx = Context::from_waker(&task);
+        let mut items = 0;
+        loop {
+            match top.as_mut().poll_next(&mut cx) {
+                Poll::Ready(Some(item)) => {
+                    item.expect("a row");
+                    items += 1;
+                }
+                Poll::Ready(None) => break,
+                Poll::Pending => panic!("pending after {items} rows, where every row is at hand"),
+            }
+        }
+        assert_eq!(items, 2 * ROWS, "every row of both, once");
+        assert_eq!(
+            count.0.load(Ordering::SeqCst),
+            0,
+            "the task is not woken to poll again for rows it was handed"
+        );
     }
 }

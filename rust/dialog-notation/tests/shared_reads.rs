@@ -225,6 +225,16 @@ fn one(depth: usize, value: &str) -> Vec<String> {
 /// A recursive concept, sent to its fixpoint, read at the bottom of a
 /// chain shallower and deeper than a read starts checking for a cycle
 /// from, answers the reach the fixpoint derives.
+///
+/// What this pins is the rows: a fixpoint beneath reads handed to the
+/// outermost one answers in full. No link reads a concept that a read
+/// above it derives, so it does not tell a read feeding another its
+/// input from one deriving it: it passes with that marking taken out.
+/// `a_concept_every_link_of_a_deep_chain_reads_answers` and
+/// `a_chain_reading_each_link_twice_answers` here fail without it, as do
+/// `it_reads_a_concept_every_link_of_a_deep_chain_reads` and
+/// `it_reads_a_deep_chain_reading_each_concept_a_few_times` in
+/// `dialog-query`'s nesting tests.
 #[dialog_common::test]
 async fn a_recursive_concept_under_a_deep_chain_answers() -> Result<()> {
     let graph = r#"
@@ -260,6 +270,13 @@ async fn a_recursive_concept_under_a_deep_chain_answers() -> Result<()> {
 
 /// Every link of a chain negating a read of one derived concept answers:
 /// the concept is read at every link, beneath reads of other concepts.
+///
+/// What this pins is the rows: a negation at every link of a chain of
+/// handed reads holds nothing back. The negated read is collected where
+/// it is asked, never beneath a read of the same concept, so the test
+/// passes with the marking of a read feeding another its input taken
+/// out; the tests named on `a_recursive_concept_under_a_deep_chain_answers`
+/// are the ones that fail without it.
 #[dialog_common::test]
 async fn a_chain_negating_one_concept_at_every_link_answers() -> Result<()> {
     let flag = r#"(claim (:chain/flag* text) :xyz.chain/flag)
@@ -283,7 +300,14 @@ async fn a_chain_negating_one_concept_at_every_link_answers() -> Result<()> {
 }
 
 /// Diamonds beneath a deep chain answer: each `dN` reads `lN` and `rN`,
-/// both reading `d(N-1)`, so every `d` is read twice along a descent.
+/// both reading `d(N-1)`, so every `d` is read twice, once on each side.
+///
+/// What this pins is the rows: a concept reached by two paths answers
+/// once per row. The two reads of a `d` are on different sides of a
+/// diamond, neither beneath the other, so the test passes with the
+/// marking of a read feeding another its input taken out; the tests
+/// named on `a_recursive_concept_under_a_deep_chain_answers` are the
+/// ones that fail without it.
 #[dialog_common::test]
 async fn diamonds_under_a_deep_chain_answer() -> Result<()> {
     let mut text = String::new();
@@ -345,11 +369,19 @@ async fn a_keyed_read_at_every_link_of_a_deep_chain_answers() -> Result<()> {
 
 /// One concept with two definitions, polled together: a merge of 31
 /// derived attributes each read through a chain twenty deep, and a
-/// definition answering at once for every entity. The shallow definition
-/// answers while reads of the deep one wait for the outermost read,
-/// whose poll ends without polling them; they are woken, polled again,
-/// and the merge answers too. Each variant adds a relation, so each
-/// program is told apart.
+/// definition answering at once for every entity. Both definitions
+/// answer and each node has its row, whichever is polled first. Each
+/// variant adds a relation, so each program is told apart.
+///
+/// What this pins is the rows of the two definitions together. It does
+/// not pin the wake of a read the outermost read lets go of: it passes
+/// with that wake taken out, since here the reads waiting are polled
+/// again by the task that polls the select. The wake is pinned in
+/// `dialog-query`'s nesting tests, by
+/// `it_answers_a_read_let_go_beneath_a_select`,
+/// `it_answers_a_read_let_go_beneath_stream_select` and
+/// `it_lets_go_of_a_read_whose_waker_drops_the_read_beside_it`, which
+/// fail without it.
 #[dialog_common::test]
 async fn a_shallow_definition_beside_a_wide_deep_merge_answers() -> Result<()> {
     let base = r#"

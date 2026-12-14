@@ -29,7 +29,7 @@ use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
 use dialog_query::rule::statement::{Reach, on_entity};
 use dialog_query::session::{ProgramAnalysis, Quarantine};
-use dialog_query::source::{DerivesRelation, SelectRules, SetAside};
+use dialog_query::source::{AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside};
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
@@ -58,10 +58,10 @@ use crate::rules::error::{Hydrated, RuleError, judge};
 #[cfg(test)]
 use crate::rules::is_rule_attribute;
 use crate::rules::{
-    Derivations, RuleKey, RuleRead, Selecting, assemble, builtin, builtin_derived, builtin_derives,
-    builtin_deriving, conclusion_attr, derived_relation, derives_attr, derives_keys,
-    derives_selector, error_attr, head_onto, invalid_attr, quarantined_attr, rule_entities,
-    source_attr, source_bytes, source_selector,
+    Derivations, Learned, RuleKey, RuleRead, Selecting, assemble, builtin, builtin_derived,
+    builtin_derives, builtin_deriving, conclusion_attr, derived_relation, derives_attr,
+    derives_keys, derives_selector, error_attr, head_onto, invalid_attr, quarantined_attr,
+    rule_entities, source_attr, source_bytes, source_selector,
 };
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
@@ -2535,22 +2535,44 @@ impl Provider<SelectRules> for QueryEnv<'_> {
             .sources
             .first()
             .map(|source| source.as_view().rule_cache());
-        if let Some((bundle, demanded, skipped)) =
-            cache.as_ref().and_then(|cache| cache.bundle(&input, &key))
+        // The epoch the run this read belongs to began at, or where
+        // none noted one, the epoch now, noted before the cache is asked
+        // and before a rule set is assembled. Every rule set of the run
+        // is without the rules set aside by then: one served only while
+        // the epoch stands there, one assembled without those rules and
+        // recorded only if it still stands. A run another reader set a
+        // rule aside under so never reads one concept's rules with that
+        // rule and another's without, which would hide the cycle the
+        // rule closes and answer as if the rule derived nothing.
+        let under = self
+            .shared
+            .run()
+            .unwrap_or_else(|| cache.as_ref().map_or(0, |cache| cache.learned_epoch()));
+        if let Some((bundle, demanded, skipped)) = cache
+            .as_ref()
+            .and_then(|cache| cache.bundle(&input, &key, under))
         {
             #[cfg(test)]
             {
                 let (assembled, assembled_skipped) =
-                    self.isolated().assemble_bundle(&input).await?;
-                assert_eq!(
+                    self.isolated().assemble_bundle(&input, &key, under).await?;
+                // Compared where no reader set a rule aside between the
+                // two: one that did changed what the layers assemble.
+                let stood = cache
+                    .as_ref()
+                    .is_none_or(|cache| cache.learned_epoch() == under);
+                assert!(
+                    !stood || rule_spellings(&bundle) == rule_spellings(&assembled),
+                    "a cached rule set must be the one its layers assemble: {:?} and {:?}",
                     rule_spellings(&bundle),
-                    rule_spellings(&assembled),
-                    "a cached rule set must be the one its layers assemble"
+                    rule_spellings(&assembled)
                 );
-                assert_eq!(
-                    skipped.as_deref().unwrap_or_default(),
-                    assembled_skipped.as_slice(),
-                    "a cached rule set must leave out what its layers leave out"
+                assert!(
+                    !stood
+                        || skipped.as_deref().unwrap_or_default() == assembled_skipped.as_slice(),
+                    "a cached rule set must leave out what its layers leave out: {:?} and {:?}",
+                    skipped,
+                    assembled_skipped
                 );
             }
             if let Some(demand) = &self.demand {
@@ -2562,7 +2584,7 @@ impl Provider<SelectRules> for QueryEnv<'_> {
             return Ok(self.continuing(&concept, bundle));
         }
         let first_read = self.shared.reads().len();
-        let (bundle, skipped) = self.assemble_bundle(&input).await?;
+        let (bundle, skipped) = self.assemble_bundle(&input, &key, under).await?;
         self.report_skipped(&skipped);
         if let Some(cache) = cache {
             cache.record_bundle(
@@ -2571,27 +2593,65 @@ impl Provider<SelectRules> for QueryEnv<'_> {
                 bundle.clone(),
                 self.reads_since(first_read),
                 skipped,
+                under,
             );
         }
         Ok(self.continuing(&concept, bundle))
     }
 }
 
+impl Provider<AsideEpoch> for QueryEnv<'_> {
+    /// The epoch of the rules this branch has set aside over cycles its
+    /// analysis missed ([`RuleCache::learned_epoch`]): a counter read,
+    /// answered at once.
+    ///
+    /// A read asks as a run of it begins, so the epoch is noted as the
+    /// one the run began at: every rule set the run reads from here on
+    /// is without the rules set aside by then (see
+    /// [`SelectRules`]'s provider).
+    ///
+    /// [`RuleCache::learned_epoch`]: crate::rules::RuleCache::learned_epoch
+    fn execute(&self, _: ()) -> Resume<'_, u64> {
+        let epoch = self.aside_epoch();
+        self.shared.begin(Some(epoch));
+        Resume::now(epoch)
+    }
+}
+
 #[dialog_capability::provider]
 impl Provider<SetAside> for QueryEnv<'_> {
-    /// Set aside a rule of `cycle`, which a read went round and the
-    /// program analysis did not see: the rule
+    /// Set aside a rule of the cycle `met` names, which a read went
+    /// round and the program analysis did not see: the rule
     /// [`ProgramAnalysis::set_aside_over`] chooses among the rule sets
-    /// of the cycle's concepts this branch assembled under the rule
-    /// facts the layers hold. Kept with those rule sets, so every read
-    /// from then on leaves the rule out and reports it, and
-    /// `dialog.rule/quarantined` and `dialog.rule/error` answer it,
-    /// until a rule fact changes.
+    /// of the cycle's concepts under the rule facts the layers hold.
+    /// Kept with those rule sets, so every read from then on leaves the
+    /// rule out and reports it, and `dialog.rule/quarantined` and
+    /// `dialog.rule/error` answer it, until a rule fact changes.
     ///
-    /// `false` where nothing is set aside: a read with no line keeps no
-    /// rule sets, and a cycle whose concepts no installed rule concludes
-    /// has no rule to set aside.
-    async fn execute(&self, cycle: Vec<Entity>) -> Result<bool, EvaluationError> {
+    /// Readers and commits meet a cycle together: the first reads after
+    /// a start, a commit beside a read. Only one of them chooses. A read
+    /// that began before another set a rule aside ran with rule sets
+    /// that may hold that rule, so the cycle it met may be broken
+    /// already: it sets nothing aside and runs again (`true`), under the
+    /// rules now set aside. A rule is chosen only where the epoch of the
+    /// rules set aside stands where it stood when the read began
+    /// ([`MissedCycle::under`]), so among rule sets that are all without
+    /// exactly the rules set aside, and it is set aside only if the
+    /// epoch still stands then ([`RuleCache::learn`]). Whatever the
+    /// order, the rules set aside are the ones a lone reader sets aside,
+    /// one cycle at a time.
+    ///
+    /// The choice is made over the whole cycle: where another reader's
+    /// rule facts took a concept's place in the cache, its rule set is
+    /// assembled again rather than left out of the choice.
+    ///
+    /// `false` where nothing is set aside and nothing changed: a read
+    /// with no line keeps no rule sets, and a cycle whose concepts no
+    /// installed rule concludes has no rule to set aside.
+    ///
+    /// [`RuleCache::learn`]: crate::rules::RuleCache::learn
+    async fn execute(&self, met: MissedCycle) -> Result<bool, EvaluationError> {
+        let MissedCycle { cycle, under } = met;
         let Some(cache) = self
             .sources
             .first()
@@ -2599,16 +2659,29 @@ impl Provider<SetAside> for QueryEnv<'_> {
         else {
             return Ok(false);
         };
+        if cache.learned_epoch() != under {
+            return Ok(true);
+        }
         let key = self.rule_key();
-        let bundles: Vec<ConceptRules> = cycle
-            .iter()
-            .flat_map(|concept| cache.bundles_of(concept, &key))
-            .collect();
+        let mut bundles: Vec<ConceptRules> = Vec::new();
+        for concept in &cycle {
+            let (held, other) = cache.bundles_of(concept, &key);
+            bundles.extend(held);
+            if let Some(descriptor) = other {
+                bundles.push(self.assemble_bundle(&descriptor, &key, under).await?.0);
+            }
+        }
         let learned = cache.learned(&key);
-        let Some(quarantine) = ProgramAnalysis::set_aside_over(&cycle, &bundles, &learned) else {
-            return Ok(false);
+        let again = match ProgramAnalysis::set_aside_over(&cycle, &bundles, &learned) {
+            Some(quarantine) => match cache.learn(key, quarantine, under) {
+                Learned::Aside | Learned::Moved => true,
+                Learned::Known => false,
+            },
+            // No rule to choose among rule sets assembled while another
+            // reader set one aside is no verdict on the cycle.
+            None => cache.learned_epoch() != under,
         };
-        Ok(cache.learn(key, quarantine))
+        Ok(again)
     }
 }
 
@@ -2620,8 +2693,24 @@ impl QueryEnv<'_> {
     /// body, a read a write succeeds) goes through here, as a query's
     /// select does through its application, so a cycle a peer's rules
     /// close stops no commit: the rule is set aside and reported as a
-    /// read reports it. Each run again has set one more rule aside, so it
-    /// ends; a cycle no rule can be set aside of fails as it was met.
+    /// read reports it. A cycle no rule can be set aside of fails as it
+    /// was met.
+    ///
+    /// A run that met a cycle after another reader set a rule aside sets
+    /// nothing aside and runs again, as that reader may have broken the
+    /// cycle it met (see [`SetAside`]'s provider): it does not fail
+    /// because another got there first.
+    ///
+    /// The runs end. A run is run again only where the epoch of the
+    /// rules set aside moved since it began: this run set a rule aside,
+    /// or another reader did meanwhile. The epoch moves only as a rule
+    /// not yet aside under its rule facts is set aside, under one set of
+    /// rule facts the rules aside only grow, and they are among the
+    /// rules the layers hold, so it moves finitely often and each run
+    /// again is paid for by one move. (What is set aside under the
+    /// oldest rule facts is forgotten once more than a few sets of rule
+    /// facts each met a missed cycle, and is then set aside again by the
+    /// next read under them: one more move per forgetting.)
     ///
     /// `evaluate` collects what it reads before it returns, so a run that
     /// met the cycle leaves nothing behind it.
@@ -2633,16 +2722,41 @@ impl QueryEnv<'_> {
         F: FnMut() -> Fut,
         Fut: Future<Output = Result<T, EvaluationError>>,
     {
-        loop {
+        // What a run this one is part of noted, noted again as this
+        // one ends.
+        let outer = self.shared.run();
+        let evaluated = loop {
+            // Noted before the run reads a rule, as the epoch the run
+            // began at: every rule set it reads is without the rules set
+            // aside by then.
+            let under = self.aside_epoch();
+            self.shared.begin(Some(under));
             match evaluate().await {
                 Err(EvaluationError::ReadsItself { concept, cycle }) => {
-                    if !Provider::<SetAside>::execute(self, cycle.clone()).await? {
-                        return Err(EvaluationError::ReadsItself { concept, cycle });
+                    let met = MissedCycle {
+                        cycle: cycle.clone(),
+                        under,
+                    };
+                    match Provider::<SetAside>::execute(self, met).await {
+                        Ok(true) => {}
+                        Ok(false) => break Err(EvaluationError::ReadsItself { concept, cycle }),
+                        Err(error) => break Err(error),
                     }
                 }
-                evaluated => return evaluated,
+                evaluated => break evaluated,
             }
-        }
+        };
+        self.shared.begin(outer);
+        evaluated
+    }
+
+    /// The epoch of the rules set aside over cycles the analysis missed,
+    /// in the first line's rule cache; a read with no line sets none
+    /// aside.
+    fn aside_epoch(&self) -> u64 {
+        self.sources
+            .first()
+            .map_or(0, |source| source.as_view().rule_cache().learned_epoch())
     }
 }
 
@@ -2824,9 +2938,21 @@ impl QueryEnv<'_> {
     /// The rule set of `input` assembled from the layers: resolved, its
     /// closure analyzed, the rules the analysis sets aside left out, and
     /// the analysis attached when the concept is recursive.
+    ///
+    /// `key` names the rule facts it is assembled under, and so which
+    /// rules set aside over missed cycles it is without: the key the
+    /// caller records or compares it under, not one named afresh here,
+    /// which a commit carrying the rules root forward meanwhile would
+    /// name otherwise.
+    ///
+    /// `at` is the epoch of the rules set aside so that it is assembled
+    /// at: the one the run it is assembled for began at, so it is without
+    /// the rules set aside by then and holds one set aside since.
     async fn assemble_bundle(
         &self,
         input: &ConceptDescriptor,
+        key: &RuleKey,
+        at: u64,
     ) -> Result<(ConceptRules, Vec<Entry>), EvaluationError> {
         // Plan cache rides a line (peers share content-addressed plans;
         // any line's cache is correct). The overlay-only query has no
@@ -2850,7 +2976,7 @@ impl QueryEnv<'_> {
         let bundle = bundle.without(analysis.quarantined());
         // The rules set aside as reads went round cycles through them
         // that the analysis did not see.
-        let learned = self.learned();
+        let learned = self.learned_at(key, at);
         for quarantine in &learned {
             let held = bundle
                 .installed()
@@ -3096,6 +3222,17 @@ impl<'a> QueryEnv<'a> {
         match self.sources.first() {
             Some(source) if source.as_view().rule_cache().learned_any() => {
                 source.as_view().rule_cache().learned(&self.rule_key())
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// [`learned`](Self::learned), over the rule facts `key` names, as
+    /// it stood at the epoch `at`.
+    fn learned_at(&self, key: &RuleKey, at: u64) -> Vec<Quarantine> {
+        match self.sources.first() {
+            Some(source) if source.as_view().rule_cache().learned_any() => {
+                source.as_view().rule_cache().learned_at(key, at)
             }
             _ => Vec::new(),
         }

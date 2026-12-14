@@ -16,7 +16,7 @@ use crate::rule::deductive::DeductiveRule;
 use crate::rule::types::TypeEnv;
 use crate::selection;
 use crate::selection::Match;
-use crate::source::SetAside;
+use crate::source::{AsideEpoch, MissedCycle, SetAside};
 use crate::term::Term;
 
 use super::Output;
@@ -217,30 +217,34 @@ pub trait Application: Clone + ConditionalSend + 'static {
         Env: crate::Scope<'a>,
         Self: Sized,
     {
-        let query = self.clone();
-        let results = Box::pin(self.evaluate(Match::new().seed(), env));
-        realized(query, results, env, |query, env| {
+        realized(self, env, |query, env| {
             Box::pin(query.evaluate(Match::new().seed(), env))
         })
     }
 }
 
-/// The rows `results` gives, each realized by `query`.
+/// The rows `run` gives of `query`, each realized by it.
 ///
 /// A read that went round a cycle of rules the environment's analysis
 /// did not see fails with [`EvaluationError::ReadsItself`]. The
-/// environment is told ([`SetAside`]), and sets a rule of the cycle
-/// aside and reports it. Where the read had yielded no row yet, it runs
-/// again, through `again`, without that rule, and answers as a read of
-/// the rule set without it does; each run sets aside a rule it had not,
-/// so the runs end. A read that had yielded rows ends with the error,
-/// whose rule the next read already leaves out: a row yielded cannot be
-/// taken back.
+/// environment is told ([`SetAside`]), with the epoch of the rules it
+/// had set aside when the run began ([`AsideEpoch`]). Where no other
+/// reader set a rule aside meanwhile, it sets a rule of the cycle aside
+/// and reports it; where one did, it sets nothing aside, as the run may
+/// have gone round a cycle that reader broke. Either way, where the read
+/// had yielded no row yet, it runs again, through `run`, and answers as
+/// a read without the rules set aside does. A read that had yielded rows
+/// ends with the error, whose rule the next read already leaves out: a
+/// row yielded cannot be taken back.
+///
+/// The runs end: each run again follows a change of what the environment
+/// has set aside since the run before it began, a rule is set aside
+/// once, and there are no more of them than the rules the environment
+/// holds.
 pub(crate) fn realized<'a, Q, Env, S>(
     query: Q,
-    results: S,
     env: &'a Env,
-    again: impl Fn(Q, &'a Env) -> S + ConditionalSend + 'a,
+    run: impl Fn(Q, &'a Env) -> S + ConditionalSend + 'a,
 ) -> impl Output<Q::Conclusion> + 'a
 where
     Q: Application,
@@ -248,9 +252,12 @@ where
     S: selection::Selection + Unpin + 'a,
 {
     try_stream! {
-        let mut results = results;
         let mut yielded = false;
         loop {
+            // Asked before the run reads a rule, so the epoch names
+            // rules the whole run is without.
+            let under = Provider::<AsideEpoch>::execute(env, ()).await;
+            let mut results = run(query.clone(), env);
             // The error a read that went round a cycle ended with, held
             // only once the rows have ended: nothing is kept for it
             // while they run.
@@ -271,11 +278,11 @@ where
                 EvaluationError::ReadsItself { cycle, .. } => cycle.clone(),
                 _ => Vec::new(),
             };
-            let set_aside = Provider::<SetAside>::execute(env, cycle).await?;
-            if yielded || !set_aside {
+            let again =
+                Provider::<SetAside>::execute(env, MissedCycle { cycle, under }).await?;
+            if yielded || !again {
                 Err::<(), _>(error)?;
             }
-            results = again(query.clone(), env);
         }
     }
 }

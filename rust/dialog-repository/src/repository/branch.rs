@@ -142,6 +142,8 @@ mod keys_tests;
 #[cfg(test)]
 mod log_tests;
 #[cfg(test)]
+mod missed_cycle_race_tests;
+#[cfg(test)]
 mod missed_cycle_tests;
 #[cfg(test)]
 mod optional_field_tests;

@@ -81,7 +81,7 @@ use tracing_subscriber::registry::LookupSpan;
 use ::dialog_query::concept::query::ConceptRules;
 use ::dialog_query::error::EvaluationError;
 use ::dialog_query::recall::{BodyMemo, Memo};
-use ::dialog_query::source::{DerivesRelation, SelectRules, SetAside};
+use ::dialog_query::source::{AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside};
 use ::dialog_query::{Concept, ConceptDescriptor, Entity, Output, Query, RuleRegistry, Term};
 
 /// Attribute markers backing the [`Stuff`] concept. Each derives the
@@ -563,8 +563,14 @@ impl<Env: ConditionalSync> Provider<SelectRules> for JoinEnv<'_, Env> {
 /// after the fact.
 #[dialog_capability::provider]
 impl<Env: ConditionalSync> Provider<SetAside> for JoinEnv<'_, Env> {
-    async fn execute(&self, _cycle: Vec<::dialog_query::Entity>) -> Result<bool, EvaluationError> {
+    async fn execute(&self, _met: MissedCycle) -> Result<bool, EvaluationError> {
         Ok(false)
+    }
+}
+
+impl<Env: ConditionalSync> Provider<AsideEpoch> for JoinEnv<'_, Env> {
+    fn execute(&self, _: ()) -> ::dialog_capability::Resume<'_, u64> {
+        ::dialog_capability::Resume::now(0)
     }
 }
 

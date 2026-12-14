@@ -708,9 +708,7 @@ impl Application for DynamicAttributeQuery {
         Env: crate::Scope<'a>,
         Self: Sized,
     {
-        let query = self.clone();
-        let results = self.read(env, Match::new().seed(), true);
-        realized(query, results, env, |query, env| {
+        realized(self, env, |query, env| {
             query.read(env, Match::new().seed(), true)
         })
     }

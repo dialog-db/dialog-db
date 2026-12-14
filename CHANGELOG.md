@@ -67,17 +67,29 @@ What this changes for you:
   rules whatever order they read in. Two rules committed concurrently on
   two replicas are equally new: the hash of the version carrying each
   breaks the tie, alike on every replica.
+- Reads and commits that meet such a cycle together, on threads sharing
+  the branch or as tasks polled in turn, end as one reader alone does:
+  none fails with `ReadsItself` because another got there first, every
+  one answers what a lone reader answers, and exactly the rules a lone
+  reader sets aside are set aside. A run notes the epoch of the rules set
+  aside when it begins and reads every rule set without the rules set
+  aside by then; a rule is chosen only where that epoch still stands, and
+  a run that met a cycle after it moved sets nothing aside and runs
+  again.
 - What is set aside for a cycle the analysis missed is kept in memory
   only: each process holding the branch, and each replica, learns it
   again from the first read that meets the cycle.
 - A commit no longer fails when what it evaluates goes round such a
   cycle: an inductive rule's body (in full, seeded by the commit's
   writes, or a command premise asked alone) and the read a write under
-  cardinality one makes to succeed a derived value. The rule is set aside
-  and reported as a read reports it, and the commit lands with its own
-  facts and what its rules derive without it. Before, the commit failed
-  with `CommitError::Induction` or `CommitError::Succession` naming the
-  cycle.
+  cardinality one makes to succeed a derived value. The rule is set
+  aside, and the commit lands with its own facts and what its rules
+  derive without it. The commit's result names no rule: what it set aside
+  is visible through `dialog.rule/quarantined` after the commit, and
+  where the commit itself installs a rule (which changes the rule facts
+  the rule was set aside under) from the next read that meets the cycle.
+  Before, the commit failed with `CommitError::Induction` or
+  `CommitError::Succession` naming the cycle.
 - `dialog_query`'s `it_reads_a_deep_chain_reading_each_concept_a_few_times`
   was rebuilt: it nested a concept's read inside its own read as a
   derivation, and that is now the definition of a cycle, which fails with
@@ -86,8 +98,15 @@ What this changes for you:
 - The `helpers` feature's `hide_from_analysis` takes the branch to hide
   the relation on, and hides it on that branch only.
 - An evaluation environment (`dialog_query::Scope`) provides the new
-  `dialog_query::source::SetAside`, which an environment whose analysis
-  sees every rule answers with `false`.
+  `dialog_query::source::SetAside`, which takes a
+  `dialog_query::source::MissedCycle` (the cycle and the epoch the run
+  began at) and which an environment whose analysis sees every rule
+  answers with `false`, and `dialog_query::source::AsideEpoch`, which
+  such an environment answers with `0`.
+- A read handed to the outermost read that is polled by that read's own
+  task is not woken a second time as it yields or is let go: the task is
+  already being polled. A read polled by another task's waker is woken
+  as before.
 - A chain of rules each reading the next answers however long it is;
   there is no nesting limit.
 
