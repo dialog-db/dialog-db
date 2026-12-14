@@ -674,3 +674,14 @@ the word; what makes an invocation's entity unique per post (derived
 from relation and payload alone, a status from one toggle shows on the
 next identical one; the host's event nonce would do); whether
 `:cardinality` has any meaning on a command.
+
+**The word, decided by him (2026-12-14).** Not "relation": "I think
+attribute is a more correct term, it's an attribute without stating
+channel / layer or entity it comes from or goes to". So the shared
+notion is the attribute: a qualified name and its value's type, saying
+nothing of a layer, a channel or an entity. It is the word the code and
+the engine already use for it (a claim's `:the`). Coordinator's reading,
+to confirm: `claim`, `concept` and `command` each give an attribute a
+short name and say where its facts come from (stored in a layer,
+derived, sent). Still open: whether he takes the three as siblings, and
+what makes an invocation's entity unique per post.
