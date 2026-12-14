@@ -14,7 +14,7 @@ says how to cut a release.
 
 ## Unreleased
 
-### A cycle of rules through a fact read is set aside whatever order its rules arrive in; reads nested too deep fail instead of aborting
+### A cycle of rules through a fact read is set aside whatever order its rules arrive in; reads nest to any depth
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025) (branch `feat/m1-keyed-read`).
 
@@ -28,22 +28,26 @@ from a peer, nothing was, and a select of either relation read the two
 rules into each other until the stack overflowed and the process
 aborted. The walk now follows every premise the evaluation follows, so
 the same rule is set aside from every end, in every install order, local
-or synced. Concept reads nested inside one another more deeply than
-`dialog_query::concept::query::nesting::MAX_NESTING` (48) fail with
-`EvaluationError::NestingTooDeep`, so a cycle the analysis ever missed
-ends in an error, not a crash.
+or synced. Concept reads nest inside one another to any depth: a read
+polled inside 16 others is polled from the top of the outermost read's
+poll instead, so a chain of two hundred concepts each reading the next
+answers through a select, a view and a peer's sync, on a bounded stack.
+Were a cycle ever missed by the analysis, a read whose concept is read
+eight times above it fails with `EvaluationError::ReadsItself`, so it
+ends in an error, not a crash or a descent without end; an acyclic
+program never fails so, however deep.
 
 What this changes for you:
 
 - A cycle through a negation closed by a rule reading a relation as a
   fact (named or keyed) is reported in `dialog.rule/quarantined` and left
   out of reads; a select of it aborted the process.
-- New: `EvaluationError::NestingTooDeep`, `Polarity::Opaque` and
+- New: `EvaluationError::ReadsItself`, `Polarity::Opaque` and
   `Absence::Opaque` (a keyed read left an attribute read, which the
   fixpoint cannot follow inside its own cycle, so its cycle sets a rule
   aside), `ProgramAnalysis::reads`, and `Relation::as_str`.
-- A chain of more than 48 rules each reading the next fails with
-  `NestingTooDeep`.
+- A chain of rules each reading the next answers however long it is;
+  there is no nesting limit.
 
 Why: data a peer writes must never break a working replica, and what
 the checker accepts must run.

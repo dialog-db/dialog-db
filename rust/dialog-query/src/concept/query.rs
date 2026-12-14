@@ -6,7 +6,7 @@ pub mod affected;
 pub mod fixpoint;
 #[cfg(test)]
 mod invariants;
-/// The bound on how deeply concept reads nest.
+/// How concept reads nest to any depth on a bounded stack.
 pub mod nesting;
 /// Shared, branch-owned plan cache keyed by (rule identity, adornment).
 mod plan_cache;
@@ -658,84 +658,118 @@ impl ConceptQuery {
         // apart by. It is held as an option for that, which is no larger
         // than the application: the stream of a read of terms alone
         // holds what it held, and nothing for the patterns.
+        let identity = app.predicate.identity_cell();
         let mut app = Some(app);
 
-        // Guarded: a read nested inside more reads than a program's
-        // rules chain fails rather than overflowing the stack.
-        Nested::new(try_stream! {
-            let mut selection = selection;
-            if let Some(asked) = asked {
-                match Box::pin(asked.picked(selection, env)).await? {
-                    Picked::Answered(mut rows) => {
-                        while let Some(mut row) = rows.next().await {
-                            if apart && let Some(query) = &app {
-                                row = match pattern::take_apart(&query.terms, row) {
-                                    Some(row) => row,
-                                    None => continue,
-                                };
+        // Nested: a read inside any number of others polls with a
+        // bounded stack.
+        Nested::new(
+            identity,
+            try_stream! {
+                let mut selection = selection;
+                if let Some(asked) = asked {
+                    match Box::pin(asked.picked(selection, env)).await? {
+                        Picked::Answered(mut rows) => {
+                            while let Some(mut row) = rows.next().await {
+                                if apart && let Some(query) = &app {
+                                    row = match pattern::take_apart(&query.terms, row) {
+                                        Some(row) => row,
+                                        None => continue,
+                                    };
+                                }
+                                yield row?;
                             }
-                            yield row?;
+                            return;
                         }
-                        return;
+                        Picked::Declined(rows) => selection = rows,
                     }
-                    Picked::Declined(rows) => selection = rows,
                 }
-            }
-            let Some(first) = selection.next().await else {
-                return;
-            };
-            let first = first?;
-
-            let Some(query) = app.as_ref() else {
-                return;
-            };
-            let rules = Provider::<SelectRules>::execute(env, query.predicate.clone()).await?;
-            let Some(query) = app.as_ref() else {
-                return;
-            };
-            // An attribute concept read with its entity free is a merge
-            // input (see `Conjunction::merge_variable`): its rows leave
-            // sorted on the entity, as a scan's would. Derived rows arrive
-            // in their rules' order, so the read is buffered and sorted
-            // whenever something derives the attribute.
-            let sort = query.predicate.attribute_field().is_some()
-                && !rules.installed().is_empty()
-                && this
-                    .as_ref()
-                    .is_some_and(|term| term.name().is_some() && !first.contains(term));
-            let reading = if apart {
-                query.clone()
-            } else {
-                let Some(query) = app.take() else {
+                let Some(first) = selection.next().await else {
                     return;
                 };
-                query
-            };
-            // The inner evaluation is boxed. Held inline, its state would
-            // be part of this stream's state, which every caller moves when
-            // it returns and again when it boxes it: the inner state's size
-            // copied per evaluation of a concept, before any row is read.
-            let mut unsorted = Box::pin(reading.evaluate_unsorted(
-                rules,
-                Box::pin(stream::iter([Ok(first)]).chain(selection)),
-                env,
-                proved,
-            ));
-            if sort {
-                let mut rows: Vec<(Vec<u8>, Match)> = Vec::new();
-                let key = |row: &Match| {
-                    this.as_ref()
-                        .and_then(|term| row.value_of(term.name()?))
-                        .map(dialog_corpus::encode_value_owned)
-                        .unwrap_or_default()
+                let first = first?;
+
+                let Some(query) = app.as_ref() else {
+                    return;
                 };
-                // A read of terms alone takes each row as it arrives, as
-                // it did before a parameter could hold a pattern; a read
-                // with patterns takes each apart first.
+                let rules = Provider::<SelectRules>::execute(env, query.predicate.clone()).await?;
+                let Some(query) = app.as_ref() else {
+                    return;
+                };
+                // An attribute concept read with its entity free is a merge
+                // input (see `Conjunction::merge_variable`): its rows leave
+                // sorted on the entity, as a scan's would. Derived rows arrive
+                // in their rules' order, so the read is buffered and sorted
+                // whenever something derives the attribute.
+                let sort = query.predicate.attribute_field().is_some()
+                    && !rules.installed().is_empty()
+                    && this
+                        .as_ref()
+                        .is_some_and(|term| term.name().is_some() && !first.contains(term));
+                let reading = if apart {
+                    query.clone()
+                } else {
+                    let Some(query) = app.take() else {
+                        return;
+                    };
+                    query
+                };
+                // The inner evaluation is boxed. Held inline, its state would
+                // be part of this stream's state, which every caller moves when
+                // it returns and again when it boxes it: the inner state's size
+                // copied per evaluation of a concept, before any row is read.
+                let mut unsorted = Box::pin(reading.evaluate_unsorted(
+                    rules,
+                    Box::pin(stream::iter([Ok(first)]).chain(selection)),
+                    env,
+                    proved,
+                ));
+                if sort {
+                    let mut rows: Vec<(Vec<u8>, Match)> = Vec::new();
+                    let key = |row: &Match| {
+                        this.as_ref()
+                            .and_then(|term| row.value_of(term.name()?))
+                            .map(dialog_corpus::encode_value_owned)
+                            .unwrap_or_default()
+                    };
+                    // A read of terms alone takes each row as it arrives, as
+                    // it did before a parameter could hold a pattern; a read
+                    // with patterns takes each apart first.
+                    if app.is_none() {
+                        while let Some(row) = unsorted.next().await {
+                            let row = row?;
+                            rows.push((key(&row), row));
+                        }
+                    } else {
+                        while let Some(row) = unsorted.next().await {
+                            let taken = app
+                                .as_ref()
+                                .and_then(|query| pattern::take_apart(&query.terms, row));
+                            let Some(row) = taken else {
+                                continue;
+                            };
+                            let row = row?;
+                            rows.push((key(&row), row));
+                        }
+                    }
+                    rows.sort_by(|a, b| a.0.cmp(&b.0));
+                    for (_, row) in rows {
+                        yield row;
+                    }
+                    return;
+                }
+                // A read of terms alone yields each row as it arrives, as it
+                // did before a parameter could hold a pattern: one loop with a
+                // take-apart in it moved every row through the place it could
+                // be replaced in. A read with patterns has its own loop, which
+                // takes each row apart in the place it arrived in, borrowing
+                // the application afresh for each row. Neither holds a second
+                // value across its yield, nor a borrow of the application, so
+                // the stream holds no more than it did; the second loop is a
+                // second place to resume at, not more to keep.
                 if app.is_none() {
                     while let Some(row) = unsorted.next().await {
-                        let row = row?;
-                        rows.push((key(&row), row));
+                        yield row?;
                     }
                 } else {
                     while let Some(row) = unsorted.next().await {
@@ -745,41 +779,11 @@ impl ConceptQuery {
                         let Some(row) = taken else {
                             continue;
                         };
-                        let row = row?;
-                        rows.push((key(&row), row));
+                        yield row?;
                     }
                 }
-                rows.sort_by(|a, b| a.0.cmp(&b.0));
-                for (_, row) in rows {
-                    yield row;
-                }
-                return;
-            }
-            // A read of terms alone yields each row as it arrives, as it
-            // did before a parameter could hold a pattern: one loop with a
-            // take-apart in it moved every row through the place it could
-            // be replaced in. A read with patterns has its own loop, which
-            // takes each row apart in the place it arrived in, borrowing
-            // the application afresh for each row. Neither holds a second
-            // value across its yield, nor a borrow of the application, so
-            // the stream holds no more than it did; the second loop is a
-            // second place to resume at, not more to keep.
-            if app.is_none() {
-                while let Some(row) = unsorted.next().await {
-                    yield row?;
-                }
-            } else {
-                while let Some(row) = unsorted.next().await {
-                    let taken = app
-                        .as_ref()
-                        .and_then(|query| pattern::take_apart(&query.terms, row));
-                    let Some(row) = taken else {
-                        continue;
-                    };
-                    yield row?;
-                }
-            }
-        })
+            },
+        )
     }
 
     /// [`evaluate`](Self::evaluate) with the rules already resolved,
@@ -1482,15 +1486,18 @@ impl ConceptQuery {
             }
             return Box::pin(self.evaluate_application(selection, env));
         }
-        Box::pin(Nested::new(try_stream! {
-            let mut reduced: Vec<fixpoint::Answer> = Vec::new();
-            for rule in rules.reducing() {
-                reduced.extend(reduce_rows(rule, &self.terms, env).await?);
-            }
-            for await row in Box::pin(self.relation(rules, reduced, ranking, selection, env)) {
-                yield row?;
-            }
-        }))
+        Box::pin(Nested::new(
+            self.predicate.identity_cell(),
+            try_stream! {
+                let mut reduced: Vec<fixpoint::Answer> = Vec::new();
+                for rule in rules.reducing() {
+                    reduced.extend(reduce_rows(rule, &self.terms, env).await?);
+                }
+                for await row in Box::pin(self.relation(rules, reduced, ranking, selection, env)) {
+                    yield row?;
+                }
+            },
+        ))
     }
 
     /// The terms that seed a rule's body, and so the terms its plan is

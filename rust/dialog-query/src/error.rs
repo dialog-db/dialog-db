@@ -1036,20 +1036,18 @@ pub enum EvaluationError {
         target: String,
     },
 
-    /// Concept reads nested inside one another deeper than any chain of
-    /// rules a program writes ([`MAX_NESTING`]): a cycle of rules the
-    /// program analysis did not send to its fixpoint or set a rule of
-    /// aside, read top-down. The read fails rather than overflowing the
-    /// stack.
-    ///
-    /// [`MAX_NESTING`]: crate::concept::query::nesting::MAX_NESTING
+    /// A concept read inside its own read, again and again, by rules
+    /// reading one another round a cycle the program analysis did not
+    /// send to its fixpoint or set a rule of aside. The read fails
+    /// rather than descending without end. An acyclic program never
+    /// fails so, however deep its chains of rules are.
     #[error(
-        "concept reads nest deeper than {depth}: rules read one another round a cycle \
-         the analysis did not see"
+        "`{concept}` is read inside its own read, round a cycle of rules the analysis did not \
+         set aside"
     )]
-    NestingTooDeep {
-        /// The bound the reads passed.
-        depth: usize,
+    ReadsItself {
+        /// The concept read inside itself.
+        concept: String,
     },
 
     /// A recursive concept's semi-naive fixpoint did not converge
