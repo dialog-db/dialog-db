@@ -112,7 +112,7 @@ use serde::Serialize;
 use super::session::{Composite, QueryEnv, QueryLayer};
 use crate::repository::archive::erased;
 use crate::repository::source::Source;
-use crate::{Branch, Ephemeral, Index, RemoteSite, Revision, Stack};
+use crate::{Branch, Ephemeral, Index, RemoteSite, Report, Revision, Stack};
 
 mod kept;
 use kept::Kept;
@@ -577,6 +577,11 @@ pub struct Subscription<Q: Application> {
     /// Whether something was laid after an evaluation: what is retained
     /// was evaluated without it, so the next poll evaluates afresh.
     relaid: bool,
+    /// What the retained results left out: what the last full evaluation
+    /// reported, and every poll maintained since added to it. A full
+    /// evaluation begins a new one, so a rule left out that is gone since
+    /// is no longer said.
+    report: Report,
 }
 
 impl Branch {
@@ -639,6 +644,7 @@ impl<Q: Application> Subscription<Q> {
             window: MAINTAIN_WINDOW,
             laid: Changes::new(),
             relaid: false,
+            report: Report::default(),
         }
     }
 
@@ -956,6 +962,14 @@ where
         &self.demand
     }
 
+    /// What the retained results left out: what the last full evaluation
+    /// reported, and what each poll maintained since reported, each once.
+    /// The evaluation that gave the rows reported it, so reading it
+    /// evaluates nothing again.
+    pub fn report(&self) -> &Report {
+        &self.report
+    }
+
     /// This subscription, counting the rows that its evaluations read from
     /// each fact scan, for [`rows_read`](Self::rows_read). A subscription
     /// that does not count pays nothing for it.
@@ -1152,6 +1166,8 @@ where
         // another head, which only a head moved outside the stack leaves.
         self.repoint(env, current.as_ref()).await?;
         let demand = Demand::new().counting_on(&self.demand);
+        // A full evaluation says afresh what it leaves out.
+        self.report = Report::default();
         let results = self.evaluate(env, &demand, &self.query).await?;
         self.recomputes += 1;
 
@@ -1568,9 +1584,13 @@ where
                 // clone, no generator-local borrows) so the poll
                 // future stays Send-general on native — see the note
                 // on `QueryEnv::branches`.
-                let query_env: QueryEnv<'a> =
-                    QueryEnv::over(self.composite(), overlay.clone(), env)
-                        .with_demand(self.demand.clone());
+                let query_env: QueryEnv<'a> = QueryEnv::reporting(
+                    self.composite(),
+                    overlay.clone(),
+                    env,
+                    self.report.clone(),
+                )
+                .with_demand(self.demand.clone());
                 // A concept of one field that picks moves for an entity
                 // exactly when the relation it picks from does, so what
                 // a change touches is discovered over that relation, one
@@ -1661,9 +1681,13 @@ where
                 self.demand
                     .anchor_metadata(self.branch.metadata(&operator).branch.this);
                 // Named env lifetime, as for a concept above.
-                let query_env: QueryEnv<'a> =
-                    QueryEnv::over(self.composite(), overlay.clone(), env)
-                        .with_demand(self.demand.clone());
+                let query_env: QueryEnv<'a> = QueryEnv::reporting(
+                    self.composite(),
+                    overlay.clone(),
+                    env,
+                    self.report.clone(),
+                )
+                .with_demand(self.demand.clone());
                 let elected = elected_attributes_of_body(body, &query_env).await?;
                 let (asserted, retracted) =
                     widened(&query_env, asserted, retracted, &elected).await?;
@@ -1784,7 +1808,8 @@ where
             // Named env lifetime: keeps the poll future Send-general
             // on native — see the note on `QueryEnv::branches`.
             let mut query_env: QueryEnv<'a> =
-                QueryEnv::over(self.composite(), overlay, env).with_demand(demand.clone());
+                QueryEnv::reporting(self.composite(), overlay, env, self.report.clone())
+                    .with_demand(demand.clone());
             // Recursive concept subscriptions retain their fixpoint
             // across polls: a recompute rebuilds into the retained
             // table so a later additions-only poll can extend it.
@@ -1849,12 +1874,13 @@ where
                 .anchor_metadata(self.branch.metadata(&operator).branch.this);
             // Named env lifetime: keeps the poll future Send-general
             // on native — see the note on `QueryEnv::branches`.
-            let query_env: QueryEnv<'a> = QueryEnv::over(self.composite(), overlay, env)
-                .with_demand(self.demand.clone())
-                .with_fixpoint(
-                    concept.this(),
-                    Continuation::new(self.fixpoint.clone()).with_changes(additions, deletions),
-                );
+            let query_env: QueryEnv<'a> =
+                QueryEnv::reporting(self.composite(), overlay, env, self.report.clone())
+                    .with_demand(self.demand.clone())
+                    .with_fixpoint(
+                        concept.this(),
+                        Continuation::new(self.fixpoint.clone()).with_changes(additions, deletions),
+                    );
             // Driven for the same reason `evaluate` is: the
             // continuation's reads warm through the ambient queue.
             let queue = Provider::<Speculation>::execute(env, ()).await;

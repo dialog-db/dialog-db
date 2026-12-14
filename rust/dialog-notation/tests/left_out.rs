@@ -45,6 +45,14 @@ async fn seeded() -> Result<(Operator, Branch, Entity)> {
 /// The pair of rules and `xyz.test/base` of `id:alice`, committed to
 /// `branch` through `session`, and the entity of the rule it leaves out.
 async fn seed<E: Writer>(branch: &Branch, session: &E) -> Result<Entity> {
+    Ok(seeded_rule(branch, session).await?.this())
+}
+
+/// [`seed`], and the rule it leaves out.
+async fn seeded_rule<E: Writer>(
+    branch: &Branch,
+    session: &E,
+) -> Result<dialog_query::DeductiveRule> {
     let negating: DeductiveRuleDescriptor = serde_json::from_value(json!({
         "deduce": { "with": { "p": { "the": "xyz.test/p", "as": "boolean:" } } },
         "when": [{
@@ -64,7 +72,7 @@ async fn seed<E: Writer>(branch: &Branch, session: &E) -> Result<Entity> {
         }]
     }))?;
     let closing = closing.compile()?;
-    let left_out = closing.this();
+    let left_out = closing.clone();
     for rule in [negating.compile()?, closing] {
         branch
             .transaction()
@@ -342,6 +350,108 @@ async fn it_reports_what_a_subscription_left_out_on_a_filesystem_branch() -> Res
     let root = tempfile::tempdir()?;
     let (session, branch) = support::filesystem::branch(root.path()).await?;
     reports_what_a_subscription_left_out(branch, session).await
+}
+
+/// T7. What a select kept live left out is said with its updates, read
+/// from the evaluation that gave the rows, the select's subscription's
+/// own: a view's levels ([`Live::watch`](dialog_notation::live::Live::watch))
+/// and a plain select's ([`Live::standing`](dialog_notation::live::Live::standing))
+/// say the rule left out on the first poll; once the rule is retracted
+/// the poll after says nothing left out; asserted again, the poll after
+/// says it again. A select whose reads reach no such rule says nothing
+/// each time.
+async fn reports_what_a_live_select_left_out<E: Writer>(branch: Branch, session: E) -> Result<()> {
+    let rule = seeded_rule(&branch, &session).await?;
+    let entity = rule.this();
+    let document = format!("{SHAPED}\n(select (?x :test/p ?p))");
+    let checked = check(
+        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        &document,
+    );
+    assert!(
+        checked.refusals().next().is_none(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    apply(&branch, &checked, &session).await?;
+    let live: dialog_notation::live::Live = (&branch).into();
+    let mut watched = Vec::new();
+    let mut standing = None;
+    for step in checked.steps() {
+        match step {
+            Step::Subscribed(subscription) => watched.push(live.watch(subscription)?),
+            Step::Query(query) => standing = Some(live.standing(&**query)?),
+            _ => {}
+        }
+    }
+    let [unreached, reached] = watched.as_mut_slice() else {
+        anyhow::bail!("each shaped select is watched");
+    };
+    let Some(mut standing) = standing else {
+        anyhow::bail!("the plain select is kept");
+    };
+    let mut said = async |round: &str, left: bool| -> Result<()> {
+        unreached.poll(&session).await?;
+        reached.poll(&session).await?;
+        standing.poll(&session).await?;
+        assert!(
+            unreached.left_out().is_empty(),
+            "{round}: {:?}",
+            unreached.left_out()
+        );
+        for (what, left_out) in [
+            ("levels", reached.left_out()),
+            ("select", standing.left_out()),
+        ] {
+            assert_eq!(
+                left_out.iter().any(|left| is_rule(left, &entity)),
+                left,
+                "{round}, {what}: {left_out:?}"
+            );
+            assert!(
+                left_out.iter().all(|left| is_rule(left, &entity)),
+                "{round}, {what}: {left_out:?}"
+            );
+        }
+        Ok(())
+    };
+    said("first", true).await?;
+    branch
+        .transaction()
+        .retract(rule.clone())
+        .commit()
+        .publish()
+        .perform(&session)
+        .await?;
+    branch.refresh(&session).await?;
+    said("retracted", false).await?;
+    branch
+        .transaction()
+        .assert(rule)
+        .commit()
+        .publish()
+        .perform(&session)
+        .await?;
+    branch.refresh(&session).await?;
+    said("asserted again", true).await?;
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reports_what_a_live_select_left_out_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    reports_what_a_live_select_left_out(branch, session).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reports_what_a_live_select_left_out_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, branch) = support::filesystem::branch(root.path()).await?;
+    reports_what_a_live_select_left_out(branch, session).await
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -372,7 +372,8 @@ pub struct Query {
     /// The query asked in place of [`rule`](Self::rule) and
     /// [`select`](Self::select), where the premises ask a formula whose
     /// code is the notation's ([`crate::supplied`]), which no rule may
-    /// hold: its rows are read with [`asked_values`](Self::asked_values).
+    /// hold: its rows are read through the slots of its fields
+    /// ([`Asked`]).
     /// `select` is then the query of the relation a rule would have
     /// derived, and is not asked.
     pub(crate) asked: Option<Asked>,
@@ -667,19 +668,10 @@ impl Query {
 
     /// The values of a row of [`asked`](Self::asked): each field's, from
     /// the variable its slot is bound to.
+    /// An inspecting host's alone: nothing of the crate reads a row's
+    /// fields so.
     #[cfg(all(feature = "inspect", feature = "repository"))]
     pub fn asked_values(&self, row: &PremiseRow) -> Result<BTreeMap<String, Value>, Error> {
-        self.asked_fields(row)
-    }
-
-    /// See the `inspect` build's `asked_values`.
-    #[cfg(all(not(feature = "inspect"), feature = "repository"))]
-    pub(crate) fn asked_values(&self, row: &PremiseRow) -> Result<BTreeMap<String, Value>, Error> {
-        self.asked_fields(row)
-    }
-
-    #[cfg(feature = "repository")]
-    fn asked_fields(&self, row: &PremiseRow) -> Result<BTreeMap<String, Value>, Error> {
         self.fields
             .iter()
             .map(|(label, _, slot)| Ok((label.clone(), Self::asked_value(row, slot)?)))

@@ -104,8 +104,15 @@ impl<E: Reader> Read<E> for StackTransaction<&Branch> {
 
 /// `rows`, with what `report` says the read left out.
 fn rows_of<T>(rows: Vec<T>, report: &Report) -> Rows<T> {
-    let left_out = report
-        .entries()
+    Rows {
+        rows,
+        left_out: left_out_of(report.entries()),
+    }
+}
+
+/// What the store says `entries` left out, in the notation's terms.
+pub(crate) fn left_out_of(entries: Vec<Entry>) -> Vec<LeftOut> {
+    entries
         .into_iter()
         .map(|entry| match entry {
             Entry::RuleSkipped {
@@ -119,6 +126,5 @@ fn rows_of<T>(rows: Vec<T>, report: &Report) -> Rows<T> {
             },
             other => LeftOut::Other(format!("{other:?}")),
         })
-        .collect();
-    Rows { rows, left_out }
+        .collect()
 }

@@ -14,6 +14,29 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: numbers are typed by kind and size at the check, a read of `any` is narrowed to where its value goes, and a live select says what it left out
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (calls table, the 2026-12-14 rows on numbers, on narrowing `any`, on values a variable may never be, and on what a live select left out).
+
+The check types a number by its kind and its size wherever it is written: a handler's send, a direct write and a rule's head. A variable read from a relation typed `any` is read as the type of the field it is sent, asserted or concluded into, so a value of another type is no match. A variable bound to a value it can never be (one holding itself, or two values that are no one value) is refused wherever premises are written. A select kept live says what its reads left out with each update, read from the evaluation that gave the rows.
+
+What this changes for you:
+
+- A variable of another kind of number, or of more bits, than the number field it is written into is `Error::Mistyped`: an integer or a float into a natural, a float into an integer, a natural into a float, an unsized or a wider number into a sized one. A natural into an integer is accepted. What `math/sum`, `math/product`, `math/quotient` and `math/modulo` make is the kind of their inputs, and `math/difference` of two naturals is an integer; before, each was "a number", which fit any number field. The message of `Error::Mistyped` says a value so read is not of the claim's type, no longer that the rule would conclude nothing.
+- A number written out must be a value of its field with nothing lost: `(assert (x:1 :board/num* -3))` and `2.5` into a natural or an integer field are refused, `Error::Refused` ("-3 is no natural"), and nothing is stored; before, `-3` stored nothing and `2.5` was stored as `2`. `4` written into a float field is stored as `4.0`.
+- A rule's head is typed by its premises as a send is: `(deduce (?p :board/num* ?r) … ({:of ?x :subtract 1} math/difference ?r))` is refused; before, a negative difference concluded nothing.
+- A read of `any` sent or written into a field of type T reads only values the engine reads as T: `(view/html (?p :app/page [:button {:onclick (:app/t! {:v ?v})} "go"]) (?p :got/v ?v))` draws a button only for the subjects whose value is text, and a rule `(assert (?p :board/txt ?v) (?p :got/v ?v))` stores only text. A number is read as the engine reads it under a number type: `2.5` read for a natural field is `2`. One variable asked to be text and a natural, or a natural and a float, is `Error::Mistyped` naming both.
+- A list or a record written out with a variable in it, `(?n = [:b ?t])`, is typed as a list or a record when it is sent: into a text field it is `Error::Mistyped`; before, it was accepted and its post refused.
+- An `assert` or a `retract` with premises whose list holds itself is refused, `Error::BoundTwice`, as a `deduce` is. A record holding the variable it is tied to, `(?h = {:a ?t}) (?h = ?t)`, two values that are no one value on one variable, `(?h = [:h1 ?t]) (?h = [:h2 ?t])`, and a list tied to a constant, `([:h1 ?t] = ?h) (?h = 5)`, are `Error::BoundTwice`; `(?h = [:a ?h])` is `Error::Circular`, not `Error::Undetermined`; a read of a concept of the same document whose bindings would make a list hold itself is `Error::Circular`. Before, each was accepted and answered nothing.
+- `dialog_repository::Subscription::report`, `LevelSubscription::left_out`, `dialog_notation::live::Standing::left_out`, `view::leveled::Leveled::left_out` and `view::shape::Subscription::answer_reported` are new. `answer` reads what a subscription's select left out from the evaluation that answered it; its level queries are no longer read a second time. A rule left out that is retracted is no longer said once the subscription evaluates again.
+- With default features, `Asked::asked_values` is gone; the `inspect` feature keeps it.
+
+Why: what the check accepts must be stored and drawn as its claim says (the maintainer: number mismatches are type errors at compile time, and "inference should narrow down any to a type it will be sent to"), a form that can hold of nothing is refused where it is written, and what a read left out is said wherever the read is, live or not.
+
+#### Compatibility and migration
+
+- A rule whose premise reads a relation typed `any` into a variable it writes into a typed field compiles to a rule reading that variable typed, so it has a new identity: storing the document again adds the new rule beside the one an unreleased build stored, which keeps concluding what it did. Nothing stored is rewritten, an older build reads what this one writes, and v0.5.0 has no notation, so no released replica holds such a rule; nothing need be run.
+
 ### A subscription's select reports what its reads left out; an optional member reads through a gathering concept; a subjectless `deduce` runs
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), review of C35 (items 1, 5 and 6).
@@ -22,7 +45,7 @@ Three fixes to the notation. A select answered by the subscription of a rule kep
 
 What this changes for you:
 
-- `Answers` and `FormAnswer::left_out` carry what a subscription's select left out, and `apply` says it as a warning at the form; before, such a select said nothing. `Subscription::queries` is new. The select's level queries are read a second time to learn it.
+- `Answers` and `FormAnswer::left_out` carry what a subscription's select left out, and `apply` says it as a warning at the form; before, such a select said nothing. `Subscription::queries` is new. It is read from the evaluation that answered the select (see the entry above).
 - `(select (?t :todo/card {:title ?title :due (option ?due)}))` of a gathering concept answers every card, the member left out where there is none; before, it answered nothing, and a concept or a view reading it was refused as a call it could not make.
 - A subjectless `deduce` whose value a formula computes, or a premise reads of any subject, is accepted, and each value is concluded once; before, it was refused as a value a subject has several of.
 
@@ -36,7 +59,7 @@ The check types a variable a view's handler sends by every premise that binds it
 
 What this changes for you:
 
-- A variable bound only by `(?n = "x")` or any other value written out (a keyword, an entity, a list, a set), by an `=` to a variable so typed, by an aggregator (`(count ?n)` a natural, `(distinct ?s)` a set) or an elector (`(max ?n)`, what its fact reads), or as the result of a formula (`text/length` a natural, `text/like` text, `math/floor` an integer, `math/sum` a number, `entity/from` an entity, ...), sent where the command's field holds none of its type, is refused at the check, `Error::Mistyped`, and nothing of the document is kept; before, the page drew it and its post was refused. A list or a set fits only a field typed `any`. A primitive `deduce` sending a variable its `:when` reads as another type is refused the same way; before, it was not typed at all.
+- A variable bound only by `(?n = "x")` or any other value written out (a keyword, an entity, a list, a set), by an `=` to a variable so typed, by an aggregator (`(count ?n)` a natural, `(distinct ?s)` a set) or an elector (`(max ?n)`, what its fact reads), or as the result of a formula (`text/length` a natural, `text/like` text, `math/floor` an integer, `math/sum` the kind of its inputs, `entity/from` an entity, ...), sent where the command's field holds none of its type, is refused at the check, `Error::Mistyped`, and nothing of the document is kept; before, the page drew it and its post was refused. A list or a set fits only a field typed `any`. A primitive `deduce` sending a variable its `:when` reads as another type is refused the same way; before, it was not typed at all.
 - `(view/html (?p :app/page ?h) (?p :app/title ?t) (?h = [:h1 ?t]) (?h = ?t))` is refused, `Error::BoundTwice`, and so is the same tie made through another variable, `(?t = ?x) (?x = ?h)`, in a view, a concept, a `select` or a `deduce`; before, it was accepted and answered nothing.
 - `Error::Circular` is new, coded `circular`: a list that holds itself through another list, `(?h = [:h1 ?x]) (?x = [:b ?h])`, is refused naming the bindings; it was refused as `Error::Undetermined`.
 - A list written left of `=`, `([:h1 ?t] = ?h)`, binds as one written right; it was refused as `Error::Unbuilt`.
@@ -82,7 +105,7 @@ Why: what `distinct` gives is a set, and a reader that never saw the definition 
 
 #### Compatibility and migration
 
-- A set is a composite of a new kind, its body's head kind `3`, in layout 0. v0.5.0 has no composite values at all: it neither reads nor wrote a list or a set, so no released replica holds one. An unreleased build from before this change pulls a fact holding a set as it pulls any other, and the pull succeeds; a read of that fact there fails, `CorruptEntry`. Nothing stored is rewritten: a list an unreleased build wrote stays a list and is answered as one. Facts that a `distinct` fold derives are derived again by this release, so they are sets once its rules run; no release stored notation sets, so nothing need be run.
+- A set is a composite of a new kind, its body's head kind `3`, in layout 0. v0.5.0 has no composite values at all: it neither reads nor wrote a list or a set, so no released replica holds one. An unreleased build from before this change pulls a fact holding a set as it pulls any other, and the pull succeeds; it decodes that fact as `CorruptEntry` and passes it over as if it were absent: the read does not fail, and answers without the fact. Nothing stored is rewritten: a list an unreleased build wrote stays a list and is answered as one. Facts that a `distinct` fold derives are derived again by this release, so they are sets once its rules run; no release stored notation sets, so nothing need be run.
 
 ### Breaking: a rule may need a relation derived, and a branch with no rule deriving it sets the rule aside and says so
 

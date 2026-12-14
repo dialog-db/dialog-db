@@ -25,6 +25,8 @@ use dialog_query::query::Application;
 
 mod repository;
 
+pub(crate) use repository::left_out_of;
+
 pub use crate::diagnostic::LeftOut;
 
 /// What a read gave: its rows, and what its derivation reached and left

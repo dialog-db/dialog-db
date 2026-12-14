@@ -1,0 +1,294 @@
+//! A number is typed by its kind and its size at the check (supervisor
+//! call, 2026-12-14, for the maintainer to confirm; the calls table of
+//! `design/notation-integration.md`). A variable written where a number
+//! field stands is of the field's kind and of no more bits: an integer
+//! or a float into a natural field, a float into an integer field, a
+//! natural into a float field, and an unsized or wider value into a sized
+//! field, are `Error::Mistyped`; a natural into an integer field is
+//! every natural an integer is. A number written out fits where it is a
+//! value of the field with nothing lost, and is kept as the field's kind.
+//! What `math/*` makes is typed by its inputs as the engine computes it:
+//! the difference of two naturals is an integer. The same rule holds for
+//! a handler's send, a direct write and a rule's head. Before, every
+//! number fit every number field, and the value was lost or kept as
+//! another kind when it ran (R1).
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::Result;
+use dialog_notation::{Analyzer, Error, check};
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+/// A relation and a command of each kind and size of number.
+const NUMBERS: &str = r#"
+(claim (:app/title text) :demo.app/title)
+(claim (:app/page {:html any}) :demo.app/page)
+(claim (:board/num* natural) :demo.board/num)
+(claim (:board/int integer) :demo.board/int)
+(claim (:board/flt float) :demo.board/flt)
+(claim (:board/n8 natural8) :demo.board/n8)
+(claim (:board/score* text) :demo.board/score)
+(command (:app/n! {:n natural}) :demo.app/n)
+(command (:app/n8! {:n natural8}) :demo.app/n8)
+(command (:app/i! {:n integer}) :demo.app/i)
+(command (:app/f! {:n float}) :demo.app/f)
+(claim (:got/v* any) :demo.got/v)"#;
+
+/// The refusals of `document` checked whole after [`NUMBERS`].
+fn refusals(document: &str) -> Vec<Error> {
+    let mut analyzer = Analyzer::new()
+        .expect("an analyzer")
+        .with_policies(dialog_html::policies());
+    let checked = check(&mut analyzer, &format!("{NUMBERS}\n{document}"));
+    let refused: Vec<Error> = checked
+        .refusals()
+        .filter_map(|said| said.refusal.clone())
+        .collect();
+    if !refused.is_empty() {
+        assert_eq!(checked.steps().len(), 0, "a refused document keeps nothing");
+    }
+    refused
+}
+
+/// The view whose button sends `send`, its premises `binds` beside the
+/// title it draws.
+fn sending(send: &str, binds: &str) -> String {
+    format!("(view/html (?p :app/page [:h1 {{:onclick {send}}} ?t]) (?p :app/title ?t) {binds})")
+}
+
+/// A send of a number of another kind or a greater size than its field
+/// is refused at the check, `Error::Mistyped`, naming the kind it is
+/// bound as: each of these was accepted, and the post was accepted too,
+/// and the rule receiving the command got nothing (`-3`, `2.5`, `-1`, a
+/// float sum, a negative floor, a parsed float or a least integer into a
+/// natural) or a value of another kind (`4` where a float stands) or
+/// size (`300` where a `natural8` stands).
+#[dialog_common::test]
+fn it_refuses_a_send_of_a_number_of_another_kind_or_size() {
+    let natural = "(:app/n! {:n ?n})";
+    let natural8 = "(:app/n8! {:n ?n})";
+    let integer = "(:app/i! {:n ?n})";
+    let float = "(:app/f! {:n ?n})";
+    for (send, binds, declared, bound) in [
+        (natural, "(?p :board/int ?n)", "natural", "integer"),
+        (natural, "(?p :board/flt ?n)", "natural", "float"),
+        (integer, "(?p :board/flt ?n)", "integer", "float"),
+        (natural8, "(?p :board/num* (max ?n))", "natural8", "natural"),
+        (float, "(?p :board/num* (max ?n))", "float", "natural"),
+        (float, "(?p :board/int ?n)", "float", "integer"),
+        (natural, "(?n = -5)", "natural", "integer"),
+        (natural, "(?n = 2.5)", "natural", "float"),
+        (integer, "(?n = 2.5)", "integer", "float"),
+        (natural8, "(?n = 300)", "natural8", "natural"),
+        (
+            natural,
+            "(?p :board/num* (max ?x)) ({:of ?x :subtract 5} math/difference ?n)",
+            "natural",
+            "integer",
+        ),
+        (
+            natural,
+            "(?p :board/flt ?x) ({:of ?x :with 1.0} math/sum ?n)",
+            "natural",
+            "float",
+        ),
+        (
+            natural8,
+            "(?p :board/n8 ?x) ({:of ?x :times 1} math/product ?n)",
+            "natural8",
+            "natural",
+        ),
+        (
+            natural,
+            "(?p :board/int ?x) (?x math/floor ?n)",
+            "natural",
+            "integer",
+        ),
+        (natural, "(\"2.5\" float/parse ?n)", "natural", "float"),
+        (natural, "(?p :board/int (min ?n))", "natural", "integer"),
+        (
+            natural8,
+            "(?p :board/score* (count ?n))",
+            "natural8",
+            "natural",
+        ),
+        (float, "(?t text/length ?n)", "float", "natural"),
+    ] {
+        let refused = refusals(&sending(send, binds));
+        assert!(
+            matches!(refused.as_slice(), [Error::Mistyped(mistyped)]
+                if mistyped.variable == "?n" && mistyped.declared == declared
+                    && mistyped.bound == bound),
+            "{send} {binds}: {refused:?}"
+        );
+    }
+}
+
+/// A send of a number its field holds is accepted: a value of the field's
+/// kind, a natural where an integer stands, a sized one of no more bits,
+/// and a number written out that is a value of the field with nothing
+/// lost, `5` of a natural, an integer, a float and a `natural8`.
+#[dialog_common::test]
+fn it_accepts_a_send_of_a_number_its_field_holds() {
+    let natural = "(:app/n! {:n ?n})";
+    let natural8 = "(:app/n8! {:n ?n})";
+    let integer = "(:app/i! {:n ?n})";
+    let float = "(:app/f! {:n ?n})";
+    for (send, binds) in [
+        (natural, "(?p :board/num* (max ?n))"),
+        (natural, "(?p :board/n8 ?n)"),
+        (natural8, "(?p :board/n8 ?n)"),
+        (integer, "(?p :board/num* (max ?n))"),
+        (integer, "(?t text/length ?n)"),
+        (float, "(?p :board/flt ?n)"),
+        (natural, "(?n = 5)"),
+        (integer, "(?n = 5)"),
+        (float, "(?n = 5)"),
+        (natural8, "(?n = 5)"),
+        (integer, "(?n = -5)"),
+        (float, "(?n = 2.5)"),
+        (
+            natural,
+            "(?p :board/num* (max ?x)) ({:of ?x :with 1} math/sum ?n)",
+        ),
+        (
+            integer,
+            "(?p :board/num* (max ?x)) ({:of ?x :subtract 5} math/difference ?n)",
+        ),
+        (float, "(?p :board/flt ?x) ({:of ?x :with 1} math/sum ?n)"),
+        (integer, "(?p :board/flt ?x) (?x math/floor ?n)"),
+        (float, "(\"2.5\" float/parse ?n)"),
+    ] {
+        let refused = refusals(&sending(send, binds));
+        assert!(refused.is_empty(), "{send} {binds}: {refused:?}");
+    }
+}
+
+/// A number written into a relation where it is no value of the
+/// relation's type with nothing lost is refused at the check, and
+/// nothing is stored: before, `-3` into a natural was accepted and stored
+/// nothing, and `2.5` into a natural or an integer was stored as `2`.
+#[dialog_common::test]
+async fn it_refuses_writing_a_number_its_relation_holds_none_of() -> Result<()> {
+    for (write, read) in [
+        (
+            "(assert (x:1 :board/num* -3))",
+            "(select (x:1 :board/num* ?v))",
+        ),
+        (
+            "(assert (x:1 :board/num* 2.5))",
+            "(select (x:1 :board/num* ?v))",
+        ),
+        (
+            "(assert (x:1 :board/int 2.5))",
+            "(select (x:1 :board/int ?v))",
+        ),
+        (
+            "(assert (x:1 :board/n8 300))",
+            "(select (x:1 :board/n8 ?v))",
+        ),
+        ("(:app/n! {:n -3})", "(select (?i :app/n! ?v))"),
+        ("(:app/i! {:n 2.5})", "(select (?i :app/i! ?v))"),
+    ] {
+        let refused = refusals(write);
+        assert!(
+            matches!(refused.as_slice(), [Error::Refused(why)] if why.contains(" is no ")),
+            "{write}: {refused:?}"
+        );
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(NUMBERS).await?;
+        let submitted = notebook.submit(write).await;
+        assert!(
+            matches!(
+                submitted
+                    .as_ref()
+                    .map_err(|error| error.downcast_ref::<Error>()),
+                Err(Some(Error::Refused(_)))
+            ),
+            "{write}: {submitted:?}"
+        );
+        let (rows, _) = notebook.submit(read).await?;
+        assert!(rows.is_empty(), "{write}: {rows:?}");
+    }
+    Ok(())
+}
+
+/// A number written out where its relation's type holds it is kept as a
+/// value of that type: `4` written where a float stands is `4.0`. (A
+/// record keeps its members' numbers in one band, `3`, `3.0` and the
+/// natural `3` one value, `dialog_corpus`'s `decode_number`: a member is
+/// read as its type says, and has no kind of its own to keep.)
+#[dialog_common::test]
+async fn it_keeps_a_number_written_out_as_its_relations_kind() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(NUMBERS).await?;
+    notebook
+        .submit("(assert (x:1 :board/flt 4)) (assert (x:1 :board/int 5))")
+        .await?;
+    let (flt, _) = notebook.submit("(select (x:1 :board/flt ?v))").await?;
+    assert_eq!(flt, ["(demo.board x:1 flt: 4.0)"]);
+    let (int, _) = notebook.submit("(select (x:1 :board/int ?v))").await?;
+    assert_eq!(int, ["(demo.board x:1 int: 5)"]);
+    Ok(())
+}
+
+/// A rule's head is typed as a send is: a variable its premises bind to
+/// a number of another kind than its claim's, or what `math/difference`
+/// of two naturals makes, an integer, concluded into a natural, is
+/// refused, `Error::Mistyped`; a natural concluded into an integer is
+/// accepted. Before, a negative difference or integer concluded nothing,
+/// and a float concluded into an integer was cut to a whole number.
+#[dialog_common::test]
+fn it_types_a_rules_head_by_its_numbers_kind() {
+    for (rule, declared, bound) in [
+        (
+            "(deduce (?p :board/num* ?r) (?p :board/int ?x) ({:of ?x :subtract 1} math/difference ?r))",
+            "natural",
+            "integer",
+        ),
+        (
+            "(deduce (?p :board/num* ?r) (?p :board/n8 ?x) ({:of ?x :subtract 1} math/difference ?r))",
+            "natural",
+            "integer",
+        ),
+        (
+            "(assert (?p :board/num* ?x) (?p :board/int ?x))",
+            "natural",
+            "integer",
+        ),
+        (
+            "(deduce (?p :board/int ?x) (?p :board/flt ?x))",
+            "integer",
+            "float",
+        ),
+        (
+            "(assert (?p :board/flt ?x) (?p :board/int ?x))",
+            "float",
+            "integer",
+        ),
+        (
+            "(deduce (?p :board/n8 ?x) (?p :board/num* ?x))",
+            "natural8",
+            "natural",
+        ),
+    ] {
+        let refused = refusals(rule);
+        assert!(
+            matches!(refused.as_slice(), [Error::Mistyped(mistyped)]
+                if mistyped.declared == declared && mistyped.bound == bound),
+            "{rule}: {refused:?}"
+        );
+    }
+    for rule in [
+        "(deduce (?p :board/int ?x) (?p :board/n8 ?x))",
+        "(deduce (?p :board/int ?r) (?p :board/n8 ?x) ({:of ?x :subtract 1} math/difference ?r))",
+        "(deduce (?p :board/num* ?x) (?p :board/n8 ?x))",
+    ] {
+        let refused = refusals(rule);
+        assert!(refused.is_empty(), "{rule}: {refused:?}");
+    }
+}

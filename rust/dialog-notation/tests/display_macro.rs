@@ -937,7 +937,7 @@ fn it_types_a_sent_variable_by_every_kind_of_binding() -> Result<()> {
             say,
             "(?p :board/num* (max ?x)) ({:of ?x :with 1} math/sum ?n)",
             "text",
-            "a number",
+            "natural",
         ),
         (say, "(?p :board/num* (distinct ?n))", "text", "a set"),
         (natural, "(?n = [1 2])", "natural", "a list"),
@@ -949,6 +949,37 @@ fn it_types_a_sent_variable_by_every_kind_of_binding() -> Result<()> {
                     && mistyped.bound == bound),
             "{send} {binds}: {refusals:?}"
         );
+    }
+    Ok(())
+}
+
+/// A list or a record written out with a variable in it, bound to what
+/// is sent, `(?n = [:b ?t])`, `([:b ?t] = ?n)` or `(?n = {:a ?t})`, is
+/// typed as the list or record it is: sent into a text field it is
+/// refused at check, `Error::Mistyped`, naming it "a list" or "a record",
+/// and nothing is kept. Before, the variable in it made it untyped, so
+/// it was accepted, and the post was refused. A list sent into a field
+/// of any value is accepted. (A record built from a variable in a view's
+/// handler is refused as a pattern its head does not build,
+/// `ShapeError::Unlowered`, whatever its field; that is no typing.)
+#[dialog_common::test]
+fn it_types_a_sent_list_or_record_holding_a_variable() -> Result<()> {
+    for (binds, bound) in [
+        ("(?n = [:b ?t])", "a list"),
+        ("([:b ?t] = ?n)", "a list"),
+        ("(?n = {:a ?t})", "a record"),
+    ] {
+        let refusals = refusals_of(&sending("(:app/say! {:t ?n})", binds))?;
+        assert!(
+            matches!(refusals.as_slice(), [(Error::Mistyped(mistyped), _)]
+                if mistyped.variable == "?n" && mistyped.declared == "text"
+                    && mistyped.bound == bound),
+            "{binds}: {refusals:?}"
+        );
+        if bound == "a list" {
+            let refusals = refusals_of(&sending("(:app/a! {:v ?n})", binds))?;
+            assert!(refusals.is_empty(), "{binds}: {refusals:?}");
+        }
     }
     Ok(())
 }

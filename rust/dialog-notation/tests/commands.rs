@@ -1330,3 +1330,114 @@ async fn it_deduces_a_fact_with_no_subject_of_whatever_value_its_premises_bind()
     }
     Ok(())
 }
+
+/// A handler posts a command into the default channel; an inductive rule
+/// receives it, binding its invocation, and asserts a fact into a named
+/// channel, `:in channel:outbox`. Another rule reads that fact in the
+/// named channel during the tick and keeps what it saw in memory; rules
+/// reading it in the default channel and in memory see nothing. After the
+/// tick the fact is in no layer: a channel holds a fact for its tick only.
+#[dialog_common::test]
+async fn it_routes_a_received_command_into_a_named_channel_for_its_tick() -> Result<()> {
+    const MAIL: &str = r#"(command (:mail/send {:to text}) :demo.mail/send)
+(claim (:mail/out {:to text}) :demo.mail/out)
+(claim (:mail/seen* text) :demo.mail/seen)
+(claim (:mail/defaulted* text) :demo.mail/defaulted)
+(claim (:mail/kept* text) :demo.mail/kept)
+(claim (:mail/page {:html any}) :demo.mail/page)
+(claim (:mail/to text) :demo.mail/to)"#;
+    const ROUTES: &str = r#"(assert (?i :mail/out {:to ?t} :in channel:outbox) (?i :mail/send {:to ?t}))
+(assert (?i :mail/seen* ?t) (?i :mail/out {:to ?t} :in channel:outbox))
+(assert (?i :mail/defaulted* ?t) (?i :mail/out {:to ?t} :in :channel))
+(assert (?i :mail/kept* ?t) (?i :mail/out {:to ?t} :in :memory))"#;
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook
+        .submit(&format!(
+            "{MAIL}\n(view/html (?x :mail/page [:button {{:onclick (:mail/send {{:to ?t}})}} \
+             \"go\"]) (?x :mail/to ?t))\n(assert (x:1 :mail/to \"ada\"))"
+        ))
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    let stack = notebook.branch.stack().perform(&notebook.operator).await?;
+    stack.channel(&"channel:outbox".parse()?)?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = |analyzer: &mut Analyzer, text: &str| {
+        let checked = check(analyzer, text);
+        let refused: Vec<String> = checked
+            .refusals()
+            .map(|said| said.message.clone())
+            .collect();
+        assert!(refused.is_empty(), "{text}: {refused:?}");
+        checked
+    };
+    let routes = checked(&mut analyzer, &format!("{MAIL}\n{ROUTES}"));
+    let (transaction, _) =
+        dialog_notation::stage(stack.transaction(), &routes, &notebook.operator).await?;
+    transaction
+        .commit()
+        .publish()
+        .perform(&notebook.operator)
+        .await?;
+
+    let mut page = notebook
+        .page(
+            "(select (x:1 :mail/page {:html ?h}))",
+            dialog_html::StringHost::default(),
+        )
+        .await?;
+    notebook.frame(&mut page).await?;
+    let sent = page
+        .html
+        .fired(&dialog_html::Fired {
+            binding: 0,
+            data: Vec::new(),
+        })?
+        .text()?;
+    assert_eq!(sent, r#"(:mail/send {:to "ada"})"#);
+    let post = checked(&mut analyzer, &sent);
+    let (transaction, _) =
+        dialog_notation::stage(stack.transaction(), &post, &notebook.operator).await?;
+    let report = transaction
+        .commit()
+        .publish()
+        .perform(&notebook.operator)
+        .await?;
+    assert!(
+        report
+            .commands()
+            .iter()
+            .any(|command| command.the.to_string() == "demo.mail/send"),
+        "{:?}",
+        report.commands()
+    );
+
+    let mut rows = Vec::new();
+    for read in [
+        "(select (?i :mail/seen* ?t))",
+        "(select (?i :mail/defaulted* ?t))",
+        "(select (?i :mail/kept* ?t))",
+        "(select (?i :mail/out {:to ?t} :in channel:outbox))",
+        "(select (?i :mail/out {:to ?t} :in :channel))",
+        "(select (?i :mail/out {:to ?t} :in :memory))",
+        "(select (?i :mail/out {:to ?t}))",
+    ] {
+        let read = checked(&mut analyzer, read);
+        let answers = dialog_notation::answer(&stack, &read, &notebook.operator).await;
+        let mut found = Vec::new();
+        for form in answers.forms {
+            found.extend(form.answered?.iter().map(ToString::to_string));
+        }
+        rows.push(found);
+    }
+    let [seen, defaulted, kept, after @ ..] = rows.as_slice() else {
+        unreachable!("seven reads");
+    };
+    assert!(
+        matches!(seen.as_slice(), [row] if row.ends_with(r#"seen: "ada")"#)),
+        "{seen:?}"
+    );
+    assert!(defaulted.is_empty(), "{defaulted:?}");
+    assert!(kept.is_empty(), "{kept:?}");
+    assert!(after.iter().all(Vec::is_empty), "{after:?}");
+    Ok(())
+}

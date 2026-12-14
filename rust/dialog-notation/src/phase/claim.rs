@@ -252,8 +252,10 @@ impl Type {
     /// Why `value`, a term or a record written where a value of this
     /// type stands, does not fit it; `None` where it does. A variable
     /// or `_` fits anything, `(option …)` what it holds, and a typed
-    /// variable one of its type; a constant fits by its own type, all
-    /// numbers in one band.
+    /// variable one of its type, a number one whose kind and size the
+    /// type holds ([`number_holds`]); a constant fits by its own type, a
+    /// number written out where it is a value of the type with nothing
+    /// lost ([`as_number`]).
     pub fn misfit(&self, value: &Syntax) -> Option<String> {
         if let Some(inner) = option(value) {
             return self.misfit(inner);
@@ -261,7 +263,11 @@ impl Type {
         if let Some((word, _)) = typed(value) {
             return match self.word() {
                 None if matches!(self, Type::Any) => None,
-                Some(own) if own == word || (number(own) && number(word)) => None,
+                Some(own)
+                    if own == word || (number(own) && number(word) && number_holds(own, word)) =>
+                {
+                    None
+                }
                 _ => Some(format!(
                     "{value} is typed {word}, and the value is {}",
                     self.form()
@@ -314,7 +320,7 @@ impl Type {
                     (
                         Type::Word(word),
                         Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_),
-                    ) => number(word),
+                    ) => as_number(word, constant).is_some(),
                     (Type::Keyword, Value::Entity(_)) => true,
                     (Type::Enum(cases), Value::Entity(_)) => value
                         .as_label()
@@ -334,11 +340,96 @@ impl Type {
 pub const POSITION: &str = "position";
 
 /// Whether `word` is a number type, sized or not.
-fn number(word: &str) -> bool {
+pub(crate) fn number(word: &str) -> bool {
     matches!(
         crate::primitive::sized(word).0,
         "natural" | "integer" | "float"
     )
+}
+
+/// The bits a sized number type word says, `16` of `natural16`; `None`
+/// for an unsized one.
+fn bits(word: &str) -> Option<u32> {
+    crate::primitive::sized(word)
+        .1
+        .and_then(|size| size.parse().ok())
+}
+
+/// Whether a field of the number type `field` holds every value of the
+/// number type `value`, a variable's, as the engine keeps it: a number is
+/// typed by its kind and its size (supervisor call, 2026-12-14, for the
+/// maintainer to confirm). A value of the field's kind fits, and a
+/// natural fits an integer field, every natural an integer is; an
+/// integer or a float does not fit a natural field, a float an integer
+/// field, nor a natural or an integer a float field. A sized field holds
+/// a value of no more bits, a natural one of fewer bits than an integer
+/// field's; an unsized value, of no size the check can tell, fits no
+/// sized field. Both are taken to be number words.
+pub(crate) fn number_holds(field: &str, value: &str) -> bool {
+    let (field_kind, value_kind) = (
+        crate::primitive::sized(field).0,
+        crate::primitive::sized(value).0,
+    );
+    let widened = value_kind == "natural" && field_kind == "integer";
+    if field_kind != value_kind && !widened {
+        return false;
+    }
+    match (bits(field), bits(value)) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(field), Some(value)) if widened => value < field,
+        (Some(field), Some(value)) => value <= field,
+    }
+}
+
+/// `value`, a number written out, as a value of the number type `word`,
+/// where it is one with nothing lost: `5` is a natural, an integer, a
+/// float and a `natural8`; `-5` no natural; `300` no `natural8`; and a
+/// number written with a point, `2.5` or `5.0`, a float alone, as the
+/// engine reads a float written out (`dialog_query`'s `Numeric::instantiate`).
+/// `None` where it is none, or `word` is no number type.
+pub(crate) fn as_number(word: &str, value: &Value) -> Option<Value> {
+    let size = bits(word);
+    match (crate::primitive::sized(word).0, value) {
+        ("natural", Value::UnsignedInt(natural)) => {
+            let max = size.map_or(u128::MAX, |bits| u128::MAX >> (128 - bits.clamp(1, 128)));
+            (*natural <= max).then_some(Value::UnsignedInt(*natural))
+        }
+        ("natural", Value::SignedInt(integer)) => u128::try_from(*integer)
+            .ok()
+            .and_then(|natural| as_number(word, &Value::UnsignedInt(natural))),
+        ("integer", Value::UnsignedInt(natural)) => i128::try_from(*natural)
+            .ok()
+            .and_then(|integer| as_number(word, &Value::SignedInt(integer))),
+        ("integer", Value::SignedInt(integer)) => {
+            let bits = size.unwrap_or(128).clamp(1, 128);
+            let (min, max) = match bits {
+                128 => (i128::MIN, i128::MAX),
+                bits => (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1),
+            };
+            (min..=max)
+                .contains(integer)
+                .then_some(Value::SignedInt(*integer))
+        }
+        ("float", Value::UnsignedInt(natural)) => {
+            let float = *natural as f64;
+            (float as u128 == *natural && fits_float(float, size)).then_some(Value::Float(float))
+        }
+        ("float", Value::SignedInt(integer)) => {
+            let float = *integer as f64;
+            (float as i128 == *integer && fits_float(float, size)).then_some(Value::Float(float))
+        }
+        ("float", Value::Float(float)) => fits_float(*float, size).then_some(Value::Float(*float)),
+        _ => None,
+    }
+}
+
+/// Whether the float `float` is one of `bits` bits with nothing lost.
+fn fits_float(float: f64, bits: Option<u32>) -> bool {
+    match bits {
+        Some(32) => (float as f32) as f64 == float || float.is_nan(),
+        _ => true,
+    }
 }
 
 /// Whether `attribute` is one a claim may keep its facts under:

@@ -343,3 +343,131 @@ fn a_list_holding_itself_through_another_list_is_refused() -> Result<()> {
     }
     Ok(())
 }
+
+/// An `assert` or a `retract` with premises that equate a list to a
+/// variable it holds is refused as a `deduce` is, `Error::BoundTwice`,
+/// and nothing is kept: accepted, it wrote nothing.
+#[dialog_common::test]
+async fn a_premised_assert_or_retract_equating_a_list_to_what_it_holds_is_refused() -> Result<()> {
+    for word in ["assert", "retract"] {
+        let document =
+            format!("({word} (?p :app/cached ?h) (?p :app/title ?t) (?h = [1 ?t]) (?h = ?t))");
+        let refusals = refusals(&document)?;
+        assert!(
+            matches!(refusals.as_slice(), [Error::BoundTwice(variable, first, second)]
+                if variable == "h" && first == "(?h = [1 ?t])" && second == "(?h = ?t)"),
+            "{document}: {refusals:?}"
+        );
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(PAGES).await?;
+        let submitted = notebook.submit(&document).await;
+        assert!(
+            matches!(
+                submitted
+                    .as_ref()
+                    .map_err(|error| error.downcast_ref::<Error>()),
+                Err(Some(Error::BoundTwice(..)))
+            ),
+            "{document}: {submitted:?}"
+        );
+        let (rows, _) = notebook.submit("(select (?p :app/cached ?h))").await?;
+        let mut rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+        rows.sort();
+        assert_eq!(
+            rows,
+            [
+                r#"(demo.app app:main cached: "other")"#,
+                r#"(demo.app app:sec cached: [:h1 "Second"])"#
+            ],
+            "{document}"
+        );
+    }
+    Ok(())
+}
+
+/// A variable bound to a value that would hold itself, or to two values,
+/// is refused at check wherever the premises are written, with an error
+/// that names the conflict, and nothing is kept: a record holding the
+/// variable it is tied to, `(?h = {:a ?t}) (?h = ?t)`, is bound twice; a
+/// list holding the variable it is bound to, `(?h = [:a ?h])`, is
+/// circular, as it was refused only as a variable nothing determines;
+/// two lists that are no one value, `(?h = [:h1 ?t]) (?h = [:h2 ?t])`,
+/// and a list and a constant, `([:h1 ?t] = ?h) (?h = 5)`, are the
+/// variable bound twice. Each of these was accepted and answered nothing.
+#[dialog_common::test]
+fn a_variable_bound_to_itself_or_to_two_values_is_refused() -> Result<()> {
+    for head in [
+        "(concept (?p :app/page {:html ?h})",
+        "(view/html (?p :app/page ?h)",
+        "(select",
+        "(deduce (?p :app/cached ?h)",
+        "(assert (?p :app/cached ?h)",
+    ] {
+        for (premises, expected) in [
+            (
+                "(?h = {:a ?t}) (?h = ?t)",
+                Error::BoundTwice("h".into(), "(?h = {:a ?t})".into(), "(?h = ?t)".into()),
+            ),
+            (
+                "(?h = [:a ?h])",
+                Error::Circular("h".into(), vec!["(?h = [:a ?h])".into()]),
+            ),
+            (
+                "(?h = [:h1 ?t]) (?h = [:h2 ?t])",
+                Error::BoundTwice(
+                    "h".into(),
+                    "(?h = [:h1 ?t])".into(),
+                    "(?h = [:h2 ?t])".into(),
+                ),
+            ),
+            (
+                "([:h1 ?t] = ?h) (?h = 5)",
+                Error::BoundTwice("h".into(), "([:h1 ?t] = ?h)".into(), "(?h = 5)".into()),
+            ),
+        ] {
+            let document = format!("{head} (?p :app/title ?t) {premises})");
+            let refusals = refusals(&document)?;
+            assert_eq!(refusals, [expected], "{document}");
+        }
+    }
+    // Lists that may be one value are no conflict.
+    for premises in [
+        "(?h = [:h1 ?t]) (?h = [:h1 ?u])",
+        "(?h = {:a ?t}) (?h = {:a ?u})",
+        "(?h = [:a ?t]) (?g = [:b ?t])",
+    ] {
+        let document = format!("(select (?p :app/title ?t) {premises})");
+        let refusals = refusals(&document)?;
+        assert!(
+            !refusals
+                .iter()
+                .any(|error| matches!(error, Error::BoundTwice(..) | Error::Circular(..))),
+            "{document}: {refusals:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A read of a concept the document defines, whose own bindings would
+/// make a list hold itself with what the read gives it, `(?p :x/pair {:a
+/// ?h :b ?h})` of a concept binding `(?a = [:w ?b])`, is refused at
+/// check, `Error::Circular`, naming the read and the concept's binding as
+/// the read binds it, and nothing is kept: accepted, the select answered
+/// nothing. A read giving the members apart is accepted.
+#[dialog_common::test]
+fn a_read_of_a_concept_whose_bindings_would_hold_themselves_is_refused() -> Result<()> {
+    let concept = "(claim (:x/pair {:a any :b any}) :demo.x/pair)
+(concept (?p :x/pair {:a ?a :b ?b}) (?p :app/title ?t) (?a = [:w ?b]) (?b = ?t))";
+    let document = format!("{concept}\n(select (?p :x/pair {{:a ?h :b ?h}}))");
+    let refused = refusals(&document)?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Circular(variable, through)]
+            if variable == "h"
+                && through == &["(?p :x/pair {:a ?h :b ?h})", "(?h = [:w ?h])"]),
+        "{document}: {refused:?}"
+    );
+    let document = format!("{concept}\n(select (?p :x/pair {{:a ?h :b ?g}}))");
+    let refused = refusals(&document)?;
+    assert!(refused.is_empty(), "{document}: {refused:?}");
+    Ok(())
+}

@@ -138,12 +138,13 @@ fn tie(body: &[Syntax], optional: &BTreeSet<String>) -> Result<(Classes, Vec<boo
     Ok((classes, consumed))
 }
 
-/// The variable `premise` binds to a list written out, and the list: an
-/// `=` with the list on either side, `(?h = [:h1 ?t])` or `([:h1 ?t] =
-/// ?h)`.
+/// The variable `premise` binds to a list or a record written out, and
+/// the list or record: an `=` with it on either side, `(?h = [:h1 ?t])`,
+/// `([:h1 ?t] = ?h)` or `(?h = {:a ?t})`.
 fn list_bound(premise: &Syntax) -> Option<(&str, &Syntax)> {
-    if let Some((Syntax::Variable(bound), "=", list @ Syntax::Tuple(_))) =
-        crate::phase::formula_parts(premise)
+    let composite = |value: &Syntax| matches!(value, Syntax::Tuple(_) | Syntax::Map(_));
+    if let Some((Syntax::Variable(bound), "=", list)) = crate::phase::formula_parts(premise)
+        && composite(list)
     {
         return Some((bound, list));
     }
@@ -151,8 +152,8 @@ fn list_bound(premise: &Syntax) -> Option<(&str, &Syntax)> {
         return None;
     };
     match (&**list, operand.items.as_slice()) {
-        (Syntax::Tuple(_), [Syntax::Reference(equal), Syntax::Variable(bound)])
-            if equal == "=" && operand.terms.is_empty() =>
+        (list, [Syntax::Reference(equal), Syntax::Variable(bound)])
+            if composite(list) && equal == "=" && operand.terms.is_empty() =>
         {
             Some((bound, list))
         }
@@ -160,22 +161,88 @@ fn list_bound(premise: &Syntax) -> Option<(&str, &Syntax)> {
     }
 }
 
-/// Refuses a list among `body`'s bindings that would hold itself, which
-/// no value does. A variable bound to a list written out that holds a
-/// variable `classes` tie to it, `(?h = [:h1 ?t])` beside `(?h = ?t)`
-/// or beside `(?t = ?u) (?u = ?h)`, is bound twice,
-/// [`Error::BoundTwice`], naming the first equality that tied them; one
-/// whose list holds a variable bound to a list that holds it again,
-/// `(?h = [:h1 ?x]) (?x = [:b ?h])`, through as many lists as it may,
-/// [`Error::Circular`].
+/// Whether `a` and `b`, two values written out, are no one value
+/// whatever their variables are: lists of other lengths, records of other
+/// members, a list and a record, or two other constants where they
+/// stand. A variable, a hole or a form stands for what it may be, and
+/// clashes with nothing.
+fn clash(a: &Syntax, b: &Syntax) -> bool {
+    match (a, b) {
+        (Syntax::Tuple(x), Syntax::Tuple(y)) => {
+            x.len() != y.len() || x.iter().zip(y).any(|(x, y)| clash(x, y))
+        }
+        (Syntax::Map(x), Syntax::Map(y)) => {
+            x.len() != y.len()
+                || x.iter().any(|(key, value)| {
+                    y.iter()
+                        .find(|(other, _)| other == key)
+                        .is_none_or(|(_, other)| clash(value, other))
+                })
+        }
+        (
+            Syntax::Tuple(_) | Syntax::Map(_) | Syntax::Constant(_) | Syntax::Reference(_),
+            Syntax::Tuple(_) | Syntax::Map(_) | Syntax::Constant(_) | Syntax::Reference(_),
+        ) => a != b,
+        _ => false,
+    }
+}
+
+/// Refuses a list or a record among `body`'s bindings that would hold
+/// itself, or a variable bound to two values, which no value is. A
+/// variable bound to two values written out that are no one value,
+/// `(?h = [:h1 ?t]) (?h = [:h2 ?t])`, or to one and tied to a constant,
+/// `([:h1 ?t] = ?h) (?h = 5)`, is bound twice, [`Error::BoundTwice`],
+/// naming both. A variable bound to a list or a record written out that
+/// holds a variable `classes` tie to it, `(?h = [:h1 ?t])` or `(?h =
+/// {:a ?t})` beside `(?h = ?t)` or beside `(?t = ?u) (?u = ?h)`, is bound
+/// twice, naming the first equality that tied them; one whose list holds
+/// the variable itself, `(?h = [:a ?h])`, or a variable bound to a list
+/// that holds it again, `(?h = [:h1 ?x]) (?x = [:b ?h])`, through as
+/// many lists as it may, [`Error::Circular`].
 fn held_by_itself(body: &[Syntax], classes: &mut Classes, consumed: &[bool]) -> Result<(), Error> {
     let bindings: Vec<(&Syntax, &str, &Syntax)> = body
         .iter()
         .filter_map(|premise| list_bound(premise).map(|(bound, list)| (premise, bound, list)))
         .collect();
+    let mut same = |a: &str, b: &str| a == b || classes.tied(a, b);
+    // Two values written out bound to one variable that are no one value,
+    // `(?h = [:h1 ?t]) (?h = [:h2 ?t])`, or one bound to a value written
+    // out and tied to a constant, `([:h1 ?t] = ?h) (?h = 5)`: the
+    // variable is bound twice.
+    for (at, &(premise, bound, list)) in bindings.iter().enumerate() {
+        for &(other, other_bound, other_list) in &bindings[at + 1..] {
+            if same(bound, other_bound) && clash(list, other_list) {
+                return Err(Error::BoundTwice(
+                    bound.to_string(),
+                    premise.to_string(),
+                    other.to_string(),
+                ));
+            }
+        }
+        let fixing = body.iter().find(|other| {
+            matches!(equated(other), Some((this, is))
+                if matches!((this, is),
+                    (Syntax::Variable(name), Syntax::Constant(_))
+                    | (Syntax::Constant(_), Syntax::Variable(name)) if same(name.as_str(), bound)))
+        });
+        if let Some(fixing) = fixing {
+            return Err(Error::BoundTwice(
+                bound.to_string(),
+                premise.to_string(),
+                fixing.to_string(),
+            ));
+        }
+    }
     for (premise, bound, list) in &bindings {
         let mut held = Vec::new();
         list.variables(&mut held);
+        // A list holding the variable it is bound to, `(?h = [:a ?h])`.
+        if held.iter().any(|name| name == bound) {
+            return Err(Error::Circular(
+                bound.to_string(),
+                vec![premise.to_string()],
+            ));
+        }
         if !held
             .iter()
             .any(|name| name != bound && classes.tied(name, bound))

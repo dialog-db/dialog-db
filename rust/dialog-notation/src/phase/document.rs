@@ -565,6 +565,103 @@ fn declare_concept(
     }
 }
 
+/// A concept's head as written, `(?p :x/pair {:a ?a :b ?b})`, and the
+/// equalities of its body, `(?a = [:w ?b])`.
+type Bindings = (Syntax, Vec<Syntax>);
+
+/// The concepts `trees` define as a fact, `(concept (?p :x/pair {:a ?a
+/// :b ?b}) …)`, by the relation each concludes, with what
+/// [`inlined_bindings`] reads of each: its head and its body's
+/// equalities.
+fn concept_bindings(trees: &[Syntax]) -> BTreeMap<String, Vec<Bindings>> {
+    let mut defined: BTreeMap<String, Vec<Bindings>> = BTreeMap::new();
+    for tree in trees {
+        let Some(operand) = tree.operand().filter(|_| tree.applies() == Some("concept")) else {
+            continue;
+        };
+        let Some(head) = operand.items.first().filter(|head| is_fact(head)) else {
+            continue;
+        };
+        let Some(relation) = super::fact_parts(head)
+            .and_then(|(_, relation, _)| relation.as_label().map(str::to_string))
+        else {
+            continue;
+        };
+        let equalities: Vec<Syntax> = operand.items[1..]
+            .iter()
+            .filter(|premise| {
+                matches!(super::formula_parts(premise), Some((_, "=", _)))
+                    || matches!(premise, Syntax::Application(left, operand)
+                        if matches!(&**left, Syntax::Tuple(_) | Syntax::Map(_))
+                            && matches!(operand.items.as_slice(),
+                                [Syntax::Reference(equal), Syntax::Variable(_)] if equal == "="))
+            })
+            .cloned()
+            .collect();
+        if !equalities.is_empty() {
+            defined
+                .entry(relation)
+                .or_default()
+                .push((head.clone(), equalities));
+        }
+    }
+    defined
+}
+
+/// The equalities of each concept `defined` that `premise` reads, `(?p
+/// :x/pair {:a ?h :b ?h})`, as the read binds them: each head member's
+/// variable the variable or constant the read gives it, `(?h = [:w
+/// ?h])`, and each other variable of the concept's body one of its own,
+/// so a list the read would hold through the concept's bindings is told
+/// as one its own premises would hold. A concept of several clauses
+/// gives each clause's apart: a read matches through one of them.
+fn inlined_bindings(
+    premise: &Syntax,
+    defined: &BTreeMap<String, Vec<Bindings>>,
+) -> Vec<Vec<Syntax>> {
+    let Some((Some(subject), relation, Syntax::Map(read))) = super::fact_parts(premise) else {
+        return Vec::new();
+    };
+    let Some(concepts) = relation.as_label().and_then(|name| defined.get(name)) else {
+        return Vec::new();
+    };
+    let mut inlined = Vec::new();
+    for (clause, (head, equalities)) in concepts.iter().enumerate() {
+        let Some((Some(Syntax::Variable(this)), _, Syntax::Map(members))) = super::fact_parts(head)
+        else {
+            continue;
+        };
+        let mut becomes: BTreeMap<String, Syntax> = BTreeMap::new();
+        let mut held = Vec::new();
+        for equality in equalities {
+            equality.variables(&mut held);
+        }
+        for name in &held {
+            becomes.insert(name.clone(), Syntax::Variable(format!("{name}'{clause}")));
+        }
+        if matches!(subject, Syntax::Variable(_) | Syntax::Constant(_)) {
+            becomes.insert(this.clone(), subject.clone());
+        }
+        for (key, value) in members {
+            let (Syntax::Variable(name), Some((_, given))) =
+                (value, read.iter().find(|(other, _)| *other == key))
+            else {
+                continue;
+            };
+            if matches!(given, Syntax::Variable(_) | Syntax::Constant(_)) {
+                becomes.insert(name.clone(), given.clone());
+            }
+        }
+        inlined.push(
+            equalities
+                .iter()
+                .map(|equality| crate::pattern::replaced(equality, &becomes))
+                .collect(),
+        );
+    }
+    inlined
+}
+
 /// The `:when` of a definition written as a map, as its terms,
 /// `(deduce :when #{…} :assert #{…})`, or as a map its first item is,
 /// `(deduce {:when #{…} :assert #{…}})`.
@@ -715,10 +812,14 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
         }
     }
     // A list among a form's premises that would hold itself is refused
-    // as a concept's closure refuses it, in a select, a `deduce` and a
-    // display macro's view as much as in a concept: none of them ever
-    // matches (`crate::expand::closure::self_held`). A rule about syntax
-    // is a template.
+    // as a concept's closure refuses it, in a select, a `deduce`, an
+    // `assert` or `retract` with premises and a display macro's view as
+    // much as in a concept: none of them ever matches
+    // (`crate::expand::closure::self_held`). A read of a concept this
+    // document defines is read with the bindings of its body
+    // ([`inlined_bindings`]), so a list it would hold through the
+    // concept's own is refused too. A rule about syntax is a template.
+    let concepts = concept_bindings(&trees);
     for (at, tree) in trees.iter().enumerate() {
         if Rule::is(tree) || refused.iter().any(|(held, _)| *held == at) {
             continue;
@@ -728,7 +829,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
         };
         let premises: Vec<Syntax> = match tree.applies() {
             Some("select") => operand.items.clone(),
-            Some("concept" | "rule" | "deduce" | "induce")
+            Some("concept" | "rule" | "deduce" | "induce" | "assert" | "retract")
                 if operand.items.first().is_some_and(is_fact) =>
             {
                 operand.items.get(1..).unwrap_or_default().to_vec()
@@ -746,6 +847,28 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
         };
         if let Err(error) = crate::expand::closure::self_held(&premises) {
             refused.push((at, (Vec::new(), error)));
+            continue;
+        }
+        let through = premises.iter().flat_map(|premise| {
+            inlined_bindings(premise, &concepts)
+                .into_iter()
+                .map(move |inlined| (premise, inlined))
+        });
+        for (premise, inlined) in through {
+            let read = [premises.clone(), inlined].concat();
+            if let Err(error) = crate::expand::closure::self_held(&read) {
+                let error = match error {
+                    Error::Circular(name, path) => {
+                        Error::Circular(name, [vec![premise.to_string()], path].concat())
+                    }
+                    Error::BoundTwice(name, first, second) => {
+                        Error::BoundTwice(name, format!("{premise}, through {first}"), second)
+                    }
+                    other => other,
+                };
+                refused.push((at, (Vec::new(), error)));
+                break;
+            }
         }
     }
     // A list equated to a variable, `([:h1 ?t] = ?h)`, is read as the

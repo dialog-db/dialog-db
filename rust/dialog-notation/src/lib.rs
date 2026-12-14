@@ -434,6 +434,17 @@ fn declaration(relation: &str) -> String {
     }
 }
 
+/// `kind`, a type as [`Error::Mistyped`] says it, with its article: `an
+/// integer`, `a natural`.
+fn an(kind: &str) -> String {
+    let article = if kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    };
+    format!("{article} {kind}")
+}
+
 /// Why a document was not read, expanded or compiled.
 #[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Error {
@@ -594,10 +605,10 @@ pub enum Error {
     /// claim gives it: the write as written, the variable, the claim's
     /// type and the type the premises read.
     #[error(
-        "{} writes {}, which its premises read as {}, where its claim takes {}: no {} is a {}, \
-         so the rule would conclude nothing; bind {} from a {}, or declare the claim's type",
-        .0.write, .0.variable, .0.bound, .0.declared, .0.bound, .0.declared, .0.variable,
-        .0.declared
+        "{} writes {}, which its premises read as {}, where its claim takes {}: a value read so \
+         is not {}; bind {} from {}, or declare the claim's type",
+        .0.write, .0.variable, .0.bound, .0.declared, an(&.0.declared), .0.variable,
+        an(&.0.declared)
     )]
     Mistyped(Box<Mistyped>),
     /// A handler that fills a command's field with what the page reads

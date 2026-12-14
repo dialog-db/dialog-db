@@ -512,13 +512,12 @@ where
                 Ok(read) => (Ok(read.rows), read.left_out, &query.names),
                 Err(error) => (Err(error), Vec::new(), &query.names),
             },
-            Step::Subscribed(subscription) => match subscription.answer(&live, env).await {
-                Ok(rows) => match subscribed_left_out(store, subscription, env).await {
-                    Ok(left_out) => (Ok(rows), left_out, &no_names),
+            Step::Subscribed(subscription) => {
+                match subscription.answer_reported(&live, env).await {
+                    Ok((rows, left_out)) => (Ok(rows), left_out, &no_names),
                     Err(error) => (Err(error), Vec::new(), &no_names),
-                },
-                Err(error) => (Err(error), Vec::new(), &no_names),
-            },
+                }
+            }
             _ => continue,
         };
         for left in &left_out {
@@ -556,22 +555,6 @@ where
         }
     }
     answers
-}
-
-/// What the reads of `subscription` leave out of `store`, each once.
-/// Its levels fold the rows of each query and say nothing of what was
-/// left out, so each query is read once more, here, for that alone.
-async fn subscribed_left_out<S: Read<E>, E: Reader>(
-    store: &S,
-    subscription: &crate::view::shape::Subscription,
-    env: &E,
-) -> Result<Vec<LeftOut>, LiveError> {
-    let mut left_out = Vec::new();
-    for query in subscription.queries()? {
-        let read: Rows<dialog_query::query::PremiseRow> = store.read(query, &[], env).await?;
-        gather(&mut left_out, read.left_out);
-    }
-    Ok(left_out)
 }
 
 /// The rows `query` answers on `store`, its own rule, when it has

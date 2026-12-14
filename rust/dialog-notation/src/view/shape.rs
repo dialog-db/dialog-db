@@ -1635,8 +1635,8 @@ impl Subscription {
     }
 
     /// The query of each level its fold keeps, as [`Self::leveled`]
-    /// lowers them: what its reads ask of the store, for a caller to
-    /// learn what they leave out, which the levels do not say.
+    /// lowers them: what its reads ask of the store. What they leave out
+    /// the levels say themselves ([`Self::answer_reported`]).
     #[cfg(feature = "repository")]
     pub fn queries(&self) -> Result<Vec<dialog_query::query::PremiseQuery>, Error> {
         let entity = self.entity();
@@ -1657,11 +1657,23 @@ impl Subscription {
         live: &crate::live::Live,
         env: &E,
     ) -> Result<Vec<Syntax>, crate::live::LiveError> {
+        Ok(self.answer_reported(live, env).await?.0)
+    }
+
+    /// [`answer`](Self::answer), and what the evaluation that gave the
+    /// rows left out, each once: read from the levels it polled, so
+    /// nothing is evaluated twice.
+    #[cfg(feature = "repository")]
+    pub async fn answer_reported<E: crate::live::Reader>(
+        &self,
+        live: &crate::live::Live,
+        env: &E,
+    ) -> Result<(Vec<Syntax>, Vec<crate::store::LeftOut>), crate::live::LiveError> {
         let mut leveled = self.leveled(live)?;
         let mut mount = super::mount::Mount::new(leveled.chains().to_vec())?;
         let mut host = self.shaped.host();
         host.apply(&mount.apply(leveled.poll(env).await?)?)?;
-        Ok(self.rows(&host))
+        Ok((self.rows(&host), leveled.left_out()))
     }
 }
 
@@ -1978,9 +1990,13 @@ fn one(
 ///   once its subject is a fixed variable or a constant; a blank subject
 ///   ranges over every subject, and fixes nothing;
 /// - a formula fixes its output, `is:`, once every one of its inputs is
-///   fixed, whether written as one value or as a record of them, and
-///   never fixes an input;
-/// - an equality fixes either side once the other is fixed;
+///   fixed, whether written as one value or as a record of them;
+/// - `entity/from` fixes its inputs once its output is fixed as well: the
+///   entity it derives is of one record, so the entity gives the record,
+///   as a subjectless fact's subject gives its value. No other formula
+///   fixes an input;
+/// - an equality, `==`, fixes either side once the other is fixed; a
+///   comparison fixes nothing;
 /// - nothing else fixes anything.
 fn fixes(
     premise: &Syntax,
