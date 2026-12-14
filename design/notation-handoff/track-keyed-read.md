@@ -105,3 +105,36 @@ Then merge `origin/feat/m1-legacy-removal` and
   with `(key = "b")`, and named rules onto the collection bundle), in `resolve_bundle` (session.rs ~3290, only
   `derives_keys(..).next()` is resolved) and RuleRegistry::bundle.
 - Not yet done: merge origin/feat/m1-legacy-removal and origin/feat/layered-todo-m1.
+
+## STATE 2026-12-14 (W worker, final; supersedes the "late" section above)
+
+Branch feat/m1-keyed-read head `fc7cc6024`, pushed. Worker stopped on the coordinator's instruction (no W2).
+
+- W1 DONE `8a6510b8e` (see section above).
+- W3 DONE `fc7cc6024`: `ProgramAnalysis::reads` skips written-only attribute reads; new
+  `ProgramAnalysis::reads_relations`; `resolve_bundle` and the analysis walk (`referenced`) ask
+  `derivations()` only when some rule body reads a relation that may be derived (concept premises
+  are still walked). Earlier attempt that returned early from `referenced` was WRONG (skipped concept
+  premises, dropped resolve_bundle spans, moved cost into subscribe-repoll +420); not committed.
+  Perf, allocation calls, `perf run` (no valgrind here, instructions not measured),
+  base = merged base cbd2390a5 -> fc7cc6024 tree (perf-w3c):
+  rule-pinned 7590->7595, rule-install 139083->139082, rule-point 47257->47259, rule-session 63551->63553,
+  rule-scan 59791->59794, rule-ranked 44519->44523, rule-overlay 281415->281416, rule-dispatch 424859->424857,
+  rule-recursive 791621->791625, subscribe-repoll 10820->10820, subscribe-recursive 866022->866024,
+  subscribe-premise 7968->7970, read-point 20883->20883, commit-derived 71837->71838, first-query 940->940,
+  read-keyed-range 31109->31113, window-joined/constant flat. All counters (spans) equal to base.
+  (Before W3, b8d7c6c07 vs cbd2390a5: rule-pinned +1.78%, rule-install +0.78%, rule-point +0.72%,
+  read-point +0.96%, rule-dispatch +0.71%.)
+  REMAINING, not fixed: alloc BYTES still up <1% vs cbd2390a5 with equal calls: read-point +0.73%
+  (+80 KB, ~400 B per read, no rules involved), rule-point +0.66%, rule-session +0.61%, subscribe-recursive
+  +0.63%, commit-derived +0.58%, rule-dispatch +0.40%, rule-recursive +0.36%, rule-pinned +0.37%,
+  subscribe-repoll +0.36%. Present since d34cea71e (cbd->b8d7 read-point bytes +0.97%); likely larger
+  per-read stream/future state (Reach in DerivesRelation, dynamic.rs evaluate stream). Within the gate's 1%
+  but not "no metric worse".
+- W2 NOT STARTED. Failing tests saved: wip/keyed_named.rs (all 3 fail on fc7cc6024). Design notes in the
+  section above.
+- Suites on fc7cc6024 tree: `cargo test -p dialog-query -p dialog-notation --all-features --no-fail-fast`
+  2460 passed / 0 failed / 7 ignored; `cargo test -p dialog-repository --features helpers,integration-tests
+  --no-fail-fast` 1662 passed / 0 failed / 9 ignored; fmt and clippy (-D warnings, all features) clean.
+- Not done: merge of origin/feat/m1-legacy-removal and origin/feat/layered-todo-m1.
+- wip/ holds keyed_named.rs only.

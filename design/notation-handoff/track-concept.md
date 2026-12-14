@@ -601,3 +601,16 @@ Build, failing test first, after merging `origin/feat/m1-view`:
 4. Tests: two sends of one command with different payloads in one turn both reach an effect/induce reading them (two derived subjects); two identical sends are one; an explicit-subject send with two different payloads in one document: pin what happens (expected: the later supersedes, as any unstarred relation) and report it; every existing command test passes unchanged in spelling. If a test needed `:many` for a reason other than the above, STOP that item and report the case, do not re-add `:many`.
 5. NI and CHANGELOG (`!` if the stored claim or derived entity changes; compatibility owed only to v0.5.0, which has no notation).
 Do NOT build `effect`, `(assert …)`/`(retract …)` or stop trimming `!`: the effects topic is still Deciding.
+
+## C35. Third review of the view branch (feat/m1-view at ef704fbc8, 2026-12-14): verdict "merge after listed fixes", no high finding
+
+C32 items 1-5, 7, 8 fixed; item 6 partly. Fixes owed (failing test first; do them on the PR branch after the merge):
+1. MEDIUM (accepted must run). A sent variable typed only through `=` or a formula is not checked against the command's payload: `(view/html (?p :app/page [:h1 {:onclick (:app/open! {:page ?n})} ?t]) (?p :app/title ?t) (?n = "x"))` with `:page entity` is accepted, draws, and the post is refused. `primitive_commands` passes no types (`src/phase/view.rs:546`); variables are typed from facts only (`resolve.rs:954`). Refuse at the check.
+2. MEDIUM. `view` is still in `syntax::FORMS` (`src/syntax.rs:512`) while `notation_word` carves it out (`phase/expand.rs:751`); a document's macro named `view` probably hits `undeclarable` (`src/expand.rs:2745`). Remove it as `query` was; test that a macro named `view` runs.
+3. MEDIUM. Stale special refusal with a removed spelling in its remedy: `src/view/markup.rs:218,271`, pinned by `tests/view.rs:1363`. Remove the special case; the form fails as any unknown one.
+4. LOW, verify: `(view/html (?p :app/page ?h) (?p :app/title ?t) (?h = [:h1 ?t]) (?h = ?t))` is rewritten to the cyclic `(?t = [:h1 ?t])`; must be refused at the check.
+5. LOW, verify: a bound list holding a spread and read by another premise gets `Unsupported` from `compile.rs:98` with a message about heads, not `Unsubstituted`.
+6. LOW. `is_view` (`view/shape.rs:409`) is keyed on `"html"`: a second display's field holding a repeat is not kept as a shape. Belongs to "Macros as data" unless cheap.
+7. LOW. `display_macro.rs:757` doc says "fires" but only draws; `:738` allows extra refusals and does not assert nothing is kept.
+8. LOW. `design/views/differential-subscriptions.md:918` still says `Error::Retired`.
+Not audited by the reviewer: the 82 test names that disappear and 75 that appear between the merge base and 2bb3d887f (the `query` removal commits shared with feat/m1-legacy-removal). Audit them one by one before the PR leaves draft.
