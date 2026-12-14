@@ -67,6 +67,17 @@ pub enum RuleError {
         /// The concepts of the cycle it closed, sorted.
         cycle: Vec<Entity>,
     },
+    /// The rule compiles, and a read went round a cycle through it and
+    /// the other rules the branch holds that the program analysis did
+    /// not see: the read would have descended without end, so the rule
+    /// is set aside from then on, as the analysis sets a rule of a cycle
+    /// it sees aside.
+    ReadsItself {
+        /// The concept the rule concludes.
+        concept: Entity,
+        /// The concepts the read went round, sorted.
+        cycle: Vec<Entity>,
+    },
 }
 
 impl RuleError {
@@ -79,6 +90,7 @@ impl RuleError {
             RuleError::Undecodable { .. } => "undecodable",
             RuleError::IllTyped { .. } => "ill-typed",
             RuleError::Cycle { .. } => "cycle",
+            RuleError::ReadsItself { .. } => "reads-itself",
         }
     }
 
@@ -87,7 +99,19 @@ impl RuleError {
     /// other kind is the rule's own, fixed for its bytes under this
     /// release.
     pub fn depends_on_other_rules(&self) -> bool {
-        matches!(self, RuleError::Cycle { .. })
+        matches!(
+            self,
+            RuleError::Cycle { .. } | RuleError::ReadsItself { .. }
+        )
+    }
+
+    /// Why a rule a read went round a cycle through, which the program
+    /// analysis did not see, is set aside.
+    pub(crate) fn reads_itself(quarantine: &Quarantine) -> Self {
+        RuleError::ReadsItself {
+            concept: quarantine.concept.clone(),
+            cycle: quarantine.cycle.clone(),
+        }
     }
 
     /// The reason `dialog.rule/invalid` answers for a rule's own error,
@@ -97,7 +121,7 @@ impl RuleError {
     pub(crate) fn invalid_reason(&self) -> Option<String> {
         match self {
             RuleError::IllTyped { reason } => Some(format!("undecodable: {reason}")),
-            RuleError::Cycle { .. } => None,
+            RuleError::Cycle { .. } | RuleError::ReadsItself { .. } => None,
             own => Some(own.to_string()),
         }
     }
@@ -136,6 +160,16 @@ impl Display for RuleError {
                     write!(f, " {concept}")?;
                 }
                 f.write_str(" with an absence test, so the rule is set aside")
+            }
+            RuleError::ReadsItself { concept, cycle } => {
+                write!(f, "a read went round a cycle through")?;
+                for concept in cycle {
+                    write!(f, " {concept}")?;
+                }
+                write!(
+                    f,
+                    " that the analysis did not see, so the rule concluding {concept} is set aside"
+                )
             }
         }
     }

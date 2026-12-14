@@ -32,20 +32,37 @@ or synced. Concept reads nest inside one another to any depth: a read
 polled inside 16 others is polled from the top of the outermost read's
 poll instead, so a chain of two hundred concepts each reading the next
 answers through a select, a view and a peer's sync, on a bounded stack.
-Were a cycle ever missed by the analysis, a read whose concept is read
-eight times above it fails with `EvaluationError::ReadsItself`, so it
-ends in an error, not a crash or a descent without end; an acyclic
-program never fails so, however deep.
+A read handed over that way wakes the task that polled it when it
+yields, so it answers beneath a combinator that polls only the children
+it was woken for. Were a cycle ever missed by the analysis, the read
+that finds its deriving read's concept on its own derivation path fails
+with `EvaluationError::ReadsItself`, naming the cycle; a read feeding
+another its input is not on that path, so a concept read by every link
+of a chain, or many times over in one body, is no cycle, and an acyclic
+program never fails so, however deep. The branch then sets the newest
+rule of that cycle aside, as the analysis would have, and the read runs
+again without it and answers.
 
 What this changes for you:
 
 - A cycle through a negation closed by a rule reading a relation as a
   fact (named or keyed) is reported in `dialog.rule/quarantined` and left
   out of reads; a select of it aborted the process.
-- New: `EvaluationError::ReadsItself`, `Polarity::Opaque` and
-  `Absence::Opaque` (a keyed read left an attribute read, which the
-  fixpoint cannot follow inside its own cycle, so its cycle sets a rule
-  aside), `ProgramAnalysis::reads`, and `Relation::as_str`.
+- New: `EvaluationError::ReadsItself` (with the `cycle` it went
+  round), `Polarity::Opaque` and `Absence::Opaque` (a keyed read left an
+  attribute read, which the fixpoint cannot follow inside its own cycle,
+  so its cycle sets a rule aside), `ProgramAnalysis::reads`,
+  `ProgramAnalysis::set_aside_over`, and `Relation::as_str`.
+- A rule set aside because a read went round a cycle through it that
+  the analysis did not see is reported in the read's report as
+  `Entry::RuleSkipped` with the new `RuleError::ReadsItself`, and
+  answered under `dialog.rule/quarantined` and `dialog.rule/error`, from
+  the first read that meets the cycle until a rule fact changes. A read
+  that had already yielded rows when it met the cycle ends with
+  `EvaluationError::ReadsItself`; the next read answers without the rule.
+- An evaluation environment (`dialog_query::Scope`) provides the new
+  `dialog_query::source::SetAside`, which an environment whose analysis
+  sees every rule answers with `false`.
 - A chain of rules each reading the next answers however long it is;
   there is no nesting limit.
 

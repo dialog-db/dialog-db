@@ -981,6 +981,61 @@ impl ProgramAnalysis {
         &self.quarantined
     }
 
+    /// The rule to set aside over a cycle evaluation went round and the
+    /// analysis did not see ([`EvaluationError::ReadsItself`]): `cycle`
+    /// is the concepts the read named, `bundles` the rule sets of those
+    /// concepts, and `set_aside` the rules set aside over such cycles
+    /// already, which are not chosen again.
+    ///
+    /// The choice is the analysis's, over what is known of the cycle:
+    /// among the installed rules concluding a concept of it, a rule whose
+    /// body reads a concept of the cycle first, then the newest
+    /// ([`Installed`]), then the greatest identity. It does not depend on
+    /// which concept of the cycle a read entered it by, so every read
+    /// going round the cycle sets aside the same rule. `None` where no
+    /// installed rule concludes a concept of the cycle: nothing can be
+    /// set aside.
+    pub fn set_aside_over<'a>(
+        cycle: &[Entity],
+        bundles: impl IntoIterator<Item = &'a ConceptRules>,
+        set_aside: &[Quarantine],
+    ) -> Option<Quarantine> {
+        let bundles: Vec<&ConceptRules> = bundles.into_iter().collect();
+        // The cycle's concepts, by their entities and by the nodes the
+        // analysis names them by.
+        let mut members: HashSet<Entity> = cycle.iter().cloned().collect();
+        for bundle in &bundles {
+            if let Some(implicit) = bundle.rules().next() {
+                members.insert(implicit.conclusion().this());
+                members.insert(Self::node(implicit.conclusion()));
+            }
+        }
+        let reads_cycle = |rule: &DeductiveRule| {
+            rule_edges(rule).iter().any(|(target, _)| {
+                members.contains(&target.this()) || members.contains(&Self::node(target))
+            })
+        };
+        let (rule, concept, _) = bundles
+            .iter()
+            .flat_map(|bundle| bundle.installed().iter().zip(bundle.installs()))
+            .filter_map(|(rule, installed)| {
+                let id = rule.compiled_identity()?;
+                (!set_aside.iter().any(|aside| aside.rule == id)).then_some((rule, installed, id))
+            })
+            .map(|(rule, installed, id)| (reads_cycle(rule), installed.clone(), id, rule))
+            .max_by(|a, b| (a.0, &a.1, &a.2).cmp(&(b.0, &b.1, &b.2)))
+            .map(|(_, installed, id, rule)| (id, Self::node(rule.conclusion()), installed))?;
+        let mut cycle = cycle.to_vec();
+        cycle.sort();
+        cycle.dedup();
+        Some(Quarantine {
+            rule,
+            concept,
+            cycle,
+            tested: None,
+        })
+    }
+
     /// Every stratification violation in the program, in
     /// deterministic (concept-sorted) order.
     pub fn violations(&self) -> &[AggregationViolation] {

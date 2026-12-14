@@ -6,7 +6,7 @@ use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use crate::rule::deductive::DeductiveRule;
 use crate::rule::statement::{Reach, on_entity};
-use crate::source::{DerivesRelation, SelectRules};
+use crate::source::{DerivesRelation, SelectRules, SetAside};
 use dialog_capability::Provider;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
@@ -410,6 +410,15 @@ impl Provider<SelectRules> for RuleRegistry {
 impl Provider<DerivesRelation> for RuleRegistry {
     async fn execute(&self, input: Reach) -> Result<bool, EvaluationError> {
         self.derives_relation(&input)
+    }
+}
+
+/// A registry's analysis sees every rule it holds: nothing is set aside
+/// after the fact.
+#[dialog_capability::provider]
+impl Provider<SetAside> for RuleRegistry {
+    async fn execute(&self, _cycle: Vec<Entity>) -> Result<bool, EvaluationError> {
+        Ok(false)
     }
 }
 

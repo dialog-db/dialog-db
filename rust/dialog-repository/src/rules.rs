@@ -563,6 +563,12 @@ struct RuleCacheInner {
     /// Every rule the program analysis sets aside over layers holding
     /// these rule facts, with the rule-discovery reads finding them.
     quarantined: Option<(RuleKey, Vec<Quarantine>, RuleDemand)>,
+    /// Every rule set aside because a read went round a cycle through it
+    /// that the program analysis did not see, over layers holding these
+    /// rule facts: learned as reads meet such cycles, kept for the newest
+    /// few keys, and gone with them, so a cycle a rule's retraction
+    /// opens is not held against the rules that remain.
+    learned: Vec<(RuleKey, Vec<Quarantine>)>,
     /// The relations some rule derives over layers holding these rule
     /// facts, kept beside the rule sets assembled over them and keyed
     /// alike, so it stands exactly as long as they do: a write of a rule
@@ -832,6 +838,68 @@ impl RuleCache {
     pub(crate) fn carry_rules_root(&self, previous: Root, root: Root) {
         let rules = self.rules_root(previous);
         self.inner.write().rules_root = Some((root, rules));
+    }
+
+    /// Every rule set aside over layers holding the rule facts `key`
+    /// names because a read went round a cycle through it that the
+    /// program analysis did not see, in the order they were.
+    pub(crate) fn learned(&self, key: &RuleKey) -> Vec<Quarantine> {
+        self.inner
+            .read()
+            .learned
+            .iter()
+            .find(|(at, _)| at == key)
+            .map(|(_, learned)| learned.clone())
+            .unwrap_or_default()
+    }
+
+    /// Whether any rule was set aside so, over any layers.
+    pub(crate) fn learned_any(&self) -> bool {
+        !self.inner.read().learned.is_empty()
+    }
+
+    /// Set `quarantine`'s rule aside over layers holding the rule facts
+    /// `key` names, as a read went round a cycle through it that the
+    /// program analysis did not see. The rule sets assembled under `key`
+    /// are dropped, to be assembled again without the rule. Whether it
+    /// was not set aside so already.
+    pub(crate) fn learn(&self, key: RuleKey, quarantine: Quarantine) -> bool {
+        let mut inner = self.inner.write();
+        let at = match inner.learned.iter().position(|(at, _)| *at == key) {
+            Some(at) => at,
+            None => {
+                if inner.learned.len() == SPELLINGS {
+                    inner.learned.remove(0);
+                }
+                inner.learned.push((key.clone(), Vec::new()));
+                inner.learned.len() - 1
+            }
+        };
+        let learned = &mut inner.learned[at].1;
+        if learned.iter().any(|known| known.rule == quarantine.rule) {
+            return false;
+        }
+        learned.push(quarantine);
+        for spellings in inner.bundles.values_mut() {
+            spellings.retain(|bundle| bundle.key != key);
+        }
+        true
+    }
+
+    /// The rule sets of `concept` assembled under `key`, one per spelling.
+    pub(crate) fn bundles_of(&self, concept: &Entity, key: &RuleKey) -> Vec<ConceptRules> {
+        self.inner
+            .read()
+            .bundles
+            .get(concept)
+            .map(|spellings| {
+                spellings
+                    .iter()
+                    .filter(|bundle| bundle.key == *key)
+                    .map(|bundle| bundle.rules.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Every rule set aside over layers holding the rule facts `key`

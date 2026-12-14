@@ -39,6 +39,22 @@ impl Command for DerivesRelation {
     type Output = Result<bool, EvaluationError>;
 }
 
+/// Command telling the environment that a read went round a cycle of
+/// rules its program analysis did not see
+/// ([`EvaluationError::ReadsItself`]): the input is the cycle's
+/// concepts, as the read named them. The environment sets a rule of the
+/// cycle aside, leaves it out of every evaluation from then on, and
+/// reports it, as it does a rule its analysis sets aside; `true` when
+/// it set aside a rule it had not before, so the read that went round
+/// the cycle runs again without it. `false` leaves the read's error
+/// standing.
+pub struct SetAside;
+
+impl Command for SetAside {
+    type Input = Vec<crate::Entity>;
+    type Output = Result<bool, EvaluationError>;
+}
+
 #[cfg(test)]
 pub(crate) mod test {
     use super::*;
@@ -172,6 +188,15 @@ pub(crate) mod test {
     impl Provider<DerivesRelation> for TestEnv<'_> {
         async fn execute(&self, input: Reach) -> Result<bool, EvaluationError> {
             self.rules.derives_relation(&input)
+        }
+    }
+
+    /// A registry's analysis sees every rule it holds: nothing is set
+    /// aside after the fact.
+    #[dialog_capability::provider]
+    impl Provider<SetAside> for TestEnv<'_> {
+        async fn execute(&self, _cycle: Vec<crate::Entity>) -> Result<bool, EvaluationError> {
+            Ok(false)
         }
     }
 

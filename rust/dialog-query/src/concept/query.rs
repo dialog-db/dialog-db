@@ -43,7 +43,7 @@ use crate::{
 use dialog_capability::Provider;
 use dialog_corpus::{Entity, LayerId, encode_value_owned, memory_layer};
 use futures_util::{StreamExt, TryStreamExt, stream};
-use nesting::Nested;
+use nesting::{Input, Nested};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Display;
@@ -660,6 +660,9 @@ impl ConceptQuery {
         // holds what it held, and nothing for the patterns.
         let identity = app.predicate.identity_cell();
         let mut app = Some(app);
+        // The rows this read joins on, polled as its input: what is read
+        // to produce them is not derived inside this read.
+        let selection = Input::new(selection);
 
         // Nested: a read inside any number of others polls with a
         // bounded stack.
@@ -1486,6 +1489,7 @@ impl ConceptQuery {
             }
             return Box::pin(self.evaluate_application(selection, env));
         }
+        let selection = Input::new(selection);
         Box::pin(Nested::new(
             self.predicate.identity_cell(),
             try_stream! {
@@ -1782,7 +1786,7 @@ impl ConceptQuery {
     /// rows are handed back for the concept's own rules to answer.
     async fn picked<'a, Env>(
         self,
-        selection: Pin<Box<dyn Selection + 'a>>,
+        selection: Input<Pin<Box<dyn Selection + 'a>>>,
         env: &'a Env,
     ) -> Result<Picked<'a>, EvaluationError>
     where
@@ -1992,7 +1996,7 @@ enum Picked<'a> {
     /// The relation's candidates answer it: the rows.
     Answered(Pin<Box<dyn Selection + 'a>>),
     /// The concept's own rules answer it: the input, as it came.
-    Declined(Pin<Box<dyn Selection + 'a>>),
+    Declined(Input<Pin<Box<dyn Selection + 'a>>>),
 }
 
 /// One value a source offers for an attribute of an entity.

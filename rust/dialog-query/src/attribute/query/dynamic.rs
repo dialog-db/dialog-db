@@ -5,8 +5,8 @@ use crate::corpus::{Constrained, CorpusRelation, Selector};
 use crate::environment::Environment;
 use crate::negation::Negation;
 use crate::proposition::Proposition;
-use crate::query::Output;
 use crate::query::{Application, Restriction};
+use crate::query::{Output, realized};
 use crate::selection::{Match, Selection};
 use crate::selective::Ranking;
 use crate::type_system::Type as Kind;
@@ -710,11 +710,9 @@ impl Application for DynamicAttributeQuery {
     {
         let query = self.clone();
         let results = self.read(env, Match::new().seed(), true);
-        try_stream! {
-            for await each in results {
-                yield query.realize(each?)?;
-            }
-        }
+        realized(query, results, env, |query, env| {
+            query.read(env, Match::new().seed(), true)
+        })
     }
 
     fn bindings(&self, claim: &Claim) -> Option<Match> {

@@ -14,19 +14,30 @@
 //! poll uses is bounded by [`INLINE`] reads whatever the depth; what the
 //! descent holds lives in the streams it built, on the heap.
 //!
+//! A read handed over keeps the waker it was polled with, and is advanced
+//! under it: what it waits on wakes the task that polled it, and a read
+//! the driver advanced to a row wakes that task, so a combinator that
+//! polls only the children it was woken for (a `FuturesUnordered`, say)
+//! polls the read again to take the row.
+//!
 //! A program on a cycle of rules never descends without end, since the
 //! program analysis sends a cycle to its fixpoint or sets a rule of it
-//! aside. Were a cycle ever missed, the descent would read the cycle's
-//! concepts again and again: a read deeper than [`SUSPECT_FROM`] whose
-//! enclosing read's concept is read [`REPEATS`] times above it fails
-//! with [`EvaluationError::ReadsItself`] rather than descending for ever.
-//! An acyclic program reads each concept along a descent once (as at
-//! most a few nested reads of the one concept), so the check never fails
-//! it, however deep it is.
+//! aside. Were a cycle ever missed, the descent would read a concept
+//! inside a read of the same concept, again and again. A read tells the
+//! two ways a read is polled inside another apart: inside the body of
+//! the read deriving it, or as the input of a read it feeds, the rows
+//! the next premise joins on ([`Input`]). Only the first is a
+//! derivation: the reads polling their inputs are left out of the
+//! descent's derivation path. A read deeper than [`SUSPECT_FROM`] whose
+//! deriving read's concept is on that path above it fails with
+//! [`EvaluationError::ReadsItself`], naming the cycle. An acyclic program
+//! never derives a concept inside its own derivation, however deep its
+//! chains are and however many of its premises read one concept, so the
+//! check never fails it; only a cycle of rules does.
 //!
 //! A read names its concept by the cell its identity is kept in
 //! ([`Identity`]), filled once some rule dispatch asked for it. Every
-//! read enclosing another has dispatched (its rules are what read the
+//! read deriving another has dispatched (its rules are what read the
 //! inner one), so the reads a check compares are named.
 
 use crate::error::EvaluationError;
@@ -35,7 +46,7 @@ use crate::selection::Match;
 use core::marker::PhantomPinned;
 use core::mem::{take, transmute};
 use core::pin::Pin;
-use core::task::{Context, Poll};
+use core::task::{Context, Poll, Waker};
 use dialog_corpus::Entity;
 use futures_util::Stream;
 use merkle_reference::Reference;
@@ -47,15 +58,12 @@ use std::sync::Arc;
 /// a test thread's, and a browser worker's).
 pub const INLINE: usize = 16;
 
-/// How deep a read is before it looks for its own concept above it: past
-/// any chain a program commonly writes, so a shallow read checks nothing.
+/// How deep a read is before it looks for its deriving read's concept
+/// on the derivation path above it: past any chain a program commonly
+/// writes, so a shallow read checks nothing. The check has no false
+/// positive at any depth; the threshold only keeps a shallow read from
+/// paying for it.
 pub const SUSPECT_FROM: usize = 48;
-
-/// How many times a read's own concept is read above it before the read
-/// is taken for a cycle the analysis missed. A read of one concept nests
-/// a few reads of it (the read, and the relation it reads through); an
-/// acyclic program has no more.
-pub const REPEATS: usize = 8;
 
 type Item = Result<Match, EvaluationError>;
 
@@ -77,20 +85,66 @@ trait Advance {
     fn let_go(self: Pin<&mut Self>);
 }
 
+/// A read being polled on this thread.
+#[derive(Clone, Copy)]
+struct Polled {
+    /// Its concept. Points into a read (or a lineage) that outlives its
+    /// place on the descent.
+    concept: *const Identity,
+    /// Whether it is polling its input ([`Input`]): what is polled
+    /// beneath it then feeds it, and is not derived inside it.
+    input: bool,
+}
+
+impl Polled {
+    fn deriving(concept: *const Identity) -> Self {
+        Polled {
+            concept,
+            input: false,
+        }
+    }
+
+    /// The concept, where it is named.
+    fn named(&self) -> Option<&Entity> {
+        // Safety: every read on the descent outlives its place.
+        named(unsafe { &*self.concept })
+    }
+}
+
 /// The descent being polled on this thread.
 #[derive(Default)]
 struct Descent {
-    /// The concept of each read being polled, outermost first: the
-    /// reads on the stack, under the lineage of the read the driver is
-    /// advancing. Each points into a read (or a lineage) that outlives
-    /// its place here.
-    reads: Vec<*const Identity>,
+    /// Each read being polled, outermost first: the reads on the stack,
+    /// under the lineage of the read the driver is advancing.
+    reads: Vec<Polled>,
     /// Where in `reads` the reads polled on this stack start: the ones
     /// before are the lineage of the read the driver advances.
     base: usize,
     /// The reads handed to the driver, waiting to be advanced. Each is
     /// pinned and takes itself out of here when dropped.
     waiting: Vec<*mut (dyn Advance + 'static)>,
+}
+
+impl Descent {
+    /// The cycle the read about to be first polled closes, if its
+    /// deriving read, the innermost read on the descent not polling its
+    /// input, is of a concept the derivation path holds above it: the
+    /// concepts from that earlier read to the deriving one, the deriving
+    /// read's concept first. Nothing is allocated unless it does.
+    fn reads_itself(&self) -> Option<Vec<Entity>> {
+        let path = || self.reads.iter().rev().filter(|read| !read.input);
+        let mut above = path();
+        let deriving = above.next()?.named()?;
+        let at = above.position(|read| read.named() == Some(deriving))?;
+        let mut cycle: Vec<Entity> = path()
+            .skip(1)
+            .take(at + 1)
+            .filter_map(Polled::named)
+            .cloned()
+            .collect();
+        cycle.reverse();
+        Some(cycle)
+    }
 }
 
 std::thread_local! {
@@ -101,10 +155,14 @@ std::thread_local! {
 struct Handed {
     /// What its rows yielded when the driver advanced it, not yet taken.
     ready: Option<Option<Item>>,
-    /// The concepts of the reads above it, outermost first.
+    /// The concepts of the reads deriving it, outermost first: its
+    /// derivation path.
     lineage: Arc<[Identity]>,
     /// Whether it is waiting in [`Descent::waiting`].
     waiting: bool,
+    /// The waker it was last polled with: what it waits on wakes it, and
+    /// what it yields when advanced wakes its reader.
+    waker: Option<Waker>,
 }
 
 /// `rows`, a read of `concept`, polled so that reads nested in it to any
@@ -140,7 +198,12 @@ struct Entered;
 
 impl Entered {
     fn enter(concept: &Identity) -> Entered {
-        DESCENT.with(|descent| descent.borrow_mut().reads.push(concept as *const Identity));
+        DESCENT.with(|descent| {
+            descent
+                .borrow_mut()
+                .reads
+                .push(Polled::deriving(concept as *const Identity))
+        });
         Entered
     }
 }
@@ -194,42 +257,32 @@ where
         polled
     }
 
-    /// The concept of the read enclosing this one, where it is read
-    /// [`REPEATS`] times on the descent.
-    fn repeated() -> Option<Entity> {
-        DESCENT.with(|descent| {
-            let descent = descent.borrow();
-            // Safety: every read on the descent outlives its place.
-            let named = |at: &*const Identity| named(unsafe { &**at });
-            let enclosing = descent.reads.last().and_then(named)?;
-            let count = descent
-                .reads
-                .iter()
-                .filter(|at| named(at) == Some(enclosing))
-                .count();
-            (count >= REPEATS).then(|| enclosing.clone())
-        })
-    }
-
     /// Handed to the driver to be polled from the top of its poll, its
-    /// lineage taken the first time.
-    fn hand_over(&mut self) {
+    /// lineage taken the first time, and the waker it was polled with
+    /// kept.
+    fn hand_over(&mut self, cx: &Context<'_>) {
         let handed = self.handed.get_or_insert_with(|| {
             let lineage = DESCENT.with(|descent| {
                 descent
                     .borrow()
                     .reads
                     .iter()
+                    .filter(|read| !read.input)
                     // Safety: every read on the descent outlives its place.
-                    .map(|concept| unsafe { (**concept).clone() })
+                    .map(|read| unsafe { (*read.concept).clone() })
                     .collect()
             });
             Box::new(Handed {
                 ready: None,
                 lineage,
                 waiting: false,
+                waker: None,
             })
         });
+        match &handed.waker {
+            Some(waker) if waker.will_wake(cx.waker()) => {}
+            _ => handed.waker = Some(cx.waker().clone()),
+        }
         if handed.waiting {
             return;
         }
@@ -258,30 +311,49 @@ where
             return false;
         }
         // The rows are polled under the read's lineage, at the top of
-        // the driver's stack: the lineage held here for the poll.
+        // the driver's stack, and under the waker its reader polled it
+        // with: the lineage and the waker held here for the poll.
         let lineage = handed.lineage.clone();
+        let waker = handed.waker.take();
         DESCENT.with(|descent| {
             let mut descent = descent.borrow_mut();
             descent.reads.clear();
-            descent
-                .reads
-                .extend(lineage.iter().map(|concept| concept as *const Identity));
+            descent.reads.extend(
+                lineage
+                    .iter()
+                    .map(|concept| Polled::deriving(concept as *const Identity)),
+            );
             descent.base = descent.reads.len();
         });
-        let polled = this.poll_rows(cx);
+        let polled = match &waker {
+            Some(waker) => this.poll_rows(&mut Context::from_waker(waker)),
+            None => this.poll_rows(cx),
+        };
         DESCENT.with(|descent| {
             let mut descent = descent.borrow_mut();
             descent.reads.clear();
             descent.base = 0;
         });
+        let Some(handed) = this.handed.as_mut() else {
+            return false;
+        };
         match polled {
             Poll::Ready(item) => {
-                if let Some(handed) = this.handed.as_mut() {
-                    handed.ready = Some(item);
+                handed.ready = Some(item);
+                // The reader polls the read again only when woken, where
+                // it polled with a waker other than the driver's.
+                if let Some(waker) = &waker
+                    && !waker.will_wake(cx.waker())
+                {
+                    waker.wake_by_ref();
                 }
+                handed.waker = waker;
                 true
             }
-            Poll::Pending => false,
+            Poll::Pending => {
+                handed.waker = waker;
+                false
+            }
         }
     }
 
@@ -324,23 +396,23 @@ where
         if let Some(ready) = this.handed.as_mut().and_then(|handed| handed.ready.take()) {
             return this.yielded(Poll::Ready(ready));
         }
-        let (depth, inline) = DESCENT.with(|descent| {
+        let (depth, inline, cycle) = DESCENT.with(|descent| {
             let descent = descent.borrow();
-            (descent.reads.len(), descent.reads.len() - descent.base)
+            let depth = descent.reads.len();
+            let cycle = match this.checked || depth < SUSPECT_FROM {
+                true => None,
+                false => descent.reads_itself(),
+            };
+            (depth, depth - descent.base, cycle)
         });
-        if !this.checked {
-            this.checked = true;
-            if depth >= SUSPECT_FROM
-                && let Some(concept) = Self::repeated()
-            {
-                this.finished = true;
-                return Poll::Ready(Some(Err(EvaluationError::ReadsItself {
-                    concept: concept.to_string(),
-                })));
-            }
+        this.checked = true;
+        if let Some(cycle) = cycle {
+            this.finished = true;
+            let concept = cycle.first().map(ToString::to_string).unwrap_or_default();
+            return Poll::Ready(Some(Err(EvaluationError::ReadsItself { concept, cycle })));
         }
         if inline >= INLINE {
-            this.hand_over();
+            this.hand_over(cx);
             return Poll::Pending;
         }
         if depth > 0 {
@@ -367,15 +439,97 @@ where
     }
 }
 
+/// The input of a read: the rows its premise joins on, which the
+/// premises before it, or its reader's own input, produce. Polled with
+/// the read marked as polling its input, so the reads polled beneath are
+/// not taken for reads it derives (see the [module](self)).
+///
+/// A read's input is polled only inside the read's own poll, beneath
+/// whatever reads of its body are polling their inputs in turn, so the
+/// read is the innermost read on the descent not polling its input.
+pub(crate) struct Input<S> {
+    rows: S,
+}
+
+impl<S> Input<S> {
+    pub(crate) fn new(rows: S) -> Self {
+        Input { rows }
+    }
+}
+
+/// The read polling its input, marked so on the descent until dropped.
+struct Feeding(Option<usize>);
+
+impl Feeding {
+    fn enter() -> Self {
+        DESCENT.with(|descent| {
+            let mut descent = descent.borrow_mut();
+            let at = descent.reads.iter().rposition(|read| !read.input);
+            if let Some(at) = at {
+                descent.reads[at].input = true;
+            }
+            Feeding(at)
+        })
+    }
+}
+
+impl Drop for Feeding {
+    fn drop(&mut self) {
+        if let Some(at) = self.0 {
+            let _ = DESCENT.try_with(|descent| {
+                if let Some(read) = descent.borrow_mut().reads.get_mut(at) {
+                    read.input = false;
+                }
+            });
+        }
+    }
+}
+
+impl<S: Stream> Stream for Input<S> {
+    type Item = S::Item;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<S::Item>> {
+        let _feeding = Feeding::enter();
+        // Safety: the rows are pinned with the input and never moved out.
+        unsafe { self.map_unchecked_mut(|input| &mut input.rows) }.poll_next(cx)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.rows.size_hint()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use dialog_corpus::identity::SYMBOL;
     use futures_util::StreamExt;
+    use futures_util::future::try_join_all;
     use futures_util::stream::{self, BoxStream};
+    use futures_util::task::{ArcWake, waker};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// A read of `concepts[at]` reading the next, the last answering one
-    /// row; round `concepts` without end when `cycle` is set.
+    /// A concept named as a dispatch names it.
+    fn concept(seed: usize) -> Identity {
+        let identity = Identity::default();
+        identity.get_or_init(|| {
+            (
+                SYMBOL.reference_of(&seed.to_le_bytes()),
+                Entity::new().expect("an entity"),
+            )
+        });
+        identity
+    }
+
+    /// `count` concepts.
+    fn concepts(count: usize) -> Vec<Identity> {
+        (0..count).map(concept).collect()
+    }
+
+    /// A read of `concepts[at]` whose body reads the next, the last
+    /// answering one row; round `concepts` without end when `cycle` is
+    /// set.
     fn chain(concepts: Arc<Vec<Identity>>, at: usize, cycle: bool) -> BoxStream<'static, Item> {
         let concept = concepts[at % concepts.len()].clone();
         if !cycle && at + 1 == concepts.len() {
@@ -388,20 +542,51 @@ mod tests {
         Box::pin(Nested::new(concept, inner))
     }
 
-    /// `count` concepts, each named as a dispatch names it.
-    fn concepts(count: usize) -> Vec<Identity> {
-        (0..count)
-            .map(|at| {
-                let identity = Identity::default();
-                identity.get_or_init(|| {
-                    (
-                        SYMBOL.reference_of(&at.to_le_bytes()),
-                        Entity::new().expect("an entity"),
-                    )
-                });
-                identity
-            })
-            .collect()
+    /// One read of each concept of `path`, each derived in the body of
+    /// the one before, the innermost reading `bottom`.
+    fn path(path: Vec<Identity>, bottom: BoxStream<'static, Item>) -> BoxStream<'static, Item> {
+        let mut rows = bottom;
+        for concept in path.into_iter().rev() {
+            rows = Box::pin(Nested::new(concept, rows));
+        }
+        rows
+    }
+
+    fn one() -> BoxStream<'static, Item> {
+        Box::pin(stream::once(async { Ok(Match::new()) }))
+    }
+
+    /// Counts its wakes.
+    struct Count(AtomicUsize);
+
+    impl ArcWake for Count {
+        fn wake_by_ref(arc: &Arc<Self>) {
+            arc.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// `rows` polled to its first item, as a task polls it, and how many
+    /// times it was polled; an error where it is pending with no wake
+    /// registered (nothing here waits on anything, so nothing would wake
+    /// it), or where it is still pending after `limit` polls.
+    fn first(mut rows: BoxStream<'static, Item>, limit: usize) -> Result<(Item, usize), String> {
+        let count = Arc::new(Count(AtomicUsize::new(0)));
+        let waker = waker(count.clone());
+        let mut cx = Context::from_waker(&waker);
+        for polls in 1..=limit {
+            match rows.as_mut().poll_next(&mut cx) {
+                Poll::Ready(Some(item)) => return Ok((item, polls)),
+                Poll::Ready(None) => return Err(format!("ended after {polls} polls")),
+                Poll::Pending => {
+                    if count.0.swap(0, Ordering::SeqCst) == 0 {
+                        return Err(format!(
+                            "pending after {polls} polls with nothing to wake it"
+                        ));
+                    }
+                }
+            }
+        }
+        Err(format!("still pending after {limit} polls"))
     }
 
     /// A chain of reads far deeper than a stack holds answers.
@@ -411,24 +596,150 @@ mod tests {
         assert!(matches!(rows.as_slice(), [Ok(_)]), "{rows:?}");
     }
 
-    /// A deep chain nesting a few reads of each concept is no cycle.
+    /// A deep chain whose reads each take the reads of a few concepts
+    /// before it as their input is no cycle, however often one concept
+    /// is read along it: `c0` takes `c1`'s rows, which take `c2`'s, and
+    /// each concept is read three times in a row.
     #[dialog_common::test]
     async fn it_reads_a_deep_chain_reading_each_concept_a_few_times() {
         let thrice: Vec<Identity> = concepts(200)
             .into_iter()
             .flat_map(|concept| [concept.clone(), concept.clone(), concept])
             .collect();
-        let rows: Vec<Item> = chain(Arc::new(thrice), 0, false).collect().await;
+        let mut rows = one();
+        for concept in thrice.into_iter().rev() {
+            rows = Box::pin(Nested::new(concept, Input::new(rows)));
+        }
+        let rows: Vec<Item> = rows.collect().await;
         assert!(matches!(rows.as_slice(), [Ok(_)]), "{rows:?}");
     }
 
-    /// Reads round a cycle fail rather than descending for ever.
+    /// Reads round a cycle fail rather than descending for ever, naming
+    /// the cycle's concepts.
     #[dialog_common::test]
     async fn it_fails_reads_round_a_cycle() {
-        let rows: Vec<Item> = chain(Arc::new(concepts(3)), 0, true).collect().await;
+        let round = concepts(3);
+        let rows: Vec<Item> = chain(Arc::new(round.clone()), 0, true).collect().await;
+        let [Err(EvaluationError::ReadsItself { cycle, .. })] = rows.as_slice() else {
+            panic!("{rows:?}");
+        };
+        let mut cycle = cycle.clone();
+        cycle.sort();
+        let mut expected: Vec<Entity> = round.iter().filter_map(named).cloned().collect();
+        expected.sort();
+        assert_eq!(cycle, expected);
+    }
+
+    /// A concept every link of a deep chain reads, each read taking the
+    /// link's own rows as its input, is no cycle: `c0` reads `x` with
+    /// `c1`'s rows, `c1` reads `x` with `c2`'s, and so on, eighty links
+    /// deep. A count of the reads of `x` above a read would take it for
+    /// one.
+    #[dialog_common::test]
+    fn it_reads_a_concept_every_link_of_a_deep_chain_reads() {
+        let shared = concept(1_000_000);
+        let links = 80;
+        let mut rows = one();
+        for at in (0..links).rev() {
+            let read = Box::pin(Nested::new(shared.clone(), Input::new(rows)));
+            rows = Box::pin(Nested::new(concept(at), read));
+        }
+        let (item, _) = first(rows, 10_000).expect("the chain answers");
+        assert!(item.is_ok(), "{item:?}");
+    }
+
+    /// A concept read many times over, each read the input of the next,
+    /// at the end of a chain deeper than the check starts from: a wide
+    /// self-join of one concept is no cycle.
+    #[dialog_common::test]
+    fn it_reads_a_wide_self_join_under_a_deep_chain() {
+        let shared = concept(1_000_000);
+        let mut joined = one();
+        for _ in 0..12 {
+            joined = Box::pin(Nested::new(shared.clone(), Input::new(joined)));
+        }
+        let rows = path(concepts(60), joined);
+        let (item, _) = first(rows, 10_000).expect("the join answers");
+        assert!(item.is_ok(), "{item:?}");
+    }
+
+    /// A read deep enough to be handed to the driver, beneath a join that
+    /// polls only the children it is woken for (`try_join_all` of more
+    /// than thirty keeps them in a `FuturesOrdered`), answers: the read
+    /// advanced by the driver wakes the child that polled it.
+    #[dialog_common::test]
+    fn it_answers_a_read_handed_over_beneath_a_join_of_woken_children() {
+        for width in [30usize, 31, 64] {
+            let mut seed = 0;
+            let mut next = || {
+                seed += 1;
+                concept(seed)
+            };
+            let children: Vec<BoxStream<'static, Item>> = (0..width)
+                .map(|_| path((0..20).map(|_| next()).collect(), one()))
+                .collect();
+            let joined: BoxStream<'static, Item> = Box::pin(stream::once(async move {
+                let rows = try_join_all(
+                    children
+                        .into_iter()
+                        .map(|mut child| async move { child.next().await.expect("a row") }),
+                )
+                .await?;
+                assert_eq!(rows.len(), width);
+                Ok(Match::new())
+            }));
+            let top = path((0..4).map(|_| next()).collect(), joined);
+            let (item, polls) =
+                first(top, 10_000).unwrap_or_else(|error| panic!("a join of {width}: {error}"));
+            assert!(item.is_ok(), "a join of {width}: {item:?}");
+            // Each child wakes the task once, for the row it was handed:
+            // no wake is spent where nothing moved.
+            assert!(
+                polls <= width + 2,
+                "a join of {width} answered after {polls} polls"
+            );
+        }
+    }
+
+    /// A read handed over that waits on something wakes when that does,
+    /// and only then: it is not polled again and again while it waits.
+    #[dialog_common::test]
+    fn it_waits_without_spinning_for_a_read_handed_over() {
+        // Open once `open` is set, waking whoever polled it shut.
+        let gate: Arc<Mutex<(bool, Option<Waker>)>> = Arc::default();
+        let shut = gate.clone();
+        let waiting: BoxStream<'static, Item> = Box::pin(stream::poll_fn(move |cx| {
+            let mut gate = shut.lock().expect("the gate");
+            if gate.0 {
+                gate.0 = false;
+                return Poll::Ready(Some(Ok(Match::new())));
+            }
+            gate.1 = Some(cx.waker().clone());
+            Poll::Pending
+        }));
+        let mut rows = path(concepts(40), waiting);
+        let count = Arc::new(Count(AtomicUsize::new(0)));
+        let waker = waker(count.clone());
+        let mut cx = Context::from_waker(&waker);
+        for _ in 0..3 {
+            assert!(rows.as_mut().poll_next(&mut cx).is_pending());
+            assert_eq!(
+                count.0.swap(0, Ordering::SeqCst),
+                0,
+                "nothing wakes the task before the read it waits on can move"
+            );
+        }
+        let opened = {
+            let mut gate = gate.lock().expect("the gate");
+            gate.0 = true;
+            gate.1.take()
+        };
+        opened.expect("a read waits at the gate").wake();
         assert!(
-            matches!(rows.as_slice(), [Err(EvaluationError::ReadsItself { .. })]),
-            "{rows:?}"
+            count.0.load(Ordering::SeqCst) > 0,
+            "the send wakes the task"
         );
+        let polled = rows.as_mut().poll_next(&mut cx);
+        assert!(matches!(polled, Poll::Ready(Some(Ok(_)))), "{polled:?}");
     }
 }

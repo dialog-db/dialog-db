@@ -4,6 +4,9 @@ use async_stream::try_stream;
 use dialog_common::ConditionalSend;
 use dialog_corpus::Entity;
 
+use dialog_capability::Provider;
+use futures_util::StreamExt;
+
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::error::EvaluationError;
 use crate::negation::Negation;
@@ -13,6 +16,7 @@ use crate::rule::deductive::DeductiveRule;
 use crate::rule::types::TypeEnv;
 use crate::selection;
 use crate::selection::Match;
+use crate::source::SetAside;
 use crate::term::Term;
 
 use super::Output;
@@ -215,10 +219,63 @@ pub trait Application: Clone + ConditionalSend + 'static {
     {
         let query = self.clone();
         let results = Box::pin(self.evaluate(Match::new().seed(), env));
-        try_stream! {
-            for await each in results {
-                yield query.realize(each?)?;
+        realized(query, results, env, |query, env| {
+            Box::pin(query.evaluate(Match::new().seed(), env))
+        })
+    }
+}
+
+/// The rows `results` gives, each realized by `query`.
+///
+/// A read that went round a cycle of rules the environment's analysis
+/// did not see fails with [`EvaluationError::ReadsItself`]. The
+/// environment is told ([`SetAside`]), and sets a rule of the cycle
+/// aside and reports it. Where the read had yielded no row yet, it runs
+/// again, through `again`, without that rule, and answers as a read of
+/// the rule set without it does; each run sets aside a rule it had not,
+/// so the runs end. A read that had yielded rows ends with the error,
+/// whose rule the next read already leaves out: a row yielded cannot be
+/// taken back.
+pub(crate) fn realized<'a, Q, Env, S>(
+    query: Q,
+    results: S,
+    env: &'a Env,
+    again: impl Fn(Q, &'a Env) -> S + ConditionalSend + 'a,
+) -> impl Output<Q::Conclusion> + 'a
+where
+    Q: Application,
+    Env: crate::Scope<'a>,
+    S: selection::Selection + Unpin + 'a,
+{
+    try_stream! {
+        let mut results = results;
+        let mut yielded = false;
+        loop {
+            // The error a read that went round a cycle ended with, held
+            // only once the rows have ended: nothing is kept for it
+            // while they run.
+            let met = loop {
+                match results.next().await {
+                    None => break None,
+                    Some(Err(error @ EvaluationError::ReadsItself { .. })) => break Some(error),
+                    Some(each) => {
+                        yielded = true;
+                        yield query.realize(each?)?;
+                    }
+                }
+            };
+            let Some(error) = met else {
+                break;
+            };
+            let cycle = match &error {
+                EvaluationError::ReadsItself { cycle, .. } => cycle.clone(),
+                _ => Vec::new(),
+            };
+            let set_aside = Provider::<SetAside>::execute(env, cycle).await?;
+            if yielded || !set_aside {
+                Err::<(), _>(error)?;
             }
+            results = again(query.clone(), env);
         }
     }
 }

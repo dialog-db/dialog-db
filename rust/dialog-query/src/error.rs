@@ -1048,6 +1048,10 @@ pub enum EvaluationError {
     ReadsItself {
         /// The concept read inside itself.
         concept: String,
+        /// The concepts of the cycle, in the order the descent read
+        /// them, `concept`'s first: what an environment sets a rule of
+        /// aside over ([`SetAside`](crate::source::SetAside)).
+        cycle: Vec<crate::Entity>,
     },
 
     /// A recursive concept's semi-naive fixpoint did not converge

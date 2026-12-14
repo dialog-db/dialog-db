@@ -29,7 +29,7 @@ use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
 use dialog_query::rule::statement::{Reach, on_entity};
 use dialog_query::session::{ProgramAnalysis, Quarantine};
-use dialog_query::source::{DerivesRelation, SelectRules};
+use dialog_query::source::{DerivesRelation, SelectRules, SetAside};
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
@@ -2578,6 +2578,41 @@ impl Provider<SelectRules> for QueryEnv<'_> {
 }
 
 #[dialog_capability::provider]
+impl Provider<SetAside> for QueryEnv<'_> {
+    /// Set aside a rule of `cycle`, which a read went round and the
+    /// program analysis did not see: the rule
+    /// [`ProgramAnalysis::set_aside_over`] chooses among the rule sets
+    /// of the cycle's concepts this branch assembled under the rule
+    /// facts the layers hold. Kept with those rule sets, so every read
+    /// from then on leaves the rule out and reports it, and
+    /// `dialog.rule/quarantined` and `dialog.rule/error` answer it,
+    /// until a rule fact changes.
+    ///
+    /// `false` where nothing is set aside: a read with no line keeps no
+    /// rule sets, and a cycle whose concepts no installed rule concludes
+    /// has no rule to set aside.
+    async fn execute(&self, cycle: Vec<Entity>) -> Result<bool, EvaluationError> {
+        let Some(cache) = self
+            .sources
+            .first()
+            .map(|source| source.as_view().rule_cache())
+        else {
+            return Ok(false);
+        };
+        let key = self.rule_key();
+        let bundles: Vec<ConceptRules> = cycle
+            .iter()
+            .flat_map(|concept| cache.bundles_of(concept, &key))
+            .collect();
+        let learned = cache.learned(&key);
+        let Some(quarantine) = ProgramAnalysis::set_aside_over(&cycle, &bundles, &learned) else {
+            return Ok(false);
+        };
+        Ok(cache.learn(key, quarantine))
+    }
+}
+
+#[dialog_capability::provider]
 impl Provider<DerivesRelation> for QueryEnv<'_> {
     /// Whether some rule on any layer derives `input`, answered from the
     /// relations the layers' rules derive ([`derivations`]), which are
@@ -2779,6 +2814,23 @@ impl QueryEnv<'_> {
             });
         }
         let bundle = bundle.without(analysis.quarantined());
+        // The rules set aside as reads went round cycles through them
+        // that the analysis did not see.
+        let learned = self.learned();
+        for quarantine in &learned {
+            let held = bundle
+                .installed()
+                .iter()
+                .any(|rule| rule.compiled_identity().as_ref() == Some(&quarantine.rule));
+            if held {
+                skipped.push(Entry::RuleSkipped {
+                    rule: quarantine.rule.clone(),
+                    concludes: quarantine.concept.clone(),
+                    reason: RuleError::reads_itself(quarantine),
+                });
+            }
+        }
+        let bundle = bundle.without(&learned);
         let bundle = if analysis.is_recursive(&ProgramAnalysis::node(input)) {
             bundle.with_recursion(analysis)
         } else {
@@ -2890,6 +2942,7 @@ impl<'a> QueryEnv<'a> {
             .map_err(|error| DialogCorpusError::Storage(format!("quarantine: {error}")))?;
         let rows: Vec<Fact> = quarantined
             .into_iter()
+            .chain(self.learned())
             .map(|quarantine| Fact {
                 the: QUARANTINED.clone(),
                 of: quarantine.rule,
@@ -2991,8 +3044,27 @@ impl<'a> QueryEnv<'a> {
         for quarantine in self.quarantined().await? {
             errors.push((quarantine.rule.clone(), RuleError::from(&quarantine)));
         }
+        for quarantine in self.learned() {
+            errors.push((
+                quarantine.rule.clone(),
+                RuleError::reads_itself(&quarantine),
+            ));
+        }
         errors.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(errors)
+    }
+
+    /// Every rule set aside because a read went round a cycle through it
+    /// that the program analysis did not see ([`SetAside`]), over the
+    /// rule facts the layers hold. The key is named only where some rule
+    /// was set aside so.
+    fn learned(&self) -> Vec<Quarantine> {
+        match self.sources.first() {
+            Some(source) if source.as_view().rule_cache().learned_any() => {
+                source.as_view().rule_cache().learned(&self.rule_key())
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// Every rule the program analysis sets aside, over every deductive
@@ -3592,6 +3664,30 @@ impl<'a> QueryEnv<'a> {
             for (entity, descriptor, bundle) in resolved {
                 referenced(self, &mut derivations, &seen, &bundle, &mut queue).await?;
                 entries.push((entity, descriptor, bundle));
+            }
+        }
+
+        // A test hides the rules of a relation from the analysis, as a
+        // cycle the analysis cannot see would be, to check what a read
+        // going round it does.
+        #[cfg(any(test, feature = "helpers"))]
+        {
+            use crate::helpers::unseen;
+            for (entity, _, bundle) in entries.iter_mut() {
+                if unseen(entity) {
+                    let hidden: Vec<Quarantine> = bundle
+                        .installed()
+                        .iter()
+                        .filter_map(DeductiveRule::compiled_identity)
+                        .map(|rule| Quarantine {
+                            rule,
+                            concept: entity.clone(),
+                            cycle: Vec::new(),
+                            tested: None,
+                        })
+                        .collect();
+                    *bundle = bundle.clone().without(&hidden);
+                }
             }
         }
 
