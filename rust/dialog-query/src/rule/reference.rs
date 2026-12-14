@@ -125,7 +125,12 @@ pub(crate) fn described<'a>(
 /// it retracts) to the set of its writes. A write is referenced as a map
 /// of its attribute (with its options and its layer, as a concept field
 /// is keyed) to its terms, so the writes' order is no part of it.
-pub(crate) fn writes_rule(kind: &str, writes: &Writes, premises: &[Premise]) -> Option<Reference> {
+pub(crate) fn writes_rule(
+    kind: &str,
+    writes: &Writes,
+    premises: &[Premise],
+    needs: &[String],
+) -> Option<Reference> {
     let mut when = Vec::new();
     let mut unless = Vec::new();
     for premise in premises {
@@ -155,6 +160,14 @@ pub(crate) fn writes_rule(kind: &str, writes: &Writes, premises: &[Premise]) -> 
     ];
     if !unless.is_empty() {
         entries.push((text("unless"), Type::SET.set(unless)));
+    }
+    // What a rule needs derived is part of what it is: one set aside
+    // while nothing derives a relation is not one that never is.
+    if !needs.is_empty() {
+        entries.push((
+            text("needs"),
+            Type::SET.set(needs.iter().map(|need| text(need)).collect::<Vec<_>>()),
+        ));
     }
     Some(RULE.map(entries))
 }

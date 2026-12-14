@@ -162,6 +162,35 @@ impl DeductiveRule {
         compile_writes::<Self>(None, Writes::asserting(writes), premises)
     }
 
+    /// This rule needing each relation `needs` names derived: a
+    /// relation the rule reads that only a rule derives, such as one a
+    /// notation writes a rule of its own for. While no rule a branch holds
+    /// derives one of them, the branch sets this rule aside, reports it
+    /// under `dialog.rule/error` and in a query's left-out report, and
+    /// answers nothing of it, rather than answering as if the relation
+    /// held nothing. What a rule needs is part of its body and its
+    /// identity. Each is a relation's name, `domain/name`; an empty list
+    /// is a rule as it compiled.
+    pub fn needing(self, needs: Vec<String>) -> Result<Self, TypeError> {
+        match self.analysis.needing(needs)? {
+            None => Ok(self),
+            Some(analysis) => Ok(DeductiveRule {
+                analysis: Arc::new(analysis),
+                identity: Memo::default(),
+                origin: self.origin,
+            }),
+        }
+    }
+
+    /// The relations this rule needs derived (see
+    /// [`needing`](Self::needing)), sorted: none for nearly every rule.
+    pub fn needs(&self) -> &[String] {
+        match self.origin() {
+            Some(origin) => origin.rule.needs(),
+            None => self.analysis.needs(),
+        }
+    }
+
     /// The facts this rule concludes, over the variables its body binds
     /// as [`analysis`](Self::analysis) holds it; `None` for a rule
     /// folding a relation, which the engine writes for itself.
@@ -650,7 +679,9 @@ impl DeductiveRule {
                 .or(deferred.as_ref())
                 .expect(DEFERRED);
             let reference = match &spelling.writes {
-                Some(writes) => reference::writes_rule("deduce", writes, &spelling.premises),
+                Some(writes) => {
+                    reference::writes_rule("deduce", writes, &spelling.premises, &spelling.needs)
+                }
                 None => reference::rule(
                     "deduce",
                     spelling.conclusion.as_ref().expect(FOLDING),
@@ -745,7 +776,12 @@ impl DeductiveRule {
     pub fn encode(&self) -> Vec<u8> {
         let spelling = self.canonical_spelling();
         if let Some(writes) = &spelling.writes {
-            let body = Borrowed::new(RuleKind::Deductive, writes, &spelling.premises);
+            let body = Borrowed::new(
+                RuleKind::Deductive,
+                writes,
+                &spelling.premises,
+                &spelling.needs,
+            );
             return body::encode_writes(&body).expect(SPELLED);
         }
         let holds_pattern = pattern::held(self.analysis.premises()).is_some();

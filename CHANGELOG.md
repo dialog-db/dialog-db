@@ -14,6 +14,24 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a rule may need a relation derived, and a branch with no rule deriving it sets the rule aside and says so
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (§3 "Electors and aggregators"; calls table, C33 item 1).
+
+A deductive rule may name the relations it reads that only a rule derives, `DeductiveRule::needing(vec!["dialog.n.f.<hash>/count".into()])`. What a rule needs is part of its body (`needs`, in format 6) and of its identity. A branch on which no rule derives one of them sets the rule aside, as it sets aside a rule that does not compile: a query reaching it reports `Entry::RuleSkipped` with `RuleError::Needs { relation }`, `dialog.rule/error` answers it as `needs: …`, and it answers nothing. Once a rule deriving the relation is installed again it answers. The notation's definitions reading a fold in a premise need the fold's relation, so where a peer removed the rule the notation stored for the fold, the definition is reported set aside instead of answering nothing silently.
+
+What this changes for you:
+
+- `DeductiveRule::needing`, `DeductiveRule::needs`, `InductiveRule::needing` and `InductiveRule::needs` are new; `Deduce` and `Induce` (the stored descriptors) have a `needs` field.
+- `RuleError::Needs` is new, coded `needs`; it depends on the other rules, `RuleError::depends_on_other_rules`.
+- A select reading a definition whose fold rule a peer removed reports the definition's rule as left out (`LeftOut::Rule`, `needs: … dialog.n.f.<hash>/count …`), and `(select (dialog.rule/error of: ?r is: ?v))` answers it; before, it answered nothing and said nothing. A stored definition no longer reads the `dialog.rule/derives` index to tell (the guard premise is gone).
+
+Why: data a replica cannot use is set aside and reported, and setting it aside is visible (`.claude/rules/design-principles.md`).
+
+#### Compatibility and migration
+
+- A rule needing nothing is stored byte for byte as before, under the same identity. A rule needing a relation is a body format 6 with a `needs` key, which only this release writes; v0.5.0 reads up to format 3 and reports such a body `newer`, so it is inert there. The notation's definitions reading a fold in a premise store a rule of another identity than the previous unreleased build did (it carried a guard premise instead); no release stored notation rules, so nothing is rewritten and nothing need be run.
+
 ### Aggregators and electors are a read's term in a premise, as well as a head's field
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (§3, "Electors and aggregators").

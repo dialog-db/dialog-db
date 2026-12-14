@@ -568,3 +568,47 @@ fn it_reads_the_cell_a_blank_retracts_in_the_layer_it_retracts_from() -> anyhow:
     assert_eq!(layer_of(None)?, Json::Null, "no layer named: every layer");
     Ok(())
 }
+
+/// What a rule needs derived (`DeductiveRule::needing`) is part of its
+/// body and its identity: a rule needing a relation is another rule than
+/// the one needing none, its body names the relation under `needs`, and
+/// the body read back is the rule, needing it still. A rule needing none
+/// writes no `needs`, byte for byte the body it wrote before; needing a
+/// relation twice is needing it once, in any order; a name that is no
+/// relation is refused, `InvalidAttributeSyntax`.
+#[dialog_common::test]
+fn it_keeps_what_a_rule_needs_derived_in_its_body_and_identity() -> anyhow::Result<()> {
+    let plain = deduce(
+        vec![write("app/seen", "boolean:", variable("x"), json!(true))],
+        vec![read("app/count", "natural:", "x", "n")],
+    )?;
+    let body = plain.encode();
+    let needing = plain
+        .clone()
+        .needing(vec!["app/count".into(), "app/count".into()])?;
+    assert_eq!(needing.needs(), ["app/count".to_string()]);
+    assert_ne!(needing.this(), plain.this());
+    assert_eq!(plain.clone().needing(Vec::new())?.encode(), body);
+    let both = plain
+        .clone()
+        .needing(vec!["b/x".into(), "app/count".into()])?;
+    let swapped = plain
+        .clone()
+        .needing(vec!["app/count".into(), "b/x".into()])?;
+    assert_eq!(both.this(), swapped.this());
+    assert_eq!(both.encode(), swapped.encode());
+
+    let stored = needing.encode();
+    assert_eq!(format_of(&stored), Some(WRITES_FORMAT));
+    let read = DeductiveRule::read(&stored)?;
+    assert_eq!(read.needs(), ["app/count".to_string()]);
+    assert!(read.stored_as(&needing.this()));
+    assert!(DeductiveRule::read(&body)?.needs().is_empty());
+
+    let refused = plain.clone().needing(vec!["no relation".into()]);
+    assert!(
+        matches!(refused, Err(TypeError::InvalidAttributeSyntax { ref actual }) if actual == "no relation"),
+        "{refused:?}"
+    );
+    Ok(())
+}

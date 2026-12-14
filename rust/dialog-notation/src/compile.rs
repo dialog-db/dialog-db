@@ -1510,9 +1510,11 @@ pub(crate) fn rule_of(
     let body = Json::Object(body);
     let mut steps = vec![match kind {
         Kind::Deduce => {
+            let needs = folds_read(&body);
             let mut descriptor: dialog_query::rule::DeduceDescriptor =
                 serde_json::from_value(body).map_err(|error| refused("the rule", error))?;
             descriptor.deduce.when.extend(patterns);
+            descriptor.deduce.needs = needs;
             Step::Deduce(Box::new(
                 descriptor
                     .compile()
@@ -3970,6 +3972,49 @@ fn asked(
         formula: names[0],
         premises,
     })
+}
+
+/// The relations of folds a rule's body reads (`crate::phase::fold`):
+/// each a relation only the rule the notation stores beside the rule
+/// derives, so the rule needs it derived
+/// (`dialog_query::DeductiveRule::needing`), and a branch holding no
+/// rule deriving it, one a peer removed, sets the rule aside and says
+/// so rather than reading the fold as a group of none. A relation of
+/// that family is written by the notation alone, never by a document.
+fn folds_read(body: &Json) -> Vec<String> {
+    fn walk(value: &Json, found: &mut Vec<String>) {
+        match value {
+            Json::Object(entries) => {
+                for (key, entry) in entries {
+                    let named = match entry {
+                        Json::String(name) => Some(name),
+                        Json::Object(inner) => match inner.get("symbol:") {
+                            Some(Json::String(name)) => Some(name),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if key == "the"
+                        && let Some(name) = named
+                        && crate::phase::fold::is_folded(name)
+                        && !found.contains(name)
+                    {
+                        found.push(name.clone());
+                    }
+                    walk(entry, found);
+                }
+            }
+            Json::Array(items) => items.iter().for_each(|item| walk(item, found)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for part in ["when", "unless"] {
+        if let Some(premises) = body.get(part) {
+            walk(premises, &mut found);
+        }
+    }
+    found
 }
 
 #[cfg(test)]

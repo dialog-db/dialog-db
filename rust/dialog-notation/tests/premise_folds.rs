@@ -347,6 +347,85 @@ fn fold_rule(analyzer: &Analyzer, text: &str) -> Result<dialog_corpus::Entity> {
         .ok_or_else(|| anyhow::anyhow!("{text} stores a fold"))
 }
 
+/// The rule the notation stores for the definition `text`, beside the
+/// rule of its fold, and the relation of the fold it needs derived.
+fn needing_rule(analyzer: &Analyzer, text: &str) -> Result<(dialog_corpus::Entity, String)> {
+    let checked = check(&mut analyzer.clone(), text);
+    checked
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Deduce(rule) if !rule.needs().is_empty() => {
+                Some((rule.this(), rule.needs().join(" ")))
+            }
+            _ => None,
+        })
+        .ok_or_else(|| anyhow::anyhow!("{text} stores a rule needing its fold"))
+}
+
+/// The query `select` compiles to, to keep standing.
+fn kept(analyzer: &Analyzer, select: &str) -> Result<dialog_notation::Query> {
+    check(&mut analyzer.clone(), select)
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Query(query) => Some((**query).clone()),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow::anyhow!("{select} asks"))
+}
+
+/// The rows a standing select answers as of its last poll that moved,
+/// sorted.
+async fn polled<E: dialog_notation::live::Reader>(
+    standing: &mut dialog_notation::live::Standing,
+    operator: &E,
+    answered: &mut Vec<String>,
+) -> Result<Vec<String>> {
+    if let Some(rows) = standing.poll(operator).await? {
+        *answered = rows.iter().map(ToString::to_string).collect();
+        answered.sort();
+    }
+    Ok(answered.clone())
+}
+
+/// What `store` says it left out of `select`, and the rows it answers.
+async fn left_out_of<S, E>(
+    store: &S,
+    analyzer: &Analyzer,
+    operator: &E,
+    select: &str,
+) -> Result<(Vec<String>, Vec<dialog_notation::LeftOut>)>
+where
+    S: dialog_notation::store::Read<E> + dialog_common::ConditionalSync,
+    for<'a> &'a S: Into<dialog_notation::live::Live>,
+    E: dialog_notation::live::Reader,
+{
+    let checked = check(&mut analyzer.clone(), select);
+    let answers = dialog_notation::apply::answer(store, &checked, operator).await;
+    let mut rows = Vec::new();
+    let mut left = Vec::new();
+    for form in answers.forms {
+        rows.extend(form.answered?.iter().map(ToString::to_string));
+        left.extend(form.left_out);
+    }
+    rows.sort();
+    Ok((rows, left))
+}
+
+/// Whether `left` says the rule `rule` was set aside for needing
+/// `relation` derived.
+fn needs_left_out(
+    left: &[dialog_notation::LeftOut],
+    rule: &dialog_corpus::Entity,
+    relation: &str,
+) -> bool {
+    left.iter().any(|left| {
+        matches!(left, dialog_notation::LeftOut::Rule { rule: found, reason, .. }
+            if found == rule && reason.starts_with("needs:") && reason.contains(relation))
+    })
+}
+
 /// Every fact `rule` is stored as, retracted through a transaction of
 /// the branch as a peer's data arrives, with no check of the notation's.
 async fn retracted_as_a_peer<E: Writer>(
@@ -397,7 +476,13 @@ async fn retracted_as_a_peer<E: Writer>(
 /// replica that pulls it still opens and answers every other read as
 /// before, a select folding the same read included, and the concept
 /// answers nothing, never `0` for each board as an empty group would.
-/// Storing the concept again stores the rule again, and it answers.
+/// It is set aside visibly (C33 item 1): its rule needs the fold's
+/// relation derived (`DeductiveRule::needing`), so a select reports it
+/// left out, `needs:` naming the fold's relation, on the branch and on a
+/// stack over it, and `dialog.rule/error` answers it with the same
+/// reason; a select kept standing lets its rows go. Storing the concept
+/// again stores the rule again, and it answers, through the stack and
+/// standing as well, and nothing is reported.
 async fn never_answers_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
     operator: E,
     here: Branch,
@@ -435,6 +520,26 @@ async fn never_answers_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
     let ones = "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n = 1))";
     let (named, one) = (there.rows(names).await?, there.rows(ones).await?);
     assert_eq!(one, ["(app.board b:3 name: \"Solo\")"]);
+    let (definition, needed) = needing_rule(&here.analyzer, tally)?;
+    assert!(needed.starts_with("dialog.n.f."), "{needed}");
+    let errors = "(select (dialog.rule/error of: ?r is: ?v))";
+    assert!(
+        !there
+            .rows(errors)
+            .await?
+            .iter()
+            .any(|row| row.contains("needs:")),
+        "nothing is set aside while the fold rule is there"
+    );
+    // A select kept standing answers as a select asked anew, at each
+    // step.
+    let live: dialog_notation::live::Live = (&there.branch).into();
+    let mut standing = live.standing(kept(&there.analyzer, "(select (?b :p/tally ?v))")?)?;
+    let mut answered = Vec::new();
+    assert_eq!(
+        polled(&mut standing, &there.operator, &mut answered).await?,
+        TALLIES
+    );
 
     retracted_as_a_peer(&here.branch, &here.operator, &rule).await?;
     there.pull(&here).await?;
@@ -442,6 +547,32 @@ async fn never_answers_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
         there.rows("(select (?b :p/tally ?v))").await?,
         Vec::<String>::new(),
         "no count is answered from a missing fold rule"
+    );
+    let select = "(select (?b :p/tally ?v))";
+    let (rows, left) = left_out_of(&there.branch, &there.analyzer, &there.operator, select).await?;
+    assert!(rows.is_empty(), "{rows:?}");
+    assert!(needs_left_out(&left, &definition, &needed), "{left:?}");
+    assert_eq!(
+        polled(&mut standing, &there.operator, &mut answered).await?,
+        Vec::<String>::new(),
+        "a standing select lets the set-aside rows go"
+    );
+    let stack = there.branch.stack().perform(&there.operator).await?;
+    let (rows, left) = left_out_of(&stack, &there.analyzer, &there.operator, select).await?;
+    assert!(rows.is_empty(), "{rows:?}");
+    assert!(
+        needs_left_out(&left, &definition, &needed),
+        "through a stack: {left:?}"
+    );
+    let reported: Vec<String> = there
+        .rows(errors)
+        .await?
+        .into_iter()
+        .filter(|row| row.contains(&definition.to_string()))
+        .collect();
+    assert!(
+        matches!(reported.as_slice(), [row] if row.contains("needs:") && row.contains(&needed)),
+        "{reported:?}"
     );
     assert_eq!(
         there.rows(names).await?,
@@ -455,6 +586,23 @@ async fn never_answers_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
         there.rows("(select (?b :p/tally ?v))").await?,
         TALLIES,
         "storing the concept again repairs it"
+    );
+    assert_eq!(
+        polled(&mut standing, &there.operator, &mut answered).await?,
+        TALLIES,
+        "and a standing select answers them again"
+    );
+    let stack = there.branch.stack().perform(&there.operator).await?;
+    let (rows, left) = left_out_of(&stack, &there.analyzer, &there.operator, select).await?;
+    assert_eq!(rows, TALLIES, "through a stack");
+    assert!(left.is_empty(), "{left:?}");
+    assert!(
+        !there
+            .rows(errors)
+            .await?
+            .iter()
+            .any(|row| row.contains("needs:")),
+        "nothing is set aside once the fold rule is back"
     );
     Ok(())
 }

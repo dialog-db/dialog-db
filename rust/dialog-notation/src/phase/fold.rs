@@ -35,6 +35,14 @@ use super::{Refusal, applied_layer, fact_parts, wrapped};
 /// other family of the notation's names.
 pub const FOLDED: &str = crate::syntax::namespaced!("f");
 
+/// Whether `relation` is one a fold derives: of the family no document
+/// writes, `dialog.n.f.<hash>/count`.
+pub(crate) fn is_folded(relation: &str) -> bool {
+    relation
+        .strip_prefix(FOLDED)
+        .is_some_and(|rest| rest.starts_with('.') && rest.contains('/'))
+}
+
 /// The aggregators a read's term takes, with the type of what each
 /// makes and its value over an empty group.
 const AGGREGATORS: [(&str, &str); 2] = [("count", "natural"), ("distinct", "any")];
@@ -500,16 +508,10 @@ pub(crate) fn lift(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted
             .map_err(refuse)?,
         ));
         // A definition is stored, and the fold's rule beside it may be
-        // taken away by a peer: it reads the identity of a group only
-        // while a rule derives the fold, so a missing rule answers
-        // nothing, never `0` for every subject.
-        if !matches!(at, Premises::Items(0)) {
-            let (claim, guard) = guarded(&folded, &attribute, out).map_err(refuse)?;
-            if !lifted.claims.contains(&claim) {
-                lifted.claims.push(claim);
-            }
-            premises.push(guard);
-        }
+        // taken away by a peer: the rule compiled from it needs the
+        // fold's relation derived (`crate::compile`'s `folds_read`), so
+        // a branch holding no rule deriving it sets the definition
+        // aside and reports it, never answering `0` for every subject.
     }
     let mut operand = operand;
     match at {
@@ -537,28 +539,6 @@ pub(crate) fn lift(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted
     };
     lifted.tree = Syntax::Application(operator.clone(), operand);
     Ok(Some(lifted))
-}
-
-/// The claim of the index Dialog-DB finds a rule deriving `attribute`
-/// by, `dialog.rule/derives`, and a premise that holds while a rule
-/// derives it: `(?r :fold-…-by* on:<attribute>)`, `?r` a variable no
-/// author writes.
-fn guarded(folded: &str, attribute: &str, out: &str) -> Result<(Syntax, Syntax), Error> {
-    let by = format!("{folded}-by*");
-    let claim = parsed(&format!("(claim (:{by} entity) :dialog.rule/derives)"))?;
-    let on: dialog_corpus::Entity = format!("on:{attribute}")
-        .parse()
-        .map_err(|_| Error::Refused(format!("{attribute} is no relation a rule derives")))?;
-    let premise = parsed(&format!("(?rule :{by} ?on)"))?;
-    let premise = renamed(premise, "rule", &format!("{out}[rule]"));
-    Ok((
-        claim,
-        placed(
-            premise,
-            "on",
-            &Syntax::Constant(dialog_corpus::Value::Entity(on)),
-        ),
-    ))
 }
 
 /// `tree` with the variable `name` replaced by `value`.
