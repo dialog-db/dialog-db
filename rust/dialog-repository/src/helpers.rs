@@ -928,29 +928,31 @@ pub(crate) async fn prune_unreachable<Env: RegistryEnv>(
 /// compile here, nor induces, nor settles successions, as a pull lands
 /// what another replica wrote. What a test of foreign or older data
 /// writes with; a transaction refuses a rule body that is no rule here.
-#[cfg(test)]
-pub(crate) async fn arrive<Env>(
-    branch: &Branch,
+/// It grants nothing a pull from such a peer does not; an embedder must
+/// not call it.
+#[doc(hidden)]
+pub async fn arrive<Env>(
+    branch: &crate::Branch,
     env: &Env,
     changes: dialog_corpus::Changes,
 ) -> Result<crate::Revision, crate::CommitError>
 where
-    Env: Provider<BlobImport>
+    Env: Provider<dialog_effects::blob::Import>
         + Provider<BlobRead>
         + Provider<Get>
-        + Provider<Put>
+        + Provider<dialog_effects::archive::Put>
         + Provider<Import>
         + Provider<nodes::Write<CorpusNode>>
         + ConditionalSync
-        + Provider<Resolve>
-        + Provider<Publish>
-        + Provider<Identify>
-        + Provider<Attest>
+        + Provider<dialog_effects::memory::Resolve>
+        + Provider<dialog_effects::memory::Publish>
+        + Provider<dialog_effects::authority::Identify>
+        + Provider<dialog_effects::authority::Attest>
         + Provider<ArchiveLoad>
         + Provider<nodes::Read<CorpusNode>>
         + Provider<nodes::Preload<CorpusNode>>
         + Provider<BlobLoad>
-        + Provider<Fork<crate::RemoteSite, Resolve>>
+        + Provider<dialog_capability::Fork<crate::RemoteSite, dialog_effects::memory::Resolve>>
         + dialog_common::Holds
         + ConditionalSync
         + 'static,
