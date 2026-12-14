@@ -22,6 +22,13 @@ use dialog_notation::{Analyzer, check};
 mod session;
 use session::Notebook;
 
+// Finding (FIXTURES): the two fixtures stay in the older spelling. In the
+// agreed one a `do` of one kind of effect is one rule about syntax onto
+// `induce` or `deduce`, and runs; a `do` whose effects are of two kinds,
+// a deduction beside an assertion, stands for two forms, and a rule about
+// syntax concluding two, `:assert #{(syntax ?f) (syntax ?g)}`, is refused:
+// "… is a rule about syntax, and concludes one `(syntax template)`".
+
 /// The core form with its effects in one set.
 const EFFECTS: &str = include_str!("fixtures/core-form.clj");
 
