@@ -261,3 +261,241 @@ async fn a_view_of_a_keyed_read_keeps_the_entries_a_rule_concludes() -> Result<(
     }
     Ok(())
 }
+
+/// The entity of the one stored rule deriving into `on`, read from the
+/// `dialog.rule/derives` index.
+async fn rule_deriving(notebook: &mut Notebook, on: &str) -> Result<String> {
+    let rows = answers(
+        notebook,
+        &format!(
+            "(claim (:rule/derives entity) :dialog.rule/derives)
+             (select (?r :rule/derives {on}))"
+        ),
+    )
+    .await?;
+    let [row] = <[String; 1]>::try_from(rows)
+        .map_err(|rows| anyhow::anyhow!("one rule derives {on}: {rows:?}"))?;
+    row.split_whitespace()
+        .find(|word| word.starts_with("rule:"))
+        .map(str::to_string)
+        .ok_or_else(|| anyhow::anyhow!("a rule entity in {row}"))
+}
+
+/// A view of the concept kept live while the rule concluding the list's
+/// entries is installed and then retracted: the concluded rows come with
+/// the rule and go with it, and the page kept is the page drawn afresh.
+#[dialog_common::test]
+async fn a_view_of_a_keyed_read_follows_the_concluding_rule_coming_and_going() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (_, diagnostics) = notebook
+        .submit(
+            r#"(claim (:list/item* {text entity}) :xyz.list.item)
+               (claim (:todo/title text) :xyz.todo/title)
+               (concept (?l :list/keyed* {:key ?k :member ?r})
+                 (?l :list/item* {?k ?r}))
+               (claim (:list/shown {:html any}) :xyz.list/shown)
+               (claim (:list/name text) :xyz.list/name)
+               (assert (list:todos :list/name "to-dos"))
+               (assert (list:todos :list/item* {"a" todo:a}))
+               (assert (todo:b :todo/title "b"))
+               (view (?l :list/shown {:html ?p})
+                 (?l :list/name _)
+                 (?l :list/keyed* {:key ?k})
+                 (?p = [:ol ... #{[:li ?k]}]))"#,
+        )
+        .await?;
+    anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
+    const SHOWN: &str = "(select (list:todos :list/shown {:html ?p}))";
+    let mut page = notebook.page(SHOWN, StringHost::default()).await?;
+    notebook.frame(&mut page).await?;
+    assert_eq!(page.html.host().html(), "<ol><li>a</li></ol>");
+
+    let (_, diagnostics) = notebook
+        .submit(
+            r#"(deduce (list:todos :list/item* {?title ?t})
+                 (?t :todo/title ?title))"#,
+        )
+        .await?;
+    anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
+    let rule = rule_deriving(&mut notebook, "on:xyz.list.item/_symbol").await?;
+    for (change, expected) in [
+        (None, "<ol><li>a</li><li>b</li></ol>"),
+        (Some(format!("(retract {rule})")), "<ol><li>a</li></ol>"),
+    ] {
+        if let Some(change) = &change {
+            let (_, diagnostics) = notebook.submit(change).await?;
+            anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
+        }
+        let edits = notebook.frame(&mut page).await?;
+        assert!(!edits.is_empty(), "{change:?} is delivered");
+        assert_eq!(page.html.host().html(), expected, "after {change:?}");
+        let mut fresh = notebook.page(SHOWN, StringHost::default()).await?;
+        notebook.frame(&mut fresh).await?;
+        assert_eq!(
+            page.html.host().html(),
+            fresh.html.host().html(),
+            "the kept page is the page drawn afresh after {change:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A collection of one member a key, unstarred, holding a written entry
+/// and a concluded one at the same key: every reader answers the one
+/// entry the key elects, the same from a select and from a concept.
+#[dialog_common::test]
+async fn a_written_and_a_concluded_entry_at_one_unstarred_key_elect_one() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (_, diagnostics) = notebook
+        .submit(
+            r#"(claim (:list/lead {text entity}) {:the :xyz.list.lead :cardinality :one})
+               (claim (:todo/title text) :xyz.todo/title)
+               (concept (?l :list/led* {:key ?k :member ?r})
+                 (?l :list/lead {?k ?r}))
+               (assert (list:todos :list/lead {"b" todo:a}))
+               (assert (todo:b :todo/title "b"))
+               (deduce (list:todos :list/lead {"b" todo:b})
+                 (todo:b :todo/title "b"))"#,
+        )
+        .await?;
+    anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
+    let selected = answers(&mut notebook, "(select (list:todos :list/lead {\"b\" ?r}))").await?;
+    let concept = answers(
+        &mut notebook,
+        "(select (?l :list/led* {:key ?k :member ?r}))",
+    )
+    .await?;
+    assert_eq!(selected.len(), 1, "one entry at the key: {selected:?}");
+    assert_eq!(concept.len(), 1, "one entry at the key: {concept:?}");
+    let member = |row: &str| {
+        row.split_whitespace()
+            .find(|word| word.starts_with("todo:"))
+            .map(|word| word.trim_end_matches(['}', ')']).to_string())
+    };
+    assert_eq!(
+        member(&selected[0]),
+        member(&concept[0]),
+        "a select and a concept elect the same entry: {selected:?} {concept:?}"
+    );
+    Ok(())
+}
+
+/// Keys a rule concludes that are odd as names, an empty one, a digit, one
+/// with a space, one with a slash and one beginning in uppercase, as a
+/// position's name does: a concept reading the list at every
+/// key answers each entry a select of the list answers, no more and no
+/// fewer, and neither read fails.
+#[dialog_common::test]
+async fn a_rule_reads_concluded_entries_at_odd_keys_as_a_select_does() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (_, diagnostics) = notebook
+        .submit(
+            r#"(claim (:list/item* {text entity}) :xyz.list.item)
+               (claim (:todo/title text) :xyz.todo/title)
+               (concept (?l :list/keyed* {:key ?k :member ?r})
+                 (?l :list/item* {?k ?r}))
+               (deduce (list:todos :list/item* {?title ?t})
+                 (?t :todo/title ?title))
+               (assert (todo:e :todo/title ""))
+               (assert (todo:d :todo/title "1"))
+               (assert (todo:s :todo/title "a b"))
+               (assert (todo:x :todo/title "x/y"))
+               (assert (todo:u :todo/title "Upper"))
+               (assert (todo:p :todo/title "plain"))"#,
+        )
+        .await?;
+    anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
+    let members = |rows: &[String]| {
+        let mut members: Vec<String> = rows
+            .iter()
+            .filter_map(|row| {
+                row.split_whitespace()
+                    .rev()
+                    .find(|word| word.starts_with("todo:"))
+                    .map(|word| word.trim_end_matches(['}', ')']).to_string())
+            })
+            .collect();
+        members.sort();
+        members
+    };
+    let selected = answers(&mut notebook, "(select (?l :list/item* {?k ?r}))").await?;
+    let concept = answers(
+        &mut notebook,
+        "(select (?l :list/keyed* {:key ?k :member ?r}))",
+    )
+    .await?;
+    for member in ["todo:p", "todo:u"] {
+        assert!(
+            members(&concept).contains(&member.to_string()),
+            "{member} is read: {concept:?}"
+        );
+    }
+    assert_eq!(
+        members(&concept),
+        members(&selected),
+        "a concept and a select read the same entries: {concept:?} {selected:?}"
+    );
+    Ok(())
+}
+
+/// A positional collection whose members a rule places, each at the
+/// position `dialog/position` makes: a concept reading it at every
+/// position answers each member a select of the collection answers, at
+/// the same position.
+#[dialog_common::test]
+async fn a_rule_reads_the_members_another_rule_places_in_a_positional_collection() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (_, diagnostics) = notebook
+        .submit(
+            r#"(claim (:list/item* {position entity}) :xyz.list.item)
+               (claim (:todo/on entity) :xyz.todo/on)
+               (concept (?l :list/placed* {:at ?at :member ?r})
+                 (?l :list/item* {?at ?r}))
+               (deduce (?l :list/item* {?at ?t})
+                 (?t :todo/on ?l)
+                 ({:member ?t :after "" :before ""} dialog/position ?at))
+               (assert (todo:a :todo/on list:todos))
+               (assert (todo:b :todo/on list:todos))"#,
+        )
+        .await?;
+    anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
+    let selected = answers(&mut notebook, "(select (?l :list/item* {?at ?r}))").await?;
+    let concept = answers(
+        &mut notebook,
+        "(select (?l :list/placed* {:at ?at :member ?r}))",
+    )
+    .await?;
+    assert_eq!(selected.len(), 2, "both members are placed: {selected:?}");
+    assert_eq!(concept.len(), 2, "the concept reads both: {concept:?}");
+    let placed = |rows: &[String]| {
+        let mut placed: Vec<(String, String)> = rows
+            .iter()
+            .filter_map(|row| {
+                let member = row
+                    .split_whitespace()
+                    .find(|word| word.starts_with("todo:"))?
+                    .trim_end_matches(['}', ')'])
+                    .to_string();
+                // A concept spells the position as a quoted value, a
+                // select of the collection as the entry's label.
+                let at = match row.split('"').nth(1) {
+                    Some(at) => at.to_string(),
+                    None => row
+                        .split_whitespace()
+                        .find(|word| word.ends_with(':') && !word.contains("list"))?
+                        .trim_end_matches(':')
+                        .to_string(),
+                };
+                Some((member, at))
+            })
+            .collect();
+        placed.sort();
+        placed
+    };
+    assert_eq!(
+        placed(&concept),
+        placed(&selected),
+        "a concept and a select read each member at one position: {concept:?} {selected:?}"
+    );
+    Ok(())
+}

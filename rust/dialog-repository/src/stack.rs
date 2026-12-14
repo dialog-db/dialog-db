@@ -909,6 +909,9 @@ mod existence_tests;
 mod rule_layers_tests;
 
 #[cfg(test)]
+mod keyed_read_layers_tests;
+
+#[cfg(test)]
 mod staged_retraction_tests;
 
 #[cfg(test)]
