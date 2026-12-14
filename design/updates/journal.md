@@ -837,3 +837,10 @@ synced rule typing a relation unlike the one standing first
 (`QuarantineReason::Unlike`, built this week) contradicts "other forms
 added have no impact" and would have to go once the type is part of the
 attribute.
+
+**His last two answers, same day.** Resolution: "Document may not have
+own declaration so resolution from db and surfacing choice if there are
+multiple is required." On the type becoming part of the attribute, so
+that two types are no conflict and the "unlike" set-aside goes away: "I
+like that". All of today's decisions were relayed to thread
+thr_efgcrzvpyg.
