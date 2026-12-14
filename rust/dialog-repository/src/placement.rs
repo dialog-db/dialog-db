@@ -76,7 +76,6 @@
 //! memory layers alone.
 
 use std::collections::HashMap;
-use std::slice::from_ref;
 use std::sync::{Arc, LazyLock};
 
 use dialog_corpus::{
@@ -126,13 +125,6 @@ static BRANCH_TYPE_ENTITY: LazyLock<Entity> =
 /// The entity of the stack's own layer, [`SESSION`].
 pub fn session_layer() -> Entity {
     SESSION_LAYER.clone()
-}
-
-/// The stack's own layer, [`SESSION`], as the one layer a branch alone
-/// holds besides the primary: borrowed, so a commit naming it allocates
-/// nothing.
-pub(crate) fn own_layer_only() -> &'static [Entity] {
-    from_ref(&*SESSION_LAYER)
 }
 
 /// The entity of the loopback, [`CHANNEL`].

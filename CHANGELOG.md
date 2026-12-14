@@ -14,6 +14,20 @@ says how to cut a release.
 
 ## Unreleased
 
+### A snapshot commit lands what it writes into `session:`, and refuses a write into a layer it does not hold
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` §2 L0 ("What an unknown name does, by operation").
+
+A snapshot commit accepted a write staged `.at(session:)` or `.at(session:<name>)`, and a rule head into `session:`, returned `Ok`, and landed the facts nowhere: neither in the snapshot's overlay nor in its tree. A snapshot commit now mints its link as a bare branch's commit does, with the snapshot's overlay as its `session:`.
+
+What this changes for you:
+
+- A write a snapshot transaction stages into `session:`, and what a rule derives into `session:` through it, land in the snapshot's overlay (`Snapshot::overlay`) once the commit lands, read by `Snapshot::query`. A retraction it stages of a fact the overlay holds retracts it there.
+- A write a snapshot transaction stages into `session:<name>`, `channel:<name>` or an undeclared `memory:<name>` is refused with `CommitError::UnboundLayer`, and nothing is written, as on a bare branch. A write into the loopback `channel:` is a dispatched command, as on a branch.
+- `Transaction<&Snapshot>::query` reads a staged `session:` write over the snapshot's overlay, as the commit lands it.
+
+Why: what a commit accepts must run (`.claude/rules/design-principles.md`).
+
 ### A rule's bad match is set aside alone; a rule writing a reserved `dialog.` attribute is refused where it is written
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` §2 L0 ("What a rule's firing can meet") and §6 (calls table, 2026-12-13).

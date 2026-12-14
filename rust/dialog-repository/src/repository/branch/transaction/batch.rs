@@ -189,7 +189,7 @@ pub struct TransactionBatch {
 /// read hides such a fact, and the commit's retraction of it lands
 /// nothing in the tree, which never held it: the publish retracts it
 /// from the overlay, so the overlay's row does not come back.
-fn overlay_retractions(changes: &Staged, overlay: &Ephemeral) -> Vec<Fact> {
+pub(super) fn overlay_retractions(changes: &Staged, overlay: &Ephemeral) -> Vec<Fact> {
     let mut retracted = Vec::new();
     for (the, of, change) in changes.log() {
         let Change::Retract(value) = change else {
@@ -212,7 +212,10 @@ fn overlay_retractions(changes: &Staged, overlay: &Ephemeral) -> Vec<Fact> {
 
 /// Retract `facts` from the session overlay, once the publish that
 /// retracted them landed.
-fn retract_from_overlay(overlay: &Ephemeral, facts: Vec<Fact>) -> Result<(), CommitError> {
+pub(super) fn retract_from_overlay(
+    overlay: &Ephemeral,
+    facts: Vec<Fact>,
+) -> Result<(), CommitError> {
     if facts.is_empty() {
         return Ok(());
     }
@@ -1083,7 +1086,7 @@ fn merge_shares(shares: &mut Vec<(Entity, Changes)>, more: Vec<(Entity, Changes)
 /// layer the stack, `registry`, does not hold yet is created by the
 /// first share of it; a share of any other layer the stack does not
 /// hold was refused or dropped at commit, so none is left over here.
-fn apply_shares(
+pub(super) fn apply_shares(
     memories: &[(Entity, Ephemeral)],
     registry: Option<&Registry>,
     ticks: Vec<Vec<(Entity, Changes)>>,
@@ -1265,7 +1268,7 @@ fn refuse_nan<'a>(changes: impl Iterator<Item = &'a Change>) -> Result<(), Commi
 /// writes first, then each induction round's that wrote a layer. The
 /// tree never holds a fact placed on a memory layer.
 #[allow(clippy::too_many_arguments)]
-async fn mint_link<Env>(
+pub(super) async fn mint_link<Env>(
     view: View<'_>,
     line: impl FnOnce(&Did, &Did) -> (Entity, Origin),
     changes: Staged,
@@ -1677,7 +1680,7 @@ async fn held_only_by_deduction(
 /// tick, the trees it minted for durable layers, by layer, the
 /// commands it dispatched itself, how many ticks its induction ran, and
 /// the layer declarations it wrote into the primary.
-type Link = (
+pub(super) type Link = (
     Outcome,
     Changes,
     Vec<Vec<(Entity, Changes)>>,

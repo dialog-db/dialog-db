@@ -18,6 +18,7 @@ mod succession;
 mod transact;
 mod withdraw;
 pub use batch::*;
+use batch::{apply_shares, mint_link, overlay_retractions, retract_from_overlay};
 pub use query::{TransactionQuery, TransactionSelectQuery};
 pub(crate) use succession::ReadSettlement;
 #[cfg(test)]
@@ -25,14 +26,11 @@ pub(crate) use succession::{settle, stored_claims};
 pub use transact::Transact;
 
 use crate::Channel;
-use crate::Commit;
-use crate::placement::{
-    Observed, channel_layer, is_layer, layer_type_attr, own_layer_only, session_layer,
-};
-use crate::repository::branch::asset::store_assets;
-use crate::repository::branch::session::{Composite, shared_metadata};
+use crate::origin_of;
+use crate::placement::{Observed, channel_layer, is_layer, layer_type_attr, session_layer};
+use crate::repository::branch::commit::{Minted, Outcome};
+use crate::repository::branch::session::Composite;
 use crate::repository::source::{Live, View};
-use crate::rules::error::{Held, refuse_invalid_rules, set_aside_report};
 use crate::rules::{SharedRuleCache, TriggerFootprint, is_rule_attribute, on_attr, reads_attr};
 pub(crate) use crate::stack::durable::DurableLayer;
 use crate::stack::durable::{Durables, Pinned};
@@ -52,7 +50,6 @@ use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::blob::Size as BlobSize;
 use dialog_effects::memory::{self, Edition, Publish, Resolve};
 use dialog_search_tree::nodes;
-use std::slice::from_ref;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -367,10 +364,20 @@ impl Transaction<&Snapshot> {
     /// the snapshot, at the revision the transaction opened at. See
     /// [`Transaction::<&Branch>::query`].
     pub fn query(&self) -> TransactionQuery<'_> {
-        TransactionQuery::new(
-            View::at(Live::Snapshot(self.line), Some(&self.pinned)),
-            self.layers(),
-        )
+        let view = View::at(Live::Snapshot(self.line), Some(&self.pinned));
+        // A share of `session:` is read as the snapshot's overlay with it
+        // applied, as the commit lands it there.
+        if !self
+            .changes
+            .shares()
+            .iter()
+            .any(|(layer, _)| *layer == session_layer())
+        {
+            return TransactionQuery::new(view, self.layers());
+        }
+        let mut composite = Composite::of(view.to_source());
+        let layers = self.layers_over(&mut composite);
+        TransactionQuery::new(view, layers).over(composite)
     }
 }
 
@@ -484,102 +491,71 @@ impl TransactionCommit<&Snapshot> {
             }
             .into());
         }
-        let view = View::at(Live::Snapshot(snapshot), Some(&previous));
-        let operator = Identify.perform(env).await?;
-        let composite = Composite::of(view.to_source());
-        refuse_invalid_rules(&self.changes, &view.rule_cache())?;
-        let mut changes = Box::pin(succession::settle(
-            composite.clone(),
-            shared_metadata(from_ref(&view), &operator),
-            &self.changes,
-            env,
-        ))
-        .await?;
-        // A rule the commit retracts does not fire in it.
-        let retracted = withdraw::retracted_rules(&changes);
-        if !retracted.is_empty() {
-            Box::pin(withdraw::withdraw_retracted_rules(
-                &view.to_source(),
-                &retracted,
-                &mut changes,
-                env,
-            ))
-            .await?;
-        }
+        // A snapshot holds what a branch alone does: the primary, its
+        // overlay as `session:` and the loopback `channel:`. The link is
+        // minted as a branch's is: a write the commit stages into
+        // `session:` lands in the snapshot's overlay once the commit has
+        // landed, one into any other layer is refused with
+        // `UnboundLayer`, nothing written, and what a rule derives into
+        // one is set aside and reported in `session:`.
+        let overlay = snapshot.overlay().clone();
+        let retractions = overlay_retractions(&self.changes, &overlay);
+        // The line the commit mints on is inherited from the snapshot's
+        // earlier commits, or allocated now for its first: random rather
+        // than derived, because two clones of one base must not share
+        // it. The advance refuses a head that moved since the
+        // transaction opened, whichever line it was minted on.
+        let lineage = match snapshot.head().1 {
+            Some(lineage) => lineage,
+            None => Entity::new()?,
+        };
         // A snapshot commit reports only its revision: the transients
         // induction emitted surface on a staged
         // [`TransactionBatch::induced`] alone.
-        // What a rule derived that a commit would refuse is set aside, and
-        // reported in the snapshot's session overlay, its `session:`, once
-        // the commit lands: `dialog.rule/set-aside` of the rule, why. A
-        // snapshot holds what a branch alone does, the primary and its
-        // overlay as `session:`: a head into any other layer is set aside.
-        let held = Held {
-            layers: own_layer_only(),
-            creates: false,
-        };
-        let (_, _, _, aside) = induce::induce(
-            &view,
-            &composite,
-            &mut changes,
+        let (outcome, _, ticks, _, _, _, _) = Box::pin(mint_link(
+            View::at(Live::Snapshot(snapshot), Some(&previous)),
+            |_, issuer| (lineage.clone(), origin_of(&lineage, issuer)),
+            self.changes,
             self.transients,
-            Some(held),
+            self.allow_empty,
+            self.canonicalize,
+            None,
+            None,
+            Vec::new(),
             env,
-        )
+        ))
         .await?;
-        // A rule body a rule's firing retracted is withdrawn as one the
-        // commit retracts itself, and the index facts are settled under
-        // every entity a body is retracted from, once every write is in.
-        let retracted = withdraw::retracted_rules(&changes);
-        if !retracted.is_empty() {
-            Box::pin(withdraw::settle_retracted_rules(
-                &view.to_source(),
-                &retracted,
-                &mut changes,
-                env,
-            ))
-            .await?;
-        }
-
-        let Machinery {
-            triggers: touches_rules,
-            rules: touches_rule_facts,
-            ..
-        } = machinery(&changes);
-        let machinery = store_assets(&view, changes.take_assets(), env).await?;
-        let rule_cache = view.rule_cache();
-        drop(view);
-
-        let mut commit = Commit::new(snapshot, changes.into_stream()).with_machinery(machinery);
-        if self.allow_empty {
-            commit = commit.allow_empty();
-        }
-        if self.canonicalize {
-            commit = commit.canonicalize();
-        }
-        // The lineage is read now: it is allocated by the snapshot's first
-        // commit, and the advance refuses a head that moved since the
-        // transaction opened whichever lineage it was minted on.
-        let (_, lineage) = snapshot.head();
-        let revision =
-            Box::pin(commit.perform_on_snapshot_at(snapshot, previous.clone(), lineage, env))
-                .await?;
-
-        if !touches_rules {
-            carry_footprint(&rule_cache, Some(&previous), &revision);
-        }
-        if !touches_rule_facts {
-            rule_cache.carry_rules_root(Some(*previous.tree.hash()), Some(*revision.tree.hash()));
-        }
-        // The commit has landed: its report never fails it. Applying a
-        // report, which writes no asset and no layer declaration, cannot
-        // fail today; were it to, the failure is logged and the revision
-        // returned.
-        if !aside.is_empty() {
-            let report = set_aside_report(aside, snapshot.overlay());
-            if let Err(error) = snapshot.overlay().apply(report) {
-                tracing::warn!(%error, "a snapshot commit's set-aside report was not applied");
+        let revision = match outcome {
+            Outcome::Unchanged(revision) => revision,
+            Outcome::Minted(minted) => {
+                let Minted {
+                    revision,
+                    record,
+                    context,
+                } = *minted;
+                snapshot.advance(&previous, revision.clone(), lineage)?;
+                // Seed the memos once the head has moved: the next
+                // commit's skip-table walk starts at this record, and the
+                // context memo answers the successor's context without
+                // an ancestry walk.
+                let version = revision.version();
+                snapshot.caches().records.insert(version, record);
+                if let Some(context) = context {
+                    snapshot.caches().contexts.insert(version, context);
+                }
+                revision
             }
+        };
+        // The commit has landed, and a landed commit is never reported as
+        // failed: its writes into `session:` and the report of what it set
+        // aside land in the overlay now, tick by tick. Applying them, which
+        // writes no asset and no layer declaration (both were refused or
+        // set aside before the mint), cannot fail today; were it to, the
+        // failure is logged and the revision returned.
+        let landed = retract_from_overlay(&overlay, retractions)
+            .and_then(|()| apply_shares(&[(session_layer(), overlay)], None, ticks));
+        if let Err(error) = landed {
+            tracing::warn!(%error, "a snapshot commit's session writes were not applied");
         }
         Ok(revision)
     }
