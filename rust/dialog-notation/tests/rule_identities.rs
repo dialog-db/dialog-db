@@ -23,7 +23,13 @@
 //! The rules that read or write a command were recorded again when a
 //! command's claim came to hold one value an invocation, `claim/one`, in
 //! place of `claim/many` (C34): the selector a rule reads through is
-//! part of its identity.
+//! part of its identity. The todo, table and notebook fixtures' were not
+//! recorded again then, when the fixture port that wrote them in the
+//! agreed spelling was merged (`fe3445ef7`), and are now: every rule of
+//! theirs that reads or writes a command moves, and nothing else of
+//! theirs but the notebook's `:retitle/subject`, whose premise names the
+//! command by its relation, `:notebook/retitle!`, where it named the
+//! constant `tonk:notebook/retitle`.
 //! The todo fixture's were recorded again when it was written in the
 //! agreed spelling: claims and commands for its concept and commands,
 //! `assert` and `concept` for its rules; a rule's identity is of the
@@ -171,9 +177,9 @@ const BEFORE: &[(&str, &[&str])] = &[
     (
         "todo",
         &[
-            "induce rule:7WdeL3kY6PeSNb8MQUxoQvbGofxSrSJT5vzT3fbdF88N",
-            "induce rule:8xGymEKWquQy9GgSA21zk7hvyyKey3tbDovCBZ58Y5TN",
-            "induce rule:6csWhuMzMyZpvP1khqFsXZBZqVTcAgwsXo6jmVG8ZRsX",
+            "induce rule:3Vjv4ss4577nsYxko8wL5zok7jqR7HS5CUpH2u1PKUQj",
+            "induce rule:Eb2wsJ1WSBJLvVFLUa9hRbV9idG8bQgP8BkZFYS1f9zX",
+            "induce rule:AzKyQ3RXMNx3wYeKGcmfmUiR5TAG82PXQc33txvuZFJB",
             "deduce rule:7DipRGpareh466VyTBwWDDaRceSZTdnhk6y9FYxecqn3",
         ],
     ),
@@ -184,27 +190,27 @@ const BEFORE: &[(&str, &[&str])] = &[
             "deduce rule:C23wsCUNdhmMfeWPPRtgCEBPPRYpy4XedjnEErGpJ1Lb",
             "deduce rule:DVZbBePtBoG9JqCLPnEEJZ1vaPoxurj7PtaNP8rrZqBS",
             "deduce rule:45LeKTtqQovpNufGfA2S8nFLVdLFAeGc3uT8K4Qh3k1q",
-            "deduce rule:DKeVEyaKMtHWeCwz7eww49ziqXdBbpgPnANentS6YSaV",
-            "induce rule:ByDjoKNNQ85bfj4cRL9ia7t2VVHp32aPQC3y9onGSGHK",
-            "induce rule:5qvmqTpnxwgZd235L2CBCnfYfdgVz1PZAaBaeEZf9adR",
+            "deduce rule:9mdJKk2e8PGxXto7Gee8u4dFSaqaFuSjr97VeJCyCNDv",
+            "induce rule:4RCAX1q6oChpPzTdLWt5h8H3FW3NVTHFXkbBEFPJJ2jq",
+            "induce rule:FA4Viacjry4Tij4nPHQM5jexaChbVJgBGVjEMD8E4At8",
             "deduce rule:87WseMVYFy7mQybStja85W4iMFpmFrnVGLSXDvzu3rMG",
-            "deduce rule:5Unrt7KBeKTibDkfRNQWXyDCw43jh78K1mf6CRRUwSVg",
-            "deduce rule:4birXcpoBcQfsS3mZ1pLmXuiysmzUFBWPGs3AwszzHXe",
-            "deduce rule:8JNxdBjjVa9tsnXgtUbCex6k5jeqFJAKzjYPSPyvmyXN",
-            "deduce rule:DdYFimVMuEKKFVjDcEwUoEXbeLU9UdXMddgxU2kjzHyM",
-            "deduce rule:F1aBDofJqXH54i6cntwNN3V73AkFwphZLoYgBcrrAKZQ",
-            "deduce rule:6Qm3DzfjtdsJZvyvxjPPF6cdWUDiNVxb82QSdX7cKtRj",
-            "deduce rule:EexapWbczvMAaDxEjxDzEwoJKrQCRWAxtUZZqhc8bsUV",
-            "induce rule:D7m43375R2HSK4ZqPpJNXaQLbBd7AuKEdYQvixupJMVq",
-            "induce rule:4sszDE1oRM35bB2R5nyLzBZ9Xpw4M1SneThUyNbnwPPT",
-            "induce rule:3czgxZjQiY2FoEHRUjyeyeYvEgwDW3Mkb7sxPsTuGmDm",
-            "induce rule:Cm9wP194AQMaSJZmLSKJUCXZYnv3gm7edwaRhsRqCDP2",
-            "induce rule:BX4YPeSDGjNanr6q1usEcgomWfTpAgqZVCD9q8VFBXPM",
-            "induce rule:EMdj8wDAyZhDm6tA3Eu4TVXAeTcvjJD9HJYuoJ7fNZbZ",
-            "induce rule:91QSBvAa6KsrHiTgRSS9b8Boqb5yCsERqu1DAk3MKuh6",
-            "induce rule:3UkXqBhLiGKJ4SciqRuAKh6bhsXKaVXantuwet4FNDT6",
-            "induce rule:7X32rvrmdipJ8LJUgebifTPAAMpkGXkUmC2XdSTDVcRr",
-            "induce rule:23gC8VSgoCtj2wwm1uArhJd4e5M4UWBiVV1iPsibiL67",
+            "deduce rule:FkXnp3nehww99HjDQAh1w2ssTdN6kLebPmjQPVReDbJ5",
+            "deduce rule:5XCYE4mojuqF56oapYBndw83Jw1FMq1jrNG7x4FnrEKW",
+            "deduce rule:2ngDhvFd5JxBhuRPPbP9d551v42RCpSifbswYPDPHZdZ",
+            "deduce rule:6AZPG4okPQqxFbWX5hsRQuYDhLpVBoS4FPLJ31Do9owi",
+            "deduce rule:9hVWJPaiJZZ3Mszf8DkcvwBQnpqgPGfiR18AKyuZaFjs",
+            "deduce rule:3Nkg6xCsZ8EKoBEBPww9U77HF45wh7bomPyrFqTvKsh4",
+            "deduce rule:69qqoqdkzfLQL27qomV9Fmjoi2b5nbKgxbvDwXqhB6By",
+            "induce rule:25aAdfqgCG7C4aY7QAwsufpf1wVBtnSG4HbbudW1W47K",
+            "induce rule:3ZsqpL7QkwHnjvY7F3Yji8fSr8jiwWAuvC9BpgQwcY3n",
+            "induce rule:4zA6wWm7Pc7RRKEC6guAioV7dn9wMvDnubDSQfjVGNHC",
+            "induce rule:B1buf61mL5K1xvunMoVnYxF3fyCdkEG61K6sr91H1LyZ",
+            "induce rule:2mMXctxGtpDe5m7QFiCvQK67UsGwtQ4dBVPyg2eoZ32n",
+            "induce rule:ALWTWh2S8BemyXJvPtuS3ywzBhc4gnXk7HHTxhc1zX1X",
+            "induce rule:DGNVQVUyGgoxQjuJWWtkd7wQFBcUP38EJDtJHN4w5gLy",
+            "induce rule:AvqwKma4JZybKBzczCN9pFMNZFWv1r3MmPoNb7tCWhb1",
+            "induce rule:8MUPPPLcefyy6v1Q31bh9QT1XYphNHrH7i8Ae8rtKnkV",
+            "induce rule:6v78i3vWhZc5RiK1GR8cDxXoc9TUEq5VquaRCpamFai1",
         ],
     ),
     (
@@ -214,15 +220,15 @@ const BEFORE: &[(&str, &[&str])] = &[
             "deduce rule:DJgecahwrKDpZX7erMz3ZUa3bUsJRB9Z6fXm45pphQD5",
             "deduce rule:6UXDFit3nR8KSv1dj8JqrbrrFwSnT9PPyhQB7vAudQWJ",
             "deduce rule:9gM3m424QDZg9rsGZ8s2BFFsq3SvCJDKrWNLU64HxwBk",
-            "induce rule:GhkpzoSYwmMFxwDGRh3hSuB1V25Q1H3e3JR9BNecPshi",
-            "induce rule:3PQFbjrja4Wz13PpR2ypT2TxuEcWz8KKia5NTuQMtrt4",
-            "induce rule:G6iJmPPo4XvxUbXU2UV2piCjdh98sLByzheMVi4aAcmt",
-            "induce rule:8m2prmxDvWmoNJeh7VrEWuXzikLWXpzZvti5r3pDL1oW",
-            "induce rule:6UDy61gfmcdeiytFVaNbNVwD8j3yoej5B2yC9uJndHRc",
-            "induce rule:78eUe94PrzkCakDjXTojDUnnyiSvp2F3CzAroM3CwPaK",
-            "induce rule:Hn9uxCZ5GuJxTo1nitzmz1z9A7UYB4H6csy7q62saTVT",
-            "induce rule:J7hDpr7QzDbKQLMww84JCPqWZVHqhiHU7CdJJo923wRW",
-            "induce rule:FCdGjy6ZzQPZjZL8e5ongGewTL8CCskf5rJWU2tUbDbM",
+            "induce rule:8hNAdu1Uz7UKU2TwDzGpV9RjdSnmiq3TEK6rKaq1Hyk3",
+            "induce rule:8KfuJyBfhHZCQF5sSS5LYxizChxAbiz5vb2oevNFQDZ",
+            "induce rule:BXZCL3A5eTHaBE72NijzMFftw5xUrypkbQ281YNFvP5c",
+            "induce rule:Lf35u4dJDCbJDq5gfBpqbdVb3wYCgDGHSjDUpWuYynC",
+            "induce rule:5e7HhoBdDNSPQRpLcnMzoo5oYe4TasogdCHBySsZXdaX",
+            "induce rule:4viUUUQvndt23UQbjmKYG4uM2AyS6NrRzue51yw1ZJxe",
+            "induce rule:JAUzDfYz8i48SknNBUpgxcKDVTvHVp7rt7dRzzzaNt2v",
+            "induce rule:8FT3DvP5pvd6LTEEH5L5yU61BrTJHoQJ1usKSi3kjsQn",
+            "induce rule:EyJuMXzWafGZUeVXjt7VdTfjmodzxig8QnGKmoKhj1uv",
         ],
     ),
     (
