@@ -265,19 +265,24 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
     Ok(Resolved { primitive, uses })
 }
 
-/// Channel facts live for one invocation. A deduction lives for as long
-/// as its premises hold, so its conclusion cannot be in the channel.
+/// A deduced fact is in no layer (the maintainer: "inductive rules may;
+/// a UI handler may not; a concept may not, since a deduced fact is in no
+/// layer"): a deduction that says where its conclusion goes, by `:in` or
+/// by the layer of the claim it concludes, is refused. Into a channel it
+/// is [`Error::Concluded`], since a channel fact lasts one invocation and
+/// a deduction holds while its premises hold; into any other layer, named
+/// or a variable, [`Error::Placed`].
 fn conclusion_layer(fact: &Fact, member: &Member, kind: Kind) -> Result<(), Refusal> {
-    if kind == Kind::Deduce
-        && matches!(&fact.layer, Syntax::Constant(Value::Entity(layer)) if layer.as_str().starts_with("channel:"))
-    {
-        Err((
-            member.written(&[]),
-            Error::Concluded(member.form.to_string()),
-        ))
-    } else {
-        Ok(())
+    if kind != Kind::Deduce || fact.layer == Syntax::Blank {
+        return Ok(());
     }
+    let channel = matches!(&fact.layer, Syntax::Constant(Value::Entity(layer)) if layer.as_str().starts_with("channel:"))
+        || fact.layer.as_label() == Some(crate::primitive::CHANNEL);
+    let error = match channel {
+        true => Error::Concluded(member.form.to_string()),
+        false => Error::Placed(member.form.to_string(), fact.layer.to_string()),
+    };
+    Err((member.written(&[]), error))
 }
 
 /// The first write of `asserted` (or retracted) whose value, or a collection's key,

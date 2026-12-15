@@ -1127,6 +1127,7 @@ mod tests {
             Error::Unfitting(..) => "unfitting",
             Error::Forged(_) => "forged",
             Error::Concluded(_) => "concluded",
+            Error::Placed(..) => "placed",
             Error::Subjectless(_) => "subjectless",
             Error::Ambiguous(..) => "ambiguous",
             Error::Refused(_) => "refused",

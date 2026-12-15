@@ -327,6 +327,7 @@ impl Error {
             // The fact is shown as written.
             Error::Forged(a) => Error::Forged(a),
             Error::Concluded(a) => Error::Concluded(a),
+            Error::Placed(a, b) => Error::Placed(a, b),
             Error::Subjectless(a) => Error::Subjectless(a),
             Error::Refused(a) => Error::Refused(say(&a)),
             Error::Unplaced(a) => Error::Unplaced(say(&a)),
@@ -500,6 +501,15 @@ pub enum Error {
         "{0} concludes a channel fact: a deduction holds while its premises hold, and a channel fact lasts one invocation"
     )]
     Concluded(String),
+    /// A deduction says where its conclusion goes, the fact as written
+    /// and the layer: a deduced fact is in no layer, so only an inductive
+    /// rule says where what it writes goes.
+    #[error(
+        "{0} says its conclusion goes into {1}: a deduction concludes a fact that holds while \
+         its premises hold and is in no layer; write `(assert …)` where a write goes into a \
+         layer"
+    )]
+    Placed(String, String),
     /// A fact written with no entity, the fact given as written: a send
     /// where a rule retracts. A send writes; a rule reads a fact as a
     /// fact of its subject, and may leave the subject out.

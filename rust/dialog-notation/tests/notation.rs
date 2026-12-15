@@ -859,10 +859,11 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
 }
 
 /// A deduced fact is in no layer: a deduction, `deduce` or a concept, may
-/// not say where its conclusion goes, and one that concludes into a
-/// channel, the default `:channel` or a named one, through `:in` or
-/// through the claim it concludes, is refused at the check,
-/// `Error::Concluded`, and nothing is installed. An inductive rule may
+/// not say where its conclusion goes. One that concludes into a channel,
+/// the default `:channel` or a named one, through `:in` or through the
+/// claim it concludes, is refused at the check, `Error::Concluded`; into
+/// any other layer, named, the session's, a memory or a variable the body
+/// binds, `Error::Placed`. Nothing is installed. An inductive rule may
 /// say where what it asserts goes: one asserting into `channel:outbox`
 /// is accepted and runs.
 #[dialog_common::test]
@@ -875,6 +876,8 @@ async fn it_refuses_a_deduction_concluding_into_a_channel_and_takes_an_induction
         (claim (:mail/queued text :in :channel) :xyz.mail/queued)
         (claim (:mail/note {:text text} :in :channel) :xyz.mail/note)
         (claim (:mail/card {:text text}) :xyz.mail/card)
+        (claim (:mail/kept text :in :session) :xyz.mail/kept)
+        (claim (:doc/layer entity) :xyz.doc/layer)
         (assert (doc:1 :doc/title "hello"))"#,
         )
         .await?;
@@ -891,6 +894,46 @@ async fn it_refuses_a_deduction_concluding_into_a_channel_and_takes_an_induction
             matches!(
                 result.as_ref().map_err(|e| e.downcast_ref::<Error>()),
                 Err(Some(Error::Concluded(_)))
+            ),
+            "{written}: {result:?}"
+        );
+        assert_eq!(
+            notebook.branch.revision(),
+            before,
+            "{written}: nothing is installed"
+        );
+    }
+    // Nor into any other layer: a deduced fact is in no layer, whether
+    // the layer is named, the session's, a memory, or bound by the body.
+    // Each is `Error::Placed`, nothing installed.
+    for (written, layer) in [
+        (
+            "(deduce (?d :mail/body ?t :in session:draft) (?d :doc/title ?t))",
+            "session:draft",
+        ),
+        (
+            "(deduce (?d :mail/body ?t :in :session) (?d :doc/title ?t))",
+            ":session",
+        ),
+        (
+            "(deduce (?d :mail/body ?t :in :memory) (?d :doc/title ?t))",
+            ":memory",
+        ),
+        (
+            "(deduce (?d :mail/body ?t :in ?l) (?d :doc/title ?t) (?d :doc/layer ?l))",
+            "?l",
+        ),
+        ("(deduce (?d :mail/kept ?t) (?d :doc/title ?t))", ":session"),
+        (
+            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t :in session:draft)}})",
+            "session:draft",
+        ),
+    ] {
+        let result = notebook.submit(written).await;
+        assert!(
+            matches!(
+                result.as_ref().map_err(|e| e.downcast_ref::<Error>()),
+                Err(Some(Error::Placed(_, said))) if said == layer
             ),
             "{written}: {result:?}"
         );
@@ -5228,9 +5271,13 @@ async fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result
              (deduce (?t :rule/invalid* ?n) (?t :t/n ?n))",
             "dialog.rule/invalid",
         ),
+        // Into the session, where the engine admits the write, the
+        // check refuses it all the same. A deduction may not say where its
+        // conclusion goes at all (`Error::Placed`, below), so the write
+        // into the session is an induction's.
         (
             "(claim (:rule/aside* text) {:the :dialog.rule/set-aside :in :session})
-             (deduce (?t :rule/aside* ?n) (?t :t/n ?n))",
+             (assert (?t :rule/aside* ?n) (?t :t/n ?n))",
             "dialog.rule/set-aside",
         ),
     ] {
@@ -5261,6 +5308,21 @@ async fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result
             "{text}: nothing is written"
         );
     }
+    // A deduction into the session is refused before what it names is
+    // looked at: a deduced fact is in no layer.
+    let placed = dialog_notation::check(
+        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+        &format!(
+            "{claims} (claim (:rule/aside* text) {{:the :dialog.rule/set-aside :in :session}})
+             (deduce (?t :rule/aside* ?n) (?t :t/n ?n))"
+        ),
+    );
+    let refusals: Vec<_> = placed.refusals().collect();
+    assert!(
+        matches!(refusals.as_slice(), [refused]
+            if matches!(&refused.refusal, Some(Error::Placed(_, layer)) if layer == ":session")),
+        "{refusals:?}"
+    );
     let read = dialog_notation::check(
         &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         "(claim (:rule/invalid text) :dialog.rule/invalid) (select (?r :rule/invalid ?why))",
