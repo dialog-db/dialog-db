@@ -28,9 +28,12 @@
 //! handed over borrow the environment the evaluation reads, which
 //! nothing kept for a thread may hold. An evaluation entered with no
 //! descent (a query run by itself) starts one, and its outermost read is
-//! the driver. A read made without the descent of the read it is polled
-//! inside is driven by itself the same way, with [`INLINE`] reads of
-//! room of its own, so evaluation hands the descent down every path by
+//! the driver; unless that read is of a concept no rule derives, which
+//! derives nothing inside it, and is read alone ([`Nested::alone`]),
+//! starting no descent: a read its rows make that some rule derives
+//! starts its own. A read made without the descent of the read it is
+//! polled inside is driven by itself the same way, with [`INLINE`] reads
+//! of room of its own, so evaluation hands the descent down every path by
 //! which a rule's body reads a concept.
 //!
 //! A read handed over keeps the waker it was polled with, and is advanced
@@ -202,8 +205,10 @@ impl State<'_> {
     }
 
     /// How a read of `concept` polled here is polled, looking for the
-    /// cycle it closes unless it was `checked`. A read polled inline is
-    /// entered: it is on the descent until its [`Entered`] is dropped.
+    /// cycle it closes unless it was `checked`. A read polled here is
+    /// entered: inline, it is on the descent until its [`Entered`] is
+    /// dropped; as the driver, until its [`Driving`] is, or it advances
+    /// a read handed over.
     fn admit(&mut self, concept: &Identity, checked: bool) -> Admitted {
         if !checked && let Some(cycle) = self.suspected() {
             return Admitted::Cycle(cycle);
@@ -212,11 +217,11 @@ impl State<'_> {
         if depth - self.base >= INLINE {
             return Admitted::Deep;
         }
-        if depth == 0 {
-            return Admitted::Driver;
-        }
         self.reads.push(Polled::deriving(concept.clone()));
-        Admitted::Inline
+        match depth {
+            0 => Admitted::Driver,
+            _ => Admitted::Inline,
+        }
     }
 }
 
@@ -234,7 +239,8 @@ fn reads_itself(cycle: Vec<Entity>) -> EvaluationError {
 ///
 /// A read hands its descent to every read its body makes. One given no
 /// descent, the default, [roots](Self::root) one: it is the outermost
-/// read of its evaluation. An evaluation that may make several reads at
+/// read of its evaluation. A read given none of a concept no rule
+/// derives roots none ([`Nested::alone`]). An evaluation that may make several reads at
 /// its top (a conjunction of premises, each the input of the next)
 /// roots the descent they share before it makes any.
 ///
@@ -248,6 +254,12 @@ impl<'a> Descent<'a> {
     /// This descent, or one of its own where there is none yet.
     pub(crate) fn root(self) -> Self {
         Descent(Some(Self::shared(self.0)))
+    }
+
+    /// Whether a read has rooted this descent: whether reads polled
+    /// on it share one.
+    pub(crate) fn rooted(&self) -> bool {
+        self.0.is_some()
     }
 
     /// What the reads of `descent` share, made where there is none yet.
@@ -424,7 +436,9 @@ where
 /// `rows`, a read of `concept`, polled so that reads nested in it to any
 /// depth use a bounded stack (see the [module](self)).
 pub(crate) struct Nested<'a, S> {
-    descent: Shared<'a>,
+    /// The descent it is polled on; none for a read made
+    /// [`alone`](Self::alone).
+    descent: Option<Shared<'a>>,
     concept: Identity,
     finished: bool,
     checked: bool,
@@ -443,10 +457,26 @@ impl<'a, S> Nested<'a, S> {
     /// further reads roots its descent first, and hands it to them.
     pub(crate) fn within(descent: Descent<'a>, concept: Identity, rows: Pin<Box<S>>) -> Self {
         Nested {
-            descent: Descent::shared(descent.0),
+            descent: Some(Descent::shared(descent.0)),
             concept,
             finished: false,
             checked: false,
+            rows: Some(rows),
+            handed: None,
+        }
+    }
+
+    /// `rows` as a read of `concept` that no rule derives, made with no
+    /// descent: a query run by itself. Nothing its rows read is derived
+    /// inside it, and a read they make that some rule derives roots a
+    /// descent of its own, so it is polled as its rows are and starts no
+    /// descent, allocating nothing for one.
+    pub(crate) fn alone(concept: Identity, rows: Pin<Box<S>>) -> Self {
+        Nested {
+            descent: None,
+            concept,
+            finished: false,
+            checked: true,
             rows: Some(rows),
             handed: None,
         }
@@ -460,16 +490,10 @@ impl<'a, S> Nested<'a, S> {
     }
 }
 
-/// One read entered: on the descent, and taken off when this is dropped,
-/// so a poll that panics leaves the descent as it found it.
+/// One read entered on the descent (by [`State::admit`], or by the
+/// driver for a read it advances), taken off when this is dropped, so a
+/// poll that panics leaves the descent as it found it.
 struct Entered<'d, 'a>(&'d Shared<'a>);
-
-impl<'d, 'a> Entered<'d, 'a> {
-    fn enter(descent: &'d Shared<'a>, concept: &Identity) -> Self {
-        lock(descent).reads.push(Polled::deriving(concept.clone()));
-        Entered(descent)
-    }
-}
 
 impl Drop for Entered<'_, '_> {
     fn drop(&mut self) {
@@ -495,6 +519,11 @@ impl Drop for Driving<'_, '_> {
             let mut descent = lock(self.descent);
             descent.reads.clear();
             descent.base = 0;
+            // Mostly none is: a poll that answers advanced every read
+            // handed over, or was handed none.
+            if descent.waiting.is_empty() {
+                return;
+            }
             take(&mut descent.waiting)
         };
         let mut wakers: Vec<Waker> = Vec::new();
@@ -530,10 +559,10 @@ where
         }
     }
 
-    /// A row polled, the read finished where it ended or failed.
-    fn yielded(&mut self, polled: Poll<Option<Item>>) -> Poll<Option<Item>> {
+    /// A row polled, the read `finished` where it ended or failed.
+    fn yielded(finished: &mut bool, polled: Poll<Option<Item>>) -> Poll<Option<Item>> {
         if let Poll::Ready(None | Some(Err(_))) = &polled {
-            self.finished = true;
+            *finished = true;
         }
         polled
     }
@@ -541,11 +570,17 @@ where
     /// Handed to the driver to be polled from the top of its poll: its
     /// rows put where the driver reaches them and its lineage taken, the
     /// first time, and the waker it was polled with kept.
-    fn hand_over(&mut self, cx: &Context<'_>) {
-        let handed = match &self.handed {
+    fn hand_over(
+        descent: &Shared<'a>,
+        concept: &Identity,
+        rows: &mut Option<Pin<Box<S>>>,
+        handed: &mut Option<Arc<Handed<S>>>,
+        cx: &Context<'_>,
+    ) {
+        let handed = match handed {
             Some(handed) => handed,
             None => {
-                let lineage = lock(&self.descent)
+                let lineage = lock(descent)
                     .reads
                     .iter()
                     .filter(|read| !read.input)
@@ -553,18 +588,18 @@ where
                     .collect();
                 // Not `Send` where the rows are not: see `Descent::shared`.
                 #[allow(clippy::arc_with_non_send_sync)]
-                let handed = Arc::new(Handed {
-                    concept: self.concept.clone(),
+                let cell = Arc::new(Handed {
+                    concept: concept.clone(),
                     lineage,
                     state: Mutex::new(Kept {
-                        rows: self.rows.take(),
+                        rows: rows.take(),
                         ready: None,
                         waiting: false,
                         waker: None,
                         dropped: false,
                     }),
                 });
-                self.handed.insert(handed)
+                handed.insert(cell)
             }
         };
         let waited = {
@@ -577,26 +612,36 @@ where
         };
         if !waited {
             let read: Arc<dyn Advance<'a> + 'a> = handed.clone();
-            lock(&self.descent).waiting.push(read);
+            lock(descent).waiting.push(read);
         }
     }
 
-    /// Polled as the outermost read of its descent: the driver of every
-    /// read handed over.
-    fn drive(&mut self, cx: &mut Context<'_>) -> Poll<Option<Item>> {
-        let descent = &self.descent;
+    /// Polled as the outermost read of its descent, entered on it: the
+    /// driver of every read handed over. The descent is left as the
+    /// driver found it by [`Driving`] when the poll ends, so the driver
+    /// is not taken off it otherwise; a read it advances clears the
+    /// descent for its own lineage, and the driver enters again after.
+    fn drive(
+        descent: &Shared<'a>,
+        concept: &Identity,
+        rows: &mut Option<Pin<Box<S>>>,
+        handed: &Option<Arc<Handed<S>>>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Item>> {
         let _driving = Driving {
             descent,
             waker: cx.waker(),
         };
+        let mut entered = true;
         loop {
-            let polled = {
-                let _entered = Entered::enter(descent, &self.concept);
-                Self::poll_rows(&mut self.rows, &self.handed, cx)
-            };
+            if !entered {
+                lock(descent).reads.push(Polled::deriving(concept.clone()));
+            }
+            let polled = Self::poll_rows(rows, handed, cx);
             if polled.is_ready() {
                 return polled;
             }
+            entered = false;
             let mut moved = false;
             while let Some(read) = waiting(descent) {
                 let (advanced, wake) = read.advance(descent, cx);
@@ -629,8 +674,8 @@ impl<S> Drop for Nested<'_, S> {
             let kept = (state.rows.take(), state.ready.take(), state.waker.take());
             (kept, replace(&mut state.waiting, false))
         };
-        if waited {
-            lock(&self.descent)
+        if waited && let Some(descent) = &self.descent {
+            lock(descent)
                 .waiting
                 .retain(|read| !addr_eq(Arc::as_ptr(read), Arc::as_ptr(&handed)));
         }
@@ -646,36 +691,46 @@ where
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Item>> {
         // A read holds its rows through a pointer, and may itself move.
-        let this = self.get_mut();
-        if this.finished {
+        let Nested {
+            descent,
+            concept,
+            finished,
+            checked,
+            rows,
+            handed,
+        } = self.get_mut();
+        if *finished {
             return Poll::Ready(None);
         }
-        let ready = this
-            .handed
+        let ready = handed
             .as_ref()
             .and_then(|handed| lock(&handed.state).ready.take());
         if let Some(ready) = ready {
-            return this.yielded(Poll::Ready(ready));
+            return Self::yielded(finished, Poll::Ready(ready));
         }
-        let admitted = lock(&this.descent).admit(&this.concept, this.checked);
-        this.checked = true;
+        // A read made alone is polled as its rows are.
+        let Some(descent) = descent.as_ref() else {
+            return Self::yielded(finished, Self::poll_rows(rows, handed, cx));
+        };
+        let admitted = lock(descent).admit(concept, *checked);
+        *checked = true;
         let polled = match admitted {
             Admitted::Cycle(cycle) => {
-                this.finished = true;
+                *finished = true;
                 return Poll::Ready(Some(Err(reads_itself(cycle))));
             }
             Admitted::Deep => {
-                this.hand_over(cx);
+                Self::hand_over(descent, concept, rows, handed, cx);
                 return Poll::Pending;
             }
             Admitted::Inline => {
-                let _entered = Entered(&this.descent);
-                Self::poll_rows(&mut this.rows, &this.handed, cx)
+                let _entered = Entered(descent);
+                Self::poll_rows(rows, handed, cx)
             }
             // The outermost read: the driver of every read handed over.
-            Admitted::Driver => this.drive(cx),
+            Admitted::Driver => Self::drive(descent, concept, rows, handed, cx),
         };
-        this.yielded(polled)
+        Self::yielded(finished, polled)
     }
 }
 

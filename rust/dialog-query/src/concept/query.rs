@@ -741,17 +741,32 @@ impl ConceptQuery {
             // That box is the read nested in the reads polling this one:
             // the rest of the input is polled inside it, as its input,
             // and the reads its rules' bodies make are handed its descent.
-            let descent = descent.root();
+            //
+            // A read made by itself of a concept no rule derives (a read
+            // of stored claims, the commonest) is alone: nothing is
+            // derived inside it, and a read its rows make that some rule
+            // derives roots a descent of its own, so it starts none.
+            let alone = !descent.rooted()
+                && rules.installed().is_empty()
+                && rules.recursion().is_none()
+                && rules.reducing().next().is_none()
+                && rules.exact().is_none();
+            let descent = if alone { descent } else { descent.root() };
             let input = Input::within(
                 descent.clone(),
                 stream::iter([Ok(first)]).chain(selection),
             );
-            let mut unsorted = Nested::within(
+            let rows = Box::pin(reading.evaluate_unsorted(
+                rules,
+                Box::pin(input),
+                env,
+                proved,
                 descent.clone(),
-                identity,
-                Box::pin(reading.evaluate_unsorted(rules, Box::pin(input), env, proved, descent)),
-            )
-            .admitted();
+            ));
+            let mut unsorted = match alone {
+                true => Nested::alone(identity, rows),
+                false => Nested::within(descent, identity, rows).admitted(),
+            };
             if sort {
                 let mut rows: Vec<(Vec<u8>, Match)> = Vec::new();
                 let key = |row: &Match| {
