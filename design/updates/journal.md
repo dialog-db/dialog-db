@@ -882,3 +882,14 @@ a command with an explicit subject, never the subjectless premise. His
 words: "Yes that was decided because I thought writing (_ :todo/toggle
 {:todo ?todo}) is not much longer but less ambigius. I'm ok with
 compromising this though." So the subjectless premise may stay.
+
+**`command` goes, his words (same day).** Asked whether "a claim carries
+no `:in`" is decided and what `command` becomes: "Yeah we use claims,
+just assert them on a channel and most often on :channel via ! suffix".
+Supervisor's reading, to confirm: decided that a claim's declaration
+names no layer and that `command` is dropped; what milestone 1 calls a
+command is a claim, asserted on a channel, usually `:channel` through
+the `!` suffix. When this is built (before or after milestone 1) is not
+yet his answer; the supervisor recommended right after milestone 1 and
+before tonk switches, since answers do not change and an old spelling
+is refused at the check.
