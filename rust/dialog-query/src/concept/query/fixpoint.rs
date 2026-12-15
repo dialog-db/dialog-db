@@ -938,26 +938,6 @@ fn answer_complete(member: &Member, split: &SplitRule, matched: &Match) -> Optio
     })
 }
 
-/// [`collect_rule_rows`], staging every row into the table.
-async fn stage_rule_rows<'a, Env>(
-    member: &Member,
-    split: &SplitRule,
-    rest: Vec<Premise>,
-    matched: Match,
-    scope: &Environment,
-    table: &mut InMemoryAnswerTable,
-    env: &'a Env,
-    descent: &Descent<'a>,
-) -> Result<(), EvaluationError>
-where
-    Env: crate::Scope<'a>,
-{
-    for answer in collect_rule_rows(member, split, rest, matched, scope, env, descent).await? {
-        table.insert(&ProgramAnalysis::node(&member.descriptor), answer);
-    }
-    Ok(())
-}
-
 /// Run semi-naive delta rounds to convergence: per rule and per
 /// recursive occurrence, that occurrence reads the previous round's
 /// delta while its siblings read the running total.
@@ -1473,17 +1453,19 @@ where
                         if !compatible {
                             continue;
                         }
-                        stage_rule_rows(
+                        let rows = collect_rule_rows(
                             member,
                             split,
                             rest.clone(),
                             matched,
                             &scope,
-                            table,
                             env,
                             descent,
                         )
                         .await?;
+                        for answer in rows {
+                            table.insert(&ProgramAnalysis::node(&member.descriptor), answer);
+                        }
                     }
                 }
             }
@@ -1934,7 +1916,8 @@ impl Continuation {
                 let retracted = if self.deletions.is_empty() {
                     Some(())
                 } else {
-                    retract_within(root, analysis, env, &mut table, &self.deletions, descent).await?
+                    retract_within(root, analysis, env, &mut table, &self.deletions, descent)
+                        .await?
                 };
                 match retracted {
                     None => None,

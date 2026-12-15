@@ -604,9 +604,13 @@ impl ConceptQuery {
         Env: crate::Scope<'a>,
     {
         if !self.terms.has_shapes() {
-            return self
-                .conformed()
-                .evaluate_erased(Box::pin(selection), env, false, proved, descent);
+            return self.conformed().evaluate_erased(
+                Box::pin(selection),
+                env,
+                false,
+                proved,
+                descent,
+            );
         }
         // A parameter that is a map or a list of terms: the concept is
         // read with a variable standing for the whole value in its place.
@@ -928,7 +932,7 @@ impl ConceptQuery {
                 let elect = app.election(&rules);
                 let declared = declared(&app.predicate);
                 let rows = stream::iter([Ok(first)]).chain(selection);
-                for await merged in app.through(&plan, rows, env, elect, widen, declared, descent) {
+                for await merged in app.through(&plan, rows, env, Reading { elect, widen, declared }, descent) {
                     yield merged?;
                 }
                 return;
@@ -963,7 +967,7 @@ impl ConceptQuery {
             let rows = stream::iter([Ok(first)]).chain(selection);
 
             if reduced.is_empty() {
-                for await merged in app.through(&plan, rows, env, elect, widen, None, descent) {
+                for await merged in app.through(&plan, rows, env, Reading { elect, widen, declared: None }, descent) {
                     yield merged?;
                 }
             } else if widen {
@@ -981,7 +985,7 @@ impl ConceptQuery {
                     }
                     let copy = input.clone();
                     let single = stream::once(async move { Ok(copy) });
-                    for await merged in app.through(&plan, single, env, elect.clone(), false, None, descent.clone()) {
+                    for await merged in app.through(&plan, single, env, Reading { elect: elect.clone(), widen: false, declared: None }, descent.clone()) {
                         matched = true;
                         yield merged?;
                     }
@@ -1000,7 +1004,7 @@ impl ConceptQuery {
                     stream::iter(rows)
                 })
                 .try_flatten();
-                let planned = app.through(&plan, planned, env, elect, widen, None, descent);
+                let planned = app.through(&plan, planned, env, Reading { elect, widen, declared: None }, descent);
                 for await merged in stream_select!(Box::pin(joined), planned) {
                     yield merged?;
                 }
@@ -1010,25 +1014,21 @@ impl ConceptQuery {
 
     /// Evaluate `plan` once for every row of `rows`: each row is renamed
     /// into this concept's parameters in a scope nested in it, and each
-    /// result is merged back into the row it came from. A plan whose rows
-    /// a rule derives reads each value through `declared`, the type the
-    /// field declares ([`read_as`]); a plan of the stored scan alone
-    /// passes `None`, as the scan already reads through it.
+    /// result is merged back into the row it came from, as `reading`
+    /// says ([`Reading`]).
     fn through<'a, Env, M: Selection + 'a>(
         &self,
         plan: &Disjunction,
         rows: M,
         env: &'a Env,
-        elect: Option<Election>,
-        widen: bool,
-        declared: Option<Kind>,
+        reading: Reading,
         descent: Descent<'a>,
     ) -> Pin<Box<dyn Selection + 'a>>
     where
         Env: crate::Scope<'a>,
     {
         // Erased at the entry; see `evaluate`.
-        self.through_erased(plan, Box::pin(rows), env, elect, widen, declared, descent)
+        self.through_erased(plan, Box::pin(rows), env, reading, descent)
     }
 
     fn through_erased<'a, Env>(
@@ -1036,14 +1036,17 @@ impl ConceptQuery {
         plan: &Disjunction,
         rows: Pin<Box<dyn Selection + 'a>>,
         env: &'a Env,
-        elect: Option<Election>,
-        widen: bool,
-        declared: Option<Kind>,
+        reading: Reading,
         descent: Descent<'a>,
     ) -> Pin<Box<dyn Selection + 'a>>
     where
         Env: crate::Scope<'a>,
     {
+        let Reading {
+            elect,
+            widen,
+            declared,
+        } = reading;
         let key_operand = The::key_operand(ConceptDescriptor::VALUE);
         let into = self.seeds(elect.is_some());
         let back = self.terms.clone();
@@ -2035,6 +2038,20 @@ enum Picked<'a, R> {
     Answered(Pin<Box<R>>),
     /// The concept's own rules answer it: the input, as it came.
     Declined(Input<'a, Pin<Box<dyn Selection + 'a>>>),
+}
+
+/// How [`ConceptQuery::through`] reads what its plan derives.
+struct Reading {
+    /// The election among an entity's candidates, where the concept
+    /// elects one.
+    elect: Option<Election>,
+    /// Whether the read is set-widened: a row nothing matched is kept,
+    /// widened.
+    widen: bool,
+    /// The type the field declares, each value read through it
+    /// ([`read_as`]) where a rule derives the rows; `None` for a plan of
+    /// the stored scan alone, which already reads through it.
+    declared: Option<Kind>,
 }
 
 /// One value a source offers for an attribute of an entity.

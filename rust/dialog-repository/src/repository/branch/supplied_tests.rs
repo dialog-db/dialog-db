@@ -1074,7 +1074,13 @@ async fn sets_aside_a_peer_rule_holding_the_resolver<S: PeerSpace>(
     let analyze = Proposition::Resolver(Box::new(ResolverQuery::SyntaxAnalyze(
         SyntaxAnalyzeQuery::new(terms)?,
     )));
-    install_as(&branch, session, &rule, with_premise(&rule.encode(), &analyze)?).await?;
+    install_as(
+        &branch,
+        session,
+        &rule,
+        with_premise(&rule.encode(), &analyze)?,
+    )
+    .await?;
 
     let errors = rule_errors(&branch, session).await?;
     let [(entity, error)] = errors.as_slice() else {
@@ -1171,7 +1177,10 @@ async fn it_reads_stored_claims_and_no_derived_concept_through_facts() -> Result
         .await?;
     assert_eq!(
         placed(&rows, "out"),
-        vec![(Value::UnsignedInt(0), text("nothing defines String(\"hi\")"))],
+        vec![(
+            Value::UnsignedInt(0),
+            text("nothing defines String(\"hi\")")
+        )],
         "the analyzer does not see what the rule derives"
     );
     Ok(())
