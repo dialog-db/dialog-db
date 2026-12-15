@@ -752,11 +752,11 @@ where
     //   held nodes, which idempotent content-addressed puts
     //   absorb. Sound at any remote count.
     // - A block absent under OUR head is either held by
-    //   reference or one this replica minted and lost: nothing
-    //   local tells the two apart, since a block that shared a
-    //   node with the base would have been pruned as shared. So
-    //   whether the TARGET has it is asked, one existence probe
-    //   per unresolved subtree root, at any remote count; a
+    //   reference or one this replica minted and lost. The one
+    //   local sign that tells them apart is the base naming it
+    //   (see the frontier below); for the rest, whether the
+    //   TARGET has it is asked, one existence probe per
+    //   unresolved subtree root, at any remote count; a
     //   fetch-forward transfer (streamed through, never
     //   persisted locally) follows only for content the target
     //   lacks and another remote holds.
