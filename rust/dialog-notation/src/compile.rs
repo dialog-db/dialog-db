@@ -869,7 +869,10 @@ pub(crate) fn written(value: &Value) -> Syntax {
                     (key, written(&value))
                 })
                 .collect();
-            entries.sort_by_key(|(key, _)| key.to_string());
+            // A name and a type word are both said as a keyword,
+            // `{:list … :text …}`, though one is a name and the other a
+            // constant: the order is by the word, whatever it is.
+            entries.sort_by_key(|(key, _)| key.to_string().trim_start_matches(':').to_owned());
             Syntax::Map(entries)
         }
         // A set is said as one, `#{1 3}`, its members in the order it

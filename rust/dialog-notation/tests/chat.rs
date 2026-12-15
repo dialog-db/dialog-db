@@ -299,8 +299,8 @@ async fn it_answers_a_pages_messages_in_the_order_of_the_log() -> Result<()> {
     assert_eq!(
         rows(&mut notebook, "(select (?p :chat/visible* ?v))").await?,
         [
-            r#"(concept.chat page:1 visible: {:text "mango" :author "cy" :key "c"})"#,
-            r#"(concept.chat page:1 visible: {:text "zebra" :author "ada" :key "b"})"#,
+            r#"(concept.chat page:1 visible: {:author "ada" :key "b" :text "zebra"})"#,
+            r#"(concept.chat page:1 visible: {:author "cy" :key "c" :text "mango"})"#,
         ]
     );
     notebook
@@ -332,7 +332,10 @@ async fn it_creates_a_channel_once() -> Result<()> {
         [r#"(xyz.chat channel:general channel: {:head 0 :last "a" :name "general"})"#]
     );
     assert_eq!(before.1.len(), 1, "{before:?}");
-    assert!(before.1[0].contains(r#":text "created" :author chat:system"#));
+    assert!(
+        before.1[0].contains(":author chat:system") && before.1[0].contains(r#":text "created""#),
+        "{before:?}"
+    );
     notebook
         .submit(r#"(:chat/create {:channel channel:general :name "other" :position "a0"})"#)
         .await?;
@@ -851,7 +854,7 @@ async fn it_reads_a_concept_whose_member_a_comparison_bounds() -> Result<()> {
     );
     assert_eq!(
         rows(&mut notebook, "(select (?c :chat/after* ?e))").await?,
-        [r#"(concept.chat channel:general after: {:text "hello" :key "b"})"#]
+        [r#"(concept.chat channel:general after: {:key "b" :text "hello"})"#]
     );
     Ok(())
 }
