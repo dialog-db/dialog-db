@@ -31,8 +31,9 @@
 //! head points at; a write into a layer whose only claim does not read;
 //! a sync that pulled some upstreams and not others; a block held that
 //! does not verify; a rule reading a range of a tree that does not read
-//! through; a write merging a claim that reads again; and the
-//! wide property over separate stores. Each needs a remote apart from
+//! through; a retraction from a tree that does not read through; a
+//! delta pushed after a plain push; a write merging a claim that reads
+//! again; and the wide property over separate stores. Each needs a remote apart from
 //! the replica's store, or reads the remote's own holdings.
 
 use std::collections::BTreeSet;
@@ -2709,4 +2710,353 @@ async fn it_converges_across_separate_stores_that_go_offline_on_the_filesystem()
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     Ok(())
+}
+
+/// `a` holds its own claim, a tree of [`MANY`] notes, and `failing` is
+/// an env over `a`'s operator under which every block of that tree the
+/// stack does not read on its own account (opening, a plain commit) is on
+/// no store. Answers the notes and the branch and stack opened through
+/// `failing`.
+async fn own_tree_beyond<S: PeerSpace>(
+    replicas: Vec<Apart<S>>,
+) -> Result<(
+    Apart<S>,
+    Failing<Peer<S, Session>>,
+    Vec<String>,
+    crate::Branch,
+    Stack,
+)> {
+    let (a, _) = pair(replicas);
+    let (notes_of_a, expected) = many("a");
+    a.commit(notes_of_a).await?;
+    a.sync(Download::QueriedRanges).await?;
+    let own = a.stack.pointed(&notes()).expect("a points the layer");
+    let root = Blake3Hash::from(*own.tree.hash());
+
+    let recording = Failing::new(a.operator.clone());
+    let branch = a
+        .repository
+        .branch("main")
+        .open()
+        .perform(&recording)
+        .await?;
+    let stack = branch.stack().perform(&recording).await?;
+    stack
+        .transaction()
+        .assert(tagged("plain"))
+        .commit()
+        .publish()
+        .perform(&recording)
+        .await?;
+    let own_reads = recording.asked();
+    let beyond: Vec<Blake3Hash> =
+        reachable_blocks(&a.operator, a.stack.primary().of(), once(root.clone()))
+            .await?
+            .into_iter()
+            .filter(|block| *block != root && !own_reads.contains(block))
+            .collect();
+    assert!(!beyond.is_empty(), "the tree has blocks no own read makes");
+
+    let failing = Failing::new(a.operator.clone());
+    for block in &beyond {
+        failing.fault(block.clone(), Fault::Absent);
+    }
+    let branch = a.repository.branch("main").open().perform(&failing).await?;
+    let stack = branch.stack().perform(&failing).await?;
+    Ok((a, failing, expected, branch, stack))
+}
+
+/// Whether `outcome` is a refused retraction: an error that is not the
+/// signal to run the commit again, and that names the block that does
+/// not read.
+fn refused_naming_the_block<T>(outcome: &Result<T, CommitError>) -> bool {
+    matches!(
+        outcome,
+        Err(error) if !matches!(error, CommitError::Publish(PublishError::VersionMismatch { .. }))
+            && error.to_string().contains("blake3#")
+    )
+}
+
+/// `outcome`, for an assertion's message.
+fn shown<T>(outcome: &Result<T, CommitError>) -> String {
+    match outcome {
+        Ok(_) => "landed".into(),
+        Err(error) => format!("{error:?}"),
+    }
+}
+
+/// A retraction from the replica's own layer tree, where the block the
+/// retraction reads is on no store, through a `StackTransaction`, run
+/// twice: both runs fail with an error naming the block, which is not
+/// the signal to run again, and neither writes. Once the blocks read,
+/// the note is there: no retraction landed.
+///
+/// Before, the first run was refused as a commit whose layers moved
+/// under it (`VersionMismatch`) and passed the tree over, and the second
+/// landed beside the claim, a retraction from a tree that holds nothing:
+/// the note came back at the next merge.
+async fn retraction_rerun<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
+    let (mut a, failing, expected, branch, stack) = own_tree_beyond(replicas).await?;
+    let target = expected[MANY / 2].clone();
+    let head = branch.revision();
+    let mut outcomes = Vec::new();
+    for run in ["first", "second"] {
+        let outcome = stack
+            .transaction()
+            .assert(noted(&target, false))
+            .commit()
+            .publish()
+            .perform(&failing)
+            .await;
+        branch.refresh(&failing).await?;
+        outcomes.push((run, refused_naming_the_block(&outcome), shown(&outcome)));
+        assert_eq!(
+            branch.revision(),
+            head,
+            "{run}: a refused retraction writes nothing"
+        );
+    }
+    a.reopen().await?;
+    a.sync(Download::QueriedRanges).await?;
+    let read = a.read().await?;
+    for (run, refused, shown) in outcomes {
+        assert!(refused, "{run} run: {shown}");
+    }
+    assert_eq!(read, expected, "no retraction landed");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_refuses_a_retraction_it_cannot_read_through_on_every_run() -> Result<()> {
+    let seed = Seed::new(3103);
+    let _entropy = seed.entropy();
+    retraction_rerun(apart(&seed, volatile_peers(&seed, 2).await).await?).await
+}
+
+#[dialog_common::test]
+async fn it_refuses_a_retraction_it_cannot_read_through_on_every_run_on_the_filesystem()
+-> Result<()> {
+    let seed = Seed::new(3104);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    retraction_rerun(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?).await
+}
+
+/// The retraction of [`retraction_rerun`] through an `Invocation`
+/// (`Stack::assert`), which runs a commit again by itself when its
+/// layers moved under it: it fails, naming the block, and writes
+/// nothing. Once the blocks read, the note is there.
+///
+/// Before, the invocation ran the commit again by itself and the second
+/// run landed the retraction beside the claim, where it had no effect.
+async fn invocation_retraction<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
+    let (mut a, failing, expected, branch, stack) = own_tree_beyond(replicas).await?;
+    let target = expected[MANY / 2].clone();
+    let head = branch.revision();
+    let outcome = stack.assert(noted(&target, false)).perform(&failing).await;
+    branch.refresh(&failing).await?;
+    let moved = branch.revision() != head;
+    a.reopen().await?;
+    a.sync(Download::QueriedRanges).await?;
+    let healed = a.read().await?;
+    assert!(refused_naming_the_block(&outcome), "{}", shown(&outcome));
+    assert!(!moved, "a refused retraction writes nothing");
+    assert_eq!(healed, expected);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_refuses_a_retraction_it_cannot_read_through_in_an_invocation() -> Result<()> {
+    let seed = Seed::new(3105);
+    let _entropy = seed.entropy();
+    invocation_retraction(apart(&seed, volatile_peers(&seed, 2).await).await?).await
+}
+
+#[dialog_common::test]
+async fn it_refuses_a_retraction_it_cannot_read_through_in_an_invocation_on_the_filesystem()
+-> Result<()> {
+    let seed = Seed::new(3106);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    invocation_retraction(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?)
+        .await
+}
+
+/// A commit that asserts one note and retracts another, from the tree
+/// of [`retraction_rerun`], run twice: it fails every time, naming the
+/// block, and writes nothing. No run lands the assertion without its
+/// retraction.
+///
+/// Before, the second run landed both beside the claim: the assertion
+/// took effect and the retraction did not.
+async fn mixed_rerun<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
+    let (mut a, failing, expected, branch, stack) = own_tree_beyond(replicas).await?;
+    let target = expected[MANY / 2].clone();
+    let head = branch.revision();
+    let mut outcomes = Vec::new();
+    for run in ["first", "second"] {
+        let mut changes = noted("z-mixed", true);
+        changes.merge(noted(&target, false));
+        let outcome = stack
+            .transaction()
+            .assert(changes)
+            .commit()
+            .publish()
+            .perform(&failing)
+            .await;
+        branch.refresh(&failing).await?;
+        outcomes.push((
+            run,
+            refused_naming_the_block(&outcome),
+            shown(&outcome),
+            branch.revision() != head,
+        ));
+    }
+    a.reopen().await?;
+    a.sync(Download::QueriedRanges).await?;
+    let healed = a.read().await?;
+    for (run, refused, shown, moved) in outcomes {
+        assert!(refused, "{run} run: {shown}");
+        assert!(!moved, "{run} run wrote");
+    }
+    assert_eq!(healed, expected);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_never_lands_a_mixed_commit_without_its_retraction() -> Result<()> {
+    let seed = Seed::new(3107);
+    let _entropy = seed.entropy();
+    mixed_rerun(apart(&seed, volatile_peers(&seed, 2).await).await?).await
+}
+
+#[dialog_common::test]
+async fn it_never_lands_a_mixed_commit_without_its_retraction_on_the_filesystem() -> Result<()> {
+    let seed = Seed::new(3108);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    mixed_rerun(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?).await
+}
+
+/// `b` publishes a head whose layer tree's root is upstream and some
+/// blocks under it are on no remote (as in [`unread_through`]); `a`
+/// syncs with each download mode, on replicas of its own per mode, and
+/// then commits into the primary and into the layer. Every sync and
+/// commit lands, `a` reads its own note, and `b`'s claim is reported.
+async fn hole_in_a_mode<S: PeerSpace>(replicas: Vec<Apart<S>>, mode: Download) -> Result<()> {
+    let (a, b) = pair(replicas);
+    let described = format!("{mode:?}");
+    a.write("a1").await?;
+    a.sync(Download::QueriedRanges).await?;
+    b.sync(Download::QueriedRanges).await?;
+    let (notes_of_b, _) = many("b");
+    b.commit(notes_of_b).await?;
+    b.bare_push().await?;
+    b.write("z-last").await?;
+    b.sync(Download::QueriedRanges).await?;
+    let theirs = b.stack.pointed(&notes()).expect("b points the layer");
+    let root = Blake3Hash::from(*theirs.tree.hash());
+    let mut absent = 0;
+    for block in reachable_blocks(&b.operator, b.stack.primary().of(), once(root)).await? {
+        if !a.upstream_holds(&block).await? {
+            absent += 1;
+        }
+    }
+    assert!(absent > 0, "blocks under the root are on no remote");
+    for turn in ["pulling the claim", "pulling nothing"] {
+        a.stack
+            .sync(mode.clone())
+            .perform(&a.operator)
+            .await
+            .map_err(|error| anyhow!("a syncs with {described}, {turn}: {error}"))?;
+        assert_eq!(a.read().await?, ids(&["a1"]), "{described}, {turn}");
+        assert!(!a.reports().is_empty(), "{described}, {turn}: reported");
+    }
+    a.commit(tagged("plain"))
+        .await
+        .map_err(|error| anyhow!("{described}: {error}"))?;
+    a.write("a2")
+        .await
+        .map_err(|error| anyhow!("{described}: {error}"))?;
+    assert_eq!(a.read().await?, ids(&["a1", "a2"]), "{described}");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_syncs_past_an_interior_hole_in_every_download_mode() -> Result<()> {
+    for (index, mode) in modes().into_iter().enumerate() {
+        let seed = Seed::new(3110 + index as u64);
+        let _entropy = seed.entropy();
+        hole_in_a_mode(apart(&seed, volatile_peers(&seed, 2).await).await?, mode).await?;
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_syncs_past_an_interior_hole_in_every_download_mode_on_the_filesystem() -> Result<()> {
+    for (index, mode) in modes().into_iter().enumerate() {
+        let seed = Seed::new(3120 + index as u64);
+        let _entropy = seed.entropy();
+        let root = tempfile::tempdir()?;
+        hole_in_a_mode(
+            apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?,
+            mode,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// `b` commits many notes and pushes its primary alone (a plain push),
+/// then writes once more and syncs, whose push uploads the new layer
+/// tree as a delta against the tree the plain push published. Every
+/// block of the tree `b` now points at is upstream, and `a` syncs to
+/// every note with nothing reported.
+///
+/// Before, the plain push did not carry the layer tree, and the delta
+/// skipped the subtrees the two trees share, which the remote never got:
+/// blocks under the root were on no remote (seed 62079 of the wide
+/// property).
+async fn plain_push_then_delta<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
+    let (a, b) = pair(replicas);
+    a.write("a1").await?;
+    a.sync(Download::QueriedRanges).await?;
+    b.sync(Download::QueriedRanges).await?;
+    let (notes_of_b, mut expected) = many("b");
+    b.commit(notes_of_b).await?;
+    b.push().await?;
+    b.write("z-last").await?;
+    b.sync(Download::QueriedRanges).await?;
+    let pointed = b.stack.pointed(&notes()).expect("b points the layer");
+    let root = Blake3Hash::from(*pointed.tree.hash());
+    let blocks = reachable_blocks(&b.operator, b.stack.primary().of(), once(root)).await?;
+    let mut absent = Vec::new();
+    for block in &blocks {
+        if !b.upstream_holds(block).await? {
+            absent.push(block.clone());
+        }
+    }
+    assert!(absent.is_empty(), "{absent:?}");
+    a.sync(Download::QueriedRanges).await?;
+    assert_eq!(a.reports(), Vec::<String>::new());
+    expected.extend(ids(&["a1", "z-last"]));
+    expected.sort();
+    assert_eq!(a.read().await?, expected);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_leaves_no_hole_for_the_next_delta_after_a_plain_push() -> Result<()> {
+    let seed = Seed::new(3130);
+    let _entropy = seed.entropy();
+    plain_push_then_delta(apart(&seed, volatile_peers(&seed, 2).await).await?).await
+}
+
+#[dialog_common::test]
+async fn it_leaves_no_hole_for_the_next_delta_after_a_plain_push_on_the_filesystem() -> Result<()> {
+    let seed = Seed::new(3131);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    plain_push_then_delta(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?)
+        .await
 }
