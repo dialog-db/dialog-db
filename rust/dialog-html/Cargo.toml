@@ -45,6 +45,7 @@ wasm-bindgen-futures = { workspace = true }
 web-sys = { workspace = true, features = ["Document", "DomRect", "DragEvent", "DragEventInit", "Element", "HtmlElement", "HtmlInputElement", "HtmlSelectElement", "HtmlStyleElement", "HtmlHeadElement", "HtmlTextAreaElement", "Node", "NodeList", "Selection", "Window"] }
 
 [lints.rust]
+unsafe_code = "forbid"
 # `dialog_common::test` asks whether its caller runs web integration
 # tests. This crate has none.
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("web-integration-tests"))'] }
