@@ -100,3 +100,9 @@ the baseline, or the gate-change-approved label) is still the maintainer's to sa
 
 The independent review of cbd2390a5..fb90067ba was READY. Its probes are committed as 2441f0b33. Filed: #1047
 (a deep chain's first read grows faster than the square of its depth).
+
+The maintainer was asked whether the supervisor should re-record the two rows' baseline in keyed read's
+pull request or whether they would add gate-change-approved. They answered, verbatim: "Accept and record".
+
+Supervisor's reading, to be confirmed before acting: approval to re-record the Perf baseline for rule-point
+and rule-recursive only, in keyed read's pull request, with the before and after numbers in its body.

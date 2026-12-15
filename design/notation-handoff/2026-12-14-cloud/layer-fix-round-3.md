@@ -158,3 +158,16 @@ reconciled. If we never read form layer we don't even need to pull those blocks 
 Open: whether "pull should fail" means the whole pull, or only the reconciliation of that layer. The
 supervisor asked, because a whole pull failing on a claim to a tree no store holds would stop the replica
 receiving anything from that remote ("data never breaks a working system").
+
+Clarification asked (2026-12-15): (i) the whole pull fails, or (ii) the pull brings everything else and only
+that layer's reconciliation fails: the layer is set aside and reported until its blocks can be fetched, and
+a write needing them fails, as ruled for retractions. Push carries only trees this replica holds and
+publishes its head without a tree it never fetched (option B). The supervisor recommended (ii) with B.
+
+The maintainer, verbatim: "Accept and record"
+
+Supervisor's reading: (ii) with B is accepted. Round 4's `PushError::Uncarried` (option A) is replaced:
+- A push publishes the head, carries every layer tree this replica holds, and reports a claim whose tree it
+  does not hold as not carried.
+- A pull never fails because of such a claim. The layer is set aside and reported.
+- A write that needs the unheld blocks fails.
