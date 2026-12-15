@@ -3741,3 +3741,126 @@ async fn it_keeps_its_own_note_past_a_claim_whose_rule_triggers_do_not_read_on_t
     triggers_unread_at_sync(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?)
         .await
 }
+/// The merge a sync builds on a replica's own revision, `ours`, does not
+/// read through `ours`, and the rival it merges in names no block of
+/// it: the sync sets `ours` aside and lands the rival, where it laid the
+/// missing block to the rival.
+///
+/// `c` writes into the layer and syncs, and `d` writes and syncs, so
+/// `d`'s claim, merged with `c`'s, is the one rival. `a`, which never
+/// synced, writes [`MANY`] notes into the layer. `a` syncs through a
+/// store under which every block of its tree is on no store except the
+/// ones it reads as it opens and as it reads the history of its tree:
+/// the merge is built on `ours`, the side holding `a`'s own latest
+/// revision, and reads into it. The sync lands, the layer points at the
+/// rival, `ours` stands beside it, and the layer reads `c`'s and `d`'s
+/// notes. Once `a` reads its blocks again, every replica reads every
+/// note, at one claim.
+///
+/// Before, the merge laid the block to the rival, set the rival aside
+/// and kept `ours`.
+async fn own_merge_unread<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
+    let mut drain = replicas.into_iter();
+    let (mut a, c, d) = (
+        drain.next().unwrap(),
+        drain.next().unwrap(),
+        drain.next().unwrap(),
+    );
+    c.write("c1").await?;
+    c.sync(Download::QueriedRanges).await?;
+    d.write("d1").await?;
+    d.sync(Download::QueriedRanges).await?;
+    let (notes_of_a, mut expected) = many("a");
+    a.commit(notes_of_a).await?;
+    let ours = a.stack.pointed(&notes()).expect("a points the layer");
+
+    let root = Blake3Hash::from(*ours.tree.hash());
+    let recording = Failing::new(a.operator.clone());
+    let branch = a
+        .repository
+        .branch("main")
+        .open()
+        .perform(&recording)
+        .await?;
+    branch.stack().perform(&recording).await?;
+    context_of(
+        &ours,
+        &ContextCache::with_capacity(64),
+        &Subject::from(a.stack.primary().of().clone()),
+        crate::erased(&recording),
+    )
+    .await?;
+    let read_here = recording.asked();
+    let beyond: Vec<Blake3Hash> =
+        reachable_blocks(&a.operator, a.stack.primary().of(), once(root.clone()))
+            .await?
+            .into_iter()
+            .filter(|block| *block != root && !read_here.contains(block))
+            .collect();
+    assert!(
+        !beyond.is_empty(),
+        "the tree has blocks the open does not read"
+    );
+    let failing = Failing::new(a.operator.clone());
+    for block in &beyond {
+        failing.fault(block.clone(), Fault::Absent);
+    }
+    let branch = a.repository.branch("main").open().perform(&failing).await?;
+    let stack = branch.stack().perform(&failing).await?;
+    stack
+        .sync(Download::QueriedRanges)
+        .perform(&failing)
+        .await
+        .map_err(|error| anyhow!("a syncs: {error}"))?;
+    assert!(failing.failed() > 0, "the merge read into `ours`");
+    branch.refresh(&failing).await?;
+    let head = branch.revision().expect("a head");
+    let claims = pointed(
+        &branch.archive(),
+        &head.tree,
+        &notes(),
+        crate::erased(&failing),
+    )
+    .await?;
+    assert!(
+        claims.iter().any(|claim| claim.tree == ours.tree),
+        "`ours` stands beside the rival: {claims:?}"
+    );
+    assert_ne!(
+        stack.pointed(&notes()).map(|revision| revision.tree),
+        Some(ours.tree.clone()),
+        "the layer points at the rival, not at `ours`"
+    );
+    let read = read(&stack, &a.operator).await?;
+    assert!(
+        read.contains(&"c1".to_string()) && read.contains(&"d1".to_string()),
+        "{read:?}"
+    );
+
+    a.reopen().await?;
+    let mut replicas = vec![a, c, d];
+    quiesce(&replicas).await?;
+    expected.extend(ids(&["c1", "d1"]));
+    expected.sort();
+    let failures = unsettled(&mut replicas, &expected).await?;
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_sets_aside_its_own_revision_whose_merge_does_not_read_through() -> Result<()> {
+    let seed = Seed::new(3157);
+    let _entropy = seed.entropy();
+    own_merge_unread(apart(&seed, volatile_peers(&seed, 3).await).await?).await
+}
+
+#[dialog_common::test]
+async fn it_sets_aside_its_own_revision_whose_merge_does_not_read_through_on_the_filesystem()
+-> Result<()> {
+    let seed = Seed::new(3158);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    own_merge_unread(apart(&seed, filesystem_peers(&seed, 3, root.path()).await?).await?).await
+}
+
+mod review_probes;
