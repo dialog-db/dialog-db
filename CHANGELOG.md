@@ -27,8 +27,10 @@ above it and published a head that no replica could download. A push
 now asks the target about each subtree root it could not enter, and
 about each blob and spilled value it does not hold, whatever the number
 of remotes, unless the sync base names the root. Content that no store
-holds fails the push with `PushError::Unheld`, before the head is
-published and before any node is uploaded.
+holds fails the push with `PushError::Unheld` before the head is
+published. Any node it uploaded before finding the hole, which can
+happen with two remotes, has everything below it on the remote, so the
+remote never holds a node above a hole.
 
 What this changes for you:
 
