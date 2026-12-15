@@ -14,6 +14,24 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: "no rule reads this command" is said only where it is known; a refusal says what was written; a printed record orders its keys by name
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-handoff/track-legacy-spellings.md` (review items R9 to R11).
+
+The warning on a send no rule reads fired for no send of the agreed spelling, since a send writes through `claim/one`. It is said now, and only where the notation can know it. Refusals of a relation's name, of a forged handler and of an unlisted write say the part as its author wrote it. A select's answer prints a record's keys in the order of their words.
+
+What this changes for you:
+
+- A send, the fact of an invocation its relation and payload derive, of a command no rule reads warns "no rule reads this command" at the send (`diagnostic::UNREAD`). It is judged against the rules kept through the analyzer, a retracted one no longer counted, and, on `apply`, against the rules the branch holds, so a fresh analyzer over a branch that already holds the reading rule says nothing. A channel fact a rule writes of a subject it names (a receipt) is no send, and a command a view's handler sends is never said unread: a page posts it and its host may serve it.
+- `Diagnostic` has a new field, `unread: Option<String>`, the attribute of the unread command, and a constructor `Diagnostic::unread`. Code building a `Diagnostic` by its fields adds `unread: None`.
+- `Diagnostic::place` places a path into a part a rule about syntax made, which nothing written is, at the nearest part of it that is written: a command whose attribute is refused, `(command (:t/go! {:page entity}) :xyz.t/Go)`, is `Error::InvalidRelation` at `:xyz.t/Go`, where it had no span.
+- A claim whose attribute is `:xyz.t/9name` or `:xyz.t/café` is `Error::InvalidRelation` with Dialog-DB's reason, where it was `Error::Refused` from the reader. So is a concept whose inferred relation Dialog-DB refuses, `:todo/Card`.
+- `Error::Forged` says the handler as the record its markup holds, `{:in :memory :claim :one …}`, where it said the primitive write, `(:memory claim/one …)`. `Error::Unlisted`'s `write` is the form its author wrote, where a send's said `(?invocation :k/set! …)`.
+- A printed record's keys are in the order of their words, `{:list list:home :state :open :text "Buy milk"}`. A key that is a type word (`text`, `entity`) printed first, `{:text "Buy milk" :list list:home :state :open}`.
+- A concept's declaration gives a field a read may find missing, `(?t :t/due (option ?d))`, as a line whose `is` is `?d`, `optional` true, named by its head field (`due`). Its `is` was `(option ?d)` and it was named by no field.
+
+Why: what is accepted runs and what is said is true (`.claude/rules/design-principles.md`); a warning that fires falsely, or never, says nothing an author can act on.
+
 ### A rule about syntax concludes several `(syntax …)` for several forms; `(all …)` is no form
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (calls table, 2026-12-13, maintainer, "A rule about syntax that stands for several forms").
@@ -49,7 +67,6 @@ What this changes for you:
 - A `deduce` concluding a command, `(deduce (?t :todo/add! {…}) (?t :todo/list ?l))`, through the command's claim or another, is refused, `Error::Concluded` (new); it was accepted and held the command for as long as its premise.
 - An `induce` writing into a listed type, `(claim (:k/lvl [:low :mid :high]) …)`, a variable its premises read only as a wider type, an `entity` field of a command, is refused, `Error::Unlisted`; it was installed and stored the unlisted case a command carried. Read the variable through a claim of the listing.
 - A retraction of a value the claim's type does not hold, `(retract (x:1 :k/lvl :huge))`, is taken: what is stored is taken back whatever the claim says. It was refused, "`:huge` is no [:low :mid :high]". That refusal now puts the value in backticks.
-- A send of a command no rule installed so far reads warns "no rule reads this command" at the send, as the older spelling did.
 - `Relations::fitting` takes a fourth argument, whether the use retracts.
 
 Why: what is accepted runs, and data never breaks a working system (`.claude/rules/design-principles.md`).
