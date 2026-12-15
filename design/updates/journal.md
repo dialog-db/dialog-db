@@ -844,3 +844,41 @@ multiple is required." On the type becoming part of the attribute, so
 that two types are no conflict and the "unlike" set-aside goes away: "I
 like that". All of today's decisions were relayed to thread
 thr_efgcrzvpyg.
+
+## 2026-12-15, Directing: an unmarked read covers every layer; `!` is the channel; a claim carries no `:in`
+
+Recorded by the milestone 1 supervisor (cloud session), from the
+maintainer's answers in that session. His words are quoted verbatim;
+everything else is marked as the supervisor's reading, to confirm.
+
+**Unmarked reads, revised by him** (this revises "Settled by him, same
+day" of 2026-12-14, where an unmarked read defaulted to memory): "we
+actually may have to do that unmarked read should read from all layers
+and unmarked write maybe writes into :memory by default That said !
+marked reads should imply reading from :channel and note accept :in".
+Supervisor's reading, to confirm: an unmarked read covers every layer of
+the stack, as milestone 1 does today; an unmarked write goes to
+`:memory`, as today; `!` reads and writes `:channel` and takes no `:in`.
+
+**What is allowed, his examples.** "we should allow `(assert (?todo
+:todo/status :done) :in :session)` and should allow `(assert
+(:todo/toggle {:todo ?todo}) :in channel:outbox)` what we should not
+allow is `(assert (:todo/toggle! {:todo ?todo}) :in channel:outbox)`
+because `(assert (:todo/toggle! {:todo ?todo}))` is shortcut for
+`(assert (:todo/toggle {:todo ?todo}) :in :channel)`".
+
+**Concepts and claims, his words.** "Concepts are defined as `(concept
+(?todo :todo/model { :title ?title :status ?status }) ...)` so we don't
+have where :todo/model goes and claims no longer carry `:in` hence it
+all aligns no ?" Supervisor's reading, to confirm: a claim's declaration
+no longer names a layer (the proposal of 2026-12-14, "take the layer out
+of a claim's declaration", now stated by him as the model); where a fact
+goes is said by the write (`:in`, `!`, or the `:memory` default), never
+by its declaration. Not yet said by him: what `command` becomes once a
+claim carries no layer.
+
+**The subjectless premise.** Milestone 1's contract said a rule receives
+a command with an explicit subject, never the subjectless premise. His
+words: "Yes that was decided because I thought writing (_ :todo/toggle
+{:todo ?todo}) is not much longer but less ambigius. I'm ok with
+compromising this though." So the subjectless premise may stay.
