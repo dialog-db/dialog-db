@@ -15,6 +15,7 @@ use dialog_effects::storage::StorageError;
 use dialog_query::error::FieldTypeError;
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_storage::DialogStorageError;
+use std::fmt;
 use std::io;
 use thiserror::Error;
 
@@ -989,8 +990,8 @@ pub enum Unheld {
     SpilledValue(Blake3Hash),
 }
 
-impl std::fmt::Display for Unheld {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Unheld {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Unheld::Node(hash) => write!(f, "tree node {hash}"),
             Unheld::Blob(hash) => write!(f, "blob {hash}"),

@@ -23,6 +23,10 @@ use dialog_credentials::SignerCredential;
 #[cfg(feature = "web-integration-tests")]
 use dialog_effects::archive::prelude::{CatalogExt as _, GetBlockExt as _};
 use dialog_varsig::Did;
+#[cfg(not(target_arch = "wasm32"))]
+use std::fs;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::PathBuf;
 
 /// Where a writer keeps its blocks, and how a test loses some of them.
 trait Losing {
@@ -69,16 +73,16 @@ impl Losing for Storage<VolatileSpace> {
 /// block is the file `archive/index/<digest>` of its space, a blob the
 /// file `blob/<digest>`.
 #[cfg(not(target_arch = "wasm32"))]
-struct OnDisk(std::path::PathBuf);
+struct OnDisk(PathBuf);
 
 #[cfg(not(target_arch = "wasm32"))]
 impl OnDisk {
     /// Every file under the root whose directory is named `directory`.
-    fn files(&self, directory: &str) -> Vec<std::path::PathBuf> {
+    fn files(&self, directory: &str) -> Vec<PathBuf> {
         let mut found = Vec::new();
         let mut pending = vec![self.0.clone()];
         while let Some(dir) = pending.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
+            let Ok(entries) = fs::read_dir(&dir) else {
                 continue;
             };
             for entry in entries.flatten() {
@@ -98,7 +102,7 @@ impl OnDisk {
         for path in self.files(directory) {
             let named = path.file_name().and_then(|name| name.to_str());
             if named.is_some_and(|name| digests.contains(name)) {
-                std::fs::remove_file(&path).expect("a lost file is removed");
+                fs::remove_file(&path).expect("a lost file is removed");
                 lost += 1;
             }
         }
@@ -473,11 +477,12 @@ async fn in_memory(s3: &S3Address, seed: u64, lost: Lost, published: bool) -> Re
 #[cfg(not(target_arch = "wasm32"))]
 async fn on_disk(s3: &S3Address, seed: u64, lost: Lost, published: bool) -> Result<()> {
     use dialog_effects::storage::Directory;
+    use dialog_peer::helpers::test_owned;
     use dialog_storage::provider::storage::NativeSpace;
     let seed = Seed::new(seed);
     let _entropy = seed.entropy();
     let root = tempfile::tempdir()?;
-    let storage = dialog_peer::helpers::test_owned(Storage::<NativeSpace>::default()).await;
+    let storage = test_owned(Storage::<NativeSpace>::default()).await;
     let location = Location::new(
         Directory::At(root.path().to_string_lossy().into_owned()),
         seed.name("lost-writer"),
