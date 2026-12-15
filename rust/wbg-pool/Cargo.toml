@@ -38,3 +38,6 @@ tokio-tungstenite = { workspace = true }
 ureq = { workspace = true }
 wasm-bindgen-cli-support = { workspace = true }
 wasmparser = { workspace = true }
+
+[lints.rust]
+unsafe_code = "deny"
