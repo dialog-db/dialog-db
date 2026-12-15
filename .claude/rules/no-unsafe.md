@@ -25,10 +25,10 @@ own.
 
 ## Keeping it out
 
-- The compiler enforces it. Every crate under `rust/` sets
-  `unsafe_code = "forbid"` under `[lints.rust]` in its `Cargo.toml`, which
-  covers its library, binaries, tests, examples and benches. A new crate
-  starts with it. Never remove it or weaken it to `deny` or `allow`.
+- The compiler enforces it. Every crate under `rust/` with no `unsafe`
+  sets `unsafe_code = "forbid"` under `[lints.rust]` in its `Cargo.toml`,
+  which covers its library, binaries, tests, examples and benches. A new
+  crate starts with it. Never remove it or weaken it to `deny` or `allow`.
 - The eight crates that held `unsafe` before this rule (`dialog-chronicle`,
   `dialog-search-tree`, `dialog-common`, `dialog-storage`, `dialog-corpus`,
   `dialog-baseline`, `dialog-perf`, `wbg-pool`) are at `deny`, and each old
