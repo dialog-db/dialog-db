@@ -84,6 +84,8 @@ pub fn measured<F: FnOnce()>(phase: F) {
 #[doc(hidden)]
 #[unsafe(no_mangle)]
 #[inline(never)]
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 pub extern "C" fn dialog_perf_measured(phase: *mut c_void) {
     // SAFETY: `measured` is the only caller and passes a pointer to a
     // `&mut dyn FnMut()` that lives on its stack frame for this call.

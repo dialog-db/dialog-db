@@ -108,6 +108,8 @@ mod unix {
 
     use super::Kind;
 
+    // Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+    #[allow(unsafe_code)]
     pub(super) fn set(file: &File, byte: u64, kind: Kind, wait: bool) -> io::Result<bool> {
         // SAFETY: a zeroed `flock` is a valid value of the C struct, whose
         // fields are then set; `fcntl` reads it and writes nothing else.
@@ -161,6 +163,8 @@ mod windows {
     };
     use windows_sys::Win32::System::IO::OVERLAPPED;
 
+    // Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+    #[allow(unsafe_code)]
     fn at(byte: u64) -> OVERLAPPED {
         // SAFETY: a zeroed OVERLAPPED is valid; only the offset is set.
         let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
@@ -169,6 +173,8 @@ mod windows {
         overlapped
     }
 
+    // Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+    #[allow(unsafe_code)]
     pub(super) fn lock(file: &File, byte: u64, exclusive: bool, wait: bool) -> io::Result<bool> {
         let mut flags = 0;
         if exclusive {
@@ -201,6 +207,8 @@ mod windows {
         }
     }
 
+    // Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+    #[allow(unsafe_code)]
     pub(super) fn unlock(file: &File, byte: u64) -> io::Result<()> {
         let mut overlapped = at(byte);
         // SAFETY: as for `lock`.

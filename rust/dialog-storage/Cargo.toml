@@ -143,5 +143,6 @@ getrandom = { workspace = true, features = ["js"] }
 wasm-bindgen-test = { workspace = true }
 
 [lints.rust]
+unsafe_code = "deny"
 # This cfg is used by the dialog_common::test proc macro for wasm inner tests
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(dialog_test_wasm_integration)"] }

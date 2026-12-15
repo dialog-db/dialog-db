@@ -691,6 +691,8 @@ impl Piece {
     }
 
     /// The piece as text. Only for a piece made by [`Piece::text`].
+    // Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+    #[allow(unsafe_code)]
     fn read<'a>(&'a self, key: &'a [u8]) -> &'a str {
         // SAFETY: a text piece holds, or spans, bytes validated as UTF-8
         // when the row was checked, and a row's key bytes never change
