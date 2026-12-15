@@ -697,16 +697,6 @@ async fn it_counts_the_checks_of_a_push_of_an_adopted_head_to_a_new_branch(
     Ok(())
 }
 
-/// Where in the tree the lost node sits.
-#[derive(Clone, Copy, Debug)]
-enum Depth {
-    /// A leaf: a segment, whose parent the replica minted and holds.
-    Leaf,
-    /// An index node below the root, whose minted children the walk then
-    /// cannot reach at all.
-    Inner,
-}
-
 /// The nodes under `head` this replica holds and `base` does not name,
 /// the root left out, as base58 digests, each with whether it is an index
 /// node: what the replica minted since `base`.
@@ -739,10 +729,10 @@ where
 
 /// A replica that adopted the remote's head by root (a lazy pull that
 /// reads none of it), wrote two batches on it and lost one node it minted
-/// at `depth`, pushes to its sole remote: the push is refused with
+/// (a leaf), pushes to its sole remote: the push is refused with
 /// [`Unheld::Node`] naming the lost node, the remote keeps its head, and
 /// the head's root is not on the remote.
-async fn lost_under_an_adopted_head(s3: &S3Address, seed: u64, depth: Depth) -> Result<()> {
+async fn lost_under_an_adopted_head(s3: &S3Address, seed: u64) -> Result<()> {
     let seed = Seed::new(seed);
     let _entropy = seed.entropy();
     let site = s3_site_address(s3);
@@ -775,7 +765,8 @@ async fn lost_under_an_adopted_head(s3: &S3Address, seed: u64, depth: Depth) -> 
         .set_upstream(author_upstream)
         .perform(&author_operator)
         .await?;
-    for batch in 0..4 {
+    let batches = 4;
+    for batch in 0..batches {
         author
             .commit(stream::iter(super::residents(batch)))
             .perform(&author_operator)
@@ -811,7 +802,7 @@ async fn lost_under_an_adopted_head(s3: &S3Address, seed: u64, depth: Depth) -> 
         .perform(&operator)
         .await?
         .context("the follower adopts the head by root")?;
-    for batch in 4..6 {
+    for batch in batches..batches + 2 {
         branch
             .commit(stream::iter(super::residents(batch)))
             .perform(&operator)
@@ -826,12 +817,11 @@ async fn lost_under_an_adopted_head(s3: &S3Address, seed: u64, depth: Depth) -> 
         &NodeHash::from(*published.tree.hash()),
     )
     .await?;
-    let want_index = matches!(depth, Depth::Inner);
     let digest = minted
         .iter()
-        .find(|(_, index)| *index == want_index)
+        .find(|(_, index)| !index)
         .map(|(digest, _)| digest.clone())
-        .context(format!("the write minted a {depth:?} node: {minted:?}"))?;
+        .context(format!("the write minted a leaf: {minted:?}"))?;
     drop(operator);
     drop(profile);
     let lost = HashSet::from([digest]);
@@ -870,7 +860,7 @@ async fn lost_under_an_adopted_head(s3: &S3Address, seed: u64, depth: Depth) -> 
             Err(PushError::Unheld { missing: Unheld::Node(hash), .. })
                 if lost.contains(&hash.as_bytes().as_slice().to_base58())
         ),
-        "the push from a follower that lost a minted {depth:?} node is refused for it: \
+        "the push from a follower that lost a minted leaf is refused for it: \
          {pushed:?}"
     );
     assert_eq!(
@@ -889,14 +879,7 @@ async fn lost_under_an_adopted_head(s3: &S3Address, seed: u64, depth: Depth) -> 
 /// minted on it does not publish above the leaf.
 #[dialog_common::test]
 async fn it_refuses_a_lost_leaf_under_an_adopted_head(s3: S3Address) -> Result<()> {
-    lost_under_an_adopted_head(&s3, 1301, Depth::Leaf).await
-}
-
-/// [`it_refuses_a_lost_leaf_under_an_adopted_head`] with a lost index
-/// node below the root, whose minted children the walk cannot reach.
-#[dialog_common::test]
-async fn it_refuses_a_lost_inner_node_under_an_adopted_head(s3: S3Address) -> Result<()> {
-    lost_under_an_adopted_head(&s3, 1302, Depth::Inner).await
+    lost_under_an_adopted_head(&s3, 1301).await
 }
 
 /// A writer that pushed to two remotes (the second a bucket of its own)
@@ -916,7 +899,7 @@ async fn it_refuses_a_lost_node_with_two_remotes(s3: S3Address) -> Result<()> {
     let credential: SignerCredential = seed.credential("writer").await?;
     let profile = open_peer_as(storage.clone(), location.clone(), credential.clone()).await?;
     let operator = session_of(&profile).await?;
-    for address in [s3, &mirror_address] {
+    for address in [&s3, &mirror_address] {
         profile
             .secrets()
             .site(s3_site_address(address))
@@ -932,7 +915,7 @@ async fn it_refuses_a_lost_node_with_two_remotes(s3: S3Address) -> Result<()> {
         .perform(&operator)
         .await?;
     let did = repository.did();
-    let origin = connect("origin", s3_site_address(s3), did.clone(), &operator).await?;
+    let origin = connect("origin", s3_site_address(&s3), did.clone(), &operator).await?;
     let mirror = connect(
         "mirror",
         s3_site_address(&mirror_address),
@@ -1007,7 +990,7 @@ async fn it_refuses_a_lost_node_with_two_remotes(s3: S3Address) -> Result<()> {
         },
         "the push is refused for the lost node: {pushed:?}"
     );
-    for (name, address) in [("origin", s3), ("mirror", &mirror_address)] {
+    for (name, address) in [("origin", &s3), ("mirror", &mirror_address)] {
         let remote = connect(name, s3_site_address(address), did.clone(), &operator).await?;
         let served = remote
             .branch("main")

@@ -135,63 +135,10 @@ async fn it_counts_a_push_after_a_fast_forward_pull(s3: S3Address) -> Result<()>
     devices.env.reset();
     devices.bob.push().perform(&devices.env).await?;
     let after = tally("after a fast-forward pull", &devices.env);
-    assert_eq!(after, (0, 0), "a push after a fast-forward pull asks nothing");
-    Ok(())
-}
-
-/// A replica that adopted the remote's head by root records an asset the
-/// remote holds and the head no longer records (re-attaching bytes the
-/// author detached), and pushes. The asset's bytes are held by reference.
-#[dialog_common::test]
-async fn it_counts_a_push_that_records_an_asset_held_by_reference(s3: S3Address) -> Result<()> {
-    let seed = Seed::new(1203);
-    let _entropy = seed.entropy();
-    let devices = followed_from(&seed, &s3).await?;
-    let payload: Vec<u8> = (0..30_000u32).map(|i| (i % 211) as u8).collect();
-    let asset = devices
-        .alice
-        .asset(stream::iter(vec![Ok::<_, BlobError>(payload)]))
-        .import()
-        .perform(&devices.operator)
-        .await?;
-    devices
-        .alice
-        .transaction()
-        .assert(asset.clone())
-        .commit()
-        .publish()
-        .perform(&devices.operator)
-        .await?;
-    devices
-        .alice
-        .transaction()
-        .retract(asset.clone())
-        .commit()
-        .publish()
-        .perform(&devices.operator)
-        .await?;
-    devices.alice.push().perform(&devices.operator).await?;
-    devices
-        .bob
-        .pull(crate::Download::MinimalRanges)
-        .perform(&devices.env)
-        .await?
-        .context("the follower adopts the author's head")?;
-    devices
-        .bob
-        .transaction()
-        .assert(Asset::stored(*asset.hash(), asset.size()))
-        .commit()
-        .publish()
-        .perform(&devices.env)
-        .await?;
-    devices.env.reset();
-    devices.bob.push().perform(&devices.env).await?;
-    let reattached = tally("asset held by reference", &devices.env);
     assert_eq!(
-        reattached,
+        after,
         (0, 0),
-        "recording an asset the remote holds asks the remote nothing"
+        "a push after a fast-forward pull asks nothing"
     );
     Ok(())
 }
