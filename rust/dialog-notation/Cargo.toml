@@ -78,6 +78,7 @@ dialog-varsig = { workspace = true }
 tempfile = { workspace = true }
 
 [lints.rust]
+unsafe_code = "forbid"
 # `dialog_common::test` asks whether its caller runs web integration
 # tests. This crate has none: its provisioned tests are native only.
 unexpected_cfgs = { level = "warn", check-cfg = [
