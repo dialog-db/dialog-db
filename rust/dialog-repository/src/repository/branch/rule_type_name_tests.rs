@@ -1880,3 +1880,91 @@ async fn it_sets_aside_a_peers_rule_concluding_a_reserved_attribute_on_a_filesys
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     reserved_conclusion_scenario(&session, &peer).await
 }
+
+/// Pull a peer's rule, then publish a fact satisfying its premise. The replica
+/// reports the rule's own error and the channel consumer receives no fact.
+async fn channel_conclusion_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    use crate::rules::error::{RuleError, judge};
+    for name in ["channel:", "channel:outbox"] {
+        let layer: Entity = name.parse()?;
+        let rule: DeductiveRule = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "text": { "the": "mail/body", "as": "text:", "in": name } } },
+            "when": [{
+                "assert": { "with": { "title": { "the": "doc/title", "as": "text:" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "title": { "?": { "name": "text" } }
+                }
+            }]
+        }))?;
+        let id = rule.this();
+        let reason = RuleError::ChannelConclusion {
+            layer: layer.clone(),
+        };
+        assert!(
+            matches!(judge(&id, &rule.encode()), Err(RuleError::ChannelConclusion { layer: found }) if found == layer)
+        );
+
+        let repo = test_repo(operator, peer).await;
+        let remote = repo.branch("remote").open().perform(operator).await?;
+        let mut changes = Changes::new();
+        (&rule).assert(&mut changes);
+        arrive(&remote, operator, changes).await?;
+        let local = repo.branch("main").open().perform(operator).await?;
+        local
+            .pull(crate::Download::MinimalRanges)
+            .from(&remote)
+            .perform(operator)
+            .await?;
+
+        let reopened = repo.branch("main").open().perform(operator).await?;
+        let stack = reopened.stack().perform(operator).await?;
+        let mut arrivals = stack.arrivals_rows(&layer).expect("a channel");
+        let doc: Entity = "doc:1".parse()?;
+        stack
+            .assert(
+                dialog_query::the!("doc/title")
+                    .of(doc.clone())
+                    .is("hello".to_owned()),
+            )
+            .perform(operator)
+            .await?;
+        for attribute in ["dialog.rule/invalid", "dialog.rule/error"] {
+            assert_eq!(
+                diagnosed(stack.primary(), operator, attribute).await?,
+                vec![(id.clone(), reason.to_string())],
+                "{attribute}"
+            );
+        }
+        assert!(arrivals.rows().is_empty(), "{layer}");
+        let claims = stack
+            .primary()
+            .claims()
+            .select(dialog_corpus::Selector::new().of(doc))
+            .to_owned()
+            .perform(operator)
+            .await?;
+        use futures_util::TryStreamExt as _;
+        let facts: Vec<Fact> = claims.try_collect().await?;
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].is, Value::String("hello".into()));
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reports_a_peers_channel_conclusion_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    channel_conclusion_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reports_a_peers_channel_conclusion_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    channel_conclusion_scenario(&session, &peer).await
+}

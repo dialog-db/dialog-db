@@ -72,6 +72,11 @@ pub enum RuleError {
         /// The attribute it concludes.
         attribute: String,
     },
+    /// A deduction names a channel as the destination of a conclusion.
+    ChannelConclusion {
+        /// The channel named by the head.
+        layer: Entity,
+    },
     /// The rule needs a relation derived (see
     /// [`DeductiveRule::needing`](dialog_query::DeductiveRule::needing)),
     /// and no rule the branch holds derives it: a rule the notation stores
@@ -119,6 +124,7 @@ impl RuleError {
             RuleError::Undecodable { .. } => "undecodable",
             RuleError::IllTyped { .. } => "ill-typed",
             RuleError::Reserved { .. } => "reserved",
+            RuleError::ChannelConclusion { .. } => "channel-conclusion",
             RuleError::Needs { .. } => "needs",
             RuleError::Cycle { .. } => "cycle",
             RuleError::Unlike { .. } => "unlike",
@@ -197,6 +203,9 @@ impl Display for RuleError {
                 "the rule concludes {attribute}, which Dialog-DB keeps for itself, so it answers \
                  nothing"
             ),
+            RuleError::ChannelConclusion { layer } => {
+                write!(f, "the rule concludes a fact in {layer}, a channel")
+            }
             RuleError::Needs { relation } => write!(
                 f,
                 "the rule reads {relation}, which only a rule derives, and no rule here \
@@ -255,6 +264,14 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
             // rule is.
             if let Some(attribute) = reserved_conclusion(&rule) {
                 return Err(RuleError::Reserved { attribute });
+            }
+            if let Some(layer) = rule
+                .concluded()
+                .into_iter()
+                .filter_map(|field| field.descriptor().constant_layer())
+                .find(is_channel)
+            {
+                return Err(RuleError::ChannelConclusion { layer });
             }
             return Ok(Hydrated::Deductive(rule));
         }
