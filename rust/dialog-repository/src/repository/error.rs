@@ -15,6 +15,7 @@ use dialog_effects::storage::StorageError;
 use dialog_query::error::FieldTypeError;
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_storage::DialogStorageError;
+use std::fmt;
 use std::io;
 use thiserror::Error;
 
@@ -956,6 +957,47 @@ pub enum PushError {
     /// The branch's upstreams could not be resolved.
     #[error(transparent)]
     Upstreams(#[from] ResolveUpstreamsError),
+
+    /// The head references content no store the push can reach holds:
+    /// not this replica's store, not the push target, not any other
+    /// remote the branch synced with. A replica stores what it mints, so
+    /// this is content it minted and then lost from its store (a disk
+    /// that dropped a file, a store cleared in part). The push is refused
+    /// before the head is published, so the target keeps its head, and no
+    /// replica is handed a head it cannot read through.
+    #[error(
+        "Branch {branch}'s head references {missing}, which no store holds: not this \
+         replica's store, not the push target, not any remote it synced with. Nothing \
+         was published"
+    )]
+    Unheld {
+        /// The local branch whose push was refused.
+        branch: String,
+        /// The first content found missing everywhere.
+        missing: Unheld,
+    },
+}
+
+/// Content a push needs on its target and found in no store
+/// ([`PushError::Unheld`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unheld {
+    /// A tree node, by its hash.
+    Node(Blake3Hash),
+    /// A blob's bytes, by their hash.
+    Blob(Blake3Hash),
+    /// A value too large for its row, by its reference.
+    SpilledValue(Blake3Hash),
+}
+
+impl fmt::Display for Unheld {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Unheld::Node(hash) => write!(f, "tree node {hash}"),
+            Unheld::Blob(hash) => write!(f, "blob {hash}"),
+            Unheld::SpilledValue(hash) => write!(f, "spilled value {hash}"),
+        }
+    }
 }
 
 /// Errors returned by cell resolve operations.

@@ -14,6 +14,88 @@ says how to cut a release.
 
 ## Unreleased
 
+### A push refuses to publish a head above content no store holds
+
+Pull request to come (branch `fix/push-closure-sole-remote`).
+
+A push reads its novelty from the local store and takes a block it does
+not hold for one held by reference. When the branch synced with one
+remote only, everything held by reference was attributed to that remote
+at no request. A block, blob or spilled value the replica minted and then
+lost from its store was taken for one too: the push uploaded the nodes
+above it and published a head that no replica could download. A push
+now asks the target about each subtree root it could not enter, and
+about each blob and spilled value it does not hold, whatever the number
+of remotes, unless the sync base names the root. Content that no store
+holds fails the push with `PushError::Unheld` before the head is
+published. Any node it uploaded before finding the hole, which can
+happen with two remotes, has everything below it on the remote, so the
+remote never holds a node above a hole.
+
+What this changes for you:
+
+- New: `PushError::Unheld { branch, missing }`, with `missing` an
+  `Unheld::Node`, `Unheld::Blob` or `Unheld::SpilledValue` naming the
+  content. A push that published a head with a hole now returns it, and
+  the remote keeps its head. `PushError` is not `#[non_exhaustive]`, so
+  an exhaustive `match` on it needs an arm for the new variant: a
+  breaking change to the Rust API.
+- A push with more than one remote that finds content in no store
+  returns `PushError::Unheld` too. Before, it returned
+  `PushError::Tree` (a node or a spilled value) or `PushError::Blob`
+  (`BlobError::NotFound`), with the same condition in the message.
+- New: `TreeDifference::source_names` in `dialog-search-tree`, whether
+  the source tree names a block.
+- Requests: a push from a replica that holds its head, and from one that
+  adopted the remote's head and wrote on it, asks the remote nothing, as
+  before. A push of a head held by reference to a branch it has no sync
+  base with (a new branch on the same remote) asks one existence check
+  per subtree root it holds by reference; it asked none before.
+- A replica whose push is refused this way cannot push that head until
+  it gets the content back; resetting to the remote's head drops the
+  writes that referenced it.
+
+Why: a block present on a store the protocol writes implies everything
+it references is there, and the push never checked the premise it took
+for it ("a replica stores what it mints"). Nothing stored or synced
+changes.
+
+### A scan of an edited tree reads the writes its indexes buffer
+
+[#1033](https://github.com/dialog-db/dialog-db/pull/1033).
+
+A tree persisted without `canonicalize` holds writes in the buffers of
+its index nodes. `TransientTree::stream_range`, the scan of a tree
+being edited, skipped the buffers of the indexes the edit had loaded: a
+key written to a buffer and not yet flushed was missing from the scan,
+a key retracted there still appeared, and an overwritten key showed its
+stored value, while `get` and the scan of the persisted tree answered
+correctly. The scan now merges the buffered writes over the stored
+entries, as `HitchhikerTree::stream_range` does, in the same walk that
+plans the scan. The pruning of both scans also treats the first child
+of an index as open below, as the walker does, so a key under every
+separator is not skipped.
+
+What this changes for you:
+
+- `TransientTree::stream_range` over a tree opened from buffered
+  writes returns what `get` and `PersistentTree::stream_range` return.
+  Before, it returned the stored entries alone.
+- A scan (`TransientTree::stream_range` and `HitchhikerTree::stream_range`)
+  of a tree whose leftmost separator is not empty, as a peer may
+  store, now returns the keys stored below that
+  separator. Before, it skipped them, while `get` and
+  `PersistentTree::stream_range` found them.
+- A scan of a tree with no buffered writes in range returns the same
+  entries as before and does no merge: the stored stream is returned
+  as it is when no buffered write falls in range. A scan of an edited
+  tree (`TransientTree::stream_range`) also walks its spine once, for
+  the plan and the buffered writes together.
+
+Why: a buffered write is part of the tree's content, and a scan that
+leaves it out disagrees with the reads of the same tree. Nothing stored
+or synced changes.
+
 ### A read of a derived concept no longer plans the rules it builds as rules to store
 
 [#1027](https://github.com/dialog-db/dialog-db/pull/1027).
