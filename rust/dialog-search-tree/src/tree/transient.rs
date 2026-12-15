@@ -706,6 +706,16 @@ where
         // cannot outlive this method.
         let bounds = (range.start_bound().cloned(), range.end_bound().cloned());
 
+        let mut pending = Vec::new();
+        let collected = match &self.root {
+            TransientRoot::Loaded(node) => crate::hitchhiker::collect_winning_novelty::<
+                Key,
+                Value,
+                _,
+            >(node, &bounds, &mut pending),
+            TransientRoot::Empty | TransientRoot::Unloaded(_) => Ok(()),
+        };
+
         let plan = match &self.root {
             TransientRoot::Empty => Vec::new(),
             TransientRoot::Unloaded(hash) => vec![StreamStep::Persistent(hash.clone())],
@@ -717,7 +727,7 @@ where
         };
 
         let (env, reading) = (storage, &self.reading);
-        try_stream! {
+        let stored = try_stream! {
             for step in plan {
                 match step {
                     StreamStep::Persistent(hash) => {
@@ -735,7 +745,12 @@ where
                     }
                 }
             }
-        }
+        };
+
+        // Writes a hitchhiker tree left buffered in the spine's indexes are
+        // newer than anything beneath them: `get` and the persisted tree's
+        // scan resolve them, so this does too.
+        crate::hitchhiker::overlay_novelty(stored, collected.map(|()| pending))
     }
 
     /// Serializes the edited tree bottom-up into `delta`, as the nodes it
@@ -6405,7 +6420,8 @@ enum StreamStep<Key, Value> {
 ///
 /// Children whose key span cannot intersect `bounds` are pruned: a child's
 /// span is `[its separator, the next sibling's separator)` under lower-bound
-/// routing, so a subtree entirely below the range start or at/above the range
+/// routing, except that the first child is open-ended below (a key under every
+/// separator routes to it, as the walker partitions), so a subtree entirely below the range start or at/above the range
 /// end contributes nothing and costs neither a clone (transient) nor a root
 /// fetch and descent (persistent). A sibling whose separator cannot be read
 /// is treated as unbounded: pruning degrades, correctness does not.
@@ -6437,7 +6453,13 @@ fn collect_stream_plan<Key, Value>(
     match node {
         TransientNode::Index(index) => {
             for (at, child) in index.children.iter().enumerate() {
-                let span_start = child.separator().ok();
+                // The first child is open-ended below, as the walker
+                // partitions: a key under every separator routes to it.
+                let span_start = if at == 0 {
+                    None
+                } else {
+                    child.separator().ok()
+                };
                 let span_end = index
                     .children
                     .get(at + 1)
