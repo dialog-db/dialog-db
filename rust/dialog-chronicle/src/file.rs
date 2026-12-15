@@ -192,6 +192,8 @@ pub(crate) fn read_at(file: &File, offset: u64, buffer: &mut [u8]) -> io::Result
 
 /// Which file `file` is, whatever name it was opened by: its device and
 /// inode on Unix, its volume and file index on Windows.
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 pub(crate) fn identity(file: &File) -> io::Result<(u64, u64)> {
     #[cfg(unix)]
     {

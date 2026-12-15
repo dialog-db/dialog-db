@@ -46,6 +46,8 @@ fn alloced(layout: Layout) {
 // Never inlined, so callgrind sees each method as a function of its own
 // that the sweep counts as the allocator's (`sweep::ENTRY_TYPE`), and
 // the counting is not in the instructions outside it.
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 unsafe impl GlobalAlloc for Counting {
     #[inline(never)]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
