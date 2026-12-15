@@ -309,13 +309,23 @@ fn fact_concept(
             let fact =
                 phase::resolve::body(&member, analyzer.relations()).map_err(|(_, err)| err)?;
             let read = crate::primitive::read(&phase::compile::engine_read(&fact)?)?;
-            let field = &read.fields[0];
+            // A read of one relation is one field; one that is not is no
+            // line of this concept's metadata, and refuses nothing the
+            // check accepted.
+            let Some(field) = read.fields.first() else {
+                continue;
+            };
+            // A field a read may find missing, `(option ?d)`, is the
+            // variable it binds, the line `optional`: in the head
+            // as in the premise.
+            let bare = |term: &Syntax| phase::option(term).unwrap_or(term).clone();
             let parameter = |term: &Syntax| {
                 fields
                     .iter()
-                    .find(|(_, v)| v == term && matches!(v, Syntax::Variable(_)))
+                    .find(|(_, v)| bare(v) == *term && matches!(term, Syntax::Variable(_)))
                     .map(|(k, _)| k.clone())
             };
+            let value = bare(&value);
             let (attribute, key) = match &fact.the {
                 The::Attribute(name) => (name.clone(), None),
                 The::Entry { domain, key, by } => (

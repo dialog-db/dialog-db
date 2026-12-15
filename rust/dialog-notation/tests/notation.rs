@@ -103,9 +103,9 @@ async fn it_defines_a_concept_and_runs_a_command_through_it() -> Result<()> {
         )
         .await?,
         vec![
-            r#"(concept.todo todo:1 item: {:text "Buy milk" :list list:home :state :open})"#,
-            r#"(concept.todo todo:2 item: {:text "Call mum" :list list:home :state :open})"#,
-            r#"(concept.todo todo:3 item: {:text "Ship it" :list list:work :state :open})"#,
+            r#"(concept.todo todo:1 item: {:list list:home :state :open :text "Buy milk"})"#,
+            r#"(concept.todo todo:2 item: {:list list:home :state :open :text "Call mum"})"#,
+            r#"(concept.todo todo:3 item: {:list list:work :state :open :text "Ship it"})"#,
         ]
     );
 
@@ -116,7 +116,7 @@ async fn it_defines_a_concept_and_runs_a_command_through_it() -> Result<()> {
             "(select (?t :todo/item {:text ?x :list list:home :state :open}))"
         )
         .await?,
-        vec![r#"(concept.todo todo:1 item: {:text "Buy milk" :list list:home :state :open})"#],
+        vec![r#"(concept.todo todo:1 item: {:list list:home :state :open :text "Buy milk"})"#],
         "a row lists its fields by label: a tree keeps no order of them"
     );
 
@@ -168,8 +168,8 @@ async fn it_runs_a_document_whose_uses_stand_above_its_declarations() -> Result<
         )
         .await?,
         vec![
-            r#"(concept.todo todo:1 item: {:text "Buy milk" :list list:home :state :open})"#,
-            r#"(concept.todo todo:2 item: {:text "Call mum" :list list:home :state :open})"#,
+            r#"(concept.todo todo:1 item: {:list list:home :state :open :text "Buy milk"})"#,
+            r#"(concept.todo todo:2 item: {:list list:home :state :open :text "Call mum"})"#,
         ]
     );
     Ok(())
@@ -517,8 +517,8 @@ async fn it_reads_a_concept_with_a_parameter_left_out() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (?t :todo/item {:text ?x}))").await?,
         vec![
-            r#"(concept.todo todo:1 item: {:text "Call mom" :state :open})"#,
-            r#"(concept.todo todo:2 item: {:text "Buy milk" :state :done})"#,
+            r#"(concept.todo todo:1 item: {:state :open :text "Call mom"})"#,
+            r#"(concept.todo todo:2 item: {:state :done :text "Buy milk"})"#,
         ]
     );
     assert_eq!(
@@ -858,6 +858,76 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
     Ok(())
 }
 
+/// A deduced fact is in no layer: a deduction, `deduce` or a concept, may
+/// not say where its conclusion goes, and one that concludes into a
+/// channel, the default `:channel` or a named one, through `:in` or
+/// through the claim it concludes, is refused at the check,
+/// `Error::Concluded`, and nothing is installed. An inductive rule may
+/// say where what it asserts goes: one asserting into `channel:outbox`
+/// is accepted and runs.
+#[dialog_common::test]
+async fn it_refuses_a_deduction_concluding_into_a_channel_and_takes_an_induction() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            r#"(claim (:doc/title text) :xyz.doc/title)
+        (claim (:mail/body text) :xyz.mail/body)
+        (claim (:mail/queued text :in :channel) :xyz.mail/queued)
+        (claim (:mail/note {:text text} :in :channel) :xyz.mail/note)
+        (claim (:mail/card {:text text}) :xyz.mail/card)
+        (assert (doc:1 :doc/title "hello"))"#,
+        )
+        .await?;
+    let before = notebook.branch.revision();
+    for written in [
+        "(deduce (?d :mail/body ?t :in :channel) (?d :doc/title ?t))",
+        "(deduce (?d :mail/body ?t :in channel:outbox) (?d :doc/title ?t))",
+        "(deduce (?d :mail/queued ?t) (?d :doc/title ?t))",
+        "(concept (?d :mail/note {:text ?t}) (?d :doc/title ?t))",
+        "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t :in channel:outbox)}})",
+    ] {
+        let result = notebook.submit(written).await;
+        assert!(
+            matches!(
+                result.as_ref().map_err(|e| e.downcast_ref::<Error>()),
+                Err(Some(Error::Concluded(_)))
+            ),
+            "{written}: {result:?}"
+        );
+        assert_eq!(
+            notebook.branch.revision(),
+            before,
+            "{written}: nothing is installed"
+        );
+    }
+    // A concept's head is one relation of one subject: it names no layer.
+    let placed = notebook
+        .submit("(concept (?d :mail/card {:text ?t} :in channel:outbox) (?d :doc/title ?t))")
+        .await;
+    assert!(
+        matches!(
+            placed.as_ref().map_err(|e| e.downcast_ref::<Error>()),
+            Err(Some(Error::Refused(why))) if why.contains("is no head of a concept")
+        ),
+        "{placed:?}"
+    );
+    assert_eq!(notebook.branch.revision(), before, "nothing is installed");
+    // An induction says where it writes: into a named channel, it runs.
+    let (_, diagnostics) = notebook
+        .submit("(assert (?d :mail/body ?t :in channel:outbox) (?d :doc/title ?t))")
+        .await?;
+    assert!(
+        diagnostics.iter().all(|d| d.refusal.is_none()),
+        "{diagnostics:?}"
+    );
+    assert_ne!(
+        notebook.branch.revision(),
+        before,
+        "the induction is installed"
+    );
+    Ok(())
+}
+
 /// A case a listing does not list is refused however the variable written
 /// into the listing is bound, `Error::Unlisted`, and nothing is written:
 /// through an equality with a variable read as a wider type, through a
@@ -984,77 +1054,242 @@ async fn it_compiles_a_view_to_its_plan() -> Result<()> {
     Ok(())
 }
 
-/// The todo document's written declarations and their database descriptors.
+/// The todo document's written declarations, each as one whole value:
+/// a claim, a command (a claim in the channel) and a concept, each with
+/// where it is written, the comment above it and the descriptor
+/// Dialog-DB reads it by. The old assertions of this test, over the
+/// older spelling's concepts and commands, map to these as the table in
+/// `design/notation-handoff/2026-12-14-cloud/ports.md` says.
 #[dialog_common::test]
 async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
-    use dialog_notation::{Declaration, DeclarationSource, DeclaredClaim, Segment, phase::Claim};
+    use dialog_notation::{
+        Concept, Declaration, DeclarationSource, DeclaredClaim, Line, Segment, phase::Claim,
+    };
     let text = include_str!("fixtures/todo.clj");
     let checked = dialog_notation::check(&mut dialog_notation::Analyzer::new()?, text);
     assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
     let (_, written) = dialog_notation::parse_written(text)?;
+    let source = |at: usize| DeclarationSource {
+        index: at,
+        span: written.span(&[Segment::Item(at)]),
+    };
     let mut expected = Vec::new();
-    for (at, (name, kind, attr, layer, description, written_form, mut descriptor)) in [
-        ("todo/list", "entity", "xyz.todo/list", "", Some("Something to do, on a list. A claim is one attribute: its relation and\ntype, and the attribute it is kept as; one claim a to-do."), "(claim (:todo/list entity) :xyz.todo/list)", json!({"as":"entity:"})),
-        ("todo/text", "text", "xyz.todo/text", "", None, "(claim (:todo/text text) :xyz.todo/text)", json!({"as":"text:"})),
-        ("todo/state", "[:open :done]", "xyz.todo/state", "", None, "(claim (:todo/state [:open :done]) :xyz.todo/state)", json!({"as":"entity:"})),
-        ("todo/add!", "{:list entity :text text}", "xyz.todo/add", " :in :channel", Some("Adding a to-do, to a list."), "(command (:todo/add! {:list entity :text text}) :xyz.todo/add)", json!({"in":"channel:"})),
-        ("todo/complete!", "{:list entity :text text}", "xyz.todo/complete", " :in :channel", Some("Completing one, found by its list and its text."), "(command (:todo/complete! {:list entity :text text}) :xyz.todo/complete)", json!({"in":"channel:"})),
-        ("list/archive!", "{:list entity}", "xyz.list/archive", " :in :channel", Some("Archiving a list."), "(command (:list/archive! {:list entity}) :xyz.list/archive)", json!({"in":"channel:"})),
+    for (at, (name, kind, attr, layer, description, written_form, descriptor)) in [
+        ("todo/list", "entity", "xyz.todo/list", "", Some("Something to do, on a list. A claim is one attribute: its relation and\ntype, and the attribute it is kept as; one claim a to-do."), "(claim (:todo/list entity) :xyz.todo/list)", json!({"the": "xyz.todo/list", "as": "entity:"})),
+        ("todo/text", "text", "xyz.todo/text", "", None, "(claim (:todo/text text) :xyz.todo/text)", json!({"the": "xyz.todo/text", "as": "text:"})),
+        ("todo/state", "[:open :done]", "xyz.todo/state", "", None, "(claim (:todo/state [:open :done]) :xyz.todo/state)", json!({"the": "xyz.todo/state", "as": "entity:"})),
+        // A command's attribute is the channel's by its claim's layer,
+        // which the claim says; its descriptor names no layer.
+        ("todo/add!", "{:list entity :text text}", "xyz.todo/add", " :in :channel", Some("Adding a to-do, to a list."), "(command (:todo/add! {:list entity :text text}) :xyz.todo/add)", json!({"the": "xyz.todo/add"})),
+        ("todo/complete!", "{:list entity :text text}", "xyz.todo/complete", " :in :channel", Some("Completing one, found by its list and its text."), "(command (:todo/complete! {:list entity :text text}) :xyz.todo/complete)", json!({"the": "xyz.todo/complete"})),
+        ("list/archive!", "{:list entity}", "xyz.list/archive", " :in :channel", Some("Archiving a list."), "(command (:list/archive! {:list entity}) :xyz.list/archive)", json!({"the": "xyz.list/archive"})),
     ].into_iter().enumerate() {
-        descriptor["the"] = json!(attr);
-        descriptor["cardinality"] = json!("one");
-        let span = written.span(&[Segment::Item(at)]).expect("written declaration");
-        assert_eq!(span.text(text), Some(written_form));
+        assert_eq!(source(at).span.and_then(|span| span.text(text)), Some(written_form));
         let canonical = format!("(claim (:{name} {kind}{layer}) :{attr})");
         let claim = Claim::read(&dialog_notation::parse(&canonical)?[0])
             .map_err(|(_, why)| why)?;
         expected.push(Declaration::Claim(DeclaredClaim {
-            claim, description: description.map(str::to_string),
-            source: DeclarationSource { index: at, span: Some(span) },
+            claim,
+            description: description.map(str::to_string),
+            source: source(at),
             descriptor: serde_json::from_value(descriptor)?,
         }));
     }
-    let (concept, claims) = checked.declarations().split_last().expect("declarations");
-    assert_eq!(claims, expected);
-    let Declaration::Concept(todo) = concept else {
-        panic!("{concept:?}");
-    };
-    assert_eq!(todo.name, "todo/pending");
-    assert_eq!(todo.entity.as_deref(), Some("t"));
-    assert_eq!(
-        todo.description.as_deref(),
-        Some("What is left to do, derived and never stored.")
-    );
-    assert_eq!(
-        todo.fields,
-        vec![("text".into(), Syntax::Variable("x".into()))]
-    );
-    assert_eq!(
-        todo.lines
-            .iter()
-            .map(|line| (&*line.attribute, line.cardinality.as_deref(), &line.layer))
-            .collect::<Vec<_>>(),
-        [
-            ("xyz.todo/text", Some("one"), &None),
-            ("xyz.todo/state", Some("one"), &None)
-        ]
-    );
-    assert_eq!(todo.descriptors.len(), 1);
+    expected.push(Declaration::Concept(Concept {
+        source: source(9),
+        name: "todo/pending".into(),
+        description: Some("What is left to do, derived and never stored.".into()),
+        entity: Some("t".into()),
+        fields: vec![("text".into(), Syntax::Variable("x".into()))],
+        lines: vec![
+            Line {
+                attribute: "xyz.todo/text".into(),
+                of: Syntax::Variable("t".into()),
+                is: Syntax::Variable("x".into()),
+                kind: Some(dialog_notation::parse(":text")?.remove(0)),
+                cardinality: Some("one".into()),
+                optional: false,
+                layer: None,
+                key: None,
+                description: None,
+                parameter_name: Some("text".into()),
+                descriptor: Some(serde_json::from_value(
+                    json!({"the": "xyz.todo/text", "as": "text:"}),
+                )?),
+            },
+            Line {
+                attribute: "xyz.todo/state".into(),
+                of: Syntax::Variable("t".into()),
+                is: dialog_notation::parse(":open")?.remove(0),
+                kind: Some(dialog_notation::parse(":entity")?.remove(0)),
+                cardinality: Some("one".into()),
+                optional: false,
+                layer: None,
+                key: None,
+                description: None,
+                parameter_name: None,
+                descriptor: Some(serde_json::from_value(
+                    json!({"the": "xyz.todo/state", "as": "entity:"}),
+                )?),
+            },
+        ],
+        descriptors: vec![serde_json::from_value(
+            json!({"with": {"pending": {"the": "concept.todo/pending"}}}),
+        )?],
+    }));
+    assert_eq!(checked.declarations(), expected.as_slice());
+    Ok(())
+}
 
-    // A line's description is the comment above it.
-    let checked = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
-        "; A note.
-(concept (note ?n text: ?x)
-  ; What it says.
-  (xyz.note/text of: ?n is: ?x as: :text cardinality: :many))",
-    );
-    let [dialog_notation::Declaration::Concept(note)] = checked.declarations() else {
-        panic!("a concept: {:?}", checked.declarations());
+/// A concept's declaration as data, for the shapes a concept takes: a
+/// field a read may find missing, `(option ?d)`, in the head and in the
+/// premise or in the premise alone; a positional collection read by its
+/// key; and the comments above the concept and above each premise. Each
+/// is declared whole: building its metadata refuses no concept the check
+/// accepts.
+#[dialog_common::test]
+async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Result<()> {
+    use dialog_notation::{Concept, Declaration, Key, Line};
+    let concept = |text: &str| -> Result<Concept> {
+        let checked = dialog_notation::check(&mut dialog_notation::Analyzer::new()?, text);
+        assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
+        match checked.declarations().last() {
+            Some(Declaration::Concept(concept)) => Ok(concept.clone()),
+            other => Err(anyhow::anyhow!("a concept last: {other:?}")),
+        }
     };
-    assert_eq!(note.lines[0].description.as_deref(), Some("What it says."));
-    // No cardinality written: the line reads every claim.
-    assert_eq!(note.lines[0].cardinality.as_deref(), Some("many"));
+    let var = |name: &str| Syntax::Variable(name.into());
+    let line = |attribute: &str, is: Syntax, descriptor: serde_json::Value| -> Result<Line> {
+        Ok(Line {
+            attribute: attribute.into(),
+            of: var("t"),
+            is,
+            kind: Some(dialog_notation::parse(":text")?.remove(0)),
+            cardinality: Some("one".into()),
+            optional: false,
+            layer: None,
+            key: None,
+            description: None,
+            parameter_name: None,
+            descriptor: Some(serde_json::from_value(descriptor)?),
+        })
+    };
+    let claims = "(claim (:t/title text) :xyz.t/title)
+        (claim (:t/due text) :xyz.t/due)\n";
+    let title = |described: Option<&str>| -> Result<Line> {
+        Ok(Line {
+            description: described.map(str::to_string),
+            parameter_name: Some("title".into()),
+            ..line(
+                "xyz.t/title",
+                var("x"),
+                json!({"the": "xyz.t/title", "as": "text:"}),
+            )?
+        })
+    };
+    let due = |described: Option<&str>| -> Result<Line> {
+        Ok(Line {
+            optional: true,
+            description: described.map(str::to_string),
+            parameter_name: Some("due".into()),
+            ..line(
+                "xyz.t/due",
+                var("d"),
+                json!({"the": "xyz.t/due", "as": "text:", "optional": true}),
+            )?
+        })
+    };
+    let card = json!({"with": {"card": {"the": "concept.t/card"}}});
+
+    // Optional in the head and the premise, each part described.
+    let described = concept(&format!(
+        "{claims}; A card, its due date where one is.
+(concept (?t :t/card {{:title ?x :due (option ?d)}})
+  ; Its title.
+  (?t :t/title ?x)
+  ; Its due date, where it has one.
+  (?t :t/due (option ?d)))"
+    ))?;
+    assert_eq!(
+        described,
+        Concept {
+            source: described.source,
+            name: "t/card".into(),
+            description: Some("A card, its due date where one is.".into()),
+            entity: Some("t".into()),
+            fields: vec![
+                ("title".into(), var("x")),
+                (
+                    "due".into(),
+                    dialog_notation::parse("(option ?d)")?.remove(0)
+                ),
+            ],
+            lines: vec![
+                title(Some("Its title."))?,
+                due(Some("Its due date, where it has one."))?
+            ],
+            descriptors: vec![serde_json::from_value(card.clone())?],
+        }
+    );
+    assert_eq!(described.source.index, 2);
+
+    // Optional in one fact of several relations, nothing described.
+    let inline = concept(&format!(
+        "{claims}(concept (?t :t/card {{:title ?x :due ?d}})
+  (?t :t/title ?x :t/due (option ?d)))"
+    ))?;
+    assert_eq!(
+        inline,
+        Concept {
+            source: inline.source,
+            name: "t/card".into(),
+            description: None,
+            entity: Some("t".into()),
+            fields: vec![("title".into(), var("x")), ("due".into(), var("d"))],
+            lines: vec![title(None)?, due(None)?],
+            descriptors: vec![serde_json::from_value(card)?],
+        }
+    );
+
+    // A positional collection, read by its key.
+    let keyed = concept(
+        "(claim (:n/at* {position entity}) :xyz.n.at)
+(concept (?n :n/placed* {:at ?k :block ?b}) (?n :n/at* {?k ?b}))",
+    )?;
+    assert_eq!(
+        keyed,
+        Concept {
+            source: keyed.source,
+            name: "n/placed*".into(),
+            description: None,
+            entity: Some("n".into()),
+            fields: vec![("at".into(), var("k")), ("block".into(), var("b"))],
+            lines: vec![Line {
+                attribute: "xyz.n.at".into(),
+                of: var("n"),
+                is: Syntax::Map(vec![(var("k"), var("b"))]),
+                kind: Some(dialog_notation::parse(":entity")?.remove(0)),
+                cardinality: Some("many".into()),
+                optional: false,
+                layer: None,
+                key: Some(Key {
+                    term: var("k"),
+                    by: "position".into(),
+                    parameter_name: Some("at".into()),
+                }),
+                description: None,
+                parameter_name: None,
+                descriptor: Some(serde_json::from_value(json!({
+                    "the": {"domain": "xyz.n.at", "keyed": "sequence"},
+                    "cardinality": "many",
+                    "as": "entity:"
+                }))?),
+            }],
+            descriptors: vec![serde_json::from_value(
+                json!({"with": {"placed": {"the": "concept.n/placed", "cardinality": "many"}}}),
+            )?],
+        }
+    );
     Ok(())
 }
 
@@ -2574,6 +2809,66 @@ async fn it_counts_with_a_command_a_rule_reads() -> Result<()> {
     Ok(())
 }
 
+/// "no rule reads this command" is said only where it is known (R10).
+/// Said of a send no rule reads; not said where a rule the branch holds
+/// reads it though the analyzer checking the send never saw that rule (a
+/// fresh analyzer over the branch); said again once the only rule that
+/// read it is retracted; never said of a receipt a rule writes into the
+/// channel of a subject it names, which is no send.
+#[dialog_common::test]
+async fn it_says_a_command_is_unread_only_where_no_rule_reads_it() -> Result<()> {
+    use dialog_notation::{Step, check};
+    let declared = "(claim (:counter/count natural) :xyz.counter/count)
+        (command (:counter/increment! {:counter entity}) :xyz.counter/increment)";
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(&format!("{COUNTER} (assert (counter:a :counter/count 1))"))
+        .await?;
+
+    // A fresh analyzer over the branch: the rule that reads the command
+    // is the branch's, not the analyzer's.
+    let mut fresh = Notebook::on(notebook.operator.clone(), notebook.branch.clone())?;
+    let (_, said) = fresh.submit(declared).await?;
+    assert!(said.is_empty(), "{said:?}");
+    let (_, said) = fresh
+        .submit("(:counter/increment! {:counter counter:a})")
+        .await?;
+    assert!(said.is_empty(), "the branch's rule reads it: {said:?}");
+
+    // The rule retracted, nothing reads it.
+    let rule = check(&mut dialog_notation::Analyzer::new()?, COUNTER)
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Induce(rule) => Some(rule.this()),
+            _ => None,
+        })
+        .expect("the counting rule");
+    notebook.submit(&format!("(retract {rule})")).await?;
+    let (_, said) = notebook
+        .submit("(:counter/increment! {:counter counter:a})")
+        .await?;
+    assert!(
+        matches!(said.as_slice(), [warning]
+            if warning.message == "no rule reads this command"
+                && warning.unread.as_deref() == Some("xyz.counter/increment")),
+        "{said:?}"
+    );
+
+    // A receipt is no send.
+    let mut receipts = Notebook::open().await?;
+    let (_, said) = receipts
+        .submit(
+            "(claim (:job/done text :in :channel) :xyz.job/done)
+             (command (:job/run! {:job entity}) :xyz.job/run)
+             (assert (?j :job/done \"yes\") (_ :job/run! {:job ?j}))
+             (:job/run! {:job job:1})",
+        )
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    Ok(())
+}
+
 /// A concept need not be about the entity its facts are of: a list's
 /// items are the to-dos that name it. It reads from either side.
 #[dialog_common::test]
@@ -2997,7 +3292,7 @@ async fn it_lets_a_rule_issue_a_command_another_rule_reads() -> Result<()> {
             "(select (?t :todo/item {:text ?x :state :open}))"
         )
         .await?,
-        vec![r#"(concept.todo todo:3 item: {:text "Ship it" :list list:work :state :open})"#]
+        vec![r#"(concept.todo todo:3 item: {:list list:work :state :open :text "Ship it"})"#]
     );
     // Neither command is on the branch.
     assert!(
