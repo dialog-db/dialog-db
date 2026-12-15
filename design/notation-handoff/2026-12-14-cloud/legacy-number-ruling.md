@@ -1,0 +1,86 @@
+# Legacy removal, number ruling: the worker's final state (unreviewed)
+
+Branch `wip/m1-legacy-fixes-3`: 0524c4b83 ("wip(notation): number ruling, unfinished") on 4cc45c049 on
+aee5b96bf (`feat/m1-legacy-removal`). Signed. Code, tests and docs are done by the worker's account; the two
+full suites were NOT run on 0524c4b83 and nothing here has had an independent review.
+
+## What 4cc45c049 holds (from the earlier round)
+
+Number typing at the check (`phase/claim.rs` `bits` / `number_holds` / `as_number` / `fits_float`;
+`phase/view.rs` `formula_result` / `arithmetic`; `tests/numbers.rs`); a list or record send typed
+(`view.rs bound_types`); a premised assert/retract in a self-held loop (`document.rs:832`); self-held through
+a map, a called concept, two lists or a constant is `Circular` (`expand/closure.rs`, `document.rs`
+`concept_bindings` / `inlined_bindings`); `any` narrowing (`phase/resolve.rs` `demands` / `sent_types` /
+`narrowing` / `narrowed`; `tests/narrowing.rs`); left-out on live updates in a single evaluation
+(`subscription.rs`, `fold.rs FoldInput::left_out`, `live.rs`, `leveled.rs`, `shape.rs answer_reported`);
+`commands.rs:1341 it_routes_a_received_command_into_a_named_channel_for_its_tick`; CHANGELOG.
+
+## What 0524c4b83 adds: the maintainer's number ruling (2026-12-14)
+
+Ruling, verbatim: "We share one number band but if two type annotations disagree that should be a compile
+error". Read with https://dialog.foundation/guide/facts.html#numbers (one stored number; `integer`,
+`natural`, `float` and the sized words are lenses of an attribute).
+
+1. `number_holds` (`claim.rs` ~368) unchanged in logic. Accepted: a natural into an integer; a sized value
+   into a field of its kind with no fewer bits. Everything else between two annotations is `Error::Mistyped`.
+2. `as_number`: a finite float with no fraction written where a natural or integer lens stands is checked as
+   the whole number it is, so `5.0` fits natural, integer, float and `natural8`. Still refused: `-3` into a
+   natural, `300` into a `natural8`, `2.5` into an integer or natural. `as_number` only decides acceptance
+   (called from `Type::misfit`), it never converts what is stored.
+3. Storage and number reads unchanged. The one read change is the separate `any` narrowing ruling in
+   4cc45c049: a rule or view reading a relation typed `any` into a field of type T reads it typed T; such
+   rules get a new rule identity (CHANGELOG compatibility bullet covers it).
+4. Three older tests rewritten, every row kept, refusals asserted with `matches!` on
+   `Error::Mistyped { variable "?n", declared, bound }`.
+5. `tests/numbers.rs` header, CHANGELOG `## Unreleased` and `design/notation-integration.md` name the ruling
+   as the maintainer's.
+
+## Old to new
+
+`tests/accepted.rs` `it_runs_a_write_between_numbers_of_any_size`
+(`(claim (:a/n FROM) :x.a/n)(claim (:b/n TO) :x.b/n)(rule (?x :b/n ?n) (?x :a/n ?n))`, data `(e:1 :a/n V)`):
+
+| from -> to, value | Old | New |
+|---|---|---|
+| integer -> integer64, 7 | ran, `7` | `Mistyped` declared integer64, bound integer |
+| integer64 -> integer, 7 | ran, `7` | ran, `7` |
+| natural -> integer, 7 | ran, `7` | ran, `7` |
+| float32 -> float, 1.5 | ran, `1.5` | ran, `1.5` |
+| integer -> float32, 7 | ran, `7.0` | `Mistyped` float32 / integer |
+| natural8 -> natural, 7 | ran, `7` | ran, `7` |
+| integer -> integer8, 300 | concluded nothing | `Mistyped` integer8 / integer |
+| integer -> natural, -3 | concluded nothing | `Mistyped` natural / integer |
+
+`tests/accepted.rs` `it_refuses_a_write_whose_value_cannot_be_its_fields_type`, last part:
+`(assert (?m :message/any ?n) (?m :message/n ?n))` ran `any: 7` -> unchanged;
+`(assert (?m :message/score ?n) (?m :message/n ?n))` (integer into float) ran `score: 7.0` -> `Mistyped`
+float / integer, submit refused.
+
+`tests/display_macro.rs` `it_accepts_a_send_its_field_holds_whatever_binds_it`: the row `(:app/n! {:n ?n})`
+with `(?p :board/num* (max ?x)) (?x math/floor ?n)` was accepted -> `Mistyped` natural / integer
+(`math/floor` gives an integer). The other 7 rows unchanged.
+
+## Results the worker saw
+
+- On the tree that became 0524c4b83: `cargo test -p dialog-notation --all-features --test accepted --test
+  display_macro --test numbers` pass (5, 30, 5); clippy all targets all features `-D warnings` exit 0; the
+  `markup` rustc clean; `cargo fmt --all` clean.
+- On 4cc45c049: notation/query/html/corpus 2605 passed, 3 failed (the three tests above), 7 ignored;
+  dialog-repository 1694 passed, 0 failed, 9 ignored.
+
+## Left
+
+- Both full suites on 0524c4b83. Watch for any other test that writes a literal like `5.0` into a
+  whole-number field and expected a refusal.
+- Retitle the wip commit, push to `feat/m1-legacy-removal` (fast-forward), independent review.
+
+## Open against the ruling (for the maintainer)
+
+- `({:of ?x :with 1.0} math/sum ?n)` is still typed a float, as the engine computes it; a send of it into a
+  natural field stays refused. Under one band `1.0` is 1. Left as the engine computes it.
+- Natural into float is `Mistyped`. Supervisor's reading of "disagree" = "the value's type is not contained
+  in the field's type"; flagged to the maintainer, not answered.
+- A written number the lens cannot hold exactly (`2.5` into an integer) is a compile error. Supervisor's
+  choice; flagged, not answered.
+- "Stored as the one number it is" was checked through read-backs and the corpus band doc
+  (`dialog-corpus/src/model/ordvalue.rs` ~149 `decode_number`), not by inspecting stored bytes.

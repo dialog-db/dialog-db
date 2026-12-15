@@ -1,5 +1,8 @@
 # Notation: handoff
 
+**Superseded for milestone 1 state by `design/notation-handoff/2026-12-14-cloud/README.md`
+(2026-12-14). Read that first; this file is the state one day earlier.**
+
 State on 2026-12-13, written so that someone with no memory of the work
 can continue it. Read `design/notation-requirements.md` first (what is
 required and what is decided), then this file (where each branch stands
