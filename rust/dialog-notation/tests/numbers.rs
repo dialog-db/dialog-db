@@ -15,7 +15,13 @@
 //! integer, a float and a `natural8`, and is refused where it does not,
 //! `-3` into a natural, `2.5` into an integer, `300` into a `natural8`.
 //! What `math/*` makes is typed by its inputs as the engine computes it:
-//! the difference of two naturals is an integer. The same rule holds for
+//! the difference of two naturals is an integer. A number written out
+//! in a formula takes the kind of the inputs read beside it where it is
+//! that number exactly, `1.0` beside a natural the natural 1, and is
+//! refused where it is not, as two inputs of two kinds are; a formula of
+//! numbers written out alone is the number it computes, which fits where
+//! that number written out would (the maintainer: "We want to use general
+//! inference to decide types"). The same rule holds for
 //! a handler's send, a direct write and a rule's head. Before, every
 //! number annotation fit every other, and the lens saw the value as
 //! nothing or rounded it down when it ran (R1).
@@ -348,4 +354,277 @@ fn it_types_a_rules_head_by_its_numbers_kind() {
         let refused = refusals(rule);
         assert!(refused.is_empty(), "{rule}: {refused:?}");
     }
+}
+
+/// A number written out in a formula takes its type from where it flows,
+/// as one written into a field does (the maintainer, 2026-12-14: "if it's
+/// constant flowing into float it's probably fine, unless it's out of
+/// bound. We want to use general inference to decide types"): beside an
+/// operand read as a natural, `2.0` is the natural 2, so the product is a
+/// natural; beside an integer, `-2.0` is the integer -2. A formula of
+/// numbers written out alone is the number it computes, which fits where
+/// that number fits: `2 + 1` and `2.0 + 1.0` are 3, a natural, an integer
+/// and a float, and `1.0 / 2.0` is 0.5, a float alone. Into a float a
+/// literal takes the float nearest it, `2^53 + 1` beside a float the
+/// float 2^53 (the maintainer, 2026-12-15). Each was refused
+/// before, by the engine (a float written out pinned the formula to
+/// floats) or by the check (numbers written out alone were typed by how
+/// they were written).
+#[dialog_common::test]
+async fn it_types_a_number_written_in_a_formula_by_where_it_flows() -> Result<()> {
+    for (send, binds) in [
+        (
+            "(:app/n! {:n ?n})",
+            "(?p :board/num* (max ?x)) ({:of ?x :times 2.0} math/product ?n)",
+        ),
+        (
+            "(:app/i! {:n ?n})",
+            "(?p :board/int ?x) ({:of ?x :with -2.0} math/sum ?n)",
+        ),
+        ("(:app/n! {:n ?n})", "({:of 2.0 :with 1.0} math/sum ?n)"),
+        ("(:app/f! {:n ?n})", "({:of 2 :with 1} math/sum ?n)"),
+        ("(:app/n8! {:n ?n})", "({:of 2 :times 3} math/product ?n)"),
+        ("(:app/f! {:n ?n})", "({:of 1.0 :by 2.0} math/quotient ?n)"),
+        // Into a float a literal takes the float nearest it (the
+        // maintainer, 2026-12-15), past 2^53 too.
+        (
+            "(:app/f! {:n ?n})",
+            "(?p :board/flt ?x) ({:of ?x :with 9007199254740993} math/sum ?n)",
+        ),
+    ] {
+        let refused = refusals(&sending(send, binds));
+        assert!(refused.is_empty(), "{send} {binds}: {refused:?}");
+    }
+    for (send, binds, declared, bound) in [
+        (
+            "(:app/n! {:n ?n})",
+            "({:of 1.0 :by 2.0} math/quotient ?n)",
+            "natural",
+            "float",
+        ),
+        (
+            "(:app/n! {:n ?n})",
+            "({:of 1 :subtract 3} math/difference ?n)",
+            "natural",
+            "integer",
+        ),
+        (
+            "(:app/n8! {:n ?n})",
+            "({:of 200 :times 2} math/product ?n)",
+            "natural8",
+            "natural",
+        ),
+    ] {
+        let refused = refusals(&sending(send, binds));
+        assert!(
+            matches!(refused.as_slice(), [Error::Mistyped(mistyped)]
+                if mistyped.variable == "?n" && mistyped.declared == declared
+                    && mistyped.bound == bound),
+            "{send} {binds}: {refused:?}"
+        );
+    }
+    for (rule, data, read, expected) in [
+        (
+            "(deduce (?p :board/num* ?r) (?p :board/n8 ?x) ({:of ?x :times 2.0} math/product ?r))",
+            "(assert (x:1 :board/n8 3))",
+            "(select (?p :board/num* ?v))",
+            "(demo.board x:1 num: 6)",
+        ),
+        (
+            "(claim (:board/less integer) :demo.board/less)
+(deduce (?p :board/less ?r) (?p :board/int ?x) ({:of ?x :with -2.0} math/sum ?r))",
+            "(assert (x:1 :board/int 3))",
+            "(select (?p :board/less ?v))",
+            "(demo.board x:1 less: 1)",
+        ),
+        (
+            "(deduce (?p :board/flt ?r) (?p :board/n8 ?x) ({:of 2 :with 1} math/sum ?r))",
+            "(assert (x:1 :board/n8 3))",
+            "(select (?p :board/flt ?v))",
+            "(demo.board x:1 flt: 3.0)",
+        ),
+        (
+            "(claim (:board/more float) :demo.board/more)
+(deduce (?p :board/more ?r) (?p :board/flt ?x) ({:of ?x :with 9007199254740993} math/sum ?r))",
+            "(assert (x:1 :board/flt 0.0))",
+            "(select (?p :board/more ?v))",
+            "(demo.board x:1 more: 9007199254740992.0)",
+        ),
+    ] {
+        let refused = refusals(rule);
+        assert!(refused.is_empty(), "{rule}: {refused:?}");
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(NUMBERS).await?;
+        let (_, said) = notebook.submit(rule).await?;
+        assert!(said.is_empty(), "{rule}: {said:?}");
+        notebook.submit(data).await?;
+        let (rows, _) = notebook.submit(read).await?;
+        assert!(rows.iter().any(|row| row == expected), "{rule}: {rows:?}");
+    }
+    Ok(())
+}
+
+/// Arithmetic whose operands are no one kind of number is refused at the
+/// check, `Error::Mistyped`, naming the types the author wrote: two
+/// operands read as two kinds, or a number written out that the
+/// operands' kind cannot hold exactly. It is refused at the formula
+/// whatever its result flows into, in a view's send, a deduction, an
+/// inductive rule and a select alike. Before, the engine refused each
+/// with a conflict of its own types (`Primitive { bits: 4 }`), which no
+/// author wrote.
+#[dialog_common::test]
+fn it_refuses_arithmetic_of_two_kinds_naming_them() {
+    for (document, variable, declared, bound) in [
+        (
+            "(deduce (?p :board/num* ?r) (?p :board/num* ?x) ({:of ?x :by 0.5} math/quotient ?r))",
+            "0.5",
+            "natural",
+            "float",
+        ),
+        (
+            "(deduce (?p :board/int ?r) (?p :board/num* ?x) ({:of ?x :subtract 1.5} math/difference ?r))",
+            "1.5",
+            "natural",
+            "float",
+        ),
+        (
+            "(deduce (?p :board/int ?r) (?p :board/n8 ?x) ({:of ?x :with -1} math/sum ?r))",
+            "-1",
+            "natural",
+            "integer",
+        ),
+        (
+            "(deduce (?p :board/flt ?r) (?p :board/flt ?x) (?p :board/int ?y) ({:of ?x :by ?y} math/modulo ?r))",
+            "?y",
+            "float",
+            "integer",
+        ),
+        (
+            "(assert (?p :board/flt ?r) (?p :board/int ?y) (?p :board/flt ?x) ({:of ?y :times ?x} math/product ?r))",
+            "?x",
+            "integer",
+            "float",
+        ),
+        (
+            "(select (?p :board/n8 ?x) (?p :board/int ?y) ({:of ?x :with ?y} math/sum ?r))",
+            "?y",
+            "natural8",
+            "integer",
+        ),
+        (
+            sending(
+                "(:app/f! {:n ?n})",
+                "(?p :board/int ?x) ({:of ?x :times 0.5} math/product ?n)",
+            )
+            .as_str(),
+            "0.5",
+            "integer",
+            "float",
+        ),
+    ] {
+        let refused = refusals(document);
+        assert!(
+            matches!(refused.as_slice(), [Error::Mistyped(mistyped)]
+                if mistyped.variable == variable && mistyped.declared == declared
+                    && mistyped.bound == bound),
+            "{document}: {refused:?}"
+        );
+    }
+    // One kind, whatever size each operand is read as, and a number
+    // written out the kind holds exactly, are accepted.
+    for rule in [
+        "(deduce (?p :board/num* ?r) (?p :board/n8 ?x) (?p :board/num* ?y) ({:of ?x :with ?y} math/sum ?r))",
+        "(deduce (?p :board/flt ?r) (?p :board/flt ?x) ({:of ?x :with 1} math/sum ?r))",
+        "(deduce (?p :board/int ?r) (?p :board/int ?x) ({:of ?x :times -1} math/product ?r))",
+    ] {
+        let refused = refusals(rule);
+        assert!(refused.is_empty(), "{rule}: {refused:?}");
+    }
+}
+
+/// What a formula makes is of its kind whatever its operands are read
+/// as: a sum, a difference, a product, a quotient and a remainder are
+/// numbers, a floor an integer, a concatenation text, `entity/from` an
+/// entity, even of an operand read from `any`. Sent or concluded into a
+/// field of another type, it is refused at the check, `Error::Mistyped`;
+/// into a field of `any`, accepted. Before, arithmetic of an operand read
+/// from `any` was typed nothing, and a text field accepted it; the post
+/// was then refused.
+#[dialog_common::test]
+fn it_types_what_a_formula_makes_whatever_its_operands_are() {
+    const MORE: &str = r#"
+(claim (:any/v any) :demo.any/v)
+(claim (:any/out any) :demo.any/out)
+(claim (:dst/t text) :demo.dst/t)
+(claim (:dst/e entity) :demo.dst/e)
+(command (:app/t! {:t text}) :demo.app/t)
+(command (:app/b! {:b boolean}) :demo.app/b)"#;
+    for (formula, send, declared, bound) in [
+        (
+            "({:of ?x :subtract 1} math/difference ?r)",
+            "(:app/t! {:t ?r})",
+            "text",
+            "a number",
+        ),
+        (
+            "({:of ?x :times 2} math/product ?r)",
+            "(:app/b! {:b ?r})",
+            "boolean",
+            "a number",
+        ),
+        (
+            "({:of ?x :by 2} math/quotient ?r)",
+            "(:app/t! {:t ?r})",
+            "text",
+            "a number",
+        ),
+        (
+            "({:of ?x :by 2} math/modulo ?r)",
+            "(:app/t! {:t ?r})",
+            "text",
+            "a number",
+        ),
+        ("(?x math/floor ?r)", "(:app/t! {:t ?r})", "text", "integer"),
+        (
+            "({:first ?x :second \"!\"} text/concatenate ?r)",
+            "(:app/n! {:n ?r})",
+            "natural",
+            "text",
+        ),
+        (
+            "({:of ?x} entity/from ?r)",
+            "(:app/t! {:t ?r})",
+            "text",
+            "entity",
+        ),
+    ] {
+        let binds = format!("(?p :any/v ?x) {formula}");
+        let view = format!("{MORE}\n{}", sending(send, &binds));
+        let refused = refusals(&view);
+        assert!(
+            matches!(refused.as_slice(), [Error::Mistyped(mistyped)]
+                if mistyped.variable == "?r" && mistyped.declared == declared
+                    && mistyped.bound == bound),
+            "{send} {binds}: {refused:?}"
+        );
+    }
+    for (head, declared) in [("(?p :dst/t ?r)", "text"), ("(?p :dst/e ?r)", "entity")] {
+        for formula in [
+            "({:of ?x :with 1} math/sum ?r)",
+            "({:of 1 :subtract ?x} math/difference ?r)",
+        ] {
+            let rule = format!("{MORE}\n(deduce {head} (?p :any/v ?x) {formula})");
+            let refused = refusals(&rule);
+            assert!(
+                matches!(refused.as_slice(), [Error::Mistyped(mistyped)]
+                    if mistyped.variable == "?r" && mistyped.declared == declared
+                        && mistyped.bound == "a number"),
+                "{rule}: {refused:?}"
+            );
+        }
+    }
+    let rule = format!(
+        "{MORE}\n(deduce (?p :any/out ?r) (?p :any/v ?x) ({{:of ?x :with 1}} math/sum ?r))"
+    );
+    assert!(refusals(&rule).is_empty(), "{:?}", refusals(&rule));
 }

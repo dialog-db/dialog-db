@@ -573,9 +573,15 @@ type Bindings = (Syntax, Vec<Syntax>);
 /// :b ?b}) …)`, by the relation each concludes, with what
 /// [`inlined_bindings`] reads of each: its head and its body's
 /// equalities.
-fn concept_bindings(trees: &[Syntax]) -> BTreeMap<String, Vec<Bindings>> {
+fn concept_bindings(
+    trees: &[Syntax],
+    refused: impl Fn(usize) -> bool,
+) -> BTreeMap<String, Vec<Bindings>> {
     let mut defined: BTreeMap<String, Vec<Bindings>> = BTreeMap::new();
-    for tree in trees {
+    for (at, tree) in trees.iter().enumerate() {
+        if refused(at) {
+            continue;
+        }
         let Some(operand) = tree.operand().filter(|_| tree.applies() == Some("concept")) else {
             continue;
         };
@@ -818,8 +824,21 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     // (`crate::expand::closure::self_held`). A read of a concept this
     // document defines is read with the bindings of its body
     // ([`inlined_bindings`]), so a list it would hold through the
-    // concept's own is refused too. A rule about syntax is a template.
-    let concepts = concept_bindings(&trees);
+    // concept's own is refused too, and so is a read of a concept an
+    // earlier document defined, through the bindings that document kept
+    // ([`Relations::bindings`]): the refusal is the reading document's,
+    // and what defined the concept stands. A rule about syntax is a
+    // template.
+    let own = concept_bindings(&trees, |at| refused.iter().any(|(held, _)| *held == at));
+    let mut concepts = relations.bindings().clone();
+    for (relation, clauses) in &own {
+        let kept = concepts.entry(relation.clone()).or_default();
+        for clause in clauses {
+            if !kept.contains(clause) {
+                kept.push(clause.clone());
+            }
+        }
+    }
     for (at, tree) in trees.iter().enumerate() {
         if Rule::is(tree) || refused.iter().any(|(held, _)| *held == at) {
             continue;
@@ -869,6 +888,15 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                 refused.push((at, (Vec::new(), error)));
                 break;
             }
+        }
+    }
+    // What the concepts it defines bind is kept for the documents after
+    // it, where a read of them is checked through it.
+    for (relation, clauses) in
+        concept_bindings(&trees, |at| refused.iter().any(|(held, _)| *held == at))
+    {
+        for clause in clauses {
+            relations.keep_bindings(relation.clone(), clause);
         }
     }
     // A list equated to a variable, `([:h1 ?t] = ?h)`, is read as the

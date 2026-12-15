@@ -274,3 +274,59 @@ fn it_refuses_two_demands_no_value_meets() {
     let refused = refusals(&two("(:app/n! {:v ?v})", "(:app/i! {:v ?v})"));
     assert!(refused.is_empty(), "{refused:?}");
 }
+
+/// A read of `any` reaches what it is written into through variables
+/// `=` renames it to, `(?w = ?v)`, either way round and through as many
+/// as there are, and is narrowed as if the write named it itself: a
+/// rule's head concludes, and a view draws and sends, only the values
+/// the field's type reads. Two writes through renamings that ask types
+/// no value is of both are refused, `Error::Mistyped`. Before, the
+/// renamed read was untyped: every value was concluded or drawn, and the
+/// post of a value of another type was refused.
+#[dialog_common::test]
+async fn it_narrows_a_read_of_any_through_every_renaming() -> Result<()> {
+    for (rule, read, expected) in [
+        (
+            "(deduce (?p :board/num ?w) (?p :got/v ?v) (?w = ?v))",
+            "(select (?p :board/num ?v))",
+            vec!["(demo.board x:2 num: 5)", "(demo.board x:4 num: 2)"],
+        ),
+        (
+            "(assert (?p :board/txt ?w) (?p :got/v ?v) (?v = ?u) (?w = ?u))",
+            "(select (?p :board/txt ?v))",
+            vec![r#"(demo.board x:1 txt: "hello")"#],
+        ),
+    ] {
+        let refused = refusals(rule);
+        assert!(refused.is_empty(), "{rule}: {refused:?}");
+        let mut notebook = held().await?;
+        let (_, said) = notebook.submit(rule).await?;
+        assert!(
+            said.iter().all(|said| said.refusal.is_none()),
+            "{rule}: {said:?}"
+        );
+        let (mut rows, _) = notebook.submit(read).await?;
+        rows.sort();
+        assert_eq!(rows, expected, "{rule}");
+    }
+    let view = "(view/html (?p :app/page [:button {:onclick (:app/t! {:v ?w})} \"go\"]) \
+                (?p :got/v ?v) (?u = ?v) (?w = ?u))";
+    let refused = refusals(view);
+    assert!(refused.is_empty(), "{refused:?}");
+    let mut notebook = held().await?;
+    let (_, said) = notebook.submit(view).await?;
+    assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+    let (rows, _) = notebook.submit("(select (?p :app/page ?h))").await?;
+    assert!(
+        matches!(rows.as_slice(), [row] if row.contains(" x:1 ")),
+        "only the text is drawn: {rows:?}"
+    );
+    let refused = refusals(
+        "(deduce {:when #{(?p :got/v ?v) (?w = ?v)} :assert #{(?p :board/txt ?v) (?p :board/num ?w)}})",
+    );
+    assert!(
+        matches!(refused.as_slice(), [Error::Mistyped(_)]),
+        "{refused:?}"
+    );
+    Ok(())
+}

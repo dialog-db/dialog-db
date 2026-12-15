@@ -164,9 +164,16 @@ fn list_bound(premise: &Syntax) -> Option<(&str, &Syntax)> {
 /// Whether `a` and `b`, two values written out, are no one value
 /// whatever their variables are: lists of other lengths, records of other
 /// members, a list and a record, or two other constants where they
-/// stand. A variable, a hole or a form stands for what it may be, and
-/// clashes with nothing.
+/// stand. Two numbers are one where they are one number, however each
+/// is written: `1`, `1.0` and `+1` are one in the band (the maintainer,
+/// 2026-12-14: "We share one number band"). A variable, a hole or a form
+/// stands for what it may be, and clashes with nothing.
 fn clash(a: &Syntax, b: &Syntax) -> bool {
+    if let (Syntax::Constant(x), Syntax::Constant(y)) = (a, b)
+        && let Some(same) = one_number(x, y)
+    {
+        return !same;
+    }
     match (a, b) {
         (Syntax::Tuple(x), Syntax::Tuple(y)) => {
             x.len() != y.len() || x.iter().zip(y).any(|(x, y)| clash(x, y))
@@ -185,6 +192,46 @@ fn clash(a: &Syntax, b: &Syntax) -> bool {
         ) => a != b,
         _ => false,
     }
+}
+
+/// Whether `a` and `b`, two numbers, are one number, whichever of
+/// natural, integer or float each was written as; `None` where either
+/// is no number.
+fn one_number(a: &dialog_corpus::Value, b: &dialog_corpus::Value) -> Option<bool> {
+    use dialog_corpus::Value;
+    /// A number as the whole number it is, below zero or not, or as a
+    /// float where it is no whole number.
+    #[derive(PartialEq)]
+    enum Number {
+        Below(i128),
+        Natural(u128),
+        Float(f64),
+    }
+    fn read(value: &Value) -> Option<Number> {
+        // 2^128 and -2^127, past which a whole float is no natural or
+        // integer.
+        const NATURALS: f64 = 340_282_366_920_938_463_463_374_607_431_768_211_456.0;
+        const BELOW: f64 = -170_141_183_460_469_231_731_687_303_715_884_105_728.0;
+        Some(match *value {
+            Value::UnsignedInt(natural) => Number::Natural(natural),
+            Value::SignedInt(integer) => match u128::try_from(integer) {
+                Ok(natural) => Number::Natural(natural),
+                Err(_) => Number::Below(integer),
+            },
+            Value::Float(float) if float.is_finite() && float.fract() == 0.0 => {
+                if (0.0..NATURALS).contains(&float) {
+                    Number::Natural(float as u128)
+                } else if (BELOW..0.0).contains(&float) {
+                    Number::Below(float as i128)
+                } else {
+                    Number::Float(float)
+                }
+            }
+            Value::Float(float) => Number::Float(float),
+            _ => return None,
+        })
+    }
+    Some(read(a)? == read(b)?)
 }
 
 /// Refuses a list or a record among `body`'s bindings that would hold

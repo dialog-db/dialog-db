@@ -1441,3 +1441,101 @@ async fn it_routes_a_received_command_into_a_named_channel_for_its_tick() -> Res
     assert!(after.iter().all(Vec::is_empty), "{after:?}");
     Ok(())
 }
+
+/// The command contract of 2026-12-14: "an inductive rule's assert may
+/// say `:in channel:outbox`". A rule receiving a posted command asserts
+/// an invocation of another command into the named channel, and a rule
+/// reading that command in the named channel during the tick sees it and
+/// keeps what it saw in memory; read in the default channel it is not
+/// there. A command is still kept in no layer but a channel: an assert of
+/// it `:in :memory` or `:in session:x`, or a variable layer, is refused,
+/// and a handler's send still names no layer.
+#[dialog_common::test]
+async fn it_routes_an_assert_of_a_command_into_a_named_channel() -> Result<()> {
+    const MAIL: &str = r#"(command (:mail/send {:to text}) :demo.mail/send)
+(command (:mail/relay {:to text}) :demo.mail/relay)
+(claim (:mail/relayed* text) :demo.mail/relayed)
+(claim (:mail/defaulted* text) :demo.mail/defaulted)
+(claim (:mail/page {:html any}) :demo.mail/page)
+(claim (:mail/to text) :demo.mail/to)"#;
+    const ROUTES: &str = r#"(assert (?i :mail/relay {:to ?t} :in channel:outbox) (?i :mail/send {:to ?t}))
+(assert (?i :mail/relayed* ?t) (?i :mail/relay {:to ?t} :in channel:outbox))
+(assert (?i :mail/defaulted* ?t) (?i :mail/relay {:to ?t} :in :channel))"#;
+    for refused in [
+        "(assert (?i :mail/relay {:to ?t} :in :memory) (?i :mail/send {:to ?t}))",
+        "(assert (?i :mail/relay {:to ?t} :in session:x) (?i :mail/send {:to ?t}))",
+        "(assert (?i :mail/relay {:to ?t} :in ?l) (?i :mail/send {:to ?t}) (?i :mail/send {:to ?t} :in ?l))",
+    ] {
+        let mut analyzer = Analyzer::new()?;
+        let checked = check(&mut analyzer, &format!("{MAIL}\n{refused}"));
+        let errors: Vec<Error> = checked
+            .refusals()
+            .filter_map(|said| said.refusal.clone())
+            .collect();
+        assert!(
+            matches!(errors.as_slice(), [Error::Refused(why)]
+                if why.ends_with("needs a layer compatible with its declaration")),
+            "{refused}: {errors:?}"
+        );
+    }
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook
+        .submit(&format!(
+            "{MAIL}\n(view/html (?x :mail/page [:button {{:onclick (:mail/send {{:to ?t}})}} \
+             \"go\"]) (?x :mail/to ?t))\n(assert (x:1 :mail/to \"ada\"))"
+        ))
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    let stack = notebook.branch.stack().perform(&notebook.operator).await?;
+    stack.channel(&"channel:outbox".parse()?)?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = |analyzer: &mut Analyzer, text: &str| {
+        let checked = check(analyzer, text);
+        let refused: Vec<String> = checked
+            .refusals()
+            .map(|said| said.message.clone())
+            .collect();
+        assert!(refused.is_empty(), "{text}: {refused:?}");
+        checked
+    };
+    let routes = checked(&mut analyzer, &format!("{MAIL}\n{ROUTES}"));
+    let (transaction, _) =
+        dialog_notation::stage(stack.transaction(), &routes, &notebook.operator).await?;
+    transaction
+        .commit()
+        .publish()
+        .perform(&notebook.operator)
+        .await?;
+
+    let post = checked(&mut analyzer, r#"(:mail/send {:to "ada"})"#);
+    let (transaction, _) =
+        dialog_notation::stage(stack.transaction(), &post, &notebook.operator).await?;
+    transaction
+        .commit()
+        .publish()
+        .perform(&notebook.operator)
+        .await?;
+
+    let mut rows = Vec::new();
+    for read in [
+        "(select (?i :mail/relayed* ?t))",
+        "(select (?i :mail/defaulted* ?t))",
+    ] {
+        let read = checked(&mut analyzer, read);
+        let answers = dialog_notation::answer(&stack, &read, &notebook.operator).await;
+        let mut found = Vec::new();
+        for form in answers.forms {
+            found.extend(form.answered?.iter().map(ToString::to_string));
+        }
+        rows.push(found);
+    }
+    let [relayed, defaulted] = rows.as_slice() else {
+        unreachable!("two reads");
+    };
+    assert!(
+        matches!(relayed.as_slice(), [row] if row.ends_with(r#"relayed: "ada")"#)),
+        "{relayed:?}"
+    );
+    assert!(defaulted.is_empty(), "{defaulted:?}");
+    Ok(())
+}

@@ -209,6 +209,18 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
         Kind::Deduce => Role::Conclude,
         Kind::Induce => Role::Write,
     };
+    // Arithmetic whose operands are no one kind of number is refused at
+    // the formula, whatever its result flows into.
+    let premises: Vec<Syntax> = core.when.iter().map(|member| member.form.clone()).collect();
+    if let Some((formula, error)) = super::view::arithmetic_misfit(&premises, relations) {
+        let at = core
+            .when
+            .iter()
+            .find(|member| member.form == formula)
+            .map(|member| member.written(&[]))
+            .unwrap_or_default();
+        return Err((at, error));
+    }
     for written in [&core.assert, &core.retract] {
         if let Some(refused) = mistyped(written, &core.when, relations) {
             return Err(refused);
@@ -409,7 +421,43 @@ fn demands(core: &Core, relations: &Relations) -> Demands {
             }
         }
     }
+    aliased(&core.when, &mut demanded);
     demanded
+}
+
+/// Into `demanded`, what each variable is demanded to be through the
+/// variables `when` equates it to, `(?w = ?v)`: a pure renaming, so a
+/// read of `any` binding `?v` is narrowed to what a write of `?w` asks,
+/// as if the write named `?v` itself. Followed through as many
+/// renamings as there are, either way round.
+fn aliased(when: &[Member], demanded: &mut Demands) {
+    let renamings: Vec<(&String, &String)> = when
+        .iter()
+        .filter_map(|member| match formula_parts(&member.form) {
+            Some((Syntax::Variable(a), "=", Syntax::Variable(b))) if a != b => Some((a, b)),
+            _ => None,
+        })
+        .collect();
+    loop {
+        let mut changed = false;
+        for &(a, b) in &renamings {
+            for (from, to) in [(a, b), (b, a)] {
+                let Some(asked) = demanded.get(from).cloned() else {
+                    continue;
+                };
+                let into = demanded.entry(to.clone()).or_default();
+                for ask in asked {
+                    if !into.contains(&ask) {
+                        into.push(ask);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            return;
+        }
+    }
 }
 
 /// Into `demanded`, the type each variable a handler in the markup of
@@ -951,12 +999,23 @@ fn resolved(
     if role != Role::Read {
         written(form, name, value, claim).map_err(|error| (at_value(), error))?;
     }
+    // A claim kept in the channel, a command's, is kept in any channel:
+    // an inductive rule's assert may put it in a named one, `:in
+    // channel:outbox` (the command contract of 2026-12-14), and a read
+    // read it there. A handler's send still names no layer
+    // ([`Claim::in_channel`]).
+    let channel_named = |at: &Syntax| {
+        claim.in_channel()
+            && role != Role::Conclude
+            && matches!(at, Syntax::Constant(Value::Entity(layer))
+                if layer.as_str().strip_prefix("channel:").is_some_and(|name| !name.is_empty()))
+    };
     let layer = if let Some(at) = super::applied_layer(form) {
         if !matches!(at, Syntax::Variable(_) | Syntax::Constant(Value::Entity(_)))
             || claim
                 .layer
                 .as_ref()
-                .is_some_and(|fixed| at != &keyword(fixed))
+                .is_some_and(|fixed| at != &keyword(fixed) && !channel_named(at))
         {
             return Err((
                 member.written(&[Segment::Item(3)]),

@@ -471,3 +471,110 @@ fn a_read_of_a_concept_whose_bindings_would_hold_themselves_is_refused() -> Resu
     assert!(refused.is_empty(), "{document}: {refused:?}");
     Ok(())
 }
+
+/// A read of a concept an earlier document defined is checked through
+/// that concept's bindings as a read in the same document is: one whose
+/// list would hold itself is refused, `Error::Circular`, in a select, a
+/// deduction and a view, also when only a clause a later document added
+/// would hold it. The refusal is the reading document's: nothing of it
+/// is kept, and the concept and every other read of it answer as before.
+/// Before, the later read was accepted and answered nothing.
+#[dialog_common::test]
+async fn a_read_of_an_earlier_documents_concept_is_checked_through_its_bindings() -> Result<()> {
+    let mut notebook = Notebook::open_with(dialog_html::policies()).await?;
+    let (_, said) = notebook.submit(PAGES).await?;
+    assert!(said.is_empty(), "{said:?}");
+    let (_, said) = notebook
+        .submit(
+            "(claim (:x/pair* {:a any :b any}) :demo.x/pair)
+(claim (:x/seen any) :demo.x/seen)
+(concept (?p :x/pair* {:a ?a :b ?b}) (?p :app/title ?t) (?a = ?t) (?b = ?t))",
+        )
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    // The first clause holds nothing; a later document adds one that
+    // would hold a list in itself where `:a` and `:b` are one value.
+    let (_, said) = notebook
+        .submit("(concept (?p :x/pair* {:a ?a :b ?b}) (?p :app/title ?t) (?a = [:w ?b]) (?b = ?t))")
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    for read in [
+        "(select (?p :x/pair* {:a ?h :b ?h}))",
+        "(deduce (?p :x/seen ?h) (?p :x/pair* {:a ?h :b ?h}))",
+        "(view/html (?p :app/page [:p ?h]) (?p :x/pair* {:a ?h :b ?h}))",
+    ] {
+        let submitted = notebook.submit(read).await;
+        assert!(
+            matches!(
+                submitted
+                    .as_ref()
+                    .map_err(|error| error.downcast_ref::<Error>()),
+                Err(Some(Error::Circular(variable, _))) if variable == "h"
+            ),
+            "{read}: {submitted:?}"
+        );
+    }
+    let (rows, _) = notebook.submit("(select (?p :x/seen ?h))").await?;
+    assert!(
+        rows.is_empty(),
+        "the refused deduction is not kept: {rows:?}"
+    );
+    let (rows, _) = notebook
+        .submit("(select (app:sec :x/pair* {:a ?a :b ?b}))")
+        .await?;
+    assert_eq!(rows.len(), 2, "both clauses answer: {rows:?}");
+    let (rows, _) = notebook.submit("(select (?p :app/title ?t))").await?;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    Ok(())
+}
+
+/// Two lists or records bound to one variable that differ only by how a
+/// number in them is written, `1` and `1.0`, `-2` and `-2.0`, are one
+/// value (one number band) and no conflict, however deep the number is:
+/// checked as the same value written twice, and a select of lists so
+/// written answers what one written twice answers. Lists whose numbers
+/// differ, `1` and `2`, `1` and `1.5`, `-1` and `1`, or a number and
+/// text, are bound twice, `Error::BoundTwice`, as before.
+#[dialog_common::test]
+async fn lists_differing_only_by_how_a_number_is_written_are_one_value() -> Result<()> {
+    let select = |first: &str, second: &str| {
+        format!("(select (?p :app/title ?t) (?h = {first}) (?h = {second}))")
+    };
+    for (first, second) in [
+        ("[:a 1]", "[:a 1.0]"),
+        ("{:a 1}", "{:a 1.0}"),
+        ("[:a -2]", "[:a -2.0]"),
+        ("[[:a 3]]", "[[:a 3.0]]"),
+        ("[:a 0]", "[:a -0.0]"),
+    ] {
+        let document = select(first, second);
+        let refused = refusals(&document)?;
+        assert!(
+            !refused
+                .iter()
+                .any(|error| matches!(error, Error::BoundTwice(..) | Error::Circular(..))),
+            "{document}: {refused:?}"
+        );
+        assert_eq!(refused, refusals(&select(first, first))?, "{document}");
+    }
+    for (first, second) in [("[:a 1]", "[:a 1.0]"), ("[[:a 3]]", "[[:a 3.0]]")] {
+        let both = subjects("", &select(first, second)).await?;
+        assert_eq!(both, subjects("", &select(first, first)).await?, "{first}");
+        assert_eq!(both, ["app:main", "app:sec"], "{first} {second}");
+    }
+    for (first, second) in [
+        ("[:a 1]", "[:a 2]"),
+        ("[:a 1]", "[:a 1.5]"),
+        ("[:a -1]", "[:a 1]"),
+        ("{:a 1}", "{:a 2.0}"),
+        ("[:a 1]", "[:a \"1\"]"),
+    ] {
+        let document = select(first, second);
+        let refused = refusals(&document)?;
+        assert!(
+            matches!(refused.as_slice(), [Error::BoundTwice(variable, ..)] if variable == "h"),
+            "{document}: {refused:?}"
+        );
+    }
+    Ok(())
+}

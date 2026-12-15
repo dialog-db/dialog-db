@@ -50,6 +50,17 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
         keys: RefCell::new(super::compile::Keys::default()),
     };
     let operand = tree.operand().cloned().unwrap_or_default();
+    // Arithmetic whose operands are no one kind of number is refused at
+    // the formula, as in a rule (`super::resolve::resolve`).
+    if let Some((formula, error)) = super::view::arithmetic_misfit(&operand.items, relations) {
+        let at = operand
+            .items
+            .iter()
+            .position(|item| *item == formula)
+            .map(|at| vec![Segment::Item(at)])
+            .unwrap_or_default();
+        return Err((at, error));
+    }
     let mut read = asking.premises(&operand.items, 0, &Path::new())?;
     // A select reports its first part. A fact of several relations asked
     // on its own reports its first relation and reads them all. A fact

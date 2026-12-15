@@ -391,7 +391,11 @@ pub(crate) fn number_holds(field: &str, value: &str) -> bool {
 /// number band but if two type annotations disagree that should be a
 /// compile error"). So `5` and `5.0` are a natural, an integer, a float
 /// and a `natural8`; `-5` is no natural; `300` no `natural8`; `2.5` a
-/// float alone. `None` where it is none, or `word` is no number type.
+/// float alone. A float type holds the float nearest a number written
+/// out, and refuses only one past its range (the maintainer, 2026-12-15:
+/// a literal flowing into a float type takes the nearest value of that
+/// type): `16777217` and `0.1` are `float32`s, `1e39` is none. `None`
+/// where it is none, or `word` is no number type.
 /// What is stored is the number as written; this only decides whether it
 /// is accepted.
 pub(crate) fn as_number(word: &str, value: &Value) -> Option<Value> {
@@ -417,15 +421,9 @@ pub(crate) fn as_number(word: &str, value: &Value) -> Option<Value> {
                 .contains(integer)
                 .then_some(Value::SignedInt(*integer))
         }
-        ("float", Value::UnsignedInt(natural)) => {
-            let float = *natural as f64;
-            (float as u128 == *natural && fits_float(float, size)).then_some(Value::Float(float))
-        }
-        ("float", Value::SignedInt(integer)) => {
-            let float = *integer as f64;
-            (float as i128 == *integer && fits_float(float, size)).then_some(Value::Float(float))
-        }
-        ("float", Value::Float(float)) => fits_float(*float, size).then_some(Value::Float(*float)),
+        ("float", Value::UnsignedInt(natural)) => nearest_float(*natural as f64, size),
+        ("float", Value::SignedInt(integer)) => nearest_float(*integer as f64, size),
+        ("float", Value::Float(float)) => nearest_float(*float, size),
         // A number written with a point is the number it is: `5.0` is 5,
         // one number with `5`, so a whole-number field holds it.
         ("natural" | "integer", Value::Float(float))
@@ -440,12 +438,14 @@ pub(crate) fn as_number(word: &str, value: &Value) -> Option<Value> {
     }
 }
 
-/// Whether the float `float` is one of `bits` bits with nothing lost.
-fn fits_float(float: f64, bits: Option<u32>) -> bool {
-    match bits {
-        Some(32) => (float as f32) as f64 == float || float.is_nan(),
-        _ => true,
-    }
+/// The float of `bits` bits nearest `float`, a number written out;
+/// `None` where it is past that float's range.
+fn nearest_float(float: f64, bits: Option<u32>) -> Option<Value> {
+    let nearest = match bits {
+        Some(32) => (float as f32) as f64,
+        _ => float,
+    };
+    nearest.is_finite().then_some(Value::Float(nearest))
 }
 
 /// Whether `attribute` is one a claim may keep its facts under:
@@ -1035,6 +1035,11 @@ pub struct Relations {
     /// answered as, by Dialog-DB's domain of the fold
     /// ([`crate::phase::fold`]): the domain and the name folded.
     folded: BTreeMap<String, (String, String)>,
+    /// The head and the equalities of each clause of a concept an
+    /// earlier document defined, by the relation it concludes: what a
+    /// later read of it is checked through for a list that would hold
+    /// itself (`super::document`).
+    bindings: BTreeMap<String, Vec<(Syntax, Vec<Syntax>)>>,
 }
 
 impl Relations {
@@ -1118,6 +1123,22 @@ impl Relations {
     /// as the relation folded, `domain` and `name`.
     pub(crate) fn answer_fold(&mut self, fold: String, domain: String, name: String) {
         self.folded.insert(fold, (domain, name));
+    }
+
+    /// Keep `clause`, the head and the equalities of a clause of a
+    /// concept of `relation` a document defined, for the documents after
+    /// it ([`bindings`](Self::bindings)); one kept already is kept once.
+    pub(crate) fn keep_bindings(&mut self, relation: String, clause: (Syntax, Vec<Syntax>)) {
+        let kept = self.bindings.entry(relation).or_default();
+        if !kept.contains(&clause) {
+            kept.push(clause);
+        }
+    }
+
+    /// The clauses of concepts earlier documents defined, by relation
+    /// ([`keep_bindings`](Self::keep_bindings)).
+    pub(crate) fn bindings(&self) -> &BTreeMap<String, Vec<(Syntax, Vec<Syntax>)>> {
+        &self.bindings
     }
 
     /// What each fold is answered as ([`answer_fold`](Self::answer_fold)).
