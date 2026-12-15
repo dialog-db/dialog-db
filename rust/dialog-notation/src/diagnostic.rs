@@ -63,7 +63,13 @@ pub struct Diagnostic {
     pub refusal: Option<Error>,
     /// What a read of the form left out, when this says so: a warning.
     pub left_out: Option<LeftOut>,
+    /// The attribute of a command the form sends that no rule reads,
+    /// when this says so: a warning, "no rule reads this command".
+    pub unread: Option<String>,
 }
+
+/// What is said of a send of a command no rule reads.
+pub const UNREAD: &str = "no rule reads this command";
 
 impl Diagnostic {
     /// A refusal of `form`, which is at `path`.
@@ -75,6 +81,7 @@ impl Diagnostic {
             span: None,
             refusal: Some(error),
             left_out: None,
+            unread: None,
         }
     }
 
@@ -96,6 +103,7 @@ impl Diagnostic {
             span: None,
             refusal: None,
             left_out: Some(left_out),
+            unread: None,
         }
     }
 
@@ -109,6 +117,16 @@ impl Diagnostic {
             span: None,
             refusal: None,
             left_out: None,
+            unread: None,
+        }
+    }
+
+    /// The warning that `form`, at `path`, sends `attribute`, a command
+    /// no rule reads: it is issued all the same.
+    pub fn unread(form: Option<Syntax>, path: Path, attribute: String) -> Self {
+        Diagnostic {
+            unread: Some(attribute),
+            ..Diagnostic::warned(form, path, UNREAD.into())
         }
     }
 

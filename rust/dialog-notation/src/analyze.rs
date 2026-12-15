@@ -169,6 +169,30 @@ impl Analyzer {
         self.stored.retain(|(rules, _)| !rules.contains(rule));
     }
 
+    /// The sends the document this analyzer last checked makes, each by
+    /// the tree that makes it and the attribute it writes.
+    pub(crate) fn sent(&self) -> &[(usize, String)] {
+        &self.expander.sent
+    }
+
+    /// Whether a rule kept on a branch through this analyzer, and not
+    /// retracted since, reads `attribute` as a premise.
+    pub(crate) fn kept_reading(&self, attribute: &str) -> bool {
+        use crate::phase::primitive::{Definition, Premise, The};
+        self.stored.iter().any(|(_, tree)| {
+            Definition::read(tree).is_ok_and(|definition| {
+                definition
+                    .when
+                    .iter()
+                    .chain(&definition.unless)
+                    .any(|premise| {
+                        matches!(premise, Premise::Fact(fact)
+                            if matches!(&fact.the, The::Attribute(read) if read == attribute))
+                    })
+            })
+        })
+    }
+
     /// The first rule kept on a branch that reads or writes `relation`.
     pub(crate) fn stored_reading(&self, shaped: &crate::view::shape::Shaped) -> bool {
         let only = std::collections::BTreeMap::from([(shaped.name.clone(), shaped.clone())]);

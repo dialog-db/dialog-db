@@ -290,6 +290,7 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
             trial.keep_stored(&tree, rules);
         }
         unruled(&steps, &mut trial);
+        unread(&mut checked, &trees, &trial, &BTreeSet::new());
         checked.analyzed = analyzed;
         checked.steps = steps;
         checked.step_forms = forms;
@@ -386,6 +387,29 @@ fn installed(steps: &[Step]) -> Vec<dialog_corpus::Entity> {
             _ => None,
         })
         .collect()
+}
+
+/// A warning on each send the document makes of a command no rule kept
+/// through `analyzer` reads, this document's included and one it
+/// retracts left out: it is issued all the same, and said so at the form
+/// that sends it, [`Diagnostic::unread`]. A send of a form in `refused`
+/// is not made. Applied to a branch, a rule the branch holds that this
+/// analyzer never saw reads it as well (`crate::apply`).
+fn unread(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer, refused: &BTreeSet<usize>) {
+    for (at, attribute) in analyzer.sent() {
+        if refused.contains(at) || analyzer.kept_reading(attribute) {
+            continue;
+        }
+        let mut diagnostic = Diagnostic::unread(
+            trees.get(*at).cloned(),
+            vec![Segment::Item(*at)],
+            attribute.clone(),
+        );
+        diagnostic.span = diagnostic.place(&checked.written);
+        if !checked.diagnostics.contains(&diagnostic) {
+            checked.diagnostics.push(diagnostic);
+        }
+    }
 }
 
 /// Forget under `analyzer` each rule kept on a branch that `steps`
@@ -692,6 +716,7 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
         diagnostic.span = diagnostic.place(&checked.written);
         spell(diagnostic, &names(&analysis.analyzed));
     }
+    unread(&mut checked, &trees, analyzer, &refused);
     checked
 }
 
@@ -1048,10 +1073,23 @@ mod tests {
         }
         each.sort();
         said.extend(each);
+        // A declaration says where it is written, which moves with the
+        // order: what it declares is the same whatever the order.
         let mut declared: Vec<String> = forms
             .declarations
             .iter()
-            .map(|declaration| format!("{declaration:?}"))
+            .map(|declaration| {
+                let mut declaration = declaration.clone();
+                let unplaced = crate::DeclarationSource {
+                    index: 0,
+                    span: None,
+                };
+                match &mut declaration {
+                    Declaration::Concept(concept) => concept.source = unplaced,
+                    Declaration::Claim(claim) => claim.source = unplaced,
+                }
+                format!("{declaration:?}")
+            })
             .collect();
         declared.sort();
         Ok((said, declared))

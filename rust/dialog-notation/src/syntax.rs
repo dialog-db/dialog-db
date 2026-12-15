@@ -2130,7 +2130,8 @@ mod tests {
                 crate::parse(called)?[0].value()?,
                 "{structured}"
             );
-            assert_eq!(crate::print(&trees, &written).trim_end(), called);
+            // Printed with what was written, it is printed as written.
+            assert_eq!(crate::print(&trees, &written).trim_end(), structured);
             assert_eq!(trees[0].to_string(), called);
         }
         Ok(())

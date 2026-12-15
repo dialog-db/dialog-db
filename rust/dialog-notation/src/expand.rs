@@ -1849,9 +1849,13 @@ pub struct Expander {
     optional: BTreeMap<Signature, BTreeSet<String>>,
     /// The domains some installed rule reads.
     reads: BTreeSet<String>,
-    /// The attributes some installed rule of the agreed spelling reads:
-    /// what says a command sent is read ([`Self::unread_sends`]).
-    agreed_reads: BTreeSet<String>,
+    /// The attributes a view's handler sends: a page posts them, and a
+    /// host may serve them, so no send of one is said unread
+    /// ([`Self::unread_sends`]).
+    handled: BTreeSet<String>,
+    /// The sends the document last checked makes, each by the tree that
+    /// makes it and the attribute it writes ([`Self::unread_sends`]).
+    pub(crate) sent: Vec<(usize, String)>,
     /// Every form the rules were asked about since the last report,
     /// and which tree of the document it was asked for.
     asked: Vec<(Syntax, Position, usize)>,
@@ -2246,60 +2250,108 @@ impl Expander {
         (primitives, diagnostics)
     }
 
-    /// A warning on each send of the agreed spelling, a command written
-    /// at the top level or in a rule's head (not a view's handler, which
-    /// a page posts), that no rule installed so
-    /// far reads, this document's included: it is issued all the same,
-    /// and said so, "no rule reads this command", at the form that sends
-    /// it. A send is what an `induce` asserts into the channel through
-    /// `claim/many`; a rule reads it as a premise of its attribute.
+    /// The sends of the agreed spelling this document makes, each by the
+    /// tree that makes it and the attribute it writes: a command written
+    /// at the top level or in a rule's head, the fact of an invocation
+    /// whose entity its relation and payload derive
+    /// (`({:relation … :payload …} entity/from ?invocation)`), asserted
+    /// into the channel. A channel fact written of another subject, a
+    /// receipt a page or a host reads, is no send. A command a view's
+    /// handler sends is posted by a page, and may be served by its host,
+    /// which nothing here can see: a send of one is left out, here and in
+    /// every document after. Which of them no rule reads is said where
+    /// the rules kept are known (`crate::check`).
     fn unread_sends(&mut self, primitives: &[Syntax]) -> Vec<Diagnostic> {
-        use crate::phase::primitive::{Definition, Premise, Selector, The};
+        use crate::phase::primitive::{Definition, Premise, The};
         let definitions: Vec<(usize, Definition)> = primitives
             .iter()
             .zip(&self.origin)
             .filter_map(|(form, at)| Some((*at, Definition::read(form).ok()?)))
             .collect();
+        // A handler stands in markup as the send it is written as,
+        // `(:app/go! {:page ?p})`, a command of a claim in the channel,
+        // where a view's value or a premise holds it.
+        fn handled(
+            markup: &Syntax,
+            relations: &crate::phase::Relations,
+            into: &mut BTreeSet<String>,
+        ) {
+            match markup {
+                Syntax::Application(operator, operand) => {
+                    let name = match operator.as_ref() {
+                        Syntax::Reference(name) => Some(name.as_str()),
+                        other => other.as_label(),
+                    };
+                    if let Some(name) = name {
+                        for claim in relations.claims(name) {
+                            into.insert(claim.the.clone());
+                        }
+                    }
+                    handled(operator, relations, into);
+                    operand
+                        .items
+                        .iter()
+                        .for_each(|item| handled(item, relations, into));
+                    operand
+                        .terms
+                        .values()
+                        .for_each(|term| handled(term, relations, into));
+                }
+                Syntax::Tuple(items) => {
+                    items.iter().for_each(|item| handled(item, relations, into))
+                }
+                Syntax::Map(entries) => entries.iter().for_each(|(key, value)| {
+                    handled(key, relations, into);
+                    handled(value, relations, into);
+                }),
+                _ => {}
+            }
+        }
         for (_, definition) in &definitions {
             for premise in definition.when.iter().chain(&definition.unless) {
-                if let Premise::Fact(fact) = premise
-                    && let The::Attribute(attribute) = &fact.the
-                {
-                    self.agreed_reads.insert(attribute.clone());
+                if let Premise::Constraint { right, .. } = premise {
+                    handled(right, &self.relations, &mut self.handled);
+                }
+            }
+            for fact in definition.assert.iter().chain(&definition.retract) {
+                if let Syntax::Map(_) | Syntax::Tuple(_) = &fact.is {
+                    handled(&fact.is, &self.relations, &mut self.handled);
                 }
             }
         }
-        let mut diagnostics: Vec<Diagnostic> = Vec::new();
+        self.sent.clear();
         for (at, definition) in &definitions {
-            // A handler a view holds is posted by a page, not sent here.
-            if definition.kind != crate::phase::core::Kind::Induce
-                || self.document.get(*at).and_then(Syntax::applies) == Some("view")
-            {
+            if definition.kind != crate::phase::core::Kind::Induce {
                 continue;
             }
             for fact in &definition.assert {
-                let (Some(crate::primitive::CHANNEL), Selector::Many, The::Attribute(attribute)) =
-                    (fact.layer.as_label(), fact.selector, &fact.the)
+                let (Some(crate::primitive::CHANNEL), The::Attribute(attribute)) =
+                    (fact.layer.as_label(), &fact.the)
                 else {
                     continue;
                 };
-                if self.agreed_reads.contains(attribute) {
+                let invoked = definition.when.iter().any(|premise| {
+                    matches!(
+                        premise,
+                        Premise::Formula { input: Syntax::Map(entries), name, output }
+                            if name == "entity/from"
+                                && *output == fact.of
+                                && matches!(output, Syntax::Variable(_))
+                                && entries.iter().any(|(key, _)| {
+                                    crate::phase::member(key) == Some("relation")
+                                })
+                    )
+                });
+                if !invoked || self.handled.contains(attribute) {
                     continue;
                 }
-                let diagnostic = Diagnostic {
-                    form: self.document.get(*at).cloned(),
-                    message: "no rule reads this command".into(),
-                    path: vec![Segment::Item(*at)],
-                    span: None,
-                    refusal: None,
-                    left_out: None,
-                };
-                if !diagnostics.contains(&diagnostic) {
-                    diagnostics.push(diagnostic);
+                let sent = (*at, attribute.clone());
+                if !self.sent.contains(&sent) {
+                    self.sent.push(sent);
                 }
             }
         }
-        diagnostics
+        Vec::new()
     }
 
     /// Forget the derived uses the forms `refused` of the document being
@@ -2398,6 +2450,7 @@ impl Expander {
                 span: None,
                 refusal: None,
                 left_out: None,
+                unread: None,
             };
             if !said.contains(&diagnostic) {
                 said.push(diagnostic);
@@ -3553,6 +3606,7 @@ impl Expander {
                         span: None,
                         refusal: None,
                         left_out: None,
+                        unread: None,
                     };
                     if !diagnostics.contains(&diagnostic) {
                         diagnostics.push(diagnostic);

@@ -621,17 +621,57 @@ pub async fn apply<E: Writer>(
     let revision = branch.revision();
     let answers = answer(branch, checked, env).await;
     let report = report.into_inner().unwrap_or_else(PoisonError::into_inner);
-    let diagnostics = checked
+    let mut diagnostics = Vec::new();
+    for diagnostic in checked
         .diagnostics
         .iter()
         .chain(&report.diagnostics)
         .chain(&answers.diagnostics)
-        .cloned()
-        .collect();
+    {
+        if let Some(attribute) = &diagnostic.unread
+            && !unread_on(branch, attribute, env).await
+        {
+            continue;
+        }
+        diagnostics.push(diagnostic.clone());
+    }
     Ok(Applied {
         revision,
         answers,
         diagnostics,
         report,
     })
+}
+
+/// Whether no rule `branch` holds reads `attribute`: the warning a check
+/// gives a send no rule the analyzer kept reads
+/// ([`Diagnostic::unread`]) stands only where none of the branch's does
+/// either, one this analyzer never saw (another session's, a peer's)
+/// included. A rule reads an attribute when its trigger index names it
+/// (`dialog.rule/on`, an inductive rule's premises) or its reverse index
+/// does (`dialog.rule/reads`, a deductive rule's body). Where the branch
+/// cannot be read, it is not known, and nothing is said.
+async fn unread_on<E: Reader>(branch: &Branch, attribute: &str, env: &E) -> bool {
+    use dialog_query::rule::statement::{on_attr, on_entity, reads_attr};
+    use dialog_query::stream::TryStreamExt as _;
+    let Ok(relation) = attribute.parse::<dialog_corpus::Relation>() else {
+        return false;
+    };
+    let Some(on) = on_entity(&relation) else {
+        return false;
+    };
+    for index in [on_attr(), reads_attr()] {
+        let selector = dialog_corpus::Selector::new()
+            .the(index)
+            .is(dialog_corpus::Value::Entity(on.clone()));
+        let Ok(rows) = branch.claims().select(selector).perform(env).await else {
+            return false;
+        };
+        let mut rows = std::pin::pin!(rows);
+        match rows.try_next().await {
+            Ok(None) => {}
+            Ok(Some(_)) | Err(_) => return false,
+        }
+    }
+    true
 }
