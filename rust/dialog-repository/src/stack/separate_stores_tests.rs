@@ -258,6 +258,47 @@ impl<S: PeerSpace> Apart<S> {
         Ok(())
     }
 
+    /// Publish the primary's head as a replica of an earlier release
+    /// pushed one after writing into the layer again: the head alone,
+    /// and of the tree the layer stands at, the blocks the tree `over`
+    /// does not hold, the root last, whether or not the remote holds
+    /// `over`. When it does not, the remote holds the root of the tree
+    /// the head points at and not every block under it.
+    async fn delta_push(&self, over: &TreeReference) -> Result<()> {
+        self.bare_push().await?;
+        let Some(revision) = self.stack.pointed(&notes()) else {
+            return Ok(());
+        };
+        let root = Blake3Hash::from(*revision.tree.hash());
+        let subject = self.stack.primary().of();
+        let shared = reachable_blocks(
+            &self.operator,
+            subject,
+            once(Blake3Hash::from(*over.hash())),
+        )
+        .await?;
+        let blocks = reachable_blocks(&self.operator, subject, once(root.clone())).await?;
+        let under = blocks
+            .iter()
+            .filter(|block| **block != root && !shared.contains(*block));
+        for block in under.chain(once(&root)) {
+            let node = Provider::<nodes::Read<CorpusNode>>::execute(
+                &self.operator,
+                nodes::Read::new(self.stack.primary().subject(), block.clone()),
+            )
+            .await?
+            .ok_or_else(|| anyhow!("{} does not hold {block} of its own layer", self.name))?;
+            self.origin
+                .archive()
+                .index()
+                .upload(stream::iter(once(Ok(node))))
+                .perform(&self.operator)
+                .await
+                .map_err(|error| anyhow!("{} uploads its layer: {error}", self.name))?;
+        }
+        Ok(())
+    }
+
     /// The pull edge from this replica's branch to the same branch at a
     /// peer nothing says how to reach, and the facts of that peer.
     fn unreachable_upstream(&self) -> Result<Changes> {
@@ -495,6 +536,17 @@ async fn apart<S: PeerSpace>(
     seed: &Seed,
     peers: Vec<(Peer<S, Session>, Peer<S>)>,
 ) -> Result<Vec<Apart<S>>> {
+    Ok(apart_mirrored(seed, peers, 0).await?.0)
+}
+
+/// [`apart`], with `mirrors` more remotes serving the same repository,
+/// which no replica tracks: answers the replicas and the address of each
+/// mirror.
+async fn apart_mirrored<S: PeerSpace>(
+    seed: &Seed,
+    peers: Vec<(Peer<S, Session>, Peer<S>)>,
+    mirrors: usize,
+) -> Result<(Vec<Apart<S>>, Vec<SiteAddress>)> {
     let (owner, owner_profile) = &peers[0];
     let source = owner_profile
         .space(seed.name("apart-source"))
@@ -504,29 +556,33 @@ async fn apart<S: PeerSpace>(
     // A directory no other run serves: a seed names the same remote in
     // every run of it, and the temporary directory outlives a run.
     static RUNS: AtomicU64 = AtomicU64::new(0);
-    let location = Location::new(
-        Directory::Temp,
-        format!(
-            "{}-{}-{}-{}",
-            seed.name("apart-remote"),
-            process::id(),
-            RUNS.fetch_add(1, Ordering::Relaxed),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.as_nanos())
-        ),
-    );
-    let site = FileSystem::open(&location).await?;
-    source
-        .did()
-        .credential()
-        .key("self")
-        .save(dialog_credentials::Credential::Signer(
-            source.credential().clone(),
-        ))
-        .perform(&site)
-        .await?;
-    let address = SiteAddress::Fs(FsAddress::new(location));
+    let mut sites = Vec::new();
+    for _ in 0..=mirrors {
+        let location = Location::new(
+            Directory::Temp,
+            format!(
+                "{}-{}-{}-{}",
+                seed.name("apart-remote"),
+                process::id(),
+                RUNS.fetch_add(1, Ordering::Relaxed),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_nanos())
+            ),
+        );
+        let site = FileSystem::open(&location).await?;
+        source
+            .did()
+            .credential()
+            .key("self")
+            .save(dialog_credentials::Credential::Signer(
+                source.credential().clone(),
+            ))
+            .perform(&site)
+            .await?;
+        sites.push(SiteAddress::Fs(FsAddress::new(location)));
+    }
+    let address = sites.remove(0);
     let mut grants = Vec::new();
     for (_, profile) in &peers {
         grants.push(
@@ -580,7 +636,7 @@ async fn apart<S: PeerSpace>(
         replica.sync(Download::QueriedRanges).await?;
         replicas.push(replica);
     }
-    Ok(replicas)
+    Ok((replicas, sites))
 }
 
 /// Sync the replicas in turn until a round moves no layer and no
@@ -1194,9 +1250,11 @@ fn many(prefix: &str) -> (Changes, Vec<String>) {
 
 /// `b` publishes a head whose pointer names a tree with blocks under
 /// its root, without the tree, as a peer of a release that did not carry
-/// it; then writes once more and syncs, which uploads what the new tree
-/// adds over the one the remote is taken to hold. The remote now serves
-/// the root of the tree `b`'s claim names and not every block under it.
+/// it; then writes once more and pushes as that release did, uploading
+/// what the new tree adds over the one the remote is taken to hold. The
+/// remote now serves the root of the tree `b`'s claim names and not
+/// every block under it. (A push of this release carries the new tree
+/// whole: see [`delta_against_a_tree_not_upstream`].)
 ///
 /// `a` syncs, twice: both land. `b`'s claim is passed over and reported,
 /// and stays in `a`'s primary; `a` reads the note it wrote before, at
@@ -1221,12 +1279,13 @@ async fn unread_through<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
     b.sync(Download::QueriedRanges).await?;
     let (notes_of_b, mut expected) = many("b");
     b.commit(notes_of_b).await?;
+    let bare = b.stack.pointed(&notes()).expect("b points the layer");
     b.bare_push().await?;
     // The note sorts after every other in each index, so the blocks the
-    // sync uploads are the last of each, and the ones the stack reads on
+    // push uploads are the last of each, and the ones the stack reads on
     // its own account, at the front, are not among them.
     b.write("z-last").await?;
-    b.sync(Download::QueriedRanges).await?;
+    b.delta_push(&bare.tree).await?;
     let theirs = b.stack.pointed(&notes()).expect("b points the layer");
     let root = Blake3Hash::from(*theirs.tree.hash());
     assert!(a.upstream_holds(&root).await?, "the root is upstream");
@@ -2996,9 +3055,10 @@ async fn hole_in_a_mode<S: PeerSpace>(replicas: Vec<Apart<S>>, mode: Download) -
     b.sync(Download::QueriedRanges).await?;
     let (notes_of_b, _) = many("b");
     b.commit(notes_of_b).await?;
+    let bare = b.stack.pointed(&notes()).expect("b points the layer");
     b.bare_push().await?;
     b.write("z-last").await?;
-    b.sync(Download::QueriedRanges).await?;
+    b.delta_push(&bare.tree).await?;
     let theirs = b.stack.pointed(&notes()).expect("b points the layer");
     let root = Blake3Hash::from(*theirs.tree.hash());
     let mut absent = 0;
@@ -3103,6 +3163,183 @@ async fn it_leaves_no_hole_for_the_next_delta_after_a_plain_push_on_the_filesyst
     let _entropy = seed.entropy();
     let root = tempfile::tempdir()?;
     plain_push_then_delta(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?).await
+}
+
+/// The blocks of the tree `replica`'s layer stands at that the remote
+/// does not hold, when it holds the root.
+async fn layer_holes<S: PeerSpace>(replica: &Apart<S>) -> Result<Vec<Blake3Hash>> {
+    let pointed = replica
+        .stack
+        .pointed(&notes())
+        .expect("the replica points the layer");
+    let root = Blake3Hash::from(*pointed.tree.hash());
+    if !replica.upstream_holds(&root).await? {
+        return Ok(Vec::new());
+    }
+    let mut absent = Vec::new();
+    for block in
+        reachable_blocks(&replica.operator, replica.stack.primary().of(), once(root)).await?
+    {
+        if !replica.upstream_holds(&block).await? {
+            absent.push(block);
+        }
+    }
+    Ok(absent)
+}
+
+/// A delta's base is a tree the remote holds whole. `b` commits many
+/// notes and publishes its head without the tree its pointer names, as
+/// a peer of a release that did not carry it: the remote holds the
+/// claim and nothing of its tree. `b` writes once more and syncs, so the
+/// push carries the new tree, which shares all but a path with the one
+/// the claim it replaces names, and that claim is the only one of the
+/// layer the push's walk removes. The remote does not hold that tree,
+/// so the push must not upload the new one as a delta against it: every
+/// block of the tree `b` points at is upstream, and `a` reads every
+/// note with nothing reported.
+///
+/// Before, the push uploaded what the new tree adds over the tree the
+/// replaced claim names, and the remote held the new root and none of
+/// the blocks the two trees share.
+async fn delta_against_a_tree_not_upstream<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
+    let (a, b) = pair(replicas);
+    a.write("a1").await?;
+    a.sync(Download::QueriedRanges).await?;
+    b.sync(Download::QueriedRanges).await?;
+    let (notes_of_b, mut expected) = many("b");
+    b.commit(notes_of_b).await?;
+    let bare = b.stack.pointed(&notes()).expect("b points the layer");
+    b.bare_push().await?;
+    assert!(
+        !b.upstream_holds(&Blake3Hash::from(*bare.tree.hash()))
+            .await?,
+        "the bare push carried no block of the tree"
+    );
+    b.write("z-last").await?;
+    b.sync(Download::QueriedRanges).await?;
+    let pointed = b.stack.pointed(&notes()).expect("b points the layer");
+    assert_ne!(pointed.tree, bare.tree);
+    assert!(
+        b.upstream_holds(&Blake3Hash::from(*pointed.tree.hash()))
+            .await?,
+        "the sync carried the tree b points at"
+    );
+    let holes = layer_holes(&b).await?;
+    assert!(
+        holes.is_empty(),
+        "{} blocks missing: {holes:?}",
+        holes.len()
+    );
+    a.sync(Download::QueriedRanges).await?;
+    assert_eq!(a.reports(), Vec::<String>::new());
+    expected.extend(ids(&["a1", "z-last"]));
+    expected.sort();
+    assert_eq!(a.read().await?, expected);
+    a.whole().await?;
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_pushes_no_delta_against_a_tree_the_remote_does_not_hold() -> Result<()> {
+    let seed = Seed::new(4121);
+    let _entropy = seed.entropy();
+    delta_against_a_tree_not_upstream(apart(&seed, volatile_peers(&seed, 2).await).await?).await
+}
+
+#[dialog_common::test]
+async fn it_pushes_no_delta_against_a_tree_the_remote_does_not_hold_on_the_filesystem() -> Result<()>
+{
+    let seed = Seed::new(4122);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    delta_against_a_tree_not_upstream(
+        apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?,
+    )
+    .await
+}
+
+/// A push to a second remote fails, publishing nothing there, when a
+/// tree its head newly points the layer at has content no store holds.
+/// `a` writes [`MANY`] notes into the layer and publishes its head to the
+/// origin without the tree, as a peer of a release that did not carry
+/// it. `b` syncs, which brings the claim and none of its tree, and
+/// pushes its primary to a mirror of the repository it has never pushed
+/// to, where the claim is new: the push cannot carry the tree, which no
+/// store it can ask holds, and fails with `Uncarried` naming the layer
+/// and the tree; the mirror holds no head and no block of the tree. The
+/// push to the origin, where the claim is not new, lands.
+///
+/// Before, the push to the mirror took a tree it found on no store for
+/// one it need not carry, published the head naming it, and the next
+/// push to the mirror uploaded a tree as a delta against it.
+async fn uncarried_to_a_mirror<S: PeerSpace>(
+    seed: &Seed,
+    peers: Vec<(Peer<S, Session>, Peer<S>)>,
+) -> Result<()> {
+    let (replicas, mirrors) = apart_mirrored(seed, peers, 1).await?;
+    let (a, b) = pair(replicas);
+    let (notes_of_a, _) = many("a");
+    a.commit(notes_of_a).await?;
+    let bare = a.stack.pointed(&notes()).expect("a points the layer");
+    let root = Blake3Hash::from(*bare.tree.hash());
+    a.bare_push().await?;
+    assert!(!a.upstream_holds(&root).await?);
+    b.sync(Download::QueriedRanges).await?;
+    assert!(
+        b.claims()
+            .await?
+            .iter()
+            .any(|claim| claim.tree == bare.tree),
+        "b holds a's claim"
+    );
+    let mirror = connect("mirror", mirrors[0].clone(), b.origin.did(), &b.operator).await?;
+    let target = mirror.branch("main").open().perform(&b.operator).await?;
+    let pushed = b
+        .stack
+        .primary()
+        .push()
+        .to(&target)
+        .perform(&b.operator)
+        .await;
+    assert!(
+        matches!(
+            &pushed,
+            Err(PushError::Uncarried { layer, tree, .. })
+                if *layer == notes() && *tree == bare.tree
+        ),
+        "{pushed:?}"
+    );
+    assert_eq!(
+        target.fetch().perform(&b.operator).await?,
+        None,
+        "the mirror holds no head"
+    );
+    let on_mirror = mirror
+        .archive()
+        .index()
+        .get(*root.as_bytes())
+        .perform(&b.operator)
+        .await?;
+    assert!(on_mirror.is_none(), "the mirror holds no block of the tree");
+    b.write("b1").await?;
+    b.push().await?;
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_refuses_to_push_a_claim_no_store_holds_the_tree_of_to_a_second_remote() -> Result<()> {
+    let seed = Seed::new(4123);
+    let _entropy = seed.entropy();
+    uncarried_to_a_mirror(&seed, volatile_peers(&seed, 2).await).await
+}
+
+#[dialog_common::test]
+async fn it_refuses_to_push_a_claim_no_store_holds_the_tree_of_to_a_second_remote_on_the_filesystem()
+-> Result<()> {
+    let seed = Seed::new(4124);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    uncarried_to_a_mirror(&seed, filesystem_peers(&seed, 2, root.path()).await?).await
 }
 
 /// The retraction of [`retraction_rerun`], refused while the block does

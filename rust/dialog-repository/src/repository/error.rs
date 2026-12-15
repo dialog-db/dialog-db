@@ -946,6 +946,23 @@ pub enum PushError {
         reason: String,
     },
 
+    /// A tree a pointer claim of the head names has content no store the
+    /// push can ask holds: not this replica, not the target, not any
+    /// tracked remote. The head is not published to that upstream, and
+    /// nothing of the tree above that content lands there, so the
+    /// upstream holds no block of the tree without every block under
+    /// it. Pushes to other upstreams are not held back
+    /// ([`PushError::Partial`]).
+    #[error("The tree {tree:?} that a claim of layer {layer} names cannot be carried: {reason}")]
+    Uncarried {
+        /// The durable layer the claim points.
+        layer: Entity,
+        /// The tree the claim names.
+        tree: TreeReference,
+        /// What could not be found, naming the block, blob or value.
+        reason: String,
+    },
+
     /// Loading a local upstream branch during push failed. Push walks
     /// local upstream entries to attribute by-reference content to the
     /// remotes it actually came from.

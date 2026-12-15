@@ -163,7 +163,10 @@ impl Push<'_> {
     /// root otherwise) moves nothing; content it provably lacks is
     /// fetched from the remotes that hold it and streamed through to the
     /// target without being persisted here. The push fails loudly only
-    /// for content reachable from no store at all.
+    /// for content reachable from no store at all: of a tree a pointer
+    /// claim of the head names, with [`PushError::Uncarried`], before
+    /// any block of that tree above the content lands and before the
+    /// head is published.
     pub async fn perform<Env>(self, env: &Env) -> Result<Option<Revision>, PushError>
     where
         Env: ResolveEnv
@@ -706,23 +709,29 @@ where
 }
 
 /// Upload to `remote` the blocks of `tree` that `base`, a tree the
-/// remote holds, does not: blob bytes and spilled values first, then the
-/// subtrees this replica holds by reference, then its own novelty,
-/// children before parents, so every prefix of the upload leaves the
-/// remote closure-complete. `target_may_have` says whether the remote
-/// holds anything of the repository at all; with nothing, every probe
-/// would miss, and none is made.
+/// remote holds whole, does not: blob bytes and spilled values first,
+/// then the subtrees this replica holds by reference, then its own
+/// novelty, children before parents, so every prefix of the upload
+/// leaves the remote closure-complete. `target_may_have` says whether
+/// the remote holds anything of the repository at all; with nothing,
+/// every probe would miss, and none is made.
 ///
 /// `pointing` says the tree is a branch's own, whose pointer claims name
 /// the trees of durable layers. Each tree a claim `tree` adds over `base`
-/// names is uploaded too, before any node of `tree`, against the tree the
-/// claim it replaces named, which the remote holds: a head is never
-/// published upstream without the blocks the trees it points at need,
-/// whether the push is a stack's or a plain one of its primary. The
-/// claims are found in the walk of the difference the upload makes
-/// anyway, so a push that adds none reads nothing and asks the remote
-/// nothing for them. A claim `base` holds already names a tree the push
-/// that published `base` carried, and is left as it is.
+/// names is uploaded too, before any node of `tree`, against a tree a
+/// claim it replaces named that the remote holds, or whole when the
+/// remote holds none of those: a head is never published upstream
+/// without the blocks the trees it points at need, whether the push is
+/// a stack's or a plain one of its primary. The claims are found in the walk of the difference the
+/// upload makes anyway, so a push that adds none reads nothing and asks
+/// the remote nothing for them. A claim `base` holds already names a
+/// tree the push that published `base` carried, or that a peer
+/// published without its tree, and is left as it is.
+///
+/// A carried tree with content no store this push can ask holds fails
+/// the upload with [`PushError::Uncarried`], before any node above that
+/// content lands: the remote is left holding no block of the tree
+/// without every block under it, and the head is not published.
 async fn upload_tree<Env>(
     branch: &Branch,
     remote: &ConnectedReplica,
@@ -859,7 +868,7 @@ where
 
     // The trees the pointer claims this tree adds name land before any
     // of its nodes, each against the tree a claim of the same layer that
-    // the base held named: the remote holds that one.
+    // the base held named and the remote holds whole.
     let noted = noted.into_inner();
     if !noted.is_empty() {
         let archive = branch.archive();
@@ -874,16 +883,44 @@ where
                 side.push(claim);
             }
         }
+        // Whether the remote holds each tree a replaced claim names, as
+        // asked: one probe of its root, asked once a push.
+        let mut upstream: Vec<(TreeReference, bool)> = Vec::new();
         for (layer, pointed) in &added {
             // A claim on both sides of the walk moved in the tree and
-            // names what the base named.
+            // names what the base held.
             if held.contains(&(layer.clone(), pointed.clone())) {
                 continue;
             }
-            let against = held
-                .iter()
-                .find(|(of, _)| of == layer)
-                .map(|(_, tree)| tree);
+            // The base of the delta is a tree the remote holds whole:
+            // the blocks the carried tree shares with it are not sent.
+            // That the base held a claim naming a tree does not say the
+            // remote holds it: a replica of an earlier release published
+            // a claim with a plain push and no tree, and one relayed a
+            // claim to a second remote without the tree no store held.
+            // A remote holds a block only with every block under it, so
+            // one probe of the root settles it.
+            let mut against = None;
+            for (_, candidate) in held.iter().filter(|(of, _)| of == layer) {
+                let known = upstream
+                    .iter()
+                    .find(|(tree, _)| tree == candidate)
+                    .map(|(_, holds)| *holds);
+                let holds = match known {
+                    Some(holds) => holds,
+                    None => {
+                        let holds = target_may_have
+                            && remote_has_block(&NodeHash::from(*candidate.hash()), remote, env)
+                                .await?;
+                        upstream.push((candidate.clone(), holds));
+                        holds
+                    }
+                };
+                if holds {
+                    against = Some(candidate);
+                    break;
+                }
+            }
             let carried = Box::pin(upload_tree(
                 branch,
                 remote,
@@ -896,15 +933,20 @@ where
             .await;
             match carried {
                 Ok(()) => {}
-                // A claim this replica relays, of a tree it holds no
-                // more of than it read and no tracked remote serves:
-                // it cannot carry what it cannot reach, and a claim a
-                // peer wrote must not stop this replica's push. Every
-                // upload is children before parents, so what landed
-                // of the tree is closed, and a replica that pulls the
-                // head passes the claim over until its tree reads.
-                Err(PushError::Tree(dialog_search_tree::DialogSearchTreeError::Node(reason)))
-                    if reason.contains(NOWHERE) => {}
+                // A claim of a tree with content no store this push can
+                // ask holds: it cannot carry what it cannot reach, and a
+                // head naming the tree must not be published where the
+                // tree is not whole. The upload failed before any node
+                // above the content landed, so the remote holds no block
+                // of the tree without every block under it, and nothing
+                // later takes the tree for one the remote holds.
+                Err(error) if held_nowhere(&error) => {
+                    return Err(PushError::Uncarried {
+                        layer: layer.clone(),
+                        tree: pointed.clone(),
+                        reason: error.to_string(),
+                    });
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -1377,8 +1419,8 @@ where
     }
     let Some(bytes) = spill_from_anywhere(&digest, local, branch, sources, env).await? else {
         return Err(dialog_search_tree::DialogSearchTreeError::Node(format!(
-            "spilled value {digest} is referenced by the head but reachable from no \
-             store: not local, not on the push target, not on any tracked remote"
+            "spilled value {digest} is referenced by the head but {NOWHERE}: not local, \
+             not on the push target, not on any tracked remote"
         ))
         .into());
     };
@@ -1582,14 +1624,27 @@ where
         }
     }
     Err(BlobError::NotFound(format!(
-        "blob {digest:?} is referenced by the head but reachable from no store: \
-         not local, not on the push target, not on any tracked remote"
+        "blob {digest:?} is referenced by the head but {NOWHERE}: not local, not on the \
+         push target, not on any tracked remote"
     )))
 }
 
-/// How [`forward_subtree`] says a node it was to transfer is held by no
-/// store it can ask.
+/// How a push says a node, a blob or a spilled value it was to transfer
+/// is held by no store it can ask.
 const NOWHERE: &str = "reachable from no store";
+
+/// Whether `error` is a push's word that a node, a blob or a spilled
+/// value it was to transfer is held by no store it can ask
+/// ([`NOWHERE`]), rather than a store that failed to answer.
+fn held_nowhere(error: &PushError) -> bool {
+    match error {
+        PushError::Tree(dialog_search_tree::DialogSearchTreeError::Node(reason)) => {
+            reason.contains(NOWHERE)
+        }
+        PushError::Blob(BlobError::NotFound(reason)) => reason.contains(NOWHERE),
+        _ => false,
+    }
+}
 
 /// Transfer a by-reference subtree to the target, minimally: probe each
 /// node once (a positive prunes its whole subtree — sound because
