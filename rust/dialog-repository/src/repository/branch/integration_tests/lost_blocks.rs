@@ -20,6 +20,9 @@ use crate::{PushError, Unheld};
 use base58::ToBase58 as _;
 use dialog_credentials::SignerCredential;
 // The native build has these from the parent module.
+use dialog_capability::Provider as CapabilityProvider;
+use dialog_common::ConditionalSync;
+use dialog_effects::archive::Get as BlockGet;
 #[cfg(feature = "web-integration-tests")]
 use dialog_effects::archive::prelude::{CatalogExt as _, GetBlockExt as _};
 use dialog_varsig::Did;
@@ -707,7 +710,7 @@ async fn minted_below<Env>(
     base: &NodeHash,
 ) -> Result<Vec<(String, bool)>>
 where
-    Env: Provider<dialog_effects::archive::Get> + dialog_common::ConditionalSync,
+    Env: CapabilityProvider<BlockGet> + ConditionalSync,
 {
     use dialog_effects::archive::prelude::ArchiveScope;
     let held = reachable_blocks(env, subject, [head.clone()]).await?;

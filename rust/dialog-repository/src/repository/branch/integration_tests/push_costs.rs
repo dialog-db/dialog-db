@@ -8,6 +8,7 @@
 //! price of content held by reference.
 
 use super::*;
+use dialog_search_tree::Manifest as TreeManifest;
 
 /// The forked effects of the last push, by name, and its existence
 /// checks: tree nodes, then blobs.
@@ -69,7 +70,7 @@ async fn it_counts_a_first_push_and_the_writes_of_a_full_replica(s3: S3Address) 
         .write((&branch).into())
         .perform(&operator)
         .await?;
-    let inline = Manifest::default().inline_n as usize;
+    let inline = TreeManifest::default().inline_n as usize;
     branch
         .commit(stream::iter(vec![Instruction::Assert(
             Fact {
