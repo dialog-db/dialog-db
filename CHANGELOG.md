@@ -16,6 +16,8 @@ says how to cut a release.
 
 ### A scan of an edited tree reads the writes its indexes buffer
 
+[#1033](https://github.com/dialog-db/dialog-db/pull/1033).
+
 A tree persisted without `canonicalize` holds writes in the buffers of
 its index nodes. `TransientTree::stream_range`, the scan of a tree
 being edited, skipped the buffers of the indexes the edit had loaded: a
@@ -35,11 +37,8 @@ What this changes for you:
 - A scan of a tree with no buffered writes is unchanged.
 
 Why: a buffered write is part of the tree's content, and a scan that
-leaves it out disagrees with the reads of the same tree.
-
-#### Compatibility and migration
-
-- Nothing stored or synced changes.
+leaves it out disagrees with the reads of the same tree. Nothing stored
+or synced changes.
 
 ### A read of a derived concept no longer plans the rules it builds as rules to store
 
