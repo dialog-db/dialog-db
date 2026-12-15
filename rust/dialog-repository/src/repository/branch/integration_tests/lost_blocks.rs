@@ -16,8 +16,12 @@
 
 use super::*;
 use crate::helpers::reachable_blocks;
+use crate::{PushError, Unheld};
 use base58::ToBase58 as _;
 use dialog_credentials::SignerCredential;
+// The native build has these from the parent module.
+#[cfg(feature = "web-integration-tests")]
+use dialog_effects::archive::prelude::{CatalogExt as _, GetBlockExt as _};
 use dialog_varsig::Did;
 
 /// Where a writer keeps its blocks, and how a test loses some of them.
@@ -236,7 +240,7 @@ async fn push_after_losing<S: PeerSpace>(
 
     // What the writer loses: what it minted since the base, which no
     // other store ever held.
-    match lost {
+    let lost_digests = match lost {
         Lost::Node => {
             let root = NodeHash::from(*head.tree.hash());
             let held = reachable_blocks(&operator, &did, [root.clone()]).await?;
@@ -258,7 +262,9 @@ async fn push_after_losing<S: PeerSpace>(
                 .clone();
             drop(operator);
             drop(profile);
-            disk.lose_blocks(&did, &HashSet::from([digest]));
+            let digests = HashSet::from([digest]);
+            disk.lose_blocks(&did, &digests);
+            digests
         }
         Lost::Blob | Lost::Spill => {
             let added: HashSet<String> = disk
@@ -270,8 +276,9 @@ async fn push_after_losing<S: PeerSpace>(
             drop(operator);
             drop(profile);
             disk.lose_blobs(&did, &added);
+            added
         }
-    }
+    };
 
     // A restart: nothing the writer kept in memory answers for its store.
     let profile = open_peer_as(storage, location, credential).await?;
@@ -332,9 +339,51 @@ async fn push_after_losing<S: PeerSpace>(
 
     match pushed {
         Err(error) => {
+            let named = match (&error, lost) {
+                (
+                    PushError::Unheld {
+                        missing: Unheld::Node(hash),
+                        ..
+                    },
+                    Lost::Node,
+                )
+                | (
+                    PushError::Unheld {
+                        missing: Unheld::Blob(hash),
+                        ..
+                    },
+                    Lost::Blob,
+                )
+                | (
+                    PushError::Unheld {
+                        missing: Unheld::SpilledValue(hash),
+                        ..
+                    },
+                    Lost::Spill,
+                ) => hash.as_bytes().as_slice().to_base58(),
+                _ => panic!("the push is refused for the lost {lost:?}, not {error:?}"),
+            };
+            assert!(
+                lost_digests.contains(&named),
+                "the refusal names what was lost: {named} is not in {lost_digests:?}"
+            );
             assert_eq!(
                 served, base,
                 "a refused push leaves the remote's head where it was ({error})"
+            );
+            // Nothing of the head was written: its root is not on the
+            // remote, so no node above the hole landed.
+            let root = NodeHash::from(*head.tree.hash());
+            let on_remote: Option<Vec<u8>> = Subject::from(reader_origin.did())
+                .reader()
+                .archive()
+                .catalog("index")
+                .get(root)
+                .perform(&reader_origin.connection(&reader_operator))
+                .await?;
+            assert!(
+                on_remote.is_none(),
+                "the refused push uploaded the head's root"
             );
             Ok(())
         }
@@ -502,4 +551,143 @@ async fn it_does_not_publish_above_a_lost_blob_on_disk(s3: S3Address) -> Result<
 #[dialog_common::test]
 async fn it_does_not_publish_above_a_lost_spill_on_disk(s3: S3Address) -> Result<()> {
     on_disk(&s3, 1108, Lost::Spill, true).await
+}
+
+/// The existence checks a push asked the remote, by what was asked: tree
+/// nodes (a forked catalog get) and blobs (a forked blob read).
+fn checks<P>(env: &Counting<P>) -> (u64, u64) {
+    let mut nodes = 0;
+    let mut blobs = 0;
+    for (name, count) in env.snapshot() {
+        if name.contains("Fork<") && name.contains("archive::Get") {
+            nodes += count;
+        }
+        if name.contains("Fork<") && name.contains("blob::Read") {
+            blobs += count;
+        }
+    }
+    (nodes, blobs)
+}
+
+/// What a push from a replica that holds every block costs in existence
+/// checks: a small write, then a large one with a blob and a spilled value.
+#[dialog_common::test]
+async fn it_counts_the_checks_of_a_push_from_a_full_replica(s3: S3Address) -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let (_repository, branch) =
+        setup_repo_with_s3_remote(&operator, &profile, &s3, "full-checks").await?;
+    for batch in 0..4 {
+        branch
+            .commit(stream::iter(super::residents(batch)))
+            .perform(&operator)
+            .await?;
+    }
+    branch.push().perform(&operator).await?;
+    let env = Counting::new(operator.clone());
+
+    branch
+        .commit(stream::iter(vec![named("user:small", "Small")]))
+        .perform(&operator)
+        .await?;
+    env.reset();
+    branch.push().perform(&env).await?;
+    let small = checks(&env);
+
+    for batch in 4..6 {
+        branch
+            .commit(stream::iter(super::residents(batch)))
+            .perform(&operator)
+            .await?;
+    }
+    Blob::import(stream::iter(vec![Ok(b"full replica blob".repeat(64))]))
+        .write((&branch).into())
+        .perform(&operator)
+        .await?;
+    let inline = dialog_search_tree::Manifest::default().inline_n as usize;
+    branch
+        .commit(stream::iter(vec![Instruction::Assert(
+            Fact {
+                the: "doc/body".parse()?,
+                of: "doc:large".parse()?,
+                is: Value::String("l".repeat(inline + 1)),
+            },
+            dialog_corpus::Cardinality::Many,
+        )]))
+        .perform(&operator)
+        .await?;
+    env.reset();
+    branch.push().perform(&env).await?;
+    let large = checks(&env);
+    assert_eq!(small, (0, 0), "a small write asks the remote nothing");
+    assert_eq!(
+        large,
+        (0, 0),
+        "a large write with a blob and a spilled value asks the remote nothing"
+    );
+    Ok(())
+}
+
+/// What a push from a replica that adopted the remote's head by reference
+/// and read none of it costs in existence checks: a small write, then a
+/// large one.
+#[dialog_common::test]
+async fn it_counts_the_checks_of_a_push_from_a_lazy_replica(s3: S3Address) -> Result<()> {
+    let seed = Seed::new(1110);
+    let _entropy = seed.entropy();
+    let devices = followed_from(&seed, &s3).await?;
+    devices.name("user:bob", "Bob").await?;
+    devices.env.reset();
+    devices.bob.push().perform(&devices.env).await?;
+    let small = checks(&devices.env);
+
+    for batch in 4..6 {
+        devices
+            .bob
+            .commit(stream::iter(super::residents(batch)))
+            .perform(&devices.env)
+            .await?;
+    }
+    devices.env.reset();
+    devices.bob.push().perform(&devices.env).await?;
+    let large = checks(&devices.env);
+    // The small write is buffered against a child of the root the
+    // replica never read: that child is on the push's frontier, and the
+    // base names it, so the remote is not asked about it.
+    assert_eq!(small, (0, 0), "a small write asks the remote nothing");
+    assert_eq!(large, (0, 0), "a large write asks the remote nothing");
+    Ok(())
+}
+
+/// What a push of a head adopted by reference costs in existence checks
+/// when it goes to a new branch of the same remote: the push has no base,
+/// so nothing local says the remote holds what the head holds by
+/// reference.
+#[dialog_common::test]
+async fn it_counts_the_checks_of_a_push_of_an_adopted_head_to_a_new_branch(
+    s3: S3Address,
+) -> Result<()> {
+    let seed = Seed::new(1111);
+    let _entropy = seed.entropy();
+    let devices = followed_from(&seed, &s3).await?;
+    let did = devices.alice.subject().did().clone();
+    let origin = connect("origin", s3_site_address(&s3), did, &devices.env).await?;
+    let feature = origin
+        .branch("feature")
+        .open()
+        .perform(&devices.env)
+        .await?;
+    devices.env.reset();
+    let pushed = devices.bob.push().to(&feature).perform(&devices.env).await;
+    let adopted = checks(&devices.env);
+    assert!(
+        pushed?.is_some(),
+        "the adopted head lands on the new branch"
+    );
+    assert_eq!(
+        adopted,
+        (1, 0),
+        "one check: the root of the head, held by reference, which nothing \
+         local says the remote holds"
+    );
+    Ok(())
 }

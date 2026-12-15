@@ -31,7 +31,7 @@ use crate::repository::archive::{erased, fill_import};
 use crate::repository::remote::Step;
 use crate::{
     Branch, ConnectedReplica, Index, PublishError, PublishRemoteBranchError, PushError,
-    RemoteEdition, RemoteSite, RepositoryMemoryExt, Revision, TreeReference, Upstream,
+    RemoteEdition, RemoteSite, RepositoryMemoryExt, Revision, TreeReference, Unheld, Upstream,
     UpstreamBranch,
 };
 use futures_util::future::join_all;
@@ -153,12 +153,16 @@ impl Push<'_> {
     /// everyday scenario-3 pull — diffs cleanly without hydration, and
     /// only blocks this replica minted are shipped. A head carrying
     /// subtrees adopted from *other* tracked remotes is adjudicated at
-    /// that boundary: content the target provably has (attribution when
-    /// it is the sole tracked remote, one existence probe per subtree
-    /// root otherwise) moves nothing; content it provably lacks is
+    /// that boundary, one existence probe per subtree root (and per blob
+    /// or spilled value held by reference), whichever remotes are
+    /// tracked: content the target has moves nothing; content it lacks is
     /// fetched from the remotes that hold it and streamed through to the
-    /// target without being persisted here. The push fails loudly only
-    /// for content reachable from no store at all.
+    /// target without being persisted here. Content reachable from no
+    /// store at all, as a block this replica minted and then lost, fails
+    /// the push with [`PushError::Unheld`] before the head is published.
+    /// A replica that holds what its head references, and one that
+    /// adopted the target's head and wrote on it, find no such boundary,
+    /// and the push asks the target nothing.
     pub async fn perform<Env>(self, env: &Env) -> Result<Option<Revision>, PushError>
     where
         Env: ResolveEnv
@@ -747,14 +751,15 @@ where
     //   on the target. Losing its subtraction only over-uploads
     //   held nodes, which idempotent content-addressed puts
     //   absorb. Sound at any remote count.
-    // - A block absent under OUR head is not our novelty (a
-    //   replica stores what it mints). Whether the TARGET has
-    //   it is adjudicated below, per unresolved subtree root:
-    //   free attribution when the target is the only tracked
-    //   remote, one existence probe otherwise, and a
-    //   fetch-forward transfer — streamed through, never
-    //   persisted locally — only for content the target
-    //   provably lacks.
+    // - A block absent under OUR head is either held by
+    //   reference or one this replica minted and lost: nothing
+    //   local tells the two apart, since a block that shared a
+    //   node with the base would have been pruned as shared. So
+    //   whether the TARGET has it is asked, one existence probe
+    //   per unresolved subtree root, at any remote count; a
+    //   fetch-forward transfer (streamed through, never
+    //   persisted locally) follows only for content the target
+    //   lacks and another remote holds.
     let missing = MissingPolicy {
         source: MissingBlocks::Boundary,
         target: MissingBlocks::Boundary,
@@ -790,14 +795,18 @@ where
     // and that holds only if every prefix of every push
     // (aborted ones included) leaves the store closure-complete.
     //
-    // Attribution first, since the shipment of by-reference
-    // content depends on it. When the target is the only remote
-    // reachable from the tracked upstream set, everything held
-    // by reference came from it — attribution, zero requests.
-    // Otherwise one probe per item settles it, and only content
-    // the target provably lacks is transferred, fetched from the
-    // remotes that have it and streamed through without being
-    // persisted.
+    // Where by-reference content can come from first, since its
+    // shipment depends on it: every remote reachable from the
+    // tracked upstream set but the target. One probe per item
+    // asks whether the target holds it, and only content the
+    // target lacks is transferred, fetched from the remotes that
+    // have it and streamed through without being persisted.
+    //
+    // Attributing everything held by reference to the target
+    // when it is the only such remote, at no request, would
+    // publish a hole above a block this replica minted and lost
+    // (see `lost_blocks` in the integration tests): absence from
+    // the local store cannot say which of the two a block is.
     //
     // Reachable means TRANSITIVE: a local upstream shares this
     // archive, but its head can hold content by reference from
@@ -811,6 +820,28 @@ where
     } else {
         source_remotes(&tracked, remote)
     };
+
+    // The by-reference frontier the target is asked about: the
+    // subtree roots the walk could not enter, less those the base
+    // names. The base is a tree the target holds whole, so a root it
+    // names (a child that a buffered write left unread under a node
+    // the base shares) is on the target without asking. A block this
+    // replica minted is not in the base, so a lost one is never
+    // excused this way.
+    let frontier: Vec<_> = difference
+        .unresolved_target()
+        .iter()
+        .filter(|link| !difference.source_names(&link.node))
+        .cloned()
+        .collect();
+
+    // With no other remote to forward from, the frontier is settled
+    // by probes alone, all at once and before anything is written: a
+    // root the target lacks is held nowhere, and the push is refused
+    // having uploaded nothing.
+    if sole_remote {
+        settle_frontier(&frontier, branch, remote, env).await?;
+    }
 
     // Ship the blocks the tree nodes reference but the node
     // upload does not carry: blob bytes and spilled value
@@ -829,7 +860,7 @@ where
     // and measured as the single largest cost of the push (one
     // round trip per spilled value, one after another).
     let shipments = shipment_refs(&difference)
-        .map(|shipment| ship(shipment, branch, remote, &sources, sole_remote, env))
+        .map(|shipment| ship(shipment, branch, remote, &sources, env))
         .buffer_unordered(SHIPMENT_CONCURRENCY)
         .try_collect::<()>();
     // Boxed like the node upload below: the stream carries the
@@ -847,7 +878,7 @@ where
         // outright. One shared visited set across roots — a
         // block reachable from two frontier links crosses once.
         let mut visited: HashSet<NodeHash> = HashSet::new();
-        for link in difference.unresolved_target() {
+        for link in &frontier {
             forward_subtree(
                 link.node.clone(),
                 branch,
@@ -914,6 +945,40 @@ where
         pending = rest;
     }
     Ok(())
+}
+
+/// Make sure the target holds every subtree root of `frontier`, the
+/// links a push's novelty walk found absent from the local store, when
+/// the target is the only remote the branch synced with: one probe per
+/// root, `SHIPMENT_CONCURRENCY` at a time, and nothing written. A
+/// present root implies its whole subtree (the closure invariant, see
+/// [`Push::perform`]). An absent one is held by no store this push can
+/// reach, since a link absent locally has no local copy to upload, and
+/// the push is refused with [`PushError::Unheld`].
+async fn settle_frontier<Env>(
+    frontier: &[dialog_search_tree::Link],
+    branch: &Branch,
+    target: &ConnectedReplica,
+    env: &Env,
+) -> Result<(), PushError>
+where
+    Env: Provider<Fork<RemoteSite, Get>> + ConditionalSync + 'static,
+{
+    let roots: Vec<NodeHash> = frontier.iter().map(|link| link.node.clone()).collect();
+    stream::iter(roots)
+        .map(|root| async move {
+            if remote_has_block(&root, target, env).await? {
+                Ok(())
+            } else {
+                Err(PushError::Unheld {
+                    branch: branch.name().to_string(),
+                    missing: Unheld::Node(root),
+                })
+            }
+        })
+        .buffer_unordered(SHIPMENT_CONCURRENCY)
+        .try_collect::<()>()
+        .await
 }
 
 /// The direct children of a tree node, by hash. A segment has none.
@@ -1019,16 +1084,15 @@ const SHIPMENT_CONCURRENCY: usize = 16;
 
 /// Ship one thing a node references, ahead of the node: a blob's bytes
 /// through the remote import sink, or a spilled value block through a
-/// block put. Content this replica holds only by reference is not its
-/// to ship: with the target the sole remote it has the bytes by
-/// attribution, otherwise `ensure_*` adjudicates with one probe.
-#[allow(clippy::too_many_arguments)]
+/// block put. Content this replica does not hold is not its to ship:
+/// `ensure_*` asks the target for it with one probe, forwards it from
+/// another remote on a miss, and refuses the push when no store holds
+/// it.
 async fn ship<Env>(
     shipment: Result<ShipmentRef, dialog_corpus::DialogCorpusError>,
     branch: &Branch,
     remote: &ConnectedReplica,
     sources: &[ConnectedReplica],
-    sole_remote: bool,
     env: &Env,
 ) -> Result<(), PushError>
 where
@@ -1071,14 +1135,12 @@ where
                 .await;
             let source = match source {
                 Ok(source) => source,
-                // Bytes this replica never held: the record rode into the
-                // head by reference. Sole remote -> the target stores them
-                // by attribution; otherwise adjudicate — probe the target,
-                // forward from a source remote only on a miss.
+                // Bytes this replica does not hold: the record rode into
+                // the head by reference, or the bytes were lost. Probe the
+                // target, forward from a source remote on a miss, refuse
+                // when no store holds them.
                 Err(BlobError::NotFound(_)) => {
-                    if !sole_remote {
-                        ensure_blob_on_target(digest, size, branch, remote, sources, env).await?;
-                    }
+                    ensure_blob_on_target(digest, size, branch, remote, sources, env).await?;
                     return Ok(());
                 }
                 Err(error) => return Err(error.into()),
@@ -1136,21 +1198,19 @@ where
             let local = BlobLoad::new(branch.archive(), digest.clone());
             let bytes = match load_spill(env, &local).await? {
                 Some(bytes) => bytes,
-                // Held by reference: not this replica's to ship. Sole
-                // remote -> the target has it by attribution; otherwise
-                // adjudicate.
+                // Held by reference, or lost: not this replica's to
+                // ship. Probe the target, forward on a miss, refuse when
+                // no store holds it.
                 None => {
-                    if !sole_remote {
-                        ensure_spill_on_target(
-                            digest,
-                            LocalCopy::Missing,
-                            branch,
-                            remote,
-                            sources,
-                            env,
-                        )
-                        .await?;
-                    }
+                    ensure_spill_on_target(
+                        digest,
+                        LocalCopy::Missing,
+                        branch,
+                        remote,
+                        sources,
+                        env,
+                    )
+                    .await?;
                     return Ok(());
                 }
             };
@@ -1302,11 +1362,10 @@ where
         return Ok(());
     }
     let Some(bytes) = spill_from_anywhere(&digest, local, branch, sources, env).await? else {
-        return Err(dialog_search_tree::DialogSearchTreeError::Node(format!(
-            "spilled value {digest} is referenced by the head but reachable from no \
-             store: not local, not on the push target, not on any tracked remote"
-        ))
-        .into());
+        return Err(PushError::Unheld {
+            branch: branch.name().to_string(),
+            missing: Unheld::SpilledValue(digest),
+        });
     };
     upload_spill(&digest, &bytes, target, env).await
 }
@@ -1436,7 +1495,16 @@ where
     // An attempt is the whole transfer, since an import can fail at any
     // point up to its finish. The source found here serves the first;
     // one that follows a failed attempt is found again.
-    let mut opened = Some(blob_source(&digest, branch, sources, env).await?);
+    let source = match blob_source(&digest, branch, sources, env).await {
+        Err(BlobError::NotFound(_)) => {
+            return Err(PushError::Unheld {
+                branch: branch.name().to_string(),
+                missing: Unheld::Blob(digest),
+            });
+        }
+        source => source?,
+    };
+    let mut opened = Some(source);
     target
         .reach(|address| {
             let digest = digest.clone();
@@ -1564,11 +1632,10 @@ where
                     continue;
                 }
                 let Some(node) = node_from_anywhere(&hash, branch, sources, env).await? else {
-                    return Err(dialog_search_tree::DialogSearchTreeError::Node(format!(
-                        "node {hash} is referenced by the head but reachable from no store: \
-                         not local, not on the push target, not on any tracked remote"
-                    ))
-                    .into());
+                    return Err(PushError::Unheld {
+                        branch: branch.name().to_string(),
+                        missing: Unheld::Node(hash),
+                    });
                 };
                 let bytes = node.buffer()?.as_ref().to_vec();
 
