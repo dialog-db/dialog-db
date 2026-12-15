@@ -1444,9 +1444,9 @@ async fn a_document_may_define_a_macro_named_view() -> Result<()> {
 
 /// How far tonk's notebook and table, written in the notation, get,
 /// form by form: how many forms are read, how many are refused, and how
-/// many compile to a step. Alone, the notebook's four uses of what core
-/// declares (two routes, an intent and a followed command) are what
-/// nothing gives a meaning;
+/// many compile to a step. Alone, the notebook's eight uses of what core
+/// declares (two routes, an intent, a followed command and four reads
+/// of `:site/branch`) are what nothing gives a meaning;
 /// with core in front, as tonk reads a component, nothing is refused. A
 /// change that moves these numbers moves them here on purpose. They
 /// moved when the fixtures were written in the agreed spelling: the
@@ -1455,7 +1455,12 @@ async fn a_document_may_define_a_macro_named_view() -> Result<()> {
 /// the notebook's from (81, 4, 45) and (86, 0, 49), a claim a field
 /// where an older concept held several, the same four uses refused
 /// without core; and core's eighteen claims, where it had five
-/// concepts, add to the table's forms.
+/// concepts, add to the table's forms. The notebook's moved again, from
+/// (87, 4, 48) and (105, 0, 52), when `notebook-views.clj` stopped
+/// declaring again seven claims `notebook.clj` and core declare: seven
+/// forms fewer, and alone four more uses of core's `:site/branch`
+/// refused; with core in front nothing is refused and the same 52 forms
+/// compile.
 #[test]
 fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
     let measure = |documents: &[&str]| -> Result<(usize, usize, usize)> {
@@ -1469,8 +1474,8 @@ fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
             checked.step_forms().iter().copied().collect();
         Ok((forms, checked.refusals().count(), compiled.len()))
     };
-    assert_eq!(measure(&[NOTEBOOK, NOTEBOOK_VIEWS])?, (87, 4, 48));
-    assert_eq!(measure(&[CORE, NOTEBOOK, NOTEBOOK_VIEWS])?, (105, 0, 52));
+    assert_eq!(measure(&[NOTEBOOK, NOTEBOOK_VIEWS])?, (80, 8, 44));
+    assert_eq!(measure(&[CORE, NOTEBOOK, NOTEBOOK_VIEWS])?, (98, 0, 52));
     assert_eq!(measure(&[CORE, TABLE, TABLE_VIEWS])?, (82, 0, 35));
     Ok(())
 }
