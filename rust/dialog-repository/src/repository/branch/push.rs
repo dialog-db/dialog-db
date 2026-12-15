@@ -917,7 +917,9 @@ where
     // With no other remote to forward from, the frontier is settled
     // by probes alone, all at once and before anything is written: a
     // root the target lacks is held nowhere, and the push is refused
-    // having uploaded nothing.
+    // having uploaded nothing of this tree. A carried layer tree is
+    // uploaded by this same function, so its frontier is settled here
+    // too, and the refusal reaches the caller as `Uncarried`.
     if sole_remote {
         settle_frontier(&frontier, branch, remote, env).await?;
     }

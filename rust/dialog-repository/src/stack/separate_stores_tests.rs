@@ -38,7 +38,7 @@
 
 use std::collections::BTreeSet;
 use std::env;
-use std::fs::create_dir_all;
+use std::fs::{self, create_dir_all};
 use std::iter::once;
 use std::ops::Range;
 use std::path::Path;
@@ -47,6 +47,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, anyhow};
+use base58::ToBase58 as _;
 use dialog_capability::Provider;
 use dialog_capability::Subject;
 use dialog_common::Blake3Hash;
@@ -3340,6 +3341,148 @@ async fn it_refuses_to_push_a_claim_no_store_holds_the_tree_of_to_a_second_remot
     let _entropy = seed.entropy();
     let root = tempfile::tempdir()?;
     uncarried_to_a_mirror(&seed, filesystem_peers(&seed, 2, root.path()).await?).await
+}
+
+/// A push to the sole remote fails, publishing nothing above the hole,
+/// from a replica that lost a block it minted inside the tree its head
+/// newly points the layer at. `a` writes a note and pushes, so the
+/// remote holds a head and a tree of the layer; it writes [`MANY`] notes
+/// more, loses a block of the new tree under its root that no other
+/// store ever held (a disk that dropped a file), and restarts, so that
+/// nothing it kept in memory answers for its store. The push of its
+/// primary carries the new tree, finds the block in no store it can ask,
+/// and fails with `Uncarried` naming the layer, the tree and the block:
+/// the remote keeps its head and holds no block of the tree above the
+/// hole.
+///
+/// Before the push closure fix, a push to a sole remote took a block it
+/// did not hold for one the remote held, uploaded the blocks above it
+/// and published a head naming a tree no replica could read through.
+async fn lost_in_a_carried_tree<S: PeerSpace>(
+    seed: &Seed,
+    peers: Vec<(Peer<S, Session>, Peer<S>)>,
+    lose: impl FnOnce(&Did, &str),
+) -> Result<()> {
+    let mut a = apart(seed, peers).await?.remove(0);
+    a.write("a0").await?;
+    a.push().await?;
+    let pushed = a.stack.pointed(&notes()).expect("a points the layer").tree;
+    let origin = a.origin.branch("main").open().perform(&a.operator).await?;
+    let head = origin.fetch().perform(&a.operator).await?;
+    assert!(head.is_some(), "the remote holds a head");
+
+    let (notes_of_a, _) = many("a");
+    a.commit(notes_of_a).await?;
+    let ours = a.stack.pointed(&notes()).expect("a points the layer").tree;
+    let root = Blake3Hash::from(*ours.hash());
+    let subject = a.stack.primary().of().clone();
+    let held = reachable_blocks(&a.operator, &subject, once(root.clone())).await?;
+    let shared = reachable_blocks(
+        &a.operator,
+        &subject,
+        once(Blake3Hash::from(*pushed.hash())),
+    )
+    .await?;
+    let mut minted: Vec<Blake3Hash> = held
+        .iter()
+        .filter(|block| **block != root && !shared.contains(*block))
+        .cloned()
+        .collect();
+    minted.sort();
+    let hole = minted
+        .first()
+        .cloned()
+        .ok_or_else(|| anyhow!("the write minted a block under the root"))?;
+    // The blocks of the tree above the hole: each one that reaches it.
+    let mut above = Vec::new();
+    for block in &held {
+        if *block != hole
+            && reachable_blocks(&a.operator, &subject, once(block.clone()))
+                .await?
+                .contains(&hole)
+        {
+            above.push(block.clone());
+        }
+    }
+    assert!(above.contains(&root), "the root is above the hole");
+    for block in above.iter().chain(once(&hole)) {
+        assert!(
+            !a.upstream_holds(block).await?,
+            "the remote holds no block a minted before the push"
+        );
+    }
+
+    let digest = hole.as_bytes().as_slice().to_base58();
+    lose(&subject, &digest);
+    crate::HeldCaches::of(&a.operator).clear();
+    a.reopen().await?;
+
+    let pushed = a.stack.primary().push().perform(&a.operator).await;
+    assert!(
+        matches!(
+            &pushed,
+            Err(PushError::Uncarried { layer, tree, reason })
+                if *layer == notes() && *tree == ours && reason.contains(&digest)
+        ),
+        "{pushed:?}"
+    );
+    assert_eq!(
+        origin.fetch().perform(&a.operator).await?,
+        head,
+        "the remote keeps its head"
+    );
+    for block in &above {
+        assert!(
+            !a.upstream_holds(block).await?,
+            "the remote holds {block}, above the hole"
+        );
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_refuses_to_push_a_layer_tree_above_a_block_it_lost() -> Result<()> {
+    let seed = Seed::new(4125);
+    let _entropy = seed.entropy();
+    let peers = volatile_peers(&seed, 1).await;
+    let storage = peers[0].1.storage().clone();
+    lost_in_a_carried_tree(&seed, peers, |subject, digest| {
+        let archive = storage
+            .volatile_archive(subject)
+            .expect("a's repository is mounted");
+        let (lost, _) = archive.retain_blocks(subject, "index", |held| held != digest);
+        assert_eq!(lost, 1, "a held the block it loses");
+    })
+    .await
+}
+
+#[dialog_common::test]
+async fn it_refuses_to_push_a_layer_tree_above_a_block_it_lost_on_the_filesystem() -> Result<()> {
+    let seed = Seed::new(4126);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    let peers = filesystem_peers(&seed, 1, root.path()).await?;
+    let home = root.path().join("replica-0");
+    lost_in_a_carried_tree(&seed, peers, |_, digest| {
+        // A block is the file `index/<digest>` of the space that holds it.
+        let mut lost = 0;
+        let mut pending = vec![home];
+        while let Some(directory) = pending.pop() {
+            for entry in fs::read_dir(&directory).expect("a's store is listed") {
+                let path = entry.expect("a's store is listed").path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if directory.file_name().and_then(|name| name.to_str()) == Some("index")
+                    && path.file_name().and_then(|name| name.to_str()) == Some(digest)
+                {
+                    fs::remove_file(&path).expect("the block's file is removed");
+                    lost += 1;
+                }
+            }
+        }
+        assert_eq!(lost, 1, "a held the block it loses");
+    })
+    .await
 }
 
 /// The retraction of [`retraction_rerun`], refused while the block does
