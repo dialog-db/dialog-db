@@ -25,16 +25,25 @@ key written to a buffer and not yet flushed was missing from the scan,
 a key retracted there still appeared, and an overwritten key showed its
 stored value, while `get` and the scan of the persisted tree answered
 correctly. The scan now merges the buffered writes over the stored
-entries, as `HitchhikerTree::stream_range` does. Its pruning also
-treats the first child of an index as open below, as the walker does,
-so a key under every separator is not skipped.
+entries, as `HitchhikerTree::stream_range` does, in the same walk that
+plans the scan. The pruning of both scans also treats the first child
+of an index as open below, as the walker does, so a key under every
+separator is not skipped.
 
 What this changes for you:
 
 - `TransientTree::stream_range` over a tree opened from buffered
   writes returns what `get` and `PersistentTree::stream_range` return.
   Before, it returned the stored entries alone.
-- A scan of a tree with no buffered writes is unchanged.
+- A scan (`TransientTree::stream_range` and `HitchhikerTree::stream_range`)
+  of a tree whose leftmost separator is not empty, as a peer or an
+  older release may store, now returns the keys stored below that
+  separator. Before, it skipped them, while `get` and
+  `PersistentTree::stream_range` found them.
+- A scan of a tree with no buffered writes in range returns the same
+  entries as before and does no merge: one walk of the edited spine
+  builds the plan and gathers the buffered writes, and the stored
+  stream is returned as it is when there are none.
 
 Why: a buffered write is part of the tree's content, and a scan that
 leaves it out disagrees with the reads of the same tree. Nothing stored

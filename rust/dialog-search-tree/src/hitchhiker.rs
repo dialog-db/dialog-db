@@ -43,8 +43,8 @@ use rkyv::{
 use crate::nodes::{Preload, Read};
 use crate::{
     Delta, DialogSearchTreeError, Distribution, Entry, Geometric, Key, Manifest, Node, NodeBody,
-    NoveltyEntry, NoveltyOp, PersistentNode, PersistentTree, Reading, TransientNode,
-    TransientRootParts, TransientSegment, TransientTree, Value, link_bounds,
+    NoveltyEntry, NoveltyOp, PersistentNode, PersistentTree, Reading, TransientIndex,
+    TransientNode, TransientRootParts, TransientSegment, TransientTree, Value, link_bounds,
 };
 use dialog_capability::{Provider, Subject};
 
@@ -863,7 +863,7 @@ where
             HitchhikerRoot::Empty | HitchhikerRoot::Unloaded(_) => Ok(()),
         };
 
-        overlay_novelty(
+        overlay_buffered(
             self.persistent_range(range, storage),
             collected.map(|()| pending),
         )
@@ -1217,6 +1217,64 @@ where
     Ok(())
 }
 
+/// Appends the winning buffered op per key of one index's own buffer whose key
+/// falls in `range` to `pending`, without descending into its children.
+pub(crate) fn collect_index_novelty<Key, Value, R>(
+    index: &TransientIndex<Key, Value>,
+    range: &R,
+    pending: &mut Vec<NoveltyEntry<Value>>,
+) -> Result<(), DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value + Clone,
+    R: RangeBounds<Key>,
+{
+    // A buffered key is raw bytes and a range bound is a typed key; `Key`'s
+    // order agrees with its bytes, so the two compare through `as_ref`.
+    let start = match range.start_bound() {
+        Bound::Included(start) => Bound::Included(start.as_ref()),
+        Bound::Excluded(start) => Bound::Excluded(start.as_ref()),
+        Bound::Unbounded => Bound::Unbounded,
+    };
+    let end = match range.end_bound() {
+        Bound::Included(end) => Bound::Included(end.as_ref()),
+        Bound::Excluded(end) => Bound::Excluded(end.as_ref()),
+        Bound::Unbounded => Bound::Unbounded,
+    };
+    index
+        .novelty
+        .collect_winners_in_range::<Key>(start, end, pending)
+}
+
+/// Reduces ops collected root-most first to one winner per key, in key order:
+/// the stable sort keeps the collection order among equal keys, and the first
+/// op for a key is the winner.
+pub(crate) fn winning_novelty<Value>(pending: &mut Vec<NoveltyEntry<Value>>) {
+    pending.sort_by(|left, right| left.key.cmp(&right.key));
+    pending.dedup_by(|later, earlier| later.key == earlier.key);
+}
+
+/// [`overlay_novelty`] only when there is something to overlay: a scan over a
+/// spine that buffers no writes in range returns `base` itself, with no
+/// second generator and no per-entry merge.
+pub(crate) fn overlay_buffered<Key, Value, Base>(
+    base: Base,
+    pending: Result<Vec<NoveltyEntry<Value>>, DialogSearchTreeError>,
+) -> futures_util::future::Either<
+    Base,
+    impl Stream<Item = Result<Entry<Key, Value>, DialogSearchTreeError>> + ConditionalSend,
+>
+where
+    Key: self::Key,
+    Value: self::Value + ConditionalSend,
+    Base: Stream<Item = Result<Entry<Key, Value>, DialogSearchTreeError>> + ConditionalSend,
+{
+    match pending {
+        Ok(pending) if pending.is_empty() => futures_util::future::Either::Left(base),
+        pending => futures_util::future::Either::Right(overlay_novelty(base, pending)),
+    }
+}
+
 /// Collects the winning buffered op per key of the live spine whose key falls
 /// in `range`, in key order.
 ///
@@ -1235,8 +1293,7 @@ where
     R: RangeBounds<Key>,
 {
     collect_novelty_in_range::<Key, Value, R>(node, range, pending)?;
-    pending.sort_by(|left, right| left.key.cmp(&right.key));
-    pending.dedup_by(|later, earlier| later.key == earlier.key);
+    winning_novelty(pending);
     Ok(())
 }
 
@@ -1316,21 +1373,7 @@ where
         return Ok(());
     };
 
-    // A buffered key is raw bytes and a range bound is a typed key; `Key`'s
-    // order agrees with its bytes, so the two compare through `as_ref`.
-    let start = match range.start_bound() {
-        Bound::Included(start) => Bound::Included(start.as_ref()),
-        Bound::Excluded(start) => Bound::Excluded(start.as_ref()),
-        Bound::Unbounded => Bound::Unbounded,
-    };
-    let end = match range.end_bound() {
-        Bound::Included(end) => Bound::Included(end.as_ref()),
-        Bound::Excluded(end) => Bound::Excluded(end.as_ref()),
-        Bound::Unbounded => Bound::Unbounded,
-    };
-    index
-        .novelty
-        .collect_winners_in_range::<Key>(start, end, pending)?;
+    collect_index_novelty::<Key, Value, R>(index, range, pending)?;
 
     // Descend only into children whose span can intersect the range, so the
     // walk costs the span rather than the spine.
