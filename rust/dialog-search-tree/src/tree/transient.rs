@@ -7048,6 +7048,305 @@ mod tests {
         Ok(())
     }
 
+    /// A transient scan reads exactly what the persisted tree's scan and `get`
+    /// read, for trees edited below the current minimum, above the maximum
+    /// and between existing keys, over bounded and unbounded, inclusive and
+    /// exclusive ranges, including ranges that end just below a separator.
+    #[dialog_common::test]
+    async fn it_scans_edited_trees_like_the_persisted_tree() -> Result<()> {
+        use futures_util::StreamExt;
+        use std::ops::Bound;
+
+        type Bounds = (Bound<[u8; 4]>, Bound<[u8; 4]>);
+
+        fn key(n: u32) -> [u8; 4] {
+            n.to_be_bytes()
+        }
+
+        let mut storage = Blocks::new();
+
+        for seed in 0..12u64 {
+            let mut rng = Rng::new(seed + 1);
+
+            // A base tree over a middle band, several levels deep.
+            let mut base_keys: Vec<u32> = (0..1_500).map(|i| 100_000 + i * 7).collect();
+            rng.shuffle(&mut base_keys);
+            let mut edit = TestTree::empty_in(crate::helpers::test_subject()).edit();
+            for &k in &base_keys {
+                edit = edit.insert(key(k), key(k).to_vec(), &storage).await?;
+            }
+            let mut delta = Delta::zero();
+            let base = edit.persist(&mut delta)?;
+            flush_into(&mut delta, &mut storage).await?;
+
+            // Edits below the minimum, above the maximum and between.
+            let mut added: Vec<u32> = Vec::new();
+            for _ in 0..(1 + rng.next_u32() % 40) {
+                added.push(rng.next_u32() % 100_000);
+            }
+            for _ in 0..(rng.next_u32() % 40) {
+                added.push(120_000 + rng.next_u32() % 100_000);
+            }
+            for _ in 0..(rng.next_u32() % 40) {
+                added.push(100_000 + rng.next_u32() % 10_500);
+            }
+
+            let mut sorted_base = base_keys.clone();
+            sorted_base.sort_unstable();
+            let mut removed: Vec<u32> = sorted_base
+                .iter()
+                .take((rng.next_u32() % 80) as usize)
+                .copied()
+                .collect();
+            for _ in 0..(rng.next_u32() % 30) {
+                removed.push(sorted_base[(rng.next_u32() as usize) % sorted_base.len()]);
+            }
+            removed.sort_unstable();
+            removed.dedup();
+
+            let mut transient = base.clone().edit();
+            for &k in &removed {
+                transient = transient.delete(&key(k), &storage).await?;
+            }
+            for &k in &added {
+                transient = transient.insert(key(k), key(k).to_vec(), &storage).await?;
+            }
+            let mut reference = base.edit();
+            for &k in &removed {
+                reference = reference.delete(&key(k), &storage).await?;
+            }
+            for &k in &added {
+                reference = reference.insert(key(k), key(k).to_vec(), &storage).await?;
+            }
+            let mut delta = Delta::zero();
+            let persisted = reference.persist(&mut delta)?;
+            flush_into(&mut delta, &mut storage).await?;
+
+            let mut everything: Vec<u32> = base_keys
+                .iter()
+                .filter(|k| removed.binary_search(k).is_err())
+                .chain(added.iter())
+                .copied()
+                .collect();
+            everything.sort_unstable();
+            everything.dedup();
+
+            // Ranges ending just below, at and just above keys of the tree.
+            let mut ends: Vec<u32> = vec![0, 1, 99_999, 100_000, 100_001, 300_000];
+            for _ in 0..40 {
+                let at = everything[(rng.next_u32() as usize) % everything.len()];
+                ends.push(at);
+                ends.push(at.saturating_sub(1));
+                ends.push(at + 1);
+            }
+            ends.push(*everything.first().unwrap());
+            let mut ranges: Vec<Bounds> = vec![(Bound::Unbounded, Bound::Unbounded)];
+            for &end in &ends {
+                ranges.push((Bound::Unbounded, Bound::Included(key(end))));
+                ranges.push((Bound::Unbounded, Bound::Excluded(key(end))));
+                ranges.push((Bound::Included(key(end)), Bound::Unbounded));
+                ranges.push((Bound::Excluded(key(end)), Bound::Unbounded));
+                let start = rng.next_u32() % (end + 1);
+                ranges.push((Bound::Included(key(start)), Bound::Included(key(end))));
+                ranges.push((Bound::Included(key(start)), Bound::Excluded(key(end))));
+                ranges.push((Bound::Excluded(key(start)), Bound::Included(key(end))));
+                ranges.push((Bound::Excluded(key(start)), Bound::Excluded(key(end))));
+            }
+
+            for range in ranges {
+                let mut from_transient = Vec::new();
+                {
+                    let stream = transient.stream_range(range, &storage);
+                    futures_util::pin_mut!(stream);
+                    while let Some(entry) = stream.next().await {
+                        from_transient.push(entry?.key);
+                    }
+                }
+                let mut from_persisted = Vec::new();
+                {
+                    let stream = persisted.stream_range(range, &storage);
+                    futures_util::pin_mut!(stream);
+                    while let Some(entry) = stream.next().await {
+                        from_persisted.push(entry?.key);
+                    }
+                }
+                let expected: Vec<[u8; 4]> = everything
+                    .iter()
+                    .map(|&k| key(k))
+                    .filter(|k| std::ops::RangeBounds::contains(&range, k))
+                    .collect();
+                assert_eq!(
+                    from_persisted, expected,
+                    "seed {seed}: persisted scan of {range:?} disagrees with the model"
+                );
+                assert_eq!(
+                    from_transient, from_persisted,
+                    "seed {seed}: transient scan of {range:?} disagrees with the persisted scan"
+                );
+            }
+
+            for &k in everything.iter().step_by(7).chain(added.iter()) {
+                let found = transient.get(&key(k), &storage).await?;
+                assert_eq!(
+                    found.map(|v| v.to_vec()),
+                    Some(key(k).to_vec()),
+                    "seed {seed}: get {k}"
+                );
+            }
+        }
+
+        Ok(())
+    }
+
+    /// A transient scan reads the writes a hitchhiker tree left buffered in
+    /// the spine's indexes, as `get` and the persisted tree's scan do: the
+    /// ops are newer than anything beneath them, so an asserted key shows,
+    /// a retracted one does not, and an overwrite shows the new value.
+    #[dialog_common::test]
+    async fn it_scans_buffered_writes_of_an_edited_tree_like_the_persisted_tree() -> Result<()> {
+        use crate::HitchhikerTree;
+        use futures_util::StreamExt;
+        use std::collections::BTreeMap;
+        use std::ops::Bound;
+
+        type Bounds = (Bound<[u8; 4]>, Bound<[u8; 4]>);
+
+        fn key(n: u32) -> [u8; 4] {
+            n.to_be_bytes()
+        }
+
+        let mut storage = Blocks::new();
+
+        for seed in 0..8u64 {
+            let mut rng = Rng::new(seed + 1);
+
+            let mut base_keys: Vec<u32> = (0..1_500).map(|i| 100_000 + i * 7).collect();
+            rng.shuffle(&mut base_keys);
+            let mut edit = TestTree::empty_in(crate::helpers::test_subject()).edit();
+            for &k in &base_keys {
+                edit = edit.insert(key(k), key(k).to_vec(), &storage).await?;
+            }
+            let mut delta = Delta::zero();
+            let base = edit.persist(&mut delta)?;
+            flush_into(&mut delta, &mut storage).await?;
+
+            let mut model: BTreeMap<[u8; 4], Vec<u8>> = base_keys
+                .iter()
+                .map(|&k| (key(k), key(k).to_vec()))
+                .collect();
+
+            // Buffered writes below the minimum, above the maximum, between,
+            // overwriting and retracting, left unsettled in the root.
+            let mut buffered = HitchhikerTree::open(&base).with_op_buf_size(10_000);
+            for _ in 0..(5 + rng.next_u32() % 25) {
+                let k = match rng.next_u32() % 4 {
+                    0 => rng.next_u32() % 100_000,
+                    1 => 120_000 + rng.next_u32() % 100_000,
+                    2 => 100_000 + rng.next_u32() % 10_500,
+                    _ => base_keys[(rng.next_u32() as usize) % base_keys.len()],
+                };
+                if rng.next_u32().is_multiple_of(3) {
+                    buffered = buffered.delete_deferred(key(k), &storage).await?;
+                    model.remove(&key(k));
+                } else {
+                    let value = format!("buffered-{seed}-{k}").into_bytes();
+                    buffered = buffered
+                        .insert_deferred(key(k), value.clone(), &storage)
+                        .await?;
+                    model.insert(key(k), value);
+                }
+            }
+            let mut delta = Delta::zero();
+            let root = buffered.persist(&mut delta)?;
+            flush_into(&mut delta, &mut storage).await?;
+            let tree = TestTree::at(crate::helpers::test_subject(), root);
+
+            // A canonical edit loads the spine and leaves the other links'
+            // buffers where they are.
+            let touched = 100_000 + 7 * (rng.next_u32() % 1_500) + 3;
+            let transient = tree
+                .edit()
+                .insert(key(touched), key(touched).to_vec(), &storage)
+                .await?;
+            model.insert(key(touched), key(touched).to_vec());
+            let mut delta = Delta::zero();
+            let persisted = tree
+                .edit()
+                .insert(key(touched), key(touched).to_vec(), &storage)
+                .await?
+                .persist(&mut delta)?;
+            flush_into(&mut delta, &mut storage).await?;
+
+            let all: Vec<[u8; 4]> = model.keys().copied().collect();
+            let mut ranges: Vec<Bounds> = vec![(Bound::Unbounded, Bound::Unbounded)];
+            for _ in 0..60 {
+                let a = all[(rng.next_u32() as usize) % all.len()];
+                let b = all[(rng.next_u32() as usize) % all.len()];
+                let (a, b) = if a <= b { (a, b) } else { (b, a) };
+                ranges.push((Bound::Included(a), Bound::Included(b)));
+                ranges.push((Bound::Excluded(a), Bound::Excluded(b)));
+                ranges.push((Bound::Unbounded, Bound::Included(b)));
+                ranges.push((Bound::Included(a), Bound::Unbounded));
+            }
+
+            for range in ranges {
+                let mut from_transient = Vec::new();
+                {
+                    let stream = transient.stream_range(range, &storage);
+                    futures_util::pin_mut!(stream);
+                    while let Some(entry) = stream.next().await {
+                        let entry = entry?;
+                        from_transient.push((entry.key, entry.value));
+                    }
+                }
+                let mut from_persisted = Vec::new();
+                {
+                    let stream = persisted.stream_range(range, &storage);
+                    futures_util::pin_mut!(stream);
+                    while let Some(entry) = stream.next().await {
+                        let entry = entry?;
+                        from_persisted.push((entry.key, entry.value));
+                    }
+                }
+                let expected: Vec<([u8; 4], Vec<u8>)> = model
+                    .iter()
+                    .filter(|(k, _)| std::ops::RangeBounds::contains(&range, *k))
+                    .map(|(k, v)| (*k, v.clone()))
+                    .collect();
+                assert!(
+                    from_persisted == expected,
+                    "seed {seed}: persisted scan of {range:?} disagrees with the model"
+                );
+                let missing: Vec<_> = expected
+                    .iter()
+                    .filter(|entry| !from_transient.contains(entry))
+                    .map(|(k, _)| u32::from_be_bytes(*k))
+                    .collect();
+                let extra: Vec<_> = from_transient
+                    .iter()
+                    .filter(|entry| !expected.contains(entry))
+                    .map(|(k, _)| u32::from_be_bytes(*k))
+                    .collect();
+                assert!(
+                    missing.is_empty()
+                        && extra.is_empty()
+                        && from_transient.len() == expected.len(),
+                    "seed {seed}: transient scan of {range:?} misses {missing:?} and adds {extra:?}"
+                );
+            }
+
+            for (k, v) in &model {
+                assert_eq!(
+                    transient.get(k, &storage).await?.as_ref(),
+                    Some(v),
+                    "seed {seed}: get {k:?}"
+                );
+            }
+        }
+
+        Ok(())
+    }
+
     /// Flushes a delta's pending nodes into `storage`, so the persisted tree's
     /// root becomes reachable from storage alone. Used by the canonical-form
     /// tests, which compare a flushed delete result against an independent
