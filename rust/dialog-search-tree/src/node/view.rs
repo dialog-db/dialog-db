@@ -479,6 +479,8 @@ where
         > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>,
 {
     /// The op a rows buffer holds at `at`, decoded to owned form.
+    // Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+    #[allow(unsafe_code)]
     fn rows_op(rows: &dyn NodeRows, at: usize) -> Result<NoveltyOp<Value>, DialogSearchTreeError> {
         Ok(match rows.op_value(at) {
             None => NoveltyOp::Retract,
@@ -590,6 +592,8 @@ impl<'a, Value: self::Value> SegmentView<'a, Value> {
     }
 
     /// The archived value of the entry at `at`, read in place.
+    // Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+    #[allow(unsafe_code)]
     pub fn value_at(&self, at: usize) -> Result<&'a Value::Archived, DialogSearchTreeError> {
         match self {
             SegmentView::Archived(segment) => segment.value_at(at),

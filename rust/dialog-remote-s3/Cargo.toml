@@ -86,6 +86,7 @@ path = "tests/s3/main.rs"
 required-features = ["s3-integration-tests"]
 
 [lints.rust]
+unsafe_code = "forbid"
 unexpected_cfgs = { level = "warn", check-cfg = [
   "cfg(feature, values(\"s3-integration-tests\", \"web-integration-tests\", \"helpers\"))",
   "cfg(dialog_test_wasm_integration)",

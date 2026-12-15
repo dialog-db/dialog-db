@@ -25,9 +25,16 @@ own.
 
 ## Keeping it out
 
-- A crate with no `unsafe` says so at its root with
-  `#![forbid(unsafe_code)]`. A new crate starts with it, and a crate whose
-  last `unsafe` is removed gains it in the same pull request. Never remove
-  the attribute or weaken it to `deny` or `allow`.
+- The compiler enforces it. Every crate under `rust/` sets
+  `unsafe_code = "forbid"` under `[lints.rust]` in its `Cargo.toml`, which
+  covers its library, binaries, tests, examples and benches. A new crate
+  starts with it. Never remove it or weaken it to `deny` or `allow`.
+- The eight crates that held `unsafe` before this rule (`dialog-chronicle`,
+  `dialog-search-tree`, `dialog-common`, `dialog-storage`, `dialog-corpus`,
+  `dialog-baseline`, `dialog-perf`, `wbg-pool`) are at `deny`, and each old
+  site carries `#[allow(unsafe_code)]` with a comment saying it predates the
+  rule. Adding an `#[allow(unsafe_code)]` is adding `unsafe`: it needs the
+  maintainer. A crate whose last `unsafe` is removed moves to `forbid` in the
+  same pull request.
 - A brief for a worker or a reviewer says "no `unsafe`". A reviewer treats
   any `unsafe` a change adds as a must-fix, whatever else is true of it.

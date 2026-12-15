@@ -123,6 +123,8 @@ pub enum RowsKind {
 /// without checking them again. And the node's rows must be exactly the node
 /// [`hash`](Self::hash) names: the tree trusts the store's hash, and builds
 /// the node's block from the rows when asked for its bytes.
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 pub unsafe trait NodeRows: ConditionalSend + ConditionalSync + 'static {
     /// The hash of the block these rows stand for.
     fn hash(&self) -> &Blake3Hash;
@@ -189,6 +191,8 @@ pub unsafe trait NodeRows: ConditionalSend + ConditionalSync + 'static {
 /// `bytes` must be a valid standalone archive of the type `T` archives,
 /// aligned to 16, as [`NodeRows`] requires of every value it hands out, and
 /// the source's [`values`](NodeRows::values) must have named that type.
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 pub(crate) unsafe fn archived<T: rkyv::Portable>(bytes: &[u8]) -> &T {
     // SAFETY: the caller passes bytes a `NodeRows` vouched are a valid,
     // aligned archive of `T`'s value type.
