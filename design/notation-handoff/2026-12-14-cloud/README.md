@@ -121,8 +121,45 @@ Bring these as one list with a recommendation each.
 - **Numbers:** one band; two disagreeing annotations are a compile error.
 - **`any`:** a variable read from an `any` relation and sent into a field of type T is narrowed to T.
 - **Compatibility** only back to v0.5.0; no legacy form is kept.
-- **After milestone 1** (`design/updates/journal.md`): the shared notion is the attribute; an unmarked read
-  is memory and `!` is the channel; "Macros as data" starts only after milestone 1. Build none of it now.
+- **After milestone 1:** see the next section. Build none of it now.
+
+## Decided for AFTER milestone 1 (relayed by thread thr_c4retia4dz, 2026-12-14)
+
+Source: `design/updates/journal.md` on `origin/design/updates` (head 115e2bc82), the entries dated 2026-12-13
+and 2026-12-14, the last one above all. Read them in full before building any of this; the previous
+supervisor had only the relay and the last entry. The supervisor owns this follow-up: thr_c4retia4dz is at
+its usage limit. Milestone 1 is NOT ported to it unless the maintainer says so.
+
+Settled by the maintainer:
+- **Where a fact is read and written.** No mark reads and writes memory. `!` reads and writes `:channel`:
+  `(:todo/toggle! {...})` is that fact asserted into, or read from, the channel, and a `!` fact takes no
+  `:in`. Any other layer or channel is named with an explicit `:in`. Other channels are reached with
+  `(assert (:mail/send {}) :in channel:outbox)`, and routing can be done by rules. The channel stays a thing.
+- **This differs from milestone 1**, where a rule reads a command with no mark because the command's
+  declaration carries the channel. Milestone 1 keeps its contract (see "Rulings already given").
+- **No runtime errors for a layer/channel mix-up**: `:in ?layer` is bound from data, so no check can tell a
+  layer from a channel, and he rejected refusing it at runtime as against the general policy.
+- **Invocation entity, for now:** the attribute's identifier plus the payload. Adding the revision is a later
+  question; a handler can carry it in the payload.
+- **The star stays** as it is today (unstarred is one elected value, starred is many). The election is to be
+  made visible in the docs and through a starred read of the candidates.
+- **A concept need not have its own claim**; it may be inferred.
+- **The type is part of the attribute.** Two types under one name are two attributes, not a conflict. Where a
+  read is ambiguous the compiler rejects it and lists the options, and the compiled form inlines the choice
+  so forms added later have no effect. A document may have no declaration of its own, so resolution comes
+  from the database. Consequence: the set-aside `QuarantineReason::Unlike` (built this week) goes away after
+  milestone 1, and resolution by fit (`Relations::fitting`) becomes resolution by declaration.
+- **"Macros as data"** starts only after milestone 1 is met.
+
+Proposed by the maintainer, NOT decided:
+- Dropping `command` altogether in favour of claims plus `!`.
+- Whether a claim should declare a layer at all; whether channel and session are still worth telling apart;
+  whether layer types become lifecycles or modalities.
+- Defaults: he thinks many is the right default for claims and one for concepts, and is uneasy that people
+  will omit the star without realising an election happens. A star-less design was considered and set aside
+  because it leaves the write ambiguous.
+
+Not verified in the code by anyone: what an unmarked read covers today.
 
 ## Commands
 
