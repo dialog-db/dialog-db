@@ -6491,6 +6491,7 @@ mod tests {
 
     use std::collections::HashSet;
 
+    use super::{TransientNode, TransientRoot};
     use crate::helpers::Blocks;
     use crate::{Distribution, Geometric, Hashed, Manifest};
     use anyhow::Result;
@@ -11137,6 +11138,551 @@ mod tests {
                 "splitting at {split} and stitching back must reproduce the source root"
             );
         }
+        Ok(())
+    }
+
+    const SCAN_BASE_KEYS: u32 = 4_000;
+    const SCAN_ABOVE: u32 = 500_000;
+
+    type ScanKey = [u8; 4];
+    type ScanEntries = Vec<(ScanKey, Vec<u8>)>;
+    type ScanBounds = (std::ops::Bound<ScanKey>, std::ops::Bound<ScanKey>);
+
+    fn scan_manifest() -> crate::Manifest {
+        crate::Manifest {
+            fanout_n: 2,
+            max_segment: 256,
+            frame_ceiling_factor: 0,
+            ..crate::Manifest::default()
+        }
+    }
+
+    fn scan_key(n: u32) -> ScanKey {
+        n.to_be_bytes()
+    }
+
+    async fn scan_transient(
+        tree: &TransientTree<ScanKey, Vec<u8>>,
+        range: ScanBounds,
+        storage: &Blocks,
+    ) -> Result<ScanEntries> {
+        use futures_util::StreamExt;
+        let stream = tree.stream_range(range, storage);
+        futures_util::pin_mut!(stream);
+        let mut out = Vec::new();
+        while let Some(entry) = stream.next().await {
+            let entry = entry?;
+            out.push((entry.key, entry.value));
+        }
+        Ok(out)
+    }
+
+    async fn scan_persisted(
+        tree: &TestTree,
+        range: ScanBounds,
+        storage: &Blocks,
+    ) -> Result<ScanEntries> {
+        use futures_util::StreamExt;
+        let stream = tree.stream_range(range, storage);
+        futures_util::pin_mut!(stream);
+        let mut out = Vec::new();
+        while let Some(entry) = stream.next().await {
+            let entry = entry?;
+            out.push((entry.key, entry.value));
+        }
+        Ok(out)
+    }
+
+    async fn scan_hitchhiker(
+        tree: &crate::HitchhikerTree<ScanKey, Vec<u8>>,
+        range: ScanBounds,
+        storage: &Blocks,
+    ) -> Result<ScanEntries> {
+        use futures_util::StreamExt;
+        let stream = tree.stream_range(range, storage);
+        futures_util::pin_mut!(stream);
+        let mut out = Vec::new();
+        while let Some(entry) = stream.next().await {
+            let entry = entry?;
+            out.push((entry.key, entry.value));
+        }
+        Ok(out)
+    }
+
+    /// Counts, over the loaded spine of a transient tree, the buffered keys that
+    /// sit in more than one level, and the total number of buffered ops.
+    fn spine_novelty(node: &TransientNode<ScanKey, Vec<u8>>) -> (usize, usize, usize) {
+        use std::collections::BTreeMap;
+        fn walk(
+            node: &TransientNode<ScanKey, Vec<u8>>,
+            depth: usize,
+            seen: &mut BTreeMap<Vec<u8>, std::collections::BTreeSet<usize>>,
+            total: &mut usize,
+            deepest: &mut usize,
+        ) {
+            let TransientNode::Index(index) = node else {
+                return;
+            };
+            *deepest = (*deepest).max(depth + 1);
+            let mut out = Vec::new();
+            index
+                .novelty
+                .collect_winners_in_range::<ScanKey>(
+                    std::ops::Bound::Unbounded,
+                    std::ops::Bound::Unbounded,
+                    &mut out,
+                )
+                .expect("novelty decodes");
+            *total += out.len();
+            for op in out {
+                seen.entry(op.key).or_default().insert(depth);
+            }
+            for child in &index.children {
+                if let crate::Node::Transient(child) = child {
+                    walk(child, depth + 1, seen, total, deepest);
+                }
+            }
+        }
+        let mut seen = BTreeMap::new();
+        let mut total = 0;
+        let mut deepest = 0;
+        walk(node, 0, &mut seen, &mut total, &mut deepest);
+        (
+            seen.values().filter(|depths| depths.len() > 1).count(),
+            total,
+            deepest,
+        )
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum ScanOp {
+        Put(u32, u32),
+        Del(u32),
+    }
+
+    async fn apply_scan_ops(
+        tree: &TestTree,
+        ops: &[ScanOp],
+        storage: &Blocks,
+    ) -> Result<TransientTree<ScanKey, Vec<u8>>> {
+        let mut edit = tree.clone().edit();
+        for op in ops {
+            edit = match *op {
+                ScanOp::Put(k, v) => {
+                    edit.insert(scan_key(k), format!("t{v}").into_bytes(), storage)
+                        .await?
+                }
+                ScanOp::Del(k) => edit.delete(&scan_key(k), storage).await?,
+            };
+        }
+        Ok(edit)
+    }
+
+    /// Buffered writes spread over several levels (small op buffers
+    /// with cascades, several persist/reopen rounds so sealed buffers sit in
+    /// persistent subtrees too), then transient edits on top that hit buffered
+    /// keys (insert over a buffered delete, delete over a buffered insert,
+    /// overwrite of a buffered overwrite). The transient scan, the transient
+    /// `get`, the persisted scan and the hitchhiker scan are each compared with a
+    /// model over ranges whose ends fall on, between and around buffered and
+    /// stored keys, including empty and point ranges.
+    #[dialog_common::test]
+    async fn it_scans_like_a_model_across_novelty_shapes() -> Result<()> {
+        use std::collections::{BTreeMap, BTreeSet};
+        use std::ops::Bound;
+
+        let mut storage = Blocks::new();
+        let mut multi_level_seen = 0usize;
+        let mut spine_ops_seen = 0usize;
+        let mut checked_ranges = 0usize;
+        let mut max_depth = 0usize;
+
+        let base_keys: Vec<u32> = (0..SCAN_BASE_KEYS).map(|i| 1_000 + i * 10).collect();
+        let mut edit =
+            TestTree::empty_with_manifest(crate::helpers::test_subject(), scan_manifest()).edit();
+        for &k in &base_keys {
+            edit = edit
+                .insert(scan_key(k), format!("s{k}").into_bytes(), &storage)
+                .await?;
+        }
+        let mut delta = Delta::zero();
+        let base_tree = edit.persist(&mut delta)?;
+        flush_into(&mut delta, &mut storage).await?;
+
+        for seed in 0..24u64 {
+            let mut rng = Rng::new(seed + 1000);
+            let mut tree = base_tree.clone();
+
+            let mut model: BTreeMap<ScanKey, Vec<u8>> = base_keys
+                .iter()
+                .map(|&k| (scan_key(k), format!("s{k}").into_bytes()))
+                .collect();
+            let mut touched: BTreeSet<u32> = BTreeSet::new();
+            let mut version = 0u32;
+
+            let hot = |rng: &mut Rng| -> u32 {
+                match rng.next_u32() % 10 {
+                    0..=4 => 3_000 + rng.next_u32() % 60,
+                    5 | 6 => base_keys[(rng.next_u32() as usize) % base_keys.len()],
+                    7 => rng.next_u32() % 1_000,
+                    8 => SCAN_ABOVE + rng.next_u32() % 500,
+                    _ => 3_000 + rng.next_u32() % 60,
+                }
+            };
+
+            for round in 0..3 {
+                let buf = [4usize, 8, 16, 1_000][(rng.next_u32() % 4) as usize];
+                let deferred = rng.next_u32().is_multiple_of(2);
+                let mut hh = crate::HitchhikerTree::open(&tree).with_op_buf_size(buf);
+                for _ in 0..(20 + rng.next_u32() % 100) {
+                    let k = hot(&mut rng);
+                    touched.insert(k);
+                    version += 1;
+                    if rng.next_u32().is_multiple_of(3) {
+                        hh = if deferred {
+                            hh.delete_deferred(scan_key(k), &storage).await?
+                        } else {
+                            hh.delete(scan_key(k), &storage).await?
+                        };
+                        model.remove(&scan_key(k));
+                    } else {
+                        let value = format!("b{round}-{version}").into_bytes();
+                        hh = if deferred {
+                            hh.insert_deferred(scan_key(k), value.clone(), &storage)
+                                .await?
+                        } else {
+                            hh.insert(scan_key(k), value.clone(), &storage).await?
+                        };
+                        model.insert(scan_key(k), value);
+                    }
+                }
+                // The live hitchhiker's scan agrees with the model too.
+                let all =
+                    scan_hitchhiker(&hh, (Bound::Unbounded, Bound::Unbounded), &storage).await?;
+                let expected: ScanEntries = model.iter().map(|(k, v)| (*k, v.clone())).collect();
+                assert!(
+                    all == expected,
+                    "seed {seed} round {round}: hitchhiker scan"
+                );
+                let mut delta = Delta::zero();
+                let root = hh.persist(&mut delta)?;
+                flush_into(&mut delta, &mut storage).await?;
+                tree = TestTree::at(crate::helpers::test_subject(), root);
+            }
+
+            // Transient edits on top, mostly on keys with buffered writes.
+            let touched_list: Vec<u32> = touched.iter().copied().collect();
+            let mut ops = Vec::new();
+            for _ in 0..(1 + rng.next_u32() % 12) {
+                let k = if rng.next_u32().is_multiple_of(4) {
+                    hot(&mut rng)
+                } else {
+                    touched_list[(rng.next_u32() as usize) % touched_list.len()]
+                };
+                version += 1;
+                if rng.next_u32().is_multiple_of(2) {
+                    ops.push(ScanOp::Del(k));
+                    model.remove(&scan_key(k));
+                } else {
+                    ops.push(ScanOp::Put(k, version));
+                    model.insert(scan_key(k), format!("t{version}").into_bytes());
+                }
+                touched.insert(k);
+            }
+            let transient = apply_scan_ops(&tree, &ops, &storage).await?;
+            if let TransientRoot::Loaded(node) = &transient.root {
+                let (multi, total, deepest) = spine_novelty(node);
+                max_depth = max_depth.max(deepest);
+                multi_level_seen += multi;
+                spine_ops_seen += total;
+            }
+            let mut delta = Delta::zero();
+            let persisted = apply_scan_ops(&tree, &ops, &storage)
+                .await?
+                .persist(&mut delta)?;
+            flush_into(&mut delta, &mut storage).await?;
+
+            // Candidate range ends: every touched key, its neighbours, stored
+            // keys around them, the extremes.
+            let mut ends: Vec<u32> = vec![
+                0,
+                1,
+                999,
+                1_000,
+                1_000 + (SCAN_BASE_KEYS - 1) * 10,
+                1_001 + (SCAN_BASE_KEYS - 1) * 10,
+                SCAN_ABOVE + 600,
+                u32::MAX,
+            ];
+            for &k in &touched {
+                ends.extend([k.saturating_sub(1), k, k.saturating_add(1)]);
+            }
+            ends.sort_unstable();
+            ends.dedup();
+            let mut ranges: Vec<ScanBounds> = vec![(Bound::Unbounded, Bound::Unbounded)];
+            for &k in &touched {
+                // A range wholly inside novelty (a point), and an empty one.
+                ranges.push((Bound::Included(scan_key(k)), Bound::Included(scan_key(k))));
+                ranges.push((Bound::Excluded(scan_key(k)), Bound::Excluded(scan_key(k))));
+                ranges.push((Bound::Included(scan_key(k)), Bound::Excluded(scan_key(k))));
+            }
+            for _ in 0..150 {
+                let a = ends[(rng.next_u32() as usize) % ends.len()];
+                let b = ends[(rng.next_u32() as usize) % ends.len()];
+                let (a, b) = if a <= b { (a, b) } else { (b, a) };
+                let lo = match rng.next_u32() % 3 {
+                    0 => Bound::Included(scan_key(a)),
+                    1 => Bound::Excluded(scan_key(a)),
+                    _ => Bound::Unbounded,
+                };
+                let hi = match rng.next_u32() % 3 {
+                    0 => Bound::Included(scan_key(b)),
+                    1 => Bound::Excluded(scan_key(b)),
+                    _ => Bound::Unbounded,
+                };
+                if matches!((&lo, &hi), (Bound::Excluded(x), Bound::Excluded(y)) if x == y) {
+                    continue;
+                }
+                ranges.push((lo, hi));
+            }
+
+            for range in ranges {
+                checked_ranges += 1;
+                let expected: ScanEntries = model
+                    .iter()
+                    .filter(|(k, _)| std::ops::RangeBounds::contains(&range, *k))
+                    .map(|(k, v)| (*k, v.clone()))
+                    .collect();
+                let from_persisted = scan_persisted(&persisted, range, &storage).await?;
+                assert!(
+                    from_persisted == expected,
+                    "seed {seed}: persisted scan of {range:?} disagrees with the model"
+                );
+                let from_transient = scan_transient(&transient, range, &storage).await?;
+                assert!(
+                    from_transient == expected,
+                    "seed {seed}: transient scan of {range:?} disagrees with the model: got {:?} want {:?}",
+                    from_transient
+                        .iter()
+                        .map(|(k, v)| (
+                            u32::from_be_bytes(*k),
+                            String::from_utf8_lossy(v).to_string()
+                        ))
+                        .collect::<Vec<_>>(),
+                    expected
+                        .iter()
+                        .map(|(k, v)| (
+                            u32::from_be_bytes(*k),
+                            String::from_utf8_lossy(v).to_string()
+                        ))
+                        .collect::<Vec<_>>(),
+                );
+            }
+            for &k in ends.iter() {
+                assert_eq!(
+                    transient.get(&scan_key(k), &storage).await?,
+                    model.get(&scan_key(k)).cloned(),
+                    "seed {seed}: transient get {k}"
+                );
+            }
+        }
+
+        eprintln!(
+            "loaded index depth {max_depth}, {checked_ranges} ranges, {spine_ops_seen} buffered ops on loaded spines, {multi_level_seen} keys buffered at more than one loaded level"
+        );
+        assert!(spine_ops_seen > 0, "no buffered op reached a loaded spine");
+        assert!(
+            multi_level_seen > 0,
+            "no key was buffered at two loaded levels"
+        );
+        Ok(())
+    }
+
+    /// One key buffered at two levels with different values (an older
+    /// assert deep, a newer retract or overwrite at the root), with a transient
+    /// edit that loads the path. The root-most op must win in the scan as in get.
+    #[dialog_common::test]
+    async fn it_scans_the_root_most_buffered_op_of_a_key() -> Result<()> {
+        use std::ops::Bound;
+
+        let mut storage = Blocks::new();
+        let base_keys: Vec<u32> = (0..SCAN_BASE_KEYS).map(|i| 1_000 + i * 10).collect();
+        let mut edit =
+            TestTree::empty_with_manifest(crate::helpers::test_subject(), scan_manifest()).edit();
+        for &k in &base_keys {
+            edit = edit
+                .insert(scan_key(k), format!("s{k}").into_bytes(), &storage)
+                .await?;
+        }
+        let mut delta = Delta::zero();
+        let base = edit.persist(&mut delta)?;
+        flush_into(&mut delta, &mut storage).await?;
+
+        for newer_is_delete in [false, true] {
+            let target = 3_005u32;
+            // Old op, then enough neighbours to cascade it down, all small buffers.
+            let mut hh = crate::HitchhikerTree::open(&base).with_op_buf_size(4);
+            hh = hh
+                .insert(scan_key(target), b"old".to_vec(), &storage)
+                .await?;
+            for k in 3_001..3_040u32 {
+                if k != target {
+                    hh = hh.insert(scan_key(k), b"n".to_vec(), &storage).await?;
+                }
+            }
+            let mut delta = Delta::zero();
+            let root = hh.persist(&mut delta)?;
+            flush_into(&mut delta, &mut storage).await?;
+            // Newer op on the same key, left at the root of a large buffer.
+            let mut hh =
+                crate::HitchhikerTree::open(&TestTree::at(crate::helpers::test_subject(), root))
+                    .with_op_buf_size(10_000);
+            hh = if newer_is_delete {
+                hh.delete(scan_key(target), &storage).await?
+            } else {
+                hh.insert(scan_key(target), b"new".to_vec(), &storage)
+                    .await?
+            };
+            let mut delta = Delta::zero();
+            let root = hh.persist(&mut delta)?;
+            flush_into(&mut delta, &mut storage).await?;
+            let tree = TestTree::at(crate::helpers::test_subject(), root);
+
+            // Load the path with an edit to a neighbour.
+            let transient = tree
+                .clone()
+                .edit()
+                .insert(scan_key(3_006), b"t".to_vec(), &storage)
+                .await?;
+            let (multi, total, deepest) = match &transient.root {
+                TransientRoot::Loaded(node) => spine_novelty(node),
+                _ => (0, 0, 0),
+            };
+            let want = if newer_is_delete {
+                None
+            } else {
+                Some(b"new".to_vec())
+            };
+            assert_eq!(transient.get(&scan_key(target), &storage).await?, want);
+            let point = (
+                Bound::Included(scan_key(target)),
+                Bound::Included(scan_key(target)),
+            );
+            let scanned = scan_transient(&transient, point, &storage).await?;
+            let persisted_scan = scan_persisted(&tree, point, &storage).await?;
+            let want_scan: ScanEntries =
+                want.iter().map(|v| (scan_key(target), v.clone())).collect();
+            eprintln!(
+                "root-most (delete={newer_is_delete}): depth {deepest}, spine ops {total}, multi-level keys {multi}, scan {scanned:?}"
+            );
+            assert_eq!(persisted_scan, want_scan, "persisted scan");
+            assert_eq!(scanned, want_scan, "transient scan");
+        }
+        Ok(())
+    }
+
+    /// A distribution that pins the tree's leftmost separator at key 100 while
+    /// the tree holds keys below it: the shape a hand-built (peer) tree with a
+    /// non-empty leftmost separator has. Every other seam is the production rule.
+    #[derive(Clone, Debug, Default)]
+    struct FixedLeftDistribution;
+
+    impl crate::Distribution for FixedLeftDistribution {
+        fn rank(key: crate::Hashed<'_>, manifest: &crate::Manifest) -> crate::Rank {
+            <crate::Geometric as crate::Distribution>::rank(key, manifest)
+        }
+        fn seam_rank(separator: crate::Hashed<'_>, manifest: &crate::Manifest) -> crate::Rank {
+            <crate::Geometric as crate::Distribution>::seam_rank(separator, manifest)
+        }
+        fn reseparate(min: &[u8], floor: &[u8]) -> Vec<u8> {
+            if floor.is_empty() {
+                scan_key(100).to_vec()
+            } else if min < floor {
+                floor.to_vec()
+            } else {
+                crate::distribution::raise_to_floor(min, floor)
+            }
+        }
+    }
+
+    /// Keys stored under a non-empty leftmost separator.
+    /// `get` and the persisted scan find them (the walker treats the first child
+    /// as open below); a transient scan over an edited tree must too.
+    #[dialog_common::test]
+    async fn it_scans_keys_under_a_nonempty_leftmost_separator() -> Result<()> {
+        use futures_util::StreamExt;
+        use std::ops::Bound;
+
+        let mut storage = Blocks::new();
+        let keys: Vec<u32> = (0..3_000).map(|i| 50 + i * 10).collect();
+        let mut edit =
+            PersistentTree::<ScanKey, Vec<u8>, FixedLeftDistribution>::empty_with_manifest(
+                crate::helpers::test_subject(),
+                scan_manifest(),
+            )
+            .edit();
+        for &k in &keys {
+            edit = edit
+                .insert(scan_key(k), k.to_be_bytes().to_vec(), &storage)
+                .await?;
+        }
+        let mut delta = Delta::zero();
+        let tree = edit.persist(&mut delta)?;
+        flush_into(&mut delta, &mut storage).await?;
+
+        let transient = tree
+            .clone()
+            .edit()
+            .insert(scan_key(55), b"t".to_vec(), &storage)
+            .await?;
+        let TransientRoot::Loaded(node) = &transient.root else {
+            panic!("an edit loads the root")
+        };
+        eprintln!("leftmost separator {:?}", node.edge()?.as_slice());
+
+        let range: ScanBounds = (Bound::Unbounded, Bound::Included(scan_key(70)));
+        let mut got = Vec::new();
+        {
+            let stream = transient.stream_range(range, &storage);
+            futures_util::pin_mut!(stream);
+            while let Some(entry) = stream.next().await {
+                got.push(u32::from_be_bytes(entry?.key));
+            }
+        }
+        let mut persisted = Vec::new();
+        {
+            let stream = tree.stream_range(range, &storage);
+            futures_util::pin_mut!(stream);
+            while let Some(entry) = stream.next().await {
+                persisted.push(u32::from_be_bytes(entry?.key));
+            }
+        }
+        let gets = (
+            transient.get(&scan_key(50), &storage).await?.is_some(),
+            transient.get(&scan_key(55), &storage).await?.is_some(),
+        );
+        eprintln!(
+            "transient scan {got:?}, persisted scan {persisted:?}, transient get(50, 55) {gets:?}"
+        );
+        // The hitchhiker's own scan over a loaded spine, with a buffered write
+        // under the separator one level down.
+        let mut hh = crate::HitchhikerTree::open(&tree).with_op_buf_size(1);
+        hh = hh.insert(scan_key(57), b"h".to_vec(), &storage).await?;
+        hh = hh.insert(scan_key(58), b"h".to_vec(), &storage).await?;
+        hh = hh.insert(scan_key(59), b"h".to_vec(), &storage).await?;
+        let mut from_hh = Vec::new();
+        {
+            let stream = hh.stream_range(range, &storage);
+            futures_util::pin_mut!(stream);
+            while let Some(entry) = stream.next().await {
+                from_hh.push(u32::from_be_bytes(entry?.key));
+            }
+        }
+        eprintln!("hitchhiker scan {from_hh:?}");
+        assert_eq!(persisted, vec![50, 60, 70]);
+        assert_eq!(gets, (true, true));
+        assert_eq!(from_hh, vec![50, 57, 58, 59, 60, 70]);
+        assert_eq!(got, vec![50, 55, 60, 70]);
         Ok(())
     }
 }
