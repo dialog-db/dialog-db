@@ -243,6 +243,8 @@ pub(crate) fn opened(file: &File, path: &Path) {
 
 /// A new mapping of `file`: caught from the next operation on, and from
 /// now on if one runs.
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 pub(crate) fn mapped(file: &File, map: &Arc<Mmap>) {
     let Some(n) = number(file) else {
         return;
@@ -273,6 +275,8 @@ pub(crate) fn mapped(file: &File, map: &Arc<Mmap>) {
 }
 
 /// Protects every live mapping of a traced file.
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 fn protect() {
     let mut live = LIVE.lock();
     live.retain(|(entry, weak)| {
@@ -293,6 +297,8 @@ fn protect() {
     });
 }
 
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 fn install() -> io::Result<()> {
     if PREVIOUS.load(Ordering::Acquire) != 0 {
         return Ok(());
@@ -315,6 +321,8 @@ fn install() -> io::Result<()> {
 
 /// The `SIGSEGV` handler: a read of a protected page of a traced mapping
 /// is noted and let through; any other fault goes to the handler before.
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 extern "C" fn caught(signal: libc::c_int, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
     // SAFETY: the kernel passes a valid siginfo for SA_SIGINFO handlers.
     let address = unsafe { (*info).si_addr() } as usize;

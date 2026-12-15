@@ -880,6 +880,8 @@ fn committer(
 /// this process's own, until the returned file is closed: as a process
 /// folding a long integration in holds it.
 #[cfg(unix)]
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 fn hold_turn(path: &Path) -> anyhow::Result<std::fs::File> {
     use std::os::fd::AsRawFd;
     let file = std::fs::OpenOptions::new()

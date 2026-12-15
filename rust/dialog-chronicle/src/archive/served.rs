@@ -310,6 +310,8 @@ fn build(archive: &Chronicle, snapshot: &Snapshot, rows: &Rows, node: &mut FileN
 // frame was written only once its rows rebuilt the very block its hash
 // names. Only key parts are ever read from the node's own buffer of
 // realized composites, never a value.
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 unsafe impl NodeRows for FileNode {
     fn hash(&self) -> &Blake3Hash {
         &self.hash
