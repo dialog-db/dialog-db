@@ -6,6 +6,7 @@
 //! This crate implements the core query planning and execution functionality.
 
 #![warn(missing_docs)]
+#![forbid(unsafe_code)]
 // The tests exercise the one-shot `.commit().publish().perform(..)` a
 // commit used to be, which must keep failing on a lost race as it did;
 // code outside them commits through `Branch::transact`.

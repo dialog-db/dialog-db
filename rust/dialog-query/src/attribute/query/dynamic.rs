@@ -22,6 +22,7 @@ use super::all::AttributeQueryAll;
 use super::only::AttributeQueryOnly;
 use crate::attribute::{AttributeDescriptor, Keyed, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
+use crate::concept::query::nesting::Descent;
 use crate::concept::query::{CAUSE, ConceptQuery, DEDUCED};
 use crate::rule::statement::Reach;
 use crate::source::{DerivesRelation, SelectRules};
@@ -325,7 +326,22 @@ impl DynamicAttributeQuery {
     where
         Env: crate::Scope<'a>,
     {
-        self.read(env, selection, false)
+        self.read(env, selection, false, Descent::default())
+    }
+
+    /// [`evaluate`](Self::evaluate), the read of a relation some rule
+    /// derives polled on `descent`: that of the read this is a premise
+    /// of (see [`nesting`](crate::concept::query::nesting)).
+    pub(crate) fn evaluate_within<'a, Env, M: Selection + 'a>(
+        self,
+        env: &'a Env,
+        selection: M,
+        descent: Descent<'a>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        self.read(env, selection, false, descent)
     }
 
     /// [`evaluate`](Self::evaluate), naming the entity and the value
@@ -338,6 +354,7 @@ impl DynamicAttributeQuery {
         env: &'a Env,
         selection: M,
         name_blanks: bool,
+        descent: Descent<'a>,
     ) -> Pin<Box<dyn Selection + 'a>>
     where
         Env: crate::Scope<'a>,
@@ -359,7 +376,7 @@ impl DynamicAttributeQuery {
         Box::pin(try_stream! {
             let rows = if Provider::<DerivesRelation>::execute(env, reach).await? {
                 let read = if name_blanks { self.with_blanks_named() } else { self };
-                read.derived(env, selection).await?
+                read.derived(env, selection, descent).await?
             } else {
                 self.scan(env, selection)
             };
@@ -417,6 +434,7 @@ impl DynamicAttributeQuery {
         self,
         env: &'a Env,
         selection: M,
+        descent: Descent<'a>,
     ) -> Result<Pin<Box<dyn Selection + 'a>>, EvaluationError>
     where
         Env: crate::Scope<'a>,
@@ -424,7 +442,7 @@ impl DynamicAttributeQuery {
         if let Some((read, ranking)) = self.relation_read() {
             let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
             if !rules.installed().is_empty() {
-                return Ok(read.read_relation(rules, ranking, selection, env));
+                return Ok(read.read_relation(rules, ranking, selection, env, descent));
             }
         }
         // An entry of a keyed collection some rule concludes entries of:
@@ -434,7 +452,7 @@ impl DynamicAttributeQuery {
         if let Some((read, ranking, attribute)) = self.collection_read() {
             let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
             if !rules.installed().is_empty() {
-                let rows = read.read_relation(rules, ranking, selection, env);
+                let rows = read.read_relation(rules, ranking, selection, env, descent);
                 return Ok(match attribute {
                     Some((attribute, collection)) => entries(rows, attribute, collection),
                     None => rows,
@@ -709,7 +727,7 @@ impl Application for DynamicAttributeQuery {
         Self: Sized,
     {
         realized(self, env, |query, env| {
-            query.read(env, Match::new().seed(), true)
+            query.read(env, Match::new().seed(), true, Descent::default())
         })
     }
 

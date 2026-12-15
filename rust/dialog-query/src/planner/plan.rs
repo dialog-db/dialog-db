@@ -1,5 +1,6 @@
 use crate::attribute::query::{AttributeQuery, DynamicAttributeQuery};
 use crate::concept::query::ConceptQuery;
+use crate::concept::query::nesting::Descent;
 use crate::constraint::Constraint;
 use crate::error::EvaluationError;
 use crate::formula::query::FormulaQuery;
@@ -7,7 +8,6 @@ use crate::negation::Negation;
 use crate::optional::OptionalAttributeQuery;
 use crate::planner::Planner;
 use crate::proposition::Proposition;
-use crate::query::Application;
 use crate::recall::Recall;
 use crate::resolver::ResolverQuery;
 use crate::rule::types::TypeEnv;
@@ -200,7 +200,6 @@ impl Plan {
     /// so `#[auto_enum]` generates an enum that unifies them into one
     /// statically-dispatched `Stream` (no boxing); the blanket impl
     /// makes it `Selection`.
-    #[auto_enum(futures03::Stream)]
     pub fn evaluate<'a, Env, M: Selection + 'a>(
         self,
         selection: M,
@@ -209,16 +208,43 @@ impl Plan {
     where
         Env: crate::Scope<'a>,
     {
+        self.evaluate_within(selection, env, Descent::default())
+    }
+
+    /// [`evaluate`](Self::evaluate), the reads this step makes polled on
+    /// `descent`: that of the read whose body the step is a premise of
+    /// (see [`nesting`](crate::concept::query::nesting)).
+    #[auto_enum(futures03::Stream)]
+    pub(crate) fn evaluate_within<'a, Env, M: Selection + 'a>(
+        self,
+        selection: M,
+        env: &'a Env,
+        descent: Descent<'a>,
+    ) -> impl Selection + 'a
+    where
+        Env: crate::Scope<'a>,
+    {
         match self {
-            Plan::Scan(_, query) => Application::evaluate(*query, selection, env),
-            Plan::OptionalScan(_, query) => Application::evaluate(*query, selection, env),
-            Plan::Concept(header, query) => query.evaluate_proved(selection, env, header.proved),
+            Plan::Scan(_, query) => query.evaluate_within(env, selection, descent),
+            Plan::OptionalScan(_, query) => query.evaluate_within(env, selection, descent),
+            Plan::Concept(header, query) => {
+                query.evaluate_proved(selection, env, header.proved, descent)
+            }
             Plan::Formula(_, query) => query.evaluate(selection, env),
             Plan::Constraint(_, constraint) => constraint.evaluate(selection),
             Plan::Resolver(_, query) => query.evaluate(env, selection),
-            Plan::Negate(_, inner) => negate(*inner, selection, env),
-            Plan::Recall(_, recall) => recall.evaluate(selection, env),
+            Plan::Negate(_, inner) => negate(*inner, selection, env, descent),
+            Plan::Recall(_, recall) => recall.evaluate_within(selection, env, descent),
         }
+    }
+
+    /// Whether this step reads facts, and so may read a concept some
+    /// rule derives: a formula, a constraint and a resolver read none.
+    pub(crate) fn reads(&self) -> bool {
+        !matches!(
+            self,
+            Plan::Formula(..) | Plan::Constraint(..) | Plan::Resolver(..)
+        )
     }
 }
 
@@ -239,19 +265,36 @@ impl Plan {
     where
         Env: crate::Scope<'a>,
     {
+        self.evaluate_boxed_within(selection, env, Descent::default())
+    }
+
+    /// [`evaluate_boxed`](Self::evaluate_boxed), the reads this step
+    /// makes polled on `descent`: that of the read whose body the step
+    /// is a premise of.
+    pub(crate) fn evaluate_boxed_within<'a, Env, M: Selection + 'a>(
+        self,
+        selection: M,
+        env: &'a Env,
+        descent: Descent<'a>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
         match self {
             // A scan boxes its own stream; boxing it again would only add
             // an allocation.
-            Plan::Scan(_, query) => query.evaluate(env, selection),
-            Plan::OptionalScan(_, query) => Box::pin(Application::evaluate(*query, selection, env)),
+            Plan::Scan(_, query) => query.evaluate_within(env, selection, descent),
+            Plan::OptionalScan(_, query) => {
+                Box::pin(query.evaluate_within(env, selection, descent))
+            }
             Plan::Concept(header, query) => {
-                Box::pin(query.evaluate_proved(selection, env, header.proved))
+                Box::pin(query.evaluate_proved(selection, env, header.proved, descent))
             }
             Plan::Formula(_, query) => Box::pin(query.evaluate(selection, env)),
             Plan::Constraint(_, constraint) => Box::pin(constraint.evaluate(selection)),
             Plan::Resolver(_, query) => Box::pin(query.evaluate(env, selection)),
-            Plan::Negate(_, inner) => Box::pin(negate(*inner, selection, env)),
-            Plan::Recall(_, recall) => Box::pin(recall.evaluate(selection, env)),
+            Plan::Negate(_, inner) => Box::pin(negate(*inner, selection, env, descent)),
+            Plan::Recall(_, recall) => Box::pin(recall.evaluate_within(selection, env, descent)),
         }
     }
 }
@@ -271,6 +314,7 @@ fn negate<'a, Env, M: Selection + 'a>(
     inner: Plan,
     selection: M,
     env: &'a Env,
+    descent: Descent<'a>,
 ) -> impl Selection + 'a
 where
     Env: crate::Scope<'a>,
@@ -295,7 +339,7 @@ where
             return;
         }
         let bulk = if candidates.len() >= BULK_NEGATION {
-            negate_in_bulk(&inner, &candidates, env).await?
+            negate_in_bulk(&inner, &candidates, env, &descent).await?
         } else {
             None
         };
@@ -320,7 +364,8 @@ where
                 kept.lock().expect("negation lock").push(caller.clone());
                 Ok(seed.within(caller))
             }));
-        let output: Pin<Box<dyn Selection + 'a>> = Box::pin(inner.evaluate(seeds, env));
+        let output: Pin<Box<dyn Selection + 'a>> =
+            Box::pin(inner.evaluate_within(seeds, env, descent));
         tokio::pin!(output);
         let mut matched: HashSet<usize> = HashSet::new();
         while let Some(result) = output.try_next().await? {
@@ -349,6 +394,7 @@ async fn negate_in_bulk<'a, Env>(
     inner: &Plan,
     candidates: &[Match],
     env: &'a Env,
+    descent: &Descent<'a>,
 ) -> Result<Option<Vec<Match>>, EvaluationError>
 where
     Env: crate::Scope<'a>,
@@ -393,7 +439,8 @@ where
         };
         keys.push(found);
     }
-    let output: Pin<Box<dyn Selection + 'a>> = Box::pin(plan.evaluate(Match::new().seed(), env));
+    let output: Pin<Box<dyn Selection + 'a>> =
+        plan.evaluate_within(Match::new().seed(), env, descent.clone());
     tokio::pin!(output);
     let limit = candidates.len().saturating_mul(BULK_NEGATION_READ_FACTOR);
     let mut read = 0usize;

@@ -23,6 +23,7 @@ use crate::Entity;
 use crate::attribute::The;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptQuery;
+use crate::concept::query::nesting::Descent;
 use crate::corpus::Value;
 use crate::error::EvaluationError;
 use crate::parameters::Parameters;
@@ -263,6 +264,21 @@ impl Recall {
     where
         Env: crate::Scope<'a>,
     {
+        self.rows_for_within(this, env, &Descent::default()).await
+    }
+
+    /// [`rows_for`](Self::rows_for), the reads of the body polled on
+    /// `descent`: that of the read the rows are recalled for (see
+    /// [`nesting`](crate::concept::query::nesting)).
+    pub(crate) async fn rows_for_within<'a, Env>(
+        &self,
+        this: Option<&Value>,
+        env: &'a Env,
+        descent: &Descent<'a>,
+    ) -> Result<Arc<Vec<Match>>, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
         let key = match this {
             Some(value) => encode(value),
             None => Vec::new(),
@@ -283,7 +299,7 @@ impl Recall {
             .body
             .as_ref()
             .clone()
-            .evaluate(seed.seed(), env)
+            .evaluate_within(seed.seed(), env, descent.clone())
             .try_collect()
             .await?;
         let rows = Arc::new(rows);
@@ -323,6 +339,20 @@ impl Recall {
     where
         Env: crate::Scope<'a>,
     {
+        self.evaluate_within(selection, env, Descent::default())
+    }
+
+    /// [`evaluate`](Self::evaluate), the reads of the body polled on
+    /// `descent`: that of the read this step is a premise of.
+    pub(crate) fn evaluate_within<'a, Env, M: Selection + 'a>(
+        self,
+        selection: M,
+        env: &'a Env,
+        descent: Descent<'a>,
+    ) -> impl Selection + 'a
+    where
+        Env: crate::Scope<'a>,
+    {
         let this_term = Term::<Any>::var("this");
         let value_term = Term::<Any>::var(ConceptDescriptor::VALUE);
         let key_term = Term::<Any>::var(The::key_operand(ConceptDescriptor::VALUE));
@@ -339,7 +369,7 @@ impl Recall {
                 } else {
                     None
                 };
-                let rows = self.rows_for(this.as_ref(), env).await?;
+                let rows = self.rows_for_within(this.as_ref(), env, &descent).await?;
                 for row in rows.iter() {
                     let mut extension = input.clone();
                     if !self.bound {

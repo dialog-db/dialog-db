@@ -1,5 +1,6 @@
 use crate::attribute::Relation;
 use crate::attribute::query::DynamicAttributeQuery;
+use crate::concept::query::nesting::Descent;
 use crate::environment::Environment;
 use crate::query::Application;
 use crate::selection::{Match, Selection};
@@ -153,6 +154,21 @@ impl OptionalAttributeQuery {
     where
         Env: crate::Scope<'a>,
     {
+        self.evaluate_within(env, selection, Descent::default())
+    }
+
+    /// [`evaluate`](Self::evaluate), the reads of a relation some rule
+    /// derives polled on `descent`: that of the read this is a premise
+    /// of (see [`nesting`](crate::concept::query::nesting)).
+    pub(crate) fn evaluate_within<'a, Env, M: Selection + 'a>(
+        self,
+        env: &'a Env,
+        selection: M,
+        descent: Descent<'a>,
+    ) -> impl Selection + 'a
+    where
+        Env: crate::Scope<'a>,
+    {
         let selector = self;
         try_stream! {
             for await candidate in selection {
@@ -191,7 +207,7 @@ impl OptionalAttributeQuery {
                         Some(Cardinality::Many),
                     );
                     let inner: Pin<Box<dyn Selection + 'a>> =
-                        Box::pin(Application::evaluate(probe, base.clone().seed(), env));
+                        probe.evaluate_within(env, base.clone().seed(), descent.clone());
                     let mut found = false;
                     for await extension in inner {
                         extension?;
@@ -206,9 +222,10 @@ impl OptionalAttributeQuery {
 
                 let value_pinned = base.is_present(&is_term);
 
-                let inner: Pin<Box<dyn Selection + 'a>> = Box::pin(
-                    Application::evaluate(selector.query.clone(), base.clone().seed(), env),
-                );
+                let inner: Pin<Box<dyn Selection + 'a>> = selector
+                    .query
+                    .clone()
+                    .evaluate_within(env, base.clone().seed(), descent.clone());
                 let mut produced = false;
                 for await extension in inner {
                     let extension = extension?;
