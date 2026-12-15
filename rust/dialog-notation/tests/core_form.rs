@@ -22,13 +22,6 @@ use dialog_notation::{Analyzer, check};
 mod session;
 use session::Notebook;
 
-// Finding (FIXTURES): the two fixtures stay in the older spelling. In the
-// agreed one a `do` of one kind of effect is one rule about syntax onto
-// `induce` or `deduce`, and runs; a `do` whose effects are of two kinds,
-// a deduction beside an assertion, stands for two forms, and a rule about
-// syntax concluding two, `:assert #{(syntax ?f) (syntax ?g)}`, is refused:
-// "… is a rule about syntax, and concludes one `(syntax template)`".
-
 /// The core form with its effects in one set.
 const EFFECTS: &str = include_str!("fixtures/core-form.clj");
 
@@ -162,6 +155,65 @@ fn it_expands_the_core_form_and_the_forms_over_it_to_a_core_form_for_each_kind()
                 .iter()
                 .all(|form| !form.contains(":add") && !form.contains("tagged new")),
             "{forms:#?}"
+        );
+    }
+    Ok(())
+}
+
+/// A mixed do installs both rules. Its deduction follows the premise
+/// after the write has landed, and disappears when the premise goes away.
+#[dialog_common::test]
+async fn it_writes_and_deduces_from_one_do() -> Result<()> {
+    for (shape, asserting, retracting) in [
+        (
+            EFFECTS,
+            "(do {:effect #{(assert (?i :item/tag* ?n)) (derive (?i :item/named ?n))} :when #{(?i :item/name ?n)}})",
+            "(do {:effect #{(retract (?i :item/tag* ?n)) (derive (?i :item/known ?n))} :when #{(?i :item/fresh ?n)}})",
+        ),
+        (
+            KEYS,
+            "(do {:assert #{(?i :item/tag* ?n)} :deduce #{(?i :item/named ?n)} :when #{(?i :item/name ?n)}})",
+            "(do {:retract #{(?i :item/tag* ?n)} :deduce #{(?i :item/known ?n)} :when #{(?i :item/fresh ?n)}})",
+        ),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook
+            .submit(&format!("{ITEMS}\n{shape}\n{asserting}\n{retracting}"))
+            .await?;
+        notebook
+            .submit(r#"(assert (item:1 :item/name "Milk"))"#)
+            .await?;
+        for relation in ["tag*", "named"] {
+            let question = format!(r#"(select (item:1 :item/{relation} "Milk"))"#);
+            assert_eq!(notebook.submit(&question).await?.0.len(), 1, "{question}");
+        }
+        notebook
+            .submit(r#"(assert (item:1 :item/fresh "Milk"))"#)
+            .await?;
+        assert!(
+            notebook
+                .submit("(select (item:1 :item/tag* ?t))")
+                .await?
+                .0
+                .is_empty()
+        );
+        assert_eq!(
+            notebook
+                .submit(r#"(select (item:1 :item/known "Milk"))"#)
+                .await?
+                .0
+                .len(),
+            1
+        );
+        notebook
+            .submit(r#"(retract (item:1 :item/fresh "Milk"))"#)
+            .await?;
+        assert!(
+            notebook
+                .submit("(select (item:1 :item/known ?v))")
+                .await?
+                .0
+                .is_empty()
         );
     }
     Ok(())

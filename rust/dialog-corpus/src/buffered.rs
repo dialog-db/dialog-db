@@ -1504,6 +1504,18 @@ mod tests {
                 is: crate::Value::String("v".into()),
             })
         };
+        let block_count = || {
+            let mut count = 0;
+            store.volatile().retain_blocks(
+                store.catalog().subject(),
+                store.catalog().catalog_name(),
+                |_| {
+                    count += 1;
+                    true
+                },
+            );
+            count
+        };
         let apply = |the: &'static str| {
             let store = store.clone();
             async move {
@@ -1511,10 +1523,10 @@ mod tests {
                     &Corpus::empty_in(test_subject()),
                     &store,
                     Some(asset_version()),
-                    stream::iter(vec![Instruction::Assert(
-                        fact(the)?,
-                        crate::Cardinality::Many,
-                    )]),
+                    stream::iter(vec![
+                        assert_of("user:alice", "Alice"),
+                        Instruction::Assert(fact(the)?, crate::Cardinality::Many),
+                    ]),
                     WriteScope::Application,
                 )
                 .await
@@ -1541,6 +1553,7 @@ mod tests {
             "dialog.rulex/source",
         ] {
             assert!(is_reserved(the), "{the}");
+            let before = block_count();
             let refused = apply(the)
                 .await
                 .map_err(|error| error.downcast::<DialogCorpusError>());
@@ -1548,6 +1561,7 @@ mod tests {
                 matches!(refused, Err(Ok(DialogCorpusError::ReservedRelation(_)))),
                 "{the} is refused"
             );
+            assert_eq!(block_count(), before, "{the} wrote blocks before refusing");
         }
         Ok(())
     }

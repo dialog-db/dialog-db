@@ -27,7 +27,10 @@ use session::Notebook;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// The report of a document.
-async fn report(notebook: &mut Notebook, text: &str) -> Result<Vec<String>> {
+async fn report<E: dialog_notation::apply::Writer>(
+    notebook: &mut Notebook<E>,
+    text: &str,
+) -> Result<Vec<String>> {
     Ok(notebook.submit(text).await?.0)
 }
 
@@ -663,17 +666,28 @@ async fn it_places_an_entry_between_two_with_dialog_position() -> Result<()> {
     Ok(())
 }
 
-/// A rule reads a command's own entity, its invocation, as the subject
-/// of the premise that reads the command: here the entity of the to-do
-/// it makes. That entity is the one `entity/from` derives from the
-/// command's attribute and payload, `({:relation :xyz.todo/add :payload
-/// {…}} entity/from ?t)`, which a rule writes to name it. A send has no
-/// subject: one written under a subject of the author's choosing,
-/// `(todo:9 :todo/add! {…})`, at the top level or in a rule's head, is
-/// refused, `Error::Forged`, and nothing is written.
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "support/filesystem.rs"]
+mod filesystem;
+
+/// A subjectless send derives its subject from its relation and payload.
+/// Writing the subject explicitly keeps that entity and supersedes its earlier payload.
 #[dialog_common::test]
 async fn it_reads_the_entity_of_the_command_that_fired() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
+    command_subject(Notebook::open().await?).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_the_entity_of_the_command_that_fired_on_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = filesystem::branch(root.path()).await?;
+    command_subject(Notebook::on(operator, branch)?).await
+}
+
+async fn command_subject<E: dialog_notation::apply::Writer>(
+    mut notebook: Notebook<E>,
+) -> Result<()> {
     notebook
         .submit(
             r#"(claim (:todo/list entity) :xyz.todo/list)
@@ -705,126 +719,138 @@ async fn it_reads_the_entity_of_the_command_that_fired() -> Result<()> {
         "{tagged:?} {todos:?}"
     );
 
-    for forged in [
-        r#"(todo:9 :todo/add! {:list list:home :text "x"})"#,
-        r#"(assert (todo:9 :todo/add! {:list list:home :text "x"}))"#,
-        r#"(assert (?t :todo/add! {:list ?l :text "y"}) (?t :todo/list ?l))"#,
-    ] {
-        let given = notebook
-            .submit(forged)
-            .await
-            .map_err(|error| error.downcast::<Error>());
-        assert!(
-            matches!(&given, Err(Ok(Error::Forged(_)))),
-            "{forged}: {given:?}"
-        );
-        assert_eq!(
-            report(&mut notebook, "(select (?t :todo/text ?x))").await?,
-            todos,
-            "{forged}: nothing is written"
-        );
-    }
+    notebook
+        .submit(
+            r#"(todo:9 :todo/add! {:list list:home :text "first"})
+                         (todo:9 :todo/add! {:list list:home :text "second"})"#,
+        )
+        .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (todo:9 :todo/text ?x))").await?,
+        [r#"(xyz.todo todo:9 text: "second")"#]
+    );
+    notebook
+        .submit(r#"(assert (todo:9 :todo/add! {:list list:home :text "third"}))"#)
+        .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (todo:9 :todo/text ?x))").await?,
+        [r#"(xyz.todo todo:9 text: "third")"#]
+    );
+    notebook
+        .submit(
+            r#"(claim (:todo/request entity) :xyz.todo/request)
+                       (assert (?t :todo/add! {:list ?l :text "fourth"}) (?t :todo/request ?l))
+                       (assert (todo:9 :todo/request list:home))"#,
+        )
+        .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (todo:9 :todo/text ?x))").await?,
+        [r#"(xyz.todo todo:9 text: "fourth")"#]
+    );
     Ok(())
 }
 
-/// A command's attribute holds only what a send writes, whichever claim a
-/// write goes through: a second claim over it, of either cardinality and
-/// in any layer, writes no invocation under an entity of the author's
-/// choosing, at the top level or from a rule's head, `Error::Forged`; and
-/// a deduction concludes no command, `Error::Concluded`. Nothing is
-/// written, and the rule reading the command does not fire.
+/// A second claim may name an attribute a command uses. Deductions concluding
+/// into a channel are refused for both ordinary claims and macro-written ones.
 #[dialog_common::test]
-async fn it_refuses_a_command_written_through_another_claim_or_concluded() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
+async fn it_writes_a_command_through_another_claim_and_refuses_a_channel_conclusion() -> Result<()>
+{
+    channel_alias(Notebook::open().await?).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_writes_a_command_through_another_claim_and_refuses_a_channel_conclusion_on_filesystem()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = filesystem::branch(root.path()).await?;
+    channel_alias(Notebook::on(operator, branch)?).await
+}
+
+async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook<E>) -> Result<()> {
     notebook
         .submit(
             r#"(claim (:todo/list entity) :xyz.todo/list)
-               (claim (:todo/text text) :xyz.todo/text)
-               (command (:todo/add! {:list entity :text text}) :xyz.todo/add)
-               (assert (?c :todo/list ?l :todo/text ?x)
-                 (?c :todo/add! {:list ?l :text ?x}))
-               (assert (todo:1 :todo/list list:home))"#,
+        (claim (:todo/text text) :xyz.todo/text)
+        (command (:todo/add! {:list entity :text text}) :xyz.todo/add)
+        (claim (:todo/request {:list entity :text text} :in :channel) :xyz.todo/add)
+        (claim (:todo/stored {:list entity :text text}) :xyz.todo/add)
+        (assert (?c :todo/text ?x) (?c :todo/add! {:list _ :text ?x}))
+        (assert (todo:1 :todo/list list:home))"#,
         )
         .await?;
-    let refused = |given: &Result<_, anyhow::Error>, forged: &str| match given {
-        Err(error) => match error.downcast_ref::<Error>() {
-            Some(Error::Forged(_)) => forged == "forged",
-            Some(Error::Concluded(_)) => forged == "concluded",
-            _ => false,
-        },
-        Ok(_) => false,
-    };
-    for (claim, attempts) in [
+    for (written, expected) in [
         (
-            r#"(claim (:todo/fake {:text text}) {:the :xyz.todo/add :cardinality :one :in :channel})"#,
-            "todo/fake",
+            r#"(assert (todo:9 :todo/request {:list list:home :text "direct"}))"#,
+            "direct",
         ),
         (
-            r#"(claim (:todo/fake2* {:text text}) {:the :xyz.todo/add :cardinality :many :in :channel})"#,
-            "todo/fake2*",
-        ),
-        (
-            r#"(claim (:todo/fake3 {:text text}) {:the :xyz.todo/add :cardinality :one})"#,
-            "todo/fake3",
+            r#"(assert (?t :todo/request {:list ?l :text "rule"}) (?t :todo/list ?l))
+             (assert (todo:9 :todo/list list:work))"#,
+            "rule",
         ),
     ] {
-        for (written, variant) in [
-            (
-                format!(r#"{claim} (assert (todo:9 :{attempts} {{:text "forged"}}))"#),
-                "forged",
-            ),
-            (
-                format!(r#"{claim} (assert (?t :{attempts} {{:text "r"}}) (?t :todo/list ?l))"#),
-                "forged",
-            ),
-            (
-                format!(r#"{claim} (deduce (?t :{attempts} {{:text "d"}}) (?t :todo/list ?l))"#),
-                "concluded",
-            ),
-        ] {
-            let given = notebook.submit(&written).await;
-            assert!(refused(&given, variant), "{written}: {given:?}");
-            assert_eq!(
-                report(&mut notebook, "(select (?t :todo/text ?x))").await?,
-                Vec::<String>::new(),
-                "{written}: nothing is written"
-            );
-        }
-    }
-    // A deduction concluding the command through its own claim.
-    for written in [
-        r#"(deduce (?t :todo/add! {:list ?l :text "d"}) (?t :todo/list ?l))"#,
-        r#"(deduce (?t :todo/add! {:list ?l :text "d"}) (?t :todo/list ?l)
-             ({:relation :xyz.todo/add :payload {:list ?l :text "d"}} entity/from ?t))"#,
-    ] {
-        let given = notebook.submit(written).await;
-        assert!(refused(&given, "concluded"), "{written}: {given:?}");
+        notebook.submit(written).await?;
         assert_eq!(
-            report(&mut notebook, "(select (?t :todo/text ?x))").await?,
-            Vec::<String>::new(),
-            "{written}: nothing is written"
+            report(&mut notebook, "(select (todo:9 :todo/text ?x))").await?,
+            [format!("(xyz.todo todo:9 text: \"{expected}\")")]
         );
     }
-    // Written as the primitive fact, through either selector.
+    notebook
+        .submit(r#"(assert (todo:2 :todo/stored {:list list:work :text "kept"}))"#)
+        .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (todo:2 :todo/stored ?v))").await?,
+        [r#"(xyz.todo todo:2 add: {:list list:work :text "kept"})"#]
+    );
+    assert!(
+        report(&mut notebook, "(select (todo:2 :todo/text ?v))")
+            .await?
+            .is_empty()
+    );
+    let before = notebook.branch.revision();
+    let mismatch = notebook
+        .submit("(claim (:todo/request* {:text text} :in :channel) :xyz.todo/add)")
+        .await;
+    assert!(
+        matches!(
+            mismatch.as_ref().map_err(|e| e.downcast_ref::<Error>()),
+            Err(Some(Error::Uncardinal(..)))
+        ),
+        "{mismatch:?}"
+    );
+    assert_eq!(notebook.branch.revision(), before);
+    for written in [
+        "(deduce (?t :todo/add! {:list ?l :text \"d\"}) (?t :todo/list ?l))",
+        "(deduce (?t :todo/add! {:list ?l :text \"d\"}) (?t :todo/list ?l) ({:relation :xyz.todo/add :payload {:list ?l :text \"d\"}} entity/from ?t))",
+        "(deduce (?t :todo/request {:list ?l :text \"d\"}) (?t :todo/list ?l))",
+        "(concept (?t :todo/request {:list ?l :text \"d\"}) (?t :todo/list ?l))",
+    ] {
+        let result = notebook.submit(written).await;
+        assert!(
+            matches!(
+                result.as_ref().map_err(|e| e.downcast_ref::<Error>()),
+                Err(Some(Error::Concluded(_)))
+            ),
+            "{written}: {result:?}"
+        );
+        assert_eq!(notebook.branch.revision(), before);
+    }
     for selector in ["claim/one", "claim/many"] {
         let written = format!(
-            r#"(induce {{:assert #{{(:channel {selector} {{:the :xyz.todo/add :of todo:9
-                 :is {{:list list:home :text "p"}}}})}}}})"#
+            r#"(induce {{:assert #{{(:channel {selector} {{:the :xyz.todo/add :of todo:9 :is {{:list list:home :text "{selector}"}}}})}}}})"#
         );
-        let given = notebook.submit(&written).await;
-        assert!(refused(&given, "forged"), "{written}: {given:?}");
+        notebook.submit(&written).await?;
         assert_eq!(
-            report(&mut notebook, "(select (?t :todo/text ?x))").await?,
-            Vec::<String>::new(),
-            "{written}: nothing is written"
+            report(&mut notebook, "(select (todo:9 :todo/text ?x))").await?,
+            [format!("(xyz.todo todo:9 text: \"{selector}\")")]
         );
     }
-    // A send of the command still runs.
     notebook
         .submit(r#"(:todo/add! {:list list:home :text "Buy milk"})"#)
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (?t :todo/text ?x))")
+        report(&mut notebook, r#"(select (?t :todo/text "Buy milk"))"#)
             .await?
             .len(),
         1
@@ -958,81 +984,62 @@ async fn it_compiles_a_view_to_its_plan() -> Result<()> {
     Ok(())
 }
 
-// legacy-only: goes with the older pipeline
-/// What a checked document declares comes back as data: the to-do
-/// example's concept and its three commands, each with the comment above
-/// it, its lines with theirs, whether it is a command, and the
-/// descriptor a read of it compiles to.
+/// The todo document's written declarations and their database descriptors.
 #[dialog_common::test]
 async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
-    let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = dialog_notation::check(&mut analyzer, include_str!("fixtures/legacy-todo.clj"));
-    assert_eq!(checked.refusals().count(), 0);
-    let concepts: Vec<&dialog_notation::Concept> = checked
-        .declarations()
-        .iter()
-        .map(|declared| match declared {
-            dialog_notation::Declaration::Concept(concept) => concept,
-        })
-        .collect();
-    assert_eq!(
-        concepts
-            .iter()
-            .map(|concept| (concept.name.as_str(), concept.command))
-            .collect::<Vec<_>>(),
-        vec![
-            ("todo", false),
-            ("todo/add", true),
-            ("todo/complete", true),
-            ("list/archive", true),
-        ]
-    );
-    let todo = concepts[0];
-    assert!(
-        todo.description
-            .as_deref()
-            .is_some_and(|said| said.starts_with("Something to do, on a list.")),
-        "{:?}",
-        todo.description
-    );
+    use dialog_notation::{Declaration, DeclarationSource, DeclaredClaim, Segment, phase::Claim};
+    let text = include_str!("fixtures/todo.clj");
+    let checked = dialog_notation::check(&mut dialog_notation::Analyzer::new()?, text);
+    assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
+    let (_, written) = dialog_notation::parse_written(text)?;
+    let mut expected = Vec::new();
+    for (at, (name, kind, attr, layer, description, written_form, mut descriptor)) in [
+        ("todo/list", "entity", "xyz.todo/list", "", Some("Something to do, on a list. A claim is one attribute: its relation and\ntype, and the attribute it is kept as; one claim a to-do."), "(claim (:todo/list entity) :xyz.todo/list)", json!({"as":"entity:"})),
+        ("todo/text", "text", "xyz.todo/text", "", None, "(claim (:todo/text text) :xyz.todo/text)", json!({"as":"text:"})),
+        ("todo/state", "[:open :done]", "xyz.todo/state", "", None, "(claim (:todo/state [:open :done]) :xyz.todo/state)", json!({"as":"entity:"})),
+        ("todo/add!", "{:list entity :text text}", "xyz.todo/add", " :in :channel", Some("Adding a to-do, to a list."), "(command (:todo/add! {:list entity :text text}) :xyz.todo/add)", json!({"in":"channel:"})),
+        ("todo/complete!", "{:list entity :text text}", "xyz.todo/complete", " :in :channel", Some("Completing one, found by its list and its text."), "(command (:todo/complete! {:list entity :text text}) :xyz.todo/complete)", json!({"in":"channel:"})),
+        ("list/archive!", "{:list entity}", "xyz.list/archive", " :in :channel", Some("Archiving a list."), "(command (:list/archive! {:list entity}) :xyz.list/archive)", json!({"in":"channel:"})),
+    ].into_iter().enumerate() {
+        descriptor["the"] = json!(attr);
+        descriptor["cardinality"] = json!("one");
+        let span = written.span(&[Segment::Item(at)]).expect("written declaration");
+        assert_eq!(span.text(text), Some(written_form));
+        let canonical = format!("(claim (:{name} {kind}{layer}) :{attr})");
+        let claim = Claim::read(&dialog_notation::parse(&canonical)?[0])
+            .map_err(|(_, why)| why)?;
+        expected.push(Declaration::Claim(DeclaredClaim {
+            claim, description: description.map(str::to_string),
+            source: DeclarationSource { index: at, span: Some(span) },
+            descriptor: serde_json::from_value(descriptor)?,
+        }));
+    }
+    let (concept, claims) = checked.declarations().split_last().expect("declarations");
+    assert_eq!(claims, expected);
+    let Declaration::Concept(todo) = concept else {
+        panic!("{concept:?}");
+    };
+    assert_eq!(todo.name, "todo/pending");
     assert_eq!(todo.entity.as_deref(), Some("t"));
+    assert_eq!(
+        todo.description.as_deref(),
+        Some("What is left to do, derived and never stored.")
+    );
+    assert_eq!(
+        todo.fields,
+        vec![("text".into(), Syntax::Variable("x".into()))]
+    );
     assert_eq!(
         todo.lines
             .iter()
-            .map(|line| (
-                line.attribute.as_str(),
-                line.cardinality.as_deref(),
-                line.layer.as_deref()
-            ))
+            .map(|line| (&*line.attribute, line.cardinality.as_deref(), &line.layer))
             .collect::<Vec<_>>(),
-        vec![
-            ("xyz.todo/list", Some("one"), None),
-            ("xyz.todo/text", Some("one"), None),
-            ("xyz.todo/state", Some("one"), None),
+        [
+            ("xyz.todo/text", Some("one"), &None),
+            ("xyz.todo/state", Some("one"), &None)
         ]
     );
     assert_eq!(todo.descriptors.len(), 1);
-    let add = concepts[1];
-    assert_eq!(
-        add.description.as_deref(),
-        Some("Adding a to-do, to a list.")
-    );
-    assert_eq!(add.entity, None);
-    assert_eq!(
-        add.lines
-            .iter()
-            .map(|line| (
-                line.attribute.as_str(),
-                line.cardinality.as_deref(),
-                line.layer.as_deref()
-            ))
-            .collect::<Vec<_>>(),
-        vec![
-            ("xyz.todo.add/list", Some("one"), Some("channel")),
-            ("xyz.todo.add/text", Some("one"), Some("channel")),
-        ]
-    );
-    assert_eq!(add.descriptors.len(), 1);
 
     // A line's description is the comment above it.
     let checked = dialog_notation::check(
@@ -4737,6 +4744,7 @@ async fn it_refuses_the_writes_into_dialog_that_dialog_db_refuses() -> Result<()
             of: "x:1".parse()?,
             is: Value::String("v".into()),
         };
+        let before = notebook.branch.revision();
         let committed = notebook
             .branch
             .transaction()
@@ -4749,8 +4757,13 @@ async fn it_refuses_the_writes_into_dialog_that_dialog_db_refuses() -> Result<()
             .publish()
             .perform(&notebook.operator)
             .await;
-        let engine =
-            matches!(&committed, Err(error) if format!("{error:?}").contains("ReservedRelation"));
+        let engine = matches!(
+            &committed,
+            Err(dialog_repository::CommitError::Fact(
+                dialog_corpus::DialogCorpusError::ReservedRelation(_)
+            ))
+        );
+        assert!(committed.is_ok() || engine, "{attribute}: {committed:?}");
         let checked = dialog_notation::check(
             &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             &format!(r#"(claim (:m/x text) :{attribute}) (assert (x:1 :m/x "v"))"#),
@@ -4768,6 +4781,7 @@ async fn it_refuses_the_writes_into_dialog_that_dialog_db_refuses() -> Result<()
             "{attribute} is the stack's own: {committed:?}"
         );
         if engine {
+            assert_eq!(notebook.branch.revision(), before, "{attribute}");
             assert_eq!(refusals.len(), 1, "{attribute}: {refusals:?}");
             assert!(
                 matches!(&refusals[0].refusal, Some(Error::DialogOwned(said)) if *said == attribute),

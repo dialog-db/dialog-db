@@ -387,12 +387,10 @@ fn a_read_does_not_bind_its_own_layer() -> Result<()> {
             "app.todo/route",
             "layer",
         ),
-        // The concept is closed over its equality, `?layer` read as
-        // `?r`, so the free layer is named `r`: one variable either way.
         (
             "(?t :todo/route ?r :in ?layer) (?r = ?layer) (?t :todo/status ?s)",
             "app.todo/route",
-            "r",
+            "layer",
         ),
         (
             "(?layer = ?r) (?t :todo/status ?s) (?t :todo/route ?r :in ?layer)",

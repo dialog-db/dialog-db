@@ -144,6 +144,22 @@ impl Checked {
     ) -> BTreeSet<usize> {
         let mut declared: Vec<(usize, Declaration)> = Vec::new();
         let mut failed = BTreeSet::new();
+        for (at, claim) in analyzer.document_claims() {
+            if refused.contains(at) {
+                continue;
+            }
+            match declare::DeclaredClaim::new(claim, *at, &self.written) {
+                Ok(claim) => declared.push((*at, Declaration::Claim(claim))),
+                Err(error) => {
+                    failed.insert(*at);
+                    self.diagnostics.push(Diagnostic::refused(
+                        Some(trees[*at].clone()),
+                        vec![Segment::Item(*at)],
+                        error,
+                    ));
+                }
+            }
+        }
         for (at, tree) in trees.iter().enumerate() {
             if tree.applies() != Some("concept") || refused.contains(&at) {
                 continue;

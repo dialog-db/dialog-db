@@ -172,9 +172,15 @@ impl Bound {
     fn past(&self, made: &Syntax) -> Option<String> {
         let (depth, parts) = made.extent();
         if depth > crate::expand::DEEPEST {
-            Some(format!("{} deep", crate::expand::DEEPEST))
+            Some(format!(
+                "the nesting limit of {} levels, with a result {depth} levels deep",
+                crate::expand::DEEPEST
+            ))
         } else if parts > self.parts {
-            Some(format!("{} parts", self.parts))
+            Some(format!(
+                "the limit of {} syntax nodes for this input, with an expansion of {parts} parts",
+                self.parts
+            ))
         } else {
             None
         }
@@ -1048,8 +1054,8 @@ impl Rules {
                 let mut parts = several(form).map(<[Syntax]>::to_vec).unwrap_or_default();
                 parts.splice(*at..=*at, inner.iter().cloned());
                 return Ok(Some(Step {
-                    form: super::apply("all", parts),
-                    rule: "all".into(),
+                    form: super::apply(SEVERAL, parts),
+                    rule: SEVERAL.into(),
                     path,
                     builtin: false,
                 }));
@@ -1073,7 +1079,7 @@ impl Rules {
                             .map(<[Syntax]>::to_vec)
                             .unwrap_or_else(|| vec![made]);
                         parts.splice(*at..=*at, made);
-                        super::apply("all", parts)
+                        super::apply(SEVERAL, parts)
                     }
                     _ => unreachable!("a site is the form or one of `(all …)`"),
                 };
@@ -1282,7 +1288,9 @@ impl Rules {
             if steps.len() >= STEPS {
                 let error = Error::Endless(Box::new(crate::Endless {
                     form: form.to_string(),
-                    past: format!("{STEPS} steps"),
+                    past: format!(
+                        "the limit of {STEPS} rewrites per input form (each conclusion rewritten separately counts as a step)"
+                    ),
                     through: through(),
                 }));
                 return refused(steps, (Path::new(), error), false);

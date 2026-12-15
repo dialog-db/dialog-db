@@ -243,7 +243,7 @@ pub use apply::{
 };
 pub use check::{Checked, check, check_forms, check_trees};
 pub use compile::{Premised, Query, Step, Write, compile};
-pub use declare::{Concept, Declaration, Key, Line};
+pub use declare::{Concept, Declaration, DeclarationSource, DeclaredClaim, Key, Line};
 pub use diagnostic::{Diagnostic, LeftOut, Severity};
 pub use form::{Form, Part, read};
 pub use parse::{Parsed, parse, parse_document, parse_written};
@@ -495,15 +495,9 @@ pub enum Error {
          `:channel` through `claim/one`"
     )]
     Forged(String),
-    /// A deduction whose head concludes a fact of a command's attribute,
-    /// the fact as written: a command is sent, written once by a handler,
-    /// a send or an `induce`, and a deduction holds what it concludes for
-    /// as long as its premises do, so it would hold a command standing
-    /// that no send made.
+    /// A deduction would hold a channel fact for as long as its premises hold.
     #[error(
-        "{0} concludes a command, which a deduction does not: a command is sent, `(:relation \
-         {{…}})`, from a handler, as data or in an `induce`'s head, once; a deduction would hold \
-         it for as long as its premises hold"
+        "{0} concludes a channel fact: a deduction holds while its premises hold, and a channel fact lasts one invocation"
     )]
     Concluded(String),
     /// A fact written with no entity, the fact given as written: a send
@@ -645,7 +639,7 @@ pub enum Error {
     #[error("{form} expands to itself again, through {through}", form = .0, through = .1.join(", then "))]
     Cycle(String, Vec<String>),
     /// A form is still expanding past a bound the expander keeps.
-    #[error("{} is still expanding past {}, through {}", .0.form, .0.past, .0.through.join(", then "))]
+    #[error("{} exceeds {}, through {}", .0.form, .0.past, .0.through.join(", then "))]
     Endless(Box<Endless>),
     /// A claim whose `:cardinality`, the one given, says the opposite
     /// of its name: a name ending in `*` holds many values a subject,

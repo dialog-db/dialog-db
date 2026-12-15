@@ -67,6 +67,14 @@ pub struct Analyzer {
 }
 
 impl Analyzer {
+    pub(crate) fn relations(&self) -> &crate::phase::Relations {
+        &self.expander.relations
+    }
+
+    pub(crate) fn document_claims(&self) -> &[(usize, crate::phase::Claim)] {
+        &self.expander.document_claims
+    }
+
     /// `text` with each derived attribute's relation this analyzer made
     /// written as the name it is written by, `list/count-open`, in place
     /// of the hash that names it: for what is shown of the trees compiled

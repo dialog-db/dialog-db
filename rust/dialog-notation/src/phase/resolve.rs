@@ -234,7 +234,7 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
                 }
                 placed(&fact, member)?;
                 if set == "assert" {
-                    commanded(&fact, member, core.kind, &primitive.when, relations)?;
+                    conclusion_layer(&fact, member, core.kind)?;
                 }
                 into.push(fact);
                 continue;
@@ -255,7 +255,7 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
             let (fact, mut used) = fact(member, relations, role)?;
             placed(&fact, member)?;
             if set == "assert" {
-                commanded(&fact, member, core.kind, &primitive.when, relations)?;
+                conclusion_layer(&fact, member, core.kind)?;
             }
             used.produced = (set.into(), at);
             uses.push(used);
@@ -265,44 +265,19 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
     Ok(Resolved { primitive, uses })
 }
 
-/// Refuse `fact`, asserted by `member` in a definition of `kind` over the
-/// premises `when`, where it is a fact of a command's attribute, through
-/// whichever claim, cardinality or selector it was written: a command's
-/// attribute holds only invocations, each a send. A deduction does not
-/// conclude one ([`Error::Concluded`]): it would hold a command standing
-/// for as long as its premises do. An `induce` writes one only as a send's
-/// expansion does, into the channel through `claim/many`, of the entity
-/// an `entity/from` among its premises derives from exactly the
-/// attribute and payload ([`Error::Forged`]). A second claim over a
-/// command's attribute, `(claim (:todo/fake {…}) {:the :xyz.todo/add
-/// :cardinality :one :in :channel})`, writes nothing a send would not.
-fn commanded(
-    fact: &Fact,
-    member: &Member,
-    kind: Kind,
-    when: &[Premise],
-    relations: &Relations,
-) -> Result<(), Refusal> {
-    let The::Attribute(the) = &fact.the else {
-        return Ok(());
-    };
-    if !relations.kept_under(the).iter().any(|claim| claim.command) {
-        return Ok(());
-    }
-    if kind == Kind::Deduce {
-        return Err((
+/// Channel facts live for one invocation. A deduction lives for as long
+/// as its premises hold, so its conclusion cannot be in the channel.
+fn conclusion_layer(fact: &Fact, member: &Member, kind: Kind) -> Result<(), Refusal> {
+    if kind == Kind::Deduce
+        && matches!(&fact.layer, Syntax::Constant(Value::Entity(layer)) if layer.as_str().starts_with("channel:"))
+    {
+        Err((
             member.written(&[]),
             Error::Concluded(member.form.to_string()),
-        ));
+        ))
+    } else {
+        Ok(())
     }
-    let sent = fact.layer.as_label() == Some(crate::primitive::CHANNEL)
-        && fact.selector == Selector::Many
-        && matches!(fact.of, Syntax::Variable(_))
-        && when.contains(&super::claim::invocation(the, &fact.is, &fact.of));
-    if sent {
-        return Ok(());
-    }
-    Err((member.written(&[]), Error::Forged(member.form.to_string())))
 }
 
 /// The first write of `asserted` (or retracted) whose value, or a collection's key,

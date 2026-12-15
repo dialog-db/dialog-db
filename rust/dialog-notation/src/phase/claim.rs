@@ -341,6 +341,17 @@ fn number(word: &str) -> bool {
     )
 }
 
+/// Validate a stored attribute using the engine's relation grammar and the
+/// notation's dotted-domain spelling.
+pub(crate) fn validate_attribute(attribute: &str) -> Result<(), Error> {
+    dialog_query::Relation::validate(attribute)
+        .map_err(|reason| Error::InvalidRelation(reason.to_string()))?;
+    if let Some(reason) = crate::syntax::unkept(attribute) {
+        return Err(Error::InvalidRelation(reason));
+    }
+    Ok(())
+}
+
 /// Whether `attribute` is one a claim may keep its facts under:
 /// `domain/name`, its domain holding a `.` (the maintainer, 2026-12-06),
 /// and each half what Dialog-DB keeps (`Relation::split`,
@@ -660,6 +671,18 @@ impl Claim {
                         // its claim names the domain; any other claim names
                         // the attribute its facts are kept under.
                         let collection = matches!(value, Type::Keyed { .. });
+                        if let Some(label) = said.as_label() {
+                            if collection && !label.contains('/') && label.contains('.') {
+                                label.parse::<dialog_corpus::Symbol>().map_err(|reason| {
+                                    (path(at), Error::InvalidRelation(reason.to_string()))
+                                })?;
+                                if let Some(reason) = crate::syntax::unkept(label) {
+                                    return Err((path(at), Error::InvalidRelation(reason)));
+                                }
+                            } else if !collection && label.contains('/') {
+                                validate_attribute(label).map_err(|error| (path(at), error))?;
+                            }
+                        }
                         match said.as_label() {
                             Some(attribute) if collection && attribute_shape(attribute) => {
                                 return Err((
@@ -696,16 +719,6 @@ impl Claim {
                         let attribute = said
                             .as_label()
                             .filter(|attribute| attribute_shape(attribute));
-                        // Dialog-DB's own reason for a name it cannot
-                        // keep, asked of its own validation: the check
-                        // keeps no copy of the rules.
-                        if let Some(Err(invalid)) = said
-                            .as_label()
-                            .filter(|label| label.contains('/'))
-                            .map(dialog_query::attribute::Relation::validate)
-                        {
-                            return Err((path(at), Error::InvalidRelation(invalid.to_string())));
-                        }
                         let Some(attribute) = attribute else {
                             return Err(refused(
                                 path(at),

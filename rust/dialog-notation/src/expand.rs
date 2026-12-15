@@ -1822,6 +1822,8 @@ pub struct Expander {
     /// The relations the claims declared, by their short names: what a
     /// fact written `(subject :relation value)` reads and writes.
     pub(crate) relations: crate::phase::Relations,
+    /// Claims from the latest document, with their pre-expansion form indices.
+    pub(crate) document_claims: Vec<(usize, crate::phase::Claim)>,
     /// The rules about syntax of the agreed spelling: its prelude's, and
     /// those the documents wrote.
     pub(crate) agreed: crate::phase::Rules,
@@ -2015,6 +2017,7 @@ impl Expander {
             .collect();
         let relations =
             crate::phase::document::read(&unskipped, &mut self.relations, &mut self.agreed);
+        self.document_claims = relations.declared;
         let as_written = trees;
         let trees = relations.trees.clone();
         self.documents += 1;

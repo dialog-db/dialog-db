@@ -112,7 +112,6 @@ pub(crate) fn compile_with(
     }
     singular(definition, functional)?;
     dialog_owned(definition)?;
-    unforged(definition)?;
     let steps = rules(&sent(definition)?, description.as_deref())?;
     Ok(Compiled {
         steps,
@@ -261,37 +260,6 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
             && attribute.starts_with(concat!(crate::syntax::namespaced!(), "."));
         if dialog_corpus::tree::is_reserved(&attribute) && !notation {
             return Err(Error::DialogOwned(attribute));
-        }
-    }
-    Ok(())
-}
-
-/// Refuse a send written under a subject of the author's choosing,
-/// `(todo:9 :todo/add! {…})` ([`Error::Forged`]): a send has no subject.
-/// What an `induce` (or a write at the top level) writes into the channel
-/// through `claim/many`, a command's invocation, is of the entity its
-/// relation and payload derive, the variable an `entity/from` among its
-/// premises binds from exactly that relation and payload, as the
-/// expansion of a send writes it. Any other entity there would be a
-/// command no send made, which a rule reading the command would take
-/// for one.
-fn unforged(definition: &Definition) -> Result<(), Error> {
-    if definition.kind != Kind::Induce {
-        return Ok(());
-    }
-    for fact in &definition.assert {
-        let (true, Selector::Many, The::Attribute(the)) = (control(fact), fact.selector, &fact.the)
-        else {
-            continue;
-        };
-        let derived = match &fact.of {
-            Syntax::Variable(_) => definition
-                .when
-                .contains(&super::claim::invocation(the, &fact.is, &fact.of)),
-            _ => false,
-        };
-        if !derived {
-            return Err(Error::Forged(fact.form().to_string()));
         }
     }
     Ok(())

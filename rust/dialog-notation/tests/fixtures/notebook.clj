@@ -375,8 +375,7 @@
 ; fill the command.
 
 ; GAP: a concept as a value, `command: notebook/retitle`: the intent names the
-; command it would run by the command's entity, and the design names
-; no entity for a command, so it is the constant `tonk:notebook/retitle`.
+; command it would run. The palette names it by its declared relation.
 ; YAML 595.
 ; GAP: a concept named by an entity, `concept: tonk:notebook/route`. YAML 604.
 
@@ -385,7 +384,7 @@
 
 ; The notebook a page shows is the one a retitle from its palette renames.
 (deduce (?i :retitle/subject ?n)
-  (?i :intent/command tonk:notebook/retitle :intent/expression ?e)
+  (?i :intent/command :notebook/retitle! :intent/expression ?e)
   (?e :expression/site ?site)
   (?site :site/concept tonk:notebook/route)
   (?site :notebook/route {:entity ?n}))

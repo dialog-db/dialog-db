@@ -494,7 +494,7 @@ pub fn declarable(name: &str) -> bool {
 /// fails when the notation defines a word this lacks, or this holds one
 /// it does not define. A concept or a command declared under one would
 /// shadow what the notation means by it, so none may be.
-pub const FORMS: [&str; 31] = [
+pub const FORMS: [&str; 30] = [
     "concept",
     "claim",
     "deduce",
@@ -723,7 +723,7 @@ pub(crate) fn tree(
         comments: mark.comments.clone(),
         closing: mark.closing.clone(),
         after: mark.after.clone(),
-        restated: mark.restated,
+        record: mark.record.clone(),
         ..Note::default()
     });
     let inside = |at: usize| mark.and_then(|mark| mark.parts.get(at));
@@ -765,7 +765,14 @@ fn made<'a>(
     Ok(match form {
         Form::Text(text) => Syntax::Constant(Value::String(text.clone())),
         Form::Number(text) => Syntax::Constant(number(text)?),
-        Form::Label(name) => Syntax::Constant(entity(&format!("{name}:"))?),
+        Form::Label(name) => Syntax::Constant(entity(&format!("{name}:")).map_err(|error| {
+            if name.contains('/')
+                && let Err(invalid) = dialog_query::Relation::validate(name)
+            {
+                return Error::InvalidRelation(invalid.to_string());
+            }
+            error
+        })?),
         Form::Symbol(name) if name == "true" || name == "false" => {
             Syntax::Constant(Value::Boolean(name == "true"))
         }
