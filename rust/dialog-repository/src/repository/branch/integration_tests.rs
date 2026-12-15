@@ -8674,5 +8674,6 @@ async fn it_reports_a_failed_read_after_losing_at_a_remote_that_does_not_say_wha
     Ok(())
 }
 
+mod lost_blocks;
 mod races;
 mod undecodable;
