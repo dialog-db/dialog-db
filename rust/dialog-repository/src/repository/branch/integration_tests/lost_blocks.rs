@@ -23,9 +23,9 @@ use dialog_credentials::SignerCredential;
 #[cfg(feature = "web-integration-tests")]
 use dialog_effects::archive::prelude::{CatalogExt as _, GetBlockExt as _};
 use dialog_varsig::Did;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "web-integration-tests")))]
 use std::fs;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "web-integration-tests")))]
 use std::path::PathBuf;
 
 /// Where a writer keeps its blocks, and how a test loses some of them.
@@ -72,10 +72,10 @@ impl Losing for Storage<VolatileSpace> {
 /// A writer kept on the filesystem under a directory of its own: a
 /// block is the file `archive/index/<digest>` of its space, a blob the
 /// file `blob/<digest>`.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "web-integration-tests")))]
 struct OnDisk(PathBuf);
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "web-integration-tests")))]
 impl OnDisk {
     /// Every file under the root whose directory is named `directory`.
     fn files(&self, directory: &str) -> Vec<PathBuf> {
@@ -110,7 +110,7 @@ impl OnDisk {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "web-integration-tests")))]
 impl Losing for OnDisk {
     fn lose_blocks(&self, _subject: &Did, digests: &HashSet<String>) {
         self.lose("index", digests)
@@ -474,7 +474,7 @@ async fn in_memory(s3: &S3Address, seed: u64, lost: Lost, published: bool) -> Re
 }
 
 /// [`push_after_losing`] on the filesystem, in a directory of its own.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "web-integration-tests")))]
 async fn on_disk(s3: &S3Address, seed: u64, lost: Lost, published: bool) -> Result<()> {
     use dialog_effects::storage::Directory;
     use dialog_peer::helpers::test_owned;
@@ -520,12 +520,15 @@ async fn it_does_not_publish_above_a_lost_spill(s3: S3Address) -> Result<()> {
 
 /// [`it_does_not_publish_above_a_lost_node`] on the filesystem.
 ///
-/// Native only: the filesystem provider is the native one. The browser
-/// keeps a replica in IndexedDB and OPFS, which this file cannot reach
-/// to lose a block; the web run of
-/// [`it_does_not_publish_above_a_lost_node`] covers the volatile store
-/// there.
-#[cfg(not(target_arch = "wasm32"))]
+/// Native only, and run under `integration-tests` (the native job): the
+/// filesystem provider is the native one, and the browser keeps a replica
+/// in IndexedDB and OPFS, which this file cannot reach to lose a block.
+/// Both gates are needed: the target gate keeps it out of wasm builds,
+/// and the feature gate keeps the test macro's native wrapper from
+/// launching a wasm inner test that does not exist. The volatile twin
+/// [`it_does_not_publish_above_a_lost_node`] covers the browser and the
+/// cross-target job.
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "web-integration-tests")))]
 #[dialog_common::test]
 async fn it_does_not_publish_above_a_lost_node_on_disk(s3: S3Address) -> Result<()> {
     on_disk(&s3, 1105, Lost::Node, true).await
@@ -534,7 +537,7 @@ async fn it_does_not_publish_above_a_lost_node_on_disk(s3: S3Address) -> Result<
 /// [`it_does_not_publish_above_a_lost_node_on_a_first_push`] on the
 /// filesystem. Native only, as
 /// [`it_does_not_publish_above_a_lost_node_on_disk`] says.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "web-integration-tests")))]
 #[dialog_common::test]
 async fn it_does_not_publish_above_a_lost_node_on_a_first_push_on_disk(
     s3: S3Address,
@@ -544,7 +547,7 @@ async fn it_does_not_publish_above_a_lost_node_on_a_first_push_on_disk(
 
 /// [`it_does_not_publish_above_a_lost_blob`] on the filesystem. Native
 /// only, as [`it_does_not_publish_above_a_lost_node_on_disk`] says.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "web-integration-tests")))]
 #[dialog_common::test]
 async fn it_does_not_publish_above_a_lost_blob_on_disk(s3: S3Address) -> Result<()> {
     on_disk(&s3, 1107, Lost::Blob, true).await
@@ -552,7 +555,7 @@ async fn it_does_not_publish_above_a_lost_blob_on_disk(s3: S3Address) -> Result<
 
 /// [`it_does_not_publish_above_a_lost_spill`] on the filesystem. Native
 /// only, as [`it_does_not_publish_above_a_lost_node_on_disk`] says.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "web-integration-tests")))]
 #[dialog_common::test]
 async fn it_does_not_publish_above_a_lost_spill_on_disk(s3: S3Address) -> Result<()> {
     on_disk(&s3, 1108, Lost::Spill, true).await
