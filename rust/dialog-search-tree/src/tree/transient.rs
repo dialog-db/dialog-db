@@ -6419,8 +6419,9 @@ enum StreamStep<Key, Value> {
 /// span is `[its separator, the next sibling's separator)` under lower-bound
 /// routing, except that the first child is open-ended below (a key under every
 /// separator routes to it, as the walker partitions), so a subtree entirely
-/// below the range start or at/above the range end contributes nothing and costs neither a clone (transient) nor a root
-/// fetch and descent (persistent). A sibling whose separator cannot be read
+/// below the range start or at/above the range end contributes nothing and
+/// costs neither a clone (transient) nor a root fetch and descent
+/// (persistent). A sibling whose separator cannot be read
 /// is treated as unbounded: pruning degrades, correctness does not.
 fn collect_stream_plan<Key, Value>(
     node: &TransientNode<Key, Value>,
@@ -11499,11 +11500,13 @@ mod tests {
         Ok(())
     }
 
-    /// One key buffered at two levels with different values (an older
-    /// assert deep, a newer retract or overwrite at the root), with a transient
-    /// edit that loads the path. The root-most op must win in the scan as in get.
+    /// A key buffered at the root with a newer value or a retraction over
+    /// what the tree stores or flushed for it, with a transient edit that
+    /// loads the path: the scan answers the buffered op, as `get` does.
+    /// Precedence between ops buffered at two levels is pinned by
+    /// `it_scans_like_a_model_across_novelty_shapes`.
     #[dialog_common::test]
-    async fn it_scans_the_root_most_buffered_op_of_a_key() -> Result<()> {
+    async fn it_scans_a_buffered_op_over_the_stored_value_of_its_key() -> Result<()> {
         use std::ops::Bound;
 
         let mut storage = Blocks::new();
