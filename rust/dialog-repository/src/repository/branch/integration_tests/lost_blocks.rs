@@ -20,6 +20,9 @@ use crate::{PushError, Unheld};
 use base58::ToBase58 as _;
 use dialog_credentials::SignerCredential;
 // The native build has these from the parent module.
+use dialog_capability::Provider as CapabilityProvider;
+use dialog_common::ConditionalSync;
+use dialog_effects::archive::Get as BlockGet;
 #[cfg(feature = "web-integration-tests")]
 use dialog_effects::archive::prelude::{CatalogExt as _, GetBlockExt as _};
 use dialog_varsig::Did;
@@ -697,5 +700,325 @@ async fn it_counts_the_checks_of_a_push_of_an_adopted_head_to_a_new_branch(
         "one check: the root of the head, held by reference, which nothing \
          local says the remote holds"
     );
+    Ok(())
+}
+
+/// The nodes under `head` this replica holds and `base` does not name,
+/// the root left out, as base58 digests, each with whether it is an index
+/// node: what the replica minted since `base`.
+async fn minted_below<Env>(
+    env: &Env,
+    subject: &Did,
+    head: &NodeHash,
+    base: &NodeHash,
+) -> Result<Vec<(String, bool)>>
+where
+    Env: CapabilityProvider<BlockGet> + ConditionalSync,
+{
+    use dialog_effects::archive::prelude::ArchiveScope;
+    let held = reachable_blocks(env, subject, [head.clone()]).await?;
+    let shared = reachable_blocks(env, subject, [base.clone()]).await?;
+    let catalog = ArchiveScope::new(Subject::from(subject.clone())).index();
+    let mut minted = Vec::new();
+    for hash in held.difference(&shared).filter(|hash| *hash != head) {
+        let Some(bytes) = catalog.clone().get(hash.clone()).perform(env).await? else {
+            continue;
+        };
+        let node =
+            dialog_search_tree::PersistentNode::<Key, State<Datum>>::try_from(Buffer::from(bytes))?;
+        let index = matches!(node.body(), NodeBody::Index(_));
+        minted.push((hash.as_bytes().as_slice().to_base58(), index));
+    }
+    minted.sort();
+    Ok(minted)
+}
+
+/// A replica that adopted the remote's head by root (a lazy pull that
+/// reads none of it), wrote two batches on it and lost one node it minted
+/// (a leaf), pushes to its sole remote: the push is refused with
+/// [`Unheld::Node`] naming the lost node, the remote keeps its head, and
+/// the head's root is not on the remote.
+async fn lost_under_an_adopted_head(s3: &S3Address, seed: u64) -> Result<()> {
+    let seed = Seed::new(seed);
+    let _entropy = seed.entropy();
+    let site = s3_site_address(s3);
+    let (author_operator, author_profile) = seed.session_with_peer().await;
+    author_profile
+        .secrets()
+        .site(&site)
+        .save(S3Credential::new(&s3.access_key_id, &s3.secret_access_key))
+        .perform(&author_profile)
+        .await?;
+    let authored = author_profile
+        .space(seed.name("adopted-author"))
+        .create()
+        .with_credential(seed.signer("repository").await?)
+        .perform(&author_operator)
+        .await?;
+    let subject = authored.did();
+    let author_origin = connect("origin", site.clone(), subject.clone(), &author_operator).await?;
+    let author = authored
+        .branch("main")
+        .open()
+        .perform(&author_operator)
+        .await?;
+    let author_upstream = author_origin
+        .branch("main")
+        .open()
+        .perform(&author_operator)
+        .await?;
+    author
+        .set_upstream(author_upstream)
+        .perform(&author_operator)
+        .await?;
+    let batches = 4;
+    for batch in 0..batches {
+        author
+            .commit(stream::iter(super::residents(batch)))
+            .perform(&author_operator)
+            .await?;
+    }
+    let published = author
+        .push()
+        .perform(&author_operator)
+        .await?
+        .context("the author publishes")?;
+
+    // The follower, on a store this test can reach to lose a block.
+    let storage = test_storage().await;
+    let location = Location::profile(seed.name("adopted-follower"));
+    let credential: SignerCredential = seed.credential("follower").await?;
+    let profile = open_peer_as(storage.clone(), location.clone(), credential.clone()).await?;
+    let operator = session_of(&profile).await?;
+    profile
+        .secrets()
+        .site(&site)
+        .save(S3Credential::new(&s3.access_key_id, &s3.secret_access_key))
+        .perform(&profile)
+        .await?;
+    let space = seed.name("adopted-replica");
+    let repository = profile.space(&space).open().perform(&operator).await?;
+    let local = repository.did();
+    let origin = connect("origin", site.clone(), subject.clone(), &operator).await?;
+    let branch = repository.branch("main").open().perform(&operator).await?;
+    let upstream = origin.branch("main").open().perform(&operator).await?;
+    branch.set_upstream(upstream).perform(&operator).await?;
+    branch
+        .pull(crate::Download::MinimalRanges)
+        .perform(&operator)
+        .await?
+        .context("the follower adopts the head by root")?;
+    for batch in batches..batches + 2 {
+        branch
+            .commit(stream::iter(super::residents(batch)))
+            .perform(&operator)
+            .await?;
+    }
+    let head = branch.revision().context("the follower has a head")?;
+    let root = NodeHash::from(*head.tree.hash());
+    let minted = minted_below(
+        &operator,
+        &local,
+        &root,
+        &NodeHash::from(*published.tree.hash()),
+    )
+    .await?;
+    let digest = minted
+        .iter()
+        .find(|(_, index)| !index)
+        .map(|(digest, _)| digest.clone())
+        .context(format!("the write minted a leaf: {minted:?}"))?;
+    drop(operator);
+    drop(profile);
+    let lost = HashSet::from([digest]);
+    storage.lose_blocks(&local, &lost);
+
+    let profile = open_peer_as(storage, location, credential).await?;
+    let operator = session_of(&profile).await?;
+    let repository = profile.space(&space).open().perform(&operator).await?;
+    let branch = repository.branch("main").open().perform(&operator).await?;
+    assert_eq!(
+        branch.revision().as_ref(),
+        Some(&head),
+        "the head survives the restart"
+    );
+    let pushed = branch.push().perform(&operator).await;
+
+    let served = author_origin
+        .branch("main")
+        .open()
+        .perform(&author_operator)
+        .await?
+        .fetch()
+        .perform(&author_operator)
+        .await?
+        .map(|revision| revision.tree);
+    let root_on_remote: Option<Vec<u8>> = Subject::from(author_origin.did())
+        .reader()
+        .archive()
+        .catalog("index")
+        .get(root)
+        .perform(&author_origin.connection(&author_operator))
+        .await?;
+    assert!(
+        matches!(
+            &pushed,
+            Err(PushError::Unheld { missing: Unheld::Node(hash), .. })
+                if lost.contains(&hash.as_bytes().as_slice().to_base58())
+        ),
+        "the push from a follower that lost a minted leaf is refused for it: \
+         {pushed:?}"
+    );
+    assert_eq!(
+        served,
+        Some(published.tree),
+        "the remote keeps the author's head"
+    );
+    assert!(
+        root_on_remote.is_none(),
+        "the refused push uploaded the head's root"
+    );
+    Ok(())
+}
+
+/// A follower that adopted the remote's head by root and lost a leaf it
+/// minted on it does not publish above the leaf.
+#[dialog_common::test]
+async fn it_refuses_a_lost_leaf_under_an_adopted_head(s3: S3Address) -> Result<()> {
+    lost_under_an_adopted_head(&s3, 1301).await
+}
+
+/// A writer that pushed to two remotes (the second a bucket of its own)
+/// and lost a node it minted since refuses the next push: with another
+/// remote to forward from, a node held by no store is refused with
+/// [`Unheld::Node`] too, and neither remote moves.
+#[dialog_common::test]
+async fn it_refuses_a_lost_node_with_two_remotes(s3: S3Address) -> Result<()> {
+    let seed = Seed::new(1303);
+    let _entropy = seed.entropy();
+    let mirror_address = S3Address {
+        bucket: format!("{}-lost-mirror", s3.bucket),
+        ..s3.clone()
+    };
+    let storage = test_storage().await;
+    let location = Location::profile(seed.name("two-remotes"));
+    let credential: SignerCredential = seed.credential("writer").await?;
+    let profile = open_peer_as(storage.clone(), location.clone(), credential.clone()).await?;
+    let operator = session_of(&profile).await?;
+    for address in [&s3, &mirror_address] {
+        profile
+            .secrets()
+            .site(s3_site_address(address))
+            .save(S3Credential::new(&s3.access_key_id, &s3.secret_access_key))
+            .perform(&profile)
+            .await?;
+    }
+    let space = seed.name("two-remotes-space");
+    let repository = profile
+        .space(&space)
+        .create()
+        .with_credential(seed.signer("repository").await?)
+        .perform(&operator)
+        .await?;
+    let did = repository.did();
+    let origin = connect("origin", s3_site_address(&s3), did.clone(), &operator).await?;
+    let mirror = connect(
+        "mirror",
+        s3_site_address(&mirror_address),
+        did.clone(),
+        &operator,
+    )
+    .await?;
+    let branch = repository.branch("main").open().perform(&operator).await?;
+    let upstream = origin.branch("main").open().perform(&operator).await?;
+    branch.set_upstream(upstream).perform(&operator).await?;
+    for batch in 0..4 {
+        branch
+            .commit(stream::iter(super::residents(batch)))
+            .perform(&operator)
+            .await?;
+    }
+    let base = branch
+        .push()
+        .perform(&operator)
+        .await?
+        .context("the first push lands")?;
+    let mirrored = mirror.branch("main").open().perform(&operator).await?;
+    branch
+        .push()
+        .to(&mirrored)
+        .perform(&operator)
+        .await?
+        .context("the push to the mirror lands")?;
+
+    for batch in 4..6 {
+        branch
+            .commit(stream::iter(super::residents(batch)))
+            .perform(&operator)
+            .await?;
+    }
+    let head = branch.revision().context("the writer has a head")?;
+    let root = NodeHash::from(*head.tree.hash());
+    let minted = minted_below(&operator, &did, &root, &NodeHash::from(*base.tree.hash())).await?;
+    let digest = minted
+        .first()
+        .map(|(digest, _)| digest.clone())
+        .context("the write minted a node below the root")?;
+    drop(operator);
+    drop(profile);
+    let lost = HashSet::from([digest]);
+    storage.lose_blocks(&did, &lost);
+
+    let profile = open_peer_as(storage, location, credential).await?;
+    let operator = session_of(&profile).await?;
+    let repository = profile.space(&space).open().perform(&operator).await?;
+    let branch = repository.branch("main").open().perform(&operator).await?;
+    assert_eq!(
+        branch.revision().as_ref(),
+        Some(&head),
+        "the head survives the restart"
+    );
+    let pushed = branch.push().perform(&operator).await;
+    let refused_for_the_lost_node = |error: &PushError| {
+        matches!(
+            error,
+            PushError::Unheld { missing: Unheld::Node(hash), .. }
+                if lost.contains(&hash.as_bytes().as_slice().to_base58())
+        )
+    };
+    assert!(
+        match &pushed {
+            Err(PushError::Partial { unreached, .. }) => unreached
+                .iter()
+                .all(|(_, error)| refused_for_the_lost_node(error)),
+            Err(error) => refused_for_the_lost_node(error),
+            Ok(_) => false,
+        },
+        "the push is refused for the lost node: {pushed:?}"
+    );
+    for (name, address) in [("origin", &s3), ("mirror", &mirror_address)] {
+        let remote = connect(name, s3_site_address(address), did.clone(), &operator).await?;
+        let served = remote
+            .branch("main")
+            .open()
+            .perform(&operator)
+            .await?
+            .fetch()
+            .perform(&operator)
+            .await?
+            .map(|revision| revision.tree);
+        assert_eq!(served, Some(base.tree.clone()), "{name} keeps its head");
+        let root_on_remote: Option<Vec<u8>> = Subject::from(remote.did())
+            .reader()
+            .archive()
+            .catalog("index")
+            .get(root.clone())
+            .perform(&remote.connection(&operator))
+            .await?;
+        assert!(
+            root_on_remote.is_none(),
+            "the refused push uploaded the head's root to {name}"
+        );
+    }
     Ok(())
 }
