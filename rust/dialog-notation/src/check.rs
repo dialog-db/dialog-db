@@ -270,8 +270,8 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
         spell(diagnostic, &names(&analysis.analyzed));
     }
     if checked.refusals().next().is_none() {
-        for (_, tree, rules) in stored {
-            trial.keep_stored(&tree, rules);
+        for (origin, tree, rules) in stored {
+            trial.keep_stored(origin, &tree, rules);
         }
         unruled(&steps, &mut trial);
         checked.analyzed = analyzed;
@@ -614,7 +614,7 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
             })
             .collect();
         if !rules.is_empty() {
-            analyzer.keep_stored(tree, rules);
+            analyzer.keep_stored(*origin, tree, rules);
         }
         unruled(steps, analyzer);
     }

@@ -396,8 +396,9 @@ pub(crate) fn number_holds(field: &str, value: &str) -> bool {
 /// a literal flowing into a float type takes the nearest value of that
 /// type): `16777217` and `0.1` are `float32`s, `1e39` is none. `None`
 /// where it is none, or `word` is no number type.
-/// What is stored is the number as written; this only decides whether it
-/// is accepted.
+/// A number a float type holds only to its nearest value is kept as that
+/// value where it is written (`super::resolve::nearest`); every other is
+/// kept as written.
 pub(crate) fn as_number(word: &str, value: &Value) -> Option<Value> {
     let size = bits(word);
     match (crate::primitive::sized(word).0, value) {
@@ -1027,6 +1028,11 @@ fn head(name: &str, value: &Type) -> Syntax {
     )
 }
 
+/// A clause of a concept, as a later read of it is checked through: its
+/// head as written, `(?p :x/pair {:a ?a :b ?b})`, and the equalities of
+/// its body, `(?a = [:w ?b])`.
+pub(crate) type Clause = (Syntax, Vec<Syntax>);
+
 /// The relations declared so far: what a short name may refer to.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Relations {
@@ -1039,7 +1045,12 @@ pub struct Relations {
     /// earlier document defined, by the relation it concludes: what a
     /// later read of it is checked through for a list that would hold
     /// itself (`super::document`).
-    bindings: BTreeMap<String, Vec<(Syntax, Vec<Syntax>)>>,
+    bindings: BTreeMap<String, Vec<Clause>>,
+    /// The clauses the document last read kept into
+    /// [`bindings`](Self::bindings), each by the tree of the document that
+    /// defined it: what [`crate::Analyzer`] ties to the rule each tree is
+    /// installed as, so that retracting the rule forgets the clause.
+    fresh: Vec<(usize, String, Clause)>,
 }
 
 impl Relations {
@@ -1128,16 +1139,43 @@ impl Relations {
     /// Keep `clause`, the head and the equalities of a clause of a
     /// concept of `relation` a document defined, for the documents after
     /// it ([`bindings`](Self::bindings)); one kept already is kept once.
-    pub(crate) fn keep_bindings(&mut self, relation: String, clause: (Syntax, Vec<Syntax>)) {
+    /// `at` is the tree of the document that defined it
+    /// ([`fresh`](Self::fresh)).
+    pub(crate) fn keep_bindings(&mut self, at: usize, relation: String, clause: Clause) {
+        self.fresh.push((at, relation.clone(), clause.clone()));
         let kept = self.bindings.entry(relation).or_default();
         if !kept.contains(&clause) {
             kept.push(clause);
         }
     }
 
+    /// Begin reading a document: no clause it keeps is known yet
+    /// ([`fresh`](Self::fresh)).
+    pub(crate) fn begin_document(&mut self) {
+        self.fresh.clear();
+    }
+
+    /// The clauses the document last read kept, each with the tree of
+    /// the document that defined it and its relation.
+    pub(crate) fn fresh(&self) -> &[(usize, String, Clause)] {
+        &self.fresh
+    }
+
+    /// Forget `clause` of a concept of `relation`, whose every rule is
+    /// retracted: a later read of the concept is no longer checked
+    /// through it.
+    pub(crate) fn forget_bindings(&mut self, relation: &str, clause: &Clause) {
+        if let Some(kept) = self.bindings.get_mut(relation) {
+            kept.retain(|known| known != clause);
+            if kept.is_empty() {
+                self.bindings.remove(relation);
+            }
+        }
+    }
+
     /// The clauses of concepts earlier documents defined, by relation
     /// ([`keep_bindings`](Self::keep_bindings)).
-    pub(crate) fn bindings(&self) -> &BTreeMap<String, Vec<(Syntax, Vec<Syntax>)>> {
+    pub(crate) fn bindings(&self) -> &BTreeMap<String, Vec<Clause>> {
         &self.bindings
     }
 

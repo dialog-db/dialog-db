@@ -1539,3 +1539,151 @@ async fn it_routes_an_assert_of_a_command_into_a_named_channel() -> Result<()> {
     assert!(defaulted.is_empty(), "{defaulted:?}");
     Ok(())
 }
+
+/// The mail claims the named-channel tests below share.
+const OUTBOX: &str = r#"(command (:mail/send {:to text}) :demo.mail/send)
+(command (:mail/relay {:to text}) :demo.mail/relay)
+(claim (:mail/got text) :demo.mail/got)
+(claim (:mail/relayed* text) :demo.mail/relayed)
+(claim (:mail/kept* text) :demo.mail/kept)
+(claim (:mail/log* text) :demo.mail/log)
+(claim (:mail/page {:html any}) :demo.mail/page)
+(claim (:mail/to text) :demo.mail/to)"#;
+
+/// After [`OUTBOX`], `routes` staged on a branch, then `(:mail/send {:to
+/// "ada"})` posted, the rows of each of `reads`.
+async fn routed(routes: &str, reads: &[&str]) -> Result<Vec<Vec<String>>> {
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook
+        .submit(&format!(
+            "{OUTBOX}\n(view/html (?x :mail/page [:button {{:onclick (:mail/send {{:to ?t}})}} \
+             \"go\"]) (?x :mail/to ?t))\n(assert (x:1 :mail/to \"ada\"))"
+        ))
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    let stack = notebook.branch.stack().perform(&notebook.operator).await?;
+    stack.channel(&"channel:outbox".parse()?)?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = |analyzer: &mut Analyzer, text: &str| {
+        let checked = check(analyzer, text);
+        let refused: Vec<String> = checked
+            .refusals()
+            .map(|said| said.message.clone())
+            .collect();
+        assert!(refused.is_empty(), "{text}: {refused:?}");
+        checked
+    };
+    for document in [
+        format!("{OUTBOX}\n{routes}"),
+        r#"(:mail/send {:to "ada"})"#.into(),
+    ] {
+        let document = checked(&mut analyzer, &document);
+        let (transaction, _) =
+            dialog_notation::stage(stack.transaction(), &document, &notebook.operator).await?;
+        transaction
+            .commit()
+            .publish()
+            .perform(&notebook.operator)
+            .await?;
+    }
+    let mut rows = Vec::new();
+    for read in reads {
+        let read = checked(&mut analyzer, read);
+        let answers = dialog_notation::answer(&stack, &read, &notebook.operator).await;
+        let mut found = Vec::new();
+        for form in answers.forms {
+            found.extend(form.answered?.iter().map(ToString::to_string));
+        }
+        rows.push(found);
+    }
+    Ok(rows)
+}
+
+/// What is accepted runs, for a form the named-channel contract newly
+/// accepts (2860121f4; before, "needs a layer compatible with its
+/// declaration"): a `deduce` reading a command kept in a named channel,
+/// `(?i :mail/relay {:to ?t} :in channel:outbox)`, concludes of it during
+/// the tick, as a `deduce` reading the default channel does, so an
+/// inductive rule reading the conclusion keeps it; after the tick the
+/// channel holds nothing and the conclusion holds of nothing.
+#[dialog_common::test]
+async fn it_deduces_from_a_command_in_a_named_channel_during_its_tick() -> Result<()> {
+    let rows = routed(
+        "(assert (?i :mail/relay {:to ?t} :in channel:outbox) (?i :mail/send {:to ?t}))
+(deduce (?i :mail/got ?t) (?i :mail/relay {:to ?t} :in channel:outbox))
+(assert (?i :mail/kept* ?t) (?i :mail/got ?t))",
+        &["(select (?i :mail/kept* ?t))", "(select (?i :mail/got ?t))"],
+    )
+    .await?;
+    let [kept, got] = rows.as_slice() else {
+        unreachable!("two reads");
+    };
+    assert!(
+        matches!(kept.as_slice(), [row] if row.ends_with(r#"kept: "ada")"#)),
+        "{kept:?}"
+    );
+    assert!(got.is_empty(), "{got:?}");
+    Ok(())
+}
+
+/// What is accepted runs, for `assert*`, which the named-channel contract
+/// newly accepts (before, "needs a layer compatible with its
+/// declaration"): its heads asserted together, one a command into a
+/// named channel, which a rule reading the channel sees during the tick,
+/// and one a fact kept in memory.
+#[dialog_common::test]
+async fn it_asserts_several_heads_one_into_a_named_channel() -> Result<()> {
+    let rows = routed(
+        "(assert* [(?i :mail/relay {:to ?t} :in channel:outbox) (?i :mail/log* ?t)] \
+         (?i :mail/send {:to ?t}))
+(assert (?i :mail/relayed* ?t) (?i :mail/relay {:to ?t} :in channel:outbox))",
+        &[
+            "(select (?i :mail/relayed* ?t))",
+            "(select (?i :mail/log* ?t))",
+        ],
+    )
+    .await?;
+    let [relayed, log] = rows.as_slice() else {
+        unreachable!("two reads");
+    };
+    assert!(
+        matches!(relayed.as_slice(), [row] if row.ends_with(r#"relayed: "ada")"#)),
+        "{relayed:?}"
+    );
+    assert!(
+        matches!(log.as_slice(), [row] if row.ends_with(r#"log: "ada")"#)),
+        "{log:?}"
+    );
+    Ok(())
+}
+
+/// A retract of a command in a named channel, `(retract (?i :mail/relay
+/// {:to ?t} :in channel:outbox) …)` or through `retract*`, is refused at
+/// the check, `Error::Unsupported`, as a retract of one in the default
+/// channel is: what retracting a command means is not decided. Accepted
+/// (2860121f4), it retracted nothing, the rule reading the channel seeing
+/// the command all the same. Refused, nothing of the document is staged.
+#[dialog_common::test]
+async fn it_refuses_retracting_a_command_in_a_named_channel() -> Result<()> {
+    for retract in [
+        "(retract (?i :mail/relay {:to ?t} :in channel:outbox) \
+         (?i :mail/relay {:to ?t} :in channel:outbox))",
+        "(retract* [(?i :mail/relay {:to ?t} :in channel:outbox)] \
+         (?i :mail/relay {:to ?t} :in channel:outbox))",
+        "(retract (?i :mail/send {:to ?t}) (?i :mail/send {:to ?t}))",
+    ] {
+        let mut analyzer = Analyzer::new()?;
+        let checked = check(&mut analyzer, &format!("{OUTBOX}\n{retract}"));
+        let errors: Vec<Error> = checked
+            .refusals()
+            .filter_map(|said| said.refusal.clone())
+            .collect();
+        assert!(
+            matches!(errors.as_slice(), [Error::Unsupported(why)]
+                if why.contains("retracts a command")),
+            "{retract}: {errors:?}"
+        );
+        assert!(checked.steps().is_empty(), "{retract}");
+    }
+    Ok(())
+}

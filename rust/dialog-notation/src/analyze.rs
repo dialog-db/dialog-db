@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::expand::Expander;
+use crate::phase::claim::Clause;
 use crate::written::Segment;
 use crate::{Error, Syntax};
 
@@ -64,6 +65,12 @@ pub struct Analyzer {
     /// reads or writes is never kept as a shape after, which stores
     /// nothing, until those rules are retracted.
     stored: Vec<(Vec<dialog_corpus::Entity>, crate::syntax::Syntax)>,
+    /// The clauses of concepts a document defined that are kept for the
+    /// documents after it ([`crate::phase::Relations::bindings`]), beside
+    /// the entities of the rules the concept was installed as and the
+    /// relation it concludes: a clause every rule of which is retracted
+    /// is forgotten.
+    clauses: Vec<(Vec<dialog_corpus::Entity>, String, Clause)>,
 }
 
 impl Analyzer {
@@ -85,6 +92,7 @@ impl Analyzer {
             expander: Expander::new()?,
             shapes: std::collections::BTreeMap::new(),
             stored: Vec::new(),
+            clauses: Vec::new(),
         })
     }
 
@@ -146,19 +154,43 @@ impl Analyzer {
     }
 
     /// Keep `tree`, the analyzed tree of a rule kept on a branch as the
-    /// rules `rules`.
+    /// rules `rules`, of the tree `origin` of the document last
+    /// analyzed: the clauses of a concept that tree defined are tied to
+    /// those rules ([`unrule`](Self::unrule)).
     pub(crate) fn keep_stored(
         &mut self,
+        origin: usize,
         tree: &crate::syntax::Syntax,
         rules: Vec<dialog_corpus::Entity>,
     ) {
+        for (at, relation, clause) in self.expander.relations.fresh() {
+            if *at == origin {
+                self.clauses
+                    .push((rules.clone(), relation.clone(), clause.clone()));
+            }
+        }
         self.stored.push((rules, tree.clone()));
     }
 
     /// Forget the rule kept on a branch that was installed as `rule`, now
-    /// retracted: it reads nothing stored any more.
+    /// retracted: it reads nothing stored any more, and a clause of a
+    /// concept no rule kept installs any more no longer refuses a read
+    /// of the concept.
     pub(crate) fn unrule(&mut self, rule: &dialog_corpus::Entity) {
         self.stored.retain(|(rules, _)| !rules.contains(rule));
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.clauses)
+            .into_iter()
+            .partition(|(rules, _, _)| rules.contains(rule));
+        self.clauses = kept;
+        for (_, relation, clause) in gone {
+            let still = self
+                .clauses
+                .iter()
+                .any(|(_, other, kept)| *other == relation && *kept == clause);
+            if !still {
+                self.expander.relations.forget_bindings(&relation, &clause);
+            }
+        }
     }
 
     /// The first rule kept on a branch that reads or writes `relation`.

@@ -177,11 +177,29 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
         keys: core.keys.clone(),
     };
     let demanded = demands(core, relations);
+    // A number written out that a comparison sets against a variable read
+    // as a float is that float type's nearest value
+    // (`super::view::compared_nearest`).
+    let forms = |members: &[Member]| -> Vec<Syntax> {
+        members.iter().map(|member| member.form.clone()).collect()
+    };
+    let when = forms(&core.when);
+    let types = match super::view::compares_a_number(&when)
+        || super::view::compares_a_number(&forms(&core.unless))
+    {
+        true => super::view::bound_types(&when, relations),
+        false => std::collections::BTreeMap::new(),
+    };
     for (set, members, into) in [
         ("when", &core.when, &mut primitive.when),
         ("unless", &core.unless, &mut primitive.unless),
     ] {
         for (at, member) in members.iter().enumerate() {
+            let near = super::view::compared_nearest(&member.form, &types).map(|form| Member {
+                form,
+                ..member.clone()
+            });
+            let member = near.as_ref().unwrap_or(member);
             let (premise, used) = narrowed_premise(member, relations, &demanded)?;
             if let Some(mut used) = used {
                 used.produced = (set.into(), at);
@@ -1156,7 +1174,8 @@ fn written(form: &Syntax, name: &str, value: &Syntax, claim: &Claim) -> Result<(
 /// `value` typed as a value of `kind` is, where `role` reads it: a
 /// variable or a hole gets the type, a record its members theirs, and a
 /// read of a record holds members it does not name, `... _`. A write's
-/// value, and a constant, is as written.
+/// value, and a constant, is as written, but for a number written out
+/// where a float stands, which is the float nearest it ([`nearest`]).
 fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
     // A value that may be missing is typed wherever it stands: the
     // engine tells a member that may be missing by its type.
@@ -1177,7 +1196,7 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
                     })
                     .collect(),
             ),
-            _ => value.clone(),
+            _ => nearest(value, kind),
         };
     }
     if let Some(inner) = super::wrapped(value, "distinct") {
@@ -1210,6 +1229,30 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
                 ));
             }
             Syntax::Map(typed)
+        }
+        _ => nearest(value, kind),
+    }
+}
+
+/// `value`, a number written out where a value of `kind` stands, as the
+/// value of `kind` nearest it, where `kind` is a float type and the number
+/// is no value of it: `16777217` and `0.1` where a `float32` stands are
+/// `16777216.0` and `0.10000000149011612` (the maintainer, 2026-12-15: a
+/// literal flowing into a float type takes the nearest value of that
+/// type). So what a write keeps, what a rule concludes, what a command's
+/// payload derives its invocation from and what a read's pattern matches
+/// are the one value of the type, however the number was written. A
+/// number the type holds as written, `7` or `0.5` where a float stands,
+/// is kept as written, and so is every other value: a natural or an
+/// integer field holds a number exactly or refuses it
+/// ([`super::claim::as_number`]).
+pub(crate) fn nearest(value: &Syntax, kind: &Type) -> Syntax {
+    match (value, kind.word()) {
+        (Syntax::Constant(constant), Some(word)) if crate::primitive::sized(word).0 == "float" => {
+            match super::claim::as_number(word, constant) {
+                Some(near) if !near.same_number(constant) => Syntax::Constant(near),
+                _ => value.clone(),
+            }
         }
         _ => value.clone(),
     }

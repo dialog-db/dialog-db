@@ -739,7 +739,8 @@ fn computed(
 /// are no one kind of number, as the check reads them: two operands read
 /// from claims of two kinds, `?n + ?i` with `?n` a natural and `?i` an
 /// integer, or a number written out that the operands' kind cannot hold
-/// exactly, `?n + 1.5` or `?n + -1`. The engine adapts a number written
+/// exactly, `?n + 1.5` or `?n + -1`, written in the formula or reaching
+/// it through a variable, `(?k = 1.5) (?n + ?k)`. The engine adapts a number written
 /// out to the kind of the others where it is that kind exactly, `?n +
 /// 1.0` adding 1 (the maintainer, 2026-12-14: "We share one number band
 /// but if two type annotations disagree that should be a compile
@@ -797,19 +798,147 @@ pub(crate) fn arithmetic_misfit(
         };
         let kind = number_kind(word);
         for (_, operand) in operands(input) {
-            let Syntax::Constant(value) = operand else {
-                continue;
+            // A number written in the formula, or each one a variable
+            // bound to numbers written out alone reaches it through
+            // ([`written_into`]): the engine adapts either to the
+            // operands' kind alike.
+            let constants = match operand {
+                Syntax::Constant(_) => vec![operand],
+                Syntax::Variable(variable)
+                    if matches!(
+                        types.get(variable),
+                        Some(Bound::Written(Syntax::Constant(_)))
+                    ) =>
+                {
+                    let mut constants = Vec::new();
+                    written_into(variable, premises, &mut BTreeSet::new(), &mut constants);
+                    constants
+                }
+                _ => continue,
             };
-            if numeric(value) && super::claim::as_number(kind, value).is_none() {
-                return refused(
-                    operand.to_string(),
-                    kind,
-                    Bound::Written(operand.clone()).said(),
-                );
+            for constant in constants {
+                let Syntax::Constant(value) = constant else {
+                    continue;
+                };
+                if numeric(value) && super::claim::as_number(kind, value).is_none() {
+                    return refused(
+                        operand.to_string(),
+                        kind,
+                        Bound::Written(constant.clone()).said(),
+                    );
+                }
             }
         }
     }
     None
+}
+
+/// Into `constants`, the numbers written out among `premises` that reach
+/// `variable`, a variable bound to numbers written out alone: one it is
+/// equated to, `(?k = 1.5)` or `(1.5 = ?k)`, those that reach a variable
+/// it is equated to, `(?j = ?k)`, through as many renamings as there are,
+/// and those that reach the operands of an arithmetic formula making it,
+/// `({:of 0.5 :with 0.5} math/sum ?k)`: the engine types such a formula
+/// by its operands, not by the number it computes, so `0.5 + 0.5` is a
+/// float, as `1.5` is. `seen` are the variables already followed.
+fn written_into<'a>(
+    variable: &str,
+    premises: &'a [Syntax],
+    seen: &mut BTreeSet<String>,
+    constants: &mut Vec<&'a Syntax>,
+) {
+    if !seen.insert(variable.to_string()) {
+        return;
+    }
+    for premise in premises {
+        let Some((input, name, output)) = formula_parts(premise) else {
+            continue;
+        };
+        let reaching = |term: &Syntax| matches!(term, Syntax::Variable(name) if name == variable);
+        match (input, name, output) {
+            (Syntax::Constant(_), "=", term) | (term, "=", Syntax::Constant(_))
+                if reaching(term) =>
+            {
+                constants.push(if reaching(input) { output } else { input });
+            }
+            (Syntax::Variable(other), "=", term) | (term, "=", Syntax::Variable(other))
+                if reaching(term) =>
+            {
+                written_into(other, premises, seen, constants);
+            }
+            (
+                input,
+                "math/sum" | "math/difference" | "math/product" | "math/quotient" | "math/modulo",
+                term,
+            ) if reaching(term) => {
+                for (_, operand) in operands(input) {
+                    match operand {
+                        Syntax::Constant(_) => constants.push(operand),
+                        Syntax::Variable(other) => {
+                            written_into(other, premises, seen, constants);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `premise`, a comparison of a variable `types` reads as a float to a
+/// number written out, `(?v <= 0.1)` with `?v` read from a `float32`
+/// field, with the number as the value of that float type nearest it
+/// (`super::resolve::nearest`): the number flows into the variable's
+/// type as one written into the field does (the maintainer, 2026-12-15:
+/// a literal flowing into a float type takes the nearest value of that
+/// type), so `0.1` written into a `float32` field is at most `0.1` and
+/// no more than it. `None` where it is no such comparison, or the type
+/// holds the number as written.
+pub(crate) fn compared_nearest(
+    premise: &Syntax,
+    types: &BTreeMap<String, Bound>,
+) -> Option<Syntax> {
+    let (left, name, right) = formula_parts(premise)?;
+    if !matches!(name, "=" | "<" | "<=" | ">" | ">=") {
+        return None;
+    }
+    let near = |variable: &Syntax, constant: &Syntax| {
+        let (Syntax::Variable(variable), Syntax::Constant(_)) = (variable, constant) else {
+            return None;
+        };
+        let Some(Bound::Typed(kind @ Type::Word(_))) = types.get(variable) else {
+            return None;
+        };
+        let near = super::resolve::nearest(constant, kind);
+        (near != *constant).then_some(near)
+    };
+    let (left, right) = match (near(left, right), near(right, left)) {
+        (Some(right), _) => (left.clone(), right),
+        (None, Some(left)) => (left, right.clone()),
+        (None, None) => return None,
+    };
+    Some(Syntax::Application(
+        Box::new(left),
+        crate::syntax::Parameters {
+            items: vec![Syntax::Reference(name.into()), right],
+            terms: Default::default(),
+        },
+    ))
+}
+
+/// Whether any of `premises` compares a term to a number written out:
+/// what [`compared_nearest`] may change, so the types are worked out only
+/// where it may.
+pub(crate) fn compares_a_number(premises: &[Syntax]) -> bool {
+    premises.iter().any(|premise| {
+        formula_parts(premise).is_some_and(|(left, name, right)| {
+            matches!(name, "=" | "<" | "<=" | ">" | ">=")
+                && [left, right]
+                    .iter()
+                    .any(|side| matches!(side, Syntax::Constant(value) if numeric(value)))
+        })
+    })
 }
 
 /// What each variable among `premises` holds ([`Bound`]): a fact's

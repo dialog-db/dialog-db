@@ -572,12 +572,12 @@ type Bindings = (Syntax, Vec<Syntax>);
 /// The concepts `trees` define as a fact, `(concept (?p :x/pair {:a ?a
 /// :b ?b}) …)`, by the relation each concludes, with what
 /// [`inlined_bindings`] reads of each: its head and its body's
-/// equalities.
+/// equalities, beside the tree that defines it.
 fn concept_bindings(
     trees: &[Syntax],
     refused: impl Fn(usize) -> bool,
-) -> BTreeMap<String, Vec<Bindings>> {
-    let mut defined: BTreeMap<String, Vec<Bindings>> = BTreeMap::new();
+) -> BTreeMap<String, Vec<(usize, Bindings)>> {
+    let mut defined: BTreeMap<String, Vec<(usize, Bindings)>> = BTreeMap::new();
     for (at, tree) in trees.iter().enumerate() {
         if refused(at) {
             continue;
@@ -608,7 +608,7 @@ fn concept_bindings(
             defined
                 .entry(relation)
                 .or_default()
-                .push((head.clone(), equalities));
+                .push((at, (head.clone(), equalities)));
         }
     }
     defined
@@ -762,6 +762,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
         trees: trees.to_vec(),
         ..Phased::default()
     };
+    relations.begin_document();
     // A form that names what the notation names itself is refused before
     // anything of it is declared or kept.
     let written = trees;
@@ -833,7 +834,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     let mut concepts = relations.bindings().clone();
     for (relation, clauses) in &own {
         let kept = concepts.entry(relation.clone()).or_default();
-        for clause in clauses {
+        for (_, clause) in clauses {
             if !kept.contains(clause) {
                 kept.push(clause.clone());
             }
@@ -895,8 +896,8 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     for (relation, clauses) in
         concept_bindings(&trees, |at| refused.iter().any(|(held, _)| *held == at))
     {
-        for clause in clauses {
-            relations.keep_bindings(relation.clone(), clause);
+        for (at, clause) in clauses {
+            relations.keep_bindings(at, relation.clone(), clause);
         }
     }
     // A list equated to a variable, `([:h1 ?t] = ?h)`, is read as the

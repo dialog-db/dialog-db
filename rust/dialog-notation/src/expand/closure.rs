@@ -518,7 +518,7 @@ impl Classes {
         let mut chain = self.chain.remove(&ra).unwrap_or_else(|| vec![ra.clone()]);
         chain.extend(self.chain.remove(&rb).unwrap_or_else(|| vec![rb.clone()]));
         let joined = match (self.constant.remove(&ra), self.constant.remove(&rb)) {
-            (Some(x), Some(y)) if x != y => return Err(two(&chain, &x, &y)),
+            (Some(x), Some(y)) => Some(one_constant(&x, &y).ok_or_else(|| two(&chain, &x, &y))?),
             (x, y) => x.or(y),
         };
         self.parent.insert(rb, ra.clone());
@@ -531,20 +531,22 @@ impl Classes {
 
     fn fix(&mut self, name: &str, constant: &Syntax) -> Result<(), Error> {
         let root = self.root(name);
-        match self.constant.get(&root) {
-            Some(held) if held != constant => {
-                let chain = self
-                    .chain
-                    .get(&root)
-                    .cloned()
-                    .unwrap_or_else(|| vec![root.clone()]);
-                Err(two(&chain, held, constant))
-            }
-            _ => {
-                self.constant.insert(root, constant.clone());
-                Ok(())
-            }
-        }
+        let kept = match self.constant.get(&root) {
+            Some(held) => match one_constant(held, constant) {
+                Some(kept) => kept,
+                None => {
+                    let chain = self
+                        .chain
+                        .get(&root)
+                        .cloned()
+                        .unwrap_or_else(|| vec![root.clone()]);
+                    return Err(two(&chain, held, constant));
+                }
+            },
+            None => constant.clone(),
+        };
+        self.constant.insert(root, kept);
+        Ok(())
     }
 
     /// Whether `a` and `b` are tied, one class: a variable no equality
@@ -581,6 +583,34 @@ impl Classes {
             })
             .collect()
     }
+}
+
+/// The one constant `held` and `other`, two a class is tied to, are,
+/// or `None` where they are two values. Two numbers are one where they
+/// are one number however each is written, as [`clash`] compares them
+/// (the maintainer, 2026-12-14: "We share one number band"): `(?h = 1)
+/// (?h = 1.0)` ties `?h` to the one number. The spelling kept is the one
+/// without a point where there is one, so the closed definition is one
+/// whichever order the two are written in.
+fn one_constant(held: &Syntax, other: &Syntax) -> Option<Syntax> {
+    if held == other {
+        return Some(held.clone());
+    }
+    let (Syntax::Constant(x), Syntax::Constant(y)) = (held, other) else {
+        return None;
+    };
+    if one_number(x, y) != Some(true) {
+        return None;
+    }
+    let pointed = |value: &dialog_corpus::Value| matches!(value, dialog_corpus::Value::Float(_));
+    Some(
+        if pointed(x) && !pointed(y) {
+            other
+        } else {
+            held
+        }
+        .clone(),
+    )
 }
 
 /// The refusal of a class tied to two constants.

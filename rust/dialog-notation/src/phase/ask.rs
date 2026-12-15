@@ -49,7 +49,7 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
         relations,
         keys: RefCell::new(super::compile::Keys::default()),
     };
-    let operand = tree.operand().cloned().unwrap_or_default();
+    let mut operand = tree.operand().cloned().unwrap_or_default();
     // Arithmetic whose operands are no one kind of number is refused at
     // the formula, as in a rule (`super::resolve::resolve`).
     if let Some((formula, error)) = super::view::arithmetic_misfit(&operand.items, relations) {
@@ -60,6 +60,16 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
             .map(|at| vec![Segment::Item(at)])
             .unwrap_or_default();
         return Err((at, error));
+    }
+    // A number written out that a comparison sets against a variable read
+    // as a float is that float type's nearest value, as in a rule.
+    if super::view::compares_a_number(&operand.items) {
+        let types = super::view::bound_types(&operand.items, relations);
+        for item in &mut operand.items {
+            if let Some(near) = super::view::compared_nearest(item, &types) {
+                *item = near;
+            }
+        }
     }
     let mut read = asking.premises(&operand.items, 0, &Path::new())?;
     // A select reports its first part. A fact of several relations asked
