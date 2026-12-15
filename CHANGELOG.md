@@ -14,6 +14,52 @@ says how to cut a release.
 
 ## Unreleased
 
+### A push refuses to publish a head above content no store holds
+
+Pull request to come (branch `fix/push-closure-sole-remote`).
+
+A push reads its novelty from the local store and takes a block it does
+not hold for one held by reference. When the branch synced with one
+remote only, everything held by reference was attributed to that remote
+at no request. A block, blob or spilled value the replica minted and then
+lost from its store was taken for one too: the push uploaded the nodes
+above it and published a head that no replica could download. A push
+now asks the target about each subtree root it could not enter, and
+about each blob and spilled value it does not hold, whatever the number
+of remotes, unless the sync base names the root. Content that no store
+holds fails the push with `PushError::Unheld` before the head is
+published. Any node it uploaded before finding the hole, which can
+happen with two remotes, has everything below it on the remote, so the
+remote never holds a node above a hole.
+
+What this changes for you:
+
+- New: `PushError::Unheld { branch, missing }`, with `missing` an
+  `Unheld::Node`, `Unheld::Blob` or `Unheld::SpilledValue` naming the
+  content. A push that published a head with a hole now returns it, and
+  the remote keeps its head. `PushError` is not `#[non_exhaustive]`, so
+  an exhaustive `match` on it needs an arm for the new variant: a
+  breaking change to the Rust API.
+- A push with more than one remote that finds content in no store
+  returns `PushError::Unheld` too. Before, it returned
+  `PushError::Tree` (a node or a spilled value) or `PushError::Blob`
+  (`BlobError::NotFound`), with the same condition in the message.
+- New: `TreeDifference::source_names` in `dialog-search-tree`, whether
+  the source tree names a block.
+- Requests: a push from a replica that holds its head, and from one that
+  adopted the remote's head and wrote on it, asks the remote nothing, as
+  before. A push of a head held by reference to a branch it has no sync
+  base with (a new branch on the same remote) asks one existence check
+  per subtree root it holds by reference; it asked none before.
+- A replica whose push is refused this way cannot push that head until
+  it gets the content back; resetting to the remote's head drops the
+  writes that referenced it.
+
+Why: a block present on a store the protocol writes implies everything
+it references is there, and the push never checked the premise it took
+for it ("a replica stores what it mints"). Nothing stored or synced
+changes.
+
 ### A scan of an edited tree reads the writes its indexes buffer
 
 [#1033](https://github.com/dialog-db/dialog-db/pull/1033).
