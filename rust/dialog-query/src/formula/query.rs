@@ -202,8 +202,10 @@ impl FormulaQuery {
     ///
     /// For each scheme group, the row's *variable* members determine
     /// the instantiation (the data's type); *constant* numeric
-    /// members — literals — are then converted into it losslessly.
-    /// `None` means some literal has no lossless form in the row's
+    /// members — literals — are then converted into it
+    /// ([`Numeric::adapt`]): exactly into a natural or an integer, to
+    /// the nearest float into a float. `None` means some literal has no
+    /// form in the row's
     /// type: the row is a non-match. Data values are never touched —
     /// only literals adapt, which is the strict-data /
     /// polymorphic-literal split (see notes/formula-schemes.md).
@@ -248,7 +250,7 @@ impl FormulaQuery {
             let Ok(literal) = Numeric::try_from(value.clone()) else {
                 continue;
             };
-            let instantiated = literal.instantiate(*target)?;
+            let instantiated = literal.adapt(*target)?;
             adapted.push((slot.to_string(), Term::Constant(Value::from(instantiated))));
         }
         for (slot, term) in adapted {
