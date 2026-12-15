@@ -389,8 +389,8 @@ fn refusals_of(document: &str) -> Result<Vec<(Error, Vec<Segment>)>> {
 type Expected = fn(&Error) -> bool;
 
 /// A display macro's refusal is kept wherever the walk reaches the
-/// macro: through a document's rule about syntax, and as one of `(all
-/// form…)`, nested or not. Each is the macro's own variant, `EventRead`,
+/// macro: through a document's rule about syntax, and as one of the
+/// several forms a rule about syntax concludes, nested or not. Each is the macro's own variant, `EventRead`,
 /// `Inert`, `EventKey`, said at the handler as written, and never the
 /// `Handler` of markup no display checked.
 #[dialog_common::test]
@@ -399,6 +399,20 @@ fn it_keeps_a_display_macros_refusal_wherever_the_macro_is_reached() -> Result<(
         |handler: &str| format!("{PAGE_RULE}\n(page app:main ?t [:h1 {{{handler}}} ?t])");
     let view = |handler: &str| {
         format!("(view/html (?p :app/page [:h1 {{{handler}}} ?t]) (?p :app/title ?t))")
+    };
+    // One of several forms a rule about syntax concludes (R10, which
+    // replaced `(all form…)`), and the same reached through a rule whose
+    // form is that rule's use: nested.
+    const BOTH: &str = "(deduce {:when #{(expand (both ?form))}
+                                 :assert #{(syntax ?form)
+                                           (syntax (assert (app:main :app/title \"Home\")))}
+                                 :name :both})";
+    let several = |form: &str| format!("{BOTH}\n(both {form})");
+    let nested = |form: &str| {
+        format!(
+            "{BOTH}\n(deduce {{:when #{{(expand (nest ?form))}} :assert #{{(syntax (both ?form))}} \
+             :name :nest}})\n(nest {form})"
+        )
     };
     let cases: Vec<(String, Expected)> = vec![
         (
@@ -414,14 +428,14 @@ fn it_keeps_a_display_macros_refusal_wherever_the_macro_is_reached() -> Result<(
             |error| matches!(error, Error::EventKey(key, instead) if key == ":on-click" && instead == ":onclick"),
         ),
         (
-            format!("(all {})", view(":on-click (:app/open! {:page ?p})")),
+            several(&view(":on-click (:app/open! {:page ?p})")),
             |error| matches!(error, Error::EventKey(key, _) if key == ":on-click"),
         ),
         (
-            format!("(all (all {}))", view(":on-click (:app/open! {:page ?p})")),
+            nested(&view(":on-click (:app/open! {:page ?p})")),
             |error| matches!(error, Error::EventKey(key, _) if key == ":on-click"),
         ),
-        (format!("(all (all {}))", view(":onclick {}")), |error| {
+        (nested(&view(":onclick {}")), |error| {
             matches!(error, Error::Inert(_))
         }),
     ];
@@ -438,16 +452,16 @@ fn it_keeps_a_display_macros_refusal_wherever_the_macro_is_reached() -> Result<(
     Ok(())
 }
 
-/// A rule about syntax that writes a view beside a concept, `(all
-/// (view/html …) (concept …))`, has every form checked: the view by its
+/// A rule about syntax that writes a view beside a concept, `:assert
+/// #{(syntax (view/html …)) (syntax (concept …))}`, has every form checked: the view by its
 /// macro, and a handler in the concept, which no display checked, is
 /// refused as `Error::Handler`, and nothing of the document is kept.
 #[dialog_common::test]
 fn it_refuses_a_handler_a_rule_writes_beside_a_view() -> Result<()> {
     let refusals = refusals_of(
         r#"(deduce {:when   #{(expand (pages ?p ?t ?m))}
-                     :assert #{(syntax (all (view/html (?p :app/page [:h1 ?t]) (?p :app/title ?t))
-                                            (concept (?p :app/aside {:html ?m}) (?p :app/title ?t))))}
+                     :assert #{(syntax (view/html (?p :app/page [:h1 ?t]) (?p :app/title ?t)))
+                               (syntax (concept (?p :app/aside {:html ?m}) (?p :app/title ?t)))}
                      :name   :pages})
            (pages ?p ?t [:h1 {:onclick (:app/open! {:page ?p})} ?t])"#,
     )?;
@@ -459,8 +473,8 @@ fn it_refuses_a_handler_a_rule_writes_beside_a_view() -> Result<()> {
     // The same rule with no handler beside the view is accepted.
     let refusals = refusals_of(
         r#"(deduce {:when   #{(expand (pages ?p ?t ?m))}
-                     :assert #{(syntax (all (view/html (?p :app/page [:h1 ?t]) (?p :app/title ?t))
-                                            (concept (?p :app/aside {:html ?m}) (?p :app/title ?t))))}
+                     :assert #{(syntax (view/html (?p :app/page [:h1 ?t]) (?p :app/title ?t)))
+                               (syntax (concept (?p :app/aside {:html ?m}) (?p :app/title ?t)))}
                      :name   :pages})
            (pages ?p ?t [:h2 ?t])"#,
     )?;
@@ -513,7 +527,8 @@ async fn a_handler_a_rule_about_syntax_writes_into_a_view_draws_and_fires() -> R
 }
 
 /// A rule about syntax that declares a command and writes a view whose
-/// handler posts it, `(all (command …) (view/html …))`, is accepted: the
+/// handler posts it, `:assert #{(syntax (command …)) (syntax (view/html
+/// …))}`, is accepted: the
 /// command the expansion declares is declared before the macro checks
 /// the handler, and the page draws and fires it.
 #[dialog_common::test]
@@ -524,8 +539,8 @@ async fn a_view_posts_a_command_the_same_expansion_declares() -> Result<()> {
             r#"(claim (:app/title text) :demo.app/title)
                (claim (:app/page {:html any}) :demo.app/page)
                (deduce {:when   #{(expand (go-page ?p ?t ?m))}
-                        :assert #{(syntax (all (command (:app/go! {:page entity}) :demo.app/go)
-                                               (view/html (?p :app/page ?m) (?p :app/title ?t))))}
+                        :assert #{(syntax (command (:app/go! {:page entity}) :demo.app/go))
+                                  (syntax (view/html (?p :app/page ?m) (?p :app/title ?t)))}
                         :name   :go-page})
                (assert (app:main :app/title "Home"))
                (go-page app:main ?t [:h1 {:onclick (:app/go! {:page app:main})} ?t])"#,
