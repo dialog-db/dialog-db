@@ -930,6 +930,17 @@ mod convergence_tests;
 
 #[cfg(test)]
 mod merge_history_tests;
+
+// Native only: each replica is a peer with a store of its own and they
+// meet at a remote, which is a directory the filesystem remote serves;
+// no remote a browser reaches is provisioned for these tests. On wasm
+// `merge_history_tests` runs instead, on the volatile provider alone,
+// over one store, with the claim that does not read forged or its read
+// failed by the env
+// (`it_keeps_a_claim_it_cannot_read_through_its_own_writes`,
+// `it_opens_offline_passing_over_a_claim_it_cannot_fetch`,
+// `it_fails_to_open_when_its_own_storage_fails_under_a_claim`). The file
+// comment of `separate_stores_tests` lists what no test covers on wasm.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod separate_stores_tests;
 

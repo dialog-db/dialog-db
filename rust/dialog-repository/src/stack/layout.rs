@@ -432,11 +432,6 @@ impl Layout {
         let contested = carried(&pinned.contested);
         let unread = carried(&pinned.unread);
         let kept = layers.iter().all(|layer| held.layers().contains(layer));
-        let aside = pinned
-            .aside
-            .into_iter()
-            .filter(|aside| layers.contains(&aside.layer))
-            .collect();
         let passed = pinned
             .passed
             .into_iter()
@@ -451,7 +446,6 @@ impl Layout {
         durables.set(Pinned {
             at: if kept { pinned.at } else { None },
             revisions,
-            aside,
             passed,
             waiting,
             contested,

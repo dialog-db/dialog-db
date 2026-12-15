@@ -549,10 +549,11 @@ async fn peer_pointer_rule_scenario<S: PeerSpace>(
 
 /// A pointer a peer syncs as plain data that names a revision this
 /// replica cannot read (a tree it does not hold) never stops a stack
-/// from opening: the layer is set aside and reported by
-/// `Stack::set_aside`, reads as empty, and refuses a write with
-/// `UnboundLayer`, nothing written; the primary answers as before, and so
-/// does another durable layer, which takes a write.
+/// from opening: the claim is passed over and reported by
+/// `Stack::set_aside`, the layer reads as empty, and a write into it
+/// lands beside the claim, which stays in the primary and stays
+/// reported; the primary answers as before, and so does another durable
+/// layer, which takes a write.
 async fn unreadable_pointer_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -598,27 +599,46 @@ async fn unreadable_pointer_scenario<S: PeerSpace>(
     );
     assert!(notes_read(&stack, session, true).await?.is_empty());
 
-    let head = branch.revision();
-    let refused = stack
+    // A write into the layer lands beside the claim nothing reads: the
+    // claim is still in the primary, and still reported.
+    let pointers = stored(&branch, session, "dialog.branch/tree").await?;
+    stack
         .assert(note_in_layer("doc:1", "one"))
         .perform(session)
-        .await;
-    assert!(
-        matches!(
-            &refused,
-            Err(CommitError::UnboundLayer { layer, .. }) if *layer == "memory:notes"
-        ),
-        "{refused:?}"
-    );
+        .await?;
+    let one = vec![format!(
+        "{} {:?}",
+        entity("doc:1"),
+        Value::String("one".into())
+    )];
+    assert_eq!(notes_read(&stack, session, true).await?, one);
     branch.refresh(session).await?;
-    assert_eq!(branch.revision(), head, "nothing written");
+    let beside = stored(&branch, session, "dialog.branch/tree").await?;
+    assert_eq!(beside.len(), pointers.len() + 1, "{beside:?}");
+    assert!(
+        pointers.iter().all(|pointer| beside.contains(pointer)),
+        "the write retired no claim: {pointers:?} {beside:?}"
+    );
+    assert!(
+        stack
+            .set_aside()
+            .iter()
+            .any(|aside| aside.layer == entity("memory:notes")
+                && aside.reason.contains("cannot read")),
+        "{:?}",
+        stack.set_aside()
+    );
 
     // A write into the primary lands beside it.
     stack
         .assert(the!("doc/note").of(entity("doc:2")).is("two".to_string()))
         .perform(session)
         .await?;
-    assert_eq!(notes_read(&stack, session, false).await?.len(), 2);
+    assert_eq!(
+        notes_read(&stack, session, false).await?.len(),
+        3,
+        "the two notes of the primary, and the one the layer took"
+    );
 
     // Another durable layer answers, and takes a write, beside it.
     assert!(
@@ -645,7 +665,7 @@ async fn unreadable_pointer_scenario<S: PeerSpace>(
             Value::String("three".into())
         )]
     );
-    assert!(notes_read(&stack, session, true).await?.is_empty());
+    assert_eq!(notes_read(&stack, session, true).await?, one);
     Ok(())
 }
 

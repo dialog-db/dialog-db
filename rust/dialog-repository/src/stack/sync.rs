@@ -9,6 +9,7 @@ use dialog_effects::memory::Publish;
 use thiserror::Error;
 
 use crate::repository::branch::resolve::resolve;
+use crate::repository::branch::transaction::probe_lines;
 use crate::stack::durable::merge;
 
 use crate::{
@@ -87,10 +88,20 @@ impl Stack {
     /// merged revision alone, as a dispatch through the stack. Claims a
     /// plain pull left standing are merged the same way, whether or not
     /// this sync's pull brings anything. A claim this replica cannot
-    /// read is left as it is, and the merged pointer written beside it.
+    /// read is left as it is, and the merged pointer written beside it;
+    /// when the pull leaves a layer with no claim this replica reads and
+    /// it read the layer before, the revision it stood at is pointed at
+    /// again, beside the claims, so what it wrote goes on reading. Every
+    /// claim is read again as the sync begins, one whose tree was found
+    /// not to read through included.
     /// The push uploads the pointed trees before the primary's
     /// head, so a replica that pulls the head finds every tree it points
     /// at upstream.
+    ///
+    /// A pull that lands some upstreams and not others fails the sync
+    /// with [`PullError::Partial`], once the stack has read the layers
+    /// where the head it left points them: the next dispatch builds on
+    /// that head.
     ///
     /// After the pull, and again after the push, the stack records
     /// where every layer stands that stands somewhere other than it last
@@ -124,25 +135,41 @@ impl SyncStack<'_> {
         let durables = stack.durables();
         let layers = durables.layers().to_vec();
         resolve(primary, env).await?;
+        // A tree found not to read through is read again from here: a
+        // peer may have uploaded its blocks since.
+        let doubted = durables.forget();
         // Where the primary pointed the layers before the pull: a merge
         // integrates onto the tree this replica held there.
         let before = durables.resolve(primary.revision().as_ref(), env).await?;
         let head = primary.revision();
         if !primary.pulls().is_empty() {
-            Box::pin(
+            let pulled = Box::pin(
                 primary
                     .pull(self.download.clone())
                     .pointing(layers.clone())
                     .perform(env),
             )
-            .await?;
+            .await;
+            if let Err(error) = pulled {
+                // A pull that landed some upstreams and failed others
+                // moved the primary: the stack reads the layers where the
+                // head it left points them before the failure is
+                // reported, so the next dispatch does not build on layers
+                // read at a head that is gone.
+                if primary.revision() != head {
+                    stack.schedule_poll();
+                    stack.repoint(env).await?;
+                }
+                return Err(error.into());
+            }
         }
         let mut merged = Changes::new();
         // Where the primary points the layers now. A layer its claims
         // contest is merged whether or not this pull moved the primary:
         // a plain pull, or a sync that failed after its pull, leaves the
         // claims standing with nothing new to pull.
-        let after = if primary.revision() != head {
+        let moved = primary.revision() != head;
+        let mut after = if moved {
             // The pull moved the primary under the stack's subscriptions.
             stack.schedule_poll();
             durables.resolve(primary.revision().as_ref(), env).await?
@@ -156,17 +183,47 @@ impl SyncStack<'_> {
             }
             before.clone()
         };
+        // The rule triggers of every tree a layer now stands at are read
+        // here, where the dispatch below would read them: a tree that
+        // does not read there is found before the layers are merged, so
+        // the claim naming it is passed over by the merge too, and the
+        // layer this replica read before the pull is pointed at again.
+        // Only where the pull moved the primary, whose dispatch reads
+        // them anyway, or a tree was held as not reading through when
+        // the sync began: a sync that pulls nothing, of a stack that
+        // doubted no tree, reads nothing for this.
+        if (moved || doubted)
+            && Box::pin(probe_lines(&durables, &durables.lines(&after), env)).await?
+        {
+            after = durables.resolve(primary.revision().as_ref(), env).await?;
+            if durables.adopt(&after) {
+                stack.schedule_poll();
+            }
+        }
         for (at, layer) in layers.iter().enumerate() {
             let claims = after
                 .contested
                 .get(at)
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            if claims.is_empty() {
+            let unread = after.unread.get(at).map(Vec::as_slice).unwrap_or_default();
+            // Where this replica read the layer before the pull, unless
+            // that tree is one found not to read through.
+            let ours = before
+                .revisions
+                .get(at)
+                .cloned()
+                .flatten()
+                .filter(|ours| durables.faulted(&ours.tree).is_none());
+            // A layer with one claim, which reads, has nothing to merge.
+            // One no claim of which reads has its own earlier revision to
+            // point at again, when it read before the pull.
+            let stranded = after.revisions.get(at).is_some_and(Option::is_none)
+                && !unread.is_empty()
+                && ours.is_some();
+            if claims.is_empty() && !stranded {
                 continue;
             }
-            let unread = after.unread.get(at).map(Vec::as_slice).unwrap_or_default();
-            let ours = before.revisions.get(at).cloned().flatten();
             let merging = merge(&durables, layer, claims, unread, ours.as_ref(), env);
             merged.merge(Box::pin(merging).await?);
         }
@@ -180,7 +237,7 @@ impl SyncStack<'_> {
             Box::pin(stack.pointing(merged).perform(env)).await?;
         }
         if !primary.pushes().is_empty() {
-            Box::pin(primary.push().pointing(layers).perform(env)).await?;
+            Box::pin(primary.push().perform(env)).await?;
         }
         if stack.unrecorded() {
             Box::pin(stack.invocation().perform(env)).await?;
