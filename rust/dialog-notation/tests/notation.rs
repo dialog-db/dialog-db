@@ -103,9 +103,9 @@ async fn it_defines_a_concept_and_runs_a_command_through_it() -> Result<()> {
         )
         .await?,
         vec![
-            r#"(concept.todo todo:1 item: {:list list:home :state :open :text "Buy milk"})"#,
-            r#"(concept.todo todo:2 item: {:list list:home :state :open :text "Call mum"})"#,
-            r#"(concept.todo todo:3 item: {:list list:work :state :open :text "Ship it"})"#,
+            r#"(todo:1 :todo/item {:list list:home :state :open :text "Buy milk"})"#,
+            r#"(todo:2 :todo/item {:list list:home :state :open :text "Call mum"})"#,
+            r#"(todo:3 :todo/item {:list list:work :state :open :text "Ship it"})"#,
         ]
     );
 
@@ -116,7 +116,7 @@ async fn it_defines_a_concept_and_runs_a_command_through_it() -> Result<()> {
             "(select (?t :todo/item {:text ?x :list list:home :state :open}))"
         )
         .await?,
-        vec![r#"(concept.todo todo:1 item: {:list list:home :state :open :text "Buy milk"})"#],
+        vec![r#"(todo:1 :todo/item {:list list:home :state :open :text "Buy milk"})"#],
         "a row lists its fields by label: a tree keeps no order of them"
     );
 
@@ -154,7 +154,7 @@ async fn it_runs_a_document_whose_uses_stand_above_its_declarations() -> Result<
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    assert_eq!(rows, vec![r#"(xyz.todo todo:1 text: "Buy milk")"#]);
+    assert_eq!(rows, vec![r#"(todo:1 :todo/text "Buy milk")"#]);
 
     // The next document uses the concept, the command and the rule the
     // first one installed.
@@ -168,8 +168,8 @@ async fn it_runs_a_document_whose_uses_stand_above_its_declarations() -> Result<
         )
         .await?,
         vec![
-            r#"(concept.todo todo:1 item: {:list list:home :state :open :text "Buy milk"})"#,
-            r#"(concept.todo todo:2 item: {:list list:home :state :open :text "Call mum"})"#,
+            r#"(todo:1 :todo/item {:list list:home :state :open :text "Buy milk"})"#,
+            r#"(todo:2 :todo/item {:list list:home :state :open :text "Call mum"})"#,
         ]
     );
     Ok(())
@@ -203,14 +203,19 @@ async fn it_makes_an_entity_with_id_in_a_rule() -> Result<()> {
     }
     let todos = report(&mut notebook, "(select (?t :todo/item {:text ?x}))").await?;
     assert_eq!(todos.len(), 1, "{todos:?}");
-    assert!(todos[0].starts_with("(concept.todo id:"), "{todos:?}");
+    assert!(todos[0].starts_with("(id:"), "{todos:?}");
 
     let named = report(
         &mut notebook,
         r#"(select (?t :todo/text ?x) ({:list list:home :text "Buy milk"} entity/from ?t))"#,
     )
     .await?;
-    let entity = |row: &str| row.split_whitespace().nth(1).map(str::to_string);
+    let entity = |row: &str| {
+        row.trim_start_matches('(')
+            .split_whitespace()
+            .next()
+            .map(str::to_string)
+    };
     assert_eq!(named.len(), 1, "{named:?}");
     assert_eq!(entity(&named[0]), entity(&todos[0]), "{named:?}");
     Ok(())
@@ -245,8 +250,8 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
         )
         .await?,
         vec![
-            "(xyz.example.notebook notebook:1 N1: block:a)",
-            "(xyz.example.notebook notebook:1 N2: block:b)",
+            r#"(notebook:1 :notebook/entry* {"N1" block:a})"#,
+            r#"(notebook:1 :notebook/entry* {"N2" block:b})"#,
         ]
     );
     assert_eq!(
@@ -255,7 +260,7 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
             r#"(select (?e :element/method {"update" ?s}))"#
         )
         .await?,
-        vec![r#"(xyz.tonk.element.method element:x update: "return 2")"#]
+        vec![r#"(element:x :element/method {"update" "return 2"})"#]
     );
     // One entry written by its key, as tonk's element writes its
     // methods; and read the same way.
@@ -268,7 +273,7 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
             r#"(select (?e :element/method {"released" ?s}))"#
         )
         .await?,
-        vec![r#"(xyz.tonk.element.method element:x released: "return 3")"#]
+        vec![r#"(element:x :element/method {"released" "return 3"})"#]
     );
     // One entry, by its key.
     assert_eq!(
@@ -277,7 +282,7 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
             r#"(select (notebook:1 :notebook/entry* {"N2" ?x}))"#
         )
         .await?,
-        vec!["(xyz.example.notebook notebook:1 N2: block:b)"]
+        vec![r#"(notebook:1 :notebook/entry* {"N2" block:b})"#]
     );
 
     // A concept reads every entry, its key bound, and a rule writes an
@@ -297,9 +302,9 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (?x :block/placed* {:at ?p}))").await?,
         vec![
-            r#"(concept.block block:a placed: {:at "N1"})"#,
-            r#"(concept.block block:b placed: {:at "N2"})"#,
-            r#"(concept.block block:c placed: {:at "N3"})"#,
+            r#"(block:a :block/placed* {:at "N1"})"#,
+            r#"(block:b :block/placed* {:at "N2"})"#,
+            r#"(block:c :block/placed* {:at "N3"})"#,
         ]
     );
 
@@ -316,8 +321,8 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (?x :block/stray* {:at ?p}))").await?,
         vec![
-            r#"(concept.block block:b stray: {:at "N2"})"#,
-            r#"(concept.block block:c stray: {:at "N3"})"#,
+            r#"(block:b :block/stray* {:at "N2"})"#,
+            r#"(block:c :block/stray* {:at "N3"})"#,
         ]
     );
 
@@ -351,8 +356,8 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
         )
         .await?,
         vec![
-            "(xyz.example.notebook notebook:1 N2: block:b)",
-            "(xyz.example.notebook notebook:1 N3: block:c)",
+            r#"(notebook:1 :notebook/entry* {"N2" block:b})"#,
+            r#"(notebook:1 :notebook/entry* {"N3" block:c})"#,
         ]
     );
     // And in a rule: a placement takes every other entry of its block
@@ -379,8 +384,8 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
         )
         .await?,
         vec![
-            "(xyz.example.notebook notebook:1 N3: block:c)",
-            "(xyz.example.notebook notebook:1 N4: block:b)",
+            r#"(notebook:1 :notebook/entry* {"N3" block:c})"#,
+            r#"(notebook:1 :notebook/entry* {"N4" block:b})"#,
         ]
     );
     Ok(())
@@ -403,7 +408,7 @@ async fn it_keeps_a_text_that_spans_lines() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (?e :el/source ?s))").await?,
         vec![
-            r#"(xyz.el el:1 source: "render() {
+            r#"(el:1 :el/source "render() {
   return `<p class=\"a\">\\n</p>`;
 }")"#
         ]
@@ -517,22 +522,22 @@ async fn it_reads_a_concept_with_a_parameter_left_out() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (?t :todo/item {:text ?x}))").await?,
         vec![
-            r#"(concept.todo todo:1 item: {:state :open :text "Call mom"})"#,
-            r#"(concept.todo todo:2 item: {:state :done :text "Buy milk"})"#,
+            r#"(todo:1 :todo/item {:state :open :text "Call mom"})"#,
+            r#"(todo:2 :todo/item {:state :done :text "Buy milk"})"#,
         ]
     );
     assert_eq!(
         report(&mut notebook, "(select (?t :todo/shown ?x))").await?,
         vec![
-            r#"(concept.todo todo:1 shown: "Call mom")"#,
-            r#"(concept.todo todo:2 shown: "Buy milk")"#,
+            r#"(todo:1 :todo/shown "Call mom")"#,
+            r#"(todo:2 :todo/shown "Buy milk")"#,
         ]
     );
     assert_eq!(
         report(&mut notebook, "(select (?t :todo/said {:text ?x}))").await?,
         vec![
-            r#"(concept.todo todo:1 said: {:text "Call mom"})"#,
-            r#"(concept.todo todo:2 said: {:text "Buy milk"})"#,
+            r#"(todo:1 :todo/said {:text "Call mom"})"#,
+            r#"(todo:2 :todo/said {:text "Buy milk"})"#,
         ]
     );
     Ok(())
@@ -583,11 +588,11 @@ async fn it_compares_with_equality_and_inequality() -> Result<()> {
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (?p :pair/same {:left ?l}))").await?,
-        vec![r#"(concept.pair pair:1 same: {:left "a"})"#]
+        vec![r#"(pair:1 :pair/same {:left "a"})"#]
     );
     assert_eq!(
         report(&mut notebook, "(select (?p :pair/other {:left ?l}))").await?,
-        vec![r#"(concept.pair pair:2 other: {:left "a"})"#]
+        vec![r#"(pair:2 :pair/other {:left "a"})"#]
     );
     let twice = notebook
         .submit(
@@ -632,11 +637,11 @@ async fn it_places_an_entry_between_two_with_dialog_position() -> Result<()> {
     )
     .await?;
     assert_eq!(first.len(), 1, "{first:?}");
+    // `(notebook:1 :notebook/entry* {"N1" block:a})`: the key.
     let key = |row: &str| {
-        row.split_whitespace()
-            .nth(2)
-            .and_then(|key| key.strip_suffix(':'))
-            .map(str::to_string)
+        row.split_once("{\"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(key, _)| key.to_string())
             .unwrap_or_default()
     };
     let a = key(&first[0]);
@@ -660,7 +665,7 @@ async fn it_places_an_entry_between_two_with_dialog_position() -> Result<()> {
     let between = report(&mut notebook, "(select (?x :block/between* {:at ?k}))").await?;
     assert_eq!(between.len(), 1, "{between:?}");
     assert!(
-        between[0].starts_with("(concept.block block:b between: "),
+        between[0].starts_with("(block:b :block/between* "),
         "{between:?}"
     );
     Ok(())
@@ -712,7 +717,12 @@ async fn command_subject<E: dialog_notation::apply::Writer>(
         )
         .await?;
     let tagged = report(&mut notebook, "(select (?t :todo/tag ?g))").await?;
-    let entity = |row: &str| row.split_whitespace().nth(1).map(str::to_string);
+    let entity = |row: &str| {
+        row.trim_start_matches('(')
+            .split_whitespace()
+            .next()
+            .map(str::to_string)
+    };
     assert_eq!(
         entity(&tagged[0]),
         entity(&todos[0]),
@@ -727,14 +737,14 @@ async fn command_subject<E: dialog_notation::apply::Writer>(
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (todo:9 :todo/text ?x))").await?,
-        [r#"(xyz.todo todo:9 text: "second")"#]
+        [r#"(todo:9 :todo/text "second")"#]
     );
     notebook
         .submit(r#"(assert (todo:9 :todo/add! {:list list:home :text "third"}))"#)
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (todo:9 :todo/text ?x))").await?,
-        [r#"(xyz.todo todo:9 text: "third")"#]
+        [r#"(todo:9 :todo/text "third")"#]
     );
     notebook
         .submit(
@@ -745,7 +755,7 @@ async fn command_subject<E: dialog_notation::apply::Writer>(
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (todo:9 :todo/text ?x))").await?,
-        [r#"(xyz.todo todo:9 text: "fourth")"#]
+        [r#"(todo:9 :todo/text "fourth")"#]
     );
     Ok(())
 }
@@ -793,7 +803,7 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
         notebook.submit(written).await?;
         assert_eq!(
             report(&mut notebook, "(select (todo:9 :todo/text ?x))").await?,
-            [format!("(xyz.todo todo:9 text: \"{expected}\")")]
+            [format!("(todo:9 :todo/text \"{expected}\")")]
         );
     }
     notebook
@@ -801,7 +811,7 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (todo:2 :todo/stored ?v))").await?,
-        [r#"(xyz.todo todo:2 add: {:list list:work :text "kept"})"#]
+        [r#"(todo:2 :todo/stored {:list list:work :text "kept"})"#]
     );
     assert!(
         report(&mut notebook, "(select (todo:2 :todo/text ?v))")
@@ -843,7 +853,7 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
         notebook.submit(&written).await?;
         assert_eq!(
             report(&mut notebook, "(select (todo:9 :todo/text ?x))").await?,
-            [format!("(xyz.todo todo:9 text: \"{selector}\")")]
+            [format!("(todo:9 :todo/text \"{selector}\")")]
         );
     }
     notebook
@@ -1029,17 +1039,14 @@ async fn it_refuses_an_unlisted_case_through_an_equality_a_formula_or_a_deductio
     notebook
         .submit("(assert (?t :k/lvl ?l) (?t :k/raw ?r) (?l = :mid))")
         .await?;
-    assert_eq!(
-        report(&mut notebook, lvl).await?,
-        vec!["(xyz.k x:1 lvl: :mid)"]
-    );
+    assert_eq!(report(&mut notebook, lvl).await?, vec!["(x:1 :k/lvl :mid)"]);
     // Tied to a variable read through the listing: taken.
     notebook
         .submit("(deduce (?t :k/d ?l) (?t :k/lvl ?m) (?l = ?m))")
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (?t :k/d ?v))").await?,
-        vec!["(xyz.k x:1 d: :mid)"]
+        vec!["(x:1 :k/d :mid)"]
     );
     // The type mismatch says its article.
     let mistyped = notebook
@@ -1068,10 +1075,7 @@ async fn it_compiles_a_view_to_its_plan() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (rows, diagnostics) = notebook.submit(document).await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    assert_eq!(
-        rows,
-        vec![r#"(app.todo todo:1 row: {:html [:li "Buy milk"]})"#]
-    );
+    assert_eq!(rows, vec![r#"(todo:1 :todo/row {:html [:li "Buy milk"]})"#]);
     let checked = dialog_notation::check(
         &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         document,
@@ -1533,12 +1537,12 @@ async fn it_replaces_a_record_by_retracting_it_and_asserting_it_changed() -> Res
     notebook.submit(&format!("{DROPPABLE} {replace}")).await?;
     notebook.submit("(:todo/finish! {:subject todo:1})").await?;
     let finished = vec![
-        r#"(xyz.todo todo:1 title: "A")"#,
-        r#"(xyz.todo todo:2 title: "B")"#,
-        "(xyz.todo todo:1 state: :done)",
-        "(xyz.todo todo:2 state: :done)",
-        "(xyz.todo todo:1 list: list:1)",
-        "(xyz.todo todo:2 list: list:1)",
+        r#"(todo:1 :todo/title "A")"#,
+        r#"(todo:2 :todo/title "B")"#,
+        "(todo:1 :todo/state :done)",
+        "(todo:2 :todo/state :done)",
+        "(todo:1 :todo/list list:1)",
+        "(todo:2 :todo/list list:1)",
     ];
     assert_eq!(droppable(&mut notebook).await?, finished);
     notebook
@@ -1551,12 +1555,12 @@ async fn it_replaces_a_record_by_retracting_it_and_asserting_it_changed() -> Res
     assert_eq!(
         droppable(&mut notebook).await?,
         vec![
-            r#"(xyz.todo todo:1 title: "C")"#,
-            r#"(xyz.todo todo:2 title: "B")"#,
-            "(xyz.todo todo:1 state: :done)",
-            "(xyz.todo todo:2 state: :done)",
-            "(xyz.todo todo:1 list: list:1)",
-            "(xyz.todo todo:2 list: list:1)",
+            r#"(todo:1 :todo/title "C")"#,
+            r#"(todo:2 :todo/title "B")"#,
+            "(todo:1 :todo/state :done)",
+            "(todo:2 :todo/state :done)",
+            "(todo:1 :todo/list list:1)",
+            "(todo:2 :todo/list list:1)",
         ]
     );
     // A field of many claims tells whether the retract fired: retagging
@@ -1583,13 +1587,13 @@ async fn it_replaces_a_record_by_retracting_it_and_asserting_it_changed() -> Res
         .submit(r#"(:item/retag! {:subject item:1 :from "x" :to "z"})"#)
         .await?;
     let after = vec![
-        r#"(xyz.item item:1 tag: "y")"#.to_string(),
-        r#"(xyz.item item:1 tag: "z")"#.to_string(),
+        r#"(item:1 :item/tag* "y")"#.to_string(),
+        r#"(item:1 :item/tag* "z")"#.to_string(),
     ];
     assert_eq!(report(&mut tagged, tags).await?, after);
     assert_eq!(
         report(&mut tagged, "(select (?t :item/title ?x))").await?,
-        vec![r#"(xyz.item item:1 title: "One")"#]
+        vec![r#"(item:1 :item/title "One")"#]
     );
     tagged
         .submit(r#"(:item/retag! {:subject item:1 :from "y" :to "y"})"#)
@@ -1603,11 +1607,11 @@ async fn it_replaces_a_record_by_retracting_it_and_asserting_it_changed() -> Res
 #[dialog_common::test]
 async fn it_retracts_one_field_through_the_attributes_relation() -> Result<()> {
     let kept = vec![
-        r#"(xyz.todo todo:1 title: "A")"#,
-        r#"(xyz.todo todo:2 title: "B")"#,
-        "(xyz.todo todo:2 state: :done)",
-        "(xyz.todo todo:1 list: list:1)",
-        "(xyz.todo todo:2 list: list:1)",
+        r#"(todo:1 :todo/title "A")"#,
+        r#"(todo:2 :todo/title "B")"#,
+        "(todo:2 :todo/state :done)",
+        "(todo:1 :todo/list list:1)",
+        "(todo:2 :todo/list list:1)",
     ];
     let mut top = Notebook::open().await?;
     top.submit(DROPPABLE).await?;
@@ -1691,8 +1695,8 @@ async fn it_runs_a_concept_written_as_lines() -> Result<()> {
         )
         .await?,
         vec![
-            r#"(concept.todo todo:1 item: {:list list:home :state :open :title "Buy milk"})"#,
-            r#"(concept.todo todo:2 item: {:list list:home :state :open :title "Call mum"})"#,
+            r#"(todo:1 :todo/item {:list list:home :state :open :title "Buy milk"})"#,
+            r#"(todo:2 :todo/item {:list list:home :state :open :title "Call mum"})"#,
         ]
     );
 
@@ -1701,10 +1705,7 @@ async fn it_runs_a_concept_written_as_lines() -> Result<()> {
     notebook.submit("(:todo/complete! {:todo todo:2})").await?;
     assert_eq!(
         report(&mut notebook, "(select (?i :todo/state ?s))").await?,
-        vec![
-            "(xyz.todo todo:1 state: :open)",
-            "(xyz.todo todo:2 state: :done)",
-        ]
+        vec!["(todo:1 :todo/state :open)", "(todo:2 :todo/state :done)",]
     );
     assert_eq!(
         report(
@@ -1712,7 +1713,7 @@ async fn it_runs_a_concept_written_as_lines() -> Result<()> {
             "(select (?i :todo/item {:title ?t :state :open}))"
         )
         .await?,
-        vec![r#"(concept.todo todo:1 item: {:list list:home :state :open :title "Buy milk"})"#]
+        vec![r#"(todo:1 :todo/item {:list list:home :state :open :title "Buy milk"})"#]
     );
 
     // Starred, a write adds a claim, and a read gives every one.
@@ -1725,8 +1726,8 @@ async fn it_runs_a_concept_written_as_lines() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (todo:1 :todo/tag* ?tag))").await?,
         vec![
-            r#"(xyz.todo todo:1 tag: "home")"#,
-            r#"(xyz.todo todo:1 tag: "shop")"#,
+            r#"(todo:1 :todo/tag* "home")"#,
+            r#"(todo:1 :todo/tag* "shop")"#,
         ]
     );
     Ok(())
@@ -2365,7 +2366,7 @@ async fn it_reads_a_concept_a_macro_declares_above_a_concept() -> Result<()> {
             .await?;
         assert_eq!(
             report(&mut notebook, "(select (?t :memo/card {:text ?x}))").await?,
-            vec![r#"(concept.memo memo:1 card: {:text "hello"})"#],
+            vec![r#"(memo:1 :memo/card {:text "hello"})"#],
             "{order:?}"
         );
     }
@@ -2380,7 +2381,7 @@ async fn it_reads_a_concept_a_macro_declares_above_a_concept() -> Result<()> {
         .await?;
     assert_eq!(
         report(&mut selected, "(select (?t :memo/note ?x))").await?,
-        vec![r#"(concept.memo memo:1 note: "hello")"#]
+        vec![r#"(memo:1 :memo/note "hello")"#]
     );
     Ok(())
 }
@@ -2841,7 +2842,7 @@ async fn it_counts_with_a_command_a_rule_reads() -> Result<()> {
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (?c :counter/count ?n))").await?,
-        vec!["(xyz.counter counter:a count: 3)"]
+        vec!["(counter:a :counter/count 3)"]
     );
 
     // A command declared and read by no rule is issued all the same,
@@ -2865,7 +2866,7 @@ async fn it_counts_with_a_command_a_rule_reads() -> Result<()> {
     );
     assert_eq!(
         report(&mut notebook, "(select (?c :counter/count ?n))").await?,
-        vec!["(xyz.counter counter:a count: 3)"]
+        vec!["(counter:a :counter/count 3)"]
     );
     Ok(())
 }
@@ -2948,13 +2949,13 @@ async fn it_reads_and_writes_a_backlink_through_a_concept() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (list:home :list/item* {:todo ?t}))").await?,
         vec![
-            "(concept.list list:home item: {:todo todo:1})",
-            "(concept.list list:home item: {:todo todo:2})",
+            "(list:home :list/item* {:todo todo:1})",
+            "(list:home :list/item* {:todo todo:2})",
         ]
     );
     assert_eq!(
         report(&mut notebook, "(select (?l :list/item* {:todo todo:3}))").await?,
-        vec!["(concept.list list:work item: {:todo todo:3})"]
+        vec!["(list:work :list/item* {:todo todo:3})"]
     );
     Ok(())
 }
@@ -2979,7 +2980,7 @@ async fn it_joins_the_reads_a_concept_holds_and_negates_them_as_one() -> Result<
 
     assert_eq!(
         report(&mut notebook, "(select (?p :person/author* {:name ?n}))").await?,
-        vec![r#"(concept.person person:ada author: {:email "ada@example.com" :name "Ada"})"#],
+        vec![r#"(person:ada :person/author* {:email "ada@example.com" :name "Ada"})"#],
         "the record is read whole"
     );
     assert_eq!(
@@ -2990,7 +2991,7 @@ async fn it_joins_the_reads_a_concept_holds_and_negates_them_as_one() -> Result<
                    (unless (?p :person/author* _)))"
         )
         .await?,
-        vec![r#"(io.person person:bob name: "Bob")"#]
+        vec![r#"(person:bob :person/name* "Bob")"#]
     );
     // What must not hold may stand anywhere among the premises: before
     // the read it excludes from, it is the same rule.
@@ -3002,7 +3003,7 @@ async fn it_joins_the_reads_a_concept_holds_and_negates_them_as_one() -> Result<
                (?p :person/name* ?n))"
         )
         .await?,
-        vec![r#"(io.person person:bob name: "Bob")"#]
+        vec![r#"(person:bob :person/name* "Bob")"#]
     );
     Ok(())
 }
@@ -3037,8 +3038,8 @@ async fn it_derives_a_relation_and_reports_rows_of_several_premises() -> Result<
     assert_eq!(
         report(&mut notebook, "(select (?i :shop/offer {:name ?n}))").await?,
         vec![
-            r#"(concept.shop item:cup offer: {:name "Cup" :price 9})"#,
-            r#"(concept.shop item:tea offer: {:name "Tea" :price 4})"#,
+            r#"(item:cup :shop/offer {:name "Cup" :price 9})"#,
+            r#"(item:tea :shop/offer {:name "Tea" :price 4})"#,
         ]
     );
     assert_eq!(
@@ -3047,7 +3048,7 @@ async fn it_derives_a_relation_and_reports_rows_of_several_premises() -> Result<
             "(select (?a :shop/pair* {:with ?b :total ?t}))"
         )
         .await?,
-        vec!["(concept.shop item:tea pair: {:total 13 :with item:cup})"]
+        vec!["(item:tea :shop/pair* {:total 13 :with item:cup})"]
     );
     Ok(())
 }
@@ -3140,14 +3141,18 @@ async fn it_finds_a_rule_by_what_the_comment_above_it_says() -> Result<()> {
     )
     .await?;
     assert_eq!(said.len(), 2, "{said:?}");
-    assert!(said.iter().all(|row| row.starts_with("(syntax.meta rule:")));
     assert!(
         said.iter()
-            .any(|row| row.ends_with(r#"description: "What costs less than ten.")"#))
+            .all(|row| row.starts_with("(rule:") && row.contains(" :rule/description ")),
+        "{said:?}"
     );
     assert!(
         said.iter()
-            .any(|row| row.ends_with(r#"description: "Restocking sets the count.")"#))
+            .any(|row| row.ends_with(r#":rule/description "What costs less than ten.")"#))
+    );
+    assert!(
+        said.iter()
+            .any(|row| row.ends_with(r#":rule/description "Restocking sets the count.")"#))
     );
     Ok(())
 }
@@ -3212,8 +3217,8 @@ async fn it_asserts_and_retracts_from_two_rules_of_one_head() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (?t :todo/list ?l))").await?,
         vec![
-            "(xyz.todo todo:1 list: list:work)",
-            "(xyz.todo todo:2 list: list:work)"
+            "(todo:1 :todo/list list:work)",
+            "(todo:2 :todo/list list:work)"
         ]
     );
     Ok(())
@@ -3259,7 +3264,7 @@ async fn it_asserts_and_retracts_on_a_command_a_rule_deduces() -> Result<()> {
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (?t :todo/list ?l))").await?,
-        vec!["(xyz.todo todo:1 list: list:work)"]
+        vec!["(todo:1 :todo/list list:work)"]
     );
     assert!(
         report(&mut notebook, "(select (?t :todo/moving* {:to ?to}))")
@@ -3295,9 +3300,9 @@ async fn it_derives_a_relation_from_itself() -> Result<()> {
         )
         .await?,
         vec![
-            "(concept.fam person:ann ancestor: {:descendant person:dee})",
-            "(concept.fam person:bea ancestor: {:descendant person:dee})",
-            "(concept.fam person:cal ancestor: {:descendant person:dee})",
+            "(person:ann :fam/ancestor* {:descendant person:dee})",
+            "(person:bea :fam/ancestor* {:descendant person:dee})",
+            "(person:cal :fam/ancestor* {:descendant person:dee})",
         ]
     );
     Ok(())
@@ -3317,7 +3322,7 @@ async fn it_fires_a_rule_in_the_document_that_installs_it() -> Result<()> {
         ))
         .await?;
     assert!(diagnostics.is_empty());
-    assert_eq!(report, vec!["(xyz.counter counter:a count: 2)"]);
+    assert_eq!(report, vec!["(counter:a :counter/count 2)"]);
     Ok(())
 }
 
@@ -3353,7 +3358,7 @@ async fn it_lets_a_rule_issue_a_command_another_rule_reads() -> Result<()> {
             "(select (?t :todo/item {:text ?x :state :open}))"
         )
         .await?,
-        vec![r#"(concept.todo todo:3 item: {:list list:work :state :open :text "Ship it"})"#]
+        vec![r#"(todo:3 :todo/item {:list list:work :state :open :text "Ship it"})"#]
     );
     // Neither command is on the branch.
     assert!(
@@ -3386,7 +3391,12 @@ async fn it_derives_one_entity_from_the_same_values() -> Result<()> {
 
     let notes = report(&mut notebook, "(select (?n :note/text ?x))").await?;
     assert_eq!(notes.len(), 2, "{notes:?}");
-    assert!(notes.iter().all(|note| note.starts_with("(xyz.note id:")));
+    assert!(
+        notes
+            .iter()
+            .all(|note| note.starts_with("(id:") && note.contains(" :note/text ")),
+        "{notes:?}"
+    );
     Ok(())
 }
 
@@ -3559,16 +3569,16 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (?n :note/about ?about))").await?,
         vec![
-            r#"(xyz.note note:1 about: {:author "Ada" :pinned true :tags ["math" "engines"]})"#,
-            r#"(xyz.note note:2 about: {:author "Grace"})"#,
+            r#"(note:1 :note/about {:author "Ada" :pinned true :tags ["math" "engines"]})"#,
+            r#"(note:2 :note/about {:author "Grace"})"#,
         ]
     );
     // Taken apart. A struct that is read is open: it is any record that
     // holds what it says, so both notes have an author, and the row
     // says the whole record that was there.
     let both = vec![
-        r#"(xyz.note note:1 about: {:author "Ada" :pinned true :tags ["math" "engines"]})"#,
-        r#"(xyz.note note:2 about: {:author "Grace"})"#,
+        r#"(note:1 :note/about {:author "Ada" :pinned true :tags ["math" "engines"]})"#,
+        r#"(note:2 :note/about {:author "Grace"})"#,
     ];
     assert_eq!(
         report(&mut notebook, "(select (?n :note/about {:author ?who}))").await?,
@@ -3598,7 +3608,7 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
             r#"(select (?n :note/about {:author ?who :tags [?first ?second] :pinned true}))"#
         )
         .await?,
-        vec![r#"(xyz.note note:1 about: {:author "Ada" :pinned true :tags ["math" "engines"]})"#]
+        vec![r#"(note:1 :note/about {:author "Ada" :pinned true :tags ["math" "engines"]})"#]
     );
     // With a rest it is a map of at least its entries, and the rest is
     // the others, as a struct: both notes have an author.
@@ -3609,8 +3619,8 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
         )
         .await?,
         vec![
-            r#"(xyz.note note:1 about: {:author "Ada" :pinned true :tags ["math" "engines"]})"#,
-            r#"(xyz.note note:2 about: {:author "Grace"})"#,
+            r#"(note:1 :note/about {:author "Ada" :pinned true :tags ["math" "engines"]})"#,
+            r#"(note:2 :note/about {:author "Grace"})"#,
         ]
     );
     // A blank takes what is there and binds nothing; the row still says
@@ -3621,7 +3631,7 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
             "(select (?n :note/about {:author _ :tags [?first _] :pinned _}))"
         )
         .await?,
-        vec![r#"(xyz.note note:1 about: {:author "Ada" :pinned true :tags ["math" "engines"]})"#]
+        vec![r#"(note:1 :note/about {:author "Ada" :pinned true :tags ["math" "engines"]})"#]
     );
     // A struct of constants is read in whatever order it is written
     // in.
@@ -3648,7 +3658,7 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
                (?p :person/name ?who))",
         )
         .await?,
-        vec![r#"(xyz.person person:ada name: "Ada")"#]
+        vec![r#"(person:ada :person/name "Ada")"#]
     );
 
     // A concept that holds a struct is kept on the branch like any
@@ -3660,8 +3670,8 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (?n :note/by* {:author ?who}))").await?,
         vec![
-            r#"(concept.note note:1 by: {:author "Ada"})"#,
-            r#"(concept.note note:2 by: {:author "Grace"})"#,
+            r#"(note:1 :note/by* {:author "Ada"})"#,
+            r#"(note:2 :note/by* {:author "Grace"})"#,
         ]
     );
     // A query of several premises reads through the kept rule.
@@ -3676,8 +3686,8 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
         )
         .await?,
         vec![
-            r#"(xyz.person person:ada name: "Ada")"#,
-            r#"(xyz.person person:grace name: "Grace")"#,
+            r#"(person:ada :person/name "Ada")"#,
+            r#"(person:grace :person/name "Grace")"#,
         ]
     );
 
@@ -3695,8 +3705,8 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (?n :signed/by ?who))").await?,
         vec![
-            r#"(xyz.signed note:1 by: "Ada")"#,
-            r#"(xyz.signed note:2 by: "Grace")"#,
+            r#"(note:1 :signed/by "Ada")"#,
+            r#"(note:2 :signed/by "Grace")"#,
         ]
     );
     notebook
@@ -3705,9 +3715,9 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (?n :signed/by ?who))").await?,
         vec![
-            r#"(xyz.signed note:1 by: "Ada")"#,
-            r#"(xyz.signed note:2 by: "Grace")"#,
-            r#"(xyz.signed note:3 by: "Hedy")"#,
+            r#"(note:1 :signed/by "Ada")"#,
+            r#"(note:2 :signed/by "Grace")"#,
+            r#"(note:3 :signed/by "Hedy")"#,
         ]
     );
     Ok(())
@@ -3903,11 +3913,11 @@ async fn it_finds_a_kept_form_by_a_pattern_over_its_tree() -> Result<()> {
     applies.sort();
     let mut expected = vec![
         format!(
-            "(syntax.form {} is: {{:operand {{:items [{{:name \"t\" :type :variable}}] :terms {{}} :type :parameters}} :operator {{:name /todo :type :reference}} :type :application}})",
+            "({} :form/is {{:operand {{:items [{{:name \"t\" :type :variable}}] :terms {{}} :type :parameters}} :operator {{:name /todo :type :reference}} :type :application}})",
             entities[0]
         ),
         format!(
-            "(syntax.form {} is: {{:operand {{:items [{{:name \"t\" :type :variable}}] :terms {{:state {{:type :constant :value :open}}}} :type :parameters}} :operator {{:name /todo :type :reference}} :type :application}})",
+            "({} :form/is {{:operand {{:items [{{:name \"t\" :type :variable}}] :terms {{:state {{:type :constant :value :open}}}} :type :parameters}} :operator {{:name /todo :type :reference}} :type :application}})",
             entities[1]
         ),
     ];
@@ -3992,9 +4002,9 @@ async fn it_keeps_a_list_and_takes_it_apart_by_its_first_items() -> Result<()> {
                (assert (note:4 :note/about {:tags ["math" {:by "Ada"}]}))"#,
         )
         .await?;
-    let one = r#"(xyz.note note:1 tags: ["math" "engines" "looms"])"#;
-    let two = r#"(xyz.note note:2 tags: ["math"])"#;
-    let three = r#"(xyz.note note:3 tags: ["math" "engines"])"#;
+    let one = r#"(note:1 :note/tags ["math" "engines" "looms"])"#;
+    let two = r#"(note:2 :note/tags ["math"])"#;
+    let three = r#"(note:3 :note/tags ["math" "engines"])"#;
     let sorted = |mut rows: Vec<String>| {
         rows.sort();
         rows
@@ -4051,7 +4061,7 @@ async fn it_keeps_a_list_and_takes_it_apart_by_its_first_items() -> Result<()> {
             "(select (?n :note/about {:tags [_ {:by ?who}]}))"
         )
         .await?,
-        vec![r#"(xyz.note note:4 about: {:tags ["math" {:by "Ada"}]})"#]
+        vec![r#"(note:4 :note/about {:tags ["math" {:by "Ada"}]})"#]
     );
     // A list may start with anything, a label too.
     notebook
@@ -4059,7 +4069,7 @@ async fn it_keeps_a_list_and_takes_it_apart_by_its_first_items() -> Result<()> {
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (?n :note/tags [:open ...]))").await?,
-        vec!["(xyz.note note:5 tags: [:open :done])"]
+        vec!["(note:5 :note/tags [:open :done])"]
     );
     // A `( )` where a value stands, not quoted, is refused, with what to
     // write.
@@ -4112,9 +4122,7 @@ async fn it_reads_a_quoted_form_as_the_form_as_data() -> Result<()> {
     );
     // A form is no list, and a list is no form.
     let numbers = |rows: Vec<String>| -> Vec<bool> {
-        rows.iter()
-            .map(|row| row.starts_with("(xyz.note note:2"))
-            .collect()
+        rows.iter().map(|row| row.starts_with("(note:2 ")).collect()
     };
     assert_eq!(
         numbers(report(&mut notebook, "(select (?n :note/form '(1 2 3)))").await?),
@@ -4122,7 +4130,7 @@ async fn it_reads_a_quoted_form_as_the_form_as_data() -> Result<()> {
     );
     assert_eq!(
         report(&mut notebook, "(select (?n :note/form [1 2 3]))").await?,
-        vec!["(xyz.note note:3 form: [1 2 3])"]
+        vec!["(note:3 :note/form [1 2 3])"]
     );
     // A quote of two forms is refused.
     let two = notebook
@@ -4190,7 +4198,7 @@ async fn it_holds_a_symbol_with_no_domain_as_a_value_and_not_as_an_attribute() -
              (select (?f :form/read {:head ?h :var ?v :op ?o}))"
         )
         .await?,
-        vec!["(concept.form form:1 read: {:head /todo :op /+ :var /?x})"]
+        vec!["(form:1 :form/read {:head /todo :op /+ :var /?x})"]
     );
 
     let claim = notebook
@@ -4298,7 +4306,7 @@ async fn it_runs_the_table_on_a_branch() -> Result<()> {
     let after = report(&mut notebook, cells).await?;
     assert_eq!(after.len(), 14, "{after:#?}");
     assert!(after.contains(
-        &r#"(concept.table id:table/book/s1!B2 cell: {:at "B2" :content "5" :sheet id:table/book/sheet1})"#
+        &r#"(id:table/book/s1!B2 :table/cell {:at "B2" :content "5" :sheet id:table/book/sheet1})"#
             .to_string()
     ));
     assert!(!after.iter().any(|row| row.contains("s1!C4")), "{after:#?}");
@@ -4311,7 +4319,7 @@ async fn it_runs_the_table_on_a_branch() -> Result<()> {
     );
     assert_eq!(
         report(&mut notebook, "(select (id:table/book/s1!C4 :cell/at ?at))").await?,
-        vec![r#"(xyz.tonk.table.cell id:table/book/s1!C4 at: "C4")"#]
+        vec![r#"(id:table/book/s1!C4 :cell/at "C4")"#]
     );
 
     notebook
@@ -4324,7 +4332,12 @@ async fn it_runs_the_table_on_a_branch() -> Result<()> {
         r#"(select (?s :table/sheet {:table id:table/book :name "Sheet2" :order "n"}))"#,
     )
     .await?;
-    let entity = |row: &str| row.split_whitespace().nth(1).map(str::to_string);
+    let entity = |row: &str| {
+        row.trim_start_matches('(')
+            .split_whitespace()
+            .next()
+            .map(str::to_string)
+    };
     let sheet = entity(&made[0]).expect("a sheet");
     notebook
         .submit(&format!(
@@ -4338,8 +4351,8 @@ async fn it_runs_the_table_on_a_branch() -> Result<()> {
         )
         .await?,
         vec![
-            format!(r#"(concept.table {sheet} sheet: {{:name "Costs" :order "n" :table id:table/book}})"#),
-            r#"(concept.table id:table/book/sheet1 sheet: {:name "Sheet1" :order "m" :table id:table/book})"#
+            format!(r#"({sheet} :table/sheet {{:name "Costs" :order "n" :table id:table/book}})"#),
+            r#"(id:table/book/sheet1 :table/sheet {:name "Sheet1" :order "m" :table id:table/book})"#
                 .to_string(),
         ]
     );
@@ -4359,7 +4372,7 @@ async fn it_runs_the_table_on_a_branch() -> Result<()> {
     assert_eq!(
         report(&mut notebook, columns).await?,
         vec![format!(
-            r#"(concept.table {column} column: {{:at "B" :sheet id:table/book/sheet1 :width "120"}})"#
+            r#"({column} :table/column {{:at "B" :sheet id:table/book/sheet1 :width "120"}})"#
         )]
     );
     Ok(())
@@ -4397,7 +4410,12 @@ async fn it_names_one_entity_of_a_number_read_and_written() -> Result<()> {
         "(select (?t :todo/n ?n) ({:list list:home :n 1} entity/from ?t))",
     )
     .await?;
-    let entity = |row: &str| row.split_whitespace().nth(1).map(str::to_string);
+    let entity = |row: &str| {
+        row.trim_start_matches('(')
+            .split_whitespace()
+            .next()
+            .map(str::to_string)
+    };
     assert_eq!(named.len(), 1, "{made:?} {named:?}");
     assert_eq!(entity(&named[0]), entity(&made[0]), "{made:?} {named:?}");
 
@@ -4442,10 +4460,10 @@ async fn it_reports_a_formula_in_the_head_of_each_rows_own_values() -> Result<()
     assert_eq!(
         rows,
         [
-            "(concept.tour todo:milk morning: {:total 3 :with todo:seeds})",
-            "(concept.tour todo:milk morning: {:total 4 :with todo:deck})",
-            "(concept.tour todo:mum morning: {:total 3 :with todo:seeds})",
-            "(concept.tour todo:mum morning: {:total 4 :with todo:deck})",
+            "(todo:milk :tour/morning* {:total 3 :with todo:seeds})",
+            "(todo:milk :tour/morning* {:total 4 :with todo:deck})",
+            "(todo:mum :tour/morning* {:total 3 :with todo:seeds})",
+            "(todo:mum :tour/morning* {:total 4 :with todo:deck})",
         ]
     );
     Ok(())
@@ -4487,7 +4505,7 @@ async fn it_runs_the_notebooks_commands() -> Result<()> {
         )
         .await?,
         [format!(
-            r#"(concept.notebook {scratch}/2 block: {{:notebook {scratch} :source "edited"}})"#
+            r#"({scratch}/2 :notebook/block {{:notebook {scratch} :source "edited"}})"#
         )]
     );
 
@@ -4498,7 +4516,7 @@ async fn it_runs_the_notebooks_commands() -> Result<()> {
         .await?;
     let moved = report(&mut notebook, &keys(&format!("{scratch}/3"))).await?;
     assert_eq!(moved.len(), 1, "{moved:?}");
-    assert!(moved[0].contains(" N7: "), "{moved:?}");
+    assert!(moved[0].contains(r#"{"N7" "#), "{moved:?}");
 
     notebook
         .submit(&format!(
@@ -4507,7 +4525,7 @@ async fn it_runs_the_notebooks_commands() -> Result<()> {
         .await?;
     let placed = report(&mut notebook, &keys(&format!("{scratch}/3"))).await?;
     assert_eq!(placed.len(), 1, "{placed:?}");
-    assert!(placed[0].contains(" N8: "), "{placed:?}");
+    assert!(placed[0].contains(r#"{"N8" "#), "{placed:?}");
 
     notebook
         .submit(&format!(
@@ -4540,8 +4558,9 @@ async fn it_runs_the_notebooks_commands() -> Result<()> {
     .await?;
     assert_eq!(made.len(), 1, "{made:?}");
     let block = made[0]
+        .trim_start_matches('(')
         .split_whitespace()
-        .nth(1)
+        .next()
         .ok_or_else(|| anyhow::anyhow!("a block"))?
         .to_string();
     assert_eq!(
@@ -4887,18 +4906,15 @@ async fn it_runs_a_document_at_the_limits_of_a_name() -> Result<()> {
                (assert (t:1 :t/name "kept"))"#
         ))
         .await?;
-    // The claim is read and said as the attribute's domain.
-    let kept = format!(
-        r#"({} t:1 name: "kept")"#,
-        attribute.split_once('/').unwrap().0
-    );
+    // The claim is read and said as the fact of its relation.
+    let kept = r#"(t:1 :t/name "kept")"#.to_string();
     assert_eq!(
         report(&mut notebook, "(select (?x :t/name ?n))").await?,
         vec![kept]
     );
     assert_eq!(
         report(&mut notebook, "(select (?x :t/card {:name ?n}))").await?,
-        vec![r#"(concept.t t:1 card: {:name "kept"})"#]
+        vec![r#"(t:1 :t/card {:name "kept"})"#]
     );
     Ok(())
 }
@@ -5379,15 +5395,12 @@ async fn it_refuses_a_rule_written_by_hand_that_is_no_rule() -> Result<()> {
     );
     assert_eq!(
         report(&mut notebook, "(select (?t :p/card {:n ?n}))").await?,
-        vec![
-            r#"(concept.p x:1 card: {:n "a"})"#,
-            r#"(concept.p x:2 card: {:n "b"})"#
-        ],
+        vec![r#"(x:1 :p/card {:n "a"})"#, r#"(x:2 :p/card {:n "b"})"#],
         "nor the write beside it"
     );
     assert_eq!(
         report(&mut notebook, "(select (?t :p/n ?n))").await?,
-        vec![r#"(xyz.p x:1 n: "a")"#, r#"(xyz.p x:2 n: "b")"#]
+        vec![r#"(x:1 :p/n "a")"#, r#"(x:2 :p/n "b")"#]
     );
     Ok(())
 }
@@ -5504,17 +5517,14 @@ async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
         notebook.submit("(:k/bump! {:subject x:1})").await?;
         assert_eq!(
             report(&mut notebook, lvl).await?,
-            vec!["(xyz.k x:1 lvl: :low)"],
+            vec!["(x:1 :k/lvl :low)"],
             "{text}"
         );
     }
     let mut notebook = Notebook::open().await?;
     notebook.submit(claims).await?;
     notebook.submit("(assert (x:1 :k/lvl :mid))").await?;
-    assert_eq!(
-        report(&mut notebook, lvl).await?,
-        vec!["(xyz.k x:1 lvl: :mid)"]
-    );
+    assert_eq!(report(&mut notebook, lvl).await?, vec!["(x:1 :k/lvl :mid)"]);
     // Through a variable read as an entity: refused at the check.
     let passed = notebook
         .submit("(assert (?t :k/lvl ?l) (_ :k/pass! {:subject ?t :to ?l}))")
@@ -5545,7 +5555,7 @@ async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
         .await?;
     assert_eq!(
         report(&mut notebook, lvl).await?,
-        vec!["(xyz.k x:1 lvl: :mid)"],
+        vec!["(x:1 :k/lvl :mid)"],
         "no rule was installed"
     );
     // Through a variable read through the listing: taken.
@@ -5557,7 +5567,7 @@ async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
         .await?;
     assert_eq!(
         report(&mut notebook, lvl).await?,
-        vec!["(xyz.k x:1 lvl: :high)"]
+        vec!["(x:1 :k/lvl :high)"]
     );
     // `:huge` stored past the notation, as a peer or an older release
     // would have, is read, and taken back.
@@ -5582,7 +5592,7 @@ async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
         .await?;
     assert_eq!(
         report(&mut notebook, lvl).await?,
-        vec!["(xyz.k x:1 lvl: :huge)"]
+        vec!["(x:1 :k/lvl :huge)"]
     );
     notebook.submit("(retract (x:1 :k/lvl :huge))").await?;
     assert_eq!(report(&mut notebook, lvl).await?, Vec::<String>::new());
@@ -5689,15 +5699,15 @@ async fn it_pins_what_max_answers_over_values_of_several_types_today() -> Result
         (
             "(concept (?t :c/top {:v (max ?v)}) (?t :c/v* ?v))
              (select (?t :c/top {:v ?v}))",
-            "(concept.c c:1 top: {:v 3})",
+            "(c:1 :c/top {:v 3})",
         ),
-        ("(select (?t :c/v* (max ?v)))", "(xyz.c c:1 v: 3)"),
+        ("(select (?t :c/v* (max ?v)))", "(c:1 :c/v* 3)"),
         (
             "(concept (?t :d/top {:v (max ?v)}) (?t :d/v* ?v))
              (select (?t :d/top {:v ?v}))",
-            r#"(concept.d d:1 top: {:v "a"})"#,
+            r#"(d:1 :d/top {:v "a"})"#,
         ),
-        ("(select (?t :d/v* (max ?v)))", r#"(xyz.d d:1 v: "a")"#),
+        ("(select (?t :d/v* (max ?v)))", r#"(d:1 :d/v* "a")"#),
     ] {
         assert_eq!(report(&mut notebook, text).await?, vec![answers], "{text}");
     }

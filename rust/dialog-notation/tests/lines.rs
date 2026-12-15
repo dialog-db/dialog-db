@@ -32,7 +32,7 @@ async fn it_writes_a_domain_through_a_line_in_every_write() -> Result<()> {
         )
         .await?;
     let read = "(select (?x :n/v ?v))";
-    assert_eq!(report(&mut notebook, read).await?, vec!["(xyz.n x:1 v: 4)"]);
+    assert_eq!(report(&mut notebook, read).await?, vec!["(x:1 :n/v 4)"]);
     notebook
         .submit(
             "(assert (?x :n/w ?v) (?x :n/v ?v))
@@ -41,7 +41,7 @@ async fn it_writes_a_domain_through_a_line_in_every_write() -> Result<()> {
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (?x :n/w ?v))").await?,
-        vec!["(xyz.n x:1 w: 6)"]
+        vec!["(x:1 :n/w 6)"]
     );
     Ok(())
 }
@@ -105,7 +105,7 @@ async fn it_derives_a_domain_through_a_line() -> Result<()> {
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (?t :out/v ?v))").await?,
-        vec!["(xyz.out x:1 v: 3)"]
+        vec!["(x:1 :out/v 3)"]
     );
     Ok(())
 }
@@ -202,11 +202,11 @@ async fn it_elects_a_derived_attributes_value_as_a_line_does() -> Result<()> {
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (?l :list/size* (max ?n)))").await?,
-        vec!["(xyz.list list:home size: 7)"]
+        vec!["(list:home :list/size* 7)"]
     );
     assert_eq!(
         report(&mut notebook, "(select (?l :list/size* (min ?n)))").await?,
-        vec!["(xyz.list list:home size: 3)"]
+        vec!["(list:home :list/size* 3)"]
     );
     Ok(())
 }
@@ -347,8 +347,8 @@ async fn it_lists_a_derived_attributes_cases_as_a_line_does() -> Result<()> {
     assert_eq!(
         every,
         vec![
-            "(xyz.list list:home state: :done)",
-            "(xyz.list list:home state: :open)"
+            "(list:home :list/state* :done)",
+            "(list:home :list/state* :open)"
         ]
     );
     Ok(())

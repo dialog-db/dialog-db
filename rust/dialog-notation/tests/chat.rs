@@ -238,10 +238,10 @@ async fn it_answers_the_chat_page_as_the_fold_of_its_subscription() -> Result<()
     assert_eq!(
         page,
         concat!(
-            r##"(xyz.chat page:1 ui: {:html [:div {:class "chat-page"} "##,
+            r##"(page:1 :chat/ui {:html [:div {:class "chat-page"} "##,
             r##"[:ul {:class "chat-channels"} "##,
-            r##"[:li {:class "chat-channel"} [:a {:onclick (:chat/open channel: channel:general page: page:1)} "#" "general"] [:span {:class "chat-count"} 2]] "##,
-            r##"[:li {:class "chat-channel"} [:a {:onclick (:chat/open channel: channel:random page: page:1)} "#" "random"] [:span {:class "chat-count"} 0]]] "##,
+            r##"[:li {:class "chat-channel"} [:a {:onclick (:chat/open {:channel channel:general :page page:1})} "#" "general"] [:span {:class "chat-count"} 2]] "##,
+            r##"[:li {:class "chat-channel"} [:a {:onclick (:chat/open {:channel channel:random :page page:1})} "#" "random"] [:span {:class "chat-count"} 0]]] "##,
             r##"[:section {:class "chat-channel-view"} [:h2 "#" "general"] "##,
             r##"[:ol {:class "chat-log" :style "height: 1000px; overflow-y: auto;"} "##,
             r##"[:li {:class "chat-line" :style "height: 20px;"} [:span {:class "chat-author"} "ada"] [:span {:class "chat-text"} "hello"]] "##,
@@ -279,7 +279,7 @@ async fn it_answers_a_pages_messages_in_the_order_of_the_log() -> Result<()> {
         .await?;
     assert_eq!(
         rows(&mut notebook, "(select (?c :chat/channel ?r))").await?,
-        [r#"(xyz.chat channel:general channel: {:head 3 :last "c" :name "general"})"#]
+        [r#"(channel:general :chat/channel {:head 3 :last "c" :name "general"})"#]
     );
     let line = |key: &str, author: &str, text: &str| {
         format!(
@@ -288,7 +288,7 @@ async fn it_answers_a_pages_messages_in_the_order_of_the_log() -> Result<()> {
     };
     let transcript = |lines: &[String]| {
         vec![format!(
-            r##"(xyz.chat page:1 transcript: {{:html [:section {{:class "chat-channel-view"}} [:h2 "#" "general"] [:ol {{:class "chat-log"}} {}]]}})"##,
+            r##"(page:1 :chat/transcript {{:html [:section {{:class "chat-channel-view"}} [:h2 "#" "general"] [:ol {{:class "chat-log"}} {}]]}})"##,
             lines.join(" ")
         )]
     };
@@ -299,8 +299,8 @@ async fn it_answers_a_pages_messages_in_the_order_of_the_log() -> Result<()> {
     assert_eq!(
         rows(&mut notebook, "(select (?p :chat/visible* ?v))").await?,
         [
-            r#"(concept.chat page:1 visible: {:author "ada" :key "b" :text "zebra"})"#,
-            r#"(concept.chat page:1 visible: {:author "cy" :key "c" :text "mango"})"#,
+            r#"(page:1 :chat/visible* {:author "ada" :key "b" :text "zebra"})"#,
+            r#"(page:1 :chat/visible* {:author "cy" :key "c" :text "mango"})"#,
         ]
     );
     notebook
@@ -329,7 +329,7 @@ async fn it_creates_a_channel_once() -> Result<()> {
     );
     assert_eq!(
         before.0,
-        [r#"(xyz.chat channel:general channel: {:head 0 :last "a" :name "general"})"#]
+        [r#"(channel:general :chat/channel {:head 0 :last "a" :name "general"})"#]
     );
     assert_eq!(before.1.len(), 1, "{before:?}");
     assert!(
@@ -465,7 +465,7 @@ async fn sends_into_the_primary_through_a_stack<E: Writer>(
     );
     assert_eq!(
         answers(&mut analyzer, branch, operator, &primary("chat/channel")).await?,
-        [r#"(xyz.chat channel:general channel: {:head 1 :last "b" :name "general"})"#]
+        [r#"(channel:general :chat/channel {:head 1 :last "b" :name "general"})"#]
     );
     assert_eq!(
         held(
@@ -594,7 +594,7 @@ async fn it_draws_a_channel_item_and_opens_the_channel_through_its_handler() -> 
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(
         rows(&mut notebook, "(select (?p :page/channel ?c))").await?,
-        ["(xyz.chat.page page:1 channel: channel:random)"]
+        ["(page:1 :page/channel channel:random)"]
     );
     Ok(())
 }
@@ -668,7 +668,7 @@ async fn it_sends_a_command_whose_member_is_named_as_a_type_word() -> Result<()>
     notebook.submit(r#"(:chat/say {:text "ada"})"#).await?;
     assert_eq!(
         rows(&mut notebook, "(select (?p :person/name ?n))").await?,
-        [r#"(xyz.chat.person person:ada name: "ada")"#]
+        [r#"(person:ada :person/name "ada")"#]
     );
     Ok(())
 }
@@ -854,7 +854,7 @@ async fn it_reads_a_concept_whose_member_a_comparison_bounds() -> Result<()> {
     );
     assert_eq!(
         rows(&mut notebook, "(select (?c :chat/after* ?e))").await?,
-        [r#"(concept.chat channel:general after: {:key "b" :text "hello"})"#]
+        [r#"(channel:general :chat/after* {:key "b" :text "hello"})"#]
     );
     Ok(())
 }
@@ -1052,10 +1052,7 @@ async fn it_computes_from_what_a_concept_it_reads_binds() -> Result<()> {
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(
         rows(&mut notebook, "(select (?s :seat/next ?r))").await?,
-        [
-            "(concept.seat seat:1 next: {:n 2})",
-            "(concept.seat seat:2 next: {:n 42})"
-        ]
+        ["(seat:1 :seat/next {:n 2})", "(seat:2 :seat/next {:n 42})"]
     );
     Ok(())
 }

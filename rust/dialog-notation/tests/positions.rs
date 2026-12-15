@@ -87,7 +87,7 @@ async fn notebook() -> Result<Notebook> {
 }
 
 /// The entries of `notebook`, as `(key, block)`, in key order: each row
-/// a select answers is the notebook with an entry, `key: block`.
+/// a select answers is the notebook with an entry, `{"key" block}`.
 async fn entries(notebook: &mut Notebook, of: &str) -> Result<Vec<(String, String)>> {
     let rows = notebook
         .submit(&format!("(select ({of} :notebook/at* {{?k ?b}}))"))
@@ -99,8 +99,18 @@ async fn entries(notebook: &mut Notebook, of: &str) -> Result<Vec<(String, Strin
             let operand = tree
                 .operand()
                 .ok_or_else(|| anyhow::anyhow!("an entry: {row}"))?;
-            for (key, block) in &operand.terms {
-                entries.push((key.clone(), block.to_string()));
+            // `(nb:1 :notebook/at* {"N1" block:a})`, the fact read back.
+            let Some(dialog_notation::Syntax::Map(pairs)) = operand.items.get(1) else {
+                anyhow::bail!("an entry: {row}");
+            };
+            for (key, block) in pairs {
+                let key = match key {
+                    dialog_notation::Syntax::Constant(dialog_corpus::Value::String(key)) => {
+                        key.clone()
+                    }
+                    other => other.to_string(),
+                };
+                entries.push((key, block.to_string()));
             }
         }
     }

@@ -314,13 +314,13 @@ async fn it_threads_a_key_through_a_concept() -> Result<()> {
             r#"(select (nb:1 :nb/card* {:key "N1" :block ?b}))"#
         )
         .await?,
-        vec![r#"(concept.nb nb:1 card: {:block block:a :key "N1"})"#]
+        vec![r#"(nb:1 :nb/card* {:block block:a :key "N1"})"#]
     );
     assert_eq!(
         report(&mut notebook, "(select (nb:1 :nb/card* ?c))").await?,
         vec![
-            r#"(concept.nb nb:1 card: {:block block:a :key "N1"})"#,
-            r#"(concept.nb nb:1 card: {:block block:b :key "N2"})"#,
+            r#"(nb:1 :nb/card* {:block block:a :key "N1"})"#,
+            r#"(nb:1 :nb/card* {:block block:b :key "N2"})"#,
         ]
     );
     Ok(())
@@ -364,8 +364,8 @@ async fn it_spreads_entries_in_the_order_of_their_keys() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (?n :nb/outline ?o))").await?,
         vec![
-            r#"(concept.nb nb:1 outline: {:title "Field notes" :blocks [{:key "N1" :block block:a} {:key "N2" :block block:b}]})"#,
-            r#"(concept.nb nb:2 outline: {:title "Untitled" :blocks []})"#,
+            r#"(nb:1 :nb/outline {:title "Field notes" :blocks [{:key "N1" :block block:a} {:key "N2" :block block:b}]})"#,
+            r#"(nb:2 :nb/outline {:title "Untitled" :blocks []})"#,
         ]
     );
     Ok(())

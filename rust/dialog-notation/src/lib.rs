@@ -188,8 +188,8 @@
 //! assert_eq!(
 //!     answers,
 //!     [
-//!         r#"(xyz.list list:a titles: {:all #{"other" "same"} :n 2})"#,
-//!         "(xyz.list list:a size: {:items 3})",
+//!         r#"(list:a :list/titles {:all #{"other" "same"} :n 2})"#,
+//!         "(list:a :list/size {:items 3})",
 //!     ]
 //! );
 //! # Ok(())

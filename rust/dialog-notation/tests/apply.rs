@@ -199,7 +199,7 @@ async fn it_lands_what_a_command_makes_at_commit() -> Result<()> {
     );
     assert_eq!(
         document.answers("(select (?t :k/lvl ?l))").await?,
-        vec![r#"(xyz.k x:1 lvl: "high")"#]
+        vec![r#"(x:1 :k/lvl "high")"#]
     );
     Ok(())
 }
@@ -218,10 +218,7 @@ async fn it_answers_a_select_from_what_the_whole_document_left() -> Result<()> {
         .await?;
     let mut answers = rows(applied)?;
     answers.sort();
-    assert_eq!(
-        answers,
-        vec![r#"(xyz.k x:1 lvl: "a")"#, r#"(xyz.k x:2 lvl: "b")"#]
-    );
+    assert_eq!(answers, vec![r#"(x:1 :k/lvl "a")"#, r#"(x:2 :k/lvl "b")"#]);
     Ok(())
 }
 
@@ -270,7 +267,7 @@ async fn it_runs_a_write_written_again_in_its_place() -> Result<()> {
     let assert = "(assert (x:1 :n/v 1))";
     let retract = "(retract (x:1 :n/v 1))";
     let select = "(select (x:1 :n/v ?v))";
-    let held = vec!["(xyz.n x:1 v: 1)".to_string()];
+    let held = vec!["(x:1 :n/v 1)".to_string()];
     let none = Vec::<String>::new();
 
     let checked = check(
@@ -421,7 +418,7 @@ async fn it_stages_nothing_of_a_refused_document_and_what_check_forms_kept() -> 
     document.branch.refresh(&document.operator).await?;
     assert_eq!(
         document.answers("(select (?t :k/lvl ?l))").await?,
-        vec![r#"(xyz.k x:1 lvl: "a")"#]
+        vec![r#"(x:1 :k/lvl "a")"#]
     );
     Ok(())
 }
@@ -498,7 +495,7 @@ async fn it_answers_each_form_apart_so_one_failing_hides_no_other() -> Result<()
     };
     assert_eq!(
         rows.iter().map(ToString::to_string).collect::<Vec<_>>(),
-        vec![r#"(xyz.k x:1 lvl: "a")"#]
+        vec![r#"(x:1 :k/lvl "a")"#]
     );
     Ok(())
 }

@@ -61,7 +61,7 @@ async fn it_draws_the_list_under_the_page_policy() -> Result<()> {
     assert_eq!(
         ui,
         [
-            r#"(app.todo list:1 list-page: {:html [:ol {:title "Errands"} [:li "Buy milk"] [:li "Ship it"]]})"#
+            r#"(list:1 :todo/list-page {:html [:ol {:title "Errands"} [:li "Buy milk"] [:li "Ship it"]]})"#
         ]
     );
     Ok(())

@@ -365,12 +365,16 @@ fn shown_items(html: &str) -> Vec<(String, String)> {
 /// select of the claims, which no shape, level or mount takes part in:
 /// a derivation of the card's rows independent of its subscription.
 async fn asked_items(notebook: &mut Notebook) -> Result<Vec<(String, String)>> {
+    // `(todo:1 :todo/title "Milk")`, the fact read back.
     let value = |row: &str, field: &str| -> Option<(String, String)> {
-        let at = row.find(&format!("{field}: "))?;
-        let entity = row.split_whitespace().nth(1)?.to_string();
-        let value = row[at + field.len() + 2..]
-            .trim_end_matches(')')
+        let marker = format!(" :todo/{field} ");
+        let at = row.find(&marker)?;
+        let entity = row
+            .trim_start_matches('(')
+            .split_whitespace()
+            .next()?
             .to_string();
+        let value = row[at + marker.len()..].trim_end_matches(')').to_string();
         Some((entity, value))
     };
     let (titles, _) = notebook
@@ -909,7 +913,7 @@ async fn it_shows_a_count_in_a_view() -> Result<()> {
         .await?;
     assert_eq!(
         answers,
-        [r#"(app.list list:home summary: {:html [:article [:h2 "Home"] [:p 0 " open"]]})"#]
+        [r#"(list:home :list/summary {:html [:article [:h2 "Home"] [:p 0 " open"]]})"#]
     );
     write(
         &mut notebook,
@@ -921,7 +925,7 @@ async fn it_shows_a_count_in_a_view() -> Result<()> {
         .await?;
     assert_eq!(
         answers,
-        [r#"(app.list list:home summary: {:html [:article [:h2 "Home"] [:p 1 " open"]]})"#]
+        [r#"(list:home :list/summary {:html [:article [:h2 "Home"] [:p 1 " open"]]})"#]
     );
     Ok(())
 }
@@ -946,7 +950,7 @@ async fn it_counts_in_a_concepts_field() -> Result<()> {
     let (answers, _) = notebook
         .submit("(select (list:home :list/open {:n ?n}))")
         .await?;
-    assert_eq!(answers, ["(app.list list:home open: {:n 0})"]);
+    assert_eq!(answers, ["(list:home :list/open {:n 0})"]);
     write(
         &mut notebook,
         r#"(assert (todo:1 :todo/list list:home :todo/title "Buy milk" :todo/state :open))"#,
@@ -955,7 +959,7 @@ async fn it_counts_in_a_concepts_field() -> Result<()> {
     let (answers, _) = notebook
         .submit("(select (list:home :list/open {:n ?n}))")
         .await?;
-    assert_eq!(answers, ["(app.list list:home open: {:n 1})"]);
+    assert_eq!(answers, ["(list:home :list/open {:n 1})"]);
     Ok(())
 }
 
@@ -1313,7 +1317,7 @@ async fn it_renders_a_view_asked_once() -> Result<()> {
     assert_eq!(
         report,
         [
-            r#"(app.list list:home card: {:html [:article [:h2 "Home"] [:ul [:li {:class :open} "Buy milk"]]]})"#
+            r#"(list:home :list/card {:html [:article [:h2 "Home"] [:ul [:li {:class :open} "Buy milk"]]]})"#
         ]
     );
     let subscription = subscription_of(
@@ -1438,7 +1442,7 @@ async fn a_document_may_define_a_macro_named_view() -> Result<()> {
         diagnostics.iter().all(|said| said.refusal.is_none()),
         "{diagnostics:?}"
     );
-    assert_eq!(report, [r#"(concept.card card:a heading: {:title "one"})"#]);
+    assert_eq!(report, [r#"(card:a :card/heading {:title "one"})"#]);
     Ok(())
 }
 

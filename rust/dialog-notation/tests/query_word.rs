@@ -70,6 +70,6 @@ async fn a_document_may_define_a_macro_named_query() -> Result<()> {
         diagnostics.iter().all(|said| said.refusal.is_none()),
         "{diagnostics:?}"
     );
-    assert_eq!(report, [r#"(concept.card card:a heading: {:title "one"})"#]);
+    assert_eq!(report, [r#"(card:a :card/heading {:title "one"})"#]);
     Ok(())
 }

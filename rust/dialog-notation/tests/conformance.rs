@@ -564,8 +564,9 @@ async fn it_sets_an_elected_title_in_place_when_it_is_renamed_or_its_layer_hidde
         bail!("one todo: {todos:?}");
     };
     let todo = todo
+        .trim_start_matches('(')
         .split_whitespace()
-        .nth(1)
+        .next()
         .context("the todo's entity")?
         .to_string();
     for (step, text, title) in [
@@ -946,9 +947,9 @@ impl Oracle {
             for form in dialog_notation::answer(stack, &checked, env).await.forms {
                 let answers = form.answered?;
                 for answer in answers {
-                    let Some(Syntax::Map(entries)) = answer
-                        .operand()
-                        .and_then(|operand| operand.terms.get(&format!("p{at}")))
+                    // `(subject :oracle/p0* {…})`, the fact read back.
+                    let Some(Syntax::Map(entries)) =
+                        answer.operand().and_then(|operand| operand.items.get(1))
                     else {
                         bail!("{answer} holds no record");
                     };
@@ -1315,9 +1316,10 @@ impl<'a, E: dialog_notation::apply::Writer> Kept<'a, E> {
         {
             let rows = form.answered?;
             for row in rows {
+                // `(subject :domain/name value)`, the fact read back.
                 let value = row
                     .operand()
-                    .and_then(|operand| operand.terms.get(name))
+                    .and_then(|operand| operand.items.get(1))
                     .with_context(|| format!("{row} holds no {name}"))?;
                 values.push(value.clone());
             }

@@ -719,7 +719,7 @@ async fn it_expands_a_written_form_a_document_defines() -> Result<()> {
     notebook.submit("(:grocery/toggle {:item item:1})").await?;
     assert_eq!(
         notebook.submit("(select (?i :grocery/done ?d))").await?.0,
-        ["(demo.grocery item:1 done: true)"]
+        ["(item:1 :grocery/done true)"]
     );
     Ok(())
 }
@@ -907,19 +907,19 @@ async fn it_runs_the_toggle() -> Result<()> {
     notebook.submit("(:grocery/toggle {:item item:1})").await?;
     assert_eq!(
         notebook.submit("(select (?i :grocery/done ?d))").await?.0,
-        ["(demo.grocery item:1 done: true)"]
+        ["(item:1 :grocery/done true)"]
     );
     assert_eq!(
         notebook
             .submit("(select (?i :grocery/item {:name ?n}))")
             .await?
             .0,
-        [r#"(demo.grocery item:1 item: {:done true :name "milk"})"#]
+        [r#"(item:1 :grocery/item {:done true :name "milk"})"#]
     );
     notebook.submit("(:grocery/toggle {:item item:1})").await?;
     assert_eq!(
         notebook.submit("(select (?i :grocery/done ?d))").await?.0,
-        ["(demo.grocery item:1 done: false)"]
+        ["(item:1 :grocery/done false)"]
     );
     Ok(())
 }
@@ -1159,14 +1159,14 @@ async fn it_reads_and_writes_a_member_that_may_be_missing() -> Result<()> {
     assert_eq!(titles.len(), 2, "{titles:?}");
     let dues = notebook.submit("(select (?t :todo/due ?d))").await?.0;
     assert_eq!(dues.len(), 1, "{dues:?}");
-    assert!(dues[0].ends_with(r#"due: "today")"#), "{dues:?}");
+    assert!(dues[0].ends_with(r#":todo/due "today")"#), "{dues:?}");
     let mut cards: Vec<String> = notebook
         .submit("(select (?t :todo/card {:title ?x :due (option ?d)}))")
         .await?
         .0
         .into_iter()
         .map(|row| {
-            row.split_once(" card: ")
+            row.split_once(" :todo/card ")
                 .map(|(_, card)| card.to_string())
                 .unwrap_or(row)
         })
@@ -1230,11 +1230,11 @@ async fn it_tells_a_member_named_as_a_type_word_from_a_dictionary() -> Result<()
             .submit("(select (?d :doc/meta {:text ?t}))")
             .await?
             .0,
-        [r#"(demo.doc doc:1 meta: {:text "hello"})"#]
+        [r#"(doc:1 :doc/meta {:text "hello"})"#]
     );
     assert_eq!(
         notebook.submit("(select (?d :doc/index {?k ?v}))").await?.0,
-        ["(demo.doc.index doc:1 intro: doc:2)"]
+        ["(doc:1 :doc/index {\"intro\" doc:2})"]
     );
     Ok(())
 }
@@ -1321,7 +1321,7 @@ async fn it_takes_a_concepts_relation_from_a_claim_or_from_its_head() -> Result<
             .submit("(select (?i :demo.grocery/entry {:name ?n}))")
             .await?
             .0,
-        [r#"(demo.grocery item:1 entry: {:name "milk"})"#]
+        [r#"(item:1 :demo.grocery/entry {:name "milk"})"#]
     );
     Ok(())
 }
@@ -1454,7 +1454,7 @@ async fn it_declares_one_claim_for_a_concept_that_reads_one_below_it() -> Result
             .submit("(select (?x :demo.c/top {:title ?t}))")
             .await?
             .0,
-        [r#"(demo.c item:1 top: {:title "milk"})"#]
+        [r#"(item:1 :demo.c/top {:title "milk"})"#]
     );
     Ok(())
 }
@@ -1741,7 +1741,7 @@ async fn it_reads_an_inequality_inside_unless() -> Result<()> {
     let (rows, _) = notebook
         .submit("(select (?i :demo.q/milk {:name ?n}))")
         .await?;
-    assert_eq!(rows, [r#"(demo.q item:1 milk: {:name "milk"})"#]);
+    assert_eq!(rows, [r#"(item:1 :demo.q/milk {:name "milk"})"#]);
     Ok(())
 }
 

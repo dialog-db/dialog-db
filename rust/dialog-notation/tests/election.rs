@@ -252,7 +252,7 @@ async fn an_unstarred_claim_read_bare_elects_one_value_across_layers() -> Result
         .await?;
     assert_eq!(
         replica.rows("(select (?t :todo/status ?s))").await?,
-        [r#"(app.todo t:1 status: "later")"#]
+        [r#"(t:1 :todo/status "later")"#]
     );
     let edits = watched.poll(&replica).await?;
     assert!(set_in_place(&edits), "{edits:?}");
@@ -462,7 +462,7 @@ async fn an_unstarred_claim_read_in_a_bound_layer_elects_that_layers_value() -> 
         replica
             .rows("(select (t:1 :todo/status ?s :in memory:a))")
             .await?,
-        [r#"(app.todo t:1 status: "todo")"#]
+        [r#"(t:1 :todo/status "todo")"#]
     );
     let mut watched = replica.watch("(select (b:1 :board/view ?v))")?;
     assert_eq!(watched.identity(), ["t"]);
@@ -595,7 +595,7 @@ async fn a_field_elected_by_its_least_value_is_one_record_a_subject() -> Result<
         replica
             .rows("(select (t:1 :todo/shown {:title ?title}))")
             .await?,
-        [r#"(app.todo t:1 shown: {:title "Base"})"#]
+        [r#"(t:1 :todo/shown {:title "Base"})"#]
     );
     let mut page = replica.watch("(select (t:1 :todo/page ?v))")?;
     page.poll(&replica).await?;
@@ -793,7 +793,7 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
         replica
             .rows("(select (b:1 :board/low {:best ?best}))")
             .await?,
-        ["(concept.board b:1 low: {:best 1})"],
+        ["(b:1 :board/low {:best 1})"],
         "the least score"
     );
     // The `(max ?x)` concept read in a rule's head and a view's: one
@@ -802,7 +802,7 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
         replica
             .rows("(select (b:1 :board/shown {:best ?y}))")
             .await?,
-        ["(app.board b:1 shown: {:best 3})"]
+        ["(b:1 :board/shown {:best 3})"]
     );
     let mut top_page = replica.watch("(select (b:1 :board/top-page ?v))")?;
     top_page.poll(&replica).await?;
@@ -818,7 +818,7 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
         replica
             .rows("(select (b:1 :board/high {:best ?y}))")
             .await?,
-        ["(app.board b:1 high: {:best 3})"]
+        ["(b:1 :board/high {:best 3})"]
     );
     let mut high_page = replica.watch("(select (b:1 :board/high-page ?v))")?;
     high_page.poll(&replica).await?;
@@ -868,42 +868,33 @@ async fn a_read_electing_in_its_term_answers_one_value_a_subject_outside_a_view(
     for (select, answered) in [
         (
             "(select (b:1 :board/score* (max ?x)))",
-            vec!["(app.board b:1 score: 3)"],
+            vec!["(b:1 :board/score* 3)"],
         ),
         (
             "(select (?b :board/score* (max ?x)))",
-            vec!["(app.board b:1 score: 3)", "(app.board b:2 score: 5)"],
+            vec!["(b:1 :board/score* 3)", "(b:2 :board/score* 5)"],
         ),
         (
             "(select (?b :board/score* (min ?x)))",
-            vec!["(app.board b:1 score: 1)", "(app.board b:2 score: 2)"],
+            vec!["(b:1 :board/score* 1)", "(b:2 :board/score* 2)"],
         ),
         // An unstarred claim holds one value a subject: electing it
         // answers that value.
         (
             "(select (?b :board/level (max ?x)))",
-            vec!["(app.board b:1 level: 4)", "(app.board b:2 level: 7)"],
+            vec!["(b:1 :board/level 4)", "(b:2 :board/level 7)"],
         ),
         (
             "(select (?b :board/high {:best ?y}))",
-            vec![
-                "(app.board b:1 high: {:best 3})",
-                "(app.board b:2 high: {:best 5})",
-            ],
+            vec!["(b:1 :board/high {:best 3})", "(b:2 :board/high {:best 5})"],
         ),
         (
             "(select (?b :board/low {:best ?y}))",
-            vec![
-                "(app.board b:1 low: {:best 1})",
-                "(app.board b:2 low: {:best 2})",
-            ],
+            vec!["(b:1 :board/low {:best 1})", "(b:2 :board/low {:best 2})"],
         ),
         (
             "(select (?b :board/peak {:best ?y}))",
-            vec![
-                "(concept.board b:1 peak: {:best 3})",
-                "(concept.board b:2 peak: {:best 5})",
-            ],
+            vec!["(b:1 :board/peak {:best 3})", "(b:2 :board/peak {:best 5})"],
         ),
     ] {
         assert_eq!(replica.rows(select).await?, answered, "{select}");
@@ -1096,7 +1087,7 @@ async fn an_unstarred_concept_of_two_definitions_elects_one_whole_record() -> Re
         .rows("(select (doc:1 :doc/card {:title ?t}))")
         .await?;
     assert_eq!(rows.len(), 1, "{rows:?}");
-    assert!(rows[0].contains(r#"card: {:title "B"}"#), "{rows:?}");
+    assert!(rows[0].contains(r#":doc/card {:title "B"}"#), "{rows:?}");
     Ok(())
 }
 
@@ -1206,7 +1197,7 @@ async fn a_view_holds_one_page_and_a_tree_head_follows_the_star() -> Result<()> 
     assert_eq!(watched.value(), tree);
     assert_eq!(
         replica.rows("(select (b:1 :board/tree ?v))").await?,
-        [format!("(app.board b:1 tree: {tree})")]
+        [format!("(b:1 :board/tree {tree})")]
     );
 
     // Starred: a concept whose head holds a tree, one a tag, read by
@@ -1353,7 +1344,7 @@ async fn an_induce_head_writing_several_values_of_one_cell_lands_one() -> Result
     // on both, and lands 3.
     here.write("(:board/pick {:board b:1})").await?;
     there.write("(:board/pick {:board b:1})").await?;
-    let landed = ["(app.board b:1 best: 3)"];
+    let landed = ["(b:1 :board/best 3)"];
     assert_eq!(here.rows("(select (b:1 :board/best ?x))").await?, landed);
     assert_eq!(there.rows("(select (b:1 :board/best ?x))").await?, landed);
     there.pull(&here).await?;
@@ -1417,7 +1408,7 @@ async fn a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_fails_whe
         replica
             .rows("(select (?t :todo/card {:title ?title}))")
             .await?,
-        [r#"(app.todo t:1 card: {:rank 1 :title "A"})"#]
+        [r#"(t:1 :todo/card {:rank 1 :title "A"})"#]
     );
     let selected = replica
         .rows("(select (cfg:main :app/layer ?l) (?t :todo/card {:title ?title} :in ?l))")
@@ -1483,7 +1474,7 @@ async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<
     plain.poll(&replica).await?;
     assert_eq!(
         replica.rows("(select (t:1 :todo/plain ?v))").await?,
-        [format!("(app.todo t:1 plain: {})", plain.value())]
+        [format!("(t:1 :todo/plain {})", plain.value())]
     );
     for tripwire in [
         "(select (?t :todo/page {:html ?h}))",
@@ -1518,8 +1509,8 @@ async fn it_gathers_a_set_and_a_count_of_a_field_in_a_concepts_head() -> Result<
     assert_eq!(
         replica.rows("(select (?b :board/scores ?v))").await?,
         [
-            "(app.board b:1 scores: {:all #{1 3} :n 2})",
-            "(app.board b:2 scores: {:all #{} :n 0})"
+            "(b:1 :board/scores {:all #{1 3} :n 2})",
+            "(b:2 :board/scores {:all #{} :n 0})"
         ]
     );
     let mut watched = replica.watch("(select (b:1 :board/scores ?v))")?;
@@ -1549,7 +1540,7 @@ async fn it_gathers_a_set_and_a_count_of_a_field_in_a_concepts_head() -> Result<
         assert_eq!(watched.value(), value, "{write}");
         assert_eq!(
             replica.rows("(select (b:1 :board/scores ?v))").await?,
-            [format!("(app.board b:1 scores: {value})")],
+            [format!("(b:1 :board/scores {value})")],
             "{write}: the select answers what the edits fold to"
         );
     }
@@ -1600,39 +1591,36 @@ async fn an_aggregator_read_in_a_premise_folds_in_a_select_a_concept_a_deduce_an
     let cases: [(&str, &[&str]); 9] = [
         (
             "(select (?b :board/score* (count ?n)))",
-            &["(app.board b:1 score: 2)"],
+            &["(b:1 :board/score* 2)"],
         ),
         (
             "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n = 0))",
-            &["(app.board b:2 name: \"Away\")"],
+            &["(b:2 :board/name \"Away\")"],
         ),
         (
             "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n > 1))",
-            &["(app.board b:1 name: \"Home\")"],
+            &["(b:1 :board/name \"Home\")"],
         ),
         (
             "(select (?b :board/tally ?v))",
             &[
-                "(app.board b:1 tally: {:all #{1 3} :n 2})",
-                "(app.board b:2 tally: {:all #{} :n 0})",
+                "(b:1 :board/tally {:all #{1 3} :n 2})",
+                "(b:2 :board/tally {:all #{} :n 0})",
             ],
         ),
         (
             "(select (?b :board/busy ?v))",
-            &["(concept.board b:1 busy: {:n 2})"],
+            &["(b:1 :board/busy {:n 2})"],
         ),
         (
             "(select (?b :board/many ?n))",
-            &["(app.board b:1 many: 2)", "(app.board b:2 many: 0)"],
+            &["(b:1 :board/many 2)", "(b:2 :board/many 0)"],
         ),
-        (
-            "(select (?b :board/set ?s))",
-            &["(app.board b:1 set: #{1 3})"],
-        ),
-        ("(select (?b :board/top ?x))", &["(app.board b:1 top: 3)"]),
+        ("(select (?b :board/set ?s))", &["(b:1 :board/set #{1 3})"]),
+        ("(select (?b :board/top ?x))", &["(b:1 :board/top 3)"]),
         (
             "(select (?b :board/edge ?v))",
-            &["(app.board b:1 edge: {:low 1})"],
+            &["(b:1 :board/edge {:low 1})"],
         ),
     ];
     for (select, expected) in cases {
@@ -1707,7 +1695,7 @@ async fn a_fold_read_in_a_premise_is_kept_current_under_subscription() -> Result
             replica
                 .rows("(select (b:2 :board/count-page {:html ?h}))")
                 .await?,
-            [format!("(app.board b:2 count-page: {value})")],
+            [format!("(b:2 :board/count-page {value})")],
             "{write}: the select answers what the edits fold to"
         );
     }
@@ -1789,7 +1777,7 @@ async fn a_stored_distinct_fold_round_trips_and_answers_on_a_peer() -> Result<()
         .await?;
     assert_eq!(
         there.rows("(select (?b :board/set ?s))").await?,
-        ["(app.board b:1 set: #{1 3})"]
+        ["(b:1 :board/set #{1 3})"]
     );
     Ok(())
 }
@@ -1838,22 +1826,22 @@ async fn it_reads_a_gathering_concept_by_fewer_fields_and_an_absent_member() -> 
     assert_eq!(
         replica.rows("(select (?b :board/card ?v))").await?,
         [
-            "(app.board b:1 card: {:name \"Home\" :motto \"go\" :all #{1 3}})",
-            "(app.board b:2 card: {:name \"Away\" :all #{}})"
+            "(b:1 :board/card {:name \"Home\" :motto \"go\" :all #{1 3}})",
+            "(b:2 :board/card {:name \"Away\" :all #{}})"
         ]
     );
     assert_eq!(
         replica.rows("(select (?b :board/card {:all ?a}))").await?,
         [
-            "(app.board b:1 card: {:all #{1 3}})",
-            "(app.board b:2 card: {:all #{}})"
+            "(b:1 :board/card {:all #{1 3}})",
+            "(b:2 :board/card {:all #{}})"
         ]
     );
     assert_eq!(
         replica
             .rows("(select (?b :board/card {:name ?n :motto ?m}))")
             .await?,
-        ["(app.board b:1 card: {:name \"Home\" :motto \"go\"})"]
+        ["(b:1 :board/card {:name \"Home\" :motto \"go\"})"]
     );
     Ok(())
 }
@@ -1893,23 +1881,23 @@ async fn a_concept_reads_another_that_gathers_by_its_fields() -> Result<()> {
     assert_eq!(
         replica.rows("(select (?b :board/title ?n))").await?,
         [
-            "(app.board b:1 title: {:name \"Home\"})",
-            "(app.board b:2 title: {:name \"Away\"})"
+            "(b:1 :board/title {:name \"Home\"})",
+            "(b:2 :board/title {:name \"Away\"})"
         ]
     );
     assert_eq!(
         replica.rows("(select (?b :board/home ?n))").await?,
-        ["(app.board b:1 home: {:name \"Home\"})"]
+        ["(b:1 :board/home {:name \"Home\"})"]
     );
     assert_eq!(
         replica.rows("(select (?b :board/other ?n))").await?,
-        ["(app.board b:2 other: {:name \"Away\"})"]
+        ["(b:2 :board/other {:name \"Away\"})"]
     );
     assert_eq!(
         replica.rows("(select (?b :board/set ?s))").await?,
         [
-            "(app.board b:1 set: {:all #{1 3}})",
-            "(app.board b:2 set: {:all #{}})"
+            "(b:1 :board/set {:all #{1 3}})",
+            "(b:2 :board/set {:all #{}})"
         ]
     );
     let mut page = replica.watch("(select (b:2 :board/titled ?v))")?;
@@ -1967,8 +1955,8 @@ async fn it_reads_what_a_concept_gathers_in_a_rule_and_a_view() -> Result<()> {
     assert_eq!(
         replica.rows("(select (?b :board/all ?v))").await?,
         [
-            "(app.board b:1 all: {:all #{1 3}})",
-            "(app.board b:2 all: {:all #{}})"
+            "(b:1 :board/all {:all #{1 3}})",
+            "(b:2 :board/all {:all #{}})"
         ]
     );
     let mut page = replica.watch("(select (b:1 :board/counted ?v))")?;
@@ -1995,7 +1983,7 @@ async fn it_reads_what_a_concept_gathers_in_a_rule_and_a_view() -> Result<()> {
     );
     assert_eq!(
         replica.rows("(select (b:1 :board/counted ?v))").await?,
-        [format!("(app.board b:1 counted: {})", page.value())]
+        [format!("(b:1 :board/counted {})", page.value())]
     );
 
     for markup in [
@@ -2040,7 +2028,7 @@ async fn it_answers_a_concept_asked_with_fields_given() -> Result<()> {
 (assert (t:2 :todo/title \"b\" :todo/status :done))"
     ))
     .await?;
-    let a = r#"(concept.todo t:1 item: {:status :todo :title "a"})"#;
+    let a = r#"(t:1 :todo/item {:status :todo :title "a"})"#;
     for (select, answers) in [
         (
             "(select (?todo :todo/item {:status :todo :title ?t}))",
@@ -2061,11 +2049,11 @@ async fn it_answers_a_concept_asked_with_fields_given() -> Result<()> {
         ),
         (
             "(select (?t :todo/open ?v))",
-            vec![r#"(app.todo t:1 open: {:title "a"})"#],
+            vec![r#"(t:1 :todo/open {:title "a"})"#],
         ),
         (
             "(select (?b :board/scores {:all ?a :n 2}))",
-            vec!["(app.board b:1 scores: {:all #{1 3} :n 2})"],
+            vec!["(b:1 :board/scores {:all #{1 3} :n 2})"],
         ),
         ("(select (?b :board/scores {:all ?a :n 5}))", vec![]),
     ] {
@@ -2113,8 +2101,8 @@ async fn a_starred_concept_discriminated_by_a_head_constant_narrows_to_it() -> R
     replica
         .write(r#"(assert (d:4 :doc/published "Pub4"))"#)
         .await?;
-    let draft = r#"(concept.doc d:4 card: {:kind :draft :title "Draft4"})"#;
-    let published = r#"(concept.doc d:4 card: {:kind :published :title "Pub4"})"#;
+    let draft = r#"(d:4 :doc/card* {:kind :draft :title "Draft4"})"#;
+    let published = r#"(d:4 :doc/card* {:kind :published :title "Pub4"})"#;
     for (select, answers) in [
         (
             "(select (?d :doc/card* {:kind :draft :title ?t}))",
@@ -2130,7 +2118,7 @@ async fn a_starred_concept_discriminated_by_a_head_constant_narrows_to_it() -> R
         ),
         (
             "(select (?d :doc/drafted* {:title ?t}))",
-            vec![r#"(concept.doc d:4 drafted: {:title "Draft4"})"#],
+            vec![r#"(d:4 :doc/drafted* {:title "Draft4"})"#],
         ),
     ] {
         assert_eq!(replica.rows(select).await?, answers, "{select}");
@@ -2162,7 +2150,7 @@ async fn an_unstarred_concept_discriminated_by_a_head_constant_elects_then_narro
     replica
         .write(r#"(assert (d:4 :doc/published "Pub4"))"#)
         .await?;
-    let published = r#"(concept.doc d:4 card: {:kind :published :title "Pub4"})"#;
+    let published = r#"(d:4 :doc/card {:kind :published :title "Pub4"})"#;
     for (select, answers) in [
         (
             "(select (?d :doc/card {:kind :draft :title ?t}))",
@@ -2246,17 +2234,14 @@ async fn it_refuses_a_definition_typing_a_member_otherwise_in_any_later_document
     assert!(checked.steps().is_empty(), "{:?}", checked.steps());
     assert_eq!(
         local.rows("(select (?d :doc/card ?c))").await?,
-        ["(concept.doc d:1 card: {:v 3})"]
+        ["(d:1 :doc/card {:v 3})"]
     );
 
     peer.write(TWO).await?;
     local.pull(&peer).await?;
     assert_eq!(
         local.rows("(select (?d :doc/card ?c))").await?,
-        [
-            "(concept.doc d:1 card: {:v 3})",
-            "(concept.doc d:2 card: {:v \"x\"})"
-        ]
+        ["(d:1 :doc/card {:v 3})", "(d:2 :doc/card {:v \"x\"})"]
     );
     Ok(())
 }

@@ -273,17 +273,18 @@ async fn it_runs_the_core_form_on_a_branch() -> Result<()> {
         notebook.submit(r#"(:item/add {:name "Milk"})"#).await?;
         let (named, _) = notebook.submit("(select (?i :item/name ?n))").await?;
         assert_eq!(named.len(), 1, "{named:?}");
-        assert!(named[0].ends_with(r#"name: "Milk")"#), "{named:?}");
+        assert!(named[0].ends_with(r#":item/name "Milk")"#), "{named:?}");
         let entity = named[0]
+            .trim_start_matches('(')
             .split_whitespace()
-            .nth(1)
+            .next()
             .unwrap_or_default()
             .to_string();
         for (question, answer) in [
-            ("(select (?i :item/tag* ?g))", r#"tag: "new")"#),
-            ("(select (?i :item/fresh ?n))", r#"fresh: "Milk")"#),
-            ("(select (?i :item/named ?n))", r#"named: "Milk")"#),
-            ("(select (?i :item/known ?n))", r#"known: "Milk")"#),
+            ("(select (?i :item/tag* ?g))", r#" :item/tag* "new")"#),
+            ("(select (?i :item/fresh ?n))", r#" :item/fresh "Milk")"#),
+            ("(select (?i :item/named ?n))", r#" :item/named "Milk")"#),
+            ("(select (?i :item/known ?n))", r#" :item/known "Milk")"#),
         ] {
             let (rows, _) = notebook.submit(question).await?;
             assert_eq!(rows.len(), 1, "{question}: {rows:?}");
@@ -305,7 +306,7 @@ async fn it_runs_the_core_form_on_a_branch() -> Result<()> {
         let after = edition(&notebook);
         let (tags, _) = notebook.submit("(select (?i :item/tag* ?g))").await?;
         assert_eq!(tags.len(), 1, "{tags:?}");
-        assert!(tags[0].ends_with(r#"tag: "old")"#), "{tags:?}");
+        assert!(tags[0].ends_with(r#" :item/tag* "old")"#), "{tags:?}");
         assert_eq!(
             after,
             before.map(|edition| edition + 1),

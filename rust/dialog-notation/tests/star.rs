@@ -327,13 +327,13 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
         .await?;
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/title ?title))").await?,
-        [r#"(app.todo todo:1 title: "Buy oat milk")"#]
+        [r#"(todo:1 :todo/title "Buy oat milk")"#]
     );
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/tag* ?tag))").await?,
         [
-            r#"(app.todo todo:1 tag: "home")"#,
-            r#"(app.todo todo:1 tag: "shop")"#
+            r#"(todo:1 :todo/tag* "home")"#,
+            r#"(todo:1 :todo/tag* "shop")"#
         ]
     );
 
@@ -346,14 +346,14 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
         .await?;
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/title ?title))").await?,
-        [r#"(app.todo todo:1 title: "Call the plumber")"#]
+        [r#"(todo:1 :todo/title "Call the plumber")"#]
     );
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/tag* ?tag))").await?,
         [
-            r#"(app.todo todo:1 tag: "home")"#,
-            r#"(app.todo todo:1 tag: "shop")"#,
-            r#"(app.todo todo:1 tag: "urgent")"#
+            r#"(todo:1 :todo/tag* "home")"#,
+            r#"(todo:1 :todo/tag* "shop")"#,
+            r#"(todo:1 :todo/tag* "urgent")"#
         ]
     );
 
@@ -364,8 +364,8 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/tag* ?tag))").await?,
         [
-            r#"(app.todo todo:1 tag: "home")"#,
-            r#"(app.todo todo:1 tag: "urgent")"#
+            r#"(todo:1 :todo/tag* "home")"#,
+            r#"(todo:1 :todo/tag* "urgent")"#
         ]
     );
     notebook
@@ -417,7 +417,7 @@ async fn it_reads_a_command_premise_with_no_subject() -> Result<()> {
     notebook.submit("(:todo/done! {:todo todo:1})").await?;
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/status ?s))").await?,
-        ["(app.todo todo:1 status: :done)"]
+        ["(todo:1 :todo/status :done)"]
     );
 
     // Any other claim reads so too.
@@ -454,7 +454,7 @@ const CARD: &str = "(select (?d :doc/card {:rank ?r :title ?t}))";
 
 /// A card's row as the select answers it.
 fn card(doc: &str, rank: u32, title: &str) -> String {
-    format!(r#"(concept.doc {doc} card: {{:rank {rank} :title "{title}"}})"#)
+    format!(r#"({doc} :doc/card {{:rank {rank} :title "{title}"}})"#)
 }
 
 /// The record of the highest rank wins, whole, whichever definition
@@ -572,7 +572,7 @@ async fn it_elects_by_max_on_a_relation_written_in_full() -> Result<()> {
             "(select (?d :app.doc/card {:rank ?r :title ?t}))"
         )
         .await?,
-        [r#"(app.doc doc:a card: {:rank 10 :title "Ant"})"#]
+        [r#"(doc:a :app.doc/card {:rank 10 :title "Ant"})"#]
     );
     Ok(())
 }
@@ -662,6 +662,7 @@ async fn rules_reading(notebook: &mut Notebook, attribute: &str) -> Result<Vec<S
         .filter(|row| row.contains(attribute))
         .filter_map(|row| {
             row.split_whitespace()
+                .map(|word| word.trim_start_matches('('))
                 .find(|word| word.starts_with("rule:"))
                 .map(str::to_string)
         })

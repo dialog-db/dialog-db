@@ -154,7 +154,7 @@ async fn it_breaks_neither_a_shape_nor_a_rule_it_did_not_know_reads_it() -> Resu
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(
         view,
-        [r#"(app.board b:1 view: {:name "Home" :lists [{:name "To do"}]})"#]
+        [r#"(b:1 :board/view {:name "Home" :lists [{:name "To do"}]})"#]
     );
     let (busy, diagnostics) = theirs.submit("(select (?b :board/busy ?x))").await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");

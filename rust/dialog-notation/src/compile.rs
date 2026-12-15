@@ -388,6 +388,12 @@ pub struct Query {
     /// Each variable of the form the query was compiled from, with the
     /// variable the premises bind it as.
     variables: BTreeMap<String, String>,
+    /// Each relation the select's fact was written with and the value
+    /// written for it, `todo/text` and `?x` of `(select (todo:9
+    /// :todo/text ?x))`: a row is said as the fact an author could write
+    /// back, `(todo:9 :todo/text "x")`. Empty for a select that reports
+    /// no fact.
+    pub(crate) said: Vec<(String, Syntax)>,
 }
 
 /// What `Query::premised` gives: the premises a query's rows come from,
@@ -688,7 +694,7 @@ impl Query {
     /// with its variables replaced by what they were bound to.
     #[cfg(feature = "repository")]
     pub(crate) fn asked_row(&self, row: &PremiseRow) -> Result<Syntax, Error> {
-        self.filled(|slot: &Slot| match slot {
+        self.reported(|slot: &Slot| match slot {
             Slot::Is(form) => Ok(Some(form.clone())),
             slot => Self::asked_value(row, slot).map(|value| Some(written(&value))),
         })
@@ -759,13 +765,69 @@ impl Query {
     }
 
     /// A match, as the head the query reports with its variables
-    /// replaced by what they were bound to.
+    /// replaced by what they were bound to. A select that reports a fact
+    /// is answered as the fact an author could write back, its relation
+    /// as written: `(todo:1 :todo/item {:list list:home :state :open})`,
+    /// a record's keys in the order of their words; an entry of a
+    /// collection as its key and value, `(n:1 :notebook/at* {"a" b:1})`.
     pub fn row(&self, conclusion: &ConceptConclusion) -> Result<Syntax, Error> {
         let fill = |slot: &Slot| match slot {
             Slot::Bound(name) if absent(conclusion, name) => Ok(None),
             slot => self.form(conclusion, slot).map(Some),
         };
-        self.filled(fill)
+        self.reported(fill)
+    }
+
+    /// The head the query reports, each slot as `fill` says it: as the
+    /// fact an author could write back where the select reports a fact
+    /// ([`row`](Self::row)), and as the head otherwise.
+    fn reported(
+        &self,
+        fill: impl Fn(&Slot) -> Result<Option<Syntax>, Error>,
+    ) -> Result<Syntax, Error> {
+        let fill = &fill;
+        if self.said.is_empty() {
+            return self.filled(fill);
+        }
+        let present = |slot: &Slot| {
+            fill(slot)?.ok_or_else(|| Error::Refused(format!("a match leaves {slot:?} absent")))
+        };
+        let mut items = Vec::with_capacity(self.said.len() * 2);
+        for (relation, written) in &self.said {
+            // A relation is said with the value the match binds to its
+            // field. One the select wrote a plain value for, `:todo/done
+            // false`, binds no field and is said with that value; a
+            // pattern, `{:author "Ada"}` or `[_ ...]`, is said as what it
+            // matched.
+            let name = relation.rsplit('/').next().unwrap_or(relation);
+            let name = name.trim_end_matches('*');
+            let field = match self.fields.as_slice() {
+                [field] if self.said.len() == 1 => Some(field),
+                fields => fields.iter().find(|(label, _, _)| label == name),
+            };
+            let value = match (field, written) {
+                (Some((_, key, slot)), _) => match (key, fill(slot)?) {
+                    (_, None) => return self.filled(fill),
+                    (None, Some(value)) => value,
+                    (Some(key), Some(value)) => Syntax::Map(vec![(present(key)?, value)]),
+                },
+                (None, Syntax::Constant(_)) => written.clone(),
+                (None, _) => return self.filled(fill),
+            };
+            items.push(
+                crate::syntax::entity(&format!("{relation}:"))
+                    .map(Syntax::Constant)
+                    .unwrap_or_else(|_| Syntax::Reference(relation.clone())),
+            );
+            items.push(value);
+        }
+        Ok(Syntax::Application(
+            Box::new(present(&self.entity)?),
+            Parameters {
+                items,
+                ..Parameters::default()
+            },
+        ))
     }
 
     /// What `slot` is bound to in `conclusion`, as the tree that says it.
@@ -3678,6 +3740,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                     names: BTreeMap::new(),
                     premises,
                     variables: scope.names,
+                    said: Vec::new(),
                 })));
             }
         }
@@ -3887,6 +3950,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
             asked: Some(asked),
             names: BTreeMap::new(),
             variables,
+            said: Vec::new(),
         })));
     }
     let written = scope.rule("deduce", concept, None);
@@ -3903,6 +3967,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
         names: BTreeMap::new(),
         premises,
         variables,
+        said: Vec::new(),
     })))
 }
 

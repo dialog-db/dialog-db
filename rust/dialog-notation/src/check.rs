@@ -293,6 +293,7 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
         unruled(&steps, &mut trial);
         unread(&mut checked, &trees, &trial, &BTreeSet::new());
         checked.analyzed = analyzed;
+        said(&mut steps, &forms, &trees);
         checked.steps = steps;
         checked.step_forms = forms;
         checked.repeats = analysis.repeats.clone();
@@ -411,6 +412,65 @@ fn unread(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer, refused:
             checked.diagnostics.push(diagnostic);
         }
     }
+}
+
+/// Each query of a `select` whose report is a fact, `(select (?t
+/// :todo/item {…}) …)`, said as that fact: its rows are the facts an
+/// author could write back (A5). A select of the older spelling reports
+/// no fact and is said as before.
+fn said(steps: &mut [Step], forms: &[usize], trees: &[Syntax]) {
+    for (step, at) in steps.iter_mut().zip(forms) {
+        let Some(tree) = trees.get(*at) else {
+            continue;
+        };
+        if tree.applies() != Some("select") {
+            continue;
+        }
+        let Some(first) = tree.operand().and_then(|operand| operand.items.first()) else {
+            continue;
+        };
+        let relations = written_relations(first);
+        match step {
+            Step::Query(query) => query.said = relations,
+            // A subscription reports one relation, the shape it keeps.
+            Step::Subscribed(subscription) => {
+                if let [(relation, _)] = relations.as_slice() {
+                    subscription.said = Some(relation.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Each relation `fact` was written with and the value written for it,
+/// in the order written: `todo/name` and `?n`, `todo/done` and `false`
+/// of `(?t :todo/name ?n :todo/done false)`. Empty for a form that is no
+/// fact.
+fn written_relations(fact: &Syntax) -> Vec<(String, Syntax)> {
+    if !crate::phase::is_fact(fact) {
+        return Vec::new();
+    }
+    if let Some((_, relation, value)) = crate::phase::fact_parts(fact) {
+        return relation
+            .as_label()
+            .map(|relation| vec![(relation.to_string(), value)])
+            .unwrap_or_default();
+    }
+    let Some(operand) = fact.operand() else {
+        return Vec::new();
+    };
+    let mut relations = Vec::new();
+    for pair in operand.items.chunks(2) {
+        let [relation, value] = pair else {
+            return Vec::new();
+        };
+        let Some(relation) = relation.as_label() else {
+            return Vec::new();
+        };
+        relations.push((relation.to_string(), value.clone()));
+    }
+    relations
 }
 
 /// Forget under `analyzer` each rule kept on a branch that `steps`
@@ -706,6 +766,7 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
         &mut checked.step_forms,
         analyzer.folded(),
     );
+    said(&mut checked.steps, &checked.step_forms, &trees);
     checked.repeats = analysis
         .repeats
         .iter()

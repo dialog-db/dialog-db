@@ -114,9 +114,9 @@ impl<E: Writer + Pulls> Replica<E> {
 
 /// The counts each board's tally answers, as `b:N n` text.
 const TALLIES: [&str; 3] = [
-    "(app.p b:1 tally: {:n 2})",
-    "(app.p b:2 tally: {:n 0})",
-    "(app.p b:3 tally: {:n 1})",
+    "(b:1 :p/tally {:n 2})",
+    "(b:2 :p/tally {:n 0})",
+    "(b:3 :p/tally {:n 1})",
 ];
 
 /// A fold two forms of one document read is given to each (C31 item 1).
@@ -133,7 +133,7 @@ async fn shares_a_fold_between_forms<E: Writer>(operator: E, branch: Branch) -> 
         ))
         .await?;
     let select = "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n > 1))";
-    let busy = ["(app.board b:1 name: \"Home\")"];
+    let busy = ["(b:1 :board/name \"Home\")"];
     // Two selects of one fold, while nothing stores it.
     let answers = replica
         .write(&format!(
@@ -142,7 +142,7 @@ async fn shares_a_fold_between_forms<E: Writer>(operator: E, branch: Branch) -> 
         .await?;
     assert_eq!(
         answers,
-        [busy.to_vec(), vec!["(app.board b:2 name: \"Away\")"]],
+        [busy.to_vec(), vec!["(b:2 :board/name \"Away\")"]],
         "each select is laid the fold"
     );
     let tally = "(concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
@@ -296,9 +296,9 @@ async fn keeps_folds_of_two_claims_apart<E: Writer + Pulls + Clone>(
     assert_eq!(
         before.1.0,
         [
-            "(app.p b:1 pts: {:n 1})",
-            "(app.p b:2 pts: {:n 3})",
-            "(app.p b:3 pts: {:n 0})"
+            "(b:1 :p/pts {:n 1})",
+            "(b:2 :p/pts {:n 3})",
+            "(b:3 :p/pts {:n 0})"
         ]
     );
     there.pull(&here).await?;
@@ -519,7 +519,7 @@ async fn never_answers_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
     let names = "(select (?b :board/name ?m))";
     let ones = "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n = 1))";
     let (named, one) = (there.rows(names).await?, there.rows(ones).await?);
-    assert_eq!(one, ["(app.board b:3 name: \"Solo\")"]);
+    assert_eq!(one, ["(b:3 :board/name \"Solo\")"]);
     let (definition, needed) = needing_rule(&here.analyzer, tally)?;
     assert!(needed.starts_with("dialog.n.f."), "{needed}");
     let errors = "(select (dialog.rule/error of: ?r is: ?v))";
@@ -744,14 +744,14 @@ async fn joins_a_count_only_with_a_natural<E: Writer>(operator: E, branch: Branc
         replica
             .rows("(select (?b :board/name ?m) (?b :board/cap ?n) (?b :board/score* (count ?n)))")
             .await?,
-        ["(app.board b:1 name: \"Home\")"]
+        ["(b:1 :board/name \"Home\")"]
     );
     replica
         .write("(concept (?b :p/capped {:n ?n}) (?b :board/cap ?n) (?b :board/score* (count ?n)))")
         .await?;
     assert_eq!(
         replica.rows("(select (?b :p/capped ?v))").await?,
-        ["(app.p b:1 capped: {:n 2})"]
+        ["(b:1 :p/capped {:n 2})"]
     );
     Ok(())
 }
@@ -813,51 +813,51 @@ async fn folds_what_a_premise_reads_whatever_binds_it<E: Writer>(
         (
             "(select (?b :p/two ?v))",
             &[
-                "(app.p b:1 two: {:n 2 :s #{1 3}})",
-                "(app.p b:3 two: {:n 1 :s #{5}})",
+                "(b:1 :p/two {:n 2 :s #{1 3}})",
+                "(b:3 :p/two {:n 1 :s #{5}})",
             ],
         ),
-        ("(select (?b :p/ne ?v))", &["(app.p b:1 ne: {:n 2})"]),
+        ("(select (?b :p/ne ?v))", &["(b:1 :p/ne {:n 2})"]),
         (
             "(select (?b :p/nm1 ?v))",
             &[
-                "(app.p b:1 nm1: {:n 2})",
-                "(app.p b:2 nm1: {:n 0})",
-                "(app.p b:3 nm1: {:n 1})",
+                "(b:1 :p/nm1 {:n 2})",
+                "(b:2 :p/nm1 {:n 0})",
+                "(b:3 :p/nm1 {:n 1})",
             ],
         ),
         (
             "(select (?b :p/nm2 ?v))",
             &[
-                "(app.p b:1 nm2: {:n 2})",
-                "(app.p b:2 nm2: {:n 0})",
-                "(app.p b:3 nm2: {:n 1})",
+                "(b:1 :p/nm2 {:n 2})",
+                "(b:2 :p/nm2 {:n 0})",
+                "(b:3 :p/nm2 {:n 1})",
             ],
         ),
         (
             "(select (?b :p/nm3 ?v))",
             &[
-                "(app.p b:1 nm3: {:n #{1 3}})",
-                "(app.p b:2 nm3: {:n #{}})",
-                "(app.p b:3 nm3: {:n #{5}})",
+                "(b:1 :p/nm3 {:n #{1 3}})",
+                "(b:2 :p/nm3 {:n #{}})",
+                "(b:3 :p/nm3 {:n #{5}})",
             ],
         ),
-        ("(select (?b :p/flag ?v))", &["(app.p b:1 flag: \"big\")"]),
+        ("(select (?b :p/flag ?v))", &["(b:1 :p/flag \"big\")"]),
         (
             "(select (?b :board/name ?m) (?b :board/pick* {:v (count ?n)}) (?n = 2))",
-            &["(app.board b:1 name: \"Home\")"],
+            &["(b:1 :board/name \"Home\")"],
         ),
         (
             "(select (?b :board/score* (count ?n)) (?b :board/name ?m))",
             &[
-                "(app.board b:1 score: 2)",
-                "(app.board b:2 score: 0)",
-                "(app.board b:3 score: 1)",
+                "(b:1 :board/score* 2)",
+                "(b:2 :board/score* 0)",
+                "(b:3 :board/score* 1)",
             ],
         ),
         (
             "(select (b:2 :board/score* (count ?n)))",
-            &["(app.board b:2 score: 0)"],
+            &["(b:2 :board/score* 0)"],
         ),
     ];
     for (select, expected) in cases {
@@ -915,25 +915,18 @@ async fn folds_in_unless_and_in_the_map_form<E: Writer>(operator: E, branch: Bra
     let cases: [(&str, &[&str]); 4] = [
         (
             "(select (?b :board/name ?m) (?b :board/limit ?l) (unless (?b :board/score* (count ?l))))",
-            &["(app.board b:3 name: \"Solo\")"],
+            &["(b:3 :board/name \"Solo\")"],
         ),
-        (
-            "(select (?b :p/off ?v))",
-            &["(app.p b:3 off: {:m \"Solo\"})"],
-        ),
+        ("(select (?b :p/off ?v))", &["(b:3 :p/off {:m \"Solo\"})"]),
         (
             "(select (?b :p/dm ?v))",
-            &[
-                "(app.p b:1 dm: 2)",
-                "(app.p b:2 dm: 0)",
-                "(app.p b:3 dm: 1)",
-            ],
+            &["(b:1 :p/dm 2)", "(b:2 :p/dm 0)", "(b:3 :p/dm 1)"],
         ),
         (
             "(select (?b :p/both ?v))",
             &[
-                "(app.p b:1 both: {:n 2 :s #{1 3}})",
-                "(app.p b:3 both: {:n 1 :s #{5}})",
+                "(b:1 :p/both {:n 2 :s #{1 3}})",
+                "(b:3 :p/both {:n 1 :s #{5}})",
             ],
         ),
     ];
@@ -990,7 +983,7 @@ async fn never_fires_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
         .ok_or_else(|| anyhow::anyhow!("{flag} stores an induce"))?;
     assert!(needed.starts_with("dialog.n.f."), "{needed}");
     here.write(flag).await?;
-    assert_eq!(here.rows(flags).await?, ["(app.p b:2 flag: \"empty\")"]);
+    assert_eq!(here.rows(flags).await?, ["(b:2 :p/flag \"empty\")"]);
 
     let mut there = Replica::new(operator, there)?;
     there.pull(&here).await?;
@@ -1002,7 +995,7 @@ async fn never_fires_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
         )
         .await?;
     there.write("(assert (b:4 :board/name \"New\"))").await?;
-    let before = ["(app.p b:2 flag: \"empty\")", "(app.p b:4 flag: \"empty\")"];
+    let before = ["(b:2 :p/flag \"empty\")", "(b:4 :p/flag \"empty\")"];
     assert_eq!(there.rows(flags).await?, before);
 
     retracted_as_a_peer(&here.branch, &here.operator, &rule).await?;
@@ -1017,7 +1010,7 @@ async fn never_fires_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
         there
             .rows("(select (?b :board/name ?m))")
             .await?
-            .contains(&"(app.board b:5 name: \"Late\")".to_string()),
+            .contains(&"(b:5 :board/name \"Late\")".to_string()),
         "the commit lands"
     );
     let reported = |rows: Vec<String>| -> Vec<String> {
@@ -1048,9 +1041,9 @@ async fn never_fires_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
     assert_eq!(
         there.rows(flags).await?,
         [
-            "(app.p b:2 flag: \"empty\")",
-            "(app.p b:4 flag: \"empty\")",
-            "(app.p b:5 flag: \"empty\")"
+            "(b:2 :p/flag \"empty\")",
+            "(b:4 :p/flag \"empty\")",
+            "(b:5 :p/flag \"empty\")"
         ],
         "writing it again repairs it"
     );
@@ -1120,35 +1113,35 @@ async fn shows_a_distinct_as_a_set_everywhere<E: Writer + Pulls + Clone>(
     )
     .await?;
     let bodies = [
-        "(app.p b:1 body: {:all #{1 3}})",
-        "(app.p b:2 body: {:all #{}})",
-        "(app.p b:3 body: {:all #{5}})",
+        "(b:1 :p/body {:all #{1 3}})",
+        "(b:2 :p/body {:all #{}})",
+        "(b:3 :p/body {:all #{5}})",
     ];
     assert_eq!(here.rows("(select (?b :p/body ?v))").await?, bodies);
     assert_eq!(
         here.rows("(select (?b :p/again ?v))").await?,
         [
-            "(app.p b:1 again: {:all #{1 3}})",
-            "(app.p b:2 again: {:all #{}})",
-            "(app.p b:3 again: {:all #{5}})",
+            "(b:1 :p/again {:all #{1 3}})",
+            "(b:2 :p/again {:all #{}})",
+            "(b:3 :p/again {:all #{5}})",
         ],
         "a concept copying it"
     );
     assert_eq!(
         here.rows("(select (?b :p/copy ?v))").await?,
         [
-            "(app.p b:1 copy: #{1 3})",
-            "(app.p b:2 copy: #{})",
-            "(app.p b:3 copy: #{5})",
+            "(b:1 :p/copy #{1 3})",
+            "(b:2 :p/copy #{})",
+            "(b:3 :p/copy #{5})",
         ],
         "a deduce copying it"
     );
     assert_eq!(
         here.rows("(select (b:1 :p/page ?v))").await?,
-        ["(app.p b:1 page: {:html [:p \"Home\" \" \" #{1 3}]})"],
+        ["(b:1 :p/page {:html [:p \"Home\" \" \" #{1 3}]})"],
         "a view drawing it"
     );
-    let home = ["(app.p b:1 body: {:all #{1 3}})"];
+    let home = ["(b:1 :p/body {:all #{1 3}})"];
     for select in [
         "(select (?b :p/body {:all #{1 3}}))",
         "(select (?b :p/body {:all #{3 1}}))",
@@ -1158,11 +1151,11 @@ async fn shows_a_distinct_as_a_set_everywhere<E: Writer + Pulls + Clone>(
     assert_eq!(
         here.rows("(select (?b :board/name ?m) (?b :p/body {:all ?a}) (?a = #{3 1}))")
             .await?,
-        ["(app.board b:1 name: \"Home\")"]
+        ["(b:1 :board/name \"Home\")"]
     );
     assert_eq!(
         here.rows("(select (?b :p/body {:all #{}}))").await?,
-        ["(app.p b:2 body: {:all #{}})"]
+        ["(b:2 :p/body {:all #{}})"]
     );
     for select in [
         "(select (?b :p/body {:all [1 3]}))",
@@ -1187,7 +1180,7 @@ async fn shows_a_distinct_as_a_set_everywhere<E: Writer + Pulls + Clone>(
     );
     assert_eq!(
         there.rows("(select (?b :p/body {:all #{}}))").await?,
-        ["(app.p b:2 body: {:all #{}})"]
+        ["(b:2 :p/body {:all #{}})"]
     );
     Ok(())
 }
@@ -1249,14 +1242,14 @@ async fn it_binds_a_set_where_a_premise_folds_distinct_as_a_head_does() -> Resul
             .rows("(select (?b :board/score* (distinct ?s)) (?b :board/name ?m))")
             .await?,
         [
-            "(app.board b:1 score: #{1 3})",
-            "(app.board b:2 score: #{})",
-            "(app.board b:3 score: #{5})"
+            "(b:1 :board/score* #{1 3})",
+            "(b:2 :board/score* #{})",
+            "(b:3 :board/score* #{5})"
         ]
     );
     assert_eq!(
         replica.rows("(select (?b :p/kept ?v))").await?,
-        ["(app.p b:1 kept: #{1 3})", "(app.p b:3 kept: #{5})"]
+        ["(b:1 :p/kept #{1 3})", "(b:3 :p/kept #{5})"]
     );
     let live: dialog_notation::live::Live = (&replica.branch).into();
     let mut standing = live.standing(kept(&replica.analyzer, "(select (?b :p/body ?v))")?)?;
@@ -1270,9 +1263,9 @@ async fn it_binds_a_set_where_a_premise_folds_distinct_as_a_head_does() -> Resul
     assert_eq!(
         polled(&mut standing, &replica.operator, &mut answered).await?,
         [
-            "(app.p b:1 body: {:all #{1 3}})",
-            "(app.p b:2 body: {:all #{4}})",
-            "(app.p b:3 body: {:all #{}})"
+            "(b:1 :p/body {:all #{1 3}})",
+            "(b:2 :p/body {:all #{4}})",
+            "(b:3 :p/body {:all #{}})"
         ]
     );
     Ok(())
@@ -1351,7 +1344,7 @@ async fn empties_a_group_under_subscription<E: Writer>(operator: E, branch: Bran
     replica.write("(retract (b:3 :board/score* 5))").await?;
     assert_eq!(
         polled(&mut standing, &replica.operator, &mut answered).await?,
-        [TALLIES[0], TALLIES[1], "(app.p b:3 tally: {:n 0})"],
+        [TALLIES[0], TALLIES[1], "(b:3 :p/tally {:n 0})"],
         "b:3's group is empty, and b:1's row is untouched"
     );
     assert_eq!(
@@ -1410,7 +1403,7 @@ async fn it_answers_a_premise_fold_after_the_replica_is_opened_again() -> Result
     replica.write("(assert (b:2 :board/score* 4))").await?;
     assert_eq!(
         replica.rows("(select (?b :p/tally ?v))").await?,
-        [TALLIES[0], "(app.p b:2 tally: {:n 1})", TALLIES[2]]
+        [TALLIES[0], "(b:2 :p/tally {:n 1})", TALLIES[2]]
     );
     Ok(())
 }
@@ -1553,9 +1546,9 @@ async fn sets_aside_a_malformed_fold_rule<E: Writer + Pulls + Clone>(
     assert_eq!(
         there.rows("(select (?b :board/name ?m))").await?,
         [
-            "(app.board b:1 name: \"Home\")",
-            "(app.board b:2 name: \"Away\")",
-            "(app.board b:3 name: \"Solo\")"
+            "(b:1 :board/name \"Home\")",
+            "(b:2 :board/name \"Away\")",
+            "(b:3 :board/name \"Solo\")"
         ],
         "the replica opens and other reads answer"
     );

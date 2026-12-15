@@ -1243,6 +1243,38 @@ impl Syntax {
             Syntax::Application(..) if crate::view::shape::spread::is_rows(self) => {
                 Form::Vector(spread_forms(self))
             }
+            // A relation applied to a record, `(:todo/add! {:list ?l})`,
+            // which the reader keeps as the call of its fields, is said
+            // as the record it was written as, never by labels (F10): it
+            // reads back as the same call.
+            Syntax::Application(operator, operand)
+                if operator.as_label().is_some()
+                    && operand.items.is_empty()
+                    && !operand.terms.is_empty() =>
+            {
+                let mut parts: Vec<Part> = Vec::new();
+                let record = Syntax::Map(
+                    operand
+                        .terms
+                        .iter()
+                        .map(|(label, term)| {
+                            // As a record's key is said in an answer
+                            // (`compile::written`): a type word as the
+                            // keyword, which a bare word, a dictionary's
+                            // key type, is not.
+                            let key = match crate::phase::is_type_word(label) {
+                                true => entity(&format!("{label}:"))
+                                    .map(Syntax::Constant)
+                                    .unwrap_or_else(|_| Syntax::Reference(label.clone())),
+                                false => Syntax::Reference(label.clone()),
+                            };
+                            (key, term.clone())
+                        })
+                        .collect(),
+                );
+                parts.push(Part::Bare(record.form()));
+                Form::Application(Box::new(operator.form()), parts)
+            }
             Syntax::Application(operator, operand) => {
                 let mut parts: Vec<Part> = operand
                     .items

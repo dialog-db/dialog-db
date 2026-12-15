@@ -120,7 +120,7 @@ async fn it_keeps_a_row_for_each_score_a_formula_sums() -> Result<()> {
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(
         rows,
-        [r#"(app.board b:1 view: {:name "Home" :sums [{:sum 2} {:sum 3}]})"#]
+        [r#"(b:1 :board/view {:name "Home" :sums [{:sum 2} {:sum 3}]})"#]
     );
     Ok(())
 }

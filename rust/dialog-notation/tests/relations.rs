@@ -79,13 +79,13 @@ async fn it_reads_back_facts_written_in_the_agreed_spelling() -> Result<()> {
             .submit("(select (?i :grocery/name ?n :grocery/done false))")
             .await?
             .0,
-        [r#"(demo.grocery item:1 name: "milk")"#]
+        [r#"(item:1 :grocery/name "milk" :grocery/done false)"#]
     );
     assert_eq!(
         notebook.submit("(select (?i :grocery/tag* ?t))").await?.0,
         [
-            r#"(demo.grocery item:1 tag: "cold")"#,
-            r#"(demo.grocery item:1 tag: "dairy")"#
+            r#"(item:1 :grocery/tag* "cold")"#,
+            r#"(item:1 :grocery/tag* "dairy")"#
         ]
     );
     assert_eq!(
@@ -93,15 +93,12 @@ async fn it_reads_back_facts_written_in_the_agreed_spelling() -> Result<()> {
             .submit("(select (?i :grocery/card {:title ?t}))")
             .await?
             .0,
-        [r#"(demo.grocery item:1 card: {:title "Milk"})"#]
+        [r#"(item:1 :grocery/card {:title "Milk"})"#]
     );
     notebook.submit("(:grocery/pick {:item item:1})").await?;
     assert_eq!(
         notebook.submit("(select (?i :grocery/done ?d))").await?.0,
-        [
-            "(demo.grocery item:1 done: true)",
-            "(demo.grocery item:2 done: true)"
-        ]
+        ["(item:1 :grocery/done true)", "(item:2 :grocery/done true)"]
     );
     Ok(())
 }

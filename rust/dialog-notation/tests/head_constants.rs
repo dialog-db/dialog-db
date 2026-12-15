@@ -148,7 +148,7 @@ const TUI: &str = r#"
 #[dialog_common::test]
 async fn it_answers_a_concepts_head_constant_however_it_is_read() -> Result<()> {
     let mut notebook = holding(&format!("{KIND}{TUI}")).await?;
-    let small = "(concept.thing thing:a label: {:display :tui :label :small})";
+    let small = "(thing:a :thing/label* {:display :tui :label :small})";
     assert_eq!(
         report(
             &mut notebook,
@@ -194,10 +194,10 @@ const GUI: &str = r#"
 /// each display its own definition's rows, and a read that leaves the
 /// display a variable both definitions' rows.
 async fn asks_both(notebook: &mut Notebook) -> Result<()> {
-    let small = "(concept.thing thing:a label: {:display :tui :label :small})";
+    let small = "(thing:a :thing/label* {:display :tui :label :small})";
     let sized = [
-        "(concept.thing thing:a label: {:display :gui :label :sized})",
-        "(concept.thing thing:b label: {:display :gui :label :sized})",
+        "(thing:a :thing/label* {:display :gui :label :sized})",
+        "(thing:b :thing/label* {:display :gui :label :sized})",
     ];
     assert_eq!(
         report(
@@ -259,11 +259,11 @@ async fn it_selects_by_an_asks_constant_on_a_label() -> Result<()> {
     .await?;
     assert_eq!(
         report(&mut notebook, "(select (window:2 :window/page ?p))").await?,
-        vec!["(concept.window window:2 page: 2)"]
+        vec!["(window:2 :window/page 2)"]
     );
     assert_eq!(
         report(&mut notebook, "(select (window:1 :window/page ?p))").await?,
-        vec!["(concept.window window:1 page: 1)"]
+        vec!["(window:1 :window/page 1)"]
     );
     Ok(())
 }
@@ -281,7 +281,7 @@ const CARD: &str = r#"
 #[dialog_common::test]
 async fn it_threads_a_head_constant_through_a_call() -> Result<()> {
     let mut notebook = holding(&format!("{KIND}{TUI}{CARD}")).await?;
-    let small = "(concept.thing thing:a card: {:card {:label :small} :display :tui})";
+    let small = "(thing:a :thing/card* {:card {:label :small} :display :tui})";
     assert_eq!(
         report(
             &mut notebook,
@@ -437,7 +437,7 @@ async fn it_keeps_a_definition_written_twice_once() -> Result<()> {
             "(select (?x :thing/label* {:display ?d :label ?l}))"
         )
         .await?,
-        vec!["(concept.thing thing:a label: {:display :tui :label :small})"]
+        vec!["(thing:a :thing/label* {:display :tui :label :small})"]
     );
     Ok(())
 }
@@ -460,7 +460,7 @@ async fn it_checks_an_asks_constant_on_a_field_the_body_builds() -> Result<()> {
             "(select (?x :thing/label* {:display :tui :label ?l}))"
         )
         .await?,
-        vec!["(concept.thing thing:a label: {:display :tui :label :small})"]
+        vec!["(thing:a :thing/label* {:display :tui :label :small})"]
     );
     assert_eq!(
         report(
@@ -506,7 +506,7 @@ async fn it_lays_out_only_the_asked_lists_rows_through_a_view_it_spreads() -> Re
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (list:1 :todo/page {:html ?page}))").await?,
-        vec![r#"(xyz.todo list:1 page: {:html [:ol [:li "Milk"] [:li "Bread"]]})"#]
+        vec![r#"(list:1 :todo/page {:html [:ol [:li "Milk"] [:li "Bread"]]})"#]
     );
     Ok(())
 }

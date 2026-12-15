@@ -72,10 +72,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         (
             "a root that reads nothing (was `LowerError::Empty`)",
             r#"(view/html (app:main :app/page [:h1 "Hi"]))"#,
-            Then::Runs(
-                r#"(demo.app app:main page: {:html [:h1 "Hi"]})"#,
-                "<h1>Hi</h1>",
-            ),
+            Then::Runs(r#"(app:main :app/page {:html [:h1 "Hi"]})"#, "<h1>Hi</h1>"),
         ),
         (
             "a root that shows a starred value (was `LowerError::Undetermined` at poll)",
@@ -169,7 +166,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
             "a root whose holes its subject determines runs",
             r#"(view/html (app:main :app/page [:h1 ?t]) (app:main :app/title ?t))"#,
             Then::Runs(
-                r#"(demo.app app:main page: {:html [:h1 "Home"]})"#,
+                r#"(app:main :app/page {:html [:h1 "Home"]})"#,
                 "<h1>Home</h1>",
             ),
         ),
@@ -321,11 +318,7 @@ async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()
         .submit("(assert (m:1 :message/n 7))\n(assert (m:1 :message/k \"seven\"))")
         .await?;
     let (rows, _) = notebook.submit("(select (?m :message/k ?k))").await?;
-    assert_eq!(
-        rows,
-        vec![r#"(app.message m:1 k: "seven")"#],
-        "nothing written"
-    );
+    assert_eq!(rows, vec![r#"(m:1 :message/k "seven")"#], "nothing written");
     let (rows, _) = notebook
         .submit("(select (?m :message/t ?t))\n(select (?m :message/at* {?key ?value}))")
         .await?;
@@ -341,7 +334,7 @@ async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()
         .await?;
     assert_eq!(
         rows,
-        vec!["(app.message m:1 any: 7)", "(app.message m:1 score: 7.0)"],
+        vec!["(m:1 :message/any 7)", "(m:1 :message/score 7.0)"],
         "any and a number of another kind run"
     );
     Ok(())
@@ -383,10 +376,10 @@ async fn it_runs_a_write_between_numbers_of_any_size() -> Result<()> {
             .submit("(select (?x :b/n ?n))\n(select (?x :c/t ?t))")
             .await?;
         let mut expected: Vec<String> = shown
-            .map(|shown| format!("(x.b e:1 n: {shown})"))
+            .map(|shown| format!("(e:1 :b/n {shown})"))
             .into_iter()
             .collect();
-        expected.push(r#"(x.c e:1 t: "beside")"#.into());
+        expected.push(r#"(e:1 :c/t "beside")"#.into());
         assert_eq!(rows, expected, "{from} into {to}, {value}");
     }
     let (refusal, _) = checked(

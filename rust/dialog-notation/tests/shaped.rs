@@ -81,8 +81,8 @@ async fn it_answers_a_select_of_every_subject_by_folding_its_subscription() -> R
     assert_eq!(
         said,
         [
-            r#"(app.board b:1 view: {:name "Home" :lists [{:name "To do"} {:name "Done"}]})"#,
-            r#"(app.board b:2 view: {:name "Work" :lists []})"#,
+            r#"(b:1 :board/view {:name "Home" :lists [{:name "To do"} {:name "Done"}]})"#,
+            r#"(b:2 :board/view {:name "Work" :lists []})"#,
         ]
     );
     Ok(())
@@ -102,7 +102,7 @@ async fn it_answers_a_select_of_a_pattern_with_the_values_it_matches() -> Result
         &env,
     )
     .await?;
-    assert_eq!(said, [r#"(app.board b:2 view: {:name "Work" :lists []})"#]);
+    assert_eq!(said, [r#"(b:2 :board/view {:name "Work" :lists []})"#]);
     let said = rows(
         &mut analyzer,
         &stack,
@@ -110,7 +110,7 @@ async fn it_answers_a_select_of_a_pattern_with_the_values_it_matches() -> Result
         &env,
     )
     .await?;
-    assert_eq!(said, [r#"(app.board b:1 view: {:name "Home"})"#]);
+    assert_eq!(said, [r#"(b:1 :board/view {:name "Home"})"#]);
     Ok(())
 }
 

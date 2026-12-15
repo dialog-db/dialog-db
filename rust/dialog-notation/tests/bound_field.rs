@@ -122,7 +122,7 @@ async fn a_list_bound_to_any_field_is_put_in_the_head() -> Result<()> {
         .await?;
     assert_eq!(
         rows,
-        [r#"(demo.app app:main both: {:html [:h1 "Home"] :more {:x [:h1 "Home"]}})"#]
+        [r#"(app:main :app/both {:html [:h1 "Home"] :more {:x [:h1 "Home"]}})"#]
     );
     Ok(())
 }
