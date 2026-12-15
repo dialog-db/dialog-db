@@ -51,7 +51,7 @@ check is green, the demo runs, and the maintainer has run the demo. The maintain
 | `wip/m1-safe-nesting` | 320a7cf4d | safe scheduler on 042b7cb2b; unfinished, unreviewed; see `safe-nesting.md` |
 | `feat/m1-legacy-removal` | aee5b96bf | review NOT READY |
 | `wip/m1-legacy-fixes-3` | 0524c4b83 | fixes plus the number ruling on aee5b96bf; unreviewed; see `legacy-number-ruling.md` |
-| `feat/m1-port-a`, `feat/m1-port-b` | b0a300b58, 699fdd038 | ports, owned by another thread; not yet reviewed by the supervisor |
+| `wip/m1-port-a-cloud` | 7f05b0412 | ports (package A), unfinished transfer from the owning thread; see `ports.md`. Supersedes `feat/m1-port-a` b0a300b58; includes `feat/m1-port-b` 699fdd038 |
 | `wip/m1-review-probes` | dc31dbbe1 | reviewers' probes and logs under `review-probes/`; never merge |
 | `chore/no-unsafe-rule` (#1031) | 1dc776938 | the no-unsafe rule and `unsafe_code` lints for every crate; checks were running |
 | `docs/notation-requirements` | this branch | requirements, briefs, this handoff |
@@ -75,7 +75,8 @@ Each slice is: finish verification, independent review bounded as above, fix, me
    public signature change; neither is verified. The Perf gate must see it (one `Arc` per rooted descent, two
    mutex lock pairs per nested poll). Then re-review the whole of keyed-read on the new head, merge
    keyed-read into legacy-removal, and fix A-M1/A-M2 and the pa1/pa2/pa7 tests there.
-5. **Ports** (`feat/m1-port-a`, `-b`; criterion 9 on `feat/m1-notation-complete`, not yet pushed). Review
+5. **Ports** (`wip/m1-port-a-cloud`; criterion 9 on `feat/m1-notation-complete`, not started). Nobody else
+   is working on them now: finish A's stop 1 from `ports.md`, then start B from it. Review
    their heads independently: the old-to-new assertion table for `it_gives_what_a_document_declares_as_data`,
    the `:todo/fake2*` row now `Error::Uncardinal`, the runtime refusal of a stored deduction concluding into
    a channel (in `rules/error.rs::judge`, reported through `dialog.rule/invalid` and `dialog.rule/error`),
