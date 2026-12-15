@@ -14,6 +14,24 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a deduction says nowhere its conclusion goes
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025). The maintainer: "Who may say where a write goes: inductive rules may; a UI handler may not; a concept may not, since a deduced fact is in no layer".
+
+A deduced fact holds while its premises hold and is in no layer. A deduction, `deduce` or a concept, that says where its conclusion goes is refused where its author can act, and one that arrives already written is set aside and reported.
+
+What this changes for you:
+
+- A deduction whose head names a layer, `:in session:draft`, `:in :session`, `:in :memory` or `:in ?l`, or concludes a claim declared in a layer other than the channel, is refused at the check, `Error::Placed` (new), nothing installed. One concluding into a channel stays `Error::Concluded`. Write `(assert …)`, an inductive rule, where a write goes into a layer; an inductive rule's `:in`, `channel:outbox` included, is accepted as before.
+- A rule laid over a query by its caller, `query().with(rule)`, that is no rule here because it concludes into a channel or concludes an attribute Dialog-DB keeps, fails the query, `EvaluationError::RefusedRule` (new), where it answered no rows. A rule a peer synced is set aside and reported as before.
+- `RulesUpgraded::set_aside` (new) lists the rules `Branch::upgrade_rules` renamed and wrote that the branch sets aside.
+
+Why: what is accepted runs; a deduction into a layer was accepted and then answered nothing, or answered as though the fact were stored.
+
+#### Compatibility and migration
+
+- v0.5.0 let a deductive rule conclude into its loopback, `control:`, and stored it. `Branch::upgrade_rules` renames `control:` to `channel:` in every rule, so such a deduction now concludes into the channel, which a deduction may not. The upgrade still renames it and writes the renamed rule under its identity (as machinery, past the commit's check), retracting the old body as for every renamed rule; the branch sets it aside, reports it under `dialog.rule/invalid` and `dialog.rule/error` (`channel-conclusion`), and every other rule answers as before. It is listed in `RulesUpgraded::set_aside`. An embedder that wants what it derived writes it again as an inductive rule, `(assert … :in channel:)`, and may retract the set-aside rule. A deduction a v0.5.0 replica stored concluding into `session:` or `memory:` is unchanged by the upgrade; it is refused only where it would be written now.
+
 ### Breaking: "no rule reads this command" is said only where it is known; a refusal says what was written; a printed record orders its keys by name
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-handoff/track-legacy-spellings.md` (review items R9 to R11).

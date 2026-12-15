@@ -150,7 +150,7 @@
 //!
 //! [`DeductiveRule::stored_as`]: dialog_query::rule::DeductiveRule::stored_as
 
-use crate::rules::error::{Hydrated, judge, unknown_layer};
+use crate::rules::error::{Hydrated, RuleError, judge, unknown_layer};
 use crate::rules::layer_names::{
     Head, Naming, each_layer_name, each_layer_named, each_ordering, holds, named_mut,
 };
@@ -218,6 +218,14 @@ pub struct RulesUpgraded {
     /// part of its identity, so the renamed rule is another rule, and
     /// each is also listed in [`reinstalled`](Self::reinstalled).
     pub renamed: Vec<Entity>,
+    /// The identities of renamed rules that are no rule here: an earlier
+    /// release's deduction into `control:` concludes into the channel
+    /// once renamed, and a deduced fact is in no layer. Each is written
+    /// under its identity, renamed, and the branch sets it aside and
+    /// reports it under `dialog.rule/invalid` and `dialog.rule/error`
+    /// (`channel-conclusion`); it is also listed in
+    /// [`renamed`](Self::renamed) and [`reinstalled`](Self::reinstalled).
+    pub set_aside: Vec<Entity>,
     /// Rule entities whose body names, in a head, a premise or a
     /// premise's term, a layer under no layer scheme (`memory:`,
     /// `session:`, `channel:`) other than `control:`, which is renamed
@@ -618,7 +626,20 @@ impl UpgradeRules<'_> {
             // A rule whose body, as this release writes it, a commit
             // would refuse is not installed: one body must not fail the
             // upgrade of every other rule on the branch.
-            if judge(&rule.identity(), &rule.encode()).is_err() {
+            //
+            // One that concludes into the channel once renamed, an
+            // earlier release's deduction into `control:`, is no rule here
+            // (a deduced fact is in no layer). It is renamed all the same
+            // and written as machinery, past the commit's check, as a
+            // peer's would arrive: the branch then sets it aside and
+            // reports it, `dialog.rule/invalid`, and every other rule
+            // answers as before ([`RulesUpgraded::set_aside`]).
+            let judged = judge(&rule.identity(), &rule.encode());
+            if renamed && matches!(judged, Err(RuleError::ChannelConclusion { .. })) {
+                if !upgraded.set_aside.contains(&rule.identity()) {
+                    upgraded.set_aside.push(rule.identity());
+                }
+            } else if judged.is_err() {
                 if !upgraded.undecodable.contains(&stored.of) {
                     upgraded.undecodable.push(stored.of.clone());
                 }
@@ -738,6 +759,15 @@ impl UpgradeRules<'_> {
             upgraded.reinstalled.push((stored.of.clone(), identity));
         }
         for rule in &installs {
+            if upgraded.set_aside.contains(&rule.identity()) {
+                let mut stored = Changes::new();
+                match rule {
+                    Decoded::Deductive(rule) => rule.assert(&mut stored),
+                    Decoded::Inductive(rule) => rule.assert(&mut stored),
+                }
+                withdrawn.extend(stored.into_instructions());
+                continue;
+            }
             transaction = match rule {
                 Decoded::Deductive(rule) => transaction.assert(rule),
                 Decoded::Inductive(rule) => transaction.assert(rule),
