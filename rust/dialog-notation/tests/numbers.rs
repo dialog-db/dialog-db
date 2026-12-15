@@ -1,17 +1,24 @@
-//! A number is typed by its kind and its size at the check (supervisor
-//! call, 2026-12-14, for the maintainer to confirm; the calls table of
-//! `design/notation-integration.md`). A variable written where a number
-//! field stands is of the field's kind and of no more bits: an integer
-//! or a float into a natural field, a float into an integer field, a
-//! natural into a float field, and an unsized or wider value into a sized
-//! field, are `Error::Mistyped`; a natural into an integer field is
-//! every natural an integer is. A number written out fits where it is a
-//! value of the field with nothing lost, and is kept as the field's kind.
+//! Numbers share one band, and two number annotations that disagree are a
+//! compile error (the maintainer, 2026-12-14: "We share one number band
+//! but if two type annotations disagree that should be a compile error";
+//! the calls table of `design/notation-integration.md`). One number is
+//! stored at any precision, `2`, `2.0` and `+2` one number, and
+//! `natural`, `integer`, `float` and the sized words are lenses an
+//! attribute reads it through. A variable typed by one annotation written
+//! where a field of another stands fits where its type is contained in
+//! the field's: a natural into an integer field, a sized value into a
+//! field of its kind of no fewer bits. An integer or a float into a
+//! natural field, a float into an integer field, a natural into a float
+//! field, and an unsized or wider value into a sized field, are
+//! `Error::Mistyped`. A number written out has no annotation: it fits
+//! where the field's lens holds it exactly, `5` and `5.0` a natural, an
+//! integer, a float and a `natural8`, and is refused where it does not,
+//! `-3` into a natural, `2.5` into an integer, `300` into a `natural8`.
 //! What `math/*` makes is typed by its inputs as the engine computes it:
 //! the difference of two naturals is an integer. The same rule holds for
 //! a handler's send, a direct write and a rule's head. Before, every
-//! number fit every number field, and the value was lost or kept as
-//! another kind when it ran (R1).
+//! number annotation fit every other, and the lens saw the value as
+//! nothing or rounded it down when it ran (R1).
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -60,13 +67,13 @@ fn sending(send: &str, binds: &str) -> String {
     format!("(view/html (?p :app/page [:h1 {{:onclick {send}}} ?t]) (?p :app/title ?t) {binds})")
 }
 
-/// A send of a number of another kind or a greater size than its field
-/// is refused at the check, `Error::Mistyped`, naming the kind it is
-/// bound as: each of these was accepted, and the post was accepted too,
-/// and the rule receiving the command got nothing (`-3`, `2.5`, `-1`, a
+/// A send of a number whose annotation disagrees with its field's, or a
+/// number written out the field's lens does not hold exactly, is refused
+/// at the check, `Error::Mistyped`, naming the type it is bound as (the
+/// maintainer, 2026-12-14). Each of these was accepted, and the post was
+/// accepted too; the field's lens then saw nothing (`-3`, `2.5`, `-1`, a
 /// float sum, a negative floor, a parsed float or a least integer into a
-/// natural) or a value of another kind (`4` where a float stands) or
-/// size (`300` where a `natural8` stands).
+/// natural, `300` into a `natural8`) or saw it rounded down.
 #[dialog_common::test]
 fn it_refuses_a_send_of_a_number_of_another_kind_or_size() {
     let natural = "(:app/n! {:n ?n})";
@@ -130,8 +137,8 @@ fn it_refuses_a_send_of_a_number_of_another_kind_or_size() {
 
 /// A send of a number its field holds is accepted: a value of the field's
 /// kind, a natural where an integer stands, a sized one of no more bits,
-/// and a number written out that is a value of the field with nothing
-/// lost, `5` of a natural, an integer, a float and a `natural8`.
+/// and a number written out the field's lens holds exactly, `5` and
+/// `5.0`, one number, of a natural, an integer, a float and a `natural8`.
 #[dialog_common::test]
 fn it_accepts_a_send_of_a_number_its_field_holds() {
     let natural = "(:app/n! {:n ?n})";
@@ -149,6 +156,10 @@ fn it_accepts_a_send_of_a_number_its_field_holds() {
         (integer, "(?n = 5)"),
         (float, "(?n = 5)"),
         (natural8, "(?n = 5)"),
+        (natural, "(?n = 5.0)"),
+        (integer, "(?n = 5.0)"),
+        (float, "(?n = 5.0)"),
+        (natural8, "(?n = 5.0)"),
         (integer, "(?n = -5)"),
         (float, "(?n = 2.5)"),
         (
@@ -168,10 +179,11 @@ fn it_accepts_a_send_of_a_number_its_field_holds() {
     }
 }
 
-/// A number written into a relation where it is no value of the
-/// relation's type with nothing lost is refused at the check, and
-/// nothing is stored: before, `-3` into a natural was accepted and stored
-/// nothing, and `2.5` into a natural or an integer was stored as `2`.
+/// A number written into a relation whose lens does not hold it exactly
+/// is refused at the check, and nothing is stored: before, `-3` into a
+/// natural was accepted and the natural lens saw nothing, and `2.5` into
+/// a natural or an integer was accepted and read back through the lens
+/// rounded down, `2`.
 #[dialog_common::test]
 async fn it_refuses_writing_a_number_its_relation_holds_none_of() -> Result<()> {
     for (write, read) in [
@@ -217,22 +229,67 @@ async fn it_refuses_writing_a_number_its_relation_holds_none_of() -> Result<()> 
     Ok(())
 }
 
-/// A number written out where its relation's type holds it is kept as a
-/// value of that type: `4` written where a float stands is `4.0`. (A
-/// record keeps its members' numbers in one band, `3`, `3.0` and the
-/// natural `3` one value, `dialog_corpus`'s `decode_number`: a member is
-/// read as its type says, and has no kind of its own to keep.)
+/// A number written out where its relation's lens holds it is stored as
+/// the one number it is, and read back through the relation's lens: `4`
+/// written where a float stands reads back `4.0`, and `5.0` written where
+/// a natural, an integer or a `natural8` stands, or sent to a command of
+/// one, reads back `5`. The band does not record how a number was written
+/// (`dialog_corpus`'s `decode_number`: `3`, `3.0` and the natural `3` are
+/// one value), so the stored value is the same however it is written.
 #[dialog_common::test]
-async fn it_keeps_a_number_written_out_as_its_relations_kind() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook.submit(NUMBERS).await?;
-    notebook
-        .submit("(assert (x:1 :board/flt 4)) (assert (x:1 :board/int 5))")
-        .await?;
-    let (flt, _) = notebook.submit("(select (x:1 :board/flt ?v))").await?;
-    assert_eq!(flt, ["(demo.board x:1 flt: 4.0)"]);
-    let (int, _) = notebook.submit("(select (x:1 :board/int ?v))").await?;
-    assert_eq!(int, ["(demo.board x:1 int: 5)"]);
+async fn it_reads_a_number_written_out_through_its_relations_lens() -> Result<()> {
+    for (write, read, expected) in [
+        (
+            "(assert (x:1 :board/flt 4))",
+            "(select (x:1 :board/flt ?v))",
+            "(demo.board x:1 flt: 4.0)",
+        ),
+        (
+            "(assert (x:1 :board/int 5))",
+            "(select (x:1 :board/int ?v))",
+            "(demo.board x:1 int: 5)",
+        ),
+        (
+            "(assert (x:1 :board/int 5.0))",
+            "(select (x:1 :board/int ?v))",
+            "(demo.board x:1 int: 5)",
+        ),
+        (
+            "(assert (x:1 :board/num* 5.0))",
+            "(select (x:1 :board/num* ?v))",
+            "(demo.board x:1 num: 5)",
+        ),
+        (
+            "(assert (x:1 :board/n8 5.0))",
+            "(select (x:1 :board/n8 ?v))",
+            "(demo.board x:1 n8: 5)",
+        ),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(NUMBERS).await?;
+        let (_, said) = notebook.submit(write).await?;
+        assert!(said.is_empty(), "{write}: {said:?}");
+        let (rows, _) = notebook.submit(read).await?;
+        assert_eq!(rows, [expected], "{write}");
+    }
+    for send in [
+        "(:app/n! {:n 5.0})",
+        "(:app/i! {:n 5.0})",
+        "(:app/n8! {:n 5.0})",
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(NUMBERS).await?;
+        let received = format!("(assert (?i :got/v* ?v) (?i {})", &send[1..]).replace("5.0", "?v");
+        let (_, said) = notebook.submit(&received).await?;
+        assert!(said.is_empty(), "{received}: {said:?}");
+        let (_, said) = notebook.submit(send).await?;
+        assert!(said.is_empty(), "{send}: {said:?}");
+        let (rows, _) = notebook.submit("(select (?i :got/v* ?v))").await?;
+        assert!(
+            matches!(rows.as_slice(), [row] if row.ends_with("v: 5)")),
+            "{send}: {rows:?}"
+        );
+    }
     Ok(())
 }
 

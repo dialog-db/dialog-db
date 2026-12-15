@@ -356,9 +356,11 @@ fn bits(word: &str) -> Option<u32> {
 }
 
 /// Whether a field of the number type `field` holds every value of the
-/// number type `value`, a variable's, as the engine keeps it: a number is
-/// typed by its kind and its size (supervisor call, 2026-12-14, for the
-/// maintainer to confirm). A value of the field's kind fits, and a
+/// number type `value`, a variable's: two number annotations that
+/// disagree, the variable's type not contained in the field's, are a
+/// compile error (the maintainer, 2026-12-14: "We share one number band
+/// but if two type annotations disagree that should be a compile
+/// error"). A value of the field's kind fits, and a
 /// natural fits an integer field, every natural an integer is; an
 /// integer or a float does not fit a natural field, a float an integer
 /// field, nor a natural or an integer a float field. A sized field holds
@@ -383,11 +385,15 @@ pub(crate) fn number_holds(field: &str, value: &str) -> bool {
 }
 
 /// `value`, a number written out, as a value of the number type `word`,
-/// where it is one with nothing lost: `5` is a natural, an integer, a
-/// float and a `natural8`; `-5` no natural; `300` no `natural8`; and a
-/// number written with a point, `2.5` or `5.0`, a float alone, as the
-/// engine reads a float written out (`dialog_query`'s `Numeric::instantiate`).
-/// `None` where it is none, or `word` is no number type.
+/// where the type, a lens on the one band of numbers, holds it exactly:
+/// a number written out has no type annotation of its own, and `2`, `2.0`
+/// and `+2` are one number (the maintainer, 2026-12-14: "We share one
+/// number band but if two type annotations disagree that should be a
+/// compile error"). So `5` and `5.0` are a natural, an integer, a float
+/// and a `natural8`; `-5` is no natural; `300` no `natural8`; `2.5` a
+/// float alone. `None` where it is none, or `word` is no number type.
+/// What is stored is the number as written; this only decides whether it
+/// is accepted.
 pub(crate) fn as_number(word: &str, value: &Value) -> Option<Value> {
     let size = bits(word);
     match (crate::primitive::sized(word).0, value) {
@@ -420,6 +426,16 @@ pub(crate) fn as_number(word: &str, value: &Value) -> Option<Value> {
             (float as i128 == *integer && fits_float(float, size)).then_some(Value::Float(float))
         }
         ("float", Value::Float(float)) => fits_float(*float, size).then_some(Value::Float(*float)),
+        // A number written with a point is the number it is: `5.0` is 5,
+        // one number with `5`, so a whole-number field holds it.
+        ("natural" | "integer", Value::Float(float))
+            if float.is_finite() && float.fract() == 0.0 =>
+        {
+            let whole = *float as i128;
+            (whole as f64 == *float)
+                .then(|| as_number(word, &Value::SignedInt(whole)))
+                .flatten()
+        }
         _ => None,
     }
 }

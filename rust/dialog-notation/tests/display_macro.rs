@@ -985,32 +985,49 @@ fn it_types_a_sent_list_or_record_holding_a_variable() -> Result<()> {
 }
 
 /// A send typed by what binds it is accepted where the command's field
-/// holds it: a count, a floor and a sum sent as a natural, a number and
-/// a length as an integer, a keyword as an entity, the text `text/like`
-/// matched as text, and a set where the field holds any value.
+/// holds it: a count and a sum of naturals sent as a natural, a number
+/// and a length as an integer, a keyword as an entity, the text
+/// `text/like` matched as text, and a set where the field holds any
+/// value. What `math/floor` makes is an integer, as Dialog-DB computes
+/// it, and a natural field's annotation disagrees with it: refused,
+/// `Error::Mistyped` (the maintainer, 2026-12-14: "We share one number
+/// band but if two type annotations disagree that should be a compile
+/// error"). Before, it was accepted, and the page posted the floor of a
+/// natural as the natural it is.
 #[dialog_common::test]
 fn it_accepts_a_send_its_field_holds_whatever_binds_it() -> Result<()> {
-    for (send, binds) in [
-        ("(:app/n! {:n ?n})", "(?p :board/score* (count ?n))"),
+    for (send, binds, mistyped) in [
+        ("(:app/n! {:n ?n})", "(?p :board/score* (count ?n))", None),
         (
             "(:app/n! {:n ?n})",
             "(?p :board/num* (max ?x)) (?x math/floor ?n)",
+            Some(("natural", "integer")),
         ),
         (
             "(:app/n! {:n ?n})",
             "(?p :board/num* (max ?x)) ({:of ?x :with 1} math/sum ?n)",
+            None,
         ),
-        ("(:app/i! {:n ?n})", "(?n = 5)"),
-        ("(:app/i! {:n ?n})", "(?t text/length ?n)"),
-        ("(:app/open! {:page ?n})", "(?n = :foo)"),
+        ("(:app/i! {:n ?n})", "(?n = 5)", None),
+        ("(:app/i! {:n ?n})", "(?t text/length ?n)", None),
+        ("(:app/open! {:page ?n})", "(?n = :foo)", None),
         (
             "(:app/say! {:t ?n})",
             r#"({:text ?t :pattern "H*"} text/like ?n)"#,
+            None,
         ),
-        ("(:app/a! {:v ?n})", "(?p :board/num* (distinct ?n))"),
+        ("(:app/a! {:v ?n})", "(?p :board/num* (distinct ?n))", None),
     ] {
         let refusals = refusals_of(&sending(send, binds))?;
-        assert!(refusals.is_empty(), "{send} {binds}: {refusals:?}");
+        match mistyped {
+            None => assert!(refusals.is_empty(), "{send} {binds}: {refusals:?}"),
+            Some((declared, bound)) => assert!(
+                matches!(refusals.as_slice(), [(Error::Mistyped(mistyped), _)]
+                    if mistyped.variable == "?n" && mistyped.declared == declared
+                        && mistyped.bound == bound),
+                "{send} {binds}: {refusals:?}"
+            ),
+        }
     }
     Ok(())
 }
