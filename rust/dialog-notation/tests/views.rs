@@ -412,8 +412,8 @@ async fn it_refuses_a_handler_edited_to_another_layer_selector_or_attribute() ->
         .expect("one handler");
     phase::handler::send(&handler)?;
     for (from, to, said) in [
-        (":in :channel", ":in :memory", "(:memory claim/one"),
-        (":claim :one", ":claim :many", "(:channel claim/many"),
+        (":in :channel", ":in :memory", ":in :memory"),
+        (":claim :one", ":claim :many", ":claim :many"),
         (
             ":the :demo.grocery/toggle",
             ":the :demo.grocery/done",
@@ -426,8 +426,10 @@ async fn it_refuses_a_handler_edited_to_another_layer_selector_or_attribute() ->
             .try_into()
             .expect("one handler");
         let refused = phase::handler::send(&handler);
+        // Said as the record written, never the primitive write.
         assert!(
-            matches!(&refused, Err(Error::Forged(fact)) if fact.contains(said)),
+            matches!(&refused, Err(Error::Forged(fact))
+                if fact.contains(said) && !fact.contains("claim/")),
             "{to}: {refused:?}"
         );
     }

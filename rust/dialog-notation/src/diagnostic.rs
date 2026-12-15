@@ -141,7 +141,16 @@ impl Diagnostic {
 
     /// Where in the text it is: where it says, or where `written` says
     /// the node it is about is.
+    ///
+    /// A path into a part a rule about syntax made, which nothing in the
+    /// text is (`{:the :xyz.t/go}` of a command written with its
+    /// attribute bare), is placed at the nearest part of it that is
+    /// written.
     pub fn place(&self, written: &Written) -> Option<Span> {
-        self.span.or_else(|| written.span(&self.path))
+        self.span.or_else(|| {
+            (1..=self.path.len())
+                .rev()
+                .find_map(|end| written.span(&self.path[..end]))
+        })
     }
 }

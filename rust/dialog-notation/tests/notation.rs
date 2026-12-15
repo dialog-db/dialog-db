@@ -1057,9 +1057,27 @@ async fn it_compiles_a_view_to_its_plan() -> Result<()> {
 /// The todo document's written declarations, each as one whole value:
 /// a claim, a command (a claim in the channel) and a concept, each with
 /// where it is written, the comment above it and the descriptor
-/// Dialog-DB reads it by. The old assertions of this test, over the
-/// older spelling's concepts and commands, map to these as the table in
-/// `design/notation-handoff/2026-12-14-cloud/ports.md` says.
+/// Dialog-DB reads it by.
+///
+/// The older spelling declared the to-dos as one concept and each command
+/// as a concept of lines on the channel; the agreed spelling declares
+/// claims, commands (claims in the channel) and a concept. Each old
+/// assertion and where it now stands:
+///
+/// | old | new |
+/// |---|---|
+/// | no refusal | no refusal |
+/// | names and command flags `todo`, `todo/add`, `todo/complete`, `list/archive` | the seven declarations whole: claims `todo/list`, `todo/text`, `todo/state`, commands `todo/add!`, `todo/complete!`, `list/archive!` with `:in :channel`, concept `todo/pending` |
+/// | `todo` described "Something to do, on a list." | the claim `todo/list` carries that comment whole |
+/// | `todo` entity `t` | `todo/pending` entity `t` |
+/// | `todo` lines `xyz.todo/{list,text,state}`, one, no layer | the three claims' attribute, cardinality one, no layer, descriptor; `todo/pending` lines `xyz.todo/{text,state}` |
+/// | `todo` one descriptor | `todo/pending` one concept descriptor, `concept.todo/pending` |
+/// | `todo/add` described "Adding a to-do, to a list." | the command `todo/add!` carries it |
+/// | `todo/add` no entity | a command is a claim: its invocation's entity is derived, no head names one |
+/// | `todo/add` lines `xyz.todo.add/{list,text}`, one, channel | `todo/add!` one attribute `xyz.todo/add`, payload `{:list entity :text text}`, cardinality one, layer channel |
+/// | `todo/add` one descriptor | `todo/add!` its attribute descriptor |
+/// | a line described by the comment above it | `it_gives_a_concepts_optional_keyed_and_described_lines_as_data` |
+/// | a line with no cardinality written reads `many` | a line's cardinality is its claim's: a starred claim reads `many`, same test, the positional line |
 #[dialog_common::test]
 async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
     use dialog_notation::{
@@ -4642,9 +4660,11 @@ async fn it_concludes_and_reads_a_derived_attribute_with_labels() -> Result<()> 
 /// where a claim names it, `Error::InvalidRelation`, with Dialog-DB's own
 /// reason: the check asks the engine's validation of a relation
 /// (`dialog_query::attribute::Relation::validate`) and keeps no copy of
-/// its rules, so what the check accepts the engine keeps. A name holding
-/// what no keyword holds, `9name` or `café`, is refused where the keyword
-/// is read, before any claim.
+/// its rules, so what the check accepts the engine keeps. So is every
+/// other way a relation's stored name is made (R9): a name Dialog-DB
+/// refuses that a keyword holds, `9name`, `café`, `name/more`; the
+/// relation a concept infers; a collection's domain; a command's
+/// attribute. Each says the reason and where it is written.
 #[dialog_common::test]
 fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
     for (attribute, said) in [
@@ -4710,17 +4730,99 @@ fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
             );
         }
     }
-    for attribute in ["xyz.t/9name", "xyz.t/caf\u{e9}"] {
-        let text = format!("(claim (:t/name text) :{attribute})");
+    // Every other way a relation's stored name is made: a name no
+    // keyword's rules refuse but Dialog-DB's do, a dotted domain with an
+    // empty part, the relation a concept infers, a collection's domain,
+    // and a command's attribute written bare. Each is
+    // `Error::InvalidRelation` with the reason, at the part written.
+    for (text, said, at) in [
+        (
+            "(claim (:t/name text) :xyz.t/9name)",
+            "invalid relation \"xyz.t/9name\": name must start with a lowercase letter",
+            ":xyz.t/9name",
+        ),
+        (
+            "(claim (:t/name text) :xyz.t/caf\u{e9})",
+            "invalid relation \"xyz.t/caf\u{e9}\": name must contain only lowercase letters, \
+             digits, or hyphens",
+            ":xyz.t/caf\u{e9}",
+        ),
+        (
+            "(claim (:t/name text) :xyz.t/name/more)",
+            "invalid relation \"xyz.t/name/more\": must contain exactly one '/'",
+            ":xyz.t/name/more",
+        ),
+        (
+            "(claim (:t/name text) :xyz..t/name)",
+            "`xyz..t/name` has a domain with an empty part between its dots",
+            ":xyz..t/name",
+        ),
+        (
+            "(claim (:t/title text) :xyz.t/title) (concept (?t :todo/Card {:title ?x}) (?t :t/title ?x))",
+            "invalid relation \"concept.todo/Card\": name must start with a lowercase letter",
+            "(?t :todo/Card {:title ?x})",
+        ),
+        (
+            "(claim (:t/title text) :xyz.t/title) (concept (?t :Todo/card {:title ?x}) (?t :t/title ?x))",
+            "invalid relation \"concept.Todo/card\": domain must contain only lowercase letters, \
+             digits, hyphens, or dots",
+            "(?t :Todo/card {:title ?x})",
+        ),
+        (
+            "(claim (:n/x {text entity}) :Xyz.n)",
+            "Invalid attribute: Invalid symbol \"Xyz.n\": Symbol must start with a lowercase letter",
+            ":Xyz.n",
+        ),
+        (
+            "(claim (:n/x* {position entity}) :xyz..n)",
+            "`xyz..n` has a domain with an empty part between its dots",
+            ":xyz..n",
+        ),
+        (
+            "(command (:t/go! {:page entity}) :xyz.t/Go)",
+            "invalid relation \"xyz.t/Go\": name must start with a lowercase letter",
+            ":xyz.t/Go",
+        ),
+    ] {
         let checked = dialog_notation::check(
             &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
-            &text,
+            text,
+        );
+        let refusals: Vec<_> = checked.refusals().collect();
+        let [refused] = refusals.as_slice() else {
+            panic!("{text}: one refusal: {refusals:?}");
+        };
+        assert!(
+            matches!(&refused.refusal, Some(Error::InvalidRelation(why)) if why == said),
+            "{text}: {refused:?}"
+        );
+        assert_eq!(
+            refused.span.and_then(|span| span.text(text)),
+            Some(at),
+            "{text}: {refused:?}"
+        );
+    }
+    // A relation is read and written only through its claim, so one
+    // written in full that no claim declares is undeclared, wherever it
+    // is read or written: its claim is where its name is refused.
+    for (text, at) in [
+        ("(select (?x :xyz.t/na_me ?n))", ":xyz.t/na_me"),
+        ("(select (?x :Xyz.t/name ?n))", ":Xyz.t/name"),
+        ("(assert (x:1 :xyz.t/na_me 1))", ":xyz.t/na_me"),
+        (
+            "(claim (:t/name text) :xyz.t/name) (deduce (?x :xyz.t/Other ?n) (?x :t/name ?n))",
+            ":xyz.t/Other",
+        ),
+    ] {
+        let checked = dialog_notation::check(
+            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+            text,
         );
         let refusals: Vec<_> = checked.refusals().collect();
         assert!(
             matches!(refusals.as_slice(), [refused]
-                if matches!(&refused.refusal, Some(Error::Refused(why))
-                    if why.contains(&format!("`{attribute}:` holds a `:`")))),
+                if matches!(&refused.refusal, Some(Error::Undeclared(name)) if name == at)
+                    && refused.span.and_then(|span| span.text(text)) == Some(at)),
             "{text}: {refusals:?}"
         );
     }
@@ -5361,6 +5463,20 @@ async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
             if unlisted.variable == "?l" && unlisted.listing == "[:low :mid :high]"
                 && unlisted.bound == "entity"),
         "{passed:?}"
+    );
+    // A send written so is said as written, not as the fact of the
+    // invocation a rule about syntax makes of it: the form the rule
+    // rewrote, as its author wrote it.
+    let sent = notebook
+        .submit("(assert (:k/set! {:subject ?t :to ?l}) (_ :k/pass! {:subject ?t :to ?l}))")
+        .await
+        .map_err(|error| error.downcast::<Error>());
+    assert!(
+        matches!(&sent, Err(Ok(Error::Unlisted(unlisted)))
+            if unlisted.write
+                == "(assert (:k/set! {:subject ?t :to ?l}) (_ :k/pass! {:subject ?t :to ?l}))"
+                && unlisted.variable == "?l" && unlisted.bound == "entity"),
+        "{sent:?}"
     );
     notebook
         .submit("(:k/pass! {:subject x:1 :to :huge})")

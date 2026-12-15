@@ -1830,3 +1830,39 @@ fn it_replaces_a_rule_about_syntax_defined_again_by_name() -> Result<()> {
     );
     Ok(())
 }
+
+/// A rule about syntax concluding many forms is refused past the limit
+/// it crosses, and the refusal says that limit as it is (R11): the
+/// rewrites one written form may take, each conclusion counting as one,
+/// and the syntax nodes an expansion of the form may hold. Within the
+/// limits the same rule is taken.
+#[test]
+fn it_says_the_limit_a_rule_concluding_many_forms_crosses() -> Result<()> {
+    let concluding = |count: usize| {
+        let conclusions: Vec<String> = (0..count)
+            .map(|at| format!("(syntax (assert (x:{at} :g/done true)))"))
+            .collect();
+        format!(
+            "(claim (:g/done boolean) :xyz.g/done)
+             (deduce {{:when #{{(expand (many))}} :assert #{{{}}} :name :many}})
+             (many)",
+            conclusions.join(" ")
+        )
+    };
+    assert_eq!(refusals(&concluding(31))?, Vec::<Error>::new());
+    let refused = refusals(&concluding(33))?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Endless(endless)]
+            if endless.past == "the limit of 32 rewrites per input form (each conclusion \
+                                rewritten separately counts as a step)"),
+        "{refused:?}"
+    );
+    let refused = refusals(&concluding(200))?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Endless(endless)]
+            if endless.past.starts_with("the limit of 1056 syntax nodes for this input, \
+                                         with an expansion of ")),
+        "{refused:?}"
+    );
+    Ok(())
+}

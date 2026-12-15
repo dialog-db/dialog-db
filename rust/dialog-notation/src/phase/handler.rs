@@ -213,7 +213,13 @@ pub fn send(handler: &Fact) -> Result<Definition, Error> {
             handler.form()
         )));
     };
-    let forged = || Error::Forged(handler.form().to_string());
+    // Said as the record the author's markup holds, `{:in … :claim …
+    // :the … :of … :is …}`, not as the primitive write it stands for.
+    let forged = || {
+        Error::Forged(
+            data(handler).map_or_else(|_| handler.form().to_string(), |record| record.to_string()),
+        )
+    };
     if handler.layer.as_label() != Some(crate::primitive::CHANNEL)
         || handler.selector != Selector::One
     {
