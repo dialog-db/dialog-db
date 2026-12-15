@@ -5,8 +5,11 @@
 //! rule holding one is refused when it is compiled and leaves nothing
 //! on the branch, a row that breaks its declaration fails the query, and
 //! a resolver that reads facts through the environment is followed by a
-//! subscription as a scan is. Storage is read on the volatile and the
-//! filesystem providers.
+//! subscription as a scan is. `syntax/analyze` is never asked from inside
+//! a rule: a rule a peer stored holding it is ill-typed and derives
+//! nothing, and what it reads through the environment is stored claims,
+//! never a concept a rule derives, so no read of a concept nests inside
+//! it. Storage is read on the volatile and the filesystem providers.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
