@@ -84,3 +84,22 @@ with `(?p :board/num* (max ?x)) (?x math/floor ?n)` was accepted -> `Mistyped` n
   choice; flagged, not answered.
 - "Stored as the one number it is" was checked through read-backs and the corpus band doc
   (`dialog-corpus/src/model/ordvalue.rs` ~149 `decode_number`), not by inspecting stored bytes.
+
+## Answered by the maintainer (2026-12-14 to 2026-12-15)
+
+Their words, verbatim:
+
+- "We share one number band but if two type annotations disagree that should be a compile error".
+- "Yeah wider type can't flow int narrower one so your A." This answers the reading of "disagree": a
+  value's type that is not contained in the field's type is a compile error, so natural into float is fine
+  and float into natural is not.
+- "Sure but if it's constant flowing into float it's probably fine, unless it's out of bound. We want to use
+  general inference to decide types". This answers `1.0` in a formula: a literal takes its type from where
+  it flows, so `({:of ?x :with 1.0} math/sum ?n)` with `?x` natural, into a natural, is accepted.
+- 2026-12-15, asked "Should a literal flowing into a float type take the nearest value of that type and be
+  refused only past its range? (a), with integer fields keeping the exact rule (2.5 into an integer
+  refused)", they answered with a thumbs-up.
+
+Supervisor's reading, to confirm: `0.1` and `16777217` into `float32` are accepted and stored as the
+nearest `float32` (`16777217` reads back `16777216`). A literal past a float type's range is refused at the
+check with `Error::Refused`. `2.5` into an integer or natural stays refused.
