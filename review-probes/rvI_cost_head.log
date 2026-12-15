@@ -1,0 +1,26 @@
+PROBE cost round 0 plain read of 200 rows: n=300 min=204µs p10=207.5µs median=213.5µs p90=232.208µs max=327.25µs; effects per op 10.0
+PROBE cost round 0 derived read, chain of 40, 200 rows: n=60 min=6.818584ms p10=7.056875ms median=7.4905ms p90=7.876583ms max=8.110542ms; effects per op 167.0
+PROBE cost round 0 derived read, chain of 6, 200 rows: n=150 min=1.219125ms p10=1.283959ms median=1.419208ms p90=1.59525ms max=3.679542ms; effects per op 31.0
+PROBE cost round 0 commit of one plain fact: n=60 min=200.792µs p10=208.917µs median=281.333µs p90=409.042µs max=1.286375ms; effects per op 18.2
+PROBE cost round 0 commit firing an inductive rule over a derived read: n=60 min=408.125µs p10=418.875µs median=458.875µs p90=881.5µs max=2.221792ms; effects per op 77.4
+PROBE cost round 1 plain read of 200 rows: n=300 min=280.292µs p10=297.5µs median=325µs p90=358.125µs max=493.667µs; effects per op 10.0
+PROBE cost round 1 derived read, chain of 40, 200 rows: n=60 min=7.791958ms p10=8.017416ms median=8.457167ms p90=10.575167ms max=11.181709ms; effects per op 167.0
+PROBE cost round 1 derived read, chain of 6, 200 rows: n=150 min=1.110292ms p10=1.149959ms median=1.227125ms p90=1.336583ms max=1.546583ms; effects per op 31.0
+PROBE cost round 1 commit of one plain fact: n=60 min=186.666µs p10=195.333µs median=229.25µs p90=390.833µs max=2.033667ms; effects per op 18.2
+PROBE cost round 1 commit firing an inductive rule over a derived read: n=60 min=289.167µs p10=334.083µs median=372.25µs p90=836.375µs max=2.324333ms; effects per op 77.4
+PROBE cost round 2 plain read of 200 rows: n=300 min=204.167µs p10=207.333µs median=218.291µs p90=237.083µs max=327.209µs; effects per op 10.0
+PROBE cost round 2 derived read, chain of 40, 200 rows: n=60 min=6.873917ms p10=7.043292ms median=7.235833ms p90=7.491125ms max=7.620125ms; effects per op 167.0
+PROBE cost round 2 derived read, chain of 6, 200 rows: n=150 min=1.102333ms p10=1.123042ms median=1.175125ms p90=1.310916ms max=1.412375ms; effects per op 31.0
+PROBE cost round 2 commit of one plain fact: n=60 min=214.166µs p10=231.5µs median=262.917µs p90=357.125µs max=2.36425ms; effects per op 18.6
+PROBE cost round 2 commit firing an inductive rule over a derived read: n=60 min=323.791µs p10=353.875µs median=402.292µs p90=672.667µs max=2.669625ms; effects per op 77.7
+PROBE cost round 3 plain read of 200 rows: n=300 min=213.292µs p10=216.959µs median=220.5µs p90=234.209µs max=330.75µs; effects per op 10.0
+PROBE cost round 3 derived read, chain of 40, 200 rows: n=60 min=7.085ms p10=7.285625ms median=7.534042ms p90=7.914333ms max=8.078042ms; effects per op 167.0
+PROBE cost round 3 derived read, chain of 6, 200 rows: n=150 min=1.122458ms p10=1.150541ms median=1.202459ms p90=1.338584ms max=1.507667ms; effects per op 31.0
+PROBE cost round 3 commit of one plain fact: n=60 min=204.75µs p10=219.542µs median=258.834µs p90=468.834µs max=2.526083ms; effects per op 18.7
+PROBE cost round 3 commit firing an inductive rule over a derived read: n=60 min=105.625µs p10=109.333µs median=119.25µs p90=387.125µs max=1.949125ms; effects per op 63.4
+PROBE cost round 4 plain read of 200 rows: n=300 min=204.916µs p10=208.458µs median=218.083µs p90=238.75µs max=382.042µs; effects per op 10.0
+PROBE cost round 4 derived read, chain of 40, 200 rows: n=60 min=6.881375ms p10=6.986875ms median=7.304166ms p90=7.527916ms max=7.901375ms; effects per op 167.0
+PROBE cost round 4 derived read, chain of 6, 200 rows: n=150 min=1.111042ms p10=1.119625ms median=1.194458ms p90=1.315667ms max=1.495375ms; effects per op 31.0
+PROBE cost round 4 commit of one plain fact: n=60 min=209.583µs p10=222.834µs median=259.542µs p90=335.75µs max=2.620042ms; effects per op 18.7
+PROBE cost round 4 commit firing an inductive rule over a derived read: n=60 min=103.208µs p10=104.167µs median=112µs p90=153.75µs max=360.5µs; effects per op 56.2
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.00s

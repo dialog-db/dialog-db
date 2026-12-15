@@ -1,0 +1,63 @@
+
+running 4 tests
+test stack::separate_stores_tests::rvh_4a_sole_garbage_claim_filesystem ... rvH 4a filesystem superseding=false: victim sync: Ok(())
+rvH 4a filesystem superseding=false after sync: a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx, which this replica cannot read (Fact decode fa"]
+rvH 4a filesystem superseding=false: victim write INTO THE LAYER: Err("UnboundLayer { attribute: \"doc/note\", layer: \"memory:notes\" }")
+rvH 4a filesystem superseding=false: victim commit of a primary fact AND a layer fact: Err("UnboundLayer { attribute: \"doc/note\", layer: \"memory:notes\" }"); head moved: false
+rvH 4a filesystem superseding=false: victim commit of a primary fact alone: Ok(()); tags Ok(["plain"])
+rvH 4a filesystem superseding=false: the peer's own write into the layer: Err("b writes: Attribute doc/note is placed on layer memory:notes, which this stack does not hold")
+rvH 4a filesystem superseding=false: after 3 rounds of sync and a reopen, victim write into the layer: Err("a writes: Attribute doc/note is placed on layer memory:notes, which this stack does not hold")
+rvH 4a filesystem superseding=false end: a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx, which this replica cannot read (Fact decode fa"]
+rvH 4a filesystem superseding=false end: b reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx, which this replica cannot read (Fact decode fa"]
+rvH 4a filesystem superseding=true before: a reads Ok(["a1"]); claims Ok(1); reports []
+rvH 4a filesystem superseding=true: victim sync: Ok(())
+rvH 4a filesystem superseding=true after sync: a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx, which this replica cannot read (Fact decode fa"]
+rvH 4a filesystem superseding=true: victim write INTO THE LAYER: Err("UnboundLayer { attribute: \"doc/note\", layer: \"memory:notes\" }")
+rvH 4a filesystem superseding=true: victim commit of a primary fact AND a layer fact: Err("UnboundLayer { attribute: \"doc/note\", layer: \"memory:notes\" }"); head moved: false
+rvH 4a filesystem superseding=true: victim commit of a primary fact alone: Ok(()); tags Ok(["plain"])
+rvH 4a filesystem superseding=true: the peer's own write into the layer: Err("b writes: Attribute doc/note is placed on layer memory:notes, which this stack does not hold")
+rvH 4a filesystem superseding=true: after 3 rounds of sync and a reopen, victim write into the layer: Err("a writes: Attribute doc/note is placed on layer memory:notes, which this stack does not hold")
+rvH 4a filesystem superseding=true end: a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx, which this replica cannot read (Fact decode fa"]
+rvH 4a filesystem superseding=true end: b reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx, which this replica cannot read (Fact decode fa"]
+ok
+test stack::separate_stores_tests::rvh_4a_sole_garbage_claim_volatile ... rvH 4a volatile superseding=false: victim sync: Ok(())
+rvH 4a volatile superseding=false after sync: a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx, which this replica cannot read (Fact decode fa"]
+rvH 4a volatile superseding=false: victim write INTO THE LAYER: Err("UnboundLayer { attribute: \"doc/note\", layer: \"memory:notes\" }")
+rvH 4a volatile superseding=false: victim commit of a primary fact AND a layer fact: Err("UnboundLayer { attribute: \"doc/note\", layer: \"memory:notes\" }"); head moved: false
+rvH 4a volatile superseding=false: victim commit of a primary fact alone: Ok(()); tags Ok(["plain"])
+rvH 4a volatile superseding=false: the peer's own write into the layer: Err("b writes: Attribute doc/note is placed on layer memory:notes, which this stack does not hold")
+rvH 4a volatile superseding=false: after 3 rounds of sync and a reopen, victim write into the layer: Err("a writes: Attribute doc/note is placed on layer memory:notes, which this stack does not hold")
+rvH 4a volatile superseding=false end: a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx, which this replica cannot read (Fact decode fa"]
+rvH 4a volatile superseding=false end: b reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx, which this replica cannot read (Fact decode fa"]
+rvH 4a volatile superseding=true before: a reads Ok(["a1"]); claims Ok(1); reports []
+rvH 4a volatile superseding=true: victim sync: Ok(())
+rvH 4a volatile superseding=true after sync: a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx, which this replica cannot read (Fact decode fa"]
+rvH 4a volatile superseding=true: victim write INTO THE LAYER: Err("UnboundLayer { attribute: \"doc/note\", layer: \"memory:notes\" }")
+rvH 4a volatile superseding=true: victim commit of a primary fact AND a layer fact: Err("UnboundLayer { attribute: \"doc/note\", layer: \"memory:notes\" }"); head moved: false
+rvH 4a volatile superseding=true: victim commit of a primary fact alone: Ok(()); tags Ok(["plain"])
+rvH 4a volatile superseding=true: the peer's own write into the layer: Err("b writes: Attribute doc/note is placed on layer memory:notes, which this stack does not hold")
+rvH 4a volatile superseding=true: after 3 rounds of sync and a reopen, victim write into the layer: Err("a writes: Attribute doc/note is placed on layer memory:notes, which this stack does not hold")
+rvH 4a volatile superseding=true end: a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx, which this replica cannot read (Fact decode fa"]
+rvH 4a volatile superseding=true end: b reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx, which this replica cannot read (Fact decode fa"]
+ok
+test stack::separate_stores_tests::rvh_4a_tree_not_uploaded_filesystem ... rvH 4a' filesystem: victim sync: Ok(())
+rvH 4a' filesystem after sync (the peer's tree is on no remote): a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #FiP4QpqnJTaDSMB9NMuSvznk6R3ePPuT4pERXkNxucbE, which this replica cannot read (Fact decode f"]
+rvH 4a' filesystem: victim write into the layer: Err("a writes: Attribute doc/note is placed on layer memory:notes, which this stack does not hold")
+rvH 4a' filesystem victim reopened: a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #FiP4QpqnJTaDSMB9NMuSvznk6R3ePPuT4pERXkNxucbE, which this replica cannot read (Fact decode f"]
+rvH 4a' filesystem after the peer uploads: a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #FiP4QpqnJTaDSMB9NMuSvznk6R3ePPuT4pERXkNxucbE, which this replica cannot read (Fact decode f"]
+rvH 4a' filesystem: victim write after the upload: Err("a writes: Attribute doc/note is placed on layer memory:notes, which this stack does not hold")
+rvH 4a' filesystem end: a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #FiP4QpqnJTaDSMB9NMuSvznk6R3ePPuT4pERXkNxucbE, which this replica cannot read (Fact decode f"]
+rvH 4a' filesystem end: b reads Ok(["a1", "b1"]); claims Ok(1); reports []
+ok
+test stack::separate_stores_tests::rvh_4a_tree_not_uploaded_volatile ... rvH 4a' volatile: victim sync: Ok(())
+rvH 4a' volatile after sync (the peer's tree is on no remote): a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #EEXi3Jgnusye1WvrEGVA6CyKTkBdPtXymvisdqTuoq3J, which this replica cannot read (Fact decode f"]
+rvH 4a' volatile: victim write into the layer: Err("a writes: Attribute doc/note is placed on layer memory:notes, which this stack does not hold")
+rvH 4a' volatile victim reopened: a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #EEXi3Jgnusye1WvrEGVA6CyKTkBdPtXymvisdqTuoq3J, which this replica cannot read (Fact decode f"]
+rvH 4a' volatile after the peer uploads: a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #EEXi3Jgnusye1WvrEGVA6CyKTkBdPtXymvisdqTuoq3J, which this replica cannot read (Fact decode f"]
+rvH 4a' volatile: victim write after the upload: Err("a writes: Attribute doc/note is placed on layer memory:notes, which this stack does not hold")
+rvH 4a' volatile end: a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #EEXi3Jgnusye1WvrEGVA6CyKTkBdPtXymvisdqTuoq3J, which this replica cannot read (Fact decode f"]
+rvH 4a' volatile end: b reads Ok(["a1", "b1"]); claims Ok(1); reports []
+ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 1732 filtered out; finished in 2.82s
+

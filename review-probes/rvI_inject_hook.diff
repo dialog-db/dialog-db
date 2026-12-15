@@ -1,0 +1,103 @@
+--- rust/dialog-repository/src/rules.rs	2026-12-14 16:59:28
++++ rvi_tmp/tree/rust/dialog-repository/src/rules.rs	2026-12-14 17:38:09
+@@ -678,6 +678,13 @@
+         self.heads.capacity()
+     }
+ }
++
++#[doc(hidden)]
++pub static RVI_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++#[doc(hidden)]
++pub static RVI_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++#[doc(hidden)]
++pub static RVI_WHAT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+ 
+ /// How many spellings of one concept keep an assembled rule set each.
+ const SPELLINGS: usize = 4;
+@@ -866,6 +873,41 @@
+     /// its own rules root, so its rule sets are assembled once again,
+     /// never served stale.
+     pub(crate) fn rules_root(&self, root: Root) -> Root {
++        // REVIEW rvI injection (not for commit): at the chosen call,
++        // what a commit landing at this instant does to this cache.
++        let call = RVI_CALLS.fetch_add(1, Ordering::SeqCst) + 1;
++        if call == RVI_AT.load(Ordering::SeqCst) {
++            match RVI_WHAT.load(Ordering::SeqCst) {
++                // A commit of plain facts landed: the carry moves to the
++                // head it minted, with the same rules root.
++                1 => {
++                    let mut inner = self.inner.write();
++                    if let Some((_, rules)) = inner.rules_root {
++                        inner.rules_root = Some((Some([0xEE; 32]), rules));
++                    }
++                }
++                // Reads under four other sets of rule facts each set a
++                // rule aside over a cycle of their own.
++                2 => {
++                    for seed in 0..4u8 {
++                        let key = RuleKey {
++                            lines: vec![Some([0xA0 + seed; 32])],
++                            overlays: Vec::new(),
++                            staged: Vec::new(),
++                        };
++                        let quarantine = Quarantine {
++                            rule: format!("rule:rvi{seed}").parse().expect("an entity"),
++                            concept: "concept:rvi".parse().expect("an entity"),
++                            cycle: Vec::new(),
++                            tested: None,
++                        };
++                        let epoch = self.learned_epoch();
++                        self.learn(key, quarantine, epoch);
++                    }
++                }
++                _ => {}
++            }
++        }
+         match &self.inner.read().rules_root {
+             Some((head, rules)) if *head == root => *rules,
+             _ => root,
+--- rust/dialog-repository/src/lib.rs	2026-12-14 15:53:45
++++ rvi_tmp/tree/rust/dialog-repository/src/lib.rs	2026-12-14 17:38:09
+@@ -85,6 +85,8 @@
+ pub use report::{Answered, Entry, Report, ReportStream};
+ pub use rules::error::RuleError;
+ pub use rules::{RuleCache, Transient};
++#[doc(hidden)]
++pub use rules::{RVI_AT, RVI_CALLS, RVI_WHAT};
+ 
+ pub use dialog_corpus::{Exporter, Importer};
+ 
+--- rust/dialog-query/src/source.rs	2026-12-14 16:59:28
++++ rvi_tmp/tree/rust/dialog-query/src/source.rs	2026-12-14 17:17:29
+@@ -76,6 +76,11 @@
+     pub under: u64,
+ }
+ 
++thread_local! {
++    #[doc(hidden)]
++    pub static PROBE_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
++}
++
+ /// Command asking the environment for the epoch of the rules it has set
+ /// aside over cycles its analysis did not see ([`SetAside`]): a count
+ /// that moves whenever that set changes, and stands while it does not.
+--- rust/dialog-query/src/query/application.rs	2026-12-14 16:59:28
++++ rvi_tmp/tree/rust/dialog-query/src/query/application.rs	2026-12-14 17:17:29
+@@ -257,6 +257,7 @@
+             // Asked before the run reads a rule, so the epoch names
+             // rules the whole run is without.
+             let under = Provider::<AsideEpoch>::execute(env, ()).await;
++            crate::source::PROBE_RUNS.with(|runs| runs.set(runs.get() + 1));
+             let mut results = run(query.clone(), env);
+             // The error a read that went round a cycle ended with, held
+             // only once the rows have ended: nothing is kept for it
+--- rust/dialog-repository/src/repository/branch/session.rs	2026-12-14 16:59:28
++++ rvi_tmp/tree/rust/dialog-repository/src/repository/branch/session.rs	2026-12-14 17:17:29
+@@ -2731,6 +2731,7 @@
+             // aside by then.
+             let under = self.aside_epoch();
+             self.shared.begin(Some(under));
++            dialog_query::source::PROBE_RUNS.with(|runs| runs.set(runs.get() + 1));
+             match evaluate().await {
+                 Err(EvaluationError::ReadsItself { concept, cycle }) => {
+                     let met = MissedCycle {

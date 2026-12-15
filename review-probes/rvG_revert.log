@@ -1,0 +1,271 @@
+   Compiling dialog-notation v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-a97b2d8b069324e9a/rust/dialog-notation)
+warning: function `subscribed_left_out` is never used
+   --> rust/dialog-notation/src/apply.rs:564:10
+    |
+564 | async fn subscribed_left_out<S: Read<E>, E: Reader>(
+    |          ^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `answered` is never used
+    --> rust/dialog-notation/src/view/shape.rs:1493:4
+     |
+1493 | fn answered(pattern: &Syntax, bound: &BTreeMap<String, Syntax>) -> Syntax {
+     |    ^^^^^^^^
+
+   Compiling dialog-html v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-a97b2d8b069324e9a/rust/dialog-html)
+warning: `dialog-notation` (lib) generated 2 warnings
+    Finished `test` profile [optimized + debuginfo] target(s) in 2m 55s
+     Running tests/bound_field.rs (target/debug/deps/bound_field-ac7ad30a3164db9c)
+
+running 10 tests
+test a_list_written_left_of_an_equality_binds_as_one_written_right ... FAILED
+test a_list_holding_itself_through_another_list_is_refused ... FAILED
+test a_bound_field_read_where_the_list_cannot_stand_is_refused ... ok
+test a_select_or_deduce_equating_a_list_to_a_variable_it_holds_is_refused ... FAILED
+test a_bound_field_equated_to_a_variable_its_list_holds_is_refused ... ok
+test a_bound_spread_read_where_the_list_cannot_stand_is_refused ... ok
+test a_bound_field_tied_to_its_list_through_another_variable_is_refused ... FAILED
+test an_unless_reading_a_bound_field_reads_the_list ... ok
+test a_list_bound_to_any_field_is_put_in_the_head ... ok
+test a_premise_reading_a_bound_field_reads_the_list ... ok
+
+failures:
+
+---- a_list_written_left_of_an_equality_binds_as_one_written_right stdout ----
+
+thread 'a_list_written_left_of_an_equality_binds_as_one_written_right' (198075667) panicked at rust/dialog-notation/tests/bound_field.rs:304:9:
+(concept (?p :app/page {:html ?h}) (?p :app/title ?t) ([:h1 ?t] = ?h) (?h = ?t)): [Unbuilt("([:h1 ?t] = ?h)", "a ranked sentinel, an election by the order of a list of values (A2)")]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_list_holding_itself_through_another_list_is_refused stdout ----
+
+thread 'a_list_holding_itself_through_another_list_is_refused' (198075666) panicked at rust/dialog-notation/tests/bound_field.rs:338:9:
+(concept (?p :app/page {:html ?h}) (?p :app/title ?t) (?h = [:h1 ?x]) (?x = [:b ?h])): [Shape(Undetermined("x"))]
+
+---- a_select_or_deduce_equating_a_list_to_a_variable_it_holds_is_refused stdout ----
+
+thread 'a_select_or_deduce_equating_a_list_to_a_variable_it_holds_is_refused' (198075669) panicked at rust/dialog-notation/tests/bound_field.rs:281:13:
+(select (?p :app/title ?t) (?h = [1 ?t]) (?h = ?t)): []
+
+---- a_bound_field_tied_to_its_list_through_another_variable_is_refused stdout ----
+
+thread 'a_bound_field_tied_to_its_list_through_another_variable_is_refused' (198075663) panicked at rust/dialog-notation/tests/bound_field.rs:246:13:
+(view/html (?p :app/page ?h) (?p :app/title ?t) (?h = [:h1 ?t]) (?t = ?u) (?u = ?h)): []
+
+
+failures:
+    a_bound_field_tied_to_its_list_through_another_variable_is_refused
+    a_list_holding_itself_through_another_list_is_refused
+    a_list_written_left_of_an_equality_binds_as_one_written_right
+    a_select_or_deduce_equating_a_list_to_a_variable_it_holds_is_refused
+
+test result: FAILED. 6 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+error: test failed, to rerun pass `-p dialog-notation --test bound_field`
+     Running tests/commands.rs (target/debug/deps/commands-c75889400ec1bc5e)
+
+running 20 tests
+test it_expands_a_send_to_the_fact_of_its_invocation ... ok
+test it_refuses_a_keyword_key_no_attribute_can_be_named ... ok
+test it_declares_a_command_as_an_ordinary_claim ... ok
+test it_resolves_a_receive_to_one_fact_in_the_claims_layer ... ok
+test it_refuses_a_handler_posting_a_command_kept_outside_the_channel ... ok
+test it_derives_an_invocation_from_a_payload_whatever_its_members_are_named ... ok
+test it_deduces_a_fact_with_no_subject_of_whatever_value_its_premises_bind ... FAILED
+test it_resolves_a_send_to_the_write_and_the_derivation_of_its_entity ... ok
+test it_receives_each_send_of_a_turn_under_its_own_invocation ... ok
+test it_receives_one_invocation_from_data_a_rule_and_a_handler ... ok
+test it_writes_and_reads_any_claim_with_no_subject ... ok
+test it_writes_a_second_fact_of_the_invocation_it_derives ... ok
+test it_toggles_one_grocery_item_of_two ... ok
+test it_sends_a_payload_bound_whole ... ok
+test it_runs_a_command_claimed_after_everything_else ... ok
+test it_refuses_a_send_to_a_relation_not_declared ... ok
+test it_reads_a_send_where_a_rule_reads_as_any_invocation ... ok
+test it_derives_the_subject_of_a_fact_written_with_none_and_refuses_one_retracted ... ok
+test it_sends_a_member_that_may_be_missing ... ok
+test it_runs_the_todo_list_each_todo_under_its_own_invocation ... ok
+
+failures:
+
+---- it_deduces_a_fact_with_no_subject_of_whatever_value_its_premises_bind stdout ----
+Error: line 1, column 1
+
+Caused by:
+    the relation holds one value a subject, and ?u can take several for one subject: elect the greatest or the least where ?u is read, `(max ?u)` or `(min ?u)` in its place, or in a concept's head, and read that concept; read ?u of a relation that holds one value a subject; show each as a row of a spread, in markup an element a row, `[:ul ... #{[:li ?u]}]`, and elsewhere `[... #{?u}]`; or gather them into one value, how many there are, `(count ?u)`, or outside markup their set, `(distinct ?u)`
+
+
+failures:
+    it_deduces_a_fact_with_no_subject_of_whatever_value_its_premises_bind
+
+test result: FAILED. 19 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s
+
+error: test failed, to rerun pass `-p dialog-notation --test commands`
+     Running tests/display_macro.rs (target/debug/deps/display_macro-0fb77cc198c54528)
+
+running 29 tests
+test a_view_expands_to_a_concept_whose_claim_is_one_value_a_subject ... ok
+test a_handler_in_a_concept_no_display_checked_is_refused ... ok
+test a_document_writes_no_rule_for_a_display_macros_word ... ok
+test a_document_names_no_rule_by_a_display_macros_word ... ok
+test a_plain_view_fails_as_any_undefined_form_does ... ok
+test a_document_names_no_rule_by_a_prelude_rules_name ... ok
+test a_rule_about_syntax_writing_a_handler_is_refused_where_it_is_used ... ok
+test it_refuses_a_macro_for_a_word_already_expanded ... ok
+test a_second_display_macro_refuses_what_its_display_does_not_hold ... ok
+test it_refuses_markup_bound_twice_in_a_concept_and_a_view ... ok
+test it_keeps_a_display_macros_refusal_wherever_the_macro_is_reached ... ok
+test it_refuses_a_view_whose_head_variable_no_premise_binds_to_markup ... ok
+test it_refuses_a_handler_a_rule_writes_beside_a_view ... ok
+test it_refuses_a_views_head_written_with_a_record ... ok
+test a_claim_a_document_rule_writes_as_a_command_is_a_command ... ok
+test a_handler_a_rule_about_syntax_writes_into_a_view_draws_and_fires ... ok
+test it_suggests_a_claim_of_one_value_for_a_views_relation ... ok
+test a_concept_holds_markup_in_its_head_as_a_view_does ... ok
+test it_types_what_a_primitive_deduce_sends_against_the_commands_field ... ok
+test it_refuses_two_views_of_one_relation_in_one_document ... ok
+test a_second_display_macro_expands_to_a_concept_beside_view_html ... ok
+test it_keeps_nothing_of_a_view_sending_what_its_field_holds_none_of ... FAILED
+test it_refuses_a_macro_for_a_word_the_notation_gives_meaning ... ok
+test a_view_posts_a_command_the_same_expansion_declares ... ok
+test a_concept_binding_its_markup_by_a_premise_draws_as_the_view_does ... ok
+test it_types_a_sent_variable_by_every_kind_of_binding ... FAILED
+test it_types_what_a_handler_sends_against_the_commands_field ... ok
+test it_types_a_sent_variable_by_what_binds_it_other_than_a_fact ... ok
+test it_accepts_a_send_its_field_holds_whatever_binds_it ... FAILED
+
+failures:
+
+---- it_keeps_nothing_of_a_view_sending_what_its_field_holds_none_of stdout ----
+
+thread 'it_keeps_nothing_of_a_view_sending_what_its_field_holds_none_of' (198075716) panicked at rust/dialog-notation/tests/display_macro.rs:1014:9:
+(?n = x:1): Ok(([], []))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- it_types_a_sent_variable_by_every_kind_of_binding stdout ----
+
+thread 'it_types_a_sent_variable_by_every_kind_of_binding' (198075725) panicked at rust/dialog-notation/tests/display_macro.rs:946:9:
+(:app/say! {:t ?n}) (?n = x:1): []
+
+---- it_accepts_a_send_its_field_holds_whatever_binds_it stdout ----
+
+thread 'it_accepts_a_send_its_field_holds_whatever_binds_it' (198075714) panicked at rust/dialog-notation/tests/display_macro.rs:982:9:
+(:app/say! {:t ?n}) ({:text ?t :pattern "H*"} text/like ?n): [(Mistyped(Mistyped { write: ":onclick (:app/say! {:t ?n})", variable: "?n", declared: "text", bound: "boolean" }), [Item(10), Item(0), Item(1), Item(1), Value(0)])]
+
+
+failures:
+    it_accepts_a_send_its_field_holds_whatever_binds_it
+    it_keeps_nothing_of_a_view_sending_what_its_field_holds_none_of
+    it_types_a_sent_variable_by_every_kind_of_binding
+
+test result: FAILED. 26 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+error: test failed, to rerun pass `-p dialog-notation --test display_macro`
+     Running tests/left_out.rs (target/debug/deps/left_out-b2b70f452b392bb7)
+
+running 6 tests
+test it_reports_what_each_store_left_out_and_nothing_else ... ok
+test it_applies_nothing_of_a_refused_document_whatever_was_left_out ... ok
+test it_says_a_rule_left_out_as_a_warning_at_its_form ... ok
+test it_writes_what_its_read_gave_and_reports_the_rule_left_out ... ok
+test it_reports_what_a_subscription_left_out_on_a_volatile_branch ... FAILED
+test it_reports_what_a_subscription_left_out_on_a_filesystem_branch ... FAILED
+
+failures:
+
+---- it_reports_what_a_subscription_left_out_on_a_volatile_branch stdout ----
+
+thread 'it_reports_what_a_subscription_left_out_on_a_volatile_branch' (198075741) panicked at rust/dialog-notation/tests/left_out.rs:303:5:
+[]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- it_reports_what_a_subscription_left_out_on_a_filesystem_branch stdout ----
+
+thread 'it_reports_what_a_subscription_left_out_on_a_filesystem_branch' (198075740) panicked at rust/dialog-notation/tests/left_out.rs:303:5:
+[]
+
+
+failures:
+    it_reports_what_a_subscription_left_out_on_a_filesystem_branch
+    it_reports_what_a_subscription_left_out_on_a_volatile_branch
+
+test result: FAILED. 4 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+error: test failed, to rerun pass `-p dialog-notation --test left_out`
+     Running tests/pages.rs (target/debug/deps/pages-56f108ac63e13cdc)
+
+running 13 tests
+test it_refuses_a_page_handler_of_no_claim ... ok
+test it_asks_the_todo_page_as_written_and_completes_its_todo ... ok
+test it_asks_the_list_page_its_rows_in_position_order ... ok
+test it_reads_an_optional_member_through_the_concept_that_holds_it ... FAILED
+test it_answers_a_record_whose_member_may_be_missing ... ok
+test it_gathers_the_tags_of_a_todo_into_a_set ... ok
+test it_renders_a_page_and_completes_its_todo_through_the_handler ... ok
+test it_answers_the_card_with_and_without_a_due_date ... ok
+test it_counts_the_todos_of_a_list_still_to_do ... ok
+test it_lays_out_a_handler_in_a_repeat_and_a_repeat_inside_another ... ok
+test it_answers_a_concept_asked_by_fewer_members_than_its_record_holds ... ok
+test it_leaves_out_an_element_whose_optional_variable_has_no_value ... ok
+test it_omits_a_repeat_with_no_row ... ok
+
+failures:
+
+---- it_reads_an_optional_member_through_the_concept_that_holds_it stdout ----
+Error: line 2, column 16
+
+Caused by:
+    (concept.todo ?todo card: (:one {:title (text ?title) :due (option (text ?due)) ... _})) places the value of a rule kept as a shape, and asks it by a pattern that is not that value's shape, or of a subject that is not that rule's
+
+
+failures:
+    it_reads_an_optional_member_through_the_concept_that_holds_it
+
+test result: FAILED. 12 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.54s
+
+error: test failed, to rerun pass `-p dialog-notation --test pages`
+     Running tests/view.rs (target/debug/deps/view-1e0ba6e03b40350c)
+
+running 32 tests
+test a_document_may_define_a_macro_named_view ... ok
+test it_counts_in_a_concepts_field ... ok
+test a_view_in_a_template_is_what_any_other_word_is ... ok
+test it_refuses_markup_that_collects_a_query_no_document_defines ... ok
+test it_joins_the_parts_of_an_attribute_written_as_a_list ... ok
+test it_refuses_what_a_view_may_not_say ... ok
+test it_maintains_a_row_whose_chips_are_collected ... ok
+test it_drives_a_view_with_a_collected_part_as_the_layers_do ... ok
+test it_renders_a_view_asked_once ... ok
+test it_refuses_the_whole_of_a_read_put_in_markup ... ok
+test it_never_shows_one_author_for_several ... ok
+test it_maintains_a_view_nested_two_levels_deep ... ok
+test it_maintains_the_card_from_subscriptions ... ok
+test it_evaluates_each_level_of_the_card_whole_once ... ok
+test it_shows_a_count_in_a_view ... ok
+test it_repeats_a_field_read_through_its_starred_claim ... ok
+test it_repeats_a_span_per_author ... ok
+test it_repeats_disjoint_holes_apart ... ok
+test it_repeats_a_span_per_author_entity_with_its_own_name ... ok
+test it_repeats_the_li_per_author_when_its_attribute_names_one ... ok
+test it_shows_one_title_where_two_are_stored_and_one_is_read ... ok
+test it_shows_one_value_of_a_field_read_in_the_view_by_max ... ok
+test it_shows_one_value_of_a_field_read_by_min ... ok
+test it_renders_the_same_for_both_orders_of_the_author_rows ... ok
+test it_maintains_the_card_by_asking_again_alike ... ok
+test it_shows_one_value_of_a_field_read_by_max ... ok
+test it_maintains_an_index_as_one_container ... ok
+test it_maintains_the_notebook_page_by_position ... ok
+test it_renames_a_sheet_through_the_tables_page ... ok
+test it_measures_how_far_the_notebook_and_the_table_get ... ok
+test it_renders_the_tables_page_and_directory ... ok
+test it_lays_out_every_view_of_the_sketches ... ok
+
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.67s
+
+error: 5 targets failed:
+    `-p dialog-notation --test bound_field`
+    `-p dialog-notation --test commands`
+    `-p dialog-notation --test display_macro`
+    `-p dialog-notation --test left_out`
+    `-p dialog-notation --test pages`

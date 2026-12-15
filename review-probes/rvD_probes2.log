@@ -1,0 +1,68 @@
+    Blocking waiting for file lock on build directory
+   Compiling dialog-notation v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-ab1713c334dd0ea51/rust/dialog-notation)
+    Finished `test` profile [optimized + debuginfo] target(s) in 10m 51s
+     Running tests/rvd_probes.rs (target/debug/deps/rvd_probes-d823367a2345ade8)
+
+running 5 tests
+test rvd_bound_twice_chain ... PROBE chain check plain: []
+PROBE chain plain apply: OK rows=[] said=[]
+PROBE chain plain read: OK rows=["(demo.app p:1 page: {:html [:h1 \"Home\"]})"] said=[]
+PROBE chain check chain: []
+PROBE chain chain apply: OK rows=[] said=[]
+PROBE chain chain read: OK rows=[] said=[]
+PROBE chain check chain-concept: [BoundTwice("h", "(?h = [1 ?t])", "(?t = ?u)")]
+PROBE chain chain-concept apply: ERR line 2, column 1: ?h is bound twice, by (?h = [1 ?t]) and by (?t = ?u): a field of a head holds one value, so bind it once
+PROBE chain chain-concept read: ERR line 1, column 13: :app/c is a relation no claim declares: declare it, `(claim (:app/c text) :domain.name/name)`
+PROBE chain check mid: []
+PROBE chain mid apply: OK rows=[] said=[]
+PROBE chain mid read: OK rows=[] said=[]
+ok
+test rvd_r39_readback ... PROBE r39 explicit: OK rows=[] said=[]
+PROBE r39 explicit read: OK rows=["(dialog.layer e:1 p: \"v\")"] said=[]
+PROBE r39 explicit read-t: ERR line 1, column 13: :x/t is a relation no claim declares: declare it, `(claim (:x/t text) :domain.name/name)`
+PROBE r39 subjectless: OK rows=[] said=[]
+PROBE r39 subjectless read: OK rows=["(dialog.layer id:EBQNMhVRiJvphH6XTTWHzZBP8oNgeNsUzujfGWpAg5pT p: \"v\")"] said=[]
+PROBE r39 subjectless read-t: ERR line 1, column 13: :x/t is a relation no claim declares: declare it, `(claim (:x/t text) :domain.name/name)`
+PROBE r39 rule-type: OK rows=[] said=[]
+PROBE r39 rule-type read: ERR line 1, column 13: :x/p is a relation no claim declares: declare it, `(claim (:x/p text) :domain.name/name)`
+PROBE r39 rule-type read-t: OK rows=["(dialog.rule id:9bbU2mPhhEJcvLTTYjQQ38dVCB1Z8PobGaHcnfgrGeE2 note: \"v\")"] said=[]
+ok
+test rvd_send_typing_e2e ... PROBE check count->text: []
+PROBE e2e count->text sent Ok(Ok("(:app/say! {:t 1})"))
+PROBE e2e count->text post: ERR line 1, column 1: (?invocation :app/say! {:t 1}) 1 is no text
+PROBE check count->natural: []
+PROBE e2e count->natural sent Ok(Ok("(:app/n! {:n 1})"))
+PROBE e2e count->natural post: OK rows=[] said=[]
+PROBE check max->text: []
+PROBE e2e max->text sent Ok(Ok("(:app/say! {:t 4})"))
+PROBE e2e max->text post: ERR line 1, column 1: (?invocation :app/say! {:t 4}) 4 is no text
+PROBE check entity->text: []
+PROBE e2e entity->text sent Ok(Ok("(:app/say! {:t x:1})"))
+PROBE e2e entity->text post: ERR line 1, column 1: (?invocation :app/say! {:t x:1}) x:1 is no text
+PROBE check kw->text: []
+PROBE e2e kw->text sent Ok(Ok("(:app/say! {:t :foo})"))
+PROBE e2e kw->text post: ERR line 1, column 1: (?invocation :app/say! {:t :foo}) :foo is no text
+PROBE check kw->natural: []
+PROBE e2e kw->natural sent Ok(Ok("(:app/n! {:n :foo})"))
+PROBE e2e kw->natural post: ERR line 1, column 1: (?invocation :app/n! {:n :foo}) :foo is no natural
+PROBE check floor->natural: []
+PROBE e2e floor->natural sent Ok(Ok("(:app/n! {:n 4})"))
+PROBE e2e floor->natural post: OK rows=[] said=[]
+ok
+test rvd_set_against_list_patterns ... PROBE set.claims: OK rows=[] said=[]
+PROBE set.assert: OK rows=[] said=[]
+PROBE set.var: OK rows=["(demo.p p:1 s: #{1 3})", "(demo.p p:2 s: [1 3])"] said=[]
+PROBE set.list-pattern: OK rows=["(demo.p p:2 s: [1 3])"] said=[]
+PROBE set.list-literal: OK rows=["(demo.p p:2 s: [1 3])"] said=[]
+PROBE set.set-literal: OK rows=["(demo.p p:1 s: #{1 3})"] said=[]
+PROBE set.list-run: OK rows=["(demo.p p:2 s: [1 3])"] said=[]
+PROBE set.distinct-claims: OK rows=[] said=[]
+PROBE set.distinct-as-list: OK rows=[] said=[]
+ok
+test rvd_subjectless_deduce ... PROBE subjectless-deduce-const check: []
+PROBE subjectless.deduce-const: OK rows=[] said=[]
+PROBE subjectless.deduce-const.read: OK rows=["(demo.n id:F3tXyiooiS9UG45LLvB5NMXmHZ8aCnp6CJ615EKrZ1E3 copy: \"a\")"] said=[]
+ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.46s
+

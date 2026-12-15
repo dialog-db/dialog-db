@@ -1,0 +1,70 @@
+== none
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 1706 filtered out; finished in 325.37s
+== beside
+test stack::merge_history_tests::it_keeps_a_claim_it_cannot_read_through_its_own_writes ... FAILED
+test stack::merge_history_tests::it_keeps_a_claim_it_cannot_read_through_its_own_writes_on_the_filesystem ... FAILED
+test stack::merge_history_tests::it_opens_offline_passing_over_a_claim_it_cannot_fetch ... FAILED
+test stack::merge_history_tests::it_opens_offline_passing_over_a_claim_it_cannot_fetch_on_the_filesystem ... FAILED
+test stack::separate_stores_tests::it_writes_beside_a_claim_whose_tree_it_holds_only_the_root_of ... FAILED
+test stack::separate_stores_tests::it_writes_offline_beside_a_claim_it_has_not_fetched ... FAILED
+test stack::separate_stores_tests::it_writes_offline_into_a_layer_whose_only_claim_it_has_not_fetched ... FAILED
+test stack::separate_stores_tests::it_writes_beside_a_claim_whose_tree_it_holds_only_the_root_of_on_the_filesystem ... FAILED
+test stack::separate_stores_tests::it_writes_offline_into_a_layer_whose_only_claim_it_has_not_fetched_on_the_filesystem ... FAILED
+test stack::separate_stores_tests::it_writes_offline_beside_a_claim_it_has_not_fetched_on_the_filesystem ... FAILED
+test stack::separate_stores_tests::it_converges_across_separate_stores_that_go_offline ... FAILED
+test stack::separate_stores_tests::it_converges_across_separate_stores_that_go_offline_on_the_filesystem ... FAILED
+test result: FAILED. 22 passed; 12 failed; 0 ignored; 0 measured; 1706 filtered out; finished in 597.74s
+== lineage
+test stack::separate_stores_tests::it_converges_across_separate_stores_that_go_offline ... FAILED
+test stack::separate_stores_tests::it_converges_across_separate_stores_that_go_offline_on_the_filesystem ... FAILED
+test result: FAILED. 32 passed; 2 failed; 0 ignored; 0 measured; 1706 filtered out; finished in 205.77s
+== local
+test stack::merge_history_tests::it_fails_to_open_when_its_own_storage_fails_under_a_claim ... FAILED
+test stack::merge_history_tests::it_opens_offline_passing_over_a_claim_it_cannot_fetch ... FAILED
+test stack::merge_history_tests::it_fails_to_open_when_its_own_storage_fails_under_a_claim_on_the_filesystem ... FAILED
+test stack::merge_history_tests::it_opens_offline_passing_over_a_claim_it_cannot_fetch_on_the_filesystem ... FAILED
+test stack::separate_stores_tests::it_reads_a_claim_it_could_not_fetch_once_a_sync_reaches_the_remote ... FAILED
+test stack::separate_stores_tests::it_reads_a_claim_it_could_not_fetch_once_a_sync_reaches_the_remote_on_the_filesystem ... FAILED
+test stack::separate_stores_tests::it_writes_beside_a_claim_whose_tree_it_holds_only_the_root_of ... FAILED
+test stack::separate_stores_tests::it_writes_offline_beside_a_claim_it_has_not_fetched ... FAILED
+test stack::separate_stores_tests::it_writes_offline_into_a_layer_whose_only_claim_it_has_not_fetched ... FAILED
+test stack::separate_stores_tests::it_writes_offline_into_a_layer_whose_only_claim_it_has_not_fetched_on_the_filesystem ... FAILED
+test stack::separate_stores_tests::it_writes_offline_beside_a_claim_it_has_not_fetched_on_the_filesystem ... FAILED
+test stack::separate_stores_tests::it_writes_beside_a_claim_whose_tree_it_holds_only_the_root_of_on_the_filesystem ... FAILED
+test stack::separate_stores_tests::it_converges_across_separate_stores_that_go_offline ... FAILED
+test stack::separate_stores_tests::it_converges_across_separate_stores_that_go_offline_on_the_filesystem ... FAILED
+test result: FAILED. 20 passed; 14 failed; 0 ignored; 0 measured; 1706 filtered out; finished in 250.78s
+== localfail
+test stack::merge_history_tests::it_fails_to_open_when_its_own_storage_fails_under_a_claim ... FAILED
+test stack::merge_history_tests::it_fails_to_open_when_its_own_storage_fails_under_a_claim_on_the_filesystem ... FAILED
+test result: FAILED. 32 passed; 2 failed; 0 ignored; 0 measured; 1706 filtered out; finished in 462.55s
+== adopt
+test stack::separate_stores_tests::it_reads_a_claim_it_could_not_fetch_once_a_sync_reaches_the_remote ... FAILED
+test stack::separate_stores_tests::it_reads_a_claim_it_could_not_fetch_once_a_sync_reaches_the_remote_on_the_filesystem ... FAILED
+test result: FAILED. 32 passed; 2 failed; 0 ignored; 0 measured; 1706 filtered out; finished in 252.77s
+== unheld
+test stack::separate_stores_tests::it_syncs_past_a_tree_no_remote_holds_in_every_download_mode ... FAILED
+test stack::separate_stores_tests::it_syncs_past_a_tree_no_remote_holds_in_every_download_mode_on_the_filesystem ... FAILED
+test result: FAILED. 32 passed; 2 failed; 0 ignored; 0 measured; 1706 filtered out; finished in 204.05s
+== partial
+test stack::separate_stores_tests::it_writes_beside_a_claim_whose_tree_it_holds_only_the_root_of ... FAILED
+test stack::separate_stores_tests::it_writes_beside_a_claim_whose_tree_it_holds_only_the_root_of_on_the_filesystem ... FAILED
+test result: FAILED. 32 passed; 2 failed; 0 ignored; 0 measured; 1706 filtered out; finished in 248.36s
+== contending
+test stack::merge_history_tests::it_merges_a_contested_layer_in_a_sync_that_pulls_nothing ... FAILED
+test stack::merge_history_tests::it_merges_a_contested_layer_in_a_sync_that_pulls_nothing_on_the_filesystem ... FAILED
+test stack::separate_stores_tests::it_writes_beside_a_claim_whose_tree_it_holds_only_the_root_of ... FAILED
+test stack::separate_stores_tests::it_writes_beside_a_claim_whose_tree_it_holds_only_the_root_of_on_the_filesystem ... FAILED
+test result: FAILED. 30 passed; 4 failed; 0 ignored; 0 measured; 1706 filtered out; finished in 162.54s
+== nopull
+test stack::merge_history_tests::it_merges_a_contested_layer_in_a_sync_that_pulls_nothing ... FAILED
+test stack::merge_history_tests::it_merges_a_contested_layer_in_a_sync_that_pulls_nothing_on_the_filesystem ... FAILED
+test result: FAILED. 32 passed; 2 failed; 0 ignored; 0 measured; 1706 filtered out; finished in 147.69s
+== later
+test stack::separate_stores_tests::it_reads_a_claim_it_could_not_fetch_once_a_sync_reaches_the_remote ... FAILED
+test stack::separate_stores_tests::it_reads_a_claim_it_could_not_fetch_once_a_sync_reaches_the_remote_on_the_filesystem ... FAILED
+test stack::separate_stores_tests::it_writes_offline_into_a_layer_whose_only_claim_it_has_not_fetched ... FAILED
+test stack::separate_stores_tests::it_writes_offline_into_a_layer_whose_only_claim_it_has_not_fetched_on_the_filesystem ... FAILED
+test stack::separate_stores_tests::it_converges_across_separate_stores_that_go_offline ... FAILED
+test stack::separate_stores_tests::it_converges_across_separate_stores_that_go_offline_on_the_filesystem ... FAILED
+test result: FAILED. 28 passed; 6 failed; 0 ignored; 0 measured; 1706 filtered out; finished in 138.07s

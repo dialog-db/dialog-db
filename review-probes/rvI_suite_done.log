@@ -1,0 +1,8 @@
+fmt exit=0
+query_alone exit=0
+three exit=0
+repository exit=0
+race500 exit=0
+clippy exit=0
+wasm exit=0
+ALLDONE

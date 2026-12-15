@@ -1,0 +1,18 @@
+
+running 1 test
+PROBE while-commits plain links=0: 15 rounds, 0 bad
+PROBE runs while-commits plain links=0: 1667 reads/commits, 1595 runs in all, most runs by one = 3
+PROBE while-commits plain links=20: 15 rounds, 0 bad
+PROBE runs while-commits plain links=20: 811 reads/commits, 730 runs in all, most runs by one = 4
+PROBE while-commits rule links=0: 15 rounds, 0 bad
+PROBE runs while-commits rule links=0: 908 reads/commits, 874 runs in all, most runs by one = 3
+PROBE while-commits rule links=20: 15 rounds, 0 bad
+PROBE runs while-commits rule links=20: 858 reads/commits, 784 runs in all, most runs by one = 2
+PROBE while-commits retract links=0: 15 rounds, 0 bad
+PROBE runs while-commits retract links=0: 1137 reads/commits, 1160 runs in all, most runs by one = 3
+PROBE while-commits retract links=20: 15 rounds, 0 bad
+PROBE runs while-commits retract links=20: 1769 reads/commits, 1753 runs in all, most runs by one = 3
+test rvi_readers_while_commits_land ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 13.99s
+

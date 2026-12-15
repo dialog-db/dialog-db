@@ -1,0 +1,114 @@
+   Compiling dialog-notation v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-a97b2d8b069324e9a/rust/dialog-notation)
+    Finished `test` profile [optimized + debuginfo] target(s) in 16.18s
+     Running tests/rvg_probes.rs (target/debug/deps/rvg_probes-8d4d956647a167c9)
+
+running 6 tests
+test rvg_direct_number_writes ... PROBE direct -3 into natural: OK rows=[] said=[]
+PROBE direct -3 into natural num: OK rows=[] said=[]
+PROBE direct -3 into natural int: OK rows=[] said=[]
+PROBE direct -3 into natural flt: OK rows=[] said=[]
+PROBE direct -3 into natural got: OK rows=[] said=[]
+PROBE direct 2.5 into natural: OK rows=[] said=[]
+PROBE direct 2.5 into natural num: OK rows=["(demo.board x:1 num: 2)"] said=[]
+PROBE direct 2.5 into natural int: OK rows=[] said=[]
+PROBE direct 2.5 into natural flt: OK rows=[] said=[]
+PROBE direct 2.5 into natural got: OK rows=[] said=[]
+PROBE direct 2.5 into integer: OK rows=[] said=[]
+PROBE direct 2.5 into integer num: OK rows=[] said=[]
+PROBE direct 2.5 into integer int: OK rows=["(demo.board x:1 int: 2)"] said=[]
+PROBE direct 2.5 into integer flt: OK rows=[] said=[]
+PROBE direct 2.5 into integer got: OK rows=[] said=[]
+PROBE direct 300 into natural8: OK rows=[] said=[]
+PROBE direct 300 into natural8 num: OK rows=[] said=[]
+PROBE direct 300 into natural8 int: OK rows=[] said=[]
+PROBE direct 300 into natural8 flt: OK rows=[] said=[]
+PROBE direct 300 into natural8 got: OK rows=[] said=[]
+PROBE direct 4 into float: OK rows=[] said=[]
+PROBE direct 4 into float num: OK rows=[] said=[]
+PROBE direct 4 into float int: OK rows=[] said=[]
+PROBE direct 4 into float flt: OK rows=["(demo.board x:1 flt: 4.0)"] said=[]
+PROBE direct 4 into float got: OK rows=[] said=[]
+PROBE direct command -3 into natural: OK rows=[] said=[]
+PROBE direct command -3 into natural num: OK rows=[] said=[]
+PROBE direct command -3 into natural int: OK rows=[] said=[]
+PROBE direct command -3 into natural flt: OK rows=[] said=[]
+PROBE direct command -3 into natural got: OK rows=[] said=[]
+PROBE direct command 2.5 into integer: OK rows=[] said=[]
+PROBE direct command 2.5 into integer num: OK rows=[] said=[]
+PROBE direct command 2.5 into integer int: OK rows=[] said=[]
+PROBE direct command 2.5 into integer flt: OK rows=[] said=[]
+PROBE direct command 2.5 into integer got: OK rows=[] said=[]
+PROBE nums: OK rows=[] said=[]
+PROBE nums read: OK rows=["(demo.n n:1 num: 1)", "(demo.n n:2 num: 1)"] said=[]
+PROBE nums from: OK rows=["(demo.n n:1 num: 1)", "(demo.n n:2 num: 1)"] said=[]
+ok
+test rvg_m1_from_other_definitions ... PROBE m1x two-defs any->text: check=[]
+PROBE m1x two-defs any->text submit: OK rows=[] said=[]
+PROBE m1x two-defs any->text recs: OK rows=["(demo.x app:main rec: {:n -3})"] said=[]
+PROBE m1x concept natural from int ->natural: check=[]
+PROBE m1x concept natural from int ->natural submit: OK rows=[] said=[]
+PROBE m1x concept natural from int ->natural recs: OK rows=["(demo.x app:main rec: {:n -3})"] said=[]
+PROBE m1x view html ->text: check=[Shape(Recursive { premise: "(demo.app ?q page: (:one {:html ?n ... _}))", relation: "demo.app/page" })]
+PROBE m1x view html ->text submit: ERR line 50, column 1: (demo.app ?q page: (:one {:html ?n ... _})) reads the value of demo.app/page, the rule's own: a value kept as a shape is made of what its premises read, never of itself
+PROBE m1x view html ->text recs: ERR line 1, column 13: :x/rec is a relation no claim declares: declare it, `(claim (:x/rec text) :domain.name/name)`
+ok
+test rvg_m1_patterns ... PROBE m1 list-pattern ->text: check=[] send=Ok("(:app/say! t: [:b \"Home\"])") text=Err(Unwritable { command: "app/say!" })
+PROBE m1 list-pattern ->text post-tree: REFUSED ["(?invocation :app/say! {:t [:b \"Home\"]}) [:b \"Home\"] is no text"]
+PROBE m1 list-pattern ->text stored: OK rows=[] said=[]
+PROBE m1 list-pattern-left ->text: check=[] send=Ok("(:app/say! t: [:b \"Home\"])") text=Err(Unwritable { command: "app/say!" })
+PROBE m1 list-pattern-left ->text post-tree: REFUSED ["(?invocation :app/say! {:t [:b \"Home\"]}) [:b \"Home\"] is no text"]
+PROBE m1 list-pattern-left ->text stored: OK rows=[] said=[]
+PROBE m1 record-pattern ->text: check=[Shape(Unlowered("Dialog-DB refuses the rule: its premises do not bind what its head concludes under ?n; a rule that derives concludes values its premises bind, and a pattern in its head is not built from them"))] submit ERR line 43, column 1: the value cannot be kept by the engine's levels: Dialog-DB refuses the rule: its premises do not bind what its head concludes under ?n; a rule that derives concludes values its premises bind, and a pattern in its head is not built from them
+PROBE m1 set-pattern ->natural: check=[Shape(Unlowered("not supported yet: #{?t}: a set whose member ?t is not a constant: a set has no order to match its members in one by one"))] submit ERR line 43, column 1: the value cannot be kept by the engine's levels: not supported yet: #{?t}: a set whose member ?t is not a constant: a set has no order to match its members in one by one
+PROBE m1 list-pattern ->any: check=[] send=Ok("(:app/a! v: [:b \"Home\"])") text=Err(Unwritable { command: "app/a!" })
+PROBE m1 list-pattern ->any post-tree: OK
+PROBE m1 list-pattern ->any stored: OK rows=["(demo.got got:1 v: [:b \"Home\"])"] said=[]
+ok
+test rvg_optional_members ... PROBE opt all-present setup: OK rows=[] said=[]
+PROBE opt all-present card: OK rows=["(demo.o o:1 card: {:due \"mon\" :title \"a\"})", "(demo.o o:2 card: {:due \"tue\" :title \"b\"})"] said=[]
+PROBE opt all-present card-whole: OK rows=["(demo.o o:1 card: {:due \"mon\" :title \"a\"})", "(demo.o o:2 card: {:due \"tue\" :title \"b\"})"] said=[]
+PROBE opt all-present brief: OK rows=["(demo.o o:1 brief: {:due \"mon\" :title \"a\"})", "(demo.o o:2 brief: {:due \"tue\" :title \"b\"})"] said=[]
+PROBE opt all-present top(2 deep): OK rows=["(demo.o o:1 top: {:due \"mon\" :title \"a\"})", "(demo.o o:2 top: {:due \"tue\" :title \"b\"})"] said=[]
+PROBE opt all-present top asked opt: OK rows=["(demo.o o:1 top: {:due \"mon\" :title \"a\"})", "(demo.o o:2 top: {:due \"tue\" :title \"b\"})"] said=[]
+PROBE opt all-present card asked non-opt: OK rows=["(demo.o o:1 card: {:due \"mon\" :title \"a\"})", "(demo.o o:2 card: {:due \"tue\" :title \"b\"})"] said=[]
+PROBE opt all-present strict asked opt: OK rows=["(demo.o o:1 strict: {:due \"mon\" :title \"a\"})", "(demo.o o:2 strict: {:due \"tue\" :title \"b\"})"] said=[]
+PROBE opt all-present tags: OK rows=["(demo.o o:1 tags: {:tags #{\"a\"}})", "(demo.o o:2 tags: {:tags #{\"b\"}})"] said=[]
+PROBE opt all-present view: OK rows=[] said=[]
+PROBE opt all-present view read: OK rows=["(demo.o o:1 page: {:html [:p \"a\" \" \" \"mon\"]})", "(demo.o o:2 page: {:html [:p \"b\" \" \" \"tue\"]})"] said=[]
+PROBE opt all-absent setup: OK rows=[] said=[]
+PROBE opt all-absent card: OK rows=["(demo.o o:1 card: {:title \"a\"})", "(demo.o o:2 card: {:title \"b\"})"] said=[]
+PROBE opt all-absent card-whole: OK rows=["(demo.o o:1 card: {:title \"a\"})", "(demo.o o:2 card: {:title \"b\"})"] said=[]
+PROBE opt all-absent brief: OK rows=["(demo.o o:1 brief: {:title \"a\"})", "(demo.o o:2 brief: {:title \"b\"})"] said=[]
+PROBE opt all-absent top(2 deep): OK rows=["(demo.o o:1 top: {:title \"a\"})", "(demo.o o:2 top: {:title \"b\"})"] said=[]
+PROBE opt all-absent top asked opt: OK rows=["(demo.o o:1 top: {:title \"a\"})", "(demo.o o:2 top: {:title \"b\"})"] said=[]
+PROBE opt all-absent card asked non-opt: OK rows=[] said=[]
+PROBE opt all-absent strict asked opt: OK rows=[] said=[]
+PROBE opt all-absent tags: OK rows=["(demo.o o:1 tags: {:tags #{\"a\"}})", "(demo.o o:2 tags: {:tags #{\"b\"}})"] said=[]
+PROBE opt all-absent view: OK rows=[] said=[]
+PROBE opt all-absent view read: OK rows=[] said=[]
+PROBE opt some setup: OK rows=[] said=[]
+PROBE opt some card: OK rows=["(demo.o o:1 card: {:due \"mon\" :title \"a\"})", "(demo.o o:2 card: {:title \"b\"})"] said=[]
+PROBE opt some card-whole: OK rows=["(demo.o o:1 card: {:due \"mon\" :title \"a\"})", "(demo.o o:2 card: {:title \"b\"})"] said=[]
+PROBE opt some brief: OK rows=["(demo.o o:1 brief: {:due \"mon\" :title \"a\"})", "(demo.o o:2 brief: {:title \"b\"})"] said=[]
+PROBE opt some top(2 deep): OK rows=["(demo.o o:1 top: {:due \"mon\" :title \"a\"})", "(demo.o o:2 top: {:title \"b\"})"] said=[]
+PROBE opt some top asked opt: OK rows=["(demo.o o:1 top: {:due \"mon\" :title \"a\"})", "(demo.o o:2 top: {:title \"b\"})"] said=[]
+PROBE opt some card asked non-opt: OK rows=["(demo.o o:1 card: {:due \"mon\" :title \"a\"})"] said=[]
+PROBE opt some strict asked opt: OK rows=["(demo.o o:1 strict: {:due \"mon\" :title \"a\"})"] said=[]
+PROBE opt some tags: OK rows=["(demo.o o:1 tags: {:tags #{\"a\"}})", "(demo.o o:2 tags: {:tags #{\"b\"}})"] said=[]
+PROBE opt some view: OK rows=[] said=[]
+PROBE opt some view read: OK rows=["(demo.o o:1 page: {:html [:p \"a\" \" \" \"mon\"]})"] said=[]
+ok
+test rvg_subscribed_left_out_cost ... PROBE cost view: OK rows=[] said=[]
+PROBE cost refusals: []
+PROBE cost queries per answer: 3
+PROBE cost round 0: answer() 83.034042ms (rows 420, left_out 0), levels alone 63.897333ms
+PROBE cost round 1: answer() 87.488625ms (rows 420, left_out 0), levels alone 69.383625ms
+PROBE cost round 2: answer() 88.381333ms (rows 420, left_out 0), levels alone 68.260791ms
+ok
+test rvg_subscribed_left_out_updates ... PROBE lo first: answered=Ok(["(concept.out id:alice ps: {:ps #{true}})"]) left_out=[Rule { rule: rule:EoSoZ94FT1gJW6bULSkAtEgx7u6MXUa6unqqrAkTNzTt, concludes: on:xyz.test/q, reason: "cycle: concluding on:xyz.test/q closes a cycle through on:xyz.test/p on:xyz.test/q with an absence test, so the rule is set aside" }]
+PROBE lo closing retracted: answered=Ok(["(concept.out id:alice ps: {:ps #{true}})"]) left_out=[]
+PROBE lo closing asserted again: answered=Ok(["(concept.out id:alice ps: {:ps #{true}})"]) left_out=[Rule { rule: rule:EoSoZ94FT1gJW6bULSkAtEgx7u6MXUa6unqqrAkTNzTt, concludes: on:xyz.test/q, reason: "cycle: concluding on:xyz.test/q closes a cycle through on:xyz.test/p on:xyz.test/q with an absence test, so the rule is set aside" }]
+ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 1.91s
+

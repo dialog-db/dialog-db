@@ -1,0 +1,41 @@
+   Compiling dialog-notation v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-a97b2d8b069324e9a/rust/dialog-notation)
+    Finished `test` profile [optimized + debuginfo] target(s) in 20.78s
+     Running tests/rvg_probes.rs (target/debug/deps/rvg_probes-8d4d956647a167c9)
+
+running 1 test
+test rvg_rewrite_quotes ... PROBE rq check two-lists: []
+PROBE rq two-lists apply: OK rows=[] said=[]
+PROBE rq two-lists cached: OK rows=["(demo.app p:1 cached: [:h1 \"Home\"])"] said=[]
+PROBE rq check two-lists-right: []
+PROBE rq two-lists-right apply: OK rows=[] said=[]
+PROBE rq two-lists-right cached: OK rows=["(demo.app p:1 cached: [:h1 \"Home\"])"] said=[]
+PROBE rq check unbound-in-left: ["Dialog-DB refuses the rule: its premises do not bind what its head concludes under ?h; a rule that derives concludes values its premises bind, and a pattern in its head is not built from them @ Some(Span { start: Point { line: 8, column: 0 }, end: Point { line: 8, column: 43 } })"]
+PROBE rq unbound-in-left apply: ERR line 9, column 1: Dialog-DB refuses the rule: its premises do not bind what its head concludes under ?h; a rule that derives concludes values its premises bind, and a pattern in its head is not built from them
+PROBE rq unbound-in-left cached: ERR line 1, column 13: :app/cached is a relation no claim declares: declare it, `(claim (:app/cached text) :domain.name/name)`
+PROBE rq check unbound-in-right: ["Dialog-DB refuses the rule: its premises do not bind what its head concludes under ?h; a rule that derives concludes values its premises bind, and a pattern in its head is not built from them @ Some(Span { start: Point { line: 8, column: 0 }, end: Point { line: 8, column: 43 } })"]
+PROBE rq unbound-in-right apply: ERR line 9, column 1: Dialog-DB refuses the rule: its premises do not bind what its head concludes under ?h; a rule that derives concludes values its premises bind, and a pattern in its head is not built from them
+PROBE rq unbound-in-right cached: ERR line 1, column 13: :app/cached is a relation no claim declares: declare it, `(claim (:app/cached text) :domain.name/name)`
+PROBE rq check spread-left: ["(... ?t): a tuple holds rows as a spread, `[:ul ... {?at [:li ?title]}]` for the rows of a keyed collection or positional relation in the order of its key `?at`, or `[:ul ... #{[:li ?title]}]` for a set of rows. A row is told apart by what it reads, so a spread writes no key of its own @ Some(Span { start: Point { line: 8, column: 0 }, end: Point { line: 8, column: 70 } })"]
+PROBE rq spread-left apply: ERR line 9, column 1: (... ?t): a tuple holds rows as a spread, `[:ul ... {?at [:li ?title]}]` for the rows of a keyed collection or positional relation in the order of its key `?at`, or `[:ul ... #{[:li ?title]}]` for a set of rows. A row is told apart by what it reads, so a spread writes no key of its own
+PROBE rq spread-left cached: ERR line 1, column 13: :app/cached is a relation no claim declares: declare it, `(claim (:app/cached text) :domain.name/name)`
+PROBE rq check spread-right: ["(... ?t): a tuple holds rows as a spread, `[:ul ... {?at [:li ?title]}]` for the rows of a keyed collection or positional relation in the order of its key `?at`, or `[:ul ... #{[:li ?title]}]` for a set of rows. A row is told apart by what it reads, so a spread writes no key of its own @ Some(Span { start: Point { line: 8, column: 0 }, end: Point { line: 8, column: 70 } })"]
+PROBE rq spread-right apply: ERR line 9, column 1: (... ?t): a tuple holds rows as a spread, `[:ul ... {?at [:li ?title]}]` for the rows of a keyed collection or positional relation in the order of its key `?at`, or `[:ul ... #{[:li ?title]}]` for a set of rows. A row is told apart by what it reads, so a spread writes no key of its own
+PROBE rq spread-right cached: ERR line 1, column 13: :app/cached is a relation no claim declares: declare it, `(claim (:app/cached text) :domain.name/name)`
+PROBE rq check concept-left-const: []
+PROBE rq concept-left-const apply: OK rows=[] said=[]
+PROBE rq concept-left-const cached: OK rows=["(demo.app p:1 cached: [:h1 \"Home\"])"] said=[]
+PROBE rq check retract-premised: []
+PROBE rq retract-premised apply: OK rows=[] said=[]
+PROBE rq retract-premised cached: OK rows=["(demo.app p:1 cached: [:h1 \"Home\"])"] said=[]
+PROBE rq check assert-premised-circular: ["Dialog-DB refuses the rule: its premises do not bind what its head concludes under ?h, ?x; a rule that derives concludes values its premises bind, and a pattern in its head is not built from them @ Some(Span { start: Point { line: 8, column: 0 }, end: Point { line: 8, column: 75 } })"]
+PROBE rq assert-premised-circular apply: ERR line 9, column 1: Dialog-DB refuses the rule: its premises do not bind what its head concludes under ?h, ?x; a rule that derives concludes values its premises bind, and a pattern in its head is not built from them
+PROBE rq assert-premised-circular cached: ERR line 1, column 13: :app/cached is a relation no claim declares: declare it, `(claim (:app/cached text) :domain.name/name)`
+PROBE rq check map-in-view: ["the relation holds one value a subject, and ?m can take several for one subject: elect the greatest or the least where ?m is read, `(max ?m)` or `(min ?m)` in its place, or in a concept's head, and read that concept; read ?m of a relation that holds one value a subject; show each as a row of a spread, in markup an element a row, `[:ul ... #{[:li ?m]}]`, and elsewhere `[... #{?m}]`; or gather them into one value, how many there are, `(count ?m)`, or outside markup their set, `(distinct ?m)` @ Some(Span { start: Point { line: 8, column: 0 }, end: Point { line: 8, column: 80 } })"]
+PROBE rq map-in-view apply: ERR line 9, column 1: the relation holds one value a subject, and ?m can take several for one subject: elect the greatest or the least where ?m is read, `(max ?m)` or `(min ?m)` in its place, or in a concept's head, and read that concept; read ?m of a relation that holds one value a subject; show each as a row of a spread, in markup an element a row, `[:ul ... #{[:li ?m]}]`, and elsewhere `[... #{?m}]`; or gather them into one value, how many there are, `(count ?m)`, or outside markup their set, `(distinct ?m)`
+PROBE rq map-in-view cached: ERR line 1, column 13: :app/cached is a relation no claim declares: declare it, `(claim (:app/cached text) :domain.name/name)`
+PROBE optw setup: OK rows=[] said=[]
+PROBE optw read: OK rows=["(demo.o o:1 page: {:html [:div [:h1 \"a\"] [:p \"mon\"]]})", "(demo.o o:2 page: {:html [:div [:h1 \"b\"]]})"] said=[]
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.17s
+

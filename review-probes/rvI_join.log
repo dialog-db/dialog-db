@@ -1,0 +1,21 @@
+PROBE join held w2 links=0 beside=plain commit: alone Ok(0); 36 points, 0 failed, 0 answered other rows, most runs by one op 2; first: None
+PROBE join held w2 links=0 beside=overlay keys: alone Ok(0); 36 points, 0 failed, 0 answered other rows, most runs by one op 13; first: None
+PROBE join held w3 links=0 beside=plain commit: alone Ok(0); 36 points, 0 failed, 0 answered other rows, most runs by one op 2; first: None
+PROBE join held w3 links=0 beside=overlay keys: alone Ok(0); 36 points, 0 failed, 0 answered other rows, most runs by one op 13; first: None
+PROBE join held w2 links=3 beside=plain commit: alone Ok(0); 36 points, 0 failed, 0 answered other rows, most runs by one op 2; first: None
+PROBE join held w2 links=3 beside=overlay keys: alone Ok(0); 36 points, 0 failed, 0 answered other rows, most runs by one op 13; first: None
+PROBE join held w3 links=3 beside=plain commit: alone Ok(0); 36 points, 0 failed, 0 answered other rows, most runs by one op 2; first: None
+PROBE join held w3 links=3 beside=overlay keys: alone Ok(0); 36 points, 0 failed, 0 answered other rows, most runs by one op 13; first: None
+PROBE join threads links=0 beside=plain commit: 40 rounds, 363 reads, 0 answered rows where a lone reader answers none, 0 failed; first: None
+PROBE runs join threads links=0 beside=plain commit: 3049 reads/commits, 1000 runs in all, most runs by one = 13
+PROBE join threads links=0 beside=overlay keys: 40 rounds, 23577 reads, 0 answered rows where a lone reader answers none, 0 failed; first: None
+PROBE runs join threads links=0 beside=overlay keys: 26257 reads/commits, 27124 runs in all, most runs by one = 6
+test rvi_a_join_of_both_sides_while_plain_commits_land has been running for over 60 seconds
+PROBE join threads links=3 beside=plain commit: 40 rounds, 365 reads, 0 answered rows where a lone reader answers none, 0 failed; first: None
+PROBE runs join threads links=3 beside=plain commit: 3085 reads/commits, 912 runs in all, most runs by one = 4
+PROBE join threads links=3 beside=overlay keys: 40 rounds, 28855 reads, 0 answered rows where a lone reader answers none, 0 failed; first: None
+PROBE runs join threads links=3 beside=overlay keys: 31575 reads/commits, 32365 runs in all, most runs by one = 6
+test rvi_a_join_of_both_sides_while_plain_commits_land ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 87.99s
+

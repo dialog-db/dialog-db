@@ -1,0 +1,110 @@
+--- /Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-a26869991edcd8d79/rust/dialog-repository/src/stack/durable.rs	2026-12-14 08:04:11
++++ rust/dialog-repository/src/stack/durable.rs	2026-12-14 08:27:55
+@@ -430,7 +430,7 @@
+ /// refused). Only the first sets a claim or a layer aside; the second
+ /// fails the read, which may succeed when made again.
+ pub(crate) fn unreadable_content(error: &DialogCorpusError) -> bool {
+-    !matches!(
++    rve_revert("transient") || !matches!(
+         error,
+         DialogCorpusError::Storage(_)
+             | DialogCorpusError::Authorization(_)
+@@ -441,6 +441,9 @@
+ /// [`unreadable_content`], for a claim's revision as [`revision_of`]
+ /// reads it.
+ pub(crate) fn unreadable_claim(error: &CommitError) -> bool {
++    if rve_revert("transient") {
++        return true;
++    }
+     match error {
+         CommitError::Fact(error) => unreadable_content(error),
+         CommitError::Tree(error) => {
+@@ -706,6 +709,7 @@
+             ranked.sort_by_key(|claim| Reverse(claim.standing));
+             let mut readable: Vec<(Pointed, Revision)> = Vec::new();
+             let mut unread: Vec<(&Pointed, String)> = Vec::new();
++            let top = ranked.first().copied();
+             for claim in ranked {
+                 match revision_of(&archive, claim, store).await {
+                     Ok(revision) => readable.push((claim.clone(), revision)),
+@@ -714,6 +718,13 @@
+                     }
+                     Err(error) => return Err(error),
+                 }
++            }
++            if rve_revert("rh2")
++                && let Some(top) = top
++                && unread.iter().any(|(claim, _)| *claim == top)
++            {
++                readable.clear();
++                unread.retain(|(claim, _)| *claim == top);
+             }
+             let revision = match readable.first() {
+                 Some((elected, revision)) => {
+@@ -926,6 +937,10 @@
+             Outcome::Minted(minted) => Some(minted.revision),
+         })
+     }
++}
++
++pub(crate) fn rve_revert(what: &str) -> bool {
++    std::env::var("RVE_REVERT").is_ok_and(|v| v.split(',').any(|s| s == what))
+ }
+ 
+ /// One side of a durable layer's merge: a revision and its full causal
+@@ -1181,6 +1196,17 @@
+         .filter_map(|(at, (_, context))| context.get(&own).map(|mark| (mark.edition, at)))
+         .max_by_key(|(edition, at)| (*edition, Reverse(*at)))
+         .map_or(0, |(_, at)| at);
++    let first = if rve_revert("mf1") {
++        match ours {
++            None => 0,
++            Some(ours) => kept
++                .iter()
++                .position(|(_, context)| context.observes(&ours.version()))
++                .unwrap_or(0),
++        }
++    } else {
++        first
++    };
+     let merged = if kept.len() > 1 && rivals(&kept, &subject, store).await? {
+         kept.into_iter()
+             .map(|(revision, _)| revision)
+--- /Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-a26869991edcd8d79/rust/dialog-repository/src/repository/branch/pull.rs	2026-12-14 08:04:11
++++ rust/dialog-repository/src/repository/branch/pull.rs	2026-12-14 08:27:55
+@@ -420,7 +420,7 @@
+                 // that could not be made now fails the pull.
+                 match downloaded {
+                     Ok(_) => {}
+-                    Err(error) if unheld(&error) => {}
++                    Err(error) if unheld(&error) && !crate::stack::durable::rve_revert("rh1") => {}
+                     Err(error) => return Err(error.into()),
+                 }
+             }
+--- /Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-a26869991edcd8d79/rust/dialog-repository/src/repository/branch/transaction/batch.rs	2026-12-14 08:04:11
++++ rust/dialog-repository/src/repository/branch/transaction/batch.rs	2026-12-14 08:27:55
+@@ -1780,7 +1780,10 @@
+         let mut merged = false;
+         let base = match at {
+             Some(at) => staged.remove(at).1,
+-            None if durable.contested.len() > 1 && !writes_pointer(pointers, &layer) => {
++            None if durable.contested.len() > 1
++                && !writes_pointer(pointers, &layer)
++                && !crate::stack::durable::rve_revert("contested") =>
++            {
+                 match Box::pin(merge_claims(state, &layer, &durable.contested, None, env)).await? {
+                     Some((retractions, revision)) => {
+                         pointers.merge(retractions);
+--- /Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-a26869991edcd8d79/rust/dialog-search-tree/src/tree/transient.rs	2026-12-14 08:10:20
++++ rust/dialog-search-tree/src/tree/transient.rs	2026-12-14 08:27:55
+@@ -725,6 +725,10 @@
+         try_stream! {
+             futures_util::pin_mut!(base);
+             collected?;
++            let mut pending = pending;
++            if std::env::var("RVE_REVERT").is_ok_and(|v| v.split(',').any(|s| s == "scan")) {
++                pending.clear();
++            }
+             let mut buffered = pending.into_iter().peekable();
+             let mut stored = base.next().await.transpose()?;
+             loop {

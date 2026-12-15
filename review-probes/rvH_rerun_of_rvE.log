@@ -1,0 +1,48 @@
+
+running 7 tests
+rvE P1 elected=true: before write 2 claims, elected is nowhere: true, set_aside: ["the primary points memory:notes at the revision revision:nowhere in the tree #US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx, which this replica cannot read (Fact decode failed during commit: Tree operation failed: Problem accessing node: Block not found in storage: blake3#US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx): the claim is passed over and left as it is, and the layer reads and takes writes at the greatest claim this replica can read, until a replica that reads every claim merges them"]
+rvE P1 elected=true: after write 2 claims, nowhere claim kept: true, set_aside after: ["the primary points memory:notes at the revision revision:nowhere in the tree #US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx, which this replica cannot read (Fact decode failed during commit: Tree operation failed: Problem accessing node: Block not found in storage: blake3#US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx): the claim is passed over and left as it is, and the layer reads and takes writes at the greatest claim this replica can read, until a replica that reads every claim merges them"]
+test stack::merge_history_tests::rve_p1_write_keeps_an_unreadable_claim_that_was_elected ... ok
+rvE P1 elected=false: before write 2 claims, elected is nowhere: false, set_aside: ["the primary points memory:notes at the revision revision:nowhere in the tree #US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx, which this replica cannot read (Fact decode failed during commit: Tree operation failed: Problem accessing node: Block not found in storage: blake3#US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx): the claim is passed over and left as it is, and the layer reads and takes writes at the greatest claim this replica can read, until a replica that reads every claim merges them"]
+rvE P1 elected=false: after write 2 claims, nowhere claim kept: true, set_aside after: ["the primary points memory:notes at the revision revision:nowhere in the tree #US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx, which this replica cannot read (Fact decode failed during commit: Tree operation failed: Problem accessing node: Block not found in storage: blake3#US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx): the claim is passed over and left as it is, and the layer reads and takes writes at the greatest claim this replica can read, until a replica that reads every claim merges them"]
+test stack::merge_history_tests::rve_p1_write_keeps_an_unreadable_claim_that_was_not_elected ... ok
+rvE P1c: a holds 1 claim(s) after superseding
+rvE P1c: b reads ["a1"] after syncing a's primary
+rvE P1c: quiesced, a reads ["a1"], b reads ["a1"]
+
+thread 'stack::merge_history_tests::rve_p1c_the_author_of_a_superseded_claim_keeps_its_writes' (198528439) panicked at rust/dialog-repository/src/stack/merge_history_tests.rs:1789:5:
+assertion `left == right` failed
+  left: ["a1"]
+ right: ["a1", "b1"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test stack::merge_history_tests::rve_p1c_the_author_of_a_superseded_claim_keeps_its_writes ... FAILED
+rvE P2 seed 0: after pull a reads ["b1", "b2", "b3"]; after sync ["a1", "b1", "b2", "b3"]; after 2nd sync ["a1", "b1", "b2", "b3"]; claims 1; set_aside []
+rvE P5 elected_peer=true: online, a reads Ok(["a1"]), set_aside 1
+rvE P5 elected_peer=true: offline, a's stack opens; reads Ok(["a1"]); set_aside ["the primary points memory:notes at the revision revision:nowhere in the tree #US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx, which this replica cannot read (it is"]
+rvE P5 elected_peer=true: offline write into the layer: Ok(())
+test stack::merge_history_tests::rve_p5_offline_replica_opens_with_an_unheld_elected_peer_claim ... ok
+rvE P2 seed 1: after pull a reads ["b1", "b2", "b3"]; after sync ["a1", "b1", "b2", "b3"]; after 2nd sync ["a1", "b1", "b2", "b3"]; claims 1; set_aside []
+rvE P5 elected_peer=false: online, a reads Ok(["a1", "a2x", "a3x", "a4x", "a5x", "a6x"]), set_aside 1
+rvE P5 elected_peer=false: offline, a's stack opens; reads Ok(["a1", "a2x", "a3x", "a4x", "a5x", "a6x"]); set_aside ["the primary points memory:notes at the revision revision:nowhere in the tree #US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx, which this replica cannot read (it is"]
+rvE P5 elected_peer=false: offline write into the layer: Ok(())
+test stack::merge_history_tests::rve_p5_offline_replica_opens_with_an_unheld_unelected_peer_claim ... ok
+rvE P2 seed 2: after pull a reads ["b1", "b2", "b3"]; after sync ["a1", "b1", "b2", "b3"]; after 2nd sync ["a1", "b1", "b2", "b3"]; claims 1; set_aside []
+rvE P7: after the pull: 2 claim(s), the peer's among them: true
+rvE P7: after one write: 2 claim(s), the peer's among them: true; set_aside 1
+rvE P7: opened afresh: set_aside 1
+rvE P7: after a second write: 2 claim(s), the peer's among them: true; reads ["a1", "aw1", "aw2"]
+rvE P2 seed 3test stack::merge_history_tests::rve_p7_two_writes_over_an_unreadable_elected_claim ... ok
+: after pull a reads ["b1", "b2", "b3"]; after sync ["a1", "b1", "b2", "b3"]; after 2nd sync ["a1", "b1", "b2", "b3"]; claims 1; set_aside []
+rvE P2 seed 4: after pull a reads ["b1", "b2", "b3"]; after sync ["a1", "b1", "b2", "b3"]; after 2nd sync ["a1", "b1", "b2", "b3"]; claims 1; set_aside []
+rvE P2 seed 5: after pull a reads ["b1", "b2", "b3"]; after sync ["a1", "b1", "b2", "b3"]; after 2nd sync ["a1", "b1", "b2", "b3"]; claims 1; set_aside []
+rvE P2 seed 6: after pull a reads ["b1", "b2", "b3"]; after sync ["a1", "b1", "b2", "b3"]; after 2nd sync ["a1", "b1", "b2", "b3"]; claims 1; set_aside []
+rvE P2 seed 7: after pull a reads ["b1", "b2", "b3"]; after sync ["a1", "b1", "b2", "b3"]; after 2nd sync ["a1", "b1", "b2", "b3"]; claims 1; set_aside []
+test stack::merge_history_tests::rve_p2_a_sync_that_pulls_nothing_merges_a_contested_layer ... ok
+
+failures:
+
+failures:
+    stack::merge_history_tests::rve_p1c_the_author_of_a_superseded_claim_keeps_its_writes
+
+test result: FAILED. 6 passed; 1 failed; 0 ignored; 0 measured; 1729 filtered out; finished in 0.25s
+

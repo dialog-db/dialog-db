@@ -1,0 +1,46 @@
+
+running 1 test
+rvH DIAG seed 62079 step 30 a: a syncs: Commit-time induction failed: committed probe: Tree operation failed: Problem accessing node: Block not found in storage: blake3#2FfgTQJAfzdGmVJBTkXvMCTHPHEfzvPN2zpCpKswjLXe
+rvH DIAG   a layer tree blake3#FyqZsKAbsXFmp33ccEhYApbBJELFXC9v4rhRDT9J5uNG: 2 blocks walked from what it holds; holds the missing block: true
+rvH DIAG   a primary tree blake3#DaJAa9ZgnDH41RZkRp8F2YP12pUsn8biLgLkKMTcBkv: 2 blocks walked from what it holds; holds the missing block: false
+rvH DIAG   b layer tree blake3#7UnmcfGnzxFQNPxpK19Q1wzchHSsdiZkKfS8SnenCtgC: 2 blocks walked from what it holds; holds the missing block: true
+rvH DIAG   b primary tree blake3#F9uxP9Sr4J3dTwj6qhHZEhv428sjgw2AUCa26CpjE7hf: 2 blocks walked from what it holds; holds the missing block: false
+rvH DIAG   c has no layer tree
+rvH DIAG   c primary tree blake3#DaJAa9ZgnDH41RZkRp8F2YP12pUsn8biLgLkKMTcBkv: 2 blocks walked from what it holds; holds the missing block: false
+rvH DIAG   a reads Ok([]); claims Ok(1); reports ["the primary points memory:notes at a revision in the tree #FyqZsKAbsXFmp33ccEhYApbBJELFXC9v4rhRDT9J5uNG, which this replica cannot read (Tree operation failed: "]
+rvH DIAG   b reads Ok(["b0", "b15", "b22", "b25"]); claims Ok(1); reports []
+rvH DIAG   c reads Ok([]); claims Ok(1); reports ["the primary points memory:notes at a revision in the tree #FyqZsKAbsXFmp33ccEhYApbBJELFXC9v4rhRDT9J5uNG, which this replica cannot read (Tree operation failed: "]
+rvH DIAG   a syncs again (0): Err("a syncs: Commit-time induction failed: committed probe: Tree operation failed: Problem accessing node: Block not found in storage: blake3#2FfgTQJAfzdGmVJBTkXvMCTHPHEfzvPN2zpCpKswjLXe")
+rvH DIAG   a syncs again (1): Err("a syncs: Commit-time induction failed: committed probe: Tree operation failed: Problem accessing node: Block not found in storage: blake3#2FfgTQJAfzdGmVJBTkXvMCTHPHEfzvPN2zpCpKswjLXe")
+rvH DIAG   a syncs again (2): Err("a syncs: Commit-time induction failed: committed probe: Tree operation failed: Problem accessing node: Block not found in storage: blake3#2FfgTQJAfzdGmVJBTkXvMCTHPHEfzvPN2zpCpKswjLXe")
+rvH DIAG   a reopens: Ok(())
+rvH DIAG   a syncs after reopening: Ok(())
+rvH DIAG   a writes the layer: Err("a writes: Commit-time induction failed: committed probe: Tree operation failed: Problem accessing node: Block not found in storage: blake3#2FfgTQJAfzdGmVJBTkXvMCTHPHEfzvPN2zpCpKswjLXe")
+rvH DIAG   a writes the primary: Err("a writes: Commit-time induction failed: committed probe: Tree operation failed: Problem accessing node: Block not found in storage: blake3#2FfgTQJAfzdGmVJBTkXvMCTHPHEfzvPN2zpCpKswjLXe")
+rvH DIAG   round 0: a syncs: Ok(())
+rvH DIAG   round 0: b syncs: Ok(())
+rvH DIAG   round 0: c syncs: Ok(())
+rvH DIAG   round 1: a syncs: Ok(())
+rvH DIAG   round 1: b syncs: Ok(())
+rvH DIAG   round 1: c syncs: Ok(())
+rvH DIAG   round 2: a syncs: Ok(())
+rvH DIAG   round 2: b syncs: Ok(())
+rvH DIAG   round 2: c syncs: Ok(())
+rvH DIAG   end a reads Ok([]); claims Ok(1); reports ["the primary points memory:notes at a revision in the tree #7UnmcfGnzxFQNPxpK19Q1wzchHSsdiZkKfS8SnenCtgC, which this replica cannot read (Tree operation failed: "]
+rvH DIAG   end b reads Ok(["b0", "b15", "b22", "b25"]); claims Ok(1); reports []
+rvH DIAG   end c reads Ok([]); claims Ok(1); reports ["the primary points memory:notes at a revision in the tree #7UnmcfGnzxFQNPxpK19Q1wzchHSsdiZkKfS8SnenCtgC, which this replica cannot read (Tree operation failed: "]
+rvH wide volatile: writes attempted while a claim was passed over 2 and while a merge waited 0 (both tests' runs so far)
+rvH wide volatile: seeds 62079..62080, 1 failing lines, most claims in one primary 1, writes refused as unbound 1
+
+thread 'stack::separate_stores_tests::rvh_wide_volatile' (198845028) panicked at rust/dialog-repository/src/stack/separate_stores_tests.rs:2045:5:
+1 failing lines
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test stack::separate_stores_tests::rvh_wide_volatile ... FAILED
+
+failures:
+
+failures:
+    stack::separate_stores_tests::rvh_wide_volatile
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1739 filtered out; finished in 0.13s
+

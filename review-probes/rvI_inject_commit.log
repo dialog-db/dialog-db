@@ -1,0 +1,8 @@
+test rvi_injected_into_a_commit ... PROBE inject commit what=carry moves links=0: alone ends [seen, seenpq, seenqp, seenw, p, q] = [Ok(1), Ok(0), Ok(0), Ok(0), Ok(3), Ok(0)]; 16 points, 0 commits failed, 0 ended otherwise, most runs 5; first: None
+PROBE inject commit what=carry moves links=3: alone ends [seen, seenpq, seenqp, seenw, p, q] = [Ok(1), Ok(0), Ok(0), Ok(0), Ok(3), Ok(0)]; 16 points, 0 commits failed, 0 ended otherwise, most runs 5; first: None
+PROBE inject commit what=four other keys learn links=0: alone ends [seen, seenpq, seenqp, seenw, p, q] = [Ok(1), Ok(0), Ok(0), Ok(0), Ok(3), Ok(0)]; 16 points, 0 commits failed, 0 ended otherwise, most runs 6; first: None
+PROBE inject commit what=four other keys learn links=3: alone ends [seen, seenpq, seenqp, seenw, p, q] = [Ok(1), Ok(0), Ok(0), Ok(0), Ok(3), Ok(0)]; 16 points, 0 commits failed, 0 ended otherwise, most runs 6; first: None
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 2.11s
+

@@ -1,0 +1,18 @@
+running 1 test
+test stack::merge_history_tests::rvh_cost2_of_the_one_claim_case ... 
+rvH COST2 open the stack (one claim): tree node reads asked 12 (of them local-only 2); every effect 13
+rvH COST2 resolve #0 (one claim): tree node reads asked 8 (of them local-only 2); every effect 8
+rvH COST2 resolve #1 (one claim): tree node reads asked 8 (of them local-only 2); every effect 8
+rvH COST2 commit #0 into the durable layer: tree node reads asked 39 (of them local-only 4); every effect 53
+rvH COST2 commit #1 into the durable layer: tree node reads asked 30 (of them local-only 1); every effect 44
+rvH COST2 commit #2 into the durable layer: tree node reads asked 30 (of them local-only 1); every effect 44
+rvH COST2 commit of a single-valued cell into the durable layer: tree node reads asked 35 (of them local-only 1); every effect 49
+rvH COST2 sync #0, nothing to pull: tree node reads asked 5 (of them local-only 1); every effect 17
+rvH COST2 sync #1, nothing to pull: tree node reads asked 5 (of them local-only 1); every effect 17
+rvH COST2 sync, the pull moved the primary and the layer (one claim): tree node reads asked 146 (of them local-only 22); every effect 168
+rvH COST2 sync, contested (two claims merged): tree node reads asked 1001 (of them local-only 38); every effect 1035
+rvH COST2 sync after the merge, nothing to pull: tree node reads asked 8 (of them local-only 2); every effect 20
+rvH COST2 commit after the merge: tree node reads asked 35 (of them local-only 2); every effect 49
+rvH COST2 notes read at the end: 407
+ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1739 filtered out; finished in 0.21s

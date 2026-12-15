@@ -1,0 +1,204 @@
+test rve_scans_agree_with_model_and_gets has been running for over 60 seconds
+rvE: seeds 0..300 x 3 manifests, 3000 steps each, 2899923 scans compared
+test rve_scans_agree_with_model_and_gets ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 613.59s
+
+     Running unittests src/lib.rs (target/debug/deps/dialog_search_tree-6ee79d33b129b378)
+test result: ok. 428 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 97.37s
+     Running tests/adversarial.rs (target/debug/deps/adversarial-bd224fc67b8a9abc)
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 26.06s
+     Running tests/legacy_nodes.rs (target/debug/deps/legacy_nodes-7a89992dcb335cb0)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+     Running tests/program.rs (target/debug/deps/program-7c39c31b1d838800)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+     Running tests/rve_scan_model.rs (target/debug/deps/rve_scan_model-a1e60b293b90c3a8)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 48.63s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running unittests src/lib.rs (target/debug/deps/dialog_search_tree-257180ac5458bd06)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/adversarial.rs (target/debug/deps/adversarial-941dd2b306b3261e)
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 13.83s
+     Running tests/legacy_nodes.rs (target/debug/deps/legacy_nodes-7507f6f458c9764f)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+     Running tests/program.rs (target/debug/deps/program-01a049d727ed7d14)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+     Running tests/rve_scan_model.rs (target/debug/deps/rve_scan_model-f83ceb68e9bf8135)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 29.49s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test stack::merge_history_tests::rve_p3_wide_filesystem has been running for over 60 seconds
+test stack::merge_history_tests::rve_p3_wide_volatile has been running for over 60 seconds
+rvE P3 volatile: seeds 50012..50512, 80 steps, up to 7 replicas, 0 failures
+test stack::merge_history_tests::rve_p3_wide_volatile ... ok
+rvE P3 filesystem: seeds 50012..50512, 80 steps, up to 7 replicas, 0 failures
+test stack::merge_history_tests::rve_p3_wide_filesystem ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1694 filtered out; finished in 956.29s
+test stack::merge_history_tests::rve_p3_wide_filesystem has been running for over 60 seconds
+test stack::merge_history_tests::rve_p3_wide_volatile has been running for over 60 seconds
+rvE P3 volatile: seeds 70000..70080, 220 steps, up to 9 replicas, 0 failures
+test stack::merge_history_tests::rve_p3_wide_volatile ... ok
+rvE P3 filesystem: seeds 70000..70080, 220 steps, up to 9 replicas, 0 failures
+test stack::merge_history_tests::rve_p3_wide_filesystem ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1694 filtered out; finished in 344.33s
+rvE P3 volatile: seeds 90000..90150, 150 steps, up to 3 replicas, 0 failures
+test stack::merge_history_tests::rve_p3_wide_volatile ... ok
+test stack::merge_history_tests::rve_p3_wide_filesystem has been running for over 60 seconds
+rvE P3 filesystem: seeds 90000..90150, 150 steps, up to 3 replicas, 0 failures
+test stack::merge_history_tests::rve_p3_wide_filesystem ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1697 filtered out; finished in 214.21s
+== RVE_REVERT=scan it_converges_on_every_surviving_write_in_a_wide_schedule
+test stack::merge_history_tests::it_converges_on_every_surviving_write_in_a_wide_schedule ... FAILED
+test stack::merge_history_tests::it_converges_on_every_surviving_write_in_a_wide_schedule_on_the_filesystem ... FAILED
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 1694 filtered out; finished in 51.92s
+   2 seed 10627: a reads ["a10", "a107", "a56", "a82", "a85", "a90", "b27", "b48", "b60", "c108", "c109", "c111", "c81", "c98", "d38"] of the notes never written again, expected ["a10", "a107", "a56", "a82", "a85", "a90", "b27", "b48", "b60", "c108", "c109", "c111", "c81", "c98", "d101", "d38", "d65", "d84"]
+   2 seed 10627: b reads ["a10", "a107", "a56", "a82", "a85", "a90", "b27", "b48", "b60", "c108", "c109", "c111", "c81", "c98", "d38"] of the notes never written again, expected ["a10", "a107", "a56", "a82", "a85", "a90", "b27", "b48", "b60", "c108", "c109", "c111", "c81", "c98", "d101", "d38", "d65", "d84"]
+   2 seed 10627: c reads ["a10", "a107", "a56", "a82", "a85", "a90", "b27", "b48", "b60", "c108", "c109", "c111", "c81", "c98", "d38"] of the notes never written again, expected ["a10", "a107", "a56", "a82", "a85", "a90", "b27", "b48", "b60", "c108", "c109", "c111", "c81", "c98", "d101", "d38", "d65", "d84"]
+   2 seed 10627: d reads ["a10", "a107", "a56", "a82", "a85", "a90", "b27", "b48", "b60", "c108", "c109", "c111", "c81", "c98", "d38"] of the notes never written again, expected ["a10", "a107", "a56", "a82", "a85", "a90", "b27", "b48", "b60", "c108", "c109", "c111", "c81", "c98", "d101", "d38", "d65", "d84"]
+thread 'stack::merge_history_tests::it_converges_on_every_surviving_write_in_a_wide_schedule' (197571260) panicked at rust/dialog-repository/src/stack/merge_history_tests.rs:1103:5:
+--
+thread 'stack::merge_history_tests::it_converges_on_every_surviving_write_in_a_wide_schedule_on_the_filesystem' (197571261) panicked at rust/dialog-repository/src/stack/merge_history_tests.rs:1121:5:
+== RVE_REVERT=mf1 it_keeps_a_replicas_own_write it_converges_on_every_surviving_write_in_a_wide_schedule
+test stack::merge_history_tests::it_keeps_a_replicas_own_write_its_merge_did_not_see ... ok
+test stack::merge_history_tests::it_keeps_a_replicas_own_write_its_merge_did_not_see_on_the_filesystem ... ok
+test stack::merge_history_tests::it_keeps_a_replicas_own_write_when_its_primary_held_two_claims ... FAILED
+test stack::merge_history_tests::it_converges_on_every_surviving_write_in_a_wide_schedule ... FAILED
+test stack::merge_history_tests::it_keeps_a_replicas_own_writes_when_it_writes_over_two_claims ... ok
+test stack::merge_history_tests::it_keeps_a_replicas_own_write_when_its_primary_held_two_claims_on_the_filesystem ... FAILED
+test stack::merge_history_tests::it_keeps_a_replicas_own_writes_when_it_writes_over_two_claims_on_the_filesystem ... ok
+test stack::merge_history_tests::it_converges_on_every_surviving_write_in_a_wide_schedule_on_the_filesystem ... FAILED
+test result: FAILED. 4 passed; 4 failed; 0 ignored; 0 measured; 1688 filtered out; finished in 34.48s
+   2 seed 10, synced in turn: a reads ["b1", "b2", "b3", "c1"]
+   2 seed 10, synced in turn: a reopened reads ["b1", "b2", "b3", "c1"]
+   2 seed 10, synced in turn: b reads ["b1", "b2", "b3", "c1"]
+   2 seed 10, synced in turn: b reopened reads ["b1", "b2", "b3", "c1"]
+   2 seed 10, synced in turn: c reads ["b1", "b2", "b3", "c1"]
+   2 seed 10, synced in turn: c reopened reads ["b1", "b2", "b3", "c1"]
+   2 seed 10: a reads ["b1", "b2", "b3", "c1"] after it syncs
+   2 seed 11, synced in turn: a reads ["b1", "b2", "b3", "c1"]
+   2 seed 11, synced in turn: a reopened reads ["b1", "b2", "b3", "c1"]
+   2 seed 11, synced in turn: b reads ["b1", "b2", "b3", "c1"]
+   2 seed 11, synced in turn: b reopened reads ["b1", "b2", "b3", "c1"]
+   2 seed 11, synced in turn: c reads ["b1", "b2", "b3", "c1"]
+   2 seed 11, synced in turn: c reopened reads ["b1", "b2", "b3", "c1"]
+   2 seed 11: a reads ["b1", "b2", "b3", "c1"] after it syncs
+thread 'stack::merge_history_tests::it_keeps_a_replicas_own_write_when_its_primary_held_two_claims' (197573247) panicked at rust/dialog-repository/src/stack/merge_history_tests.rs:486:5:
+--
+thread 'stack::merge_history_tests::it_converges_on_every_surviving_write_in_a_wide_schedule' (197572974) panicked at rust/dialog-repository/src/stack/merge_history_tests.rs:1103:5:
+--
+thread 'stack::merge_history_tests::it_keeps_a_replicas_own_write_when_its_primary_held_two_claims_on_the_filesystem' (197573262) panicked at rust/dialog-repository/src/stack/merge_history_tests.rs:505:5:
+--
+thread 'stack::merge_history_tests::it_converges_on_every_surviving_write_in_a_wide_schedule_on_the_filesystem' (197572975) panicked at rust/dialog-repository/src/stack/merge_history_tests.rs:1121:5:
+== RVE_REVERT=contested it_keeps_a_replicas_own_write it_converges_on_every_surviving_write_in_a_wide_schedule
+test stack::merge_history_tests::it_keeps_a_replicas_own_write_its_merge_did_not_see ... ok
+test stack::merge_history_tests::it_keeps_a_replicas_own_write_its_merge_did_not_see_on_the_filesystem ... ok
+test stack::merge_history_tests::it_keeps_a_replicas_own_write_when_its_primary_held_two_claims ... ok
+test stack::merge_history_tests::it_converges_on_every_surviving_write_in_a_wide_schedule ... FAILED
+test stack::merge_history_tests::it_keeps_a_replicas_own_writes_when_it_writes_over_two_claims ... FAILED
+test stack::merge_history_tests::it_keeps_a_replicas_own_write_when_its_primary_held_two_claims_on_the_filesystem ... ok
+test stack::merge_history_tests::it_keeps_a_replicas_own_writes_when_it_writes_over_two_claims_on_the_filesystem ... FAILED
+test stack::merge_history_tests::it_converges_on_every_surviving_write_in_a_wide_schedule_on_the_filesystem ... FAILED
+test result: FAILED. 4 passed; 4 failed; 0 ignored; 0 measured; 1688 filtered out; finished in 61.91s
+   2 seed 0, synced in turn: a reads ["a2", "b1", "b2", "b3", "c1"]
+   2 seed 0, synced in turn: a reopened reads ["a2", "b1", "b2", "b3", "c1"]
+   2 seed 0, synced in turn: b reads ["a2", "b1", "b2", "b3", "c1"]
+   2 seed 0, synced in turn: b reopened reads ["a2", "b1", "b2", "b3", "c1"]
+   2 seed 0, synced in turn: c reads ["a2", "b1", "b2", "b3", "c1"]
+   2 seed 0, synced in turn: c reopened reads ["a2", "b1", "b2", "b3", "c1"]
+   2 seed 0: a reads ["a2", "b1", "b2", "b3", "c1"] after it syncs
+   2 seed 1, synced in turn: a reads ["a2", "b1", "b2", "b3", "c1"]
+   2 seed 1, synced in turn: a reopened reads ["a2", "b1", "b2", "b3", "c1"]
+   2 seed 1, synced in turn: b reads ["a2", "b1", "b2", "b3", "c1"]
+   2 seed 1, synced in turn: b reopened reads ["a2", "b1", "b2", "b3", "c1"]
+   2 seed 1, synced in turn: c reads ["a2", "b1", "b2", "b3", "c1"]
+   2 seed 1, synced in turn: c reopened reads ["a2", "b1", "b2", "b3", "c1"]
+   2 seed 10, synced in turn: a reads ["a2", "b1", "b2", "b3", "c1"]
+thread 'stack::merge_history_tests::it_converges_on_every_surviving_write_in_a_wide_schedule' (197573991) panicked at rust/dialog-repository/src/stack/merge_history_tests.rs:1103:5:
+--
+thread 'stack::merge_history_tests::it_keeps_a_replicas_own_writes_when_it_writes_over_two_claims' (197574500) panicked at rust/dialog-repository/src/stack/merge_history_tests.rs:520:5:
+--
+thread 'stack::merge_history_tests::it_keeps_a_replicas_own_writes_when_it_writes_over_two_claims_on_the_filesystem' (197574552) panicked at rust/dialog-repository/src/stack/merge_history_tests.rs:538:5:
+--
+thread 'stack::merge_history_tests::it_converges_on_every_surviving_write_in_a_wide_schedule_on_the_filesystem' (197573992) panicked at rust/dialog-repository/src/stack/merge_history_tests.rs:1121:5:
+== RVE_REVERT=rh1 it_syncs_from_a_peer unreadable peer_pointer
+test stack::durable::tests::it_tells_unreadable_content_from_a_read_that_failed_now ... ok
+test stack::merge_history_tests::it_syncs_from_a_peer_whose_pointer_names_a_tree_no_replica_holds ... FAILED
+test stack::merge_history_tests::it_passes_over_an_unreadable_claim_elected_over_a_readable_one ... ok
+test stack::merge_history_tests::rve_p1_write_keeps_an_unreadable_claim_that_was_elected ... FAILED
+test stack::merge_history_tests::rve_p1_write_keeps_an_unreadable_claim_that_was_not_elected ... ok
+test stack::merge_history_tests::it_syncs_from_a_peer_whose_pointer_names_a_tree_no_replica_holds_on_the_filesystem ... FAILED
+test stack::merge_history_tests::it_passes_over_an_unreadable_claim_elected_over_a_readable_one_on_the_filesystem ... ok
+test result: FAILED. 4 passed; 3 failed; 0 ignored; 0 measured; 1689 filtered out; finished in 0.37s
+thread 'stack::merge_history_tests::it_syncs_from_a_peer_whose_pointer_names_a_tree_no_replica_holds' (197576186) panicked at rust/dialog-repository/src/stack/merge_history_tests.rs:589:5:
+Err(a syncs: Download after pull failed: Download could not follow the tree: Problem accessing node: Block not found in storage: blake3#US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+--
+thread 'stack::merge_history_tests::rve_p1_write_keeps_an_unreadable_claim_that_was_elected' (197576191) panicked at rust/dialog-repository/src/stack/merge_history_tests.rs:1245:5:
+a write into the layer retracted the claim it could not read (elected=true): [Pointed { revision: revision:2PQ1bnxqT8BSrR6UNZmmuBTGpf5MSHhpoaKa9RaLQczC, tree: #E2FzevQxjpxpNiVZkeY9fDL9eCPPQf6P5A41c6uaMxv3, standing: Some((Edition(2), [187, 235, 229, 28, 128, 23, 54, 25, 119, 166, 147, 142, 26, 40, 198, 48, 9, 93, 62, 202, 240, 142, 91, 231, 148, 46, 190, 190, 51, 180, 28, 141])) }, Pointed { revis
+
+--
+== RVE_REVERT=rh2 it_passes_over it_syncs_from_a_peer unreadable
+test stack::durable::tests::it_tells_unreadable_content_from_a_read_that_failed_now ... ok
+test repository::remote::repository::tests::it_passes_over_an_address_it_cannot_reach ... ok
+test stack::merge_history_tests::it_syncs_from_a_peer_whose_pointer_names_a_tree_no_replica_holds ... FAILED
+test stack::merge_history_tests::it_passes_over_an_unreadable_claim_elected_over_a_readable_one ... FAILED
+test stack::merge_history_tests::rve_p1_write_keeps_an_unreadable_claim_that_was_elected ... FAILED
+test stack::merge_history_tests::rve_p1_write_keeps_an_unreadable_claim_that_was_not_elected ... ok
+test stack::merge_history_tests::it_syncs_from_a_peer_whose_pointer_names_a_tree_no_replica_holds_on_the_filesystem ... FAILED
+test stack::merge_history_tests::it_passes_over_an_unreadable_claim_elected_over_a_readable_one_on_the_filesystem ... FAILED
+test result: FAILED. 3 passed; 5 failed; 0 ignored; 0 measured; 1688 filtered out; finished in 0.35s
+thread 'stack::merge_history_tests::it_syncs_from_a_peer_whose_pointer_names_a_tree_no_replica_holds' (197576239) panicked at rust/dialog-repository/src/stack/merge_history_tests.rs:609:5:
+assertion `left == right` failed
+  left: []
+ right: ["a1"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+--
+thread 'stack::merge_history_tests::it_passes_over_an_unreadable_claim_elected_over_a_readable_one' (197576237) panicked at rust/dialog-repository/src/stack/merge_history_tests.rs:683:5:
+== RVE_REVERT=transient merge_history_tests::it_ derived_errors durable::tests
+test stack::derived_errors_tests::filesystem::it_refuses_writing_a_durable_layers_pointer ... ok
+test stack::derived_errors_tests::filesystem::it_refuses_installing_a_rule_writing_a_reserved_attribute ... ok
+test stack::derived_errors_tests::filesystem::it_opens_a_stack_whose_pointer_names_a_tree_it_cannot_read ... ok
+test stack::derived_errors_tests::filesystem::it_sets_aside_a_discovery_record_a_rule_derives_on_a_bare_branch ... ok
+test stack::derived_errors_tests::filesystem::it_sets_aside_a_firing_whose_evaluation_fails ... ok
+test stack::derived_errors_tests::filesystem::it_sets_aside_a_match_whose_key_is_no_text ... ok
+test stack::derived_errors_tests::filesystem::it_sets_aside_a_match_whose_layer_is_no_layer_it_may_write ... ok
+test stack::derived_errors_tests::filesystem::it_sets_aside_a_peers_rule_ping_ponging_with_one_being_installed ... ok
+test stack::derived_errors_tests::filesystem::it_sets_aside_a_peers_rule_deriving_a_durable_layers_pointer ... ok
+test stack::derived_errors_tests::filesystem::it_sets_aside_a_reserved_attribute_a_rule_derives ... ok
+test stack::derived_errors_tests::volatile::it_opens_a_stack_whose_pointer_names_a_tree_it_cannot_read ... ok
+test stack::derived_errors_tests::volatile::it_refuses_installing_a_rule_writing_a_reserved_attribute ... ok
+test stack::derived_errors_tests::volatile::it_refuses_writing_a_durable_layers_pointer ... ok
+test stack::derived_errors_tests::volatile::it_sets_aside_a_discovery_record_a_rule_derives_on_a_bare_branch ... ok
+test stack::derived_errors_tests::volatile::it_sets_aside_a_firing_whose_evaluation_fails ... ok
+test stack::derived_errors_tests::volatile::it_sets_aside_a_match_whose_key_is_no_text ... ok
+test stack::derived_errors_tests::volatile::it_sets_aside_a_match_whose_layer_is_no_layer_it_may_write ... ok
+test stack::derived_errors_tests::filesystem::it_sets_aside_the_match_whose_succession_fails ... ok
+test stack::derived_errors_tests::volatile::it_sets_aside_a_peers_rule_deriving_a_durable_layers_pointer ... ok
+test stack::derived_errors_tests::filesystem::it_sets_aside_the_seed_whose_evaluation_fails ... ok
+test stack::derived_errors_tests::volatile::it_sets_aside_a_reserved_attribute_a_rule_derives ... ok
+test stack::derived_errors_tests::volatile::it_sets_aside_a_peers_rule_ping_ponging_with_one_being_installed ... ok
+test stack::durable::tests::it_tells_unreadable_content_from_a_read_that_failed_now ... FAILED
+test stack::derived_errors_tests::volatile::it_sets_aside_the_match_whose_succession_fails ... ok
+test stack::derived_errors_tests::volatile::it_sets_aside_the_seed_whose_evaluation_fails ... ok
+test stack::merge_history_tests::it_keeps_a_replicas_own_write_its_merge_did_not_see ... ok
+test stack::merge_history_tests::it_keeps_a_replicas_own_write_its_merge_did_not_see_on_the_filesystem ... ok
+test stack::merge_history_tests::it_converges_on_every_surviving_write_in_a_wide_schedule ... ok
+test stack::merge_history_tests::it_keeps_a_replicas_own_write_when_its_primary_held_two_claims ... ok
+test stack::merge_history_tests::it_keeps_a_replicas_own_writes_when_it_writes_over_two_claims ... ok
+test stack::merge_history_tests::it_keeps_a_replicas_own_write_when_its_primary_held_two_claims_on_the_filesystem ... ok
+test stack::merge_history_tests::it_keeps_a_replicas_own_writes_when_it_writes_over_two_claims_on_the_filesystem ... ok
+test stack::merge_history_tests::it_keeps_every_surviving_write_in_any_schedule ... ok
+test stack::merge_history_tests::it_passes_over_an_unreadable_claim_elected_over_a_readable_one ... ok
+test stack::merge_history_tests::it_passes_over_an_unreadable_claim_elected_over_a_readable_one_on_the_filesystem ... ok
+test stack::merge_history_tests::it_syncs_from_a_peer_whose_pointer_names_a_tree_no_replica_holds ... ok
+test stack::merge_history_tests::it_syncs_from_a_peer_whose_pointer_names_a_tree_no_replica_holds_on_the_filesystem ... ok
+test stack::merge_history_tests::it_converges_on_every_surviving_write_in_a_wide_schedule_on_the_filesystem ... ok
+test stack::merge_history_tests::it_keeps_every_surviving_write_in_any_schedule_on_the_filesystem ... ok
+test result: FAILED. 38 passed; 1 failed; 0 ignored; 0 measured; 1657 filtered out; finished in 218.06s
+thread 'stack::durable::tests::it_tells_unreadable_content_from_a_read_that_failed_now' (197576355) panicked at rust/dialog-repository/src/stack/durable.rs:1279:9:
+assertion failed: !unreadable_claim(&CommitError::Fact(through_corpus))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+     Running unittests src/lib.rs (target/debug/deps/dialog_repository-2cf07cc0cb037623)
+test result: ok. 1681 passed; 0 failed; 9 ignored; 0 measured; 6 filtered out; finished in 348.55s
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

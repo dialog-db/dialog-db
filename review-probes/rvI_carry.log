@@ -1,0 +1,18 @@
+
+running 1 test
+PROBE carry links=0 learned_before=true read p: 16 points of 16 polls, 0 bad, most runs by one 2
+PROBE carry links=0 learned_before=true read q: 8 points of 8 polls, 0 bad, most runs by one 2
+PROBE carry links=0 learned_before=true poke commit: 33 points of 66 polls, 0 bad, most runs by one 2
+PROBE carry links=0 learned_before=false read p: 39 points of 156 polls, 0 bad, most runs by one 3
+PROBE carry links=0 learned_before=false read q: 36 points of 144 polls, 0 bad, most runs by one 2
+PROBE carry links=0 learned_before=false poke commit: 35 points of 206 polls, 0 bad, most runs by one 3
+PROBE carry links=20 learned_before=true read p: 16 points of 16 polls, 0 bad, most runs by one 2
+PROBE carry links=20 learned_before=true read q: 8 points of 8 polls, 0 bad, most runs by one 2
+PROBE carry links=20 learned_before=true poke commit: 33 points of 66 polls, 0 bad, most runs by one 2
+PROBE carry links=20 learned_before=false read p: 40 points of 2312 polls, 0 bad, most runs by one 3
+PROBE carry links=20 learned_before=false read q: 40 points of 2220 polls, 0 bad, most runs by one 2
+PROBE carry links=20 learned_before=false poke commit: 40 points of 2362 polls, 0 bad, most runs by one 3
+test rvi_carry_flip_mid_run ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 56.83s
+

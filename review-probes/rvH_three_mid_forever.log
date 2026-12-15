@@ -1,0 +1,131 @@
+
+running 6 tests
+test stack::separate_stores_tests::rvh_forever_unreadable_filesystem ... rvH forever filesystem: round 0 b write refused: b writes: Attribute doc/note is placed on layer memory:notes, which this stack does not hold
+rvH forever filesystem: claims per replica, per round: [[2, 2, 2], [2, 2, 2], [2, 2, 2], [2, 2, 2], [2, 2, 2], [2, 2, 2], [2, 2, 2], [2, 2, 2], [2, 2, 2], [2, 2, 2], [2, 2, 2], [2, 2, 2]]
+rvH forever filesystem: quiesced a reads 36 of 37 (missing []); claims 2; reports ["PASSED-OVER: the primary points memory:notes at the revision revision:nowhere in the tree #US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx, which this replica cannot r"]
+rvH forever filesystem: quiesced b reads 36 of 37 (missing []); claims 2; reports ["PASSED-OVER: the primary points memory:notes at the revision revision:nowhere in the tree #US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx, which this replica cannot r"]
+rvH forever filesystem: quiesced c reads 36 of 37 (missing []); claims 2; reports ["PASSED-OVER: the primary points memory:notes at the revision revision:nowhere in the tree #US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx, which this replica cannot r"]
+rvH forever filesystem: heads equal: true [Some("Version { origin: Origin(AcyaR8aCvBUVn5fbY9E1SPRkS6URC9NKiDo1WExWqS2A), edition: Edition(31) }"), Some("Version { origin: Origin(AcyaR8aCvBUVn5fbY9E1SPRkS6URC9NKiDo1WExWqS2A), edition: Edition(31) }"), Some("Version { origin: Origin(AcyaR8aCvBUVn5fbY9E1SPRkS6URC9NKiDo1WExWqS2A), edition: Edition(31) }")]
+ok
+test stack::separate_stores_tests::rvh_forever_unreadable_volatile ... rvH forever volatile: round 0 b write refused: b writes: Attribute doc/note is placed on layer memory:notes, which this stack does not hold
+rvH forever volatile: claims per replica, per round: [[2, 2, 2], [2, 2, 2], [2, 2, 2], [2, 2, 2], [2, 2, 2], [2, 2, 2], [2, 2, 2], [2, 2, 2], [2, 2, 2], [2, 2, 2], [2, 2, 2], [2, 2, 2]]
+rvH forever volatile: quiesced a reads 36 of 37 (missing []); claims 2; reports ["PASSED-OVER: the primary points memory:notes at the revision revision:nowhere in the tree #US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx, which this replica cannot r"]
+rvH forever volatile: quiesced b reads 36 of 37 (missing []); claims 2; reports ["PASSED-OVER: the primary points memory:notes at the revision revision:nowhere in the tree #US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx, which this replica cannot r"]
+rvH forever volatile: quiesced c reads 36 of 37 (missing []); claims 2; reports ["PASSED-OVER: the primary points memory:notes at the revision revision:nowhere in the tree #US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx, which this replica cannot r"]
+rvH forever volatile: heads equal: true [Some("Version { origin: Origin(FAWRRW1NeSg1CB8M5WK9jQXCisvowzZsaZTnrpbGU1WZ), edition: Edition(31) }"), Some("Version { origin: Origin(FAWRRW1NeSg1CB8M5WK9jQXCisvowzZsaZTnrpbGU1WZ), edition: Edition(31) }"), Some("Version { origin: Origin(FAWRRW1NeSg1CB8M5WK9jQXCisvowzZsaZTnrpbGU1WZ), edition: Edition(31) }")]
+ok
+test stack::separate_stores_tests::rvh_mid_merge_filesystem ... rvH mid filesystem pinned online: a reads Ok(["a1", "a2"]); claims Ok(2); reports ["WAITING: the primary points memory:notes at 2 revisions no replica has merged yet: the layer reads revision:7uELRyN21kq2SSgXcbuh44b9YE5U3HBPSiWMDoFkApeh alone,"]
+rvH mid filesystem: write after the remote went away under a contested pin: Ok(())
+rvH mid filesystem after that write: a reads Ok(["a1", "a2", "a3"]); claims Ok(2); reports ["WAITING: the primary points memory:notes at 2 revisions no replica has merged yet: the layer reads revision:3oqaJzzgYrgUTPjEasDmBAJBxWNHqWJaYmfs4HfHHEzP alone,"]
+rvH mid filesystem reopened offline: a reads Ok(["a1", "a2", "a3"]); claims Ok(2); reports ["WAITING: the primary points memory:notes at 2 revisions no replica has merged yet: the layer reads revision:3oqaJzzgYrgUTPjEasDmBAJBxWNHqWJaYmfs4HfHHEzP alone,"]
+rvH mid filesystem: second offline write: Ok(())
+rvH mid filesystem: 0 failures 
+ok
+test stack::separate_stores_tests::rvh_mid_merge_volatile ... rvH mid volatile pinned online: a reads Ok(["a1", "a2"]); claims Ok(2); reports ["WAITING: the primary points memory:notes at 2 revisions no replica has merged yet: the layer reads revision:3KvfbkaNnixRwpDTCAoTdekjsSwzFNuA26gkxQBisnZW alone,"]
+rvH mid volatile: write after the remote went away under a contested pin: Ok(())
+rvH mid volatile after that write: a reads Ok(["a1", "a2", "a3"]); claims Ok(2); reports ["WAITING: the primary points memory:notes at 2 revisions no replica has merged yet: the layer reads revision:fv1daBbLFwBXQDg6frXApciEPP81Er94xcsUR2bFK6i alone, "]
+rvH mid volatile reopened offline: a reads Ok(["a1", "a2", "a3"]); claims Ok(2); reports ["WAITING: the primary points memory:notes at 2 revisions no replica has merged yet: the layer reads revision:fv1daBbLFwBXQDg6frXApciEPP81Er94xcsUR2bFK6i alone, "]
+rvH mid volatile: second offline write: Ok(())
+rvH mid volatile: 0 failures 
+ok
+test stack::separate_stores_tests::rvh_three_replicas_filesystem ... rvH three filesystem reopen=false order=0 offline over a's claim: b reads Ok([]); claims Ok(1); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:5SjxYTHceUjAtev7jAUxWi34Q4yRn6HTbva3jza6nWWE in the tree #4GhKGjsMJu7EdTrCVBTaseQZHtUafmthQ43"]
+rvH three filesystem reopen=false order=0 after offline writes: b reads Ok(["b2", "b3"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:5SjxYTHceUjAtev7jAUxWi34Q4yRn6HTbva3jza6nWWE in the tree #4GhKGjsMJu7EdTrCVBTaseQZHtUafmthQ43"]
+rvH three filesystem reopen=false order=0 offline over a's claim: c reads Ok([]); claims Ok(1); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:5SjxYTHceUjAtev7jAUxWi34Q4yRn6HTbva3jza6nWWE in the tree #4GhKGjsMJu7EdTrCVBTaseQZHtUafmthQ43"]
+rvH three filesystem reopen=false order=0 after offline writes: c reads Ok(["c2", "c3"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:5SjxYTHceUjAtev7jAUxWi34Q4yRn6HTbva3jza6nWWE in the tree #4GhKGjsMJu7EdTrCVBTaseQZHtUafmthQ43"]
+rvH three filesystem reopen=false order=0 first back: b reads Ok(["a2", "a3", "b1", "b2", "b3", "c1"]); claims Ok(1); reports []
+rvH three filesystem reopen=false order=0 second offline over the first's merge: c reads Ok(["c2", "c3"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:3ZCM4MaPtgpnRq8fnhCzeEiMm5zFbCSwLDEPMnJQV8nY in the tree #5kq5RWR5LMH6fJGt2b3ZpHMe5id57TZt35W"]
+rvH three filesystem reopen=false order=0 second wrote: c reads Ok(["c2", "c3", "c9"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:3ZCM4MaPtgpnRq8fnhCzeEiMm5zFbCSwLDEPMnJQV8nY in the tree #5kq5RWR5LMH6fJGt2b3ZpHMe5id57TZt35W"]
+rvH three filesystem reopen=false order=0: 0 failures 
+rvH three filesystem reopen=false order=1 offline over a's claim: b reads Ok([]); claims Ok(1); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:H82ock8s93a8nfqS7HNYCDjHGhYWogr1Wqb23CZL3XPR in the tree #4TH5kVU7bCnfPqk5pxcrRLnMamQSKzmHYrp"]
+rvH three filesystem reopen=false order=1 after offline writes: b reads Ok(["b2", "b3"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:H82ock8s93a8nfqS7HNYCDjHGhYWogr1Wqb23CZL3XPR in the tree #4TH5kVU7bCnfPqk5pxcrRLnMamQSKzmHYrp"]
+rvH three filesystem reopen=false order=1 offline over a's claim: c reads Ok([]); claims Ok(1); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:H82ock8s93a8nfqS7HNYCDjHGhYWogr1Wqb23CZL3XPR in the tree #4TH5kVU7bCnfPqk5pxcrRLnMamQSKzmHYrp"]
+rvH three filesystem reopen=false order=1 after offline writes: c reads Ok(["c2", "c3"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:H82ock8s93a8nfqS7HNYCDjHGhYWogr1Wqb23CZL3XPR in the tree #4TH5kVU7bCnfPqk5pxcrRLnMamQSKzmHYrp"]
+rvH three filesystem reopen=false order=1 first back: c reads Ok(["a2", "a3", "b1", "c1", "c2", "c3"]); claims Ok(1); reports []
+rvH three filesystem reopen=false order=1 second offline over the first's merge: b reads Ok(["b2", "b3"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:2wXnKGn17HKBkXVhzqPUgudkdj5bF6WM7BuqVjgnSMGE in the tree #4A5wmcLfarnMrHDeAQg7bbcp2b363EWc8ku"]
+rvH three filesystem reopen=false order=1 second wrote: b reads Ok(["b2", "b3", "b9"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:2wXnKGn17HKBkXVhzqPUgudkdj5bF6WM7BuqVjgnSMGE in the tree #4A5wmcLfarnMrHDeAQg7bbcp2b363EWc8ku"]
+rvH three filesystem reopen=false order=1: 0 failures 
+rvH three filesystem reopen=false order=2 offline over a's claim: b reads Ok([]); claims Ok(1); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:AWemeSynHBRFSZkapGUjQ6rEoPiyDWxLLkrnxuuHrWXr in the tree #7yuaCu2FaEK96iMMq6hrPsESLe1eSpckw3Q"]
+rvH three filesystem reopen=false order=2 after offline writes: b reads Ok(["b2", "b3"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:AWemeSynHBRFSZkapGUjQ6rEoPiyDWxLLkrnxuuHrWXr in the tree #7yuaCu2FaEK96iMMq6hrPsESLe1eSpckw3Q"]
+rvH three filesystem reopen=false order=2 offline over a's claim: c reads Ok([]); claims Ok(1); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:AWemeSynHBRFSZkapGUjQ6rEoPiyDWxLLkrnxuuHrWXr in the tree #7yuaCu2FaEK96iMMq6hrPsESLe1eSpckw3Q"]
+rvH three filesystem reopen=false order=2 after offline writes: c reads Ok(["c2", "c3"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:AWemeSynHBRFSZkapGUjQ6rEoPiyDWxLLkrnxuuHrWXr in the tree #7yuaCu2FaEK96iMMq6hrPsESLe1eSpckw3Q"]
+rvH three filesystem reopen=false order=2 first back: c reads Ok(["a2", "a3", "b1", "c1", "c2", "c3"]); claims Ok(1); reports []
+rvH three filesystem reopen=false order=2 second offline over the first's merge: b reads Ok(["b2", "b3"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:54GrDQHDpZweCR8ewpBmqNLBXyGSdtgvoPvduyccbCuL in the tree #HpNGu3PNi93HmiYED5LUwabBvGCBiLVkt4B"]
+rvH three filesystem reopen=false order=2 second wrote: b reads Ok(["b2", "b3", "b9"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:54GrDQHDpZweCR8ewpBmqNLBXyGSdtgvoPvduyccbCuL in the tree #HpNGu3PNi93HmiYED5LUwabBvGCBiLVkt4B"]
+rvH three filesystem reopen=false order=2: 0 failures 
+rvH three filesystem reopen=true order=0 offline over a's claim: b reads Ok(["a1", "a2", "b1", "c1"]); claims Ok(1); reports []
+rvH three filesystem reopen=true order=0 after offline writes: b reads Ok(["a1", "a2", "b1", "b2", "b3", "c1"]); claims Ok(1); reports []
+rvH three filesystem reopen=true order=0 offline over a's claim: c reads Ok(["a1", "a2", "b1", "c1"]); claims Ok(1); reports []
+rvH three filesystem reopen=true order=0 after offline writes: c reads Ok(["a1", "a2", "b1", "c1", "c2", "c3"]); claims Ok(1); reports []
+rvH three filesystem reopen=true order=0 first back: b reads Ok(["a2", "a3", "b1", "b2", "b3", "c1"]); claims Ok(1); reports []
+rvH three filesystem reopen=true order=0 second offline over the first's merge: c reads Ok(["a2", "a3", "b1", "b2", "b3", "c1"]); claims Ok(2); reports ["WAITING: the primary points memory:notes at 2 revisions no replica has merged yet: the layer reads revision:3VQC1pmhayEpN6xmvHGM1QjPWvEQjV7TQU9NB26NvtDS alone,"]
+rvH three filesystem reopen=true order=0 second wrote: c reads Ok(["a2", "a3", "b1", "b2", "b3", "c1", "c2", "c3", "c9"]); claims Ok(1); reports []
+rvH three filesystem reopen=true order=0: 0 failures 
+rvH three filesystem reopen=true order=1 offline over a's claim: b reads Ok(["a1", "a2", "b1", "c1"]); claims Ok(1); reports []
+rvH three filesystem reopen=true order=1 after offline writes: b reads Ok(["a1", "a2", "b1", "b2", "b3", "c1"]); claims Ok(1); reports []
+rvH three filesystem reopen=true order=1 offline over a's claim: c reads Ok(["a1", "a2", "b1", "c1"]); claims Ok(1); reports []
+rvH three filesystem reopen=true order=1 after offline writes: c reads Ok(["a1", "a2", "b1", "c1", "c2", "c3"]); claims Ok(1); reports []
+rvH three filesystem reopen=true order=1 first back: c reads Ok(["a2", "a3", "b1", "c1", "c2", "c3"]); claims Ok(1); reports []
+rvH three filesystem reopen=true order=1 second offline over the first's merge: b reads Ok(["a2", "a3", "b1", "c1", "c2", "c3"]); claims Ok(2); reports ["WAITING: the primary points memory:notes at 2 revisions no replica has merged yet: the layer reads revision:32e8efYjdpT1wp25DVwXmeygLmP7cstiCqRdnJ59atGd alone,"]
+rvH three filesystem reopen=true order=1 second wrote: b reads Ok(["a2", "a3", "b1", "b2", "b3", "b9", "c1", "c2", "c3"]); claims Ok(1); reports []
+rvH three filesystem reopen=true order=1: 0 failures 
+rvH three filesystem reopen=true order=2 offline over a's claim: b reads Ok(["a1", "a2", "b1", "c1"]); claims Ok(1); reports []
+rvH three filesystem reopen=true order=2 after offline writes: b reads Ok(["a1", "a2", "b1", "b2", "b3", "c1"]); claims Ok(1); reports []
+rvH three filesystem reopen=true order=2 offline over a's claim: c reads Ok(["a1", "a2", "b1", "c1"]); claims Ok(1); reports []
+rvH three filesystem reopen=true order=2 after offline writes: c reads Ok(["a1", "a2", "b1", "c1", "c2", "c3"]); claims Ok(1); reports []
+rvH three filesystem reopen=true order=2 first back: c reads Ok(["a2", "a3", "b1", "c1", "c2", "c3"]); claims Ok(1); reports []
+rvH three filesystem reopen=true order=2 second offline over the first's merge: b reads Ok(["a2", "a3", "b1", "c1", "c2", "c3"]); claims Ok(2); reports ["WAITING: the primary points memory:notes at 2 revisions no replica has merged yet: the layer reads revision:A31fBoEkM6yTumsYLXF2QRk4QBFB9kLAatw9NCNd6cEN alone,"]
+rvH three filesystem reopen=true order=2 second wrote: b reads Ok(["a2", "a3", "b1", "b2", "b3", "b9", "c1", "c2", "c3"]); claims Ok(1); reports []
+rvH three filesystem reopen=true order=2: 0 failures 
+ok
+test stack::separate_stores_tests::rvh_three_replicas_volatile ... rvH three volatile reopen=false order=0 offline over a's claim: b reads Ok([]); claims Ok(1); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:H6wqeLv7SREhgMo6vK7icn63X8n6KBaf8YqBHMSzNgBX in the tree #FxcuSmpQFfVYB7miYrLfMrncrVRbUbno9Pw"]
+rvH three volatile reopen=false order=0 after offline writes: b reads Ok(["b2", "b3"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:H6wqeLv7SREhgMo6vK7icn63X8n6KBaf8YqBHMSzNgBX in the tree #FxcuSmpQFfVYB7miYrLfMrncrVRbUbno9Pw"]
+rvH three volatile reopen=false order=0 offline over a's claim: c reads Ok([]); claims Ok(1); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:H6wqeLv7SREhgMo6vK7icn63X8n6KBaf8YqBHMSzNgBX in the tree #FxcuSmpQFfVYB7miYrLfMrncrVRbUbno9Pw"]
+rvH three volatile reopen=false order=0 after offline writes: c reads Ok(["c2", "c3"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:H6wqeLv7SREhgMo6vK7icn63X8n6KBaf8YqBHMSzNgBX in the tree #FxcuSmpQFfVYB7miYrLfMrncrVRbUbno9Pw"]
+rvH three volatile reopen=false order=0 first back: b reads Ok(["a2", "a3", "b1", "b2", "b3", "c1"]); claims Ok(1); reports []
+rvH three volatile reopen=false order=0 second offline over the first's merge: c reads Ok(["c2", "c3"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:3y7d2nHtFBhDSYdqRMmKeAxYyFQorBAWwFvTWoCbpS5j in the tree #2qdbQJvGvzrJmvdzquyEKkDKenGATLDQk2C"]
+rvH three volatile reopen=false order=0 second wrote: c reads Ok(["c2", "c3", "c9"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:3y7d2nHtFBhDSYdqRMmKeAxYyFQorBAWwFvTWoCbpS5j in the tree #2qdbQJvGvzrJmvdzquyEKkDKenGATLDQk2C"]
+rvH three volatile reopen=false order=0: 0 failures 
+rvH three volatile reopen=false order=1 offline over a's claim: b reads Ok([]); claims Ok(1); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:5Rrx25SCxUw1agATNz9suFqTDRXwVoDogT5kuLtxa7qb in the tree #27zAwcGoFcQU19c8LG4BoEabHA7QEaje2Gh"]
+rvH three volatile reopen=false order=1 after offline writes: b reads Ok(["b2", "b3"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:5Rrx25SCxUw1agATNz9suFqTDRXwVoDogT5kuLtxa7qb in the tree #27zAwcGoFcQU19c8LG4BoEabHA7QEaje2Gh"]
+rvH three volatile reopen=false order=1 offline over a's claim: c reads Ok([]); claims Ok(1); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:5Rrx25SCxUw1agATNz9suFqTDRXwVoDogT5kuLtxa7qb in the tree #27zAwcGoFcQU19c8LG4BoEabHA7QEaje2Gh"]
+rvH three volatile reopen=false order=1 after offline writes: c reads Ok(["c2", "c3"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:5Rrx25SCxUw1agATNz9suFqTDRXwVoDogT5kuLtxa7qb in the tree #27zAwcGoFcQU19c8LG4BoEabHA7QEaje2Gh"]
+rvH three volatile reopen=false order=1 first back: c reads Ok(["a2", "a3", "b1", "c1", "c2", "c3"]); claims Ok(1); reports []
+rvH three volatile reopen=false order=1 second offline over the first's merge: b reads Ok(["b2", "b3"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:BFAWP7F69wWNG5ZFHW9Z7Mvz57YzgGayuDRJMHzy6soF in the tree #2hb8jCo6wtNkxpVpq14wvz7Q1oqu7aYvESB"]
+rvH three volatile reopen=false order=1 second wrote: b reads Ok(["b2", "b3", "b9"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:BFAWP7F69wWNG5ZFHW9Z7Mvz57YzgGayuDRJMHzy6soF in the tree #2hb8jCo6wtNkxpVpq14wvz7Q1oqu7aYvESB"]
+rvH three volatile reopen=false order=1: 0 failures 
+rvH three volatile reopen=false order=2 offline over a's claim: b reads Ok([]); claims Ok(1); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:9Q1CmWmS72V2VX9upp9GaAimsr6htVqte8aUjnvrQRzW in the tree #8QEUUATF88U1hdYqqyLvvU3HuHF1xUXAouz"]
+rvH three volatile reopen=false order=2 after offline writes: b reads Ok(["b2", "b3"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:9Q1CmWmS72V2VX9upp9GaAimsr6htVqte8aUjnvrQRzW in the tree #8QEUUATF88U1hdYqqyLvvU3HuHF1xUXAouz"]
+rvH three volatile reopen=false order=2 offline over a's claim: c reads Ok([]); claims Ok(1); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:9Q1CmWmS72V2VX9upp9GaAimsr6htVqte8aUjnvrQRzW in the tree #8QEUUATF88U1hdYqqyLvvU3HuHF1xUXAouz"]
+rvH three volatile reopen=false order=2 after offline writes: c reads Ok(["c2", "c3"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:9Q1CmWmS72V2VX9upp9GaAimsr6htVqte8aUjnvrQRzW in the tree #8QEUUATF88U1hdYqqyLvvU3HuHF1xUXAouz"]
+rvH three volatile reopen=false order=2 first back: c reads Ok(["a2", "a3", "b1", "c1", "c2", "c3"]); claims Ok(1); reports []
+rvH three volatile reopen=false order=2 second offline over the first's merge: b reads Ok(["b2", "b3"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:EujX445neneArMZD1jUqXCBw5pBNNTK485rAFWaEveU3 in the tree #a4vmWHR24mzKkLvCtpnw7PoYhJLkhQfzcbV"]
+rvH three volatile reopen=false order=2 second wrote: b reads Ok(["b2", "b3", "b9"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:EujX445neneArMZD1jUqXCBw5pBNNTK485rAFWaEveU3 in the tree #a4vmWHR24mzKkLvCtpnw7PoYhJLkhQfzcbV"]
+rvH three volatile reopen=false order=2: 0 failures 
+rvH three volatile reopen=true order=0 offline over a's claim: b reads Ok(["a1", "a2", "b1", "c1"]); claims Ok(1); reports []
+rvH three volatile reopen=true order=0 after offline writes: b reads Ok(["a1", "a2", "b1", "b2", "b3", "c1"]); claims Ok(1); reports []
+rvH three volatile reopen=true order=0 offline over a's claim: c reads Ok(["a1", "a2", "b1", "c1"]); claims Ok(1); reports []
+rvH three volatile reopen=true order=0 after offline writes: c reads Ok(["a1", "a2", "b1", "c1", "c2", "c3"]); claims Ok(1); reports []
+rvH three volatile reopen=true order=0 first back: b reads Ok(["a2", "a3", "b1", "b2", "b3", "c1"]); claims Ok(1); reports []
+rvH three volatile reopen=true order=0 second offline over the first's merge: c reads Ok(["a2", "a3", "b1", "b2", "b3", "c1"]); claims Ok(2); reports ["WAITING: the primary points memory:notes at 2 revisions no replica has merged yet: the layer reads revision:7TnY5CK7bVtyE9Sq9oWtcobw5Q9yZKfu4gTyStrz8NbD alone,"]
+rvH three volatile reopen=true order=0 second wrote: c reads Ok(["a2", "a3", "b1", "b2", "b3", "c1", "c2", "c3", "c9"]); claims Ok(1); reports []
+rvH three volatile reopen=true order=0: 0 failures 
+rvH three volatile reopen=true order=1 offline over a's claim: b reads Ok(["a1", "a2", "b1", "c1"]); claims Ok(1); reports []
+rvH three volatile reopen=true order=1 after offline writes: b reads Ok(["a1", "a2", "b1", "b2", "b3", "c1"]); claims Ok(1); reports []
+rvH three volatile reopen=true order=1 offline over a's claim: c reads Ok(["a1", "a2", "b1", "c1"]); claims Ok(1); reports []
+rvH three volatile reopen=true order=1 after offline writes: c reads Ok(["a1", "a2", "b1", "c1", "c2", "c3"]); claims Ok(1); reports []
+rvH three volatile reopen=true order=1 first back: c reads Ok(["a2", "a3", "b1", "c1", "c2", "c3"]); claims Ok(1); reports []
+rvH three volatile reopen=true order=1 second offline over the first's merge: b reads Ok(["a2", "a3", "b1", "c1", "c2", "c3"]); claims Ok(2); reports ["WAITING: the primary points memory:notes at 2 revisions no replica has merged yet: the layer reads revision:CY6SNBHffTUWjAFpkTybBonBRgVQsJFifoB9D2iZcueM alone,"]
+rvH three volatile reopen=true order=1 second wrote: b reads Ok(["a2", "a3", "b1", "b2", "b3", "b9", "c1", "c2", "c3"]); claims Ok(1); reports []
+rvH three volatile reopen=true order=1: 0 failures 
+rvH three volatile reopen=true order=2 offline over a's claim: b reads Ok(["a1", "a2", "b1", "c1"]); claims Ok(1); reports []
+rvH three volatile reopen=true order=2 after offline writes: b reads Ok(["a1", "a2", "b1", "b2", "b3", "c1"]); claims Ok(1); reports []
+rvH three volatile reopen=true order=2 offline over a's claim: c reads Ok(["a1", "a2", "b1", "c1"]); claims Ok(1); reports []
+rvH three volatile reopen=true order=2 after offline writes: c reads Ok(["a1", "a2", "b1", "c1", "c2", "c3"]); claims Ok(1); reports []
+rvH three volatile reopen=true order=2 first back: c reads Ok(["a2", "a3", "b1", "c1", "c2", "c3"]); claims Ok(1); reports []
+rvH three volatile reopen=true order=2 second offline over the first's merge: b reads Ok(["a2", "a3", "b1", "c1", "c2", "c3"]); claims Ok(2); reports ["WAITING: the primary points memory:notes at 2 revisions no replica has merged yet: the layer reads revision:9usw3o7eEUh9R6gvK3zmf11fC1t7GFEhyhRA8k4qdRn alone, "]
+rvH three volatile reopen=true order=2 second wrote: b reads Ok(["a2", "a3", "b1", "b2", "b3", "b9", "c1", "c2", "c3"]); claims Ok(1); reports []
+rvH three volatile reopen=true order=2: 0 failures 
+ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 1730 filtered out; finished in 27.99s
+

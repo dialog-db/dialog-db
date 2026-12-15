@@ -1,0 +1,319 @@
+   Compiling dialog-notation v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-a97b2d8b069324e9a/rust/dialog-notation)
+    Finished `test` profile [optimized + debuginfo] target(s) in 26.41s
+     Running tests/rvg_probes.rs (target/debug/deps/rvg_probes-8d4d956647a167c9)
+
+running 9 tests
+test rvg_equality_rewrite ... PROBE eq check mistyped-left: [":app/nope is a relation no claim declares: declare it, `(claim (:app/nope text) :domain.name/name)` @ Some(Span { start: Point { line: 8, column: 66 }, end: Point { line: 8, column: 75 } })"]
+PROBE eq mistyped-left apply: ERR line 9, column 67: :app/nope is a relation no claim declares: declare it, `(claim (:app/nope text) :domain.name/name)`
+PROBE eq mistyped-left read q: ERR line 1, column 14: :q/src is a relation no claim declares: declare it, `(claim (:q/src text) :domain.name/name)`
+PROBE eq check left-in-view-sent: []
+PROBE eq left-in-view-sent apply: OK rows=[] said=[]
+PROBE eq left-in-view-sent read q: ERR line 1, column 14: :q/src is a relation no claim declares: declare it, `(claim (:q/src text) :domain.name/name)`
+PROBE eq check left-after-error: ["not supported yet: (?h frobnicate ?z) applies the formula frobnicate: the formulas are `=`, `<`, `<=`, `>`, `>=`, `starts-with`, `coalesce`, `entity/from` and `math/sum`, `math/difference`, `math/product`, `math/quotient`, `math/modulo`, `math/floor`, `math/round`, `math/truncate`, `text/concatenate`, `text/length`, `text/upper-case`, `text/lower-case`, `text/like`, `text/from`, `boolean/and`, `boolean/or`, `boolean/not`, `float/parse`, `layer/memory`, `dialog/position` @ Some(Span { start: Point { line: 10, column: 2 }, end: Point { line: 10, column: 20 } })"]
+PROBE eq left-after-error apply: ERR line 11, column 3: not supported yet: (?h frobnicate ?z) applies the formula frobnicate: the formulas are `=`, `<`, `<=`, `>`, `>=`, `starts-with`, `coalesce`, `entity/from` and `math/sum`, `math/difference`, `math/product`, `math/quotient`, `math/modulo`, `math/floor`, `math/round`, `math/truncate`, `text/concatenate`, `text/length`, `text/upper-case`, `text/lower-case`, `text/like`, `text/from`, `boolean/and`, `boolean/or`, `boolean/not`, `float/parse`, `layer/memory`, `dialog/position`
+PROBE eq left-after-error read q: ERR line 1, column 14: :q/src is a relation no claim declares: declare it, `(claim (:q/src text) :domain.name/name)`
+PROBE eq check left-quoted: []
+PROBE eq left-quoted apply: OK rows=[] said=[]
+PROBE eq left-quoted read q: OK rows=["(demo.q q:1 src: {:operand {:items [{:name /= :type :reference} {:name \"h\" :type :variable}] :terms {} :type :parameters} :operator {:items [{:type :constant :value :h1} {:name \"t\" :type :variable}] :type :tuple} :type :application})"] said=[]
+PROBE eq check left-nonvar: ["nothing says what ([:h1 ?t] = \"x\") is @ Some(Span { start: Point { line: 8, column: 0 }, end: Point { line: 8, column: 44 } })"]
+PROBE eq left-nonvar apply: ERR line 9, column 1: nothing says what ([:h1 ?t] = "x") is
+PROBE eq left-nonvar read q: ERR line 1, column 14: :q/src is a relation no claim declares: declare it, `(claim (:q/src text) :domain.name/name)`
+PROBE eq check left-two-vars: ["nothing says what ([:h1 ?t] = ?h ?g) is @ Some(Span { start: Point { line: 8, column: 0 }, end: Point { line: 8, column: 46 } })"]
+PROBE eq left-two-vars apply: ERR line 9, column 1: nothing says what ([:h1 ?t] = ?h ?g) is
+PROBE eq left-two-vars read q: ERR line 1, column 14: :q/src is a relation no claim declares: declare it, `(claim (:q/src text) :domain.name/name)`
+PROBE eq stored concept: OK rows=[] said=[]
+PROBE eq stored concept read: OK rows=["(demo.app p:1 c: {:v [:h1 \"Home\"]})"] said=[]
+ok
+test rvg_fixes_entity_from ... PROBE fix check partial-record: []
+PROBE fix partial-record apply: OK rows=[] said=[]
+PROBE fix partial-record read: OK rows=["(demo.n id:DQg1dypts2m4TT5tCjmwHCCGgGfdeTL34qVDF28BST8u out: 2)", "(demo.n id:wbAm2nXckHQWaAVM2VcRshEnYZaJVkDynxfjk8qt2yv out: 1)"] said=[]
+PROBE fix check value-from-other-subject: [Shape(Undetermined("x"))]
+PROBE fix value-from-other-subject apply: ERR line 8, column 1: the relation holds one value a subject, and ?x can take several for one subject: elect the greatest or the least where ?x is read, `(max ?x)` or `(min ?x)` in its place, or in a concept's head, and read that concept; read ?x of a relation that holds one value a subject; show each as a row of a spread, in markup an element a row, `[:ul ... #{[:li ?x]}]`, and elsewhere `[... #{?x}]`; or gather them into one value, how many there are, `(count ?x)`, or outside markup their set, `(distinct ?x)`
+PROBE fix value-from-other-subject read: ERR line 1, column 13: :n/out is a relation no claim declares: declare it, `(claim (:n/out text) :domain.name/name)`
+PROBE fix check subjectless-len: []
+PROBE fix subjectless-len apply: OK rows=[] said=[]
+PROBE fix subjectless-len read: OK rows=["(demo.n id:7dhYqR4YHEkST6DcCdk4zFvn5Z4AsHJtMhFWhqy42jec len: 2)", "(demo.n id:VJHhVWb54CpasgHmrrzFzE4BvgncKZCYCCFmrmqEogB len: 1)"] said=[]
+PROBE fix check numbers-one-entity: []
+PROBE fix numbers-one-entity apply: OK rows=[] said=[]
+PROBE fix numbers-one-entity read: OK rows=["(demo.n id:3fAudzxmVGqs59HMTGhiv5ugDZd2BjtkBQZfA9TpBAnV out: 1)"] said=[]
+PROBE fix check subjectless-num: []
+PROBE fix subjectless-num apply: OK rows=[] said=[]
+PROBE fix subjectless-num read: OK rows=["(demo.n id:ASu1UTUiwokCXHyuet3F5nMtdmAwBUbQPdu3p9njUiYW out: 1)"] said=[]
+PROBE fix check record-from-two: [Shape(Undetermined("b"))]
+PROBE fix record-from-two apply: ERR line 8, column 1: the relation holds one value a subject, and ?b can take several for one subject: elect the greatest or the least where ?b is read, `(max ?b)` or `(min ?b)` in its place, or in a concept's head, and read that concept; read ?b of a relation that holds one value a subject; show each as a row of a spread, in markup an element a row, `[:ul ... #{[:li ?b]}]`, and elsewhere `[... #{?b}]`; or gather them into one value, how many there are, `(count ?b)`, or outside markup their set, `(distinct ?b)`
+PROBE fix record-from-two read: ERR line 1, column 13: :n/two is a relation no claim declares: declare it, `(claim (:n/two text) :domain.name/name)`
+ok
+test rvg_m1_from_other_definitions ... PROBE m1x two-defs any->text: check=[Refused("(concept (?p :x/rec {:n ?v}) (?p :board/int ?v)) derives `:x/rec`, and no claim of `:x/rec` with its record is declared: declare a claim for it, `(claim (:x/rec {:n integer}) :domain.name/rec)`, or write the relation in full in its head, `:domain.name/rec`")]
+PROBE m1x two-defs any->text submit: ERR line 48, column 10: (concept (?p :x/rec {:n ?v}) (?p :board/int ?v)) derives `:x/rec`, and no claim of `:x/rec` with its record is declared: declare a claim for it, `(claim (:x/rec {:n integer}) :domain.name/rec)`, or write the relation in full in its head, `:domain.name/rec`
+PROBE m1x two-defs any->text recs: ERR line 1, column 13: :x/rec is a relation no claim declares: declare it, `(claim (:x/rec text) :domain.name/name)`
+PROBE m1x concept natural from int ->natural: check=[Refused("(concept (?p :x/rec {:n ?v}) (?p :board/int ?v)) derives `:x/rec`, and no claim of `:x/rec` with its record is declared: declare a claim for it, `(claim (:x/rec {:n integer}) :domain.name/rec)`, or write the relation in full in its head, `:domain.name/rec`")]
+PROBE m1x concept natural from int ->natural submit: ERR line 48, column 10: (concept (?p :x/rec {:n ?v}) (?p :board/int ?v)) derives `:x/rec`, and no claim of `:x/rec` with its record is declared: declare a claim for it, `(claim (:x/rec {:n integer}) :domain.name/rec)`, or write the relation in full in its head, `:domain.name/rec`
+PROBE m1x concept natural from int ->natural recs: ERR line 1, column 13: :x/rec is a relation no claim declares: declare it, `(claim (:x/rec text) :domain.name/name)`
+PROBE m1x view html ->text: check=[Refused("(concept (?p :x/rec {:n ?v}) (?p :board/int ?v)) derives `:x/rec`, and no claim of `:x/rec` with its record is declared: declare a claim for it, `(claim (:x/rec {:n integer}) :domain.name/rec)`, or write the relation in full in its head, `:domain.name/rec`")]
+PROBE m1x view html ->text submit: ERR line 48, column 10: (concept (?p :x/rec {:n ?v}) (?p :board/int ?v)) derives `:x/rec`, and no claim of `:x/rec` with its record is declared: declare a claim for it, `(claim (:x/rec {:n integer}) :domain.name/rec)`, or write the relation in full in its head, `:domain.name/rec`
+PROBE m1x view html ->text recs: ERR line 1, column 13: :x/rec is a relation no claim declares: declare it, `(claim (:x/rec text) :domain.name/name)`
+ok
+test rvg_m1_send_typing ... PROBE m1 int(-3)->natural: check=[] send=Ok("(:app/n! n: -3)") text=Ok("(:app/n! {:n -3})")
+PROBE m1 int(-3)->natural post-tree: OK
+PROBE m1 int(-3)->natural stored: OK rows=[] said=[]
+PROBE m1 float(2.5)->natural: check=[] send=Ok("(:app/n! n: 2.5)") text=Ok("(:app/n! {:n 2.5})")
+PROBE m1 float(2.5)->natural post-tree: OK
+PROBE m1 float(2.5)->natural stored: OK rows=[] said=[]
+PROBE m1 float(2.5)->integer: check=[] send=Ok("(:app/i! n: 2.5)") text=Ok("(:app/i! {:n 2.5})")
+PROBE m1 float(2.5)->integer post-tree: OK
+PROBE m1 float(2.5)->integer stored: OK rows=[] said=[]
+PROBE m1 natural(300)->natural8: check=[] send=Ok("(:app/n8! n: 300)") text=Ok("(:app/n8! {:n 300})")
+PROBE m1 natural(300)->natural8 post-tree: OK
+PROBE m1 natural(300)->natural8 stored: OK rows=["(demo.got got:1 v: 300)"] said=[]
+PROBE m1 natural(4)->float: check=[] send=Ok("(:app/f! n: 4)") text=Ok("(:app/f! {:n 4})")
+PROBE m1 natural(4)->float post-tree: OK
+PROBE m1 natural(4)->float stored: OK rows=["(demo.got got:1 v: 4)"] said=[]
+PROBE m1 int(-3)->float: check=[] send=Ok("(:app/f! n: -3)") text=Ok("(:app/f! {:n -3})")
+PROBE m1 int(-3)->float post-tree: OK
+PROBE m1 int(-3)->float stored: OK rows=["(demo.got got:1 v: -3)"] said=[]
+PROBE m1 text->natural: check=[Mistyped(Mistyped { write: ":onclick (:app/n! {:n ?n})", variable: "?n", declared: "natural", bound: "text" })] submit ERR line 43, column 41: :onclick (:app/n! {:n ?n}) writes ?n, which its premises read as text, where its claim takes natural: no text is a natural, so the rule would conclude nothing; bind ?n from a natural, or declare the claim's type
+PROBE m1 many-natural->natural: check=[Shape(Undetermined("n"))] submit ERR line 43, column 1: the relation holds one value a subject, and ?n can take several for one subject: elect the greatest or the least where ?n is read, `(max ?n)` or `(min ?n)` in its place, or in a concept's head, and read that concept; read ?n of a relation that holds one value a subject; show each as a row of a spread, in markup an element a row, `[:ul ... #{[:li ?n]}]`, and elsewhere `[... #{?n}]`; or gather them into one value, how many there are, `(count ?n)`, or outside markup their set, `(distinct ?n)`
+PROBE m1 any([1 2])->text: check=[] send=Ok("(:app/say! t: [1 2])") text=Err(Unwritable { command: "app/say!" })
+PROBE m1 any([1 2])->text post-tree: REFUSED ["(?invocation :app/say! {:t [1 2]}) [1 2] is no text"]
+PROBE m1 any([1 2])->text stored: OK rows=[] said=[]
+PROBE m1 any([1 2])->natural: check=[] send=Ok("(:app/n! n: [1 2])") text=Err(Unwritable { command: "app/n!" })
+PROBE m1 any([1 2])->natural post-tree: REFUSED ["(?invocation :app/n! {:n [1 2]}) [1 2] is no natural"]
+PROBE m1 any([1 2])->natural stored: OK rows=[] said=[]
+PROBE m1 optional-absent->natural: check=[Unfilled("click", "app/n!", "n", "n")] submit ERR line 43, column 41: :onclick sends :app/n! with :n ?n, and ?n is read optional, so a row may hold no value of it, where the command declares :n required: declare it `(option …)` to send the command without it, or read ?n where every row has one
+PROBE m1 optional-member->text: check=[Mistyped(Mistyped { write: ":onclick (:app/say! {:t ?n})", variable: "?n", declared: "text", bound: "natural" })] submit ERR line 43, column 41: :onclick (:app/say! {:t ?n}) writes ?n, which its premises read as natural, where its claim takes text: no natural is a text, so the rule would conclude nothing; bind ?n from a text, or declare the claim's type
+PROBE m1 const -5 ->natural: check=[] send=Ok("(:app/n! n: -5)") text=Ok("(:app/n! {:n -5})")
+PROBE m1 const -5 ->natural post-tree: OK
+PROBE m1 const -5 ->natural stored: OK rows=[] said=[]
+PROBE m1 const 2.5 ->natural: check=[] send=Ok("(:app/n! n: 2.5)") text=Ok("(:app/n! {:n 2.5})")
+PROBE m1 const 2.5 ->natural post-tree: OK
+PROBE m1 const 2.5 ->natural stored: OK rows=[] said=[]
+PROBE m1 const 2.5 ->integer: check=[] send=Ok("(:app/i! n: 2.5)") text=Ok("(:app/i! {:n 2.5})")
+PROBE m1 const 2.5 ->integer post-tree: OK
+PROBE m1 const 2.5 ->integer stored: OK rows=[] said=[]
+PROBE m1 const 300 ->natural8: check=[] send=Ok("(:app/n8! n: 300)") text=Ok("(:app/n8! {:n 300})")
+PROBE m1 const 300 ->natural8 post-tree: OK
+PROBE m1 const 300 ->natural8 stored: OK rows=["(demo.got got:1 v: 300)"] said=[]
+PROBE m1 const 5 ->float: check=[] send=Ok("(:app/f! n: 5)") text=Ok("(:app/f! {:n 5})")
+PROBE m1 const 5 ->float post-tree: OK
+PROBE m1 const 5 ->float stored: OK rows=["(demo.got got:1 v: 5)"] said=[]
+PROBE m1 const true ->text: check=[Mistyped(Mistyped { write: ":onclick (:app/say! {:t ?n})", variable: "?n", declared: "text", bound: "boolean" })] submit ERR line 43, column 41: :onclick (:app/say! {:t ?n}) writes ?n, which its premises read as boolean, where its claim takes text: no boolean is a text, so the rule would conclude nothing; bind ?n from a text, or declare the claim's type
+PROBE m1 const "x" ->boolean: check=[Mistyped(Mistyped { write: ":onclick (:app/b! {:b ?n})", variable: "?n", declared: "boolean", bound: "text" })] submit ERR line 43, column 41: :onclick (:app/b! {:b ?n}) writes ?n, which its premises read as text, where its claim takes boolean: no text is a boolean, so the rule would conclude nothing; bind ?n from a boolean, or declare the claim's type
+PROBE m1 const :foo ->entity: check=[] send=Ok("(:app/e! e: :foo)") text=Ok("(:app/e! {:e :foo})")
+PROBE m1 const :foo ->entity post-tree: OK
+PROBE m1 const :foo ->entity stored: OK rows=["(demo.got got:1 v: :foo)"] said=[]
+PROBE m1 const x:1 ->keyword: check=[] send=Ok("(:app/k! k: x:1)") text=Ok("(:app/k! {:k x:1})")
+PROBE m1 const x:1 ->keyword post-tree: OK
+PROBE m1 const x:1 ->keyword stored: OK rows=["(demo.got got:1 v: x:1)"] said=[]
+PROBE m1 const :open ->enum: check=[] send=Ok("(:app/en! s: :open)") text=Ok("(:app/en! {:s :open})")
+PROBE m1 const :open ->enum post-tree: OK
+PROBE m1 const :open ->enum stored: OK rows=["(demo.got got:1 v: :open)"] said=[]
+PROBE m1 const :bogus ->enum: check=[Mistyped(Mistyped { write: ":onclick (:app/en! {:s ?n})", variable: "?n", declared: "[:open :done]", bound: "keyword" })] submit ERR line 43, column 41: :onclick (:app/en! {:s ?n}) writes ?n, which its premises read as keyword, where its claim takes [:open :done]: no keyword is a [:open :done], so the rule would conclude nothing; bind ?n from a [:open :done], or declare the claim's type
+PROBE m1 const {:a 1} ->any: check=[Shape(Unlowered("Dialog-DB refuses the rule: its premises do not bind what its head concludes under ?n; a rule that derives concludes values its premises bind, and a pattern in its head is not built from them"))] submit ERR line 43, column 1: the value cannot be kept by the engine's levels: Dialog-DB refuses the rule: its premises do not bind what its head concludes under ?n; a rule that derives concludes values its premises bind, and a pattern in its head is not built from them
+PROBE m1 const {:a 1} ->text: check=[Mistyped(Mistyped { write: ":onclick (:app/say! {:t ?n})", variable: "?n", declared: "text", bound: "a record" })] submit ERR line 43, column 41: :onclick (:app/say! {:t ?n}) writes ?n, which its premises read as a record, where its claim takes text: no a record is a text, so the rule would conclude nothing; bind ?n from a text, or declare the claim's type
+PROBE m1 const #{1 2} ->any: check=[] send=Ok("(:app/a! v: #{1 2})") text=Err(Unwritable { command: "app/a!" })
+PROBE m1 const #{1 2} ->any post-tree: OK
+PROBE m1 const #{1 2} ->any stored: OK rows=["(demo.got got:1 v: #{1 2})"] said=[]
+PROBE m1 const #{1 2} ->text: check=[Mistyped(Mistyped { write: ":onclick (:app/say! {:t ?n})", variable: "?n", declared: "text", bound: "a set" })] submit ERR line 43, column 41: :onclick (:app/say! {:t ?n}) writes ?n, which its premises read as a set, where its claim takes text: no a set is a text, so the rule would conclude nothing; bind ?n from a text, or declare the claim's type
+PROBE m1 const [1 2] ->any: check=[] send=Ok("(:app/a! v: [1 2])") text=Err(Unwritable { command: "app/a!" })
+PROBE m1 const [1 2] ->any post-tree: OK
+PROBE m1 const [1 2] ->any stored: OK rows=["(demo.got got:1 v: [1 2])"] said=[]
+PROBE m1 const [1 2] ->text: check=[Mistyped(Mistyped { write: ":onclick (:app/say! {:t ?n})", variable: "?n", declared: "text", bound: "a list" })] submit ERR line 43, column 41: :onclick (:app/say! {:t ?n}) writes ?n, which its premises read as a list, where its claim takes text: no a list is a text, so the rule would conclude nothing; bind ?n from a text, or declare the claim's type
+PROBE m1 difference(4-5)->natural: check=[] send=Ok("(:app/n! n: -1)") text=Ok("(:app/n! {:n -1})")
+PROBE m1 difference(4-5)->natural post-tree: OK
+PROBE m1 difference(4-5)->natural stored: OK rows=[] said=[]
+PROBE m1 difference(4-1)->natural: check=[] send=Ok("(:app/n! n: 3)") text=Ok("(:app/n! {:n 3})")
+PROBE m1 difference(4-1)->natural post-tree: OK
+PROBE m1 difference(4-1)->natural stored: OK rows=["(demo.got got:1 v: 3)"] said=[]
+PROBE m1 sum(2.5+1.0)->natural: check=[] send=Ok("(:app/n! n: 3.5)") text=Ok("(:app/n! {:n 3.5})")
+PROBE m1 sum(2.5+1.0)->natural post-tree: OK
+PROBE m1 sum(2.5+1.0)->natural stored: OK rows=[] said=[]
+PROBE m1 sum(-3+1)->natural: check=[] send=Ok("(:app/n! n: -4)") text=Ok("(:app/n! {:n -4})")
+PROBE m1 sum(-3+1)->natural post-tree: OK
+PROBE m1 sum(-3+1)->natural stored: OK rows=[] said=[]
+PROBE m1 sum(4+1)->integer: check=[] send=Ok("(:app/i! n: 5)") text=Ok("(:app/i! {:n 5})")
+PROBE m1 sum(4+1)->integer post-tree: OK
+PROBE m1 sum(4+1)->integer stored: OK rows=["(demo.got got:1 v: 5)"] said=[]
+PROBE m1 product(300*1)->natural8: check=[] send=Ok("(:app/n8! n: 300)") text=Ok("(:app/n8! {:n 300})")
+PROBE m1 product(300*1)->natural8 post-tree: OK
+PROBE m1 product(300*1)->natural8 stored: OK rows=["(demo.got got:1 v: 300)"] said=[]
+PROBE m1 floor(-3)->natural: check=[] send=Ok("(:app/n! n: -3)") text=Ok("(:app/n! {:n -3})")
+PROBE m1 floor(-3)->natural post-tree: OK
+PROBE m1 floor(-3)->natural stored: OK rows=[] said=[]
+PROBE m1 floor(2.5)->natural: check=[] send=Ok("(:app/n! n: 2)") text=Ok("(:app/n! {:n 2})")
+PROBE m1 floor(2.5)->natural post-tree: OK
+PROBE m1 floor(2.5)->natural stored: OK rows=["(demo.got got:1 v: 2)"] said=[]
+PROBE m1 round(2.5)->float: check=[] send=Ok("(:app/f! n: 3)") text=Ok("(:app/f! {:n 3})")
+PROBE m1 round(2.5)->float post-tree: OK
+PROBE m1 round(2.5)->float stored: OK rows=["(demo.got got:1 v: 3)"] said=[]
+PROBE m1 length->integer: check=[] send=Ok("(:app/i! n: 4)") text=Ok("(:app/i! {:n 4})")
+PROBE m1 length->integer post-tree: OK
+PROBE m1 length->integer stored: OK rows=["(demo.got got:1 v: 4)"] said=[]
+PROBE m1 length->float: check=[] send=Ok("(:app/f! n: 4)") text=Ok("(:app/f! {:n 4})")
+PROBE m1 length->float post-tree: OK
+PROBE m1 length->float stored: OK rows=["(demo.got got:1 v: 4)"] said=[]
+PROBE m1 length->text: check=[Mistyped(Mistyped { write: ":onclick (:app/say! {:t ?n})", variable: "?n", declared: "text", bound: "natural" })] submit ERR line 43, column 41: :onclick (:app/say! {:t ?n}) writes ?n, which its premises read as natural, where its claim takes text: no natural is a text, so the rule would conclude nothing; bind ?n from a text, or declare the claim's type
+PROBE m1 like->text: check=[] send=Ok("(:app/say! t: \"Home\")") text=Ok("(:app/say! {:t \"Home\"})")
+PROBE m1 like->text post-tree: OK
+PROBE m1 like->text stored: OK rows=["(demo.got got:1 v: \"Home\")"] said=[]
+PROBE m1 like->boolean: check=[Mistyped(Mistyped { write: ":onclick (:app/b! {:b ?n})", variable: "?n", declared: "boolean", bound: "text" })] submit ERR line 43, column 41: :onclick (:app/b! {:b ?n}) writes ?n, which its premises read as text, where its claim takes boolean: no text is a boolean, so the rule would conclude nothing; bind ?n from a boolean, or declare the claim's type
+PROBE m1 from->text: check=[] send=Ok("(:app/say! t: \"4\")") text=Ok("(:app/say! {:t \"4\"})")
+PROBE m1 from->text post-tree: OK
+PROBE m1 from->text stored: OK rows=["(demo.got got:1 v: \"4\")"] said=[]
+PROBE m1 upper->natural: check=[Mistyped(Mistyped { write: ":onclick (:app/n! {:n ?n})", variable: "?n", declared: "natural", bound: "text" })] submit ERR line 43, column 41: :onclick (:app/n! {:n ?n}) writes ?n, which its premises read as text, where its claim takes natural: no text is a natural, so the rule would conclude nothing; bind ?n from a natural, or declare the claim's type
+PROBE m1 concat->text: check=[] send=Ok("(:app/say! t: \"Home!\")") text=Ok("(:app/say! {:t \"Home!\"})")
+PROBE m1 concat->text post-tree: OK
+PROBE m1 concat->text stored: OK rows=["(demo.got got:1 v: \"Home!\")"] said=[]
+PROBE m1 not->boolean: check=[] send=Ok("(:app/b! b: true)") text=Ok("(:app/b! {:b true})")
+PROBE m1 not->boolean post-tree: OK
+PROBE m1 not->boolean stored: OK rows=["(demo.got got:1 v: true)"] said=[]
+PROBE m1 not->text: check=[Mistyped(Mistyped { write: ":onclick (:app/say! {:t ?n})", variable: "?n", declared: "text", bound: "boolean" })] submit ERR line 43, column 41: :onclick (:app/say! {:t ?n}) writes ?n, which its premises read as boolean, where its claim takes text: no boolean is a text, so the rule would conclude nothing; bind ?n from a text, or declare the claim's type
+PROBE m1 float/parse->natural: check=[] send=Ok("(:app/n! n: 2.5)") text=Ok("(:app/n! {:n 2.5})")
+PROBE m1 float/parse->natural post-tree: OK
+PROBE m1 float/parse->natural stored: OK rows=[] said=[]
+PROBE m1 float/parse->float: check=[] send=Ok("(:app/f! n: 2.5)") text=Ok("(:app/f! {:n 2.5})")
+PROBE m1 float/parse->float post-tree: OK
+PROBE m1 float/parse->float stored: OK rows=["(demo.got got:1 v: 2.5)"] said=[]
+PROBE m1 uparse->text: check=[Unsupported("(\"5\" unsigned-integer/parse ?n) applies the formula unsigned-integer/parse: the formulas are `=`, `<`, `<=`, `>`, `>=`, `starts-with`, `coalesce`, `entity/from` and `math/sum`, `math/difference`, `math/product`, `math/quotient`, `math/modulo`, `math/floor`, `math/round`, `math/truncate`, `text/concatenate`, `text/length`, `text/upper-case`, `text/lower-case`, `text/like`, `text/from`, `boolean/and`, `boolean/or`, `boolean/not`, `float/parse`, `layer/memory`, `dialog/position`")] submit ERR line 43, column 86: not supported yet: ("5" unsigned-integer/parse ?n) applies the formula unsigned-integer/parse: the formulas are `=`, `<`, `<=`, `>`, `>=`, `starts-with`, `coalesce`, `entity/from` and `math/sum`, `math/difference`, `math/product`, `math/quotient`, `math/modulo`, `math/floor`, `math/round`, `math/truncate`, `text/concatenate`, `text/length`, `text/upper-case`, `text/lower-case`, `text/like`, `text/from`, `boolean/and`, `boolean/or`, `boolean/not`, `float/parse`, `layer/memory`, `dialog/position`
+PROBE m1 sparse->text: check=[Unsupported("(\"5\" signed-integer/parse ?n) applies the formula signed-integer/parse: the formulas are `=`, `<`, `<=`, `>`, `>=`, `starts-with`, `coalesce`, `entity/from` and `math/sum`, `math/difference`, `math/product`, `math/quotient`, `math/modulo`, `math/floor`, `math/round`, `math/truncate`, `text/concatenate`, `text/length`, `text/upper-case`, `text/lower-case`, `text/like`, `text/from`, `boolean/and`, `boolean/or`, `boolean/not`, `float/parse`, `layer/memory`, `dialog/position`")] submit ERR line 43, column 86: not supported yet: ("5" signed-integer/parse ?n) applies the formula signed-integer/parse: the formulas are `=`, `<`, `<=`, `>`, `>=`, `starts-with`, `coalesce`, `entity/from` and `math/sum`, `math/difference`, `math/product`, `math/quotient`, `math/modulo`, `math/floor`, `math/round`, `math/truncate`, `text/concatenate`, `text/length`, `text/upper-case`, `text/lower-case`, `text/like`, `text/from`, `boolean/and`, `boolean/or`, `boolean/not`, `float/parse`, `layer/memory`, `dialog/position`
+PROBE m1 derive->text: check=[Unsupported("({:of ?t :with 1} entity/derive ?n) applies the formula entity/derive: the formulas are `=`, `<`, `<=`, `>`, `>=`, `starts-with`, `coalesce`, `entity/from` and `math/sum`, `math/difference`, `math/product`, `math/quotient`, `math/modulo`, `math/floor`, `math/round`, `math/truncate`, `text/concatenate`, `text/length`, `text/upper-case`, `text/lower-case`, `text/like`, `text/from`, `boolean/and`, `boolean/or`, `boolean/not`, `float/parse`, `layer/memory`, `dialog/position`")] submit ERR line 43, column 86: not supported yet: ({:of ?t :with 1} entity/derive ?n) applies the formula entity/derive: the formulas are `=`, `<`, `<=`, `>`, `>=`, `starts-with`, `coalesce`, `entity/from` and `math/sum`, `math/difference`, `math/product`, `math/quotient`, `math/modulo`, `math/floor`, `math/round`, `math/truncate`, `text/concatenate`, `text/length`, `text/upper-case`, `text/lower-case`, `text/like`, `text/from`, `boolean/and`, `boolean/or`, `boolean/not`, `float/parse`, `layer/memory`, `dialog/position`
+PROBE m1 layer/memory->entity: check=[] send=Ok("(:app/e! e: memory:draft)") text=Ok("(:app/e! {:e memory:draft})")
+PROBE m1 layer/memory->entity post-tree: OK
+PROBE m1 layer/memory->entity stored: OK rows=["(demo.got got:1 v: memory:draft)"] said=[]
+PROBE m1 layer/memory->text: check=[Mistyped(Mistyped { write: ":onclick (:app/say! {:t ?n})", variable: "?n", declared: "text", bound: "entity" })] submit ERR line 43, column 41: :onclick (:app/say! {:t ?n}) writes ?n, which its premises read as entity, where its claim takes text: no entity is a text, so the rule would conclude nothing; bind ?n from a text, or declare the claim's type
+PROBE m1 position->text: check=[] send=Ok("(:app/say! t: \"N0ofCbp1\")") text=Ok("(:app/say! {:t \"N0ofCbp1\"})")
+PROBE m1 position->text post-tree: OK
+PROBE m1 position->text stored: OK rows=["(demo.got got:1 v: \"N0ofCbp1\")"] said=[]
+PROBE m1 position->natural: check=[Mistyped(Mistyped { write: ":onclick (:app/n! {:n ?n})", variable: "?n", declared: "natural", bound: "text" })] submit ERR line 43, column 41: :onclick (:app/n! {:n ?n}) writes ?n, which its premises read as text, where its claim takes natural: no text is a natural, so the rule would conclude nothing; bind ?n from a natural, or declare the claim's type
+PROBE m1 entity/from->entity: check=[] send=Ok("(:app/e! e: id:83uaQWEojQ7RP7g2CRyuwWwLidCZwtU9964kbaaHWBF7)") text=Ok("(:app/e! {:e id:83uaQWEojQ7RP7g2CRyuwWwLidCZwtU9964kbaaHWBF7})")
+PROBE m1 entity/from->entity post-tree: OK
+PROBE m1 entity/from->entity stored: OK rows=["(demo.got got:1 v: id:83uaQWEojQ7RP7g2CRyuwWwLidCZwtU9964kbaaHWBF7)"] said=[]
+PROBE m1 count->natural: check=[] send=Ok("(:app/n! n: 1)") text=Ok("(:app/n! {:n 1})")
+PROBE m1 count->natural post-tree: OK
+PROBE m1 count->natural stored: OK rows=["(demo.got got:1 v: 1)"] said=[]
+PROBE m1 count->natural8: check=[] send=Ok("(:app/n8! n: 1)") text=Ok("(:app/n8! {:n 1})")
+PROBE m1 count->natural8 post-tree: OK
+PROBE m1 count->natural8 stored: OK rows=["(demo.got got:1 v: 1)"] said=[]
+PROBE m1 count->float: check=[] send=Ok("(:app/f! n: 1)") text=Ok("(:app/f! {:n 1})")
+PROBE m1 count->float post-tree: OK
+PROBE m1 count->float stored: OK rows=["(demo.got got:1 v: 1)"] said=[]
+PROBE m1 count->text: check=[Mistyped(Mistyped { write: ":onclick (:app/say! {:t ?n})", variable: "?n", declared: "text", bound: "natural" })] submit ERR line 43, column 41: :onclick (:app/say! {:t ?n}) writes ?n, which its premises read as natural, where its claim takes text: no natural is a text, so the rule would conclude nothing; bind ?n from a text, or declare the claim's type
+PROBE m1 distinct->any: check=[] send=Ok("(:app/a! v: #{4})") text=Err(Unwritable { command: "app/a!" })
+PROBE m1 distinct->any post-tree: OK
+PROBE m1 distinct->any stored: OK rows=["(demo.got got:1 v: #{4})"] said=[]
+PROBE m1 distinct->text: check=[Mistyped(Mistyped { write: ":onclick (:app/say! {:t ?n})", variable: "?n", declared: "text", bound: "a set" })] submit ERR line 43, column 41: :onclick (:app/say! {:t ?n}) writes ?n, which its premises read as a set, where its claim takes text: no a set is a text, so the rule would conclude nothing; bind ?n from a text, or declare the claim's type
+PROBE m1 distinct->natural: check=[Mistyped(Mistyped { write: ":onclick (:app/n! {:n ?n})", variable: "?n", declared: "natural", bound: "a set" })] submit ERR line 43, column 41: :onclick (:app/n! {:n ?n}) writes ?n, which its premises read as a set, where its claim takes natural: no a set is a natural, so the rule would conclude nothing; bind ?n from a natural, or declare the claim's type
+PROBE m1 max->text: check=[Mistyped(Mistyped { write: ":onclick (:app/say! {:t ?n})", variable: "?n", declared: "text", bound: "natural" })] submit ERR line 43, column 41: :onclick (:app/say! {:t ?n}) writes ?n, which its premises read as natural, where its claim takes text: no natural is a text, so the rule would conclude nothing; bind ?n from a text, or declare the claim's type
+PROBE m1 max->natural8: check=[] send=Ok("(:app/n8! n: 4)") text=Ok("(:app/n8! {:n 4})")
+PROBE m1 max->natural8 post-tree: OK
+PROBE m1 max->natural8 stored: OK rows=["(demo.got got:1 v: 4)"] said=[]
+PROBE m1 min-int->natural: check=[] send=Ok("(:app/n! n: -3)") text=Ok("(:app/n! {:n -3})")
+PROBE m1 min-int->natural post-tree: OK
+PROBE m1 min-int->natural stored: OK rows=[] said=[]
+PROBE m1 count-in-record->text: check=[Mistyped(Mistyped { write: ":onclick (:app/say! {:t ?n})", variable: "?n", declared: "text", bound: "natural" })] submit ERR line 43, column 41: :onclick (:app/say! {:t ?n}) writes ?n, which its premises read as natural, where its claim takes text: no natural is a text, so the rule would conclude nothing; bind ?n from a text, or declare the claim's type
+PROBE m1 chain const 5 ->text: check=[Mistyped(Mistyped { write: ":onclick (:app/say! {:t ?n})", variable: "?n", declared: "text", bound: "natural" })] submit ERR line 43, column 41: :onclick (:app/say! {:t ?n}) writes ?n, which its premises read as natural, where its claim takes text: no natural is a text, so the rule would conclude nothing; bind ?n from a text, or declare the claim's type
+PROBE m1 chain fact->text: check=[Mistyped(Mistyped { write: ":onclick (:app/say! {:t ?n})", variable: "?n", declared: "text", bound: "natural" })] submit ERR line 43, column 41: :onclick (:app/say! {:t ?n}) writes ?n, which its premises read as natural, where its claim takes text: no natural is a text, so the rule would conclude nothing; bind ?n from a text, or declare the claim's type
+PROBE m1 chain title->natural: check=[Mistyped(Mistyped { write: ":onclick (:app/n! {:n ?n})", variable: "?n", declared: "natural", bound: "text" })] submit ERR line 43, column 41: :onclick (:app/n! {:n ?n}) writes ?n, which its premises read as text, where its claim takes natural: no text is a natural, so the rule would conclude nothing; bind ?n from a natural, or declare the claim's type
+PROBE m1 unless-only: check=[Shape(Undetermined("n"))] submit ERR line 43, column 1: the relation holds one value a subject, and ?n can take several for one subject: elect the greatest or the least where ?n is read, `(max ?n)` or `(min ?n)` in its place, or in a concept's head, and read that concept; read ?n of a relation that holds one value a subject; show each as a row of a spread, in markup an element a row, `[:ul ... #{[:li ?n]}]`, and elsewhere `[... #{?n}]`; or gather them into one value, how many there are, `(count ?n)`, or outside markup their set, `(distinct ?n)`
+PROBE m1 two-binders: check=[] fired ERR Unknown(0)
+ok
+test rvg_m2_recursion_through_rule ... PROBE m2 recursion check: []
+PROBE m2 recursion apply: OK rows=["(demo.t n:1 path: {:p [n:1]})"] said=["a rule concluding `demo.t/path` was left out of this read, so it may answer fewer rows: cycle: concluding demo.t/path closes a cycle through demo.t/path with an absence test, so the rule is set aside"]
+ok
+test rvg_m2_self_holding ... PROBE m2 check map: []
+PROBE m2 map apply: OK rows=[] said=[]
+PROBE m2 check nested-list: [BoundTwice("h", "(?h = [:a [:b ?t]])", "(?h = ?t)")]
+PROBE m2 nested-list apply: ERR line 9, column 1: ?h is bound twice, by (?h = [:a [:b ?t]]) and by (?h = ?t): a field of a head holds one value, so bind it once
+PROBE m2 check three-chain: [BoundTwice("h", "(?h = [:a ?t])", "(?t = ?u)")]
+PROBE m2 three-chain apply: ERR line 9, column 1: ?h is bound twice, by (?h = [:a ?t]) and by (?t = ?u): a field of a head holds one value, so bind it once
+PROBE m2 check late-merge: [BoundTwice("h", "(?h = [:a ?x])", "(?y = ?h)")]
+PROBE m2 late-merge apply: ERR line 9, column 1: ?h is bound twice, by (?h = [:a ?x]) and by (?y = ?h): a field of a head holds one value, so bind it once
+PROBE m2 check two-list-bindings: [Refused("Dialog-DB refuses the rule: its premises do not bind what its head concludes under ?h; a rule that derives concludes values its premises bind, and a pattern in its head is not built from them")]
+PROBE m2 two-list-bindings apply: ERR line 9, column 1: Dialog-DB refuses the rule: its premises do not bind what its head concludes under ?h; a rule that derives concludes values its premises bind, and a pattern in its head is not built from them
+PROBE m2 check direct-self: [Refused("Dialog-DB refuses the rule: its premises do not bind what its head concludes under ?h; a rule that derives concludes values its premises bind, and a pattern in its head is not built from them")]
+PROBE m2 direct-self apply: ERR line 9, column 1: Dialog-DB refuses the rule: its premises do not bind what its head concludes under ?h; a rule that derives concludes values its premises bind, and a pattern in its head is not built from them
+PROBE m2 check direct-self-concept: [Shape(Undetermined("h"))]
+PROBE m2 direct-self-concept apply: ERR line 9, column 1: the relation holds one value a subject, and ?h can take several for one subject: elect the greatest or the least where ?h is read, `(max ?h)` or `(min ?h)` in its place, or in a concept's head, and read that concept; read ?h of a relation that holds one value a subject; show each as a row of a spread, in markup an element a row, `[:ul ... #{[:li ?h]}]`, and elsewhere `[... #{?h}]`; or gather them into one value, how many there are, `(count ?h)`, or outside markup their set, `(distinct ?h)`
+PROBE m2 check through-concept: []
+PROBE m2 through-concept apply: OK rows=[] said=[]
+PROBE m2 check left-circular: [Circular("h", ["([:a ?x] = ?h)", "([:b ?h] = ?x)"])]
+PROBE m2 left-circular apply: ERR line 9, column 1: ?h is bound to a list that holds ?h again, through ([:a ?x] = ?h) and ([:b ?h] = ?x): no value holds itself, so nothing would match; bind one of them to a value of its own
+PROBE m2 check in-record-member: [BoundTwice("h", "(?h = [:a ?t])", "(?t = ?h)")]
+PROBE m2 in-record-member apply: ERR line 9, column 1: ?h is bound twice, by (?h = [:a ?t]) and by (?t = ?h): a field of a head holds one value, so bind it once
+PROBE m2 check optional-tied: [BoundTwice("h", "(?h = [:a ?t])", "(?h = ?t)")]
+PROBE m2 optional-tied apply: ERR line 9, column 56: ?h is bound twice, by (?h = [:a ?t]) and by (?h = ?t): a field of a head holds one value, so bind it once
+PROBE m2 check unless-tie: []
+PROBE m2 unless-tie apply: OK rows=["(demo.app p:1 title: \"Home\")"] said=[]
+PROBE m2 check view-three-lists: [Circular("h", ["(?h = [:h1 ?x])", "(?x = [:b ?y])", "(?y = [:i ?h])"])]
+PROBE m2 view-three-lists apply: ERR line 9, column 1: ?h is bound to a list that holds ?h again, through (?h = [:h1 ?x]) and (?x = [:b ?y]) and (?y = [:i ?h]): no value holds itself, so nothing would match; bind one of them to a value of its own
+PROBE m2 check deduce-map-when-circular: [Circular("h", ["(?h = [1 ?x])", "(?x = [2 ?h])"])]
+PROBE m2 deduce-map-when-circular apply: ERR line 9, column 1: ?h is bound to a list that holds ?h again, through (?h = [1 ?x]) and (?x = [2 ?h]): no value holds itself, so nothing would match; bind one of them to a value of its own
+PROBE m2 check deduce-terms-when: [Unknown("(deduce :when #{(?p :app/title ?t) (?h = [1 ?t]) (?h = ?t)} :assert #{(?p :app/cached ?h)})")]
+PROBE m2 deduce-terms-when apply: ERR line 9, column 1: nothing says what (deduce :when #{(?p :app/title ?t) (?h = [1 ?t]) (?h = ?t)} :assert #{(?p :app/cached ?h)}) is
+PROBE m2 check induce: [BoundTwice("h", "(?h = [1 ?t])", "(?h = ?t)")]
+PROBE m2 induce apply: ERR line 9, column 1: ?h is bound twice, by (?h = [1 ?t]) and by (?h = ?t): a field of a head holds one value, so bind it once
+PROBE m2 check assert-with-premises: []
+PROBE m2 assert-with-premises apply: OK rows=[] said=[]
+PROBE m2 check rule-form: [BoundTwice("h", "(?h = [1 ?t])", "(?h = ?t)")]
+PROBE m2 rule-form apply: ERR line 9, column 1: ?h is bound twice, by (?h = [1 ?t]) and by (?h = ?t): a field of a head holds one value, so bind it once
+PROBE m2 check fp shared tail: []
+PROBE m2 fp shared tail apply: OK rows=["(demo.app p:1 title: \"Home\")"] said=[]
+PROBE m2 check fp equal lists: []
+PROBE m2 fp equal lists apply: OK rows=["(demo.app p:1 title: \"Home\")"] said=[]
+PROBE m2 check fp swapped: []
+PROBE m2 fp swapped apply: OK rows=["(demo.app p:1 title: \"Home\")"] said=[]
+PROBE m2 check fp nested-not-self: []
+PROBE m2 fp nested-not-self apply: OK rows=["(demo.app p:1 title: \"Home\")"] said=[]
+PROBE m2 check fp list equal cached: []
+PROBE m2 fp list equal cached apply: OK rows=["(demo.app p:1 title: \"Home\")"] said=[]
+PROBE m2 check fp list held by two vars: []
+PROBE m2 fp list held by two vars apply: OK rows=["(demo.app p:1 title: \"Home\")"] said=[]
+PROBE m2 check fp view nested markup: []
+PROBE m2 fp view nested markup apply: OK rows=[] said=[]
+ok
+test rvg_optional_members ... PROBE opt all-present setup: ERR line 13, column 1: the value is one of each ?o, which it reads only inside the repeat: a value is there for each ?o its premises outside the repeats read, with its rows or with none, so read it outside the repeat too, `(?o :domain/name _)`
+PROBE opt all-present card: ERR line 1, column 13: :o/card is a relation no claim declares: declare it, `(claim (:o/card text) :domain.name/name)`
+PROBE opt all-present card-whole: ERR line 1, column 13: :o/card is a relation no claim declares: declare it, `(claim (:o/card text) :domain.name/name)`
+PROBE opt all-present brief: ERR line 1, column 13: :o/brief is a relation no claim declares: declare it, `(claim (:o/brief text) :domain.name/name)`
+PROBE opt all-present top(2 deep): ERR line 1, column 13: :o/top is a relation no claim declares: declare it, `(claim (:o/top text) :domain.name/name)`
+PROBE opt all-present top asked opt: ERR line 1, column 13: :o/top is a relation no claim declares: declare it, `(claim (:o/top text) :domain.name/name)`
+PROBE opt all-present card asked non-opt: ERR line 1, column 13: :o/card is a relation no claim declares: declare it, `(claim (:o/card text) :domain.name/name)`
+PROBE opt all-present strict asked opt: ERR line 1, column 13: :o/strict is a relation no claim declares: declare it, `(claim (:o/strict text) :domain.name/name)`
+PROBE opt all-present tags: ERR line 1, column 13: :o/tags is a relation no claim declares: declare it, `(claim (:o/tags text) :domain.name/name)`
+PROBE opt all-present view: ERR line 1, column 44: :o/top is a relation no claim declares: declare it, `(claim (:o/top text) :domain.name/name)`
+PROBE opt all-present view read: ERR line 1, column 13: :o/page is a relation no claim declares: declare it, `(claim (:o/page text) :domain.name/name)`
+PROBE opt all-absent setup: ERR line 13, column 1: the value is one of each ?o, which it reads only inside the repeat: a value is there for each ?o its premises outside the repeats read, with its rows or with none, so read it outside the repeat too, `(?o :domain/name _)`
+PROBE opt all-absent card: ERR line 1, column 13: :o/card is a relation no claim declares: declare it, `(claim (:o/card text) :domain.name/name)`
+PROBE opt all-absent card-whole: ERR line 1, column 13: :o/card is a relation no claim declares: declare it, `(claim (:o/card text) :domain.name/name)`
+PROBE opt all-absent brief: ERR line 1, column 13: :o/brief is a relation no claim declares: declare it, `(claim (:o/brief text) :domain.name/name)`
+PROBE opt all-absent top(2 deep): ERR line 1, column 13: :o/top is a relation no claim declares: declare it, `(claim (:o/top text) :domain.name/name)`
+PROBE opt all-absent top asked opt: ERR line 1, column 13: :o/top is a relation no claim declares: declare it, `(claim (:o/top text) :domain.name/name)`
+PROBE opt all-absent card asked non-opt: ERR line 1, column 13: :o/card is a relation no claim declares: declare it, `(claim (:o/card text) :domain.name/name)`
+PROBE opt all-absent strict asked opt: ERR line 1, column 13: :o/strict is a relation no claim declares: declare it, `(claim (:o/strict text) :domain.name/name)`
+PROBE opt all-absent tags: ERR line 1, column 13: :o/tags is a relation no claim declares: declare it, `(claim (:o/tags text) :domain.name/name)`
+PROBE opt all-absent view: ERR line 1, column 44: :o/top is a relation no claim declares: declare it, `(claim (:o/top text) :domain.name/name)`
+PROBE opt all-absent view read: ERR line 1, column 13: :o/page is a relation no claim declares: declare it, `(claim (:o/page text) :domain.name/name)`
+PROBE opt some setup: ERR line 13, column 1: the value is one of each ?o, which it reads only inside the repeat: a value is there for each ?o its premises outside the repeats read, with its rows or with none, so read it outside the repeat too, `(?o :domain/name _)`
+PROBE opt some card: ERR line 1, column 13: :o/card is a relation no claim declares: declare it, `(claim (:o/card text) :domain.name/name)`
+PROBE opt some card-whole: ERR line 1, column 13: :o/card is a relation no claim declares: declare it, `(claim (:o/card text) :domain.name/name)`
+PROBE opt some brief: ERR line 1, column 13: :o/brief is a relation no claim declares: declare it, `(claim (:o/brief text) :domain.name/name)`
+PROBE opt some top(2 deep): ERR line 1, column 13: :o/top is a relation no claim declares: declare it, `(claim (:o/top text) :domain.name/name)`
+PROBE opt some top asked opt: ERR line 1, column 13: :o/top is a relation no claim declares: declare it, `(claim (:o/top text) :domain.name/name)`
+PROBE opt some card asked non-opt: ERR line 1, column 13: :o/card is a relation no claim declares: declare it, `(claim (:o/card text) :domain.name/name)`
+PROBE opt some strict asked opt: ERR line 1, column 13: :o/strict is a relation no claim declares: declare it, `(claim (:o/strict text) :domain.name/name)`
+PROBE opt some tags: ERR line 1, column 13: :o/tags is a relation no claim declares: declare it, `(claim (:o/tags text) :domain.name/name)`
+PROBE opt some view: ERR line 1, column 44: :o/top is a relation no claim declares: declare it, `(claim (:o/top text) :domain.name/name)`
+PROBE opt some view read: ERR line 1, column 13: :o/page is a relation no claim declares: declare it, `(claim (:o/page text) :domain.name/name)`
+ok
+test rvg_subscribed_left_out_cost ... PROBE cost view: ERR line 4, column 17: (... ?tags): a tuple holds rows as a spread, `[:ul ... {?at [:li ?title]}]` for the rows of a keyed collection or positional relation in the order of its key `?at`, or `[:ul ... #{[:li ?title]}]` for a set of rows. A row is told apart by what it reads, so a spread writes no key of its own
+PROBE cost refusals: [":c/page is a relation no claim declares: declare it, `(claim (:c/page text) :domain.name/name)`"]
+PROBE cost round 0: answer() 6.416µs (rows 0, left_out 0), levels alone 42ns
+PROBE cost round 1: answer() 1.125µs (rows 0, left_out 0), levels alone 41ns
+PROBE cost round 2: answer() 916ns (rows 0, left_out 0), levels alone 0ns
+ok
+test rvg_view_attribute_parity ... PROBE attr view: []
+PROBE attr frobnicate: []
+PROBE attr class: []
+ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.95s
+

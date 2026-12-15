@@ -1,0 +1,14 @@
+
+running 1 test
+PROBE keys in turn links=0: 9 keys x 5 cycles, 0 bad, 90 runs in all, most by one read 2
+PROBE keys threaded links=0: 16 threads x 60 reads in 1.078055083s, 0 bad: []
+PROBE runs keys threaded links=0: 962 reads/commits, 1080 runs in all, most runs by one = 8
+PROBE keys threaded links=0: the plain branch then answers p=Ok(([doc:1], [rule:7FwTNW49ZSfgyWcuf7VwNPABoD6Vcau8zizEVBYchSxW])) quarantined is the closing rule alone: true
+PROBE keys in turn links=20: 9 keys x 5 cycles, 0 bad, 90 runs in all, most by one read 2
+PROBE keys threaded links=20: 16 threads x 60 reads in 8.716127708s, 0 bad: []
+PROBE runs keys threaded links=20: 963 reads/commits, 1096 runs in all, most runs by one = 17
+PROBE keys threaded links=20: the plain branch then answers p=Ok(([doc:1], [rule:JEBS5YeWyzd3eBJVeJ3cCwWqswfYho3Mtii61Vma4gUH])) quarantined is the closing rule alone: true
+test rvi_more_keys_than_kept ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 11.73s
+

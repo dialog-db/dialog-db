@@ -1,0 +1,28 @@
+
+running 2 tests
+test stack::separate_stores_tests::rvh_wide_filesystem has been running for over 60 seconds
+test stack::separate_stores_tests::rvh_wide_volatile has been running for over 60 seconds
+rvH wide volatile: writes attempted while a claim was passed over 945 and while a merge waited 142 (both tests' runs so far)
+rvH wide volatile: seeds 62000..62150, 1 failing lines, most claims in one primary 3, writes refused as unbound 18
+rvH wide volatile FAIL: seed 62079 (b: +b0; b: push-primary-alone; b: push-primary-alone; a: reopen; b: pull, offline; c: sync; c: pull, offline; b: sync; a: pull; a: push-primary-alone; c: reopen; b: pull; b: pull; c: reopen; a: sync; b: +b15; b: sync; a: pull; b: pull, offline; c: reopen; b: +b22; a: push-primary-alone; b: +b25; a: +a26; a: (REFUSED: a writes: Attribute doc/note is placed on layer memory:notes); c: sync; a: sync): a syncs: Commit-time induction failed: committed probe: Tree operation failed: Problem accessing node: Block not found in storage: blake3#FmApqmCM9FNzai5vcWL3RjkBsmN5ABhqHTBSjWn3S8CK
+
+thread 'stack::separate_stores_tests::rvh_wide_volatile' (198671506) panicked at rust/dialog-repository/src/stack/separate_stores_tests.rs:1996:5:
+1 failing lines
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test stack::separate_stores_tests::rvh_wide_volatile ... FAILED
+rvH wide filesystem: writes attempted while a claim was passed over 1412 and while a merge waited 223 (both tests' runs so far)
+rvH wide filesystem: seeds 62000..62150, 1 failing lines, most claims in one primary 3, writes refused as unbound 18
+rvH wide filesystem FAIL: seed 62079 (b: +b0; b: push-primary-alone; b: push-primary-alone; a: reopen; b: pull, offline; c: sync; c: pull, offline; b: sync; a: pull; a: push-primary-alone; c: reopen; b: pull; b: pull; c: reopen; a: sync; b: +b15; b: sync; a: pull; b: pull, offline; c: reopen; b: +b22; a: push-primary-alone; b: +b25; a: +a26; a: (REFUSED: a writes: Attribute doc/note is placed on layer memory:notes); c: sync; a: sync): a syncs: Commit-time induction failed: committed probe: Tree operation failed: Problem accessing node: Block not found in storage: blake3#AdUJZcstkkZja7v3j6TKyokuNc4gpQijNFrn1NkAjdU6
+
+thread 'stack::separate_stores_tests::rvh_wide_filesystem' (198671505) panicked at rust/dialog-repository/src/stack/separate_stores_tests.rs:2020:5:
+1 failing lines
+test stack::separate_stores_tests::rvh_wide_filesystem ... FAILED
+
+failures:
+
+failures:
+    stack::separate_stores_tests::rvh_wide_filesystem
+    stack::separate_stores_tests::rvh_wide_volatile
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 1735 filtered out; finished in 308.27s
+

@@ -1,0 +1,166 @@
+   Compiling tokio v1.54.1
+   Compiling zerocopy v0.8.26
+   Compiling num-traits v0.2.19
+   Compiling regex-automata v0.4.13
+   Compiling atoi v3.1.1
+   Compiling chrono v0.4.45
+   Compiling ppv-lite86 v0.2.21
+   Compiling rand_chacha v0.3.1
+   Compiling rand v0.8.5
+   Compiling dialog-common v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-ab1713c334dd0ea51/rust/dialog-common)
+   Compiling tokio-util v0.7.18
+   Compiling h2 v0.4.20
+   Compiling dialog-varsig v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-ab1713c334dd0ea51/rust/dialog-varsig)
+   Compiling dialog-capability v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-ab1713c334dd0ea51/rust/dialog-capability)
+   Compiling hyper v1.12.0
+   Compiling tower v0.5.3
+   Compiling hyper-util v0.1.21
+   Compiling dialog-credentials v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-ab1713c334dd0ea51/rust/dialog-credentials)
+   Compiling tower-http v0.6.11
+   Compiling dialog-effects v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-ab1713c334dd0ea51/rust/dialog-effects)
+   Compiling tokio-stream v0.1.17
+   Compiling tokio-test v0.4.4
+   Compiling s3s v0.14.1
+   Compiling tokio-rustls v0.26.2
+   Compiling ordered-float v2.10.1
+   Compiling serde-value v0.7.0
+   Compiling hyper-rustls v0.27.7
+   Compiling dialog-ucan-core v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-ab1713c334dd0ea51/rust/dialog-ucan-core)
+   Compiling reqwest v0.12.22
+   Compiling rand_chacha v0.9.0
+   Compiling dialog-ucan v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-ab1713c334dd0ea51/rust/dialog-ucan)
+   Compiling dialog-did-web v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-ab1713c334dd0ea51/rust/dialog-did-web)
+   Compiling rand v0.9.2
+   Compiling tungstenite v0.26.2
+   Compiling dialog-storage v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-ab1713c334dd0ea51/rust/dialog-storage)
+   Compiling dialog-remote-s3 v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-ab1713c334dd0ea51/rust/dialog-remote-s3)
+   Compiling csv-async v1.3.1
+   Compiling dialog-search-tree v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-ab1713c334dd0ea51/rust/dialog-search-tree)
+   Compiling tokio-tungstenite v0.26.2
+   Compiling dialog-remote-ucan-s3 v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-ab1713c334dd0ea51/rust/dialog-remote-ucan-s3)
+   Compiling matchers v0.2.0
+   Compiling dialog-corpus v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-ab1713c334dd0ea51/rust/dialog-corpus)
+   Compiling tracing-subscriber v0.3.22
+   Compiling dialog-remote-ucan v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-ab1713c334dd0ea51/rust/dialog-remote-ucan)
+   Compiling dialog-peer-iroh v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-ab1713c334dd0ea51/rust/dialog-peer-iroh)
+   Compiling dialog-remote-fs v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-ab1713c334dd0ea51/rust/dialog-remote-fs)
+   Compiling dialog-query v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-ab1713c334dd0ea51/rust/dialog-query)
+   Compiling dialog-network v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-ab1713c334dd0ea51/rust/dialog-network)
+   Compiling dialog-identity v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-ab1713c334dd0ea51/rust/dialog-identity)
+   Compiling axum v0.8.9
+   Compiling wasm-bindgen-test v0.3.76
+   Compiling dialog-repository v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-ab1713c334dd0ea51/rust/dialog-repository)
+   Compiling dialog-notation v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-ab1713c334dd0ea51/rust/dialog-notation)
+   Compiling dialog-peer v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-ab1713c334dd0ea51/rust/dialog-peer)
+   Compiling dialog-html v0.5.0 (/Users/gozala/Documents/Codex/2026-11-30/i-w/dialog-db/.claude/worktrees/agent-ab1713c334dd0ea51/rust/dialog-html)
+    Finished `test` profile [optimized + debuginfo] target(s) in 3m 37s
+     Running tests/rvd_probes.rs (target/debug/deps/rvd_probes-d823367a2345ade8)
+
+running 6 tests
+test rvd_bound_twice ... PROBE boundtwice given: [BoundTwice("h", "(?h = [:h1 ?t])", "(?h = ?t)")]
+PROBE boundtwice swapped: [BoundTwice("h", "(?h = [:h1 ?t])", "(?h = ?t)")]
+PROBE boundtwice t=h: [BoundTwice("h", "(?h = [:h1 ?t])", "(?t = ?h)")]
+PROBE boundtwice list-left: [Unbuilt("([:h1 ?t] = ?h)", "a ranked sentinel, an election by the order of a list of values (A2)")]
+PROBE boundtwice nested: [BoundTwice("h", "(?h = [:div [:h1 ?t]])", "(?h = ?t)")]
+PROBE boundtwice chain: []
+PROBE boundtwice chain apply: OK rows=[] said=[]
+PROBE boundtwice mutual-lists: [Shape(Undetermined("x"))]
+PROBE boundtwice concept: [BoundTwice("h", "(?h = [1 ?t])", "(?h = ?t)")]
+PROBE boundtwice concept-legit: []
+PROBE boundtwice concept-legit apply: OK rows=[] said=[]
+PROBE boundtwice concept-legit2: []
+PROBE boundtwice concept-legit2 apply: OK rows=[] said=[]
+PROBE boundtwice select: []
+PROBE boundtwice select apply: OK rows=[] said=[]
+PROBE boundtwice deduce: []
+PROBE boundtwice deduce apply: OK rows=[] said=[]
+ok
+test rvd_commands ... PROBE cmd.ping: OK rows=[] said=[]
+PROBE cmd.xy: OK rows=[] said=[]
+PROBE cmd.xy.read: OK rows=["(demo.test task:1 heard: \"y\")"] said=[]
+PROBE cmd.yx: OK rows=[] said=[]
+PROBE cmd.yx.read: OK rows=["(demo.test task:2 heard: \"x\")"] said=[]
+PROBE cmd.ab: OK rows=[] said=[]
+PROBE cmd.ab.read: OK rows=["(demo.test task:3 heard: \"b\")"] said=[]
+PROBE cmd.ba: OK rows=[] said=[]
+PROBE cmd.ba.read: OK rows=["(demo.test task:4 heard: \"a\")"] said=[]
+PROBE subjectless-concept-head check: [Refused("(:n/up ?u) is no head of a concept: it is one relation of one subject, `(?t :todo/card {:title ?x})`")]
+PROBE subjectless.concept-head: ERR line 3, column 26: (:n/up ?u) is no head of a concept: it is one relation of one subject, `(?t :todo/card {:title ?x})` / Some(Refused("(:n/up ?u) is no head of a concept: it is one relation of one subject, `(?t :todo/card {:title ?x})`"))
+PROBE subjectless.concept-head.read: ERR line 1, column 13: :n/up is a relation no claim declares: declare it, `(claim (:n/up text) :domain.name/name)` / Some(Undeclared(":n/up"))
+PROBE subjectless-deduce-head check: [Shape(Undetermined("u"))]
+PROBE subjectless.deduce-head: ERR line 3, column 17: the relation holds one value a subject, and ?u can take several for one subject: elect the greatest or the least where ?u is read, `(max ?u)` or `(min ?u)` in its place, or in a concept's head, and read that concept; read ?u of a relation that holds one value a subject; show each as a row of a spread, in markup an element a row, `[:ul ... #{[:li ?u]}]`, and elsewhere `[... #{?u}]`; or gather them into one value, how many there are, `(count ?u)`, or outside markup their set, `(distinct ?u)` / Some(Shape(Undetermined("u")))
+PROBE subjectless.deduce-head.read: ERR line 1, column 13: :n/up is a relation no claim declares: declare it, `(claim (:n/up text) :domain.name/name)` / Some(Undeclared(":n/up"))
+PROBE num.claim: OK rows=[] said=[]
+PROBE num.write: OK rows=[] said=[]
+PROBE num.read: OK rows=["(demo.n id:9Xm5QZSLHpaATGhcFeC4xzpu1qYKQDJa5Rx5hAerEcPD v: 5)"] said=[]
+PROBE num.retract: ERR line 1, column 11: (:n/v 5) names no entity: a fact names the entity it is of, `(?e :relation value)`; a send, `(:relation value)`, is written where a rule writes, in a handler or as data, the fact of the entity its relation and value derive, and a rule reads a fact of its subject, `(?e :relation value)`, or of any, `(:relation value)` / Some(Subjectless("(:n/v 5)"))
+ok
+test rvd_send_typing ... PROBE typing kw->entity: []
+PROBE typing entity->text: []
+PROBE typing entityfrom->text: []
+PROBE typing count->text: []
+PROBE typing count->natural: []
+PROBE typing max->text: []
+PROBE typing max->natural: []
+PROBE typing length->natural: []
+PROBE typing length->integer: []
+PROBE typing length->text: [Mistyped(Mistyped { write: ":onclick (:app/say! {:t ?n})", variable: "?n", declared: "text", bound: "natural" })]
+PROBE typing 5->integer: []
+PROBE typing str->text-via-chain: [Mistyped(Mistyped { write: ":onclick (:app/open! {:page ?m})", variable: "?m", declared: "entity", bound: "text" })]
+PROBE typing eq-both: [Mistyped(Mistyped { write: ":onclick (:app/open! {:page ?t})", variable: "?t", declared: "entity", bound: "text" })]
+PROBE typing concat->text: [Shape(Unlowered("(text/concatenate …) has no input `of`: it takes first, second"))]
+PROBE typing sum->entity: [Shape(Undetermined("n"))]
+PROBE typing unless-only: [Shape(Undetermined("n"))]
+PROBE typing rev-eq: [Mistyped(Mistyped { write: ":onclick (:app/open! {:page ?n})", variable: "?n", declared: "entity", bound: "text" })]
+PROBE e2e kw->entity submit: Ok(())
+PROBE e2e kw->entity html: <h1>Home</h1>
+PROBE e2e kw->entity sent: Ok("(:app/open! {:page :foo})")
+PROBE e2e kw->entity post: OK rows=[] said=[]
+PROBE e2e entity->text submit: Ok(())
+PROBE e2e entity->text html: <h1>Home</h1>
+PROBE e2e entity->text sent: Ok("(:app/say! {:t x:1})")
+PROBE e2e entity->text post: ERR line 1, column 1: (?invocation :app/say! {:t x:1}) x:1 is no text / Some(Refused("(?invocation :app/say! {:t x:1}) x:1 is no text"))
+PROBE e2e entityfrom->text submit: Ok(())
+PROBE e2e entityfrom->text html: <h1>Home</h1>
+PROBE e2e entityfrom->text sent: Ok("(:app/say! {:t id:83uaQWEojQ7RP7g2CRyuwWwLidCZwtU9964kbaaHWBF7})")
+PROBE e2e entityfrom->text post: ERR line 1, column 1: (?invocation :app/say! {:t id:83uaQWEojQ7RP7g2CRyuwWwLidCZwtU9964kbaaHWBF7}) id:83uaQWEojQ7RP7g2CRyuwWwLidCZwtU9964kbaaHWBF7 is no text / Some(Refused("(?invocation :app/say! {:t id:83uaQWEojQ7RP7g2CRyuwWwLidCZwtU9964kbaaHWBF7}) id:83uaQWEojQ7RP7g2CRyuwWwLidCZwtU9964kbaaHWBF7 is no text"))
+ok
+test rvd_set_against_list_patterns ... PROBE set.claims: ERR line 1, column 43: [natural] is no type: a value is typed `text`, `entity`, `boolean`, `natural`, `integer`, `float`, `keyword`, `any`, an enum `[:todo :done]`, a record `{:title text}` or a keyed collection `{text entity}` / Some(Refused("[natural] is no type: a value is typed `text`, `entity`, `boolean`, `natural`, `integer`, `float`, `keyword`, `any`, an enum `[:todo :done]`, a record `{:title text}` or a keyed collection `{text entity}`"))
+PROBE set.assert: ERR line 1, column 14: :p/s is a relation no claim declares: declare it, `(claim (:p/s text) :domain.name/name)` / Some(Undeclared(":p/s"))
+PROBE set.list-pattern: ERR line 1, column 13: :p/s is a relation no claim declares: declare it, `(claim (:p/s text) :domain.name/name)` / Some(Undeclared(":p/s"))
+PROBE set.list-literal: ERR line 1, column 13: :p/s is a relation no claim declares: declare it, `(claim (:p/s text) :domain.name/name)` / Some(Undeclared(":p/s"))
+PROBE set.set-literal: ERR line 1, column 13: :p/s is a relation no claim declares: declare it, `(claim (:p/s text) :domain.name/name)` / Some(Undeclared(":p/s"))
+PROBE set.var: ERR line 1, column 13: :p/s is a relation no claim declares: declare it, `(claim (:p/s text) :domain.name/name)` / Some(Undeclared(":p/s"))
+PROBE set.into-list-claim: ERR line 1, column 14: :p/l is a relation no claim declares: declare it, `(claim (:p/l text) :domain.name/name)` / Some(Undeclared(":p/l"))
+PROBE set.read-list-claim: ERR line 1, column 13: :p/l is a relation no claim declares: declare it, `(claim (:p/l text) :domain.name/name)` / Some(Undeclared(":p/l"))
+PROBE set.read-list-claim-pattern: ERR line 1, column 13: :p/l is a relation no claim declares: declare it, `(claim (:p/l text) :domain.name/name)` / Some(Undeclared(":p/l"))
+PROBE set.distinct-claims: ERR line 4, column 19: (concept (?b :b/pair {:a ?a :b ?c}) (?b :b/name _) (?s = #{}) (?b :fold-7cemxsvquennxwn2col47qjuy4/distinct (option ?s)) ({:source ?s :fallback ?s} coalesce ?s) (?s = [?a ?c])) derives `:b/pair`, and no claim of `:b/pair` with its record is declared: declare a claim for it, `(claim (:b/pair {:a any :b any}) :domain.name/pair)`, or write the relation in full in its head, `:domain.name/pair` / Some(Refused("(concept (?b :b/pair {:a ?a :b ?c}) (?b :b/name _) (?s = #{}) (?b :fold-7cemxsvquennxwn2col47qjuy4/distinct (option ?s)) ({:source ?s :fallback ?s} coalesce ?s) (?s = [?a ?c])) derives `:b/pair`, and no claim of `:b/pair` with its record is declared: declare a claim for it, `(claim (:b/pair {:a any :b any}) :domain.name/pair)`, or write the relation in full in its head, `:domain.name/pair`"))
+PROBE set.distinct-as-list: ERR line 1, column 13: :b/pair is a relation no claim declares: declare it, `(claim (:b/pair text) :domain.name/name)` / Some(Undeclared(":b/pair"))
+ok
+test rvd_subjectless_into_dialog ... PROBE r39 check (claim (:x/p text) :dialog.layer/p) (:x/p "v"): []
+PROBE r39.apply: OK rows=[] said=[]
+PROBE r39 check (claim (:x/p text) :dialog.layer/p) (assert (:x/p "v")): []
+PROBE r39.apply: OK rows=[] said=[]
+PROBE r39 check (claim (:x/p text) :dialog.rule/p) (claim (:x/q text) :demo.x/q) (assert (:x/p ?t) (?e :x/q ?t)): []
+PROBE r39.apply: OK rows=[] said=[]
+PROBE r39 check (command (:x/go! {:n text}) :dialog.layer/go) (:x/go! {:n "a"}): []
+PROBE r39.apply: OK rows=[] said=[]
+PROBE r39 check (claim (:x/p text :in :channel) :dialog.layer/p) (:x/p "v"): []
+PROBE r39.apply: OK rows=[] said=[]
+ok
+test rvd_view_word ... PROBE view-macro check: []
+PROBE view-macro: OK rows=["(demo.app app:main title: \"Hello\")"] said=[]
+PROBE word plain-view check: [Unknown("(view (?p :app/page {:html [:p]}) (?p :app/page _))")]
+PROBE word plain-view: ERR line 1, column 48: nothing says what (view (?p :app/page {:html [:p]}) (?p :app/page _)) is / Some(Unknown("(view (?p :app/page {:html [:p]}) (?p :app/page _))"))
+PROBE word frobnicate check: [Unknown("(frobnicate 1)")]
+PROBE word frobnicate: ERR line 1, column 1: nothing says what (frobnicate 1) is / Some(Unknown("(frobnicate 1)"))
+PROBE word query check: [Unknown("(query (?t :todo/title ?x))")]
+PROBE word query: ERR line 1, column 1: nothing says what (query (?t :todo/title ?x)) is / Some(Unknown("(query (?t :todo/title ?x))"))
+PROBE word template-view check: [Refused("(view todo :item) in a template: a template holds elements, text and variables")]
+PROBE word template-view: ERR line 1, column 115: (view todo :item) in a template: a template holds elements, text and variables / Some(Refused("(view todo :item) in a template: a template holds elements, text and variables"))
+PROBE word template-map check: []
+PROBE word template-map: OK rows=[] said=[]
+ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.44s
+

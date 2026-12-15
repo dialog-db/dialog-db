@@ -1,0 +1,50 @@
+b5be round 0 plain read of 200 rows: n=300 min=302.625µs p10=327.833µs median=334.209µs p90=588.042µs max=3.735209ms; effects per op 10.0
+b5be round 0 derived read, chain of 40, 200 rows: n=60 min=10.8415ms p10=11.069125ms median=13.81375ms p90=16.457ms max=18.817959ms; effects per op 167.0
+b5be round 0 derived read, chain of 6, 200 rows: n=150 min=1.753875ms p10=1.966333ms median=2.064083ms p90=2.389375ms max=2.726833ms; effects per op 31.0
+b5be round 0 commit of one plain fact: n=60 min=293.625µs p10=315.417µs median=440.417µs p90=653.5µs max=2.137167ms; effects per op 18.2
+b5be round 0 commit firing an inductive rule over a derived read: n=60 min=512.25µs p10=541.375µs median=651.125µs p90=1.127167ms max=3.118667ms; effects per op 77.3
+b5be round 1 plain read of 200 rows: n=300 min=362.292µs p10=367.959µs median=424.083µs p90=435.875µs max=563.125µs; effects per op 10.0
+b5be round 1 derived read, chain of 40, 200 rows: n=60 min=11.753042ms p10=12.486708ms median=13.772417ms p90=14.119833ms max=14.477083ms; effects per op 167.0
+b5be round 1 derived read, chain of 6, 200 rows: n=150 min=1.946834ms p10=1.982667ms median=2.234ms p90=2.437ms max=2.617583ms; effects per op 31.0
+b5be round 1 commit of one plain fact: n=60 min=371.917µs p10=388µs median=456.625µs p90=614.334µs max=3.104875ms; effects per op 18.2
+b5be round 1 commit firing an inductive rule over a derived read: n=60 min=510.125µs p10=550.292µs median=713.917µs p90=1.131667ms max=2.951625ms; effects per op 77.4
+b5be round 2 plain read of 200 rows: n=300 min=361.209µs p10=365.792µs median=422.709µs p90=459.5µs max=617.042µs; effects per op 10.0
+b5be round 2 derived read, chain of 40, 200 rows: n=60 min=11.930916ms p10=12.113709ms median=12.633042ms p90=13.714709ms max=14.264292ms; effects per op 167.0
+b5be round 2 derived read, chain of 6, 200 rows: n=150 min=1.94575ms p10=1.988875ms median=2.087333ms p90=2.333542ms max=2.637208ms; effects per op 31.0
+b5be round 2 commit of one plain fact: n=60 min=359.834µs p10=392.25µs median=448.125µs p90=790.541µs max=3.89425ms; effects per op 18.4
+b5be round 2 commit firing an inductive rule over a derived read: n=60 min=568.667µs p10=606.042µs median=786.167µs p90=1.095583ms max=4.825209ms; effects per op 77.6
+b5be round 3 plain read of 200 rows: n=300 min=369.416µs p10=423.208µs median=431.625µs p90=616.041µs max=6.995625ms; effects per op 10.0
+b5be round 3 derived read, chain of 40, 200 rows: n=60 min=11.7335ms p10=12.630667ms median=14.633583ms p90=20.317417ms max=28.769708ms; effects per op 167.0
+b5be round 3 derived read, chain of 6, 200 rows: n=150 min=1.94775ms p10=1.988708ms median=2.281958ms p90=2.697041ms max=3.678542ms; effects per op 31.0
+b5be round 3 commit of one plain fact: n=60 min=381.834µs p10=434.833µs median=516.333µs p90=715.083µs max=3.847167ms; effects per op 18.5
+b5be round 3 commit firing an inductive rule over a derived read: n=60 min=209.875µs p10=215.375µs median=248.375µs p90=861.5µs max=4.068875ms; effects per op 63.5
+b5be round 4 plain read of 200 rows: n=300 min=362.916µs p10=419.834µs median=426.667µs p90=477.167µs max=624.792µs; effects per op 10.0
+b5be round 4 derived read, chain of 40, 200 rows: n=60 min=11.9555ms p10=12.6415ms median=13.854083ms p90=14.364ms max=16.003708ms; effects per op 167.0
+b5be round 4 derived read, chain of 6, 200 rows: n=150 min=1.966209ms p10=2.025083ms median=2.294334ms p90=2.544834ms max=3.909417ms; effects per op 31.0
+b5be round 4 commit of one plain fact: n=60 min=393.5µs p10=410.417µs median=505.333µs p90=772.709µs max=4.567417ms; effects per op 18.6
+b5be round 4 commit firing an inductive rule over a derived read: n=60 min=184.541µs p10=186.292µs median=193.208µs p90=305.833µs max=618.583µs; effects per op 56.2
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.18s
+head round 0 plain read of 200 rows: n=300 min=204µs p10=207.5µs median=213.5µs p90=232.208µs max=327.25µs; effects per op 10.0
+head round 0 derived read, chain of 40, 200 rows: n=60 min=6.818584ms p10=7.056875ms median=7.4905ms p90=7.876583ms max=8.110542ms; effects per op 167.0
+head round 0 derived read, chain of 6, 200 rows: n=150 min=1.219125ms p10=1.283959ms median=1.419208ms p90=1.59525ms max=3.679542ms; effects per op 31.0
+head round 0 commit of one plain fact: n=60 min=200.792µs p10=208.917µs median=281.333µs p90=409.042µs max=1.286375ms; effects per op 18.2
+head round 0 commit firing an inductive rule over a derived read: n=60 min=408.125µs p10=418.875µs median=458.875µs p90=881.5µs max=2.221792ms; effects per op 77.4
+head round 1 plain read of 200 rows: n=300 min=280.292µs p10=297.5µs median=325µs p90=358.125µs max=493.667µs; effects per op 10.0
+head round 1 derived read, chain of 40, 200 rows: n=60 min=7.791958ms p10=8.017416ms median=8.457167ms p90=10.575167ms max=11.181709ms; effects per op 167.0
+head round 1 derived read, chain of 6, 200 rows: n=150 min=1.110292ms p10=1.149959ms median=1.227125ms p90=1.336583ms max=1.546583ms; effects per op 31.0
+head round 1 commit of one plain fact: n=60 min=186.666µs p10=195.333µs median=229.25µs p90=390.833µs max=2.033667ms; effects per op 18.2
+head round 1 commit firing an inductive rule over a derived read: n=60 min=289.167µs p10=334.083µs median=372.25µs p90=836.375µs max=2.324333ms; effects per op 77.4
+head round 2 plain read of 200 rows: n=300 min=204.167µs p10=207.333µs median=218.291µs p90=237.083µs max=327.209µs; effects per op 10.0
+head round 2 derived read, chain of 40, 200 rows: n=60 min=6.873917ms p10=7.043292ms median=7.235833ms p90=7.491125ms max=7.620125ms; effects per op 167.0
+head round 2 derived read, chain of 6, 200 rows: n=150 min=1.102333ms p10=1.123042ms median=1.175125ms p90=1.310916ms max=1.412375ms; effects per op 31.0
+head round 2 commit of one plain fact: n=60 min=214.166µs p10=231.5µs median=262.917µs p90=357.125µs max=2.36425ms; effects per op 18.6
+head round 2 commit firing an inductive rule over a derived read: n=60 min=323.791µs p10=353.875µs median=402.292µs p90=672.667µs max=2.669625ms; effects per op 77.7
+head round 3 plain read of 200 rows: n=300 min=213.292µs p10=216.959µs median=220.5µs p90=234.209µs max=330.75µs; effects per op 10.0
+head round 3 derived read, chain of 40, 200 rows: n=60 min=7.085ms p10=7.285625ms median=7.534042ms p90=7.914333ms max=8.078042ms; effects per op 167.0
+head round 3 derived read, chain of 6, 200 rows: n=150 min=1.122458ms p10=1.150541ms median=1.202459ms p90=1.338584ms max=1.507667ms; effects per op 31.0
+head round 3 commit of one plain fact: n=60 min=204.75µs p10=219.542µs median=258.834µs p90=468.834µs max=2.526083ms; effects per op 18.7
+head round 4 plain read of 200 rows: n=300 min=204.916µs p10=208.458µs median=218.083µs p90=238.75µs max=382.042µs; effects per op 10.0
+head round 4 derived read, chain of 40, 200 rows: n=60 min=6.881375ms p10=6.986875ms median=7.304166ms p90=7.527916ms max=7.901375ms; effects per op 167.0
+head round 4 derived read, chain of 6, 200 rows: n=150 min=1.111042ms p10=1.119625ms median=1.194458ms p90=1.315667ms max=1.495375ms; effects per op 31.0
+head round 4 commit of one plain fact: n=60 min=209.583µs p10=222.834µs median=259.542µs p90=335.75µs max=2.620042ms; effects per op 18.7
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.00s

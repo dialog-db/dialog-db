@@ -1,0 +1,33 @@
+PROBE mix {p,q} links=0 beside=plain commit: alone Ok(0); 32 points of 32 polls, 0 failed, 0 answered other rows, most runs by one op 2; first: None
+PROBE mix {p,q} links=0 beside=overlay keys: alone Ok(0); 32 points of 32 polls, 0 failed, 0 answered other rows, most runs by one op 13; first: None
+PROBE mix {a:q,z:p} links=0 beside=plain commit: alone Ok(0); 32 points of 32 polls, 0 failed, 0 answered other rows, most runs by one op 2; first: None
+PROBE mix {a:q,z:p} links=0 beside=overlay keys: alone Ok(0); 32 points of 32 polls, 0 failed, 0 answered other rows, most runs by one op 13; first: None
+PROBE mix {a:p,z:q} links=0 beside=plain commit: alone Ok(0); 32 points of 32 polls, 0 failed, 0 answered other rows, most runs by one op 2; first: None
+PROBE mix {a:p,z:q} links=0 beside=overlay keys: alone Ok(0); 32 points of 32 polls, 0 failed, 0 answered other rows, most runs by one op 13; first: None
+PROBE mix {q} links=0 beside=plain commit: alone Ok(0); 8 points of 8 polls, 0 failed, 0 answered other rows, most runs by one op 2; first: None
+PROBE mix {q} links=0 beside=overlay keys: alone Ok(0); 8 points of 8 polls, 0 failed, 0 answered other rows, most runs by one op 12; first: None
+PROBE mix {p,q} links=3 beside=plain commit: alone Ok(0); 32 points of 32 polls, 0 failed, 0 answered other rows, most runs by one op 2; first: None
+PROBE mix {p,q} links=3 beside=overlay keys: alone Ok(0); 32 points of 32 polls, 0 failed, 0 answered other rows, most runs by one op 13; first: None
+PROBE mix {a:q,z:p} links=3 beside=plain commit: alone Ok(0); 32 points of 32 polls, 0 failed, 0 answered other rows, most runs by one op 2; first: None
+PROBE mix {a:q,z:p} links=3 beside=overlay keys: alone Ok(0); 32 points of 32 polls, 0 failed, 0 answered other rows, most runs by one op 13; first: None
+PROBE mix {a:p,z:q} links=3 beside=plain commit: alone Ok(0); 32 points of 32 polls, 0 failed, 0 answered other rows, most runs by one op 2; first: None
+PROBE mix {a:p,z:q} links=3 beside=overlay keys: alone Ok(0); 32 points of 32 polls, 0 failed, 0 answered other rows, most runs by one op 13; first: None
+PROBE mix {p,d0} links=3 beside=plain commit: alone Ok(5); 36 points of 36 polls, 0 failed, 0 answered other rows, most runs by one op 2; first: None
+test rvi_one_run_reading_both_sides_of_the_cycle has been running for over 60 seconds
+PROBE mix {p,d0} links=3 beside=overlay keys: alone Ok(5); 36 points of 36 polls, 0 failed, 0 answered other rows, most runs by one op 13; first: None
+PROBE mix {q} links=3 beside=plain commit: alone Ok(0); 8 points of 8 polls, 0 failed, 0 answered other rows, most runs by one op 2; first: None
+PROBE mix {q} links=3 beside=overlay keys: alone Ok(0); 8 points of 8 polls, 0 failed, 0 answered other rows, most runs by one op 12; first: None
+PROBE mix {p,q} links=20 beside=plain commit: alone Ok(0); 32 points of 32 polls, 0 failed, 0 answered other rows, most runs by one op 2; first: None
+PROBE mix {p,q} links=20 beside=overlay keys: alone Ok(0); 32 points of 32 polls, 0 failed, 0 answered other rows, most runs by one op 13; first: None
+PROBE mix {a:q,z:p} links=20 beside=plain commit: alone Ok(0); 32 points of 32 polls, 0 failed, 0 answered other rows, most runs by one op 2; first: None
+PROBE mix {a:q,z:p} links=20 beside=overlay keys: alone Ok(0); 32 points of 32 polls, 0 failed, 0 answered other rows, most runs by one op 13; first: None
+PROBE mix {a:p,z:q} links=20 beside=plain commit: alone Ok(0); 32 points of 32 polls, 0 failed, 0 answered other rows, most runs by one op 2; first: None
+PROBE mix {a:p,z:q} links=20 beside=overlay keys: alone Ok(0); 32 points of 32 polls, 0 failed, 0 answered other rows, most runs by one op 13; first: None
+PROBE mix {p,d0} links=20 beside=plain commit: alone Ok(5); 36 points of 36 polls, 0 failed, 0 answered other rows, most runs by one op 2; first: None
+PROBE mix {p,d0} links=20 beside=overlay keys: alone Ok(5); 36 points of 36 polls, 0 failed, 0 answered other rows, most runs by one op 13; first: None
+PROBE mix {q} links=20 beside=plain commit: alone Ok(0); 8 points of 8 polls, 0 failed, 0 answered other rows, most runs by one op 2; first: None
+PROBE mix {q} links=20 beside=overlay keys: alone Ok(0); 8 points of 8 polls, 0 failed, 0 answered other rows, most runs by one op 12; first: None
+test rvi_one_run_reading_both_sides_of_the_cycle ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 312.46s
+

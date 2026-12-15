@@ -1,0 +1,271 @@
+diff --git a/rust/dialog-query/src/attribute/descriptor.rs b/rust/dialog-query/src/attribute/descriptor.rs
+index 78a0e9ba6..e66bec9c1 100644
+--- a/rust/dialog-query/src/attribute/descriptor.rs
++++ b/rust/dialog-query/src/attribute/descriptor.rs
+@@ -654,6 +654,14 @@ impl AttributeDescriptor {
+         self
+     }
+ 
++    /// This descriptor over `the`, with its type, cardinality and layer:
++    /// an entry of a keyed collection read as the collection, or the
++    /// collection read as one of its entries.
++    pub(crate) fn over_the(mut self, the: The) -> Self {
++        self.the = the;
++        self
++    }
++
+     /// Returns a relation identifier comprised of the attribute's domain and name.
+     pub fn the(&self) -> &The {
+         &self.the
+diff --git a/rust/dialog-query/src/concept/query/rules.rs b/rust/dialog-query/src/concept/query/rules.rs
+index 68b1de1ff..f35a743c8 100644
+--- a/rust/dialog-query/src/concept/query/rules.rs
++++ b/rust/dialog-query/src/concept/query/rules.rs
+@@ -232,7 +232,7 @@ impl ConceptRules {
+             .installed
+             .iter()
+             .map(|rule| {
+-                rule.compiled_identity()
++                rule.aside_identity()
+                     .is_none_or(|this| !quarantined.iter().any(|set_aside| set_aside.rule == this))
+             })
+             .collect();
+diff --git a/rust/dialog-query/src/rule/analyzer.rs b/rust/dialog-query/src/rule/analyzer.rs
+index 0127ebee5..c2694a00c 100644
+--- a/rust/dialog-query/src/rule/analyzer.rs
++++ b/rust/dialog-query/src/rule/analyzer.rs
+@@ -231,6 +231,13 @@ pub struct AnalyzedRule {
+     /// as the concept its writes form ([`Writes::view`]) and is
+     /// evaluated by its writes alone.
+     pub shaped: bool,
++    /// For a head re-headed from one entry of a keyed collection onto
++    /// the whole collection, or back
++    /// ([`DeductiveRule::keyed_onto`](crate::DeductiveRule::keyed_onto)):
++    /// the identity of the head it was re-headed from, which it is set
++    /// aside and reported under, so the two are set aside together.
++    /// `None` for every other rule.
++    pub alias: Option<Box<Entity>>,
+ }
+ 
+ /// A rule body as its author spelled it.
+@@ -263,6 +270,7 @@ impl AnalyzedRule {
+             canonical: None,
+             writes: None,
+             shaped: true,
++            alias: None,
+         }
+     }
+ 
+@@ -822,6 +830,7 @@ pub(crate) fn analyze_head(
+         canonical: None,
+         writes: writes.map(|writes| Arc::new(writes.clone())),
+         shaped: writes.is_none(),
++        alias: None,
+     })
+ }
+ 
+diff --git a/rust/dialog-query/src/rule/deductive.rs b/rust/dialog-query/src/rule/deductive.rs
+index 88d3fcf56..ae1b8533d 100644
+--- a/rust/dialog-query/src/rule/deductive.rs
++++ b/rust/dialog-query/src/rule/deductive.rs
+@@ -659,6 +659,20 @@ impl DeductiveRule {
+         Some(self.identity())
+     }
+ 
++    /// The identity this rule is set aside and reported under where it
++    /// closes a cycle: its own ([`compiled_identity`](Self::compiled_identity)),
++    /// or, for a head re-headed onto one entry of a keyed collection or
++    /// onto the whole collection ([`keyed_onto`](Self::keyed_onto)), the
++    /// identity of the head it was re-headed from. The two answer one
++    /// relation, read as an entry or by its name, so they are set aside
++    /// together, and every reader of it answers the same.
++    pub fn aside_identity(&self) -> Option<Entity> {
++        match &self.analysis.alias {
++            Some(alias) => Some(Entity::clone(alias)),
++            None => self.compiled_identity(),
++        }
++    }
++
+     /// The rule's canonical spelling, which its identity hashes and its
+     /// body stores: taken as it compiled, or on first ask, with its
+     /// identity, for a rule the engine writes for itself.
+@@ -766,6 +780,12 @@ impl DeductiveRule {
+         }
+     }
+ 
++    /// This rule set aside and reported under `alias`
++    /// ([`aside_identity`](Self::aside_identity)).
++    pub(crate) fn alias(&mut self, alias: Option<Entity>) {
++        Arc::make_mut(&mut self.analysis).alias = alias.map(Box::new);
++    }
++
+     /// This rule marked as a head split from `origin`.
+     pub(crate) fn with_origin(mut self, origin: Origin) -> Self {
+         self.origin = Some(Arc::new(origin));
+diff --git a/rust/dialog-query/src/rule/deductive/head.rs b/rust/dialog-query/src/rule/deductive/head.rs
+index 8546e0f47..ddfd3632c 100644
+--- a/rust/dialog-query/src/rule/deductive/head.rs
++++ b/rust/dialog-query/src/rule/deductive/head.rs
+@@ -13,7 +13,8 @@
+ use std::collections::{BTreeMap, BTreeSet};
+ 
+ use super::rename::{Rename, fresh_name, rename_premises, variables};
+-use crate::attribute::The;
++use crate::attribute::{Keyed, Relation, The};
++use crate::corpus::{CorpusRelation, Value};
+ use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
+ use crate::constraint::{Constraint, Equality, TypeOf};
+ use crate::error::TypeError;
+@@ -282,6 +283,108 @@ impl DeductiveRule {
+     }
+ }
+ 
++impl DeductiveRule {
++    /// This head, concluding entries of a keyed collection, re-headed onto
++    /// its entry at `key`: the relation `domain/key`, which a read by that
++    /// name reads. The body is the head's, with its key held to `key`, so
++    /// the rule concludes what the head concludes at that key and nothing
++    /// at any other. A read of the relation by its name then sees the
++    /// entries a rule concludes into the collection at the key, as a read
++    /// of the entry does.
++    ///
++    /// `None` for a rule that concludes no keyed collection, for a key
++    /// the collection's entries are not named by (a position for a
++    /// dictionary, a symbol for a sequence), and for a head whose key is
++    /// another constant, which concludes nothing at `key`.
++    pub fn entry_head(&self, key: &str) -> Result<Option<Self>, TypeError> {
++        let Some(field) = self.derived_attribute() else {
++            return Ok(None);
++        };
++        let The::Collection { .. } = field.the() else {
++            return Ok(None);
++        };
++        if let Some(Term::Constant(Value::String(concluded))) =
++            self.origin().and_then(|origin| origin.key.as_ref())
++            && concluded != key
++        {
++            return Ok(None);
++        }
++        let Ok(entry) = field.the().entry(key) else {
++            return Ok(None);
++        };
++        let entry = The::Relation(Relation::from(entry));
++        let mut body: Vec<Premise> = self.analysis().premises().cloned().collect();
++        body.push(held(key));
++        self.keyed(field, entry, body)
++    }
++
++    /// This head, concluding a relation `domain/name`, re-headed onto the
++    /// keyed collection over `domain`, at the key `name`: a read of the
++    /// collection, at that key or at any, then sees what the head
++    /// concludes, as a read of the relation by its name does.
++    ///
++    /// `None` for a rule that concludes no named relation.
++    pub fn collection_head(&self) -> Result<Option<Self>, TypeError> {
++        let Some(field) = self.derived_attribute() else {
++            return Ok(None);
++        };
++        let The::Relation(relation) = field.the() else {
++            return Ok(None);
++        };
++        let relation = CorpusRelation::from(relation);
++        let Ok((domain, name)) = relation.split() else {
++            return Ok(None);
++        };
++        let collection = The::collection(domain, Keyed::from(name.shape()));
++        // The key operand the head now binds moves aside a body variable
++        // already so named.
++        let premises: Vec<Premise> = self.analysis().premises().cloned().collect();
++        let key = The::key_operand(ConceptDescriptor::VALUE);
++        let taken = variables(&premises);
++        let mut body = if taken.contains(&key) {
++            let mut map = Rename::new();
++            map.insert(key.clone(), fresh_name(&key, &taken, &Rename::new()));
++            rename_premises(&premises, &map)?
++        } else {
++            premises
++        };
++        body.push(held(relation.name()));
++        self.keyed(field, collection, body)
++    }
++
++    /// The rule concluding the attribute concept of `field` read over
++    /// `the`, from `body`, folding as this one folds, set aside and
++    /// reported as this one is ([`aside_identity`](Self::aside_identity)).
++    fn keyed(
++        &self,
++        field: &ConceptFieldDescriptor,
++        the: The,
++        body: Vec<Premise>,
++    ) -> Result<Option<Self>, TypeError> {
++        let conclusion = ConceptDescriptor::of_attribute(&ConceptFieldDescriptor::required(
++            field.descriptor().clone().over_the(the),
++        ));
++        let reduce = self
++            .reduce()
++            .iter()
++            .map(|entry| (entry.field.clone(), ReduceSpec::from(entry)))
++            .collect();
++        let mut rule = compile_selective::<DeductiveRule>(conclusion, body, reduce)?;
++        rule.alias(self.aside_identity());
++        Ok(Some(rule))
++    }
++}
++
++/// The premise holding the key operand of an attribute concept to `key`.
++fn held(key: &str) -> Premise {
++    Premise::Assert(Proposition::Constraint(Constraint::Equality(
++        Equality::new(
++            Term::<Any>::var(The::key_operand(ConceptDescriptor::VALUE)),
++            Term::Constant(Value::String(key.to_string())),
++        ),
++    )))
++}
++
+ #[cfg(test)]
+ mod tests {
+     #[cfg(target_arch = "wasm32")]
+diff --git a/rust/dialog-query/src/session/dependencies.rs b/rust/dialog-query/src/session/dependencies.rs
+index 2e347f23b..5b51f3977 100644
+--- a/rust/dialog-query/src/session/dependencies.rs
++++ b/rust/dialog-query/src/session/dependencies.rs
+@@ -785,7 +785,7 @@ impl ProgramAnalysis {
+                     .unwrap_or(Installed::Builtin);
+                 rules.push(RuleEdges {
+                     rule: (position >= implicit)
+-                        .then(|| rule.compiled_identity())
++                        .then(|| rule.aside_identity())
+                         .flatten(),
+                     installed,
+                     concept: entity.clone(),
+@@ -1019,7 +1019,7 @@ impl ProgramAnalysis {
+             .iter()
+             .flat_map(|bundle| bundle.installed().iter().zip(bundle.installs()))
+             .filter_map(|(rule, installed)| {
+-                let id = rule.compiled_identity()?;
++                let id = rule.aside_identity()?;
+                 (!set_aside.iter().any(|aside| aside.rule == id)).then_some((rule, installed, id))
+             })
+             .map(|(rule, installed, id)| (reads_cycle(rule), installed.clone(), id, rule))
+diff --git a/rust/dialog-repository/src/repository/branch/session.rs b/rust/dialog-repository/src/repository/branch/session.rs
+index 27bd74e0d..071475c0a 100644
+--- a/rust/dialog-repository/src/repository/branch/session.rs
++++ b/rust/dialog-repository/src/repository/branch/session.rs
+@@ -2981,7 +2981,7 @@ impl QueryEnv<'_> {
+             let held = bundle
+                 .installed()
+                 .iter()
+-                .any(|rule| rule.compiled_identity().as_ref() == Some(&quarantine.rule));
++                .any(|rule| rule.aside_identity().as_ref() == Some(&quarantine.rule));
+             if held {
+                 skipped.push(Entry::RuleSkipped {
+                     rule: quarantine.rule.clone(),
+@@ -3853,7 +3853,7 @@ impl<'a> QueryEnv<'a> {
+                     let unseen: Vec<Quarantine> = bundle
+                         .installed()
+                         .iter()
+-                        .filter_map(DeductiveRule::compiled_identity)
++                        .filter_map(DeductiveRule::aside_identity)
+                         .map(|rule| Quarantine {
+                             rule,
+                             concept: entity.clone(),

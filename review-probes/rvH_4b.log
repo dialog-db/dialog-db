@@ -1,0 +1,63 @@
+
+running 2 tests
+test stack::separate_stores_tests::rvh_4b_offline_partial_filesystem ... rvH 4b filesystem how=0 peer_wrote_layer=false: OFFLINE OPEN: Ok(())
+rvH 4b filesystem how=0 peer_wrote_layer=false: offline, layer read: Ok(1); primary read: Ok(601); reports []
+rvH 4b filesystem how=0 peer_wrote_layer=false: offline write into the layer: Ok(())
+rvH 4b filesystem how=0 peer_wrote_layer=false: offline write into the primary: Ok(())
+rvH 4b filesystem how=0 peer_wrote_layer=true: OFFLINE OPEN: Ok(())
+rvH 4b filesystem how=0 peer_wrote_layer=true: offline, layer read: Ok(601); primary read: Ok(601); reports []
+rvH 4b filesystem how=0 peer_wrote_layer=true: offline write into the layer: Ok(())
+rvH 4b filesystem how=0 peer_wrote_layer=true: offline write into the primary: Ok(())
+rvH 4b filesystem how=1 peer_wrote_layer=false: OFFLINE OPEN: Ok(())
+rvH 4b filesystem how=1 peer_wrote_layer=false: offline, layer read: Ok(1); primary read: Ok(601); reports []
+rvH 4b filesystem how=1 peer_wrote_layer=false: offline write into the layer: Ok(())
+rvH 4b filesystem how=1 peer_wrote_layer=false: offline write into the primary: Ok(())
+rvH 4b filesystem how=1 peer_wrote_layer=true: OFFLINE OPEN: Ok(())
+rvH 4b filesystem how=1 peer_wrote_layer=true: offline, layer read: Ok(0); primary read: Ok(601); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:HjhL3LKsDCzLfYFQJCXCyyJcRB85LXsm2oXGGLMWoS8F in the tree #AFkbmeGsp5bsBjRmPhB3MXuPENcekUoitun"]
+rvH 4b filesystem how=1 peer_wrote_layer=true: offline write into the layer: Ok(())
+rvH 4b filesystem how=1 peer_wrote_layer=true: offline write into the primary: Ok(())
+rvH 4b filesystem how=2 peer_wrote_layer=false: OFFLINE OPEN: Err("a opens its stack: Fact decode failed during commit: Storage operation failed: Storage backend error: Storage error: block blake3#8RZ3weM7BjmxR3eHP1NgTKdkdcUWkbFAejLy8ZMy37v4 is not in the local archive and the tracked remote \"did:key:z6Mk8jYP8s9gwEgtJwKhuALfS")
+rvH 4b filesystem how=2 peer_wrote_layer=true: OFFLINE OPEN: Err("a opens its stack: Fact decode failed during commit: Storage operation failed: Storage backend error: Storage error: block blake3#F9qSFxJbqvCUiZNkrJPug5bzPcgHdfTCQ3VwR2Wgs7qp is not in the local archive and the tracked remote \"did:key:z6Mk4QqrJQcmEMeB5DcAo8216")
+rvH 4b filesystem how=3 peer_wrote_layer=false: online, victim reads Ok(1) notes
+rvH 4b filesystem how=3 peer_wrote_layer=false: OFFLINE OPEN: Ok(())
+rvH 4b filesystem how=3 peer_wrote_layer=false: offline, layer read: Ok(1); primary read: Ok(601); reports []
+rvH 4b filesystem how=3 peer_wrote_layer=false: offline write into the layer: Ok(())
+rvH 4b filesystem how=3 peer_wrote_layer=false: offline write into the primary: Ok(())
+rvH 4b filesystem how=3 peer_wrote_layer=true: online, victim reads Ok(601) notes
+rvH 4b filesystem how=3 peer_wrote_layer=true: OFFLINE OPEN: Ok(())
+rvH 4b filesystem how=3 peer_wrote_layer=true: offline, layer read: Ok(601); primary read: Ok(601); reports []
+rvH 4b filesystem how=3 peer_wrote_layer=true: offline write into the layer: Ok(())
+rvH 4b filesystem how=3 peer_wrote_layer=true: offline write into the primary: Ok(())
+ok
+test stack::separate_stores_tests::rvh_4b_offline_partial_volatile ... rvH 4b volatile how=0 peer_wrote_layer=false: OFFLINE OPEN: Ok(())
+rvH 4b volatile how=0 peer_wrote_layer=false: offline, layer read: Ok(1); primary read: Ok(601); reports []
+rvH 4b volatile how=0 peer_wrote_layer=false: offline write into the layer: Ok(())
+rvH 4b volatile how=0 peer_wrote_layer=false: offline write into the primary: Ok(())
+rvH 4b volatile how=0 peer_wrote_layer=true: OFFLINE OPEN: Ok(())
+rvH 4b volatile how=0 peer_wrote_layer=true: offline, layer read: Ok(601); primary read: Ok(601); reports []
+rvH 4b volatile how=0 peer_wrote_layer=true: offline write into the layer: Ok(())
+rvH 4b volatile how=0 peer_wrote_layer=true: offline write into the primary: Ok(())
+rvH 4b volatile how=1 peer_wrote_layer=false: OFFLINE OPEN: Ok(())
+rvH 4b volatile how=1 peer_wrote_layer=false: offline, layer read: Ok(1); primary read: Ok(601); reports []
+rvH 4b volatile how=1 peer_wrote_layer=false: offline write into the layer: Ok(())
+rvH 4b volatile how=1 peer_wrote_layer=false: offline write into the primary: Ok(())
+rvH 4b volatile how=1 peer_wrote_layer=true: OFFLINE OPEN: Ok(())
+rvH 4b volatile how=1 peer_wrote_layer=true: offline, layer read: Ok(0); primary read: Ok(601); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:B26Q25oiTT3EbApvRS4vod9X27JFXoFEdhmDtySZrGAT in the tree #2oNK3ePkNX3uwJrHwbEL18XVos3nc76RhgP"]
+rvH 4b volatile how=1 peer_wrote_layer=true: offline write into the layer: Ok(())
+rvH 4b volatile how=1 peer_wrote_layer=true: offline write into the primary: Ok(())
+rvH 4b volatile how=2 peer_wrote_layer=false: OFFLINE OPEN: Err("a opens its stack: Fact decode failed during commit: Storage operation failed: Storage backend error: Storage error: block blake3#HDPLcVKQTUpwbdz5LNJSZGo2AV6fAXGLRwpdALnYJ55C is not in the local archive and the tracked remote \"did:key:z6Mk3MLZKG59jnmHL2ctSJBHm")
+rvH 4b volatile how=2 peer_wrote_layer=true: OFFLINE OPEN: Err("a opens its stack: Fact decode failed during commit: Storage operation failed: Storage backend error: Storage error: block blake3#66tD3DrzkkPpbG9JxyhHjgp83uw6tm3S76yoNwu9uCLd is not in the local archive and the tracked remote \"did:key:z6MkDhaMM2LXtBLW7QX9V2aaz")
+rvH 4b volatile how=3 peer_wrote_layer=false: online, victim reads Ok(1) notes
+rvH 4b volatile how=3 peer_wrote_layer=false: OFFLINE OPEN: Ok(())
+rvH 4b volatile how=3 peer_wrote_layer=false: offline, layer read: Ok(1); primary read: Ok(601); reports []
+rvH 4b volatile how=3 peer_wrote_layer=false: offline write into the layer: Ok(())
+rvH 4b volatile how=3 peer_wrote_layer=false: offline write into the primary: Ok(())
+rvH 4b volatile how=3 peer_wrote_layer=true: online, victim reads Ok(601) notes
+rvH 4b volatile how=3 peer_wrote_layer=true: OFFLINE OPEN: Ok(())
+rvH 4b volatile how=3 peer_wrote_layer=true: offline, layer read: Ok(601); primary read: Ok(601); reports []
+rvH 4b volatile how=3 peer_wrote_layer=true: offline write into the layer: Ok(())
+rvH 4b volatile how=3 peer_wrote_layer=true: offline write into the primary: Ok(())
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1734 filtered out; finished in 10.01s
+

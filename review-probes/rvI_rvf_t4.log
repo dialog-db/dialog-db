@@ -1,0 +1,6 @@
+test rvf_concurrent_first_reads_volatile ... PROBE concurrent volatile links=0: 200 rounds, 200 clean, 0 with a failed read, 0 with another set aside than a lone read's
+PROBE concurrent volatile links=59: 200 rounds, 200 clean, 0 with a failed read, 0 with another set aside than a lone read's
+test rvf_joined_first_reads_on_one_thread_volatile ... PROBE concurrent volatile, one thread, joined links=0: 200 rounds, 200 clean, 0 with a failed read, 0 with another set aside than a lone read's
+PROBE concurrent volatile, one thread, joined links=59: 200 rounds, 200 clean, 0 with a failed read, 0 with another set aside than a lone read's
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 187.59s
+0

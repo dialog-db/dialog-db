@@ -1,0 +1,42 @@
+
+running 3 tests
+test stack::separate_stores_tests::rvh_4a_tree_not_uploaded_filesystem ... rvH 4a' filesystem: victim sync: Ok(())
+rvH 4a' filesystem after sync (the peer's tree is on no remote): a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #GuwJTZaRyTVFaLZm8DovbaCvEozSJkJ32qgqKEDNqT6d, which this replica cannot read (Fact decode f"]
+rvH 4a' filesystem: victim write into the layer: Err("a writes: Attribute doc/note is placed on layer memory:notes, which this stack does not hold")
+rvH 4a' filesystem victim reopened: a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #GuwJTZaRyTVFaLZm8DovbaCvEozSJkJ32qgqKEDNqT6d, which this replica cannot read (Fact decode f"]
+rvH 4a' filesystem after the peer uploads: a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #GuwJTZaRyTVFaLZm8DovbaCvEozSJkJ32qgqKEDNqT6d, which this replica cannot read (Fact decode f"]
+rvH 4a' filesystem: victim write after the upload: Err("a writes: Attribute doc/note is placed on layer memory:notes, which this stack does not hold")
+rvH 4a' filesystem end: a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #GuwJTZaRyTVFaLZm8DovbaCvEozSJkJ32qgqKEDNqT6d, which this replica cannot read (Fact decode f"]
+rvH 4a' filesystem end: b reads Ok(["a1", "b1"]); claims Ok(1); reports []
+rvH 4a' filesystem victim reopened after the peer's sync: a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #GuwJTZaRyTVFaLZm8DovbaCvEozSJkJ32qgqKEDNqT6d, which this replica cannot read (Fact decode f"]
+rvH 4a' filesystem: blocks of the peer's tree the victim holds: Ok(1)
+rvH 4a' filesystem after the peer WROTE AGAIN and synced: a reads Ok(["a1", "b1", "b2"]); claims Ok(1); reports []
+rvH 4a' filesystem: victim write after the peer wrote again: Ok(())
+rvH 4a' filesystem final: a reads Ok(["a1", "a4", "b1", "b2"]); claims Ok(1); reports []
+rvH 4a' filesystem final: b reads Ok(["a1", "a4", "b1", "b2"]); claims Ok(1); reports []
+ok
+test stack::separate_stores_tests::rvh_4a_tree_not_uploaded_volatile ... rvH 4a' volatile: victim sync: Ok(())
+rvH 4a' volatile after sync (the peer's tree is on no remote): a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #3gxtPv6yPKSMDrFy632Fp6H9bZ9f1uY5Jsn2rfRAiBfq, which this replica cannot read (Fact decode f"]
+rvH 4a' volatile: victim write into the layer: Err("a writes: Attribute doc/note is placed on layer memory:notes, which this stack does not hold")
+rvH 4a' volatile victim reopened: a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #3gxtPv6yPKSMDrFy632Fp6H9bZ9f1uY5Jsn2rfRAiBfq, which this replica cannot read (Fact decode f"]
+rvH 4a' volatile after the peer uploads: a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #3gxtPv6yPKSMDrFy632Fp6H9bZ9f1uY5Jsn2rfRAiBfq, which this replica cannot read (Fact decode f"]
+rvH 4a' volatile: victim write after the upload: Err("a writes: Attribute doc/note is placed on layer memory:notes, which this stack does not hold")
+rvH 4a' volatile end: a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #3gxtPv6yPKSMDrFy632Fp6H9bZ9f1uY5Jsn2rfRAiBfq, which this replica cannot read (Fact decode f"]
+rvH 4a' volatile end: b reads Ok(["a1", "b1"]); claims Ok(1); reports []
+rvH 4a' volatile victim reopened after the peer's sync: a reads Ok([]); claims Ok(1); reports ["SET-ASIDE(no write): the primary points memory:notes at a revision in the tree #3gxtPv6yPKSMDrFy632Fp6H9bZ9f1uY5Jsn2rfRAiBfq, which this replica cannot read (Fact decode f"]
+rvH 4a' volatile: blocks of the peer's tree the victim holds: Ok(1)
+rvH 4a' volatile after the peer WROTE AGAIN and synced: a reads Ok(["a1", "b1", "b2"]); claims Ok(1); reports []
+rvH 4a' volatile: victim write after the peer wrote again: Ok(())
+rvH 4a' volatile final: a reads Ok(["a1", "a4", "b1", "b2"]); claims Ok(1); reports []
+rvH 4a' volatile final: b reads Ok(["a1", "a4", "b1", "b2"]); claims Ok(1); reports []
+ok
+test stack::separate_stores_tests::rvh_write_after_return_volatile ... rvH return volatile offline: a reads Ok(["a1", "a2"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:GvCoTjwzYjXE9JWVDaKSgryuFLYfnwgqWEumScNhEDhz in the tree #GqpMJXAAu5XruhGQpLWMDELTuaRCPuHvZp8"]
+rvH return volatile: write w1 with the remote back, no sync: Ok(())
+rvH return volatile after w1: a reads Ok(["a1", "a2", "w1"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:GvCoTjwzYjXE9JWVDaKSgryuFLYfnwgqWEumScNhEDhz in the tree #GqpMJXAAu5XruhGQpLWMDELTuaRCPuHvZp8"]
+rvH return volatile: write w2 with the remote back, no sync: Ok(())
+rvH return volatile after w2: a reads Ok(["a1", "a2", "w1", "w2"]); claims Ok(2); reports ["PASSED-OVER: the primary points memory:notes at the revision revision:GvCoTjwzYjXE9JWVDaKSgryuFLYfnwgqWEumScNhEDhz in the tree #GqpMJXAAu5XruhGQpLWMDELTuaRCPuHvZp8"]
+rvH return volatile after a sync: a reads Ok(["a1", "a2", "b1", "b2", "b3", "b4", "w1", "w2"]); claims Ok(1); reports []
+ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 1734 filtered out; finished in 0.76s
+
