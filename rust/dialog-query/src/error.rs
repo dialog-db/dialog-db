@@ -1048,6 +1048,19 @@ pub enum EvaluationError {
         /// Rounds evaluated before giving up.
         rounds: usize,
     },
+
+    /// A rule the query was given to read with, laid over it by the
+    /// caller (`query().with(rule)`), is no rule the store reads: one
+    /// concluding into a channel, say, since a deduced fact is in no
+    /// layer. A rule a peer synced is set aside and reported; one the
+    /// caller lays is refused here, where the caller can act.
+    #[error("the rule {rule} laid over this query is refused: {reason}")]
+    RefusedRule {
+        /// The rule's entity.
+        rule: String,
+        /// Why it is no rule, as the store says it.
+        reason: String,
+    },
 }
 
 /// Result type for query operations

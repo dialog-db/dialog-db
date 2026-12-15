@@ -1222,6 +1222,10 @@ async fn concluded<S: PeerSpace>(
 /// none, and from the body it is stored in. Read as one field, the two
 /// would come back equal, which is no row the rule derives.
 ///
+/// A field concluded into a channel makes the rule no rule here (a deduced
+/// fact is in no layer): laid over the query by its caller it is refused,
+/// `EvaluationError::RefusedRule`.
+///
 /// Two fields in one layer, or both in none, write one cell of a relation
 /// of cardinality one with two values, and a head of writes refuses that
 /// as it compiles (`TypeError::ConflictingWrites`), so there is no body of
@@ -1282,6 +1286,22 @@ async fn twice_headed_scenario<S: PeerSpace>(
             let stored = DeductiveRule::decode(&rule.encode()).map_err(anyhow::Error::msg)?;
             for (read, rule) in [("written", &rule), ("stored", &stored)] {
                 let refused = concluded(&stack, session, rule).await;
+                // A field concluded into a channel makes the rule no rule
+                // here, a deduced fact being in no layer: laid over the
+                // query by its caller, it is refused, where a peer's is
+                // set aside.
+                if layers.contains(&Some("channel:")) {
+                    assert!(
+                        matches!(
+                            &refused,
+                            Err(EvaluationError::RefusedRule { rule: refused, reason })
+                                if *refused == rule.this().to_string()
+                                    && reason == "channel-conclusion: the rule concludes a fact in channel:, a channel"
+                        ),
+                        "{layers:?} {names:?} {read}: {refused:?}"
+                    );
+                    continue;
+                }
                 assert!(
                     matches!(
                         &refused,

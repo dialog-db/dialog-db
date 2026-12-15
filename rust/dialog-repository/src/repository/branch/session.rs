@@ -3171,7 +3171,23 @@ impl<'a> QueryEnv<'a> {
         for (_, memory) in self.memories() {
             rules.extend(self.overlay_rules(memory, index, key, manifest)?);
         }
-        rules.extend(self.overlay_rules(&self.overlay, index, key, manifest)?);
+        // A rule the caller laid over this query is the caller's: one the
+        // store would refuse at a commit is refused here, where the
+        // caller can act, never set aside as a peer's is.
+        for laid in self.overlay_rules(&self.overlay, index, key, manifest)? {
+            if let Err((rule, reason)) = &laid
+                && matches!(
+                    reason,
+                    RuleError::ChannelConclusion { .. } | RuleError::Reserved { .. }
+                )
+            {
+                return Err(EvaluationError::RefusedRule {
+                    rule: rule.to_string(),
+                    reason: reason.to_string(),
+                });
+            }
+            rules.push(laid);
+        }
         for layer in self.rule_layers() {
             rules.extend(self.staged_rules(layer, index, key, manifest));
         }
