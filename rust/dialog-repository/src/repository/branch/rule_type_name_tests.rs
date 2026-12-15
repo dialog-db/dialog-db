@@ -1881,8 +1881,15 @@ async fn it_sets_aside_a_peers_rule_concluding_a_reserved_attribute_on_a_filesys
     reserved_conclusion_scenario(&session, &peer).await
 }
 
-/// Pull a peer's rule, then publish a fact satisfying its premise. The replica
-/// reports the rule's own error and the channel consumer receives no fact.
+/// A deduction concluding into a channel, `channel:` or a named one: a
+/// deduced fact is in no layer, so a deduction says nowhere its
+/// conclusion goes. Written by this replica it is refused at the commit,
+/// `CommitError::InvalidRule` with `RuleError::ChannelConclusion`, and
+/// nothing is written. A peer's arrives already written: pulled, the
+/// replica opens, reports the rule's own error under `dialog.rule/invalid`
+/// and `dialog.rule/error`, the channel's consumer receives no fact from
+/// it, a deduction beside it still answers and an unrelated read answers
+/// as before.
 async fn channel_conclusion_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1908,12 +1915,57 @@ async fn channel_conclusion_scenario<S: PeerSpace>(
             matches!(judge(&id, &rule.encode()), Err(RuleError::ChannelConclusion { layer: found }) if found == layer)
         );
 
+        let beside: DeductiveRule = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "text": { "the": "derived/heading", "as": "text:" } } },
+            "when": [{
+                "assert": { "with": { "title": { "the": "doc/title", "as": "text:" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "title": { "?": { "name": "text" } }
+                }
+            }]
+        }))?;
+
         let repo = test_repo(operator, peer).await;
+        // This replica's own commit of the rule is refused where its
+        // author can act, and writes nothing.
+        let local = repo.branch("main").open().perform(operator).await?;
+        local
+            .transaction()
+            .assert(&beside)
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+        local.refresh(operator).await?;
+        let before = local.revision();
+        let refused = local
+            .transaction()
+            .assert(&rule)
+            .commit()
+            .publish()
+            .perform(operator)
+            .await;
+        assert!(
+            matches!(
+                &refused,
+                Err(crate::CommitError::InvalidRule {
+                    reason: RuleError::ChannelConclusion { layer: found },
+                    ..
+                }) if *found == layer
+            ),
+            "{name}: {refused:?}"
+        );
+        assert_eq!(local.revision(), before, "{name}: nothing is written");
+        assert!(
+            rule_facts(&local, operator, &id).await?.is_empty(),
+            "{name}: no fact of the rule is written"
+        );
+
         let remote = repo.branch("remote").open().perform(operator).await?;
         let mut changes = Changes::new();
         (&rule).assert(&mut changes);
         arrive(&remote, operator, changes).await?;
-        let local = repo.branch("main").open().perform(operator).await?;
         local
             .pull(crate::Download::MinimalRanges)
             .from(&remote)
@@ -1949,8 +2001,32 @@ async fn channel_conclusion_scenario<S: PeerSpace>(
             .await?;
         use futures_util::TryStreamExt as _;
         let facts: Vec<Fact> = claims.try_collect().await?;
-        assert_eq!(facts.len(), 1);
+        assert_eq!(
+            facts.len(),
+            1,
+            "{name}: an unrelated read answers as before"
+        );
         assert_eq!(facts[0].is, Value::String("hello".into()));
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::var("this"));
+        terms.insert("text".into(), Term::var("text"));
+        let headings = stack
+            .primary()
+            .query()
+            .select(ConceptQuery {
+                predicate: serde_json::from_value(serde_json::json!({ "with": {
+                    "text": { "the": "derived/heading", "as": "text:" }
+                }}))?,
+                terms,
+            })
+            .perform(operator)
+            .try_vec()
+            .await?;
+        assert_eq!(
+            headings.len(),
+            1,
+            "{name}: the deduction beside it answers: {headings:?}"
+        );
     }
     Ok(())
 }
