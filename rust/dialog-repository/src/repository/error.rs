@@ -625,6 +625,28 @@ pub enum CommitError {
         error: FieldTypeError,
     },
 
+    /// A retraction written into a durable layer has to read a block of
+    /// a tree the layer holds that this replica does not hold and no
+    /// remote it reaches serves now: the tree the write builds on, where
+    /// the retraction takes the fact out, or a tree the write would be
+    /// minted beside, which may hold the fact. A tree minted beside
+    /// another holds no retraction of what that one holds, so landed
+    /// there the retraction would take nothing out, and the fact would
+    /// be back at the next merge. The commit is refused, every time it
+    /// is run, until the block reads, and nothing is written, the rest
+    /// of the commit included. This is not the signal to run the commit
+    /// again ([`PublishError::VersionMismatch`]): run again, it meets the
+    /// same block.
+    #[error("A retraction in {layer} cannot read the tree {tree} it retracts from: {reason}")]
+    RetractionUnread {
+        /// The durable layer the retraction is written into.
+        layer: Entity,
+        /// The tree the retraction has to read.
+        tree: TreeReference,
+        /// What could not be read: the read's error, naming the block.
+        reason: String,
+    },
+
     /// A write succeeding a claim under cardinality one could not
     /// read the claims of its cell to elect the one it succeeds.
     #[error("Succession failed: {0}")]

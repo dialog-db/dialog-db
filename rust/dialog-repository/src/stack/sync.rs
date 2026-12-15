@@ -155,10 +155,23 @@ impl SyncStack<'_> {
                 // moved the primary: the stack reads the layers where the
                 // head it left points them before the failure is
                 // reported, so the next dispatch does not build on layers
-                // read at a head that is gone.
+                // read at a head that is gone. The pull's failure is the
+                // one reported: a repoint that fails as well is logged
+                // and leaves the stack reading the layers where it read
+                // them, marked to read them again, which the next
+                // dispatch does before it reads them, failing then with
+                // that error if it stands. A commit through a
+                // transaction checks the layers it pinned against its
+                // head before it writes, so none builds on them.
                 if primary.revision() != head {
                     stack.schedule_poll();
-                    stack.repoint(env).await?;
+                    if let Err(repointing) = stack.repoint(env).await {
+                        tracing::warn!(
+                            error = %repointing,
+                            pulled = %error,
+                            "a sync whose pull failed in part could not read the layers where the pull left the primary"
+                        );
+                    }
                 }
                 return Err(error.into());
             }

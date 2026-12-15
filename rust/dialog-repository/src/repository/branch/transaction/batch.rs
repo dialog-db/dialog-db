@@ -883,37 +883,36 @@ impl TransactionCommit<&Branch> {
         let (outcome, induced, shares, durables, dispatched, ticks, declared) = match minted {
             Ok(minted) => minted,
             Err(error) => {
-                // A read the commit made of a durable layer's tree, in a
-                // rule's body or for a retraction, met a block that is on
-                // no store this replica reaches. The tree is held as one
-                // that does not
+                // A read the commit made of a durable layer's tree in a
+                // rule's body met a block that is on no store this
+                // replica reaches. The tree is held as one that does not
                 // read through, the stack reads the layers again without
                 // the claims naming it, and the commit is refused as one
                 // whose layers moved under it: run again, it reads the
                 // layer at the next claim that reads and lands. Nothing
-                // was written. Any other failure is the commit's own.
-                let retracting = matches!(
-                    &error,
-                    CommitError::Induction(reason) if reason.contains(RETRACTS)
-                );
+                // was written. A retraction that cannot read the tree it
+                // retracts from is not that: run again without the tree,
+                // it would take nothing out, so it fails as it is, every
+                // time, and the tree is not held as anything. Any other
+                // failure is the commit's own.
                 let blamed = match &pinned {
-                    Some((state, read)) if !retracting => {
+                    Some((state, read))
+                        if !matches!(error, CommitError::RetractionUnread { .. }) =>
+                    {
                         state.blame(read, &error, erased(env)).await
                     }
                     _ => None,
                 };
                 if let Some((state, _)) = &pinned
-                    && (retracting || blamed.is_some())
+                    && let Some(tree) = &blamed
                 {
-                    if let Some(tree) = &blamed {
-                        state.fault(
-                            tree,
-                            Unread {
-                                reason: error.to_string(),
-                                later: true,
-                            },
-                        );
-                    }
+                    state.fault(
+                        tree,
+                        Unread {
+                            reason: error.to_string(),
+                            later: true,
+                        },
+                    );
                     state
                         .repin(base.as_ref().map(|head| &head.tree), erased(env))
                         .await?;
@@ -1872,11 +1871,6 @@ where
     Ok(staged)
 }
 
-/// What the failure of a retraction says when the tree it retracts
-/// from does not read through ([`mint_durable`]): the commit that meets
-/// it is refused as one whose layers moved under it.
-const RETRACTS: &str = "could not read the tree it retracts from";
-
 /// Mint `share`, the writes of one link into the durable layer
 /// `durable`, as the layer's next tree, on the tree `earlier`, an
 /// earlier link of the chain, left it at, or on what the claims of its
@@ -1897,6 +1891,16 @@ const RETRACTS: &str = "could not read the tree it retracts from";
 /// one that does not read through as well. A read this replica's own
 /// storage failed to answer, or answered with bytes that are not the
 /// block, fails.
+///
+/// A share that retracts is never made again beside a tree: one that
+/// cannot read through the tree it builds on fails with
+/// [`CommitError::RetractionUnread`], and the tree is not held as one
+/// that does not read through, so every run of the commit meets the
+/// same read and fails the same way. A tree built beside another holds
+/// no retraction of what that one holds. For the same reason a
+/// retraction of a fact the tree it builds on does not hold, minted
+/// beside a claim it cannot read through, fails when that claim may
+/// hold the fact ([`retracts_beside`]).
 #[allow(clippy::too_many_arguments)]
 async fn mint_durable<Env>(
     state: &Durables,
@@ -2002,6 +2006,29 @@ where
         None => durable.revision.clone(),
     };
     let lineage = apart.as_ref().unwrap_or(&durable.lineage);
+    let retracts = share
+        .iter()
+        .any(|(_, _, change)| matches!(change, Change::Retract(_)));
+    if retracts {
+        let left: Vec<&Pointed> = beside
+            .iter()
+            .chain(
+                unread
+                    .iter()
+                    .map(|(claim, _)| claim)
+                    .filter(|claim| state.faulted(&claim.tree).is_some()),
+            )
+            .collect();
+        Box::pin(retracts_beside(
+            state,
+            &layer,
+            share,
+            base.as_ref(),
+            &left,
+            erased(env),
+        ))
+        .await?;
+    }
     let minting = async {
         let view = durable.view_at(base.as_ref());
         let settled = Box::pin(succession::settle(
@@ -2049,24 +2076,14 @@ where
                 // builds on, and a tree built beside that one holds no
                 // retraction of it: landed there, the retraction would
                 // be dropped and the fact back at the next merge. The
-                // tree, and every claim it was merged from, is held as
-                // not reading through, and the commit is refused as one
-                // whose layers moved under it ([`RETRACTS`]): run again,
-                // it reads the layer without them.
-                Err(why)
-                    if share
-                        .iter()
-                        .any(|(_, _, change)| matches!(change, Change::Retract(_))) =>
-                {
-                    state.fault(&base.tree, why.clone());
-                    for claim in &retract {
-                        state.fault(&claim.tree, why.clone());
-                    }
-                    Err(CommitError::Induction(format!(
-                        "a retraction in {layer} {RETRACTS}: {}",
-                        why.reason
-                    )))
-                }
+                // commit fails, and the tree is held as nothing, so a
+                // commit run again meets the same read and fails alike
+                // until the block reads.
+                Err(why) if retracts => Err(CommitError::RetractionUnread {
+                    layer: layer.clone(),
+                    tree: base.tree.clone(),
+                    reason: why.reason,
+                }),
                 Err(why) => {
                     // The tree the write builds on, and every claim it
                     // was merged from: which of them holds the block
@@ -2111,6 +2128,78 @@ where
         apart,
         left: Left::Written { beside, unread },
     })))
+}
+
+/// Refuse `share`, a write into `layer` that retracts, when one of its
+/// retractions takes out a fact that `base`, the revision the write
+/// builds on, does not hold, and one of `left`, the claims the write is
+/// minted beside, may hold it: a tree built beside another holds no
+/// retraction of what that one holds, so landed there the retraction
+/// would take nothing out, and the fact would be back at the next merge.
+/// A claim may hold it when its tree holds it, or when the cell does not
+/// read in its tree for a block this replica does not hold and cannot
+/// fetch now; the refusal is [`CommitError::RetractionUnread`], naming
+/// the tree and what could not be read. A retraction of a fact `base`
+/// holds is made on `base` and merged with the claims beside as any
+/// other write. A read this replica's own storage failed to answer, or
+/// answered with bytes that are not the block, fails.
+///
+/// `left` holds the claims a write cannot read through: one whose tree
+/// is held as not reading through, and one a merge could not read
+/// through. A claim whose revision this replica never read is not among
+/// them: the layer never stood at what it holds.
+async fn retracts_beside(
+    state: &Durables,
+    layer: &Entity,
+    share: &Changes,
+    base: Option<&Revision>,
+    left: &[&Pointed],
+    store: &dyn TreeEnv,
+) -> Result<(), CommitError> {
+    if left.is_empty() {
+        return Ok(());
+    }
+    let archive = state.archive();
+    let local = Local(store);
+    for (of, the, change) in share.iter() {
+        let Change::Retract(value) = change else {
+            continue;
+        };
+        if let Some(base) = base {
+            match cell(&archive, &base.tree, the, of, store).await {
+                Ok(held) if held.iter().any(|(held, _)| held == value) => continue,
+                Ok(_) => {}
+                // The mint meets the same read, and judges it.
+                Err(_) => continue,
+            }
+        }
+        for claim in left {
+            let reason = match cell(&archive, &claim.tree, the, of, store).await {
+                Ok(held) if held.iter().any(|(held, _)| held == value) => format!(
+                    "the tree holds {the} of {of}, and does not read through: {}",
+                    state
+                        .faulted(&claim.tree)
+                        .map(|why| why.reason)
+                        .unwrap_or_else(|| "a merge could not read it".into())
+                ),
+                Ok(_) => continue,
+                Err(error) => {
+                    let locally = async { Ok(cell(&archive, &claim.tree, the, of, &local).await?) };
+                    match judge(error.into(), locally).await? {
+                        Ok(held) if held.iter().all(|(held, _)| held != value) => continue,
+                        Ok(_) => format!("the tree holds {the} of {of}, and does not read through"),
+                        Err(why) => why.reason,
+                    }
+                }
+            };
+            return Err(CommitError::RetractionUnread {
+                layer: layer.clone(),
+                tree: claim.tree.clone(),
+                reason,
+            });
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

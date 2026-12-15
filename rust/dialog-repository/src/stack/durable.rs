@@ -62,10 +62,16 @@
 //! that query with the range's error, and the claim stands.
 //!
 //! A write that cannot read through the tree it builds on lands beside
-//! the claims naming that tree when it asserts, and is refused the same
-//! way, writing nothing, when it retracts: a tree built beside another
-//! holds no retraction of what that one holds, so the retraction would
-//! be dropped and the fact back at the next merge.
+//! the claims naming that tree when it asserts. When it retracts, it
+//! fails with `CommitError::RetractionUnread`, naming the block, and
+//! writes nothing: a tree built beside another holds no retraction of
+//! what that one holds, so the retraction would take nothing out and the
+//! fact would be back at the next merge. The tree is not held as one
+//! that does not read through, so every run of the commit meets the same
+//! read and fails alike until the block reads; it is not the signal to
+//! run the commit again. A retraction of a fact the tree it builds on
+//! does not hold, minted beside a claim it cannot read through that may
+//! hold the fact, fails the same way.
 //!
 //! What is not a claim this replica cannot read is its own storage
 //! failing: a read the local archive could not answer, or bytes it holds
@@ -1796,7 +1802,7 @@ pub(crate) struct Merged {
 }
 
 /// The full causal context of `revision`, read through `store`.
-async fn context_of(
+pub(crate) async fn context_of(
     revision: &Revision,
     contexts: &ContextCache,
     subject: &Subject,
@@ -1832,12 +1838,17 @@ async fn context_of(
 /// it, and it waits for a replica that reads it, which may be this one
 /// later. What tells a claim this replica cannot read from a read its own
 /// storage failed is the same as for a claim's revision ([`judge`]).
+///
+/// `ours` is read by the same test: when the merge cannot read through
+/// it (its tree may be a peer's, or built on one), it is no side of the
+/// merge either, and is among the claims answered as unread. A sync
+/// never fails for a block missing from a tree a peer wrote.
 pub(crate) async fn merge_claims<Env: MintEnv + TreeEnv>(
     durables: &Durables,
     layer: &Entity,
     claims: &[Pointed],
     unread: &[Pointed],
-    ours: Option<&Revision>,
+    mut ours: Option<&Revision>,
     env: &Env,
 ) -> Result<Merged, CommitError> {
     let archive = durables.archive();
@@ -1972,7 +1983,22 @@ pub(crate) async fn merge_claims<Env: MintEnv + TreeEnv>(
         let merging = merge_sides(durables, &lineage, taking, ours, &contexts, env);
         match Box::pin(merging).await? {
             Ok(merged) => break (merged, lineage),
-            Err(at) => skipped.push(at),
+            // The revision the layer stood at before the pull does not
+            // read through: it is set aside as an unread claim is, and
+            // the merge is made again without it, on a line named for
+            // it too. What it holds is not dropped: no claim the merge
+            // reads holds it any more, so a claim this replica cannot
+            // read retired it, and that claim, which descends from it,
+            // stands beside the merge.
+            Err((usize::MAX, why)) => {
+                if let Some(claim) = ours.take().and_then(|ours| Pointed::naming(layer, ours))
+                    && !unread.contains(&claim)
+                {
+                    unread.push(claim.clone());
+                    found.push((claim, why));
+                }
+            }
+            Err((at, _)) => skipped.push(at),
         }
     };
     let beside = claimed(&|at| skipped.contains(&at));
@@ -1989,9 +2015,11 @@ pub(crate) async fn merge_claims<Env: MintEnv + TreeEnv>(
 
 /// Merge `sides`, revisions of one durable layer each with the index its
 /// caller knows it by, into one revision, minting on `lineage`. `Err` of
-/// a side's index when the merge cannot read through that side's tree:
-/// nothing the merge minted is named by anything, and the caller merges
-/// again without it.
+/// a side's index, and why, when the merge cannot read through that
+/// side's tree: the side whose tree names the block that did not read,
+/// whether it is the side being merged in or one merged in before it
+/// (`usize::MAX` for `ours`). Nothing the merge minted is named by
+/// anything, and the caller merges again without it.
 async fn merge_sides<Env: MintEnv + TreeEnv>(
     durables: &Durables,
     lineage: &Entity,
@@ -1999,7 +2027,7 @@ async fn merge_sides<Env: MintEnv + TreeEnv>(
     ours: Option<&Revision>,
     contexts: &ContextCache,
     env: &Env,
-) -> Result<Result<Revision, usize>, CommitError> {
+) -> Result<Result<Revision, (usize, Unread)>, CommitError> {
     let store = erased(env);
     let local = Local(store);
     let subject = durables.subject.clone();
@@ -2021,8 +2049,14 @@ async fn merge_sides<Env: MintEnv + TreeEnv>(
             .iter()
             .any(|(_, (_, context))| context.observes(&ours.version()))
     {
-        let context = context_of(ours, contexts, &subject, store).await?;
-        kept.push((usize::MAX, (ours.clone(), context)));
+        let context = match context_of(ours, contexts, &subject, store).await {
+            Ok(context) => Ok(context),
+            Err(error) => judge(error, context_of(ours, contexts, &subject, &local)).await?,
+        };
+        match context {
+            Ok(context) => kept.push((usize::MAX, (ours.clone(), context))),
+            Err(why) => return Ok(Err((usize::MAX, why))),
+        }
     }
     // The side the merges build on: the one holding this replica's own
     // latest revision of the layer, the side whose context holds the
@@ -2062,6 +2096,8 @@ async fn merge_sides<Env: MintEnv + TreeEnv>(
         }
     }
     let (base, mut acc) = kept.remove(first);
+    // The sides merged into `acc` so far, each with its tree.
+    let mut taken: Vec<(usize, TreeReference)> = vec![(base, acc.0.tree.clone())];
     for (at, next) in kept {
         let stood = next.0.tree.clone();
         let merging = merge_two(
@@ -2079,31 +2115,26 @@ async fn merge_sides<Env: MintEnv + TreeEnv>(
                 let locally = merge_two(durables, lineage, acc, next, contexts, &local, env);
                 match judge(error, Box::pin(locally)).await? {
                     Ok(side) => side,
-                    // The merge of the revision the layer stood at
-                    // before the pull into a side whose tree names the
-                    // block that did not read: that side is the one
-                    // that does not read through, and the merge is made
-                    // again without it.
-                    Err(unread)
-                        if at == usize::MAX
-                            && base != usize::MAX
-                            && !durables.names(&stood, &unread.reason, store).await =>
-                    {
-                        return Ok(Err(base));
+                    // The side that does not read through is the one
+                    // whose tree names the block that did not read: the
+                    // side merged in now, or one merged in before it.
+                    // When no tree names it, the side merged in now.
+                    Err(unread) => {
+                        let mut blamed = at;
+                        if !durables.names(&stood, &unread.reason, store).await {
+                            for (side, tree) in &taken {
+                                if durables.names(tree, &unread.reason, store).await {
+                                    blamed = *side;
+                                    break;
+                                }
+                            }
+                        }
+                        return Ok(Err((blamed, unread)));
                     }
-                    // The revision the layer stood at before the pull is
-                    // this replica's own: a merge that cannot read through
-                    // it fails rather than drop what it holds.
-                    Err(unread) if at == usize::MAX => {
-                        return Err(CommitError::Induction(format!(
-                            "the revision the layer stood at does not read: {}",
-                            unread.reason
-                        )));
-                    }
-                    Err(_) => return Ok(Err(at)),
                 }
             }
         };
+        taken.push((at, stood));
     }
     Ok(Ok(acc.0))
 }
