@@ -83,3 +83,20 @@ extend_within, retract_within}`. Crate-internal functions that gained a `descent
 - Deciding inline versus heap lazily at first poll (a read's poll depth is not fixed).
 - Creating the descent lazily below some depth (wide shallow bodies cannot hand over).
 - Polling on scoped threads (not on wasm).
+
+## Perf cost accepted (2026-12-15)
+
+The bounded cost rounds left two rows over the 1% instruction tolerance at fb90067ba (base 042b7cb2b):
+- rule-point +1.0026% (28247133 -> 28530347);
+- rule-recursive +1.0031% (431096261 -> 435420550).
+
+Every allocation row was inside tolerance. The cost is about two uncontended `std::sync::Mutex` round trips
+per poll of a nested read, where the unsafe scheduler used a thread-local `RefCell`. Three attempts were
+measured and reverted: an atomic feeding mark (cannot be exact), folding the pop into the next lock (worse,
++1.19%), and reserving the reads buffer (worse, +1.013%).
+
+Asked to accept it, the maintainer answered, verbatim: "Accept". How the Perf gate is passed (re-recording
+the baseline, or the gate-change-approved label) is still the maintainer's to say.
+
+The independent review of cbd2390a5..fb90067ba was READY. Its probes are committed as 2441f0b33. Filed: #1047
+(a deep chain's first read grows faster than the square of its depth).

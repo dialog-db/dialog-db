@@ -103,3 +103,23 @@ Their words, verbatim:
 Supervisor's reading, to confirm: `0.1` and `16777217` into `float32` are accepted and stored as the
 nearest `float32` (`16777217` reads back `16777216`). A literal past a float type's range is refused at the
 check with `Error::Refused`. `2.5` into an integer or natural stays refused.
+
+## Division (answered 2026-12-15)
+
+The case asked: `?x` an `any` holding 3, `(?r = (?x / 2.0))`, gave 1.5 and after fix round 1 gave 1.0.
+The supervisor recommended computing in the type of the field the result flows into.
+
+The maintainer, verbatim: "If I understand correctly you're saying R should be inferred as float ? I tihnk
+it probably should be inferred as float even if it's / 2 no ?"
+
+Supervisor's reading, to confirm:
+- `/` (`math/quotient` in notation) is always a float operation, whatever its operands' types. `(?x / 2)`
+  with `?x` 3 is 1.5.
+- Its result is a float, so it can't flow into an integer or natural field (the ruling "wider type can't
+  flow into narrower one"): that is `Error::Mistyped` at the check.
+- Integer division is written `math/floor` (or `math/round`, `math/truncate`) of the quotient. Those
+  already yield an integer.
+- The float's size is inferred like any other float: `float32` where it flows into a `float32` field,
+  otherwise `float`.
+- This is a notation typing rule. The engine's `math/quotient` keeps its Rust API.
+- Division by zero is unchanged: it concludes nothing (#1042).

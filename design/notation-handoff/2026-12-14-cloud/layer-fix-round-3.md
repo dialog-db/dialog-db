@@ -144,3 +144,17 @@ Reviewer probes are on branch `wip/m1-review-probes` under `review-probes/`. App
 `rvH_apart_probes_2.rs` to `stack/separate_stores_tests.rs`, and `rvH_cost2.rs`, `rvH_shared_probes.rs`,
 `rvH_blind.rs` to `stack/merge_history_tests.rs`. Run with
 `RVH_PUSH=1 RVH_FIRST=62079 RVH_SEEDS=1 RVH_STEPS=80 RVH_DIAG=1 ... rvh_wide -- --nocapture`.
+
+## A layer tree that cannot be uploaded whole (asked 2026-12-15, clarification pending)
+
+The case asked: a replica holds a peer's claim pointing a layer at a tree this replica never fetched, and
+pushes to a remote. Option (A), built in round 4 as `PushError::Uncarried`, refuses the whole push to that
+remote. Option (B) publishes the head without that tree and reports the claim as not carried. The
+supervisor recommended (B).
+
+The maintainer, verbatim: "I think pull should probably fail there until we are able to fetch layers to be
+reconciled. If we never read form layer we don't even need to pull those blocks to begin wiith"
+
+Open: whether "pull should fail" means the whole pull, or only the reconciliation of that layer. The
+supervisor asked, because a whole pull failing on a claim to a tree no store holds would stop the replica
+receiving anything from that remote ("data never breaks a working system").
