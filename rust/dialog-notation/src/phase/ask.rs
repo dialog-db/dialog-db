@@ -52,11 +52,21 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
     let mut operand = tree.operand().cloned().unwrap_or_default();
     // Arithmetic whose operands are no one kind of number is refused at
     // the formula, as in a rule (`super::resolve::resolve`).
-    if let Some((formula, error)) = super::view::arithmetic_misfit(&operand.items, relations) {
+    if let Some((formula, error)) = super::view::arithmetic_misfit(&operand.items, &[], relations) {
         let at = operand
             .items
             .iter()
             .position(|item| *item == formula)
+            .map(|at| vec![Segment::Item(at)])
+            .unwrap_or_default();
+        return Err((at, error));
+    }
+    if let Some((tie, error)) = super::resolve::tied_across_number_types(&operand.items, relations)
+    {
+        let at = operand
+            .items
+            .iter()
+            .position(|item| *item == tie)
             .map(|at| vec![Segment::Item(at)])
             .unwrap_or_default();
         return Err((at, error));

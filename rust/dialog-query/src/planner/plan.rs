@@ -449,6 +449,15 @@ pub(crate) fn apply_types(premise: Premise, types: &TypeEnv) -> Premise {
         Premise::Assert(proposition) => {
             Premise::Assert(apply_types_to_proposition(proposition, types))
         }
+        // An equality under `unless` compares its variables as they are
+        // typed where it holds ([`Equality::typed`]), so it fails of
+        // exactly the rows the same equality outside `unless` keeps.
+        Premise::Unless(Negation(Proposition::Constraint(Constraint::Equality(equality)))) => {
+            Premise::Unless(Negation(Proposition::Constraint(read_literals(
+                Constraint::Equality(equality.typed(types)),
+                types,
+            ))))
+        }
         Premise::Unless(Negation(Proposition::Constraint(constraint))) => Premise::Unless(
             Negation(Proposition::Constraint(read_literals(constraint, types))),
         ),

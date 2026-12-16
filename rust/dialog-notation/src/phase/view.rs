@@ -500,7 +500,7 @@ pub(crate) fn commands(
         .unwrap_or_default();
     // Arithmetic whose operands are no one kind of number is refused at
     // the formula, before what it makes is checked where it is sent.
-    if let Some((formula, error)) = arithmetic_misfit(premises, relations) {
+    if let Some((formula, error)) = arithmetic_misfit(premises, &[], relations) {
         let at = premises
             .iter()
             .position(|premise| *premise == formula)
@@ -863,161 +863,361 @@ fn computed(
     Some(result.into())
 }
 
-/// The refusal of an arithmetic formula among `premises` whose operands
-/// are no one kind of number, as the check reads them: two operands read
+/// The arithmetic infix `tree` applies, `(+ ?x : 1)`, as the engine's
+/// formula it is compiled to, its operand with no parameter name and the
+/// name of the cell of the other ([`crate::compile`]): `None` for any
+/// other tree.
+fn infix(tree: &Syntax) -> Option<(&'static str, &'static str, &Syntax, &Syntax)> {
+    let (formula, second) = match tree.applies()? {
+        "+" => ("math/sum", "with"),
+        "-" => ("math/difference", "subtract"),
+        "*" => ("math/product", "times"),
+        "/" => ("math/quotient", "by"),
+        _ => return None,
+    };
+    let operand = tree.operand()?;
+    match (operand.items.as_slice(), operand.terms.get("")) {
+        ([of], Some(by)) if operand.terms.len() == 1 => Some((formula, second, of, by)),
+        _ => None,
+    }
+}
+
+/// Whether `name` is arithmetic: Dialog-DB's formulas of numbers.
+fn is_arithmetic(name: &str) -> bool {
+    matches!(
+        name,
+        "math/sum"
+            | "math/difference"
+            | "math/product"
+            | "math/modulo"
+            | "math/quotient"
+            | "math/floor"
+            | "math/round"
+            | "math/truncate"
+    )
+}
+
+/// Each arithmetic application `tree` holds, by the engine's name,
+/// `({:of ?x :with 1} math/sum ?r)`, or infix, `(?r = (+ ?x : 1))`, each
+/// as the engine's formula the compile makes of it
+/// ([`crate::compile`]), into `into`: infix inside an `=` or a `!=` of a
+/// term makes the term, and any other infix, inside another or in a
+/// comparison, makes a variable of its own, named by `made`. What a `!=`
+/// sets arithmetic against is what must not be made, so it goes into
+/// `negated`, as does arithmetic `unless` holds.
+fn applications(
+    tree: &Syntax,
+    negated: bool,
+    made: &mut usize,
+    into: &mut Vec<Syntax>,
+    negations: &mut Vec<Syntax>,
+) {
+    fn spelled(name: &str, second: &str, of: Syntax, by: Syntax, is: Syntax) -> Syntax {
+        Syntax::Application(
+            Box::new(Syntax::Map(vec![
+                (Syntax::Reference("of".into()), of),
+                (Syntax::Reference(second.into()), by),
+            ])),
+            Parameters {
+                items: vec![Syntax::Reference(name.into()), is],
+                terms: Default::default(),
+            },
+        )
+    }
+    // The term an infix application stands for: what it is set equal to,
+    // or a variable of its own.
+    fn lifted(
+        tree: &Syntax,
+        is: Option<&Syntax>,
+        negated: bool,
+        made: &mut usize,
+        into: &mut Vec<Syntax>,
+        negations: &mut Vec<Syntax>,
+    ) -> Syntax {
+        let Some((name, second, of, by)) = infix(tree) else {
+            walk(tree, negated, made, into, negations);
+            return tree.clone();
+        };
+        let of = lifted(of, None, negated, made, into, negations);
+        let by = lifted(by, None, negated, made, into, negations);
+        let is = is.cloned().unwrap_or_else(|| {
+            *made += 1;
+            Syntax::Variable(format!("({} …)#{made}", tree.applies().unwrap_or_default()))
+        });
+        let formula = spelled(name, second, of, by, is.clone());
+        match negated {
+            true => negations.push(formula),
+            false => into.push(formula),
+        }
+        is
+    }
+    fn walk(
+        tree: &Syntax,
+        negated: bool,
+        made: &mut usize,
+        into: &mut Vec<Syntax>,
+        negations: &mut Vec<Syntax>,
+    ) {
+        if tree.applies() == Some("unless") {
+            for item in tree
+                .operand()
+                .map(|operand| &operand.items[..])
+                .unwrap_or_default()
+            {
+                walk(item, true, made, into, negations);
+            }
+            return;
+        }
+        if let Some((input, name, output)) = formula_parts(tree) {
+            match name {
+                "=" | "!=" => {
+                    let negated = negated || name == "!=";
+                    match (infix(input), infix(output)) {
+                        (None, Some(_)) => {
+                            lifted(output, Some(input), negated, made, into, negations);
+                            walk(input, negated, made, into, negations);
+                            return;
+                        }
+                        (Some(_), None) => {
+                            lifted(input, Some(output), negated, made, into, negations);
+                            walk(output, negated, made, into, negations);
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+                name if is_arithmetic(name) => match negated {
+                    true => negations.push(tree.clone()),
+                    false => into.push(tree.clone()),
+                },
+                _ => {}
+            }
+        }
+        if infix(tree).is_some() {
+            lifted(tree, None, negated, made, into, negations);
+            return;
+        }
+        match tree {
+            Syntax::Application(operator, operand) => {
+                walk(operator, negated, made, into, negations);
+                for item in &operand.items {
+                    walk(item, negated, made, into, negations);
+                }
+                for term in operand.terms.values() {
+                    walk(term, negated, made, into, negations);
+                }
+            }
+            Syntax::Map(entries) => {
+                for (key, value) in entries {
+                    walk(key, negated, made, into, negations);
+                    walk(value, negated, made, into, negations);
+                }
+            }
+            Syntax::Tuple(items) => {
+                for item in items {
+                    walk(item, negated, made, into, negations);
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(tree, negated, made, into, negations);
+}
+
+/// Arithmetic spelled as the engine's formula it is compiled to, and the
+/// premise it was written in ([`spelled_arithmetic`]).
+type Spelled<'a> = (Syntax, &'a Syntax);
+
+/// `premises` with each arithmetic application written infix among those
+/// that must hold, `(?r = (+ ?x : 1))`, spelled beside them as the engine's
+/// formula it is compiled to, `({:of ?x :with 1} math/sum ?r)`, and the
+/// arithmetic each holds that must not hold, under `unless` or set
+/// against by a `!=`: what types a variable and what is checked of
+/// arithmetic, at check as at the compile, whichever way it is written
+/// ([`bound_types`], [`arithmetic_misfit`]). Each premise is given with
+/// the premise it was written in.
+fn spelled_arithmetic(premises: &[Syntax]) -> (Vec<Spelled<'_>>, Vec<Spelled<'_>>) {
+    let mut made = 0;
+    let (mut holds, mut fails) = (Vec::new(), Vec::new());
+    for premise in premises {
+        let (mut into, mut negations) = (Vec::new(), Vec::new());
+        applications(premise, false, &mut made, &mut into, &mut negations);
+        holds.extend(into.into_iter().map(|formula| (formula, premise)));
+        fails.extend(negations.into_iter().map(|formula| (formula, premise)));
+    }
+    (holds, fails)
+}
+
+/// The refusal of arithmetic among `premises`, and among `unless`, what
+/// must not hold beside them, whose operands are no one kind of number,
+/// as the check reads them: two operands read
 /// from claims of two kinds, `?n + ?i` with `?n` a natural and `?i` an
 /// integer, or a number written out that the operands' kind cannot hold
 /// exactly, `?n + 1.5` or `?n + -1`, written in the formula or reaching
-/// it through a variable, `(?k = 1.5) (?n + ?k)`. The engine adapts a number written
+/// it through a variable, `(?k = 1.5) (?n + ?k)`, and an operand that
+/// holds no number. The engine adapts a number written
 /// out to the kind of the others where it is that kind exactly, `?n +
 /// 1.0` adding 1 (the maintainer, 2026-12-14: "We share one number band
 /// but if two type annotations disagree that should be a compile
-/// error"), and refuses the rest itself, as a conflict of its own types
-/// an author never wrote; the check refuses them first,
-/// [`Error::Mistyped`], naming the types the author wrote. The formula
-/// refused, as written, beside the refusal.
+/// error"); the check refuses the rest, [`Error::Mistyped`], naming the
+/// types the author wrote. Arithmetic is checked alike whichever way it
+/// is written, by the engine's name or infix, and wherever: where it must
+/// hold, under `unless`, and set against by a `!=`
+/// ([`spelled_arithmetic`]), so `unless` refuses what the read outside
+/// it refuses. The premise the arithmetic was written in, as written,
+/// beside the refusal.
 pub(crate) fn arithmetic_misfit(
     premises: &[Syntax],
+    unless: &[Syntax],
     relations: &Relations,
 ) -> Option<(Syntax, Error)> {
-    let types = bound_types(premises, relations);
-    for premise in premises {
-        let Some((input, name, _)) = formula_parts(premise) else {
-            continue;
-        };
-        let refused = |variable: String, declared: &str, bound: String| {
-            Some((
-                premise.clone(),
-                Error::Mistyped(Box::new(crate::Mistyped {
-                    write: premise.to_string(),
-                    variable,
-                    declared: declared.to_string(),
-                    bound,
-                })),
-            ))
-        };
-        if !matches!(
-            name,
-            "math/sum"
-                | "math/difference"
-                | "math/product"
-                | "math/modulo"
-                | "math/quotient"
-                | "math/floor"
-                | "math/round"
-                | "math/truncate"
-        ) {
-            continue;
+    let (holds, mut fails) = spelled_arithmetic(premises);
+    let (also, more) = spelled_arithmetic(unless);
+    fails.extend(also.into_iter().chain(more));
+    let mut known: Vec<Syntax> = premises
+        .iter()
+        .filter(|premise| premise.applies() != Some("unless"))
+        .cloned()
+        .collect();
+    known.extend(holds.iter().map(|(formula, _)| formula.clone()));
+    let types = bound_types(&known, relations);
+    let entities = entities(&known);
+    for (premise, written) in holds.iter().chain(&fails) {
+        if let Some(error) = misfit(premise, written, &known, &types, &entities) {
+            return Some(((*written).clone(), error));
         }
-        // An operand that holds no number is refused, whatever kind of
-        // number the formula reads its operands as: one written out that
-        // is no number, `"a"`, a list or a record, one `=` binds to such a
-        // value, `(?t = "a")`, one read as a type that holds no number,
-        // text or an entity, and one that is a fact's subject or the name
-        // of the layer a fact is read on, an entity. A quotient reads its
-        // operands as floats ([`crate::compile`]), so nothing else
-        // refuses its operand; the engine refuses one of any other
-        // arithmetic only where a claim types it. An operand read as a
-        // number of any kind, or as `any`, is no misfit.
-        let declared = if name == "math/quotient" {
-            "float"
-        } else {
-            "number"
+    }
+    None
+}
+
+/// The refusal of the arithmetic `premise`, the engine's formula, written
+/// in `written`, as [`arithmetic_misfit`] says, `premises` and `types`
+/// what must hold and the types it gives, `entities` the variables that
+/// hold an entity.
+fn misfit(
+    premise: &Syntax,
+    written: &Syntax,
+    premises: &[Syntax],
+    types: &BTreeMap<String, Bound>,
+    entities: &BTreeSet<&str>,
+) -> Option<Error> {
+    let (input, name, _) = formula_parts(premise)?;
+    if !is_arithmetic(name) {
+        return None;
+    }
+    let refused = |variable: String, declared: &str, bound: String| {
+        Some(Error::Mistyped(Box::new(crate::Mistyped {
+            write: written.to_string(),
+            variable,
+            declared: declared.to_string(),
+            bound,
+        })))
+    };
+    // An operand that holds no number is refused, whatever kind of
+    // number the formula reads its operands as: one written out that
+    // is no number, `"a"`, a list or a record, one `=` binds to such a
+    // value, `(?t = "a")`, one read as a type that holds no number,
+    // text or an entity, and one that is a fact's subject or the name
+    // of the layer a fact is read on, an entity. A quotient reads its
+    // operands as floats ([`crate::compile`]), so nothing else
+    // refuses its operand; the engine refuses one of any other
+    // arithmetic only where a claim types it. An operand read as a
+    // number of any kind, or as `any`, is no misfit.
+    let declared = if name == "math/quotient" {
+        "float"
+    } else {
+        "number"
+    };
+    for (_, operand) in operands(input) {
+        let (said, bound) = match operand {
+            Syntax::Variable(variable) => {
+                let bound = match types.get(variable) {
+                    _ if entities.contains(variable.as_str()) => Some("entity".to_string()),
+                    Some(Bound::Typed(Type::Any) | Bound::Number | Bound::Float) | None => None,
+                    Some(Bound::Typed(kind)) => {
+                        number(kind).is_none().then(|| kind.form().to_string())
+                    }
+                    Some(Bound::All(kinds)) => kinds
+                        .iter()
+                        .find(|kind| number(kind).is_none())
+                        .map(|kind| kind.form().to_string()),
+                    Some(Bound::Written(Syntax::Constant(value))) if numeric(value) => None,
+                    Some(written @ (Bound::Written(_) | Bound::Set)) => Some(written.said()),
+                };
+                (format!("?{variable}"), bound)
+            }
+            Syntax::Constant(value) if numeric(value) => continue,
+            Syntax::Constant(_) | Syntax::Tuple(_) | Syntax::Map(_) => (
+                operand.to_string(),
+                Some(Bound::Written(operand.clone()).said()),
+            ),
+            _ => continue,
         };
-        let entities = entities(premises);
-        for (_, operand) in operands(input) {
-            let (said, bound) = match operand {
-                Syntax::Variable(variable) => {
-                    let bound = match types.get(variable) {
-                        _ if entities.contains(variable.as_str()) => Some("entity".to_string()),
-                        Some(Bound::Typed(Type::Any) | Bound::Number | Bound::Float) | None => None,
-                        Some(Bound::Typed(kind)) => {
-                            number(kind).is_none().then(|| kind.form().to_string())
-                        }
-                        Some(Bound::All(kinds)) => kinds
-                            .iter()
-                            .find(|kind| number(kind).is_none())
-                            .map(|kind| kind.form().to_string()),
-                        Some(Bound::Written(Syntax::Constant(value))) if numeric(value) => None,
-                        Some(written @ (Bound::Written(_) | Bound::Set)) => Some(written.said()),
-                    };
-                    (format!("?{variable}"), bound)
+        if let Some(bound) = bound {
+            return refused(said, declared, bound);
+        }
+    }
+    if !matches!(
+        name,
+        "math/sum" | "math/difference" | "math/product" | "math/modulo"
+    ) {
+        return None;
+    }
+    let mut kind: Option<(String, &str)> = None;
+    for (_, operand) in operands(input) {
+        let Syntax::Variable(variable) = operand else {
+            continue;
+        };
+        let words: Vec<String> = match types.get(variable) {
+            // A float of no size declared is a float among them.
+            Some(Bound::Float) => vec!["float".to_string()],
+            Some(bound) => match number_words(bound) {
+                Some(words) => words.into_iter().map(str::to_string).collect(),
+                None => continue,
+            },
+            None => continue,
+        };
+        for word in words {
+            match kind {
+                Some((ref before, _)) if number_kind(before) != number_kind(&word) => {
+                    return refused(format!("?{variable}"), before, word);
                 }
-                Syntax::Constant(value) if numeric(value) => continue,
-                Syntax::Constant(_) | Syntax::Tuple(_) | Syntax::Map(_) => (
-                    operand.to_string(),
-                    Some(Bound::Written(operand.clone()).said()),
-                ),
-                _ => continue,
-            };
-            if let Some(bound) = bound {
-                return refused(said, declared, bound);
+                Some(_) => {}
+                None => kind = Some((word, variable)),
             }
         }
-        if !matches!(
-            name,
-            "math/sum" | "math/difference" | "math/product" | "math/modulo"
-        ) {
-            continue;
-        }
-        let mut kind: Option<(String, &str)> = None;
-        for (_, operand) in operands(input) {
-            let Syntax::Variable(variable) = operand else {
+    }
+    let (word, _) = kind?;
+    let kind = number_kind(&word);
+    for (_, operand) in operands(input) {
+        // A number written in the formula, or each one a variable
+        // bound to numbers written out alone reaches it through
+        // ([`written_into`]): the engine adapts either to the
+        // operands' kind alike.
+        let constants = match operand {
+            Syntax::Constant(_) => vec![operand],
+            Syntax::Variable(variable)
+                if matches!(
+                    types.get(variable),
+                    Some(Bound::Written(Syntax::Constant(_)))
+                ) =>
+            {
+                let mut constants = Vec::new();
+                written_into(variable, premises, &mut BTreeSet::new(), &mut constants);
+                constants
+            }
+            _ => continue,
+        };
+        for constant in constants {
+            let Syntax::Constant(value) = constant else {
                 continue;
             };
-            let words: Vec<String> = match types.get(variable) {
-                // A float of no size declared is a float among them.
-                Some(Bound::Float) => vec!["float".to_string()],
-                Some(bound) => match number_words(bound) {
-                    Some(words) => words.into_iter().map(str::to_string).collect(),
-                    None => continue,
-                },
-                None => continue,
-            };
-            for word in words {
-                match kind {
-                    Some((ref before, _)) if number_kind(before) != number_kind(&word) => {
-                        return refused(format!("?{variable}"), before, word);
-                    }
-                    Some(_) => {}
-                    None => kind = Some((word, variable)),
-                }
-            }
-        }
-        let Some((word, _)) = kind else {
-            continue;
-        };
-        let kind = number_kind(&word);
-        for (_, operand) in operands(input) {
-            // A number written in the formula, or each one a variable
-            // bound to numbers written out alone reaches it through
-            // ([`written_into`]): the engine adapts either to the
-            // operands' kind alike.
-            let constants = match operand {
-                Syntax::Constant(_) => vec![operand],
-                Syntax::Variable(variable)
-                    if matches!(
-                        types.get(variable),
-                        Some(Bound::Written(Syntax::Constant(_)))
-                    ) =>
-                {
-                    let mut constants = Vec::new();
-                    written_into(variable, premises, &mut BTreeSet::new(), &mut constants);
-                    constants
-                }
-                _ => continue,
-            };
-            for constant in constants {
-                let Syntax::Constant(value) = constant else {
-                    continue;
-                };
-                if numeric(value) && super::claim::as_number(kind, value).is_none() {
-                    return refused(
-                        operand.to_string(),
-                        kind,
-                        Bound::Written(constant.clone()).said(),
-                    );
-                }
+            if numeric(value) && super::claim::as_number(kind, value).is_none() {
+                return refused(
+                    operand.to_string(),
+                    kind,
+                    Bound::Written(constant.clone()).said(),
+                );
             }
         }
     }
@@ -1154,6 +1354,14 @@ pub(crate) fn compares_a_number(premises: &[Syntax]) -> bool {
 /// unbound.
 pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMap<String, Bound> {
     use std::collections::btree_map::Entry;
+    // Arithmetic written infix types what it makes as the engine's
+    // formula it is compiled to does.
+    let (spelled, _) = spelled_arithmetic(premises);
+    let premises: &[Syntax] = &premises
+        .iter()
+        .cloned()
+        .chain(spelled.into_iter().map(|(formula, _)| formula))
+        .collect::<Vec<_>>();
     // An election reads a value of the relation's own type: the read is
     // typed as the bare variable would be.
     let elected: Vec<Syntax> = premises.iter().map(unelected).collect();
@@ -1662,6 +1870,18 @@ fn number(kind: &Type) -> Option<&str> {
 /// type a view's premises read the variable it is filled with as: one is
 /// any, a number is one of a kind and size the field holds
 /// ([`super::claim::number_holds`]), or one says no less than the other.
+/// The one of `kinds`, the types a variable read by several claims holds
+/// a value of each of ([`super::resolve::held`]), that holds every other:
+/// what one type, a concept's member, says of it, so a write of it is
+/// checked as a write of the variable is ([`Bound::All`]). `None` where no
+/// one holds the rest.
+pub(crate) fn holding(kinds: &[Type]) -> Option<Type> {
+    kinds
+        .iter()
+        .find(|wide| kinds.iter().all(|kind| holds(wide, kind)))
+        .cloned()
+}
+
 fn holds(field: &Type, bound: &Type) -> bool {
     if let (Some(field), Some(bound)) = (number(field), number(bound)) {
         return super::claim::number_holds(field, bound);
