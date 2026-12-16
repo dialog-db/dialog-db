@@ -929,3 +929,17 @@ Supervisor's readings, to confirm:
 - A comparison `(?a < ?b)` already fits: subject, relation, value.
 - A nested expression in a value place, `(?r = (+ (+ ?x 0) ?y))`, does not fit: an expression is not a term. Under
   this direction it goes, with the hidden intermediate that made it unsupported under `unless`.
+
+**Aliases as prelude macros.** The maintainer: "I think aliases could still work e.g `([?x ?y] + ?z)` Could perhaps
+be written as `((+ ?x ?y) = ?z)` Which I'd imagine expands to `([?x ?y] + ?xy)` `(?xy = ?z)` And ideally those could
+actually be expressed and macros in prelude not something notation needs to support as special case".
+
+Supervisor's readings, to confirm:
+- The expansion needs a fresh variable (`?xy`) that cannot collide with the author's: macros as data need hygiene.
+- Under `unless` the fresh variable belongs to the negation, so `(unless ((+ ?x ?y) = ?z))` expands to two premises
+  negated together. Lifting the first out of `unless` is exact only for formulas that always give exactly one result.
+  The exact expansion, for every formula, is a helper rule laid for that one read: its head carries the variables
+  bound outside `unless`, its body is the expanded premises, and `unless` negates the helper's one premise. A division
+  by a whole zero then gives the helper no row, so `unless` holds, as it should. This is also how `unless` over
+  several premises could be a prelude macro rather than an engine feature.
+- Macros as data start after milestone 1 (decision 10), so none of this is milestone 1.
