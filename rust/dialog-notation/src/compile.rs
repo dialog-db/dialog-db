@@ -482,6 +482,18 @@ pub(crate) fn said(left_out: &crate::LeftOut, names: &BTreeMap<String, String>) 
             } => {
                 let concludes = concludes.to_string();
                 let relation = concludes.strip_prefix("on:").unwrap_or(&concludes);
+                // A relation of the notation's own that only the rules it
+                // lays for a select conclude: a rule stored on the branch
+                // concluding it, a peer's, is said as what it is to the
+                // author, a rule concluding this select's own report,
+                // never by the name the notation gave the report.
+                if dialog_query::notation::is_laid_only(relation) {
+                    return "a rule stored on this branch concludes this read's own report, \
+                            which only the rules the notation lays for the read conclude: it \
+                            was left out of this read and answers nothing, and \
+                            `dialog.rule/invalid` reports it"
+                        .to_string();
+                }
                 let relation = match relation.rsplit_once('/') {
                     Some((domain, "_position")) => format!("the positions of `{domain}`"),
                     Some((domain, "_symbol")) => format!("the names of `{domain}`"),

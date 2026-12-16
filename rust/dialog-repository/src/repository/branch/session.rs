@@ -2014,7 +2014,7 @@ impl<'a> QueryEnv<'a> {
 
             // Most reads meet the lines alone, and take their streams as
             // they are.
-            let streams: Vec<FactStream<'a>> =
+            let mut streams: Vec<FactStream<'a>> =
                 if sessions.is_empty() && staged.is_empty() && changes.is_empty() {
                     lines
                 } else {
@@ -2025,6 +2025,19 @@ impl<'a> QueryEnv<'a> {
                         .chain(changes)
                         .collect()
                 };
+            // A read naming no relation (its relation unbound, a prefix
+            // of one, a name or a range) answers no stored fact under a
+            // relation only the notation lays, as a read naming one does
+            // not: each row's relation is compared with the namespace,
+            // borrowed from the row, and the rare one under it is told.
+            if unnamed_may_reach_laid(&input) {
+                streams = streams
+                    .into_iter()
+                    .map(|rows| -> FactStream<'a> {
+                        Box::pin(rows.try_filter(|row| std::future::ready(!laid_row(row))))
+                    })
+                    .collect();
+            }
             if !A::NAMED {
                 return Ok(A::rows(merge_grouped(
                     streams,
@@ -2046,6 +2059,28 @@ impl<'a> QueryEnv<'a> {
             }))
         }
     }
+}
+
+/// Whether `input` names no relation, and may answer one only the
+/// notation lays: its relation unbound, or bound by a prefix that is the
+/// notation's namespace or a prefix of it.
+fn unnamed_may_reach_laid(input: &Selector<Constrained>) -> bool {
+    input.attribute().is_none()
+        && input.attribute_prefix().is_none_or(|prefix| {
+            prefix.starts_with(dialog_query::notation::NAMESPACE)
+                || dialog_query::notation::NAMESPACE.starts_with(prefix)
+        })
+}
+
+/// Whether `row` is a stored fact under a relation only the notation lays
+/// ([`is_laid_only`]): its relation's bytes, borrowed from the row, are
+/// compared with the namespace first, so a row under any other relation
+/// costs one comparison.
+fn laid_row(row: &FactView) -> bool {
+    row.the_bytes().is_ok_and(|the| {
+        the.starts_with(dialog_query::notation::NAMESPACE.as_bytes())
+            && std::str::from_utf8(&the).is_ok_and(is_laid_only)
+    })
 }
 
 /// A write `fact` pending at `edition`, read from `layer` when that is
@@ -2409,17 +2444,16 @@ impl<'a> QueryEnv<'a> {
     /// a staged layer, where a rule concluding a relation only the
     /// notation lays is no rule ([`stored`]): set aside, and reported.
     ///
-    /// A rule concluding nothing but such relations is none of any read's
-    /// but the notation's own, which lays its rules: it is left out and
-    /// reported (`dialog.rule/invalid`), and no read says it left it out.
-    /// One concluding a relation a read asks for beside one is reported
-    /// left out of that read, as any rule set aside is.
+    /// Such a rule is left out of every read that reaches it, and each
+    /// says so (`Entry::RuleSkipped`, `RuleError::Reserved`), a read of
+    /// the laid relation itself included: a read leaving out a rule that
+    /// concludes something it asks for says so, whatever else the rule
+    /// concludes.
     fn stored_body(&self, rule_entity: Entity, bytes: &[u8]) -> Option<Found> {
         match self.judged(&rule_entity, bytes) {
             Ok(Hydrated::Deductive(rule)) => match self.laid(&rule_entity, bytes, &rule) {
                 Laid::Not => Some(Ok(rule)),
-                Laid::Only(_) => None,
-                Laid::Beside(attribute) => {
+                Laid::Only(attribute) | Laid::Beside(attribute) => {
                     Some(Err((rule_entity, RuleError::Reserved { attribute })))
                 }
             },

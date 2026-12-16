@@ -280,14 +280,14 @@ async fn laid_fact_scenario<S: PeerSpace>(
     let report = concluding(REPORT)?;
     let hello = vec![("doc:1".parse::<Entity>()?, Value::String("hello".into()))];
     let (repo, branch) = seeded(session, peer, "main").await?;
-    let reserved = |result: &Result<_, crate::CommitError>| {
+    fn reserved<T>(result: &Result<T, crate::CommitError>) -> bool {
         matches!(
             result,
             Err(crate::CommitError::Fact(
                 dialog_corpus::DialogCorpusError::ReservedRelation(said)
             )) if said.contains(REPORT)
         )
-    };
+    }
 
     for into in ["primary", "session:"] {
         let before = branch.revision();
@@ -307,13 +307,7 @@ async fn laid_fact_scenario<S: PeerSpace>(
         .assert(forged()?.at(crate::session_layer()))
         .perform(session)
         .await;
-    assert!(
-        staged
-            .as_ref()
-            .err()
-            .is_some_and(|error| format!("{error:?}").contains(REPORT)),
-        "a stack's write is refused: {staged:?}"
-    );
+    assert!(reserved(&staged), "a stack's write is refused: {staged:?}");
     assert_eq!(report_rows(&branch, session, &report).await?, hello);
 
     for layer in ["session:", "memory:"] {
