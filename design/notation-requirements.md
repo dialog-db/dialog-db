@@ -199,6 +199,14 @@ concept queries btw as on something like"; asker-supplied parameters
 went with `query` (R8).
 State: not checked (the coordinator's brief C10 names tests to find).
 
+**R41. Number typing follows Roc (DECIDED, 2026-12-16).** A number's type comes from its use; uses that agree
+are accepted; uses that contradict, different declared number types and sized types included, are refused at the
+check with the conversion to use; a literal takes the type its use needs; conversion is explicit; nothing fails at
+run time (no row where Roc crashes); `/` gives a float from any number type for now. Source: "if type does not
+contradicts we use usage to infer if it contradicts we raise it at compile time asking user to use conversion", and
+"Your roc's analysis was right which is what I tried to articulate". Full text: `design/updates/journal.md`,
+2026-12-16, "DECIDED: number typing follows Roc". Do not reopen without the maintainer.
+
 **R13.** Supplied formulas are written infix,
 `({:text ?s} syntax/read {:at ?n :tree ?t})`; the labelled spelling is
 legacy.
