@@ -324,7 +324,6 @@ fn it_refuses_an_inexact_literal_reaching_arithmetic_through_any_variable() {
         "({:of 0.5 :with 0.5} math/sum ?k) ({:of ?x :with ?k} math/sum ?r)",
         "(?j = 0.5) ({:of 2 :with ?j} math/sum ?k) (?m = ?k) ({:of ?x :with ?m} math/sum ?r)",
         "(?k = 1.5) ({:of ?k :times ?x} math/product ?r)",
-        "(?k = 2.5) ({:of ?x :by ?k} math/quotient ?r)",
     ];
     for premises in natural {
         for document in [
@@ -341,6 +340,17 @@ fn it_refuses_an_inexact_literal_reaching_arithmetic_through_any_variable() {
                 "{document}: {refused:?}"
             );
         }
+    }
+    // A quotient divides floats whatever its operands (the maintainer,
+    // 2026-12-15), so `2.5` reaching one is no misfit: what it makes is a
+    // float, which `any` holds. It was `Error::Mistyped` while a quotient
+    // of naturals divided naturals.
+    for document in [
+        "(deduce (?p :dst/any ?r) (?p :src/n ?x) (?k = 2.5) ({:of ?x :by ?k} math/quotient ?r))",
+        "(select (?p :src/n ?x) (?k = 2.5) ({:of ?x :by ?k} math/quotient ?r))",
+    ] {
+        let refused = refusals(document);
+        assert!(refused.is_empty(), "{document}: {refused:?}");
     }
     for (premises, declared, bound) in [
         (

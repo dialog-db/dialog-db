@@ -270,10 +270,30 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
         spell(diagnostic, &names(&analysis.analyzed));
     }
     if checked.refusals().next().is_none() {
-        for (origin, tree, rules) in stored {
+        // In the document's order, as the branch applies it: a clause
+        // stays kept while a rule that kept it stands once the whole
+        // document is applied, so a rule retracted and then defined
+        // again keeps its clause, and one defined and then retracted
+        // does not.
+        stored.sort_by_key(|(origin, _, _)| *origin);
+        let mut pending = stored.into_iter().peekable();
+        for (step, origin) in steps.iter().zip(&forms) {
+            let Step::Unrule(rule) = step else {
+                continue;
+            };
+            while let Some((at, tree, rules)) = pending.next_if(|(at, _, _)| at <= origin) {
+                trial.keep_stored(at, &tree, rules);
+            }
+            // A rule the document defines again after retracting it
+            // stands, and so do the clauses it kept.
+            if pending.clone().any(|(_, _, rules)| rules.contains(rule)) {
+                continue;
+            }
+            trial.unrule(rule);
+        }
+        for (origin, tree, rules) in pending {
             trial.keep_stored(origin, &tree, rules);
         }
-        unruled(&steps, &mut trial);
         checked.analyzed = analyzed;
         checked.steps = steps;
         checked.step_forms = forms;
@@ -370,16 +390,6 @@ fn installed(steps: &[Step]) -> Vec<dialog_corpus::Entity> {
             _ => None,
         })
         .collect()
-}
-
-/// Forget under `analyzer` each rule kept on a branch that `steps`
-/// retract.
-fn unruled(steps: &[Step], analyzer: &mut Analyzer) {
-    for step in steps {
-        if let Step::Unrule(rule) = step {
-            analyzer.unrule(rule);
-        }
-    }
 }
 
 /// What the steps a form at `origin` of `trees` compiled to say of it
@@ -601,22 +611,36 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
         })
         .map(|(origin, _, _)| *origin)
         .collect();
-    for (origin, tree, steps) in &compiled {
-        if refused.contains(origin) {
-            continue;
-        }
-        let rules: Vec<_> = steps
-            .iter()
-            .filter_map(|step| match step {
-                Step::Deduce(rule) if !asking.contains(origin) => Some(rule.this()),
-                Step::Induce(rule) => Some(rule.this()),
-                _ => None,
-            })
-            .collect();
+    let kept: Vec<(usize, &Syntax, &Vec<Step>, Vec<dialog_corpus::Entity>)> = compiled
+        .iter()
+        .filter(|(origin, _, _)| !refused.contains(origin))
+        .map(|(origin, tree, steps)| {
+            let rules = steps
+                .iter()
+                .filter_map(|step| match step {
+                    Step::Deduce(rule) if !asking.contains(origin) => Some(rule.this()),
+                    Step::Induce(rule) => Some(rule.this()),
+                    _ => None,
+                })
+                .collect();
+            (*origin, tree, steps, rules)
+        })
+        .collect();
+    // In the document's order, as the branch applies it: a rule a later
+    // form defines again stands, and so do the clauses it kept.
+    for (at, (origin, tree, steps, rules)) in kept.iter().enumerate() {
         if !rules.is_empty() {
-            analyzer.keep_stored(*origin, tree, rules);
+            analyzer.keep_stored(*origin, tree, rules.clone());
         }
-        unruled(steps, analyzer);
+        for step in steps.iter() {
+            if let Step::Unrule(rule) = step
+                && !kept[at + 1..]
+                    .iter()
+                    .any(|(_, _, _, later)| later.contains(rule))
+            {
+                analyzer.unrule(rule);
+            }
+        }
     }
     for (origin, _, steps) in &compiled {
         if !refused.contains(origin) {

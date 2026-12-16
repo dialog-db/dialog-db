@@ -475,9 +475,12 @@ async fn it_types_a_number_written_in_a_formula_by_where_it_flows() -> Result<()
 #[dialog_common::test]
 fn it_refuses_arithmetic_of_two_kinds_naming_them() {
     for (document, variable, declared, bound) in [
+        // A quotient divides floats whatever its operands (the
+        // maintainer, 2026-12-15), so `?x / 0.5` is no misfit: what is
+        // refused is its float concluded into a natural field.
         (
             "(deduce (?p :board/num* ?r) (?p :board/num* ?x) ({:of ?x :by 0.5} math/quotient ?r))",
-            "0.5",
+            "?r",
             "natural",
             "float",
         ),
@@ -543,8 +546,8 @@ fn it_refuses_arithmetic_of_two_kinds_naming_them() {
 }
 
 /// What a formula makes is of its kind whatever its operands are read
-/// as: a sum, a difference, a product, a quotient and a remainder are
-/// numbers, a floor an integer, a concatenation text, `entity/from` an
+/// as: a sum, a difference, a product and a remainder are numbers, a
+/// quotient a float, a floor an integer, a concatenation text, `entity/from` an
 /// entity, even of an operand read from `any`. Sent or concluded into a
 /// field of another type, it is refused at the check, `Error::Mistyped`;
 /// into a field of `any`, accepted. Before, arithmetic of an operand read
@@ -572,11 +575,13 @@ fn it_types_what_a_formula_makes_whatever_its_operands_are() {
             "boolean",
             "a number",
         ),
+        // A quotient is a float whatever it divides (the maintainer,
+        // 2026-12-15).
         (
             "({:of ?x :by 2} math/quotient ?r)",
             "(:app/t! {:t ?r})",
             "text",
-            "a number",
+            "float",
         ),
         (
             "({:of ?x :by 2} math/modulo ?r)",

@@ -178,8 +178,8 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
     };
     let demanded = demands(core, relations);
     // A number written out that a comparison sets against a variable read
-    // as a float is that float type's nearest value
-    // (`super::view::compared_nearest`).
+    // as a float is spelled as that float type's nearest value, which is
+    // what Dialog-DB compares it as (`super::view::compared_nearest`).
     let forms = |members: &[Member]| -> Vec<Syntax> {
         members.iter().map(|member| member.form.clone()).collect()
     };
@@ -1126,12 +1126,12 @@ fn resolved(
                         false => crate::primitive::Keyed::Name,
                     },
                 },
-                annotate(entry, kind, role),
+                declared(annotate(entry, kind, role), kind, role),
             )
         }
         kind => (
             The::Attribute(claim.the.clone()),
-            annotate(value, kind, role),
+            declared(annotate(value, kind, role), kind, role),
         ),
     };
     let fact = Fact {
@@ -1150,6 +1150,27 @@ fn resolved(
         args: claim.concept.then(|| value.clone()),
     };
     Ok((fact, used, claim.clone()))
+}
+
+/// `written`, the value a write gives a field of `kind`, said to be of
+/// the field's type where that is a sized float, `(float32 ?k)`: the
+/// rule's head then declares the type (`as`), and the engine keeps the
+/// value the head concludes or writes as the type's nearest, whatever
+/// bound it (`dialog_query`'s write view, at run time). A read, and a
+/// write into any other type, is as `annotate` left it.
+fn declared(written: Syntax, kind: &Type, role: Role) -> Syntax {
+    let sized = kind.word().filter(|word| sized_float(word));
+    match (role, sized, &written) {
+        (Role::Write | Role::Conclude, Some(word), Syntax::Variable(_)) => {
+            super::apply(word, vec![written])
+        }
+        (Role::Write | Role::Conclude, Some(word), Syntax::Constant(constant))
+            if constant.data_type().is_number() =>
+        {
+            super::apply(word, vec![written])
+        }
+        _ => written,
+    }
 }
 
 /// What a write of `claim` must give: a record names every member not
@@ -1216,9 +1237,14 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
                         .and_then(|name| members.iter().find(|(known, _)| known == name))
                         .map(|(_, field)| field.kind.clone())
                         .unwrap_or(Type::Any);
-                    match rest(key) {
-                        true => (key.clone(), member_value.clone()),
-                        false => (key.clone(), annotate(member_value, &field, role)),
+                    match (rest(key), member_value) {
+                        (true, _) => (key.clone(), member_value.clone()),
+                        // A record is matched whole, so a number in it is
+                        // its member type's nearest value, never a read.
+                        (false, Syntax::Constant(_)) => {
+                            (key.clone(), nearest(member_value, &field))
+                        }
+                        (false, _) => (key.clone(), annotate(member_value, &field, role)),
                     }
                 })
                 .collect();
@@ -1230,8 +1256,24 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
             }
             Syntax::Map(typed)
         }
+        // A number read where a sized float stands is typed by it, as a
+        // variable is: the engine finds the stored numbers that read as
+        // the value, which a value of no type would find only stored as
+        // it (`dialog_query`'s pinned scan).
+        (Syntax::Constant(constant), kind) if constant.data_type().is_number() => {
+            match kind.word() {
+                Some(word) if sized_float(word) => super::apply(word, vec![nearest(value, kind)]),
+                _ => nearest(value, kind),
+            }
+        }
         _ => nearest(value, kind),
     }
+}
+
+/// Whether `word` is a sized float type, `float32` or `float64`: a type
+/// reading many numbers as one of its own.
+pub(crate) fn sized_float(word: &str) -> bool {
+    matches!(crate::primitive::sized(word), ("float", Some(_)))
 }
 
 /// `value`, a number written out where a value of `kind` stands, as the

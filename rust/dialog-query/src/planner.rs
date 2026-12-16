@@ -218,20 +218,25 @@ impl Planner {
             }
             (!proved.is_empty()).then_some(proved)
         });
-        self.premises = self
-            .premises
-            .drain(..)
-            .map(|premise| match plan::apply_types(premise, &types) {
+        let mut premises = Vec::with_capacity(self.premises.len());
+        for premise in self.premises.drain(..) {
+            match plan::apply_types(premise, &types) {
                 Premise::Assert(Proposition::Attribute(query))
                     if proved
                         .as_ref()
                         .is_some_and(|proved| takes_proved_range(&query, proved)) =>
                 {
-                    Premise::Assert(Proposition::Attribute(Box::new(query.ranged())))
+                    premises.push(Premise::Assert(Proposition::Attribute(Box::new(
+                        query.ranged(),
+                    ))));
                 }
-                premise => premise,
-            })
-            .collect();
+                Premise::Assert(Proposition::Formula(formula)) => {
+                    plan::viewed_outputs(formula, &types, &mut premises);
+                }
+                premise => premises.push(premise),
+            }
+        }
+        self.premises = premises;
         self.proved = proved;
         Ok(())
     }

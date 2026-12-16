@@ -242,7 +242,7 @@ impl DynamicAttributeQuery {
         let the = self.the().resolve(source);
         let of = self.of().resolve(source);
         let is = match source.lookup(self.is()).and_then(|b| b.content()) {
-            Ok(value) => Term::Constant(value),
+            Ok(value) => super::all::pinned_value(self.is(), value),
             Err(_) => self.is().clone(),
         };
         let cause = self.cause().resolve(source);

@@ -1973,6 +1973,10 @@ fn typed_member(word: &str, name: Option<String>) -> Result<Variable<Any>, Error
     })
 }
 
+/// The engine's quotient, which the notation divides floats by
+/// ([`Scope::floated`]).
+const QUOTIENT: &str = "math/quotient";
+
 /// Dialog-DB's formulas a rule may name, each with its inputs: the
 /// cells it reads, its value being `is`. A formula of one input takes it
 /// as the part with no parameter name.
@@ -2388,6 +2392,48 @@ impl Scope {
         format!("?[{}]", self.fresh)
     }
 
+    /// `operand`, an input of a quotient, read as a float: a variable of
+    /// its own, typed `float`, that an `==` binds to the operand, so the
+    /// engine views a natural `3` as the float `3.0` (as a scan reads a
+    /// stored number through a type) and divides floats. A quotient is a
+    /// float whatever it divides (the maintainer, 2026-12-15: "it
+    /// probably should be inferred as float even if it's / 2"), and the
+    /// engine's own `math/quotient` divides two naturals as naturals.
+    /// Inside what must not hold, which Dialog-DB negates as one
+    /// proposition, the operand is left as it is.
+    fn floated(&mut self, operand: Json) -> Result<Json, Error> {
+        if self.negated {
+            return Ok(operand);
+        }
+        let place = self.fresh();
+        let float = dialog_query::type_system::Type::from(dialog_query::types::Type::Float);
+        let typed = serde_json::to_value(
+            dialog_query::Term::<dialog_query::types::Any>::typed_var(place.clone(), float),
+        )
+        .map_err(|error| refused("the type", error))?;
+        self.when
+            .push(json!({ "assert": "==", "where": { "this": typed, "is": operand } }));
+        Ok(variable(&place))
+    }
+
+    /// `divisor`, a quotient's `by`, read as a float ([`Self::floated`]),
+    /// where a division by it is one at all: a natural or an integer zero
+    /// divides nothing, as the engine's quotient of naturals or integers
+    /// answers nothing of it (#1042), and a float zero divides as a float
+    /// does. The engine's remainder of `1` by the divisor as it is read
+    /// holds of every divisor but an integer zero, so the rule asks it.
+    fn divisor(&mut self, divisor: Json) -> Result<Json, Error> {
+        if self.negated {
+            return Ok(divisor);
+        }
+        let remainder = self.fresh();
+        self.when.push(json!({
+            "assert": "math/modulo",
+            "where": { "of": 1, "by": divisor.clone(), "is": variable(&remainder) }
+        }));
+        self.floated(divisor)
+    }
+
     fn body(&mut self, rule: &Rule) -> Result<(), Error> {
         self.bound = rule.bound();
         // `(!= ?a is: ?b)` is the absence of `(== ?a is: ?b)`: Dialog-DB
@@ -2728,6 +2774,24 @@ impl Scope {
                 }
                 term
             }
+            // A number read where a sized float stands is the stored
+            // numbers that read as it: the engine's pin of the value under
+            // the type, which scans the interval of them and keeps those.
+            (Term::Number(_), Some(kind)) if crate::phase::resolve::sized_float(kind) => {
+                let corpus: dialog_query::types::Type =
+                    serde_json::from_value(json!(type_uri(kind)))
+                        .map_err(|error| refused("the type", error))?;
+                let kind = dialog_query::type_system::Type::from(corpus);
+                let written = value(&field.term, None)?
+                    .ok_or_else(|| Error::Refused(format!("{:?} is no number", field.term)))?;
+                match kind.view(written.clone()).and_then(|read| kind.pin(&read)) {
+                    Some(pin) => serde_json::to_value(
+                        dialog_query::Term::<dialog_query::types::Any>::blank().with_kind(pin),
+                    )
+                    .map_err(|error| refused("the type", error))?,
+                    None => self.term(&field.term, None)?,
+                }
+            }
             // A record read takes the members it names, and any more,
             // `... _` written or not: a record in a fact pattern is open
             // by default. A record built (`==`, a write, `entity/from`)
@@ -2827,8 +2891,12 @@ impl Scope {
         let missing = |what: &str| Error::Refused(format!("({name} …) has no {what}"));
         let subject = || formula.subject.as_ref().ok_or_else(|| missing("subject"));
         let computed = |scope: &mut Self, selector: &str, first: &str, second: &str| {
-            let of = scope.term(subject()?, None)?;
-            let with = scope.term(formula.at("").ok_or_else(|| missing("`:` part"))?, None)?;
+            let mut of = scope.term(subject()?, None)?;
+            let mut with = scope.term(formula.at("").ok_or_else(|| missing("`:` part"))?, None)?;
+            if selector == QUOTIENT {
+                of = scope.floated(of)?;
+                with = scope.divisor(with)?;
+            }
             let is = match (&result, formula.at("is")) {
                 (Some(_), Some(_)) => {
                     return Err(Error::Refused(format!(
@@ -3015,6 +3083,16 @@ impl Scope {
                         "({name} …) is given no `{missing}`: it takes {}",
                         inputs.join(", ")
                     )));
+                }
+                if engine == QUOTIENT {
+                    if let Some(of) = cells.remove("of") {
+                        let floated = self.floated(of)?;
+                        cells.insert("of".into(), floated);
+                    }
+                    if let Some(by) = cells.remove("by") {
+                        let floated = self.divisor(by)?;
+                        cells.insert("by".into(), floated);
+                    }
                 }
                 let is = match (&result, formula.at("is")) {
                     (Some(_), Some(_)) => {

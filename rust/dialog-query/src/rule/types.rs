@@ -281,8 +281,19 @@ impl TypeEnv {
                 declared.required()
             };
             let membership = open.primitive_part();
-            if membership == target.primitive_part()
-                || !membership.includes(target.primitive_part())
+            // A sized float head keeps the nearest value of its type of
+            // whatever number the body binds: a number variable the body
+            // typed already (read from a wider field, a formula's
+            // result) also reads through the head's view, so the rule
+            // concludes or writes the value a read of the field reads.
+            let viewed = target
+                .float_view()
+                .filter(|view| open.float_view() != Some(*view))
+                .is_some()
+                && membership.intersect(Primitive::NUMERIC) == Some(membership);
+            if !viewed
+                && (membership == target.primitive_part()
+                    || !membership.includes(target.primitive_part()))
             {
                 continue;
             }

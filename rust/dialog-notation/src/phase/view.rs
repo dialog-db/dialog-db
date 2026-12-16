@@ -586,7 +586,13 @@ fn formula_result(
 ) -> Option<Bound> {
     let word = |word: &str| Some(Bound::Typed(Type::Word(word.into())));
     match name {
-        "math/sum" | "math/product" | "math/quotient" | "math/modulo" | "math/difference" => {
+        // A quotient is a float whatever it divides (the maintainer,
+        // 2026-12-15: "it probably should be inferred as float even if
+        // it's / 2"): `3 / 2` is `1.5`. The compile divides the operands
+        // read as floats ([`crate::compile`]); a float of a size follows
+        // where it flows, as any float does.
+        "math/quotient" => word("float"),
+        "math/sum" | "math/product" | "math/modulo" | "math/difference" => {
             Some(match arithmetic(name, input, types, settled)? {
                 // The difference is its inputs' kind read as a number
                 // that may be below zero: of two naturals an integer, `3
@@ -728,7 +734,6 @@ fn computed(
         "math/sum" => of.add(slot("with")?),
         "math/difference" => of.subtract_signed(slot("subtract")?),
         "math/product" => of.multiply(slot("times")?),
-        "math/quotient" => of.divide(slot("by")?),
         "math/modulo" => of.remainder(slot("by")?),
         _ => None,
     }?;
@@ -757,9 +762,11 @@ pub(crate) fn arithmetic_misfit(
         let Some((input, name, _)) = formula_parts(premise) else {
             continue;
         };
+        // A quotient divides its operands read as floats, whatever their
+        // kinds: no operand of it is misfit.
         if !matches!(
             name,
-            "math/sum" | "math/difference" | "math/product" | "math/quotient" | "math/modulo"
+            "math/sum" | "math/difference" | "math/product" | "math/modulo"
         ) {
             continue;
         }
@@ -866,11 +873,11 @@ fn written_into<'a>(
             {
                 written_into(other, premises, seen, constants);
             }
-            (
-                input,
-                "math/sum" | "math/difference" | "math/product" | "math/quotient" | "math/modulo",
-                term,
-            ) if reaching(term) => {
+            // A quotient is a float, no number written out reaching
+            // what it divides into.
+            (input, "math/sum" | "math/difference" | "math/product" | "math/modulo", term)
+                if reaching(term) =>
+            {
                 for (_, operand) in operands(input) {
                     match operand {
                         Syntax::Constant(_) => constants.push(operand),
@@ -892,15 +899,19 @@ fn written_into<'a>(
 /// (`super::resolve::nearest`): the number flows into the variable's
 /// type as one written into the field does (the maintainer, 2026-12-15:
 /// a literal flowing into a float type takes the nearest value of that
-/// type), so `0.1` written into a `float32` field is at most `0.1` and
-/// no more than it. `None` where it is no such comparison, or the type
-/// holds the number as written.
+/// type). Dialog-DB reads the number so wherever it is compared with
+/// such a read, whatever form compares it, `!=` and under `unless`
+/// included (`dialog_query`'s planning reads a literal through the
+/// variable's type): this is only the rule's spelling, so a rule written
+/// with `0.1` is the rule written with its nearest `float32`, one rule
+/// by identity. `None` where it is no such comparison, or the type holds
+/// the number as written.
 pub(crate) fn compared_nearest(
     premise: &Syntax,
     types: &BTreeMap<String, Bound>,
 ) -> Option<Syntax> {
     let (left, name, right) = formula_parts(premise)?;
-    if !matches!(name, "=" | "<" | "<=" | ">" | ">=") {
+    if !matches!(name, "=" | "!=" | "<" | "<=" | ">" | ">=") {
         return None;
     }
     let near = |variable: &Syntax, constant: &Syntax| {
@@ -933,7 +944,7 @@ pub(crate) fn compared_nearest(
 pub(crate) fn compares_a_number(premises: &[Syntax]) -> bool {
     premises.iter().any(|premise| {
         formula_parts(premise).is_some_and(|(left, name, right)| {
-            matches!(name, "=" | "<" | "<=" | ">" | ">=")
+            matches!(name, "=" | "!=" | "<" | "<=" | ">" | ">=")
                 && [left, right]
                     .iter()
                     .any(|side| matches!(side, Syntax::Constant(value) if numeric(value)))
@@ -1432,9 +1443,13 @@ fn number(kind: &Type) -> Option<&str> {
 /// type a view's premises read the variable it is filled with as: one is
 /// any, a number is one of a kind and size the field holds
 /// ([`super::claim::number_holds`]), or one says no less than the other.
+/// A float of any size fits a sized float field: the write keeps its
+/// nearest value of the field's type, as it keeps a number written out
+/// ([`super::resolve`]'s `declared`, the engine's write view).
 fn holds(field: &Type, bound: &Type) -> bool {
     if let (Some(field), Some(bound)) = (number(field), number(bound)) {
-        return super::claim::number_holds(field, bound);
+        let floats = |word: &str| crate::primitive::sized(word).0 == "float";
+        return super::claim::number_holds(field, bound) || (floats(field) && floats(bound));
     }
     matches!(field, Type::Any)
         || matches!(bound, Type::Any)

@@ -805,6 +805,9 @@ impl AttributeQueryOnly {
                 if entity_known || (attribute_known && !value_known && !ranged) {
                     // Sliding window path.
                     let value_constraint = resolved.is().as_constant().cloned();
+                    // A value pinned under a sized float is no constant: the
+                    // resolved scan's own `admit` checks each winner reads as it.
+                    let electing = if resolved.pins_value() { &resolved } else { &selector };
 
                     let scan = AttributeQueryAll::lookup(
                         resolved.the().clone(),
@@ -826,7 +829,7 @@ impl AttributeQueryOnly {
                     if scan.binds_layer() {
                         let layered = Box::pin(elect_layered(
                             env,
-                            &selector,
+                            electing,
                             &base,
                             input,
                             value_constraint.as_ref(),
@@ -843,13 +846,13 @@ impl AttributeQueryOnly {
                             let Some(winner) = slide(&mut window, fact?, ranking.as_ref(), selector.is())? else {
                                 continue;
                             };
-                            if let Some(extension) = admitted(&selector, &mut placement, &base, winner, value_constraint.as_ref(), pinned)? {
+                            if let Some(extension) = admitted(electing, &mut placement, &base, winner, value_constraint.as_ref(), pinned)? {
                                 yield extension;
                             }
                         }
                         let last = window
                             .take()
-                            .map(|winner| admitted(&selector, &mut placement, &base, winner, value_constraint.as_ref(), pinned))
+                            .map(|winner| admitted(electing, &mut placement, &base, winner, value_constraint.as_ref(), pinned))
                             .transpose()?
                             .flatten();
                         if let Some(extension) = last {
@@ -857,6 +860,13 @@ impl AttributeQueryOnly {
                         }
                     }
                 } else {
+                    // A value pinned under a sized float is bound already:
+                    // the resolved scan elects and checks each winner, and
+                    // binds no value over it.
+                    let electing = match resolved.pins_value() {
+                        true => resolved.clone(),
+                        false => selector.clone(),
+                    };
                     // Secondary lookup path (Box::pin to avoid stack overflow).
                     let candidates = Box::pin(resolved.evaluate(env, base.clone().seed()));
                     // Pipeline the challenges as the probes are: each
@@ -885,7 +895,7 @@ impl AttributeQueryOnly {
                             }
                             let verified = Box::pin(challenge_range(
                                 env,
-                                selector.clone(),
+                                electing.clone(),
                                 ranking.clone(),
                                 base.clone(),
                                 candidate,
