@@ -75,7 +75,7 @@ fn every_family_the_notation_names_is_listed_as_stored_or_laid() -> Result<()> {
             continue;
         }
         assert!(
-            LAID.iter().any(|laid| *laid == family),
+            LAID.contains(&family),
             "{file}: the family of {name}, {family}, is in neither list"
         );
         assert!(is_laid_only(&relation), "{file}: {relation} is laid only");

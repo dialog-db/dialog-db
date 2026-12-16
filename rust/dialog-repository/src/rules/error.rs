@@ -22,6 +22,7 @@ use dialog_corpus::{
     Cardinality, Change, Changes, DialogCorpusError, Entity, Relation, Selector, Update as _, Value,
 };
 use dialog_query::attribute::The;
+use dialog_query::notation::is_laid_only;
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
 use dialog_query::session::{Quarantine, QuarantineReason};
 use dialog_query::types::Type;
@@ -376,7 +377,7 @@ pub(crate) fn laid_conclusion(rule: &DeductiveRule) -> Option<String> {
             The::Relation(relation) => relation.to_string(),
             The::Collection { domain, .. } => format!("{domain}/_"),
         };
-        dialog_query::notation::is_laid_only(&attribute).then_some(attribute)
+        is_laid_only(&attribute).then_some(attribute)
     })
 }
 

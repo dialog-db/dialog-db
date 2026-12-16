@@ -68,6 +68,7 @@ use crate::schema::{
 use crate::stack::durable::{Durables, Pinned};
 use crate::stack::layout::Layout;
 use crate::{Branch, Ephemeral, RemoteSite, Snapshot, Staged};
+use dialog_query::notation::is_laid_only;
 
 /// A composable query over one or more lines (branches, snapshots)
 /// plus an in-memory overlay.
@@ -3222,8 +3223,7 @@ impl<'a> QueryEnv<'a> {
                 // lays was never this read's: it is set aside and reported
                 // (`dialog.rule/invalid`), and the read leaves out none of
                 // its own rules for it.
-                Err((_, RuleError::Reserved { attribute }))
-                    if dialog_query::notation::is_laid_only(&attribute) => {}
+                Err((_, RuleError::Reserved { attribute })) if is_laid_only(&attribute) => {}
                 Err((rule, reason)) => skipped.push(Entry::RuleSkipped {
                     rule,
                     concludes: key.clone(),
