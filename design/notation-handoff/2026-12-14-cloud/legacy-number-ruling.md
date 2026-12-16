@@ -203,3 +203,16 @@ type of `math/round` and `math/truncate` is #1060.
   `any + 1` in a view, `legacy4_neighbours.rs`, `legacy5_neighbours.rs`) change to expect the refusal, in the
   separate approved expectation commit, with a single-type row kept where the behaviour is still reachable;
 - sized words count as their base type for the one-type check (`natural8` is a natural); float32 stays its own type.
+
+## The rule (the maintainer, 2026-12-16, 21:45)
+
+"Like if type does not contradicts we use usage to infer if it contradicts we raise it at compile time asking user
+to use conversion that it is". This is the number-typing rule; everything above is its application. Applied:
+- Different declared number types contradict, sized types included: `natural8 + natural` is refused. This replaces
+  the "natural8 counts as natural" reading approved at 21:35.
+- A literal takes the type its use needs; one out of range is refused at the check.
+- The refusal names the contradicting types and the conversion to use where one exists (`math/floor`, `math/round`,
+  `math/truncate`, float into integer). Where none exists yet it says so and names #1064.
+- `/` keeps its rule: any number type in, a float out.
+The model is Roc's (one type per operation, literals adapt, explicit conversion), with no runtime error where Roc
+crashes: no row, documented.
