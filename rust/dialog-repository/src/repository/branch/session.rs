@@ -3178,7 +3178,9 @@ impl<'a> QueryEnv<'a> {
             if let Err((rule, reason)) = &laid
                 && matches!(
                     reason,
-                    RuleError::ChannelConclusion { .. } | RuleError::Reserved { .. }
+                    RuleError::ChannelConclusion { .. }
+                        | RuleError::Placed { .. }
+                        | RuleError::Reserved { .. }
                 )
             {
                 return Err(EvaluationError::RefusedRule {

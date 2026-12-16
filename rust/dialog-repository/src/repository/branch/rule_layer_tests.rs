@@ -1059,14 +1059,14 @@ async fn hinted_in<S: PeerSpace>(
     Ok(things)
 }
 
-/// [`hinted`], each way, compiles, installs and derives: laid over a
-/// read, from the body the branch holds once the commit installing it
-/// lands, and nothing once a commit retracts it. A head that spells a
-/// layer places what it derives in that layer, here the one its body
-/// binds for each thing: a read naming no layer sees both things, a read
-/// in `session:` only the thing whose head named `session:`, and a read
-/// in the control layer only the other. An inductive head writes into
-/// the layer its body binds too (`retract_assert_tests`).
+/// [`hinted`], each way, compiles and is no rule here: a deduced fact is
+/// in no layer (the maintainer's decision of 2026-12-14), so a head in a
+/// layer its body binds says where a deduction's conclusion goes, which
+/// no deduction may. Laid over a read by its caller it fails the read,
+/// `EvaluationError::RefusedRule` (`placed`); its commit is refused,
+/// `CommitError::InvalidRule` with `RuleError::Placed`, and nothing is
+/// written: no body is stored and nothing is derived. An inductive head
+/// writes into the layer its body binds (`retract_assert_tests`).
 async fn hinted_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1090,61 +1090,59 @@ async fn hinted_scenario<S: PeerSpace>(
             .assert(ping("cmd/mark", thing, &marked));
     }
     transaction.commit().publish().perform(session).await?;
-    let mut both = vec![here.clone(), there.clone()];
-    both.sort();
+    let layer = match hint {
+        Hint::Bound => "?w",
+        Hint::Itself => "?hint",
+    };
 
-    for laid in [Some(&rule), None] {
-        if laid.is_none() {
-            branch
-                .transaction()
-                .assert(&rule)
-                .commit()
-                .publish()
-                .perform(session)
-                .await?;
-            assert_eq!(
-                sources(&repo, session, &rule.this()).await?,
-                vec![Value::Bytes(rule.encode())],
-                "{hint:?}: installed"
-            );
-        }
-        let stack = branch.stack().perform(session).await?;
-        let at = if laid.is_some() {
-            "laid over"
-        } else {
-            "installed"
-        };
-        for (layer, expected) in [
-            (None, both.clone()),
-            (Some(&own), vec![here.clone()]),
-            (Some(&channel), vec![there.clone()]),
-        ] {
-            assert_eq!(
-                hinted_in(&stack, session, layer, laid).await?,
-                expected,
-                "{hint:?} {at}: read in {layer:?}"
-            );
-        }
-    }
+    let stack = branch.stack().perform(session).await?;
+    let laid = hinted_in(&stack, session, None, Some(&rule)).await;
+    let refused = laid
+        .as_ref()
+        .map_err(|error| error.downcast_ref::<EvaluationError>());
+    assert!(
+        matches!(
+            &refused,
+            Err(Some(EvaluationError::RefusedRule { rule: refused, reason }))
+                if *refused == rule.this().to_string() && reason.starts_with("placed:")
+        ),
+        "{hint:?} laid over: {laid:?}"
+    );
 
-    branch
+    let before = branch.revision();
+    let committed = branch
         .transaction()
-        .retract(&rule)
+        .assert(&rule)
         .commit()
         .publish()
         .perform(session)
-        .await?;
+        .await;
+    assert!(
+        matches!(
+            &committed,
+            Err(crate::CommitError::InvalidRule {
+                reason: crate::RuleError::Placed { layer: said },
+                ..
+            }) if said.starts_with('?')
+        ),
+        "{hint:?} ({layer}) committed: {committed:?}"
+    );
+    assert_eq!(branch.revision(), before, "{hint:?}: nothing is written");
+    assert!(
+        sources(&repo, session, &rule.this()).await?.is_empty(),
+        "{hint:?}: no body is stored"
+    );
     let stack = branch.stack().perform(session).await?;
     assert_eq!(
         hinted_in(&stack, session, None, None).await?,
         Vec::<Entity>::new(),
-        "{hint:?}: retracted, nothing derived"
+        "{hint:?}: nothing derived"
     );
     Ok(())
 }
 
 #[dialog_common::test]
-async fn it_derives_a_head_in_a_layer_its_body_binds_on_a_volatile_branch() -> Result<()> {
+async fn it_refuses_a_head_in_a_layer_its_body_binds_on_a_volatile_branch() -> Result<()> {
     for hint in [Hint::Bound, Hint::Itself] {
         let (session, peer) = test_session_with_peer().await;
         hinted_scenario(&session, &peer, hint).await?;
@@ -1153,11 +1151,11 @@ async fn it_derives_a_head_in_a_layer_its_body_binds_on_a_volatile_branch() -> R
 }
 
 /// Native only, as below; the web run of
-/// `it_derives_a_head_in_a_layer_its_body_binds_on_a_volatile_branch`
+/// `it_refuses_a_head_in_a_layer_its_body_binds_on_a_volatile_branch`
 /// pins the same scenario there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_derives_a_head_in_a_layer_its_body_binds_on_a_filesystem_branch() -> Result<()> {
+async fn it_refuses_a_head_in_a_layer_its_body_binds_on_a_filesystem_branch() -> Result<()> {
     for hint in [Hint::Bound, Hint::Itself] {
         let root = tempfile::tempdir()?;
         let (session, peer) = filesystem_session_with_peer(root.path()).await?;
@@ -1222,9 +1220,11 @@ async fn concluded<S: PeerSpace>(
 /// none, and from the body it is stored in. Read as one field, the two
 /// would come back equal, which is no row the rule derives.
 ///
-/// A field concluded into a channel makes the rule no rule here (a deduced
-/// fact is in no layer): laid over the query by its caller it is refused,
-/// `EvaluationError::RefusedRule`.
+/// A field concluded into a layer makes the rule no rule here (a deduced
+/// fact is in no layer, the maintainer's decision of 2026-12-14): laid
+/// over the query by its caller it is refused,
+/// `EvaluationError::RefusedRule`, `channel-conclusion` for a channel and
+/// `placed` for any other layer, before the read is asked.
 ///
 /// Two fields in one layer, or both in none, write one cell of a relation
 /// of cardinality one with two values, and a head of writes refuses that
@@ -1297,6 +1297,18 @@ async fn twice_headed_scenario<S: PeerSpace>(
                             Err(EvaluationError::RefusedRule { rule: refused, reason })
                                 if *refused == rule.this().to_string()
                                     && reason == "channel-conclusion: the rule concludes a fact in channel:, a channel"
+                        ),
+                        "{layers:?} {names:?} {read}: {refused:?}"
+                    );
+                    continue;
+                }
+                if layers.iter().any(Option::is_some) {
+                    assert!(
+                        matches!(
+                            &refused,
+                            Err(EvaluationError::RefusedRule { rule: refused, reason })
+                                if *refused == rule.this().to_string()
+                                    && reason == "placed: the rule concludes a fact in session:, and a deduced fact is in no layer"
                         ),
                         "{layers:?} {names:?} {read}: {refused:?}"
                     );

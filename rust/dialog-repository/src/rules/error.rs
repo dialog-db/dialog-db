@@ -77,6 +77,15 @@ pub enum RuleError {
         /// The channel named by the head.
         layer: Entity,
     },
+    /// A deduction names a layer other than a channel as the destination
+    /// of a conclusion, a constant one (`session:x`, `memory:`) or one a
+    /// variable binds: a deduced fact is in no layer, so the rule says
+    /// nothing a reader could hold it to.
+    Placed {
+        /// The layer the head names: the entity, or `?name` for a
+        /// variable.
+        layer: String,
+    },
     /// The rule needs a relation derived (see
     /// [`DeductiveRule::needing`](dialog_query::DeductiveRule::needing)),
     /// and no rule the branch holds derives it: a rule the notation stores
@@ -125,6 +134,7 @@ impl RuleError {
             RuleError::IllTyped { .. } => "ill-typed",
             RuleError::Reserved { .. } => "reserved",
             RuleError::ChannelConclusion { .. } => "channel-conclusion",
+            RuleError::Placed { .. } => "placed",
             RuleError::Needs { .. } => "needs",
             RuleError::Cycle { .. } => "cycle",
             RuleError::Unlike { .. } => "unlike",
@@ -206,6 +216,10 @@ impl Display for RuleError {
             RuleError::ChannelConclusion { layer } => {
                 write!(f, "the rule concludes a fact in {layer}, a channel")
             }
+            RuleError::Placed { layer } => write!(
+                f,
+                "the rule concludes a fact in {layer}, and a deduced fact is in no layer"
+            ),
             RuleError::Needs { relation } => write!(
                 f,
                 "the rule reads {relation}, which only a rule derives, and no rule here \
@@ -265,6 +279,9 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
             if let Some(attribute) = reserved_conclusion(&rule) {
                 return Err(RuleError::Reserved { attribute });
             }
+            // A deduced fact is in no layer: a head naming one, a
+            // constant or a variable a premise binds, is no rule here.
+            // A channel is said as such, its own kind.
             if let Some(layer) = rule
                 .concluded()
                 .into_iter()
@@ -272,6 +289,13 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
                 .find(is_channel)
             {
                 return Err(RuleError::ChannelConclusion { layer });
+            }
+            if let Some(layer) = rule
+                .concluded()
+                .into_iter()
+                .find_map(|field| field.descriptor().layer().map(said_layer))
+            {
+                return Err(RuleError::Placed { layer });
             }
             return Ok(Hydrated::Deductive(rule));
         }
@@ -299,6 +323,21 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
             Err(RuleError::IllTyped { reason })
         }
         (Err(BodyError::Undecodable(reason)), Err(_)) => Err(RuleError::Undecodable { reason }),
+    }
+}
+
+/// A layer a head names, as the diagnostic says it: the entity, or
+/// `?name` for a variable.
+fn said_layer(layer: &Term<Entity>) -> String {
+    match layer {
+        Term::Constant(value) => match Entity::try_from(value.clone()) {
+            Ok(entity) => entity.to_string(),
+            Err(_) => format!("{value:?}"),
+        },
+        other => match other.name() {
+            Some(name) => format!("?{name}"),
+            None => "_".to_string(),
+        },
     }
 }
 

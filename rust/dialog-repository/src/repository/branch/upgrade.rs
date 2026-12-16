@@ -218,13 +218,17 @@ pub struct RulesUpgraded {
     /// part of its identity, so the renamed rule is another rule, and
     /// each is also listed in [`reinstalled`](Self::reinstalled).
     pub renamed: Vec<Entity>,
-    /// The identities of renamed rules that are no rule here: an earlier
-    /// release's deduction into `control:` concludes into the channel
-    /// once renamed, and a deduced fact is in no layer. Each is written
-    /// under its identity, renamed, and the branch sets it aside and
-    /// reports it under `dialog.rule/invalid` and `dialog.rule/error`
-    /// (`channel-conclusion`); it is also listed in
-    /// [`renamed`](Self::renamed) and [`reinstalled`](Self::reinstalled).
+    /// The identities of the rules the upgrade wrote that are no rule
+    /// here, a deduced fact being in no layer: an earlier release's
+    /// deduction into `control:`, which concludes into the channel once
+    /// renamed, or into another layer (`memory:`, `session:`, one a
+    /// variable binds). Each is written under its identity, as machinery,
+    /// and the branch sets it aside and reports it under
+    /// `dialog.rule/invalid` and `dialog.rule/error`
+    /// (`channel-conclusion`, `placed`); it is also listed in
+    /// [`reinstalled`](Self::reinstalled) or
+    /// [`rewritten`](Self::rewritten), and in [`renamed`](Self::renamed)
+    /// where it was.
     pub set_aside: Vec<Entity>,
     /// Rule entities whose body names, in a head, a premise or a
     /// premise's term, a layer under no layer scheme (`memory:`,
@@ -570,6 +574,9 @@ impl UpgradeRules<'_> {
         // The entities that keep a body the upgrade leaves as it is: one
         // it cannot read, or whose rule it would not install.
         let mut left: Vec<Entity> = Vec::new();
+        // The rules that conclude into a layer, which the upgrade writes
+        // as machinery for the branch to set aside.
+        let mut placed: Vec<Entity> = Vec::new();
         for view in sources {
             let stored = view.to_owned()?;
             let Value::Bytes(bytes) = &stored.is else {
@@ -627,17 +634,21 @@ impl UpgradeRules<'_> {
             // would refuse is not installed: one body must not fail the
             // upgrade of every other rule on the branch.
             //
-            // One that concludes into the channel once renamed, an
-            // earlier release's deduction into `control:`, is no rule here
-            // (a deduced fact is in no layer). It is renamed all the same
-            // and written as machinery, past the commit's check, as a
-            // peer's would arrive: the branch then sets it aside and
-            // reports it, `dialog.rule/invalid`, and every other rule
-            // answers as before ([`RulesUpgraded::set_aside`]).
+            // One that concludes into a layer, an earlier release's
+            // deduction into `control:` (now the channel) or into another
+            // layer, is no rule here (a deduced fact is in no layer). It
+            // is moved or rewritten all the same, and written as
+            // machinery, past the commit's check, as a peer's would
+            // arrive: the branch then sets it aside and reports it,
+            // `dialog.rule/invalid`, and every other rule answers as
+            // before ([`RulesUpgraded::set_aside`]).
             let judged = judge(&rule.identity(), &rule.encode());
-            if renamed && matches!(judged, Err(RuleError::ChannelConclusion { .. })) {
-                if !upgraded.set_aside.contains(&rule.identity()) {
-                    upgraded.set_aside.push(rule.identity());
+            if matches!(
+                judged,
+                Err(RuleError::ChannelConclusion { .. } | RuleError::Placed { .. })
+            ) {
+                if !placed.contains(&rule.identity()) {
+                    placed.push(rule.identity());
                 }
             } else if judged.is_err() {
                 if !upgraded.undecodable.contains(&stored.of) {
@@ -759,7 +770,10 @@ impl UpgradeRules<'_> {
             upgraded.reinstalled.push((stored.of.clone(), identity));
         }
         for rule in &installs {
-            if upgraded.set_aside.contains(&rule.identity()) {
+            if placed.contains(&rule.identity()) {
+                if !upgraded.set_aside.contains(&rule.identity()) {
+                    upgraded.set_aside.push(rule.identity());
+                }
                 let mut stored = Changes::new();
                 match rule {
                     Decoded::Deductive(rule) => rule.assert(&mut stored),
