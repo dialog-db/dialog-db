@@ -5402,14 +5402,13 @@ async fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result
     Ok(())
 }
 
-/// A document may write the facts Dialog-DB lets an application write
-/// under `dialog.`, a rule's among them, past what the notation checks
-/// when it installs a rule itself (gaps row 51). Since #903, a commit
-/// judges every rule body it writes: a `dialog.rule/source` written by
-/// hand as text is no rule's body, so the commit is refused with
-/// `CommitError::InvalidRule`, naming the rule, and nothing of the
-/// document is written. Before, it landed and ran nothing. A write
-/// after it, and a read of the attribute it named, answer as before.
+/// A document writes a rule with `deduce` or `induce`, never as a fact
+/// (gaps row 51): a `dialog.rule/source` written by hand is refused at
+/// the check, `Error::DialogOwned`, whatever text it holds, the
+/// maintainer's ruling of 2026-12-16. Before, the check took it and the
+/// commit refused it (#903, `CommitError::InvalidRule`). Nothing of the
+/// document is written; a write after it, and a read of the attribute
+/// it named, answer as before.
 #[dialog_common::test]
 async fn it_refuses_a_rule_written_by_hand_that_is_no_rule() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -5431,13 +5430,11 @@ async fn it_refuses_a_rule_written_by_hand_that_is_no_rule() -> Result<()> {
                  :rule/derives on:xyz.p/n :rule/reads on:xyz.p/n :rule/on on:xyz.p/n))"#,
         )
         .await
-        .map_err(|error| error.downcast::<dialog_notation::ApplyError>());
+        .map_err(|error| error.downcast::<Error>());
     assert!(
         matches!(
             &refused,
-            Err(Ok(dialog_notation::ApplyError::Commit(
-                dialog_repository::CommitError::InvalidRule { rule, .. }
-            ))) if rule.as_str() == "rule:1"
+            Err(Ok(Error::DialogOwned(said))) if said == "dialog.rule/source"
         ),
         "{refused:?}"
     );
