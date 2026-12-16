@@ -165,6 +165,8 @@ mod retract_cell_tests;
 #[cfg(test)]
 mod review_port_a_2_tests;
 #[cfg(test)]
+mod review_port_a_3_tests;
+#[cfg(test)]
 mod review_port_a_tests;
 #[cfg(test)]
 mod rule_cause_layer_tests;
