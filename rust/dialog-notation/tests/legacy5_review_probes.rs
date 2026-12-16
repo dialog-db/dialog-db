@@ -170,11 +170,16 @@ async fn answer(notebook: &mut Notebook, read: &str) -> Answer {
     }
 }
 
-/// Whether the quotient refusal of the maintainer's 2026-12-16 ruling is
-/// what `refused` says: a quotient under `unless` by a divisor a premise
-/// binds, of a result that is `_` or a variable.
+/// Whether a refusal the maintainer ruled on 2026-12-16 is what `refused`
+/// says: a quotient under `unless` by a divisor a premise binds, of a
+/// result that is `_` or a variable, or nested arithmetic under `unless`
+/// or in `!=`, each `Error::Unsupported`.
 fn ruled(refused: &str) -> bool {
     refused.contains("a quotient inside what must not hold by a divisor a premise binds")
+        // Approved by the maintainer 2026-12-16: nested arithmetic under
+        // `unless` stays refused, `Error::Unsupported`.
+        || ((refused.contains("not supported yet") || refused.starts_with("Unsupported("))
+            && refused.contains("a nested formula needs an intermediate result"))
 }
 
 /// Tally of a sweep: what was exact, refused both ways, refused under

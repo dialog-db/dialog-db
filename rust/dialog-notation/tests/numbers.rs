@@ -533,10 +533,18 @@ fn it_refuses_arithmetic_of_two_kinds_naming_them() {
             "{document}: {refused:?}"
         );
     }
-    // One kind, whatever size each operand is read as, and a number
-    // written out the kind holds exactly, are accepted.
+    // Two sizes of a kind are two number types, a mix refused at the
+    // check (the maintainer, 2026-12-16, "Approve narrowing").
+    let mixed = "(deduce (?p :board/num* ?r) (?p :board/n8 ?x) (?p :board/num* ?y) ({:of ?x :with ?y} math/sum ?r))";
+    let refused = refusals(mixed);
+    assert!(
+        matches!(refused.as_slice(), [Error::Unsupported(_)]),
+        "{mixed}: {refused:?}"
+    );
+    // One type, and a number written out the type holds exactly, are
+    // accepted.
     for rule in [
-        "(deduce (?p :board/num* ?r) (?p :board/n8 ?x) (?p :board/num* ?y) ({:of ?x :with ?y} math/sum ?r))",
+        "(deduce (?p :board/num* ?r) (?p :board/num* ?x) (?p :board/num* ?y) ({:of ?x :with ?y} math/sum ?r))",
         "(deduce (?p :board/flt ?r) (?p :board/flt ?x) ({:of ?x :with 1} math/sum ?r))",
         "(deduce (?p :board/int ?r) (?p :board/int ?x) ({:of ?x :times -1} math/product ?r))",
     ] {
@@ -613,17 +621,18 @@ fn it_types_what_a_formula_makes_whatever_its_operands_are() {
             "{send} {binds}: {refused:?}"
         );
     }
-    for (head, declared) in [("(?p :dst/t ?r)", "text"), ("(?p :dst/e ?r)", "entity")] {
+    for (head, _) in [("(?p :dst/t ?r)", "text"), ("(?p :dst/e ?r)", "entity")] {
         for formula in [
             "({:of ?x :with 1} math/sum ?r)",
             "({:of 1 :subtract ?x} math/difference ?r)",
         ] {
+            // Arithmetic of an `any` read is no one number type, refused
+            // at the check (the maintainer, 2026-12-16, "Approve
+            // narrowing"), whatever field it is concluded into.
             let rule = format!("{MORE}\n(deduce {head} (?p :any/v ?x) {formula})");
             let refused = refusals(&rule);
             assert!(
-                matches!(refused.as_slice(), [Error::Mistyped(mistyped)]
-                    if mistyped.variable == "?r" && mistyped.declared == declared
-                        && mistyped.bound == "a number"),
+                matches!(refused.as_slice(), [Error::Unsupported(_)]),
                 "{rule}: {refused:?}"
             );
         }
@@ -631,5 +640,9 @@ fn it_types_what_a_formula_makes_whatever_its_operands_are() {
     let rule = format!(
         "{MORE}\n(deduce (?p :any/out ?r) (?p :any/v ?x) ({{:of ?x :with 1}} math/sum ?r))"
     );
-    assert!(refusals(&rule).is_empty(), "{:?}", refusals(&rule));
+    let refused = refusals(&rule);
+    assert!(
+        matches!(refused.as_slice(), [Error::Unsupported(_)]),
+        "{rule}: {refused:?}"
+    );
 }

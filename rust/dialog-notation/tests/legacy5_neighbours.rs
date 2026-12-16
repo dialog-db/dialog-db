@@ -198,6 +198,30 @@ async fn it_computes_arithmetic_on_what_each_claim_reads_either_way() -> Result<
     )
     .await?;
     let mut wrong = Vec::new();
+    // One number type, whichever way it is written.
+    for (premises, holds, unequal) in [
+        (
+            "(?p :src/g ?x) (?p :src/f ?r)",
+            "(?r = (+ ?x : ?x))",
+            Some("(?r != (+ ?x : ?x))"),
+        ),
+        (
+            "(?p :src/g ?x) (?p :src/f ?r)",
+            "({:of ?x :times 2} math/product ?r)",
+            None,
+        ),
+        (
+            "(?p :src/f32 ?x) (?p :src/f32 ?r)",
+            "(?r = (+ ?x : ?x))",
+            Some("(?r != (+ ?x : ?x))"),
+        ),
+    ] {
+        let mut fails = vec![format!("(unless {holds})")];
+        fails.extend(unequal.map(str::to_string));
+        partitioned(&mut notebook, premises, holds, &fails, &mut wrong).await?;
+    }
+    // Each row below is a mix of number types, or reads `any`, refused at
+    // the check (the maintainer, 2026-12-16, "Approve narrowing").
     for (premises, holds, unequal) in [
         // A result read as `any` holding a natural, beside a fraction made.
         (
@@ -249,9 +273,15 @@ async fn it_computes_arithmetic_on_what_each_claim_reads_either_way() -> Result<
             None,
         ),
     ] {
-        let mut fails = vec![format!("(unless {holds})")];
-        fails.extend(unequal.map(str::to_string));
-        partitioned(&mut notebook, premises, holds, &fails, &mut wrong).await?;
+        let mut forms = vec![holds.to_string(), format!("(unless {holds})")];
+        forms.extend(unequal.map(str::to_string));
+        for form in forms {
+            let read = format!("(select {premises} {form})");
+            let refused = refusals(&read);
+            if !matches!(refused.as_slice(), [Error::Unsupported(_)]) {
+                wrong.push(format!("{read}: {refused:?}"));
+            }
+        }
     }
     assert!(
         wrong.is_empty(),
@@ -618,11 +648,31 @@ fn stored_reads_back(text: &str) -> Result<usize> {
 /// compiles to the same rule.
 #[dialog_common::test]
 fn it_reads_back_a_stored_rule_of_arithmetic_as_the_rule_written() -> Result<()> {
+    // Arithmetic of an `any` read is no one number type, refused at the
+    // check (the maintainer, 2026-12-16, "Approve narrowing").
+    for mixed in [
+        "(deduce (?p :dst/any ?r) (?p :src/any ?x) (?p :src/n ?y) (?r = (+ ?x : ?y)))",
+        "(deduce (?p :dst/any ?r) (?p :src/any ?x) (?p :src/n ?y) ({:of ?x :with ?y} math/sum ?r))",
+        "(deduce (?p :dst/n ?y) (?p :src/any ?x) (?p :src/n ?y) (?p :src/f ?r)
+           (unless ({:of ?x :subtract ?y} math/difference ?r)))",
+    ] {
+        let refused = stored_reads_back(mixed);
+        assert!(
+            matches!(
+                refused
+                    .as_ref()
+                    .err()
+                    .and_then(|error| error.downcast_ref::<Error>()),
+                Some(Error::Unsupported(_))
+            ),
+            "{mixed}: {refused:?}"
+        );
+    }
     let read = stored_reads_back(
-        "(deduce (?p :dst/any ?r) (?p :src/any ?x) (?p :src/n ?y) (?r = (+ ?x : ?y)))
-         (deduce (?p :dst/any ?r) (?p :src/any ?x) (?p :src/n ?y) ({:of ?x :with ?y} math/sum ?r))
-         (deduce (?p :dst/n ?y) (?p :src/any ?x) (?p :src/n ?y) (?p :src/f ?r)
-           (unless ({:of ?x :subtract ?y} math/difference ?r)))
+        "(deduce (?p :dst/any ?r) (?p :src/g ?x) (?p :src/f ?y) (?r = (+ ?x : ?y)))
+         (deduce (?p :dst/any ?r) (?p :src/g ?x) (?p :src/f ?y) ({:of ?x :with ?y} math/sum ?r))
+         (deduce (?p :dst/n ?y) (?p :src/g ?x) (?p :src/n ?y) (?p :src/f ?r)
+           (unless ({:of ?x :subtract ?r} math/difference ?x)))
          (deduce (?p :dst/any ?r) (?p :src/f ?x) (?p :src/f ?r) (?r != (* ?x : 2)))
          (deduce (?p :dst/any ?r) (?p :src/f ?x) (?p :src/f ?r) (unless (?r = (- ?x : 1))))",
     )?;

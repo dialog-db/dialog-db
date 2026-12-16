@@ -126,6 +126,22 @@ async fn it_divides_by_a_bound_divisor_under_unless_as_outside_it() -> Result<()
         ("(?p :src/n ?x)", "({:of ?x :by 0} math/quotient 1.5)"),
         ("(?p :src/n ?x)", "({:of ?x :by -0.0} math/quotient 1.5)"),
     ] {
+        // A natural by a float, and an `any` read, are mixes of number
+        // types, refused at the check (the maintainer, 2026-12-16,
+        // "Approve narrowing").
+        if premises.contains(":src/f ") || premises.contains(":src/any ") {
+            for read in [
+                format!("(select {premises} {quotient})"),
+                format!("(select {premises} (unless {quotient}))"),
+            ] {
+                let refused = refusals(&read);
+                assert!(
+                    matches!(refused.as_slice(), [Error::Unsupported(_)]),
+                    "{read}: {refused:?}"
+                );
+            }
+            continue;
+        }
         let (all, _) = notebook.submit(&format!("(select {premises})")).await?;
         let (positive, _) = notebook
             .submit(&format!("(select {premises} {quotient})"))
@@ -294,23 +310,32 @@ async fn it_sums_a_float32_read_under_unless_as_outside_it() -> Result<()> {
     Ok(())
 }
 
-/// A quotient of a float by a whole zero answers nothing, as one of a
-/// whole number by it does (#1042), and one of a whole number by a float
-/// zero is the infinity it was: only a whole zero divides nothing.
+/// A quotient of a float by a whole zero, of a whole number by a float
+/// zero, and of a whole number by an `any` read are mixes of number
+/// types, refused at the check (the maintainer, 2026-12-16, "Approve
+/// narrowing"). Of naturals, a whole zero divides nothing (#1042).
 #[dialog_common::test]
 async fn it_divides_by_a_float_zero_and_not_by_a_whole_one() -> Result<()> {
-    let mut notebook = notebook(&[
+    for rule in [
         "(deduce (?p :dst/any ?r) (?p :src/f ?x) (?p :src/d ?y) ({:of ?x :by ?y} math/quotient ?r))",
         "(deduce (?p :dst/any ?r) (?p :src/n ?x) (?p :src/f ?y) ({:of ?x :by ?y} math/quotient ?r))",
         "(deduce (?p :dst/any ?r) (?p :src/n ?x) (?p :src/any ?y) ({:of ?x :by ?y} math/quotient ?r))",
-        "(assert (x:1 :src/f 3.5)) (assert (x:1 :src/d 0))",
-        "(assert (x:2 :src/n 3)) (assert (x:2 :src/f 0.0))",
-        "(assert (x:3 :src/n 3)) (assert (x:3 :src/any 0))",
+    ] {
+        let refused = refusals(rule);
+        assert!(
+            matches!(refused.as_slice(), [Error::Unsupported(_)]),
+            "{rule}: {refused:?}"
+        );
+    }
+    let mut notebook = notebook(&[
+        "(deduce (?p :dst/any ?r) (?p :src/n ?x) (?p :src/d ?y) ({:of ?x :by ?y} math/quotient ?r))",
+        "(assert (x:1 :src/n 3)) (assert (x:1 :src/d 0))",
+        "(assert (x:2 :src/n 3)) (assert (x:2 :src/d 2))",
     ])
     .await?;
     let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
     assert_eq!(subjects(&rows), ["x:2"], "{rows:?}");
-    assert!(rows[0].contains("inf"), "{rows:?}");
+    assert!(rows[0].contains("1.5"), "{rows:?}");
     Ok(())
 }
 
