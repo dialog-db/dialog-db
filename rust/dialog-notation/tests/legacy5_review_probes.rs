@@ -630,3 +630,64 @@ async fn it_compares_an_infix_result_as_the_same_formula_by_name() -> Result<()>
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
 }
+
+/// The engine's remainder, floor, rounding and truncation, which have no
+/// infix spelling, under `unless` against their results read as every
+/// type, not `any` alone.
+#[dialog_common::test]
+async fn it_negates_the_formulas_by_name_alone_against_every_result_type() -> Result<()> {
+    let mut notebook = operands(false).await?;
+    let mut tally = Tally::default();
+    for r in KINDS {
+        for x in KINDS {
+            for y in KINDS {
+                let premises = format!("(?p :a/{x} ?x) (?p :b/{y} ?y) (?p :r/{r} ?r)");
+                let all = answer(&mut notebook, &format!("(select {premises})"))
+                    .await
+                    .expect("the premises alone");
+                let positive = "({:of ?x :by ?y} math/modulo ?r)";
+                let negated = [format!("(unless {positive})")];
+                complement(
+                    &mut notebook,
+                    &premises,
+                    positive,
+                    &negated,
+                    &all,
+                    &mut tally,
+                )
+                .await;
+            }
+            let premises = format!("(?p :a/{x} ?x) (?p :r/{r} ?r)");
+            let all = answer(&mut notebook, &format!("(select {premises})"))
+                .await
+                .expect("the premises alone");
+            for name in ["math/floor", "math/round", "math/truncate"] {
+                let positive = format!("({{:of ?x}} {name} ?r)");
+                let negated = [format!("(unless {positive})")];
+                complement(
+                    &mut notebook,
+                    &premises,
+                    &positive,
+                    &negated,
+                    &all,
+                    &mut tally,
+                )
+                .await;
+            }
+        }
+    }
+    println!(
+        "exact {} refused {} ruled {} wrong {}",
+        tally.exact,
+        tally.refused,
+        tally.ruled,
+        tally.wrong.len()
+    );
+    assert!(
+        tally.wrong.is_empty(),
+        "{} wrong:\n{}",
+        tally.wrong.len(),
+        tally.wrong.join("\n")
+    );
+    Ok(())
+}
