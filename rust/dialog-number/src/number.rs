@@ -643,3 +643,6 @@ impl fmt::Debug for Number {
         write!(f, "Number({self})")
     }
 }
+
+mod decimal;
+pub use decimal::{DecimalError, Rounding};

@@ -20,6 +20,7 @@
 //! stable hashes regardless of how many anonymous variables they
 //! have.
 
+pub mod decimal;
 pub mod unifier;
 pub mod wire;
 

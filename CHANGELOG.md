@@ -14,6 +14,23 @@ says how to cut a release.
 
 ## Unreleased
 
+### Decimal text and arithmetic preserve exact numeric keys
+
+[Design](design/decimal-arithmetic.md). `dialog_number::Number` now parses
+finite decimal text and computes sums, differences, products and quotients
+directly. The query type system exposes local decimal precision checks.
+
+What this changes for you:
+
+- Use `decimal_divide` for an exact quotient or `decimal_divide_rounded`
+  with an explicit scale and rounding mode. A repeating exact quotient
+  reports `DecimalError::Repeating`.
+- Existing rules, numeric keys and wire formats are unchanged. The new
+  checks are available separately from rule compilation.
+
+Why: a computed decimal such as 0.1 + 0.2 should have the same key as
+the value entered directly as 0.3.
+
 ### A push refuses to publish a head above content no store holds
 
 Pull request to come (branch `fix/push-closure-sole-remote`).
