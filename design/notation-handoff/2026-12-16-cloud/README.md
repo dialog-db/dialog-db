@@ -13,10 +13,10 @@ Every state below was true at 16:40 UTC on 2026-12-16. Fetch first:
 | branch | head | what |
 |---|---|---|
 | `feat/layered-todo-m1` | b52750a9a | integration branch, PR #1025 into `feat/notation-integration` (#1022); the layers slice merged here at 16:50 |
-| `wip/m1-legacy-fixes-3` | 7d32a1457 | legacy/numbers slice, fix round 5 in progress (uncommitted, see below) |
+| `wip/m1-legacy-fixes-3` | 62ce3f3f6 | legacy/numbers slice, fix round 5 done; re-review 5 in cloud session `session_01QRSwC6D4qq3tFpPR9L22pq`, probes to `review/legacy-probes-5` |
 | `feat/m1-legacy-removal` | aee5b96bf | where the legacy slice lands before the integration branch |
 | `wip/m1-safe-nesting` | 2441f0b33 | keyed read, review READY, waits for legacy |
-| `wip/m1-port-a-cloud` | af484046f | port A, fix round 6 done, re-review 5 running |
+| `wip/m1-port-a-cloud` | 950d3b614 | port A: re-review 5 NOT READY (one MUST), its probes added; fix round 7 in cloud session `session_01QRSwC48hrZQjc2s5TdCmbH` |
 | `feat/m1-port-b` | 699fdd038 | port B, fixtures in the agreed spelling; already merged into port A, lands with it |
 | `feat/source-maps` | 951be69cf | draft PR #1056, after milestone 1 (see "After milestone 1") |
 
@@ -118,3 +118,17 @@ we make like ! instead of commands to avoid redo when we change notation stuff a
   (`create_session`, reporting back with `send_message` to `@parent`).
 - The local agent ids (layers `a0375b12b983250f8`, legacy `af03b0b58fd03e37a`) only resume from the session
   that started them.
+
+## Update, 18:25
+
+- Legacy round 5 (62ce3f3f6) puts number typing in one place and refuses at the check what it does not make
+  exact. Three reviewer probes still fail, by the worker's account, two of them because of rulings: a
+  quotient under `unless` with a variable result, and a constant tied to a variable read by two number
+  types. Changing what those probes expect needs the maintainer's approval. The third is #1049 (an internal
+  name in a `_` select), a pre-existing bug the slice should fix so its suite is green. Rule identities move
+  for every rule with arithmetic or infix `!=`; re-review 5 checks what that costs a stored document and a
+  peer on the older release.
+- Port A round 7 also merges `feat/layered-todo-m1` (b52750a9a) and fixes the failing R8 test.
+- Stable rustc 1.100.1's clippy fires `needless_bool` in `rust/dialog-credentials/src/credential/export.rs`
+  (lines 123 and 142). CI's clippy will fail on any branch once CI uses that toolchain. Fix those lines with
+  a plain expression, not an allow.
