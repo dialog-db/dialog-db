@@ -2071,10 +2071,32 @@ impl<'a> QueryEnv<'a> {
 }
 
 /// Whether `input` names no relation, and may answer one only the
-/// notation lays: its relation unbound, or bound by a prefix that is the
-/// notation's namespace or a prefix of it.
+/// notation lays, every one of which begins `dialog.n`: its relation
+/// unbound, or bound by a prefix, a range or a name its bounds let reach
+/// that namespace. A read that names its relation pays nothing here, and
+/// so does one whose prefix lies elsewhere (`xyz.`) or whose range lies
+/// wholly below or above the namespace. The rest, an entity's or a
+/// value's every fact among them, pay twice: once per read, a boxed
+/// filter over each of its streams (one allocation each; measured at
+/// about a thousand instructions on a read of one entity's two facts), and
+/// once per row, the comparison [`laid_row`] makes. A name alone does not
+/// keep a read out of the namespace: the notation's relations are named
+/// as the author's are.
 fn unnamed_may_reach_laid(input: &Selector<Constrained>) -> bool {
+    let namespace = NAMESPACE.as_bytes();
+    // An upper bound that does not admit the namespace itself admits
+    // nothing in it; a lower bound above every name that begins with it
+    // admits nothing in it either.
+    let below = input
+        .attribute_upper()
+        .is_some_and(|upper| !upper.admits(namespace, false));
+    let above = input.attribute_lower().is_some_and(|lower| {
+        let bound = lower.attribute.as_bytes();
+        bound > namespace && !bound.starts_with(namespace)
+    });
     input.attribute().is_none()
+        && !below
+        && !above
         && input
             .attribute_prefix()
             .is_none_or(|prefix| prefix.starts_with(NAMESPACE) || NAMESPACE.starts_with(prefix))
@@ -6946,6 +6968,49 @@ mod transient_pattern_tests {
             rows[0].source().value_of("heading"),
             Some(&text("Buy milk"))
         );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod laid_reach_tests {
+    use super::*;
+
+    /// A read naming no relation pays the per-row laid-only check only
+    /// where its prefix or its range may reach `dialog.n`: an entity-only
+    /// read and one whose range or prefix covers the namespace do; one
+    /// whose prefix lies elsewhere, or whose range lies wholly below or
+    /// above it, does not, and a read naming its relation never does.
+    #[test]
+    fn it_checks_rows_only_where_a_read_may_reach_a_laid_relation() -> anyhow::Result<()> {
+        let entity: Entity = "doc:1".parse()?;
+        let reaches = |selector: Selector<Constrained>| unnamed_may_reach_laid(&selector);
+        assert!(reaches(Selector::new().of(entity.clone())));
+        assert!(reaches(Selector::new().the_starting_with("dialog.")));
+        assert!(reaches(
+            Selector::new().the_starting_with("dialog.n.report")
+        ));
+        assert!(reaches(
+            Selector::new()
+                .the_at_least("dialog.a")
+                .the_at_most("dialog.z")
+        ));
+        assert!(reaches(Selector::new().the_at_least("dialog.n.c")));
+        assert!(!reaches(Selector::new().the_starting_with("xyz.")));
+        assert!(!reaches(Selector::new().the_at_most("dialog.m")));
+        assert!(!reaches(Selector::new().the_less_than("dialog.n")));
+        assert!(!reaches(
+            Selector::new()
+                .the_greater_than("dialog.o")
+                .of(entity.clone())
+        ));
+        assert!(!reaches(
+            Selector::new().the_at_least("xyz.a").the_at_most("xyz.z")
+        ));
+        assert!(!reaches(Selector::new().the("xyz.t/name".parse()?)));
+        assert!(!reaches(
+            Selector::new().the("dialog.n.report.q1/c0".parse()?)
+        ));
         Ok(())
     }
 }
