@@ -364,34 +364,94 @@ fn reserved_conclusion(rule: &DeductiveRule) -> Option<String> {
     })
 }
 
-/// The first relation `rule` concludes that only the notation's laid
-/// rules may conclude ([`dialog_query::notation::is_laid_only`]): a
-/// select's report, a view layer's rows, any relation under `dialog.n`
-/// but a concept's derived fields and a fold's count. A rule laid over a
-/// query or on a session overlay may conclude one; one stored on a
-/// branch may not, since it would change what the notation's own
-/// answers say ([`RuleError::Reserved`]).
-pub(crate) fn laid_conclusion(rule: &DeductiveRule) -> Option<String> {
-    rule.concluded().into_iter().find_map(|field| {
+/// Whether a rule concludes relations only the notation's laid rules
+/// may conclude ([`dialog_query::notation::is_laid_only`]: a select's
+/// report, a view layer's rows, any relation under `dialog.n` but a
+/// concept's derived fields and a fold's count). A rule laid over a query
+/// or on a session overlay may conclude one; one stored on a branch may
+/// not, since it would change what the notation's own answers say
+/// ([`RuleError::Reserved`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Laid {
+    /// It concludes none.
+    Not,
+    /// It concludes this one, and a relation that is no notation's laid
+    /// one beside it: a read of that relation reaches it, and says it
+    /// left it out.
+    Beside(String),
+    /// It concludes this one and nothing but such relations: no read but
+    /// the notation's own reaches it.
+    Only(String),
+}
+
+/// What `rule` concludes of the notation's laid relations ([`Laid`]).
+pub(crate) fn laid(rule: &DeductiveRule) -> Laid {
+    let mut first = None;
+    let mut only = true;
+    for field in rule.concluded() {
         let attribute = match field.the() {
             The::Relation(relation) => relation.to_string(),
             The::Collection { domain, .. } => format!("{domain}/_"),
         };
-        is_laid_only(&attribute).then_some(attribute)
-    })
+        match is_laid_only(&attribute) {
+            true => {
+                first.get_or_insert(attribute);
+            }
+            false => only = false,
+        }
+    }
+    match (first, only) {
+        (None, _) => Laid::Not,
+        (Some(attribute), true) => Laid::Only(attribute),
+        (Some(attribute), false) => Laid::Beside(attribute),
+    }
 }
 
-/// What a body stored on a branch, under `entity`, is: as [`judge`]
-/// finds it, and no rule where it concludes a relation only the
-/// notation's laid rules may ([`laid_conclusion`]).
-pub(crate) fn stored(judged: Result<Hydrated, RuleError>) -> Result<Hydrated, RuleError> {
+/// What a body stored on a branch is, given what [`judge`] found and, for
+/// a deductive rule, what it concludes of the notation's laid relations:
+/// no rule where it concludes one ([`RuleError::Reserved`]).
+pub(crate) fn stored_as(
+    judged: Result<Hydrated, RuleError>,
+    laid: impl FnOnce(&DeductiveRule) -> Laid,
+) -> Result<Hydrated, RuleError> {
     match judged {
-        Ok(Hydrated::Deductive(rule)) => match laid_conclusion(&rule) {
-            Some(attribute) => Err(RuleError::Reserved { attribute }),
-            None => Ok(Hydrated::Deductive(rule)),
+        Ok(Hydrated::Deductive(rule)) => match laid(&rule) {
+            Laid::Not => Ok(Hydrated::Deductive(rule)),
+            Laid::Beside(attribute) | Laid::Only(attribute) => {
+                Err(RuleError::Reserved { attribute })
+            }
         },
         other => other,
     }
+}
+
+/// [`stored_as`], classifying the rule as it goes: where no cache
+/// remembers the classification, as the upgrade judges a body once.
+pub(crate) fn stored(judged: Result<Hydrated, RuleError>) -> Result<Hydrated, RuleError> {
+    stored_as(judged, laid)
+}
+
+/// Refuse a commit writing a fact under a relation only the notation's
+/// laid rules conclude ([`is_laid_only`]: a select's report, a view
+/// layer's rows, any relation under `dialog.n` but a concept's derived
+/// fields and a fold's count), into any layer: the primary, a durable
+/// layer, a session layer or a channel. What a read of one answers comes
+/// from the rules laid over it alone, and a stored fact there would say
+/// something no rule derived. The primary's tree refuses it as any
+/// `dialog.` write; a layer's writes are looked at here. The notation's
+/// own facts of one (what `Live` writes on the session overlay) are not
+/// written by a commit.
+pub(crate) fn refuse_laid_facts(written: &Staged) -> Result<(), CommitError> {
+    for (_, share) in written.shares() {
+        for (_, the, _) in share.iter() {
+            if is_laid_only(the.as_str()) {
+                return Err(CommitError::Fact(DialogCorpusError::ReservedRelation(
+                    the.to_string(),
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Refuse a commit writing a rule body that is no rule here: every
@@ -470,6 +530,13 @@ fn refuse_reserved_heads(rule: Entity, body: &Value, cache: &RuleCache) -> Resul
         let Some(attribute) = write.the().attribute() else {
             continue;
         };
+        // A relation only the notation's laid rules conclude takes no
+        // write in any layer, a session layer's included.
+        if is_laid_only(attribute.as_str()) {
+            return Err(CommitError::Fact(DialogCorpusError::ReservedRelation(
+                format!("{attribute}, written by the head of rule {rule}"),
+            )));
+        }
         if !is_reserved(attribute.as_str()) {
             continue;
         }
@@ -709,7 +776,9 @@ pub(crate) fn set_aside_cell(
                 .err()
             }
         }
-    } else if is_reserved(the.as_str()) && layer.is_none_or(|layer| !is_session(layer)) {
+    } else if is_laid_only(the.as_str())
+        || (is_reserved(the.as_str()) && layer.is_none_or(|layer| !is_session(layer)))
+    {
         Some(CommitError::Fact(DialogCorpusError::ReservedRelation(
             the.to_string(),
         )))
@@ -755,7 +824,7 @@ fn refuse_body(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), Comm
     // What a commit writes is stored: a body concluding a relation only
     // the notation lays is no rule there.
     let judged = match body {
-        Value::Bytes(bytes) => stored(cache.judged(&rule, bytes)),
+        Value::Bytes(bytes) => cache.stored(&rule, bytes),
         other => Err(RuleError::Undecodable {
             reason: format!("the body is {other:?}, not bytes"),
         }),

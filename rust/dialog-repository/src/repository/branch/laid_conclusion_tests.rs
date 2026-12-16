@@ -16,7 +16,10 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
-use dialog_query::{DeductiveRule, Parameters, Term};
+use dialog_query::{
+    AttributeStatement, Cardinality, DeductiveRule, InductiveRule, Parameters, Term,
+};
+use futures_util::TryStreamExt as _;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
@@ -241,6 +244,153 @@ async fn laid_conclusion_scenario<S: PeerSpace>(
         "laid over a query, the rule answers still"
     );
     Ok(())
+}
+
+/// `REPORT` of `doc:9`, `"Z"`: a fact under a select's report relation.
+fn forged() -> Result<AttributeStatement> {
+    Ok(AttributeStatement {
+        the: REPORT.parse()?,
+        of: "doc:9".parse()?,
+        is: Value::String("Z".into()),
+        cardinality: Some(Cardinality::Many),
+    })
+}
+
+/// What a read of `REPORT` answers on `branch`, `rule` laid over it.
+async fn report_rows<S: PeerSpace>(
+    branch: &crate::Branch,
+    session: &Peer<S, Session>,
+    rule: &DeductiveRule,
+) -> Result<Vec<(Entity, Value)>> {
+    answered(branch, session, rule, true).await
+}
+
+/// A fact under a relation only the notation's laid rules conclude is
+/// written into no layer by this replica: an assertion into the primary
+/// or into `session:`, through a branch's transaction or a stack, is
+/// refused, `ReservedRelation`, and writes nothing; an inductive rule
+/// writing one into `session:` or `memory:` is refused at the commit
+/// installing it. A peer's fact there, arriving already written, is held
+/// and answers nothing: a read of the relation answers what the rules
+/// laid over it derive, and no stored fact.
+async fn laid_fact_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let report = concluding(REPORT)?;
+    let hello = vec![("doc:1".parse::<Entity>()?, Value::String("hello".into()))];
+    let (repo, branch) = seeded(session, peer, "main").await?;
+    let reserved = |result: &Result<_, crate::CommitError>| {
+        matches!(
+            result,
+            Err(crate::CommitError::Fact(
+                dialog_corpus::DialogCorpusError::ReservedRelation(said)
+            )) if said.contains(REPORT)
+        )
+    };
+
+    for into in ["primary", "session:"] {
+        let before = branch.revision();
+        let statement = forged()?;
+        let transaction = match into {
+            "primary" => branch.transaction().assert(statement),
+            _ => branch
+                .transaction()
+                .assert(statement.at(crate::session_layer())),
+        };
+        let committed = transaction.commit().publish().perform(session).await;
+        assert!(reserved(&committed), "{into}: {committed:?}");
+        assert_eq!(branch.revision(), before, "{into}: nothing is written");
+    }
+    let stack = branch.stack().perform(session).await?;
+    let staged = stack
+        .assert(forged()?.at(crate::session_layer()))
+        .perform(session)
+        .await;
+    assert!(
+        staged
+            .as_ref()
+            .err()
+            .is_some_and(|error| format!("{error:?}").contains(REPORT)),
+        "a stack's write is refused: {staged:?}"
+    );
+    assert_eq!(report_rows(&branch, session, &report).await?, hello);
+
+    for layer in ["session:", "memory:"] {
+        let rule: InductiveRule = serde_json::from_value(serde_json::json!({
+            "assert!": { "with": { "text": { "the": REPORT, "as": "text:", "in": layer } } },
+            "when": [{
+                "assert": { "with": { "title": { "the": "doc/title", "as": "text:" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "title": { "?": { "name": "text" } }
+                }
+            }]
+        }))?;
+        let before = branch.revision();
+        let committed = branch
+            .transaction()
+            .assert(&rule)
+            .commit()
+            .publish()
+            .perform(session)
+            .await;
+        assert!(reserved(&committed), "{layer}: {committed:?}");
+        assert_eq!(branch.revision(), before, "{layer}: nothing is written");
+        assert!(
+            rule_facts(&branch, session, &rule.this()).await?.is_empty(),
+            "{layer}: no fact of the rule is written"
+        );
+    }
+
+    // A peer's fact under the report, arrived and pulled: held, and a
+    // read of the report answers what the laid rule derives alone.
+    let remote = repo.branch("remote").open().perform(session).await?;
+    let mut changes = Changes::new();
+    forged()?.assert(&mut changes);
+    arrive(&remote, session, changes).await?;
+    branch
+        .pull(crate::Download::MinimalRanges)
+        .from(&remote)
+        .perform(session)
+        .await?;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let held: Vec<dialog_corpus::Fact> = branch
+        .claims()
+        .select(dialog_corpus::Selector::new().of("doc:9".parse::<Entity>()?))
+        .to_owned()
+        .perform(session)
+        .await?
+        .try_collect()
+        .await?;
+    assert_eq!(held.len(), 1, "the peer's fact is held");
+    assert_eq!(
+        report_rows(&branch, session, &report).await?,
+        hello,
+        "the read answers no stored fact"
+    );
+    assert_eq!(
+        answered(&branch, session, &report, false).await?,
+        Vec::new(),
+        "with no rule laid, the read answers nothing"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_writes_no_fact_under_a_relation_only_the_notation_lays_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    laid_fact_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_writes_no_fact_under_a_relation_only_the_notation_lays_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    laid_fact_scenario(&session, &peer).await
 }
 
 #[dialog_common::test]

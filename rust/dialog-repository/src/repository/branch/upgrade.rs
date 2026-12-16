@@ -150,7 +150,7 @@
 //!
 //! [`DeductiveRule::stored_as`]: dialog_query::rule::DeductiveRule::stored_as
 
-use crate::rules::error::{Hydrated, RuleError, judge, unknown_layer};
+use crate::rules::error::{Hydrated, RuleError, judge, stored as stored_body, unknown_layer};
 use crate::rules::layer_names::{
     Head, Naming, each_layer_name, each_layer_named, each_ordering, holds, named_mut,
 };
@@ -222,10 +222,11 @@ pub struct RulesUpgraded {
     /// here, a deduced fact being in no layer: an earlier release's
     /// deduction into `control:`, which concludes into the channel once
     /// renamed, or into another layer (`memory:`, `session:`, one a
-    /// variable binds). Each is written under its identity, as machinery,
-    /// and the branch sets it aside and reports it under
+    /// variable binds), and one concluding a relation Dialog-DB keeps or
+    /// only the notation lays. Each is written under its identity, as
+    /// machinery, and the branch sets it aside and reports it under
     /// `dialog.rule/invalid` and `dialog.rule/error`
-    /// (`channel-conclusion`, `placed`); it is also listed in
+    /// (`channel-conclusion`, `placed`, `reserved`); it is also listed in
     /// [`reinstalled`](Self::reinstalled) or
     /// [`rewritten`](Self::rewritten), and in [`renamed`](Self::renamed)
     /// where it was.
@@ -636,16 +637,24 @@ impl UpgradeRules<'_> {
             //
             // One that concludes into a layer, an earlier release's
             // deduction into `control:` (now the channel) or into another
-            // layer, is no rule here (a deduced fact is in no layer). It
+            // layer, is no rule here (a deduced fact is in no layer), nor
+            // is one concluding a relation Dialog-DB keeps or only the
+            // notation lays (`Reserved`). It
             // is moved or rewritten all the same, and written as
             // machinery, past the commit's check, as a peer's would
             // arrive: the branch then sets it aside and reports it,
             // `dialog.rule/invalid`, and every other rule answers as
             // before ([`RulesUpgraded::set_aside`]).
-            let judged = judge(&rule.identity(), &rule.encode());
+            // What the upgrade writes is stored: judged as a commit judges
+            // it ([`stored`](crate::rules::error::stored)), so a body the commit installing it would
+            // refuse is set aside here, never left to fail every other
+            // rule's upgrade.
+            let judged = stored_body(judge(&rule.identity(), &rule.encode()));
             if matches!(
                 judged,
-                Err(RuleError::ChannelConclusion { .. } | RuleError::Placed { .. })
+                Err(RuleError::ChannelConclusion { .. }
+                    | RuleError::Placed { .. }
+                    | RuleError::Reserved { .. })
             ) {
                 if !placed.contains(&rule.identity()) {
                     placed.push(rule.identity());
@@ -774,12 +783,12 @@ impl UpgradeRules<'_> {
                 if !upgraded.set_aside.contains(&rule.identity()) {
                     upgraded.set_aside.push(rule.identity());
                 }
-                let mut stored = Changes::new();
+                let mut body = Changes::new();
                 match rule {
-                    Decoded::Deductive(rule) => rule.assert(&mut stored),
-                    Decoded::Inductive(rule) => rule.assert(&mut stored),
+                    Decoded::Deductive(rule) => rule.assert(&mut body),
+                    Decoded::Inductive(rule) => rule.assert(&mut body),
                 }
-                withdrawn.extend(stored.into_instructions());
+                withdrawn.extend(body.into_instructions());
                 continue;
             }
             transaction = match rule {

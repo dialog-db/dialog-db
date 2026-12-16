@@ -1139,8 +1139,10 @@ impl<'a> Dispatch<'a> {
         };
         // Judged once and remembered either way: forged bytes stored
         // under a mismatching entity, and bytes that are no rule here,
-        // are inert.
-        Ok(match self.view.rule_cache().judged(entity, &bytes) {
+        // are inert, one concluding a relation only the notation lays
+        // among them, as where a read resolves a stored rule
+        // ([`RuleCache::stored`](crate::RuleCache::stored)).
+        Ok(match self.view.rule_cache().stored(entity, &bytes) {
             Ok(Hydrated::Deductive(body)) => Some(body),
             _ => None,
         })

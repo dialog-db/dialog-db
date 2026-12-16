@@ -601,6 +601,11 @@ pub(crate) struct RuleContent {
     /// not compile is judged once, as one that did. Built on the first
     /// such body: they are rare, and a cache reserves its room up front.
     failures: OnceLock<Cache<BodyKey, error::RuleError>>,
+    /// What each deductive body concludes of the notation's laid
+    /// relations ([`error::Laid`]), keyed like `bodies`: classified once,
+    /// beside the judgement, so a read gathering rules does not classify
+    /// a body again.
+    laid: Cache<BodyKey, error::Laid>,
     /// A selecting concept's rule and covering rule, keyed by the
     /// concept, the attributes it reads as derived and the one source
     /// rule deriving them (if one). Pure functions of their key, so
@@ -626,6 +631,7 @@ impl RuleContent {
             bodies: Cache::with_capacity(capacity),
             inductive: Cache::with_capacity(capacity),
             failures: OnceLock::new(),
+            laid: Cache::with_capacity(capacity),
             selecting: Cache::with_capacity(capacity),
         }
     }
@@ -636,6 +642,7 @@ impl RuleContent {
             + self.bodies.len()
             + self.inductive.len()
             + self.failures.get().map_or(0, Cache::len)
+            + self.laid.len()
             + self.selecting.len()
     }
 
@@ -1027,6 +1034,33 @@ impl RuleCache {
             }
         }
         judged
+    }
+
+    /// What the deductive `body` stored under `rule` as `bytes`
+    /// concludes of the notation's laid relations, from what an earlier
+    /// read found when one found it, and otherwise classified and
+    /// remembered.
+    pub(crate) fn laid(&self, rule: &Entity, bytes: &[u8], body: &DeductiveRule) -> error::Laid {
+        let key = BodyKey::of(rule, bytes);
+        if let Some(laid) = self.content.laid.get_cached(&key) {
+            return laid;
+        }
+        let laid = error::laid(body);
+        self.content.laid.insert(key, laid.clone());
+        laid
+    }
+
+    /// What the body `bytes` stored on a branch under `rule` is
+    /// ([`error::stored_as`]): [`judged`](Self::judged), and no rule where
+    /// it concludes a relation only the notation lays.
+    pub(crate) fn stored(
+        &self,
+        rule: &Entity,
+        bytes: &[u8],
+    ) -> Result<error::Hydrated, error::RuleError> {
+        error::stored_as(self.judged(rule, bytes), |body| {
+            self.laid(rule, bytes, body)
+        })
     }
 
     /// Whether `rule` stored as `bytes` was judged no rule before, and

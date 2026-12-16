@@ -53,7 +53,7 @@ use crate::repository::ephemeral::Window;
 use crate::repository::fetch::Driven;
 use crate::repository::source::{Live, Source, View};
 use crate::repository::{CellSettlement, ReadObservation};
-use crate::rules::error::{Hydrated, RuleError, judge, stored};
+use crate::rules::error::{Hydrated, Laid, RuleError, judge, laid, stored_as};
 #[cfg(test)]
 use crate::rules::is_rule_attribute;
 use crate::rules::{
@@ -1749,6 +1749,19 @@ impl<'a> QueryEnv<'a> {
                 let rows = Box::pin(self.select_error(input)).await?;
                 return Ok(A::rows(in_order(rows, order).await?));
             }
+            // A relation only the notation's laid rules conclude answers
+            // what those rules derive and no stored fact, in any layer: a
+            // fact a peer wrote under a select's report changes nothing it
+            // answers. A commit writes none ([`refuse_laid_facts`]).
+            //
+            // [`refuse_laid_facts`]: crate::rules::error::refuse_laid_facts
+            if input
+                .attribute()
+                .is_some_and(|attribute| is_laid_only(attribute.as_str()))
+            {
+                let rows: FactStream<'a> = Box::pin(stream::empty());
+                return Ok(A::rows(in_order(rows, order).await?));
+            }
             let format = self.format().await?;
             let manifest = format.manifest.clone();
             self.record_demand(&input, &manifest);
@@ -2395,11 +2408,48 @@ impl<'a> QueryEnv<'a> {
     /// [`pending_body`](Self::pending_body) of a body stored on a line or
     /// a staged layer, where a rule concluding a relation only the
     /// notation lays is no rule ([`stored`]): set aside, and reported.
+    ///
+    /// A rule concluding nothing but such relations is none of any read's
+    /// but the notation's own, which lays its rules: it is left out and
+    /// reported (`dialog.rule/invalid`), and no read says it left it out.
+    /// One concluding a relation a read asks for beside one is reported
+    /// left out of that read, as any rule set aside is.
     fn stored_body(&self, rule_entity: Entity, bytes: &[u8]) -> Option<Found> {
-        match stored(self.judged(&rule_entity, bytes)) {
-            Ok(Hydrated::Deductive(rule)) => Some(Ok(rule)),
+        match self.judged(&rule_entity, bytes) {
+            Ok(Hydrated::Deductive(rule)) => match self.laid(&rule_entity, bytes, &rule) {
+                Laid::Not => Some(Ok(rule)),
+                Laid::Only(_) => None,
+                Laid::Beside(attribute) => {
+                    Some(Err((rule_entity, RuleError::Reserved { attribute })))
+                }
+            },
             Ok(Hydrated::Inductive(_)) => None,
             Err(error) => Some(Err((rule_entity, error))),
+        }
+    }
+
+    /// What `rule` stored as `bytes` concludes of the notation's laid
+    /// relations, through the first line's rule cache.
+    fn laid(&self, entity: &Entity, bytes: &[u8], rule: &DeductiveRule) -> Laid {
+        match self.sources.first() {
+            Some(source) => source.as_view().rule_cache().laid(entity, bytes, rule),
+            None => laid(rule),
+        }
+    }
+
+    /// What the body `bytes` held under `entity` is: [`judged`](Self::judged),
+    /// and, where `held` says it is stored on a line or a staged layer, no
+    /// rule where it concludes a relation only the notation lays.
+    fn stored_judged(
+        &self,
+        entity: &Entity,
+        bytes: &[u8],
+        held: bool,
+    ) -> Result<Hydrated, RuleError> {
+        let judged = self.judged(entity, bytes);
+        match held {
+            true => stored_as(judged, |rule| self.laid(entity, bytes, rule)),
+            false => judged,
         }
     }
 
@@ -2870,8 +2920,7 @@ impl<'a> QueryEnv<'a> {
             .into_iter()
             .filter(|(entity, _, _)| seen.insert(entity.clone()))
             .filter_map(|(entity, bytes, held)| {
-                let judged = self.judged(&entity, &bytes);
-                let judged = if held { stored(judged) } else { judged };
+                let judged = self.stored_judged(&entity, &bytes, held);
                 Some(Fact {
                     the: INVALID.clone(),
                     is: Value::String(judged.err()?.invalid_reason()?),
@@ -2932,8 +2981,7 @@ impl<'a> QueryEnv<'a> {
             if !seen.insert(entity.clone()) {
                 continue;
             }
-            let judged = self.judged(&entity, &bytes);
-            let judged = if held { stored(judged) } else { judged };
+            let judged = self.stored_judged(&entity, &bytes, held);
             match judged {
                 Err(error) => errors.push((entity, error)),
                 Ok(Hydrated::Deductive(rule)) => {
@@ -3035,8 +3083,7 @@ impl<'a> QueryEnv<'a> {
             }
             // Inductive rules share the attribute and are no deductive
             // rule; a body that is no rule is inert.
-            let judged = self.judged(&entity, &bytes);
-            let judged = if held { stored(judged) } else { judged };
+            let judged = self.stored_judged(&entity, &bytes, held);
             if let Ok(Hydrated::Deductive(rule)) = judged {
                 rules.push(rule);
             }
@@ -3219,11 +3266,6 @@ impl<'a> QueryEnv<'a> {
         for rule in rules {
             match rule {
                 Ok(rule) => resolved.push(rule),
-                // A stored rule concluding a relation only the notation
-                // lays was never this read's: it is set aside and reported
-                // (`dialog.rule/invalid`), and the read leaves out none of
-                // its own rules for it.
-                Err((_, RuleError::Reserved { attribute })) if is_laid_only(&attribute) => {}
                 Err((rule, reason)) => skipped.push(Entry::RuleSkipped {
                     rule,
                     concludes: key.clone(),
