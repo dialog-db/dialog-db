@@ -82,8 +82,11 @@ pub enum RuleError {
     /// variable binds: a deduced fact is in no layer, so the rule says
     /// nothing a reader could hold it to.
     Placed {
-        /// The layer the head names: the entity, or `?name` for a
-        /// variable.
+        /// The layer the head names: the entity, or, for a variable,
+        /// the variable as the stored body names it, `?~1`. A stored body
+        /// is a rule's canonical spelling, which keeps no name its author
+        /// wrote, and every way a rule reaches this check (a commit, a
+        /// query it is laid over, a peer) reaches it as a stored body.
         layer: String,
     },
     /// The rule needs a relation derived (see
@@ -326,8 +329,8 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
     }
 }
 
-/// A layer a head names, as the diagnostic says it: the entity, or
-/// `?name` for a variable.
+/// A layer a head names, as the diagnostic says it: the entity, or the
+/// variable as the stored body names it.
 fn said_layer(layer: &Term<Entity>) -> String {
     match layer {
         Term::Constant(value) => match Entity::try_from(value.clone()) {

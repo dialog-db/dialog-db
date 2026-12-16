@@ -1066,7 +1066,8 @@ async fn hinted_in<S: PeerSpace>(
 /// `EvaluationError::RefusedRule` (`placed`); its commit is refused,
 /// `CommitError::InvalidRule` with `RuleError::Placed`, and nothing is
 /// written: no body is stored and nothing is derived. An inductive head
-/// writes into the layer its body binds (`retract_assert_tests`).
+/// writes into the layer its body binds
+/// (`transaction/induce/retract_assert_tests.rs`).
 async fn hinted_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1214,23 +1215,24 @@ async fn concluded<S: PeerSpace>(
         .map(|rows| rows.len())
 }
 
-/// A head of two fields of one attribute derives both from one of them,
-/// which leaves the other unbound: the read of its conclusion is refused,
-/// as `main` refuses it, in every spelling, a field read in a layer or
-/// none, and from the body it is stored in. Read as one field, the two
-/// would come back equal, which is no row the rule derives.
-///
-/// A field concluded into a layer makes the rule no rule here (a deduced
-/// fact is in no layer, the maintainer's decision of 2026-12-14): laid
-/// over the query by its caller it is refused,
-/// `EvaluationError::RefusedRule`, `channel-conclusion` for a channel and
-/// `placed` for any other layer, before the read is asked.
+/// A head of two fields of one attribute, `x` and `u` of `log/x`, is no
+/// rule that reads back, in every spelling, written or from the body it
+/// is stored in.
 ///
 /// Two fields in one layer, or both in none, write one cell of a relation
 /// of cardinality one with two values, and a head of writes refuses that
 /// as it compiles (`TypeError::ConflictingWrites`), so there is no body of
 /// it to read; one `main` stored, in the format before writes, reads back
 /// refused (`BodyError::IllTyped`), and nothing derives from it.
+///
+/// Two fields in different layers name at least one layer, which makes
+/// the rule no rule here (a deduced fact is in no layer, the maintainer's
+/// decision of 2026-12-14): laid over the query by its caller it is
+/// refused, `EvaluationError::RefusedRule`, `channel-conclusion` for a
+/// channel and `placed` for any other layer, before the read is asked.
+/// `main` read such a head and refused the read of its conclusion
+/// (`covering rule … does not bind variable`); no spelling reaches that
+/// read now.
 async fn twice_headed_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1302,24 +1304,19 @@ async fn twice_headed_scenario<S: PeerSpace>(
                     );
                     continue;
                 }
-                if layers.iter().any(Option::is_some) {
-                    assert!(
-                        matches!(
-                            &refused,
-                            Err(EvaluationError::RefusedRule { rule: refused, reason })
-                                if *refused == rule.this().to_string()
-                                    && reason == "placed: the rule concludes a fact in session:, and a deduced fact is in no layer"
-                        ),
-                        "{layers:?} {names:?} {read}: {refused:?}"
-                    );
-                    continue;
-                }
+                // Fields in different layers name one: no spelling
+                // reaches the read of the conclusion, which `main` refused
+                // as binding no variable for one of them.
+                assert!(
+                    layers.iter().any(Option::is_some),
+                    "{layers:?} {names:?} {read}: a head of two fields in different layers names a layer"
+                );
                 assert!(
                     matches!(
                         &refused,
-                        Err(EvaluationError::Store(reason))
-                            if reason.starts_with("covering rule:")
-                                && reason.contains("does not bind variable")
+                        Err(EvaluationError::RefusedRule { rule: refused, reason })
+                            if *refused == rule.this().to_string()
+                                && reason == "placed: the rule concludes a fact in session:, and a deduced fact is in no layer"
                     ),
                     "{layers:?} {names:?} {read}: {refused:?}"
                 );
