@@ -195,3 +195,35 @@ fn exact_scalar_reads_never_change_the_numeric_key() {
         }
     }
 }
+
+#[dialog_common::test]
+fn short_decimal_keys_round_trip_across_the_fast_path_boundaries() {
+    use dialog_number::{Scalar, read_exact_scalar};
+    for coefficient in [
+        "1",
+        "-99",
+        "12345678901234",
+        "-99999999999999",
+        "100000000000001",
+        "9007199254740993",
+    ] {
+        for exponent in [
+            -324, -305, -304, -302, -301, -300, -23, -2, 0, 2, 17, 18, 19, 285, 298, 300, 301, 308,
+        ] {
+            let n = decimal(&format!("{coefficient}e{exponent}"));
+            let bytes = n.to_bytes();
+            let (scalar, read) = read_exact_scalar(&bytes).unwrap();
+            assert_eq!(read, bytes.len());
+            let decoded = match scalar {
+                Some(Scalar::Integer(i)) => Number::from(i),
+                Some(Scalar::Natural(i)) => Number::from(i),
+                Some(Scalar::Float(f)) => Number::from(f),
+                None => {
+                    assert_ne!(n, Number::from(n.to_f64()), "{n}");
+                    continue;
+                }
+            };
+            assert_eq!(decoded, n);
+        }
+    }
+}

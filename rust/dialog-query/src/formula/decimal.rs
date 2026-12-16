@@ -218,6 +218,11 @@ impl FormulaQuery {
             Self::DecimalProduct(q) => (Operation::Product, &mut q.0),
             Self::DecimalQuotient(q) => (Operation::Quotient, &mut q.0),
             Self::Sum(_) | Self::Difference(_) | Self::Product(_) | Self::Quotient(_) => {
+                if !head.iter().any(|(_, kind)| declaration(kind).is_some())
+                    && !types.iter().any(|(_, kind)| declaration(kind).is_some())
+                {
+                    return Ok(false);
+                }
                 let parameters = self.parameters();
                 let result = parameters.get("is").and_then(Term::name);
                 if head.iter().any(|(name, kind)| {

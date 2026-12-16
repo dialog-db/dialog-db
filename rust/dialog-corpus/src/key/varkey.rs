@@ -737,19 +737,24 @@ impl Span {
     /// one starts.
     #[inline]
     fn read(bytes: &[u8], at: usize) -> Option<(Self, usize)> {
-        let (content, rest) = decode_bytes_cow(bytes.get(at..)?)?;
-        let next = bytes.len() - rest.len();
-        let span = match content {
-            Cow::Borrowed(content) => Span {
-                start: u32::try_from(at).ok()?,
-                length: u32::try_from(content.len()).ok()?,
-                escaped: false,
+        // A layout only needs offsets. Find an unescaped terminator in
+        // place, leaving any unescaping to the reader of that component.
+        let first = memchr::memchr(0, bytes.get(at..)?)?;
+        let end = at + first + 1;
+        let escaped = bytes.get(end) == Some(&0xff);
+        let next = if escaped {
+            end + 1 + terminated_len(bytes, end + 1)?
+        } else {
+            end
+        };
+        let span = Span {
+            start: u32::try_from(at).ok()?,
+            length: if escaped {
+                0
+            } else {
+                u32::try_from(first).ok()?
             },
-            Cow::Owned(_) => Span {
-                start: u32::try_from(at).ok()?,
-                length: 0,
-                escaped: true,
-            },
+            escaped,
         };
         Some((span, next))
     }
@@ -786,7 +791,7 @@ pub fn parse_key_layout(bytes: &[u8]) -> Option<KeyLayout> {
     // composite's arms tipped the inliner into calls an export walk paid
     // 3 to 4% more instructions for.
     #[inline(always)]
-    fn value_slot(bytes: &[u8], at: usize) -> Option<(ValueDataType, (u32, u32), usize)> {
+    fn value_slot(bytes: &[u8], at: usize) -> Option<(u8, (u32, u32), usize)> {
         let &type_byte = bytes.get(at)?;
         let length = value_payload_len(type_byte, bytes, at + 1)?;
         let end = (at + 1).checked_add(length)?;
@@ -794,14 +799,9 @@ pub fn parse_key_layout(bytes: &[u8]) -> Option<KeyLayout> {
             return None;
         }
         let payload = (u32::try_from(at + 1).ok()?, u32::try_from(length).ok()?);
-        // The payload read, so a byte past the number band's is the
-        // composite's, and one up to it names its type as before composites.
-        let kind = if type_byte > u8::from(ValueDataType::Number) {
-            ValueDataType::Composite
-        } else {
-            ValueDataType::from(type_byte)
-        };
-        Some((kind, payload, end))
+        // value_payload_len already validated this tag. Keep the byte
+        // until a reader actually asks for the type.
+        Some((type_byte, payload, end))
     }
 
     let (versioned, entity, attribute, value_type, payload, end) = match tag {
@@ -850,7 +850,7 @@ pub fn parse_key_layout(bytes: &[u8]) -> Option<KeyLayout> {
         tag,
         entity,
         attribute,
-        value_type: value_type.byte(),
+        value_type,
         payload,
         spill,
         versioned,

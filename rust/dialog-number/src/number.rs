@@ -513,29 +513,45 @@ pub fn read_scalar(bytes: &[u8]) -> Result<(Scalar, usize), DecodeError> {
 /// its digits without ever storing a rounded approximation.
 pub fn read_exact_scalar(bytes: &[u8]) -> Result<(Option<Scalar>, usize), DecodeError> {
     let (head, read) = Head::read(bytes)?;
-    let finite = match &head {
+    let scalar = match head {
+        Head::Special(Repr::Zero) => Scalar::Integer(0),
+        Head::Special(special) => Scalar::Float(special_f64(&special)),
         Head::Finite {
             negative,
             exponent,
             digits,
-        } => Some((*negative, *exponent, *digits)),
-        Head::Special(_) => None,
+        } => {
+            if let Some(integer) = whole_scalar(negative, exponent, digits) {
+                return Ok((Some(integer), read));
+            }
+            // Binary64 preserves at least 15 significant decimal digits
+            // throughout its normal range. Seven base-100 digits have at
+            // most 14. Common prices need no second conversion or formatting.
+            if digits.len() <= 7 && (-150..=150).contains(&exponent) {
+                // At the low end 0.01 × 100^-150 is still normal.
+                Scalar::Float(float_of(bytes, read, negative, exponent, digits)?)
+            } else {
+                // A shortest f64 decimal has at most 17 significant digits.
+                if digits.len() > 9 {
+                    return Ok((None, read));
+                }
+                let value = float_of(bytes, read, negative, exponent, digits)?;
+                if !value.is_finite() || value == 0.0 {
+                    return Ok((None, read));
+                }
+                let candidate = float(value.abs());
+                if candidate.exponent != exponent
+                    || !digits
+                        .iter()
+                        .map(|byte| digit(*byte, negative))
+                        .eq(candidate.digits().iter().copied())
+                {
+                    return Ok((None, read));
+                }
+                Scalar::Float(value)
+            }
+        }
     };
-    let scalar = scalar_of(head, bytes, read)?;
-    if let (Some((negative, exponent, digits)), Scalar::Float(value)) = (finite, scalar) {
-        if !value.is_finite() || value == 0.0 {
-            return Ok((None, read));
-        }
-        let candidate = float(value.abs());
-        if candidate.exponent != exponent
-            || !digits
-                .iter()
-                .map(|byte| digit(*byte, negative))
-                .eq(candidate.digits().iter().copied())
-        {
-            return Ok((None, read));
-        }
-    }
     Ok((Some(scalar), read))
 }
 
@@ -547,19 +563,25 @@ fn scalar_of(head: Head<'_>, bytes: &[u8], read: usize) -> Result<Scalar, Decode
             negative,
             exponent,
             digits,
-        } => match whole_magnitude(negative, exponent, digits) {
-            Some(magnitude) if negative => match 0i128.checked_sub_unsigned(magnitude) {
-                Some(integer) => Scalar::Integer(integer),
-                None => Scalar::Float(float_of(bytes, read, negative, exponent, digits)?),
-            },
-            Some(magnitude) => match i128::try_from(magnitude) {
-                Ok(integer) => Scalar::Integer(integer),
-                Err(_) => Scalar::Natural(magnitude),
-            },
+        } => match whole_scalar(negative, exponent, digits) {
+            Some(value) => value,
             None => Scalar::Float(float_of(bytes, read, negative, exponent, digits)?),
         },
     };
     Ok(scalar)
+}
+
+#[inline]
+fn whole_scalar(negative: bool, exponent: i32, digits: &[u8]) -> Option<Scalar> {
+    let magnitude = whole_magnitude(negative, exponent, digits)?;
+    if negative {
+        0i128.checked_sub_unsigned(magnitude).map(Scalar::Integer)
+    } else {
+        Some(match i128::try_from(magnitude) {
+            Ok(integer) => Scalar::Integer(integer),
+            Err(_) => Scalar::Natural(magnitude),
+        })
+    }
 }
 
 /// The float a finite number's encoding names, by the fast path or else
@@ -579,9 +601,22 @@ fn float_of(
 
 /// The magnitude of a whole number that fits in a `u128`, or `None` for a
 /// fraction or a larger number.
+#[inline]
 fn whole_magnitude(negative: bool, exponent: i32, digits: &[u8]) -> Option<u128> {
     if exponent < 0 || digits.len() > exponent as usize {
         return None;
+    }
+    // Up to eighteen decimal digits fit in u64 even after padding.
+    // Avoid checked wide products for counts and timestamps.
+    if exponent <= 9 {
+        let mut magnitude = 0u64;
+        for byte in digits {
+            magnitude = magnitude * 100 + u64::from(digit(*byte, negative));
+        }
+        for _ in digits.len()..exponent as usize {
+            magnitude *= 100;
+        }
+        return Some(u128::from(magnitude));
     }
     let mut magnitude: u128 = 0;
     for byte in digits {

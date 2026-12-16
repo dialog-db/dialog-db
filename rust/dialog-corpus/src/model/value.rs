@@ -1697,6 +1697,7 @@ impl ValueDataType {
     pub const ATOM_REFERENCE: u8 = 26;
 
     /// Stable storage tag. Scaled declarations share their storage tag.
+    #[inline]
     pub const fn byte(self) -> u8 {
         match self {
             Self::Bytes => 0,
@@ -2000,6 +2001,7 @@ impl ValueDataType {
     }
 
     /// Whether this is one of the number types.
+    #[inline]
     pub fn is_number(self) -> bool {
         matches!(
             self,
@@ -2085,12 +2087,14 @@ impl Display for ValueDataType {
 }
 
 impl From<u8> for ValueDataType {
+    #[inline]
     fn from(value: u8) -> Self {
         Self::from(&value)
     }
 }
 
 impl From<&u8> for ValueDataType {
+    #[inline]
     fn from(value: &u8) -> Self {
         match value {
             0 => ValueDataType::Bytes,
@@ -2118,6 +2122,7 @@ impl From<&u8> for ValueDataType {
 }
 
 impl From<ValueDataType> for u8 {
+    #[inline]
     fn from(value: ValueDataType) -> Self {
         value.byte()
     }

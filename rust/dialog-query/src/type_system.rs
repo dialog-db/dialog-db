@@ -433,9 +433,20 @@ pub struct Refinement {
 /// A set of sized number types (`natural:8` .. `float:64`), one bit each, so a
 /// refinement carrying them stays small.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Views(u16, Option<u32>);
+pub struct Views {
+    // The low twelve bits hold sized views. One more marks the scale
+    // present, so even u32::MAX is distinct from an absent scale. Byte
+    // alignment keeps Views in the space beside the other refinement tags.
+    bits: u16,
+    scale: [u8; 4],
+}
 
 impl Views {
+    const SCALED: u16 = 1 << 12;
+
+    fn places(&self) -> Option<u32> {
+        (self.bits & Self::SCALED != 0).then(|| u32::from_be_bytes(self.scale))
+    }
     fn bit(view: ValueType) -> u16 {
         debug_assert!(view.is_view());
         1 << (u8::from(view) - u8::from(ValueType::U8))
@@ -443,7 +454,7 @@ impl Views {
 
     /// Whether the set holds no view.
     pub fn is_empty(&self) -> bool {
-        self.0 == 0 && self.1.is_none()
+        self.bits == 0
     }
 
     /// Every sized number type, in type order: what a set can hold.
@@ -468,8 +479,8 @@ impl Views {
     pub fn iter(&self) -> impl Iterator<Item = ValueType> + '_ {
         Self::SIZED
             .into_iter()
-            .filter(|view| self.0 & Self::bit(*view) != 0)
-            .chain(self.1.map(ValueType::DecimalPlaces))
+            .filter(|view| self.bits & Self::bit(*view) != 0)
+            .chain(self.places().map(ValueType::DecimalPlaces))
     }
 }
 
@@ -478,9 +489,13 @@ impl FromIterator<ValueType> for Views {
         let mut set = Self::default();
         for view in views {
             if let ValueType::DecimalPlaces(scale) = view {
-                set.1 = Some(set.1.map_or(scale, |old| old.min(scale)));
+                set.scale = set
+                    .places()
+                    .map_or(scale, |old| old.min(scale))
+                    .to_be_bytes();
+                set.bits |= Self::SCALED;
             } else {
-                set.0 |= Self::bit(view);
+                set.bits |= Self::bit(view);
             }
         }
         set
