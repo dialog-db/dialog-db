@@ -703,7 +703,7 @@ electors (criteria 5 and 6), keyed read, port A, the two principles
    type (natural, integer, float or float32) or are constants that fit
    it. Every other mix, `any` included, is refused at the check, and the
    reviewer probes that expect rows for such a mix expect the refusal.
-2. Criteria 4a to 4c: the older pipeline removed, no older spelling
+2. Criteria 4a to 4c: the older pipeline removed, no older spelling Operator spellings of formulas (`(+ ?x ?y)`, `(?r = (+ ?x : 1))`) go with them: one spelling per formula, the relation form (the maintainer, 2026-12-16: "I'll drop all the cute spelling that were added as second path"; `design/updates/journal.md`).
    accepted, no test or fixture in one. (Port B, `feat/m1-port-b` at
    699fdd038, the fixtures and tests rewritten in the agreed spelling, is
    not moved: port A's branch already merged it, so it lands with port A
