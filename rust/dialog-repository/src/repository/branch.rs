@@ -140,6 +140,8 @@ mod keyed_read_tests;
 #[cfg(test)]
 mod keys_tests;
 #[cfg(test)]
+mod laid_conclusion_tests;
+#[cfg(test)]
 mod log_tests;
 #[cfg(test)]
 mod optional_field_tests;

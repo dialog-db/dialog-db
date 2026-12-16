@@ -14,6 +14,24 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: no stored rule concludes a relation only the notation lays
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025). Review F2 of the notation's port.
+
+A select of several relations, and any select the notation answers through a rule, reports through a relation of the notation's own, `dialog.n.report.q<site>/c0…`, concluded by a rule it lays over that one query. Its name is a function of the select, so a rule stored on the branch, a writer's or a peer's, could conclude it and change what the select answers. Such a rule is now no rule where it is stored.
+
+What this changes for you:
+
+- `dialog_query::notation` (new) lists the families of relations the notation names under `dialog.n`: `STORED`, the ones a stored rule concludes (`c`, a concept's derived fields; `f`, a fold's count), and `LAID`, the ones only a laid rule concludes or no rule does (a select's report and row, a view layer's rows, what `Live` writes on the overlay, the words of its expansions). `is_laid_only(attribute)` tells them apart; a family not in `STORED` is laid.
+- A commit writing a deductive rule that concludes a laid-only relation is refused, `CommitError::InvalidRule` with `RuleError::Reserved`, and nothing is written. One a peer stored is set aside and reported under `dialog.rule/invalid` and `dialog.rule/error` (`reserved`), answers nothing, and is not counted as left out of a read; every other rule answers as before.
+- A rule laid over a query (`query().with(rule)`) or on a session overlay may conclude one, as the notation's own report rules do.
+
+Why: no stored rule, a writer's or a peer's, may change what a select answers through the notation's internal relations.
+
+#### Compatibility and migration
+
+- A rule an earlier replica stored concluding a relation under `dialog.n` other than a concept's derived field or a fold's count is set aside on upgrade to this release and reported, and every other rule answers as before; nothing is rewritten. No release stored such a rule of its own: the notation lays its report rules and never commits them. An older release reads what this one writes as before.
+
 ### A host names the commands it serves, and a send only the host reads is not warned of
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025). The maintainer's decision of 2026-12-16 on the R10 warning and commands a host serves.
