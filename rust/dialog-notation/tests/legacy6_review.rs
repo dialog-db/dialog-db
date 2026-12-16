@@ -742,3 +742,81 @@ async fn it_answers_no_wrong_sum_of_a_peers_rule_of_an_any_read() -> Result<()> 
     assert!(wrong.is_empty(), "{derived:?}");
     Ok(())
 }
+
+/// C1/C4 (pins of the engine's changes this round). A difference of
+/// naturals read into an integer, or compared with a number written out,
+/// answers exactly where it must hold and its complement under `unless`;
+/// an integer and a float difference compared with a number written out
+/// answer as before; a concept whose field arithmetic makes answers it.
+#[dialog_common::test]
+async fn it_answers_differences_and_a_made_field_exactly() -> Result<()> {
+    let mut notebook = notebook(&[
+        ("xyz.a/n", "x:1", Value::UnsignedInt(3)),
+        ("xyz.r/i", "x:1", Value::SignedInt(-2)),
+        ("xyz.a/n", "x:2", Value::UnsignedInt(9)),
+        ("xyz.r/i", "x:2", Value::SignedInt(-2)),
+        ("xyz.a/i", "x:1", Value::SignedInt(7)),
+        ("xyz.a/i", "x:2", Value::SignedInt(-7)),
+        ("xyz.a/f", "x:1", Value::Float(2.5)),
+        ("xyz.a/f", "x:2", Value::Float(3.5)),
+    ])
+    .await?;
+    let mut wrong = Vec::new();
+    for (read, expected) in [
+        (
+            "(select (?p :a/n ?x) (?p :r/i ?r) ({:of ?x :subtract 5} math/difference ?r))",
+            set(&["x:1"]),
+        ),
+        (
+            "(select (?p :a/n ?x) (?p :r/i ?r) (?r = (- ?x : 5)))",
+            set(&["x:1"]),
+        ),
+        (
+            "(select (?p :a/n ?x) (?p :r/i ?r) (unless ({:of ?x :subtract 5} math/difference ?r)))",
+            set(&["x:2"]),
+        ),
+        (
+            "(select (?p :a/n ?x) (?p :r/i ?r) (?r != (- ?x : 5)))",
+            set(&["x:2"]),
+        ),
+        (
+            "(select (?p :a/n ?x) ({:of ?x :subtract 5} math/difference 4))",
+            set(&["x:2"]),
+        ),
+        (
+            "(select (?p :a/n ?x) (unless ({:of ?x :subtract 5} math/difference 4)))",
+            set(&["x:1"]),
+        ),
+        (
+            "(select (?p :a/i ?x) ({:of ?x :subtract 5} math/difference 2))",
+            set(&["x:1"]),
+        ),
+        (
+            "(select (?p :a/i ?x) ({:of ?x :subtract 5} math/difference -12))",
+            set(&["x:2"]),
+        ),
+        (
+            "(select (?p :a/f ?x) ({:of ?x :subtract 0.5} math/difference 2))",
+            set(&["x:1"]),
+        ),
+    ] {
+        match answer(&mut notebook, read).await {
+            Ok(found) if found == expected => {}
+            other => wrong.push(format!("{read}: expected {expected:?}, {other:?}")),
+        }
+    }
+    notebook
+        .submit("(concept (?p :c/s {:v ?r}) (?p :a/n ?x) (?r = (+ ?x : 1)))")
+        .await?;
+    for (read, expected) in [
+        ("(select (?p :c/s {:v 4}))", set(&["x:1"])),
+        ("(select (?p :c/s {:v 10}))", set(&["x:2"])),
+    ] {
+        match answer(&mut notebook, read).await {
+            Ok(found) if found == expected => {}
+            other => wrong.push(format!("{read}: expected {expected:?}, {other:?}")),
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
