@@ -13,11 +13,15 @@ and formulas are relations from inputs to outputs". Every read has one shape, su
 | Claim | `(?todo :todo/title ?t)` | entity | value |
 | Concept | `(?todo :todo/model {:title ?t})` | entity | derived record |
 | Formula | `({:of ?x :with ?y} math/sum ?z)` | inputs | output |
-| Comparison | `(?a < ?b)` | value | value |
 
 Open: whether a formula's inputs are a named record (`{:of ?x :with ?y}`, the record today) or a positional tuple
 (`[?x ?y]`, as the maintainer recalled). A named record says which input is which (a difference's minuend, optional
 inputs) and has a concept record's shape; a tuple is shorter only for small arithmetic.
+
+## Constraints are not formulas
+
+The maintainer: "constraints like = <= >= aren't the same for me, those are constraints not formulas". They stay as
+written: `(?a = ?b)`, `(?a <= ?b)`.
 
 ## Sugar is prelude macros, not notation
 

@@ -971,3 +971,7 @@ relation form; anything else is a prelude macro at most, never a second path thr
 Supervisor's reading, to confirm: what goes is the operator expressions (`(+ ?x ?y)`, `(?r = (+ ?x : 1))`, and the
 labelled `(+ ?a : ?b is: ?c)`); comparisons such as `(?a < ?b)` and `(?a = ?b)` stay, since they are already
 relations of the shape subject, relation, value. Timing: with the legacy spellings in milestone 1.2, not milestone 1.
+
+**Constraints are not formulas.** Asked whether comparisons go with the operator spellings, the maintainer: "constraints
+like = <= >= aren't the same for me, those are constraints not formulas". So `(?a = ?b)`, `(?a <= ?b)`,
+`(?a >= ?b)` and the like stay as they are; the one-spelling decision applies to formulas.
