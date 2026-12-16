@@ -32,6 +32,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
+use std::iter::from_fn;
 
 /// A bitfield over [`ValueType`] variants plus a `Nothing` bit:
 /// the set of admissible primitive shapes.
@@ -280,7 +281,7 @@ impl Primitive {
 // Walk only the members present, in ascending order. Most fields have
 // one primitive and no views.
 fn set_bits(mut bits: u16) -> impl Iterator<Item = u32> {
-    std::iter::from_fn(move || {
+    from_fn(move || {
         if bits == 0 {
             return None;
         }
