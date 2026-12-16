@@ -5457,6 +5457,64 @@ async fn it_refuses_a_rule_written_by_hand_that_is_no_rule() -> Result<()> {
     Ok(())
 }
 
+/// Every way a document writes `dialog.rule/source` is refused at the
+/// check, `Error::DialogOwned`, whatever value it writes and whatever
+/// the claim's type: an assert, a retract, a rule's head (`assert`,
+/// `induce`, `deduce`) and a write into a channel. The refusal tells the
+/// author to write the rule with `deduce`, and nothing of the document is
+/// written, the write beside it included. A read of it is taken (the
+/// maintainer's ruling of 2026-12-16).
+#[dialog_common::test]
+async fn it_refuses_every_write_of_a_rules_body_from_a_document() -> Result<()> {
+    let claims = "(claim (:t/n text) :xyz.t/n)
+                  (claim (:rule/source any) :dialog.rule/source)";
+    for text in [
+        r#"(assert (rule:1 :rule/source "not a rule"))"#,
+        "(assert (rule:1 :rule/source 7))",
+        r#"(retract (rule:1 :rule/source "not a rule"))"#,
+        "(assert (?t :rule/source ?n) (?t :t/n ?n))",
+        "(induce {:when #{(?t :t/n ?n)} :assert #{(?t :rule/source ?n)}})",
+        "(deduce (?t :rule/source ?n) (?t :t/n ?n))",
+        r#"(claim (:rule/sent {:text text} :in :channel) :dialog.rule/source)
+           (assert (rule:1 :rule/sent {:text "not a rule"}))"#,
+    ] {
+        let document = format!("{claims} {text}");
+        let checked = dialog_notation::check(
+            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+            &document,
+        );
+        let refusals: Vec<_> = checked.refusals().collect();
+        assert!(
+            matches!(refusals.as_slice(), [refused]
+                if matches!(&refused.refusal, Some(Error::DialogOwned(said)) if said == "dialog.rule/source")
+                    && refused.message.contains("`deduce`")),
+            "{text}: {:?}",
+            checked.diagnostics()
+        );
+        let mut notebook = Notebook::open().await?;
+        let refused = notebook
+            .submit(&format!(r#"{document} (assert (x:2 :t/n "kept"))"#))
+            .await
+            .map_err(|error| error.downcast::<Error>());
+        assert!(
+            matches!(&refused, Err(Ok(Error::DialogOwned(said))) if said == "dialog.rule/source"),
+            "{text}: {refused:?}"
+        );
+        notebook.submit(claims).await?;
+        assert_eq!(
+            report(&mut notebook, "(select (?t :t/n ?n))").await?,
+            Vec::<String>::new(),
+            "{text}: nothing is written"
+        );
+        assert_eq!(
+            report(&mut notebook, "(select (rule:1 :rule/source ?s))").await?,
+            Vec::<String>::new(),
+            "{text}: no body is written"
+        );
+    }
+    Ok(())
+}
+
 // legacy-only: goes with the older pipeline
 /// A typed read of a derived attribute reads it as a typed read of a
 /// stored attribute does (#866), written as a line is, `as:` the type of

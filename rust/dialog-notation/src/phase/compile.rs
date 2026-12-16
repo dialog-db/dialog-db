@@ -232,8 +232,9 @@ fn one_layer(
 
 /// Refuse a write, asserted or retracted by an `induce` or at the top
 /// level, of an attribute Dialog-DB keeps for itself
-/// ([`Error::DialogOwned`]), as the engine's own predicate says: what the
-/// check accepts, the commit takes. An entry keyed by a variable writes
+/// ([`Error::DialogOwned`]), as the engine's own predicate says, and a
+/// rule's body (`dialog.rule/source`), which a document writes with
+/// `deduce` or `induce` alone: what the check accepts, the commit takes. An entry keyed by a variable writes
 /// any attribute of its domain, and is refused where the domain holds
 /// any the engine keeps. A deduction's head is held to the same: what it
 /// concludes every reader of the relation sees, so one concluding
@@ -260,7 +261,7 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
             && attribute
                 .strip_prefix(dialog_query::notation::NAMESPACE)
                 .is_some_and(|rest| rest.starts_with('.'));
-        if dialog_corpus::tree::is_reserved(&attribute) && !notation {
+        if crate::compile::writes_into_dialog(&attribute) && !notation {
             return Err(Error::DialogOwned(attribute));
         }
     }

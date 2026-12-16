@@ -1209,6 +1209,10 @@ fn writes_reserved(form: &Syntax) -> Option<Result<Error, Error>> {
                 && !matches!(named(&field.attribute), Named::Reserved | Named::Derived)
         })
     {
+        // A rule's body is refused as every document's write of it is.
+        if field.attribute == RULE_BODY {
+            return Some(Ok(Error::DialogOwned(field.attribute.clone())));
+        }
         return Some(Ok(Error::Refused(format!(
             "`{}` is Dialog-DB's own: an attribute under `dialog.` is the database's to write, \
              but for the facts of rules, concepts, layers, commands and providers; read it, \
@@ -1253,10 +1257,17 @@ fn writes_reserved(form: &Syntax) -> Option<Result<Error, Error>> {
 /// [`dialog_corpus::tree::is_reserved`];
 /// `it_refuses_the_writes_into_dialog_that_dialog_db_refuses`
 /// (`tests/notation.rs`) commits each on a real branch and fails when
-/// the two part.
-fn writes_into_dialog(attribute: &str) -> bool {
-    dialog_corpus::tree::is_reserved(attribute)
+/// the two part. A rule's body, `dialog.rule/source`, which the engine
+/// takes from a rule installed through its API, is refused as well: a
+/// document writes a rule with `deduce` or `induce`, never as a fact,
+/// whatever the text it would write (the maintainer's ruling of
+/// 2026-12-16).
+pub(crate) fn writes_into_dialog(attribute: &str) -> bool {
+    dialog_corpus::tree::is_reserved(attribute) || attribute == RULE_BODY
 }
+
+/// The relation a rule's body is stored under.
+pub(crate) const RULE_BODY: &str = "dialog.rule/source";
 
 /// [`compile`], with no check of what `form` names and its refusals as
 /// they are made.

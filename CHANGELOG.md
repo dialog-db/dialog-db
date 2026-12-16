@@ -14,6 +14,20 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a document writes no rule as a fact
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025). The maintainer's ruling of 2026-12-16 on review R8 of the notation's port.
+
+A document that writes `dialog.rule/source`, the relation a rule's body is stored under, is refused at the check, whatever value it writes: a rule is written with `deduce` or `induce`. A commit that writes a value other than bytes there is refused as a write into what Dialog-DB keeps.
+
+What this changes for you:
+
+- The notation's check refuses every write of `dialog.rule/source` from a document, `Error::DialogOwned("dialog.rule/source")`: an assert or a retract, a rule's head (`assert`, `induce`, `deduce`) and a write into a channel, valid rule text or not. The message says to write the rule with `deduce`. Nothing of the document is written. Before, the check took it and the commit refused it with `CommitError::InvalidRule` (#903). A claim over the relation and a read of it are taken as before.
+- A commit writing a value that is not bytes under `dialog.rule/source` (through `Branch::transaction().integrate`, for example) is refused with `CommitError::Fact(DialogCorpusError::ReservedRelation)` and writes nothing. Before, it was `CommitError::InvalidRule` with `RuleError::Undecodable` ("not bytes"). Bytes that are no rule's body are still refused with `CommitError::InvalidRule`, and a rule installed through the API is unaffected.
+- A rule whose firing would derive a non-bytes `dialog.rule/source` has that firing set aside with the `ReservedRelation` reason instead of the `InvalidRule` one.
+
+Why: what the check accepts must commit. The check took a hand-written rule body that the commit then refused, and the commit refused a non-body with an error that said it was a broken rule rather than a write into Dialog-DB's own relation.
+
 ### Breaking: no stored rule concludes a relation only the notation lays
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025). Review F2 of the notation's port.
@@ -8276,6 +8290,7 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A document writes no `dialog.rule/source`, and a commit writes no non-bytes value there: what a replica already holds under it, its own or a peer's, is not rewritten and is read as before: bytes that are no rule's body are set aside and reported under `dialog.rule/invalid`, and a value that is not bytes is skipped as no rule, as it was. An older release reads what this one writes. Nothing to run.
 - A stored rule may now hold a write folded by `distinct` (`"fold": {"apply": "distinct"}`), which `Aggregator::Distinct` reads back; before, it was never stored and was not read back. An older replica holds no such rule, and nothing it stored is rewritten. A release before this one cannot decode a rule a document with a premise's `(distinct ?s)` or a `deduce` head's `(distinct ?x)` stores: it sets that rule aside as a body it cannot read, and every other rule answers as before. Nothing to run.
 - A handler under the key HTML gives its event, only in a view: nothing
   a replica stores or syncs is rewritten, and the wire contract is

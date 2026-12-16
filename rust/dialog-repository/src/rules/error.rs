@@ -822,15 +822,25 @@ fn source() -> &'static Relation {
 }
 
 /// Refuse `body` written under `rule` unless it is a rule there, and one
-/// naming no layer whose name is no layer (see [`unknown_layer`]).
+/// naming no layer whose name is no layer (see [`unknown_layer`]). A
+/// value that is not bytes is no rule's body: `dialog.rule/source` takes
+/// a rule's body alone, and any other value there is a write into what
+/// Dialog-DB keeps, refused as one
+/// ([`DialogCorpusError::ReservedRelation`]), as the notation's check
+/// refuses every document's write of it.
 fn refuse_body(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), CommitError> {
     // What a commit writes is stored: a body concluding a relation only
     // the notation lays is no rule there.
     let judged = match body {
         Value::Bytes(bytes) => cache.stored(&rule, bytes),
-        other => Err(RuleError::Undecodable {
-            reason: format!("the body is {other:?}, not bytes"),
-        }),
+        other => {
+            return Err(CommitError::Fact(DialogCorpusError::ReservedRelation(
+                format!(
+                    "{} of {rule}, which takes a rule's body as bytes, not {other:?}",
+                    source()
+                ),
+            )));
+        }
     };
     match judged {
         Err(reason) => Err(CommitError::InvalidRule { rule, reason }),
