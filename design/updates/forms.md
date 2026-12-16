@@ -43,9 +43,11 @@ to support as special case". An expression such as `((+ ?x ?y) = ?z)` expands in
 
 The maintainer: "I'm not even sure we need + in first place given math/sum which I assume is same with different
 spelling". Checked in the code: it is. The compile turns `+` into `math/sum` (`compile.rs:3189` on the legacy
-branch), and likewise the other operators. The type check, though, handles `+` and `math/sum` on two separate paths
-(`phase/view.rs:857` and `:872`), which is how a formula by name and its infix spelling came to answer differently in
-the legacy reviews. One spelling, or sugar expanded before the check, removes that class.
+branch), and likewise the other operators. Correction (supervisor, 2026-12-16 22:15): an earlier version of this note said the check types `+` and `math/sum`
+on two separate paths and that this is why the two spellings answered differently. The legacy worker found otherwise
+in round 6: the check lowers infix to the by-name formula before typing it (`phase/view.rs`, `spelled_arithmetic`),
+and across the sweeps 0 rows differ in outcome; 484 differ only in the message, which quotes each spelling as
+written. The case for one spelling stands on the maintainer's decision, not on that claim.
 
 ## Not in milestone 1
 
