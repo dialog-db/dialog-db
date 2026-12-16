@@ -162,3 +162,6 @@ refusal, which needs the maintainer's approval.
   #1059, with the scenario. The "set aside on arrival" idea is withdrawn: with lazy replication there is no arrival.
 - Port A still waits on the R8 conflict: (b) the check refuses any write of `dialog.rule/source` and the #903 test
   expects that refusal at the check, or (c) drop the `source` case from R8. Supervisor recommends (b).
+- R8 decided: (b). The maintainer: "Refuse at check". A document's write of `dialog.rule/source` is refused at the
+  check (`DialogOwned`), valid rule text included; the #903 test expects that refusal in its own approved commit.
+  Sent to the port A worker as round 8. Conversions narrowed to `<type>/round` only; inferred types are #1060.
