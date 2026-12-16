@@ -34,7 +34,8 @@ And the two non-negotiable principles (`.claude/rules/design-principles.md`, R1 
 (claim (:todo/item* entity) :app.todo/item)
 (claim (:todo/toggle {:item entity}) :app.todo/toggle)
 (claim (:todo/status [:open :done]) :app.todo/status)
-(claim (:list/items* {text entity}) :app.list.items) ; collection domain (R23)
+(claim (:list/items* {text entity}) :app.list.items)     ; keyed collection domain (R23)
+(claim (:list/items* {position entity}) :app.list.items) ; positional list domain (R22, R23)
 ```
 
 - **No `command` form; claims declare every stored or channel relation** — **DECIDED** (2026-12-15, `journal.md:886–888`): *"Yeah we use claims, just assert them on a channel and most often on :channel via ! suffix."*
