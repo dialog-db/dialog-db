@@ -62,19 +62,6 @@ use crate::data;
 use crate::form::{Form, Kind, Mark, Part};
 use crate::written::{Note, Path, Segment, Slot, Written};
 
-/// A name under the notation's namespace, `namespaced!("report.q")`,
-/// or the namespace itself, `namespaced!()`: every family is spelled
-/// from the one namespace here.
-macro_rules! namespaced {
-    () => {
-        "dialog.n"
-    };
-    ($rest:literal) => {
-        concat!("dialog.n", ".", $rest)
-    };
-}
-pub(crate) use namespaced;
-
 /// Everything the notation names for itself is under this namespace,
 /// which a document cannot name: the relations it derives, reports and
 /// lays out views in. The engine keeps `dialog.` for its own and refuses
@@ -82,14 +69,14 @@ pub(crate) use namespaced;
 /// compared with it by whole segment, never by a plain string prefix:
 /// the engine has `dialog.node.*`, which shares the letters and no
 /// segment.
-pub const NAMESPACE: &str = namespaced!();
+pub const NAMESPACE: &str = dialog_query::notation::NAMESPACE;
 
 /// The prefix of every derived attribute's domain: `(list/count-open ?l
 /// ?n)` derives and reads `dialog.n.c.<hash>/is`, the hash [`derived`]
 /// makes of `list` and `count-open`. It is under `dialog.`, where the
 /// engine refuses every write but a rule's, and `c` is no other family
 /// of the notation's names. A concept's domain is concluded only.
-pub const DERIVED: &str = namespaced!("c");
+pub const DERIVED: &str = dialog_query::notation::DERIVED;
 
 /// The bytes of a reference a derived attribute's domain takes: 128 bits.
 const DERIVED_BYTES: usize = 16;
@@ -112,7 +99,7 @@ pub fn derived(concept: &str, name: &str) -> Result<String, Error> {
 /// The prefix of a derived attribute as the analyzer names it in the
 /// trees it gives, `dialog.n.c/list/count-open`: by what was written,
 /// under a name no document can write.
-pub const DERIVED_READ: &str = concat!(namespaced!("c"), "/");
+pub const DERIVED_READ: &str = dialog_query::notation::DERIVED_READ;
 
 /// A derived attribute as the analyzer names it: `dialog.n.c/` and the
 /// concept and the field as written, `dialog.n.c/list/count-open`.

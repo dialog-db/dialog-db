@@ -581,7 +581,7 @@ pub(crate) fn placed(written: &Syntax, part: &Syntax) -> Option<Path> {
 /// naming it is refused, [`Error::Reserved`]). A rule about syntax gives
 /// several by concluding several `(syntax …)`; no form a document writes
 /// stands for several.
-pub const SEVERAL: &str = crate::syntax::namespaced!("several");
+pub const SEVERAL: &str = dialog_query::notation::SEVERAL;
 
 /// The forms `form` stands for, where it holds several ([`SEVERAL`]).
 pub(crate) fn several(form: &Syntax) -> Option<&[Syntax]> {

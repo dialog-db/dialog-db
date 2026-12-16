@@ -1017,10 +1017,10 @@ fn site_length() -> usize {
 
 /// The namespace of the relations a report derives, each named by the
 /// reference of its site.
-pub const REPORTED: &str = crate::syntax::namespaced!("report.q");
+pub const REPORTED: &str = dialog_query::notation::REPORTED;
 
 /// The relation a write that runs once reads what it writes from.
-pub const ONCE_WRITE: &str = crate::syntax::namespaced!("once.write");
+pub const ONCE_WRITE: &str = dialog_query::notation::ONCE_WRITE;
 
 /// Compile an analyzed tree: the third phase, from a rule of the
 /// primitive to what Dialog-DB runs.
@@ -1190,7 +1190,7 @@ fn writes_into_dialog(attribute: &str) -> bool {
 /// they are made.
 /// The primitive head a stored rule's retraction expands to, from
 /// `(retract rule:…)`: no document writes it.
-pub(crate) const UNRULED: &str = crate::syntax::namespaced!("unrule");
+pub(crate) const UNRULED: &str = dialog_query::notation::UNRULED;
 
 pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
     compiled_with(

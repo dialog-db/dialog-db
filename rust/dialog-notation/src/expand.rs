@@ -109,7 +109,7 @@ pub const ONCE: &str = "once";
 /// naming it is refused, [`Error::Reserved`]). `(all …)` is no form: a
 /// written one is a name nothing defines, as `(frobnicate …)` is, in
 /// every place (the maintainer, 2026-12-13).
-pub(crate) const ALL: &str = crate::syntax::namespaced!("all");
+pub(crate) const ALL: &str = dialog_query::notation::ALL;
 
 /// The words that make a rule's head a write or an answer.
 const HEAD_WORDS: [&str; 3] = ["assert", "retract", "report"];

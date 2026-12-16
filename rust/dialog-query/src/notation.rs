@@ -14,31 +14,80 @@
 //! ([`is_laid_only`]). The notation checks that every family it names is
 //! one of these ([`STORED`], [`LAID`]).
 
-/// The namespace the notation names its own relations under.
+/// The namespace the notation names its own relations under. Every name
+/// the notation gives a relation of its own is one of the constants
+/// below: the notation spells none of its own.
 pub const NAMESPACE: &str = "dialog.n";
 
-/// The families of the notation's relations a stored rule concludes:
-/// `c`, a concept's derived fields, and `f`, a fold's count. A relation
-/// of one is `dialog.n.<family>.<hash>/<name>`.
-pub const STORED: &[&str] = &["c", "f"];
+/// The prefix of a concept's derived field's domain,
+/// `dialog.n.c.<hash>/<field>`: a family a stored rule concludes.
+pub const DERIVED: &str = "dialog.n.c";
 
-/// The families of the notation's relations no stored rule concludes, as
-/// the notation names them, each under [`NAMESPACE`]: a select's report
-/// (`report.q<site>`) and row (`query.row`), what a write that runs once
-/// reads (`once.write`), a view layer's rows (`view.layer`), what `Live`
-/// writes on the session overlay (`live/…`), and the words of its
-/// expansions (`unrule`, `several`, `all`). A family not in [`STORED`] is
-/// laid whether listed here or not: the list says what the notation
-/// names today, and is checked against it.
+/// The prefix of a derived field as the analyzer names it in the trees
+/// it gives, `dialog.n.c/list/count-open`: by what was written, under a
+/// name no document can write. No relation is stored under it.
+pub const DERIVED_READ: &str = "dialog.n.c/";
+
+/// The prefix of the domain of a fold's count,
+/// `dialog.n.f.<hash>/count`: a family a stored rule concludes.
+pub const FOLDED: &str = "dialog.n.f";
+
+/// The namespace of the relations a select's report derives, each named
+/// by the reference of its site, `dialog.n.report.q<site>`: laid over its
+/// query.
+pub const REPORTED: &str = "dialog.n.report.q";
+
+/// The relation a select's row is reported in (a select of several
+/// relations, a retired query's conditions): laid over its query.
+pub const ROW: &str = "dialog.n.query.row";
+
+/// The relation a write that runs once reads what it writes from: laid
+/// over its query.
+pub const ONCE_WRITE: &str = "dialog.n.once.write";
+
+/// The relation a view layer's rows are reported in: laid over its
+/// query.
+pub const VIEW_LAYER: &str = "dialog.n.view.layer";
+
+/// The domain of the facts `Live` writes on the session overlay, of the
+/// rules it lays there: never concluded by a rule.
+pub const LIVE: &str = "dialog.n.live";
+
+/// The relation a selection or a view holding a rule on the overlay is
+/// written in ([`LIVE`]).
+pub const LIVE_HOLDER: &str = "dialog.n.live/holder";
+
+/// The relation that says the notation laid a rule on the overlay
+/// ([`LIVE`]).
+pub const LIVE_LAID: &str = "dialog.n.live/laid";
+
+/// The relation that says which site a rule the notation laid derives a
+/// report relation for ([`LIVE`]).
+pub const LIVE_DERIVES: &str = "dialog.n.live/derives";
+
+/// The primitive head a stored rule's retraction expands to: a word of an
+/// expansion, no relation.
+pub const UNRULED: &str = "dialog.n.unrule";
+
+/// What a step that gave several forms holds them in: a word of an
+/// expansion, no relation.
+pub const SEVERAL: &str = "dialog.n.several";
+
+/// The retired `(all …)`'s word: a word of an expansion, no relation.
+pub const ALL: &str = "dialog.n.all";
+
+/// The families of the notation's relations a stored rule concludes: a
+/// concept's derived fields ([`DERIVED`]) and a fold's count
+/// ([`FOLDED`]). A relation of one is `<family>.<hash>/<name>`.
+pub const STORED: &[&str] = &[DERIVED, FOLDED];
+
+/// The families of the notation's relations no stored rule concludes: a
+/// select's report and row, what a write that runs once reads, a view
+/// layer's rows, what `Live` writes on the session overlay, and the words
+/// of its expansions. A family not in [`STORED`] is laid whether listed
+/// here or not.
 pub const LAID: &[&str] = &[
-    "report.q",
-    "query.row",
-    "once.write",
-    "view.layer",
-    "live",
-    "unrule",
-    "several",
-    "all",
+    REPORTED, ROW, ONCE_WRITE, VIEW_LAYER, LIVE, UNRULED, SEVERAL, ALL,
 ];
 
 /// Whether `attribute`, a relation as `domain/name`, is one of the
@@ -51,14 +100,11 @@ pub fn is_laid_only(attribute: &str) -> bool {
     let Some(rest) = domain.strip_prefix(NAMESPACE) else {
         return false;
     };
-    let Some(family) = (match rest {
-        "" => Some(""),
-        rest => rest.strip_prefix('.'),
-    }) else {
+    if !(rest.is_empty() || rest.starts_with('.')) {
         return false;
-    };
+    }
     !STORED.iter().any(|stored| {
-        family
+        domain
             .strip_prefix(stored)
             .is_some_and(|hash| hash.starts_with('.'))
     })
@@ -97,7 +143,14 @@ mod tests {
         }
         for family in LAID {
             assert!(!STORED.contains(family), "{family}");
-            assert!(is_laid_only(&format!("{NAMESPACE}.{family}/x")), "{family}");
+            assert!(family.starts_with(NAMESPACE), "{family}");
+            assert!(is_laid_only(&format!("{family}/x")), "{family}");
+        }
+        for name in [LIVE_HOLDER, LIVE_LAID, LIVE_DERIVES, DERIVED_READ] {
+            assert!(is_laid_only(name), "{name}");
+        }
+        for family in STORED {
+            assert!(!is_laid_only(&format!("{family}.abc/x")), "{family}");
         }
     }
 }

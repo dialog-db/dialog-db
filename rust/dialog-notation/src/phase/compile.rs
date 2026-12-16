@@ -257,7 +257,9 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
         // What the notation derives under its own namespace, a field a
         // concept elects, is its own rule's conclusion, and stored by none.
         let notation = definition.kind == Kind::Deduce
-            && attribute.starts_with(concat!(crate::syntax::namespaced!(), "."));
+            && attribute
+                .strip_prefix(dialog_query::notation::NAMESPACE)
+                .is_some_and(|rest| rest.starts_with('.'));
         if dialog_corpus::tree::is_reserved(&attribute) && !notation {
             return Err(Error::DialogOwned(attribute));
         }

@@ -33,7 +33,7 @@ use super::{Refusal, applied_layer, fact_parts, wrapped};
 
 /// The prefix of the domain of a relation a fold derives: `f` is no
 /// other family of the notation's names.
-pub const FOLDED: &str = crate::syntax::namespaced!("f");
+pub const FOLDED: &str = dialog_query::notation::FOLDED;
 
 /// Whether `relation` is one a fold derives: of the family no document
 /// writes, `dialog.n.f.<hash>/count`.
