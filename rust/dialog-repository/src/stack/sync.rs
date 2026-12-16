@@ -87,13 +87,21 @@ impl Stack {
     /// picks of the claims written, and the primary is pointed at the
     /// merged revision alone, as a dispatch through the stack. Claims a
     /// plain pull left standing are merged the same way, whether or not
-    /// this sync's pull brings anything. A claim this replica cannot
-    /// read is left as it is, and the merged pointer written beside it;
-    /// when the pull leaves a layer with no claim this replica reads and
-    /// it read the layer before, the revision it stood at is pointed at
-    /// again, beside the claims, so what it wrote goes on reading. Every
-    /// claim is read again as the sync begins, one whose tree was found
-    /// not to read through included.
+    /// this sync's pull brings anything. An older claim this replica
+    /// cannot read is left as it is, and the merged pointer written
+    /// beside it. A layer whose newest claim it cannot read stands at
+    /// that claim: nothing is merged or pointed at for it, no older
+    /// revision of it included, and a read or a write that takes it
+    /// fails until the claim reads. Every claim is read again as the
+    /// sync begins, one whose tree was found not to read through
+    /// included.
+    ///
+    /// The pull follows `download` for the head and for every tree it
+    /// points a layer at: a tree it cannot bring fails the sync with
+    /// [`PullError::Unbrought`] before anything moves. A sync whose pull
+    /// landed and whose push is refused fails with the push's error
+    /// ([`SyncError::Push`]): what the pull brought stays local, and
+    /// nothing of the refused push is published.
     /// The push uploads the pointed trees before the primary's
     /// head, so a replica that pulls the head finds every tree it points
     /// at upstream.
@@ -199,8 +207,8 @@ impl SyncStack<'_> {
         // The rule triggers of every tree a layer now stands at are read
         // here, where the dispatch below would read them: a tree that
         // does not read there is found before the layers are merged, so
-        // the claim naming it is passed over by the merge too, and the
-        // layer this replica read before the pull is pointed at again.
+        // the merge leaves the claim naming it out, and a layer whose
+        // newest claim names it stands there, unread.
         // Only where the pull moved the primary, whose dispatch reads
         // them anyway, or a tree was held as not reading through when
         // the sync began: a sync that pulls nothing, of a stack that
@@ -229,12 +237,12 @@ impl SyncStack<'_> {
                 .flatten()
                 .filter(|ours| durables.faulted(&ours.tree).is_none());
             // A layer with one claim, which reads, has nothing to merge.
-            // One no claim of which reads has its own earlier revision to
-            // point at again, when it read before the pull.
-            let stranded = after.revisions.get(at).is_some_and(Option::is_none)
-                && !unread.is_empty()
-                && ours.is_some();
-            if claims.is_empty() && !stranded {
+            // One whose newest claim does not read stands at that claim,
+            // and nothing is pointed beside it: a merge of the older
+            // claims, or this replica's own earlier revision pointed at
+            // again, would stand above it, a fallback to an older claim.
+            let blocked = after.blocked.get(at).is_some_and(Option::is_some);
+            if claims.is_empty() || blocked {
                 continue;
             }
             let merging = merge(&durables, layer, claims, unread, ours.as_ref(), env);

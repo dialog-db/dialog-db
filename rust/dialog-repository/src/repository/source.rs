@@ -256,6 +256,7 @@ impl<'a> View<'a> {
         Source {
             held: self.live.to_owned(),
             revision: self.revision.map(Cow::into_owned),
+            unread: None,
         }
     }
 
@@ -450,6 +451,19 @@ enum Held {
 pub(crate) struct Source {
     held: Held,
     revision: Option<Revision>,
+    /// Why a read of this line fails, for a durable layer that stands at
+    /// a tree this replica cannot read ([`Source::unread`]): `None` for
+    /// every line that reads.
+    unread: Option<Arc<Unreadable>>,
+}
+
+/// A durable layer that stands at a tree this replica cannot read: the
+/// layer, the tree, and what did not read, naming the block.
+#[derive(Debug)]
+pub(crate) struct Unreadable {
+    pub(crate) layer: Entity,
+    pub(crate) tree: String,
+    pub(crate) reason: String,
 }
 
 impl Source {
@@ -476,6 +490,19 @@ impl Source {
     pub(crate) fn overlay(&self) -> &Ephemeral {
         self.live().overlay()
     }
+
+    /// The error a read that takes this line fails with, when the line
+    /// stands at a tree this replica cannot read
+    /// ([`DialogCorpusError::UnreadLayer`]).
+    pub(crate) fn unread(&self) -> Option<DialogCorpusError> {
+        self.unread
+            .as_deref()
+            .map(|unread| DialogCorpusError::UnreadLayer {
+                layer: unread.layer.clone(),
+                tree: unread.tree.clone(),
+                reason: unread.reason.clone(),
+            })
+    }
 }
 
 impl Source {
@@ -486,6 +513,19 @@ impl Source {
         Source {
             held: Held::Snapshot(Arc::new(snapshot)),
             revision,
+            unread: None,
+        }
+    }
+
+    /// `snapshot`, a durable layer's line, standing at a tree this
+    /// replica cannot read: every read that takes it fails, naming the
+    /// layer and the block ([`DialogCorpusError::UnreadLayer`]), and none
+    /// reads it as empty or at another tree.
+    pub(crate) fn unreadable(snapshot: Snapshot, unread: Unreadable) -> Self {
+        Source {
+            held: Held::Snapshot(Arc::new(snapshot)),
+            revision: None,
+            unread: Some(Arc::new(unread)),
         }
     }
 }
@@ -497,6 +537,7 @@ impl From<Branch> for Source {
         Source {
             held: Held::Branch(Arc::new(branch)),
             revision,
+            unread: None,
         }
     }
 }
@@ -508,6 +549,7 @@ impl From<Snapshot> for Source {
         Source {
             held: Held::Snapshot(Arc::new(snapshot)),
             revision,
+            unread: None,
         }
     }
 }

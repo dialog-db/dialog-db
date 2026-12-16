@@ -46,9 +46,15 @@ async fn claims_with_holes<S: PeerSpace>(replica: &Apart<S>) -> Result<Vec<Strin
 }
 
 /// M1 neighbour: a retraction in a batch, after a link that writes into
-/// the primary and one that writes beside into the layer. Every link
-/// that retracts fails with `RetractionUnread`; nothing is published;
-/// once the blocks read, the note is there.
+/// the primary, fails with `RetractionUnread`. A link that writes into
+/// the layer meets the block, and the layer's newest claim does not
+/// read: it is refused with `LayerUnread`, naming the layer, the tree
+/// and the block, on every run, so no link retracts after it. Nothing is
+/// published; once the blocks read, the note is there.
+///
+/// Before the maintainer's ruling of 2026-12-16, the link into the layer
+/// landed beside the claim, which was passed over, and the link after it
+/// that retracts failed with `RetractionUnread`.
 async fn batch_retraction<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
     let (mut a, _, failing, mut expected, branch, stack) = own_tree_beyond(replicas).await?;
     let own = stack.pointed(&notes()).expect("a points the layer").tree;
@@ -78,40 +84,26 @@ async fn batch_retraction<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
         "link two: {}",
         shown(&second)
     );
-    // Link one writes a note into the layer (beside, if it meets the
-    // block), link two retracts. Run as a caller runs a batch refused as
-    // stale: again from the start.
-    let mut beside_landed = false;
+    // Link one writes a note into the layer. Run as a caller runs a
+    // batch refused as stale: again from the start.
     for run in ["first", "second", "third"] {
         let first = stack
             .transaction()
             .assert(noted("z-batch", true))
             .commit()
             .perform(&failing)
-            .await;
-        let first = match first {
-            Ok(first) => first,
-            Err(CommitError::Publish(PublishError::VersionMismatch { .. })) => continue,
-            Err(error) => return Err(anyhow!("{run}: link one: {error:?}")),
-        };
-        beside_landed = true;
-        let second = first
-            .transaction()
-            .assert(noted(&target, false))
-            .commit()
-            .perform(&failing)
             .await
             .map(|_| ());
         assert!(
             matches!(
-                &second,
-                Err(CommitError::RetractionUnread { .. } | CommitError::UnboundLayer { .. })
+                &first,
+                Err(CommitError::LayerUnread { layer, tree, reason })
+                    if *layer == notes() && *tree == own && reason.contains("blake3#")
             ),
-            "{run}: link two after a link into the layer: {}",
-            shown(&second)
+            "{run}: link one into the layer: {}",
+            shown(&first)
         );
     }
-    assert!(beside_landed, "link one into the layer was staged");
     branch.refresh(&failing).await?;
     assert_eq!(branch.revision(), head, "nothing was published");
     a.reopen().await?;
@@ -141,8 +133,15 @@ async fn it_refuses_a_retraction_in_a_batch_on_the_filesystem() -> Result<()> {
 /// refused with `VersionMismatch` and run again) and, in the same
 /// commit, retracts a note of that tree. Through an `Invocation`, which
 /// runs it again by itself, and through a `StackTransaction` run as a
-/// caller runs one refused as stale: no run lands, and once the blocks
-/// read, the note is there.
+/// caller runs one refused as stale: no run lands. Once the commit has
+/// met the block, the layer stands at a claim that does not read, its
+/// newest, so the run after it is refused as one whose rule reads that
+/// layer, with `UnreadLayer` naming the layer, the tree and the block.
+/// Once the blocks read, the note is there.
+///
+/// Before the maintainer's ruling of 2026-12-16, the claim was passed
+/// over, the rule read the layer as empty, and the run after it failed
+/// with `RetractionUnread`.
 async fn rule_and_retraction<S: PeerSpace>(
     replicas: Vec<Apart<S>>,
     invocation: bool,
@@ -194,20 +193,24 @@ async fn rule_and_retraction<S: PeerSpace>(
     let target = written[MANY / 3].clone();
     let mut changes = pings.clone();
     changes.merge(noted(&target, false));
+    // A commit refused as one whose rule reads the layer, standing at a
+    // claim that does not read: the error names the layer, the tree and
+    // a block of it that no store holds.
+    let unread = |outcome: &Result<(), CommitError>| {
+        beyond.iter().any(|block| {
+            let block = block.as_bytes().to_base58();
+            matches!(
+                outcome,
+                Err(CommitError::Fact(DialogCorpusError::UnreadLayer { layer, tree, reason }))
+                    if *layer == notes() && *tree == own.tree.to_string() && reason.contains(&block)
+            )
+        })
+    };
     let mut outcomes = Vec::new();
     if invocation {
-        let outcome = stack.assert(changes).perform(&failing).await;
+        let outcome = stack.assert(changes).perform(&failing).await.map(|_| ());
         outcomes.push(shown(&outcome));
-        assert!(
-            outcome.is_err(),
-            "the invocation landed: {}",
-            shown(&outcome)
-        );
-        assert!(
-            matches!(&outcome, Err(CommitError::RetractionUnread { .. })),
-            "{}",
-            shown(&outcome)
-        );
+        assert!(unread(&outcome), "{}", shown(&outcome));
     } else {
         for run in ["first", "second", "third"] {
             let outcome = stack
@@ -216,16 +219,23 @@ async fn rule_and_retraction<S: PeerSpace>(
                 .commit()
                 .publish()
                 .perform(&failing)
-                .await;
+                .await
+                .map(|_| ());
             outcomes.push(format!("{run}: {}", shown(&outcome)));
-            assert!(outcome.is_err(), "{run} landed: {outcomes:?}");
+            if run == "first" {
+                // The first run meets the block, and is refused as one
+                // whose layers moved under it.
+                assert!(
+                    matches!(
+                        &outcome,
+                        Err(CommitError::Publish(PublishError::VersionMismatch { .. }))
+                    ),
+                    "{outcomes:?}"
+                );
+            } else {
+                assert!(unread(&outcome), "{outcomes:?}");
+            }
         }
-        assert!(
-            outcomes
-                .last()
-                .is_some_and(|last| last.contains("RetractionUnread")),
-            "{outcomes:?}"
-        );
     }
     branch.refresh(&failing).await?;
     assert_eq!(branch.revision(), head, "nothing written: {outcomes:?}");
@@ -267,9 +277,14 @@ async fn it_refuses_a_retraction_beside_a_rule_read_in_a_transaction() -> Result
 /// The setup of the fixer's `own_merge_unread`: `c`, `d` write and sync,
 /// `a` writes [`MANY`] notes and never syncs, then syncs through `failing`
 /// under which every block of its tree is absent except those it reads
-/// as it opens and as it reads its tree's history. Answers `a`, `c`,
-/// `d`, the env, `a`'s notes, the tree `ours`, and the branch and stack
-/// opened through `failing`, after the sync.
+/// as it opens and as it reads its tree's history. The sync's pull
+/// lands and its push, which cannot carry `ours`, is refused with
+/// `Uncarried`, publishing nothing: the sync returns that refusal.
+/// Answers `a`, `c`, `d`, the env, `a`'s notes, the tree `ours`, and the
+/// branch and stack opened through `failing`, after the sync.
+///
+/// Before the maintainer's ruling of 2026-12-16, the expectation was a
+/// sync that landed whole.
 #[allow(clippy::type_complexity)]
 async fn own_merge_synced<S: PeerSpace>(
     replicas: Vec<Apart<S>>,
@@ -326,11 +341,24 @@ async fn own_merge_synced<S: PeerSpace>(
     }
     let branch = a.repository.branch("main").open().perform(&failing).await?;
     let stack = branch.stack().perform(&failing).await?;
-    stack
-        .sync(Download::QueriedRanges)
-        .perform(&failing)
-        .await
-        .map_err(|error| anyhow!("a syncs: {error}"))?;
+    let upstream = a.origin.branch("main").open().perform(&a.operator).await?;
+    let published = upstream.fetch().perform(&a.operator).await?;
+    let synced = stack.sync(Download::QueriedRanges).perform(&failing).await;
+    // The pull lands; the push cannot carry `ours`, whose blocks no store
+    // `a` reaches holds, and the sync returns its refusal.
+    assert!(
+        matches!(
+            &synced,
+            Err(SyncError::Push(PushError::Uncarried { layer, tree, .. }))
+                if *layer == notes() && *tree == ours.tree
+        ),
+        "{synced:?}"
+    );
+    assert_eq!(
+        upstream.fetch().perform(&a.operator).await?,
+        published,
+        "the refused push published nothing"
+    );
     assert!(failing.failed() > 0, "the merge read into `ours`");
     Ok((a, c, d, failing, expected, ours, branch, stack))
 }

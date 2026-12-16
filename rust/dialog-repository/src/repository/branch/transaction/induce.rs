@@ -1662,7 +1662,9 @@ struct Emits<'e> {
 /// no layer, no text key or a key its collection cannot hold; a seed whose
 /// evaluation raised an evaluation error; a firing in full whose
 /// evaluation did. What the store fails with (an evaluation's
-/// `EvaluationError::Store`, a probe's read) fails the commit, which can
+/// `EvaluationError::Store`, a probe's read), and a read of a layer that
+/// stands at a claim this replica cannot read
+/// (`EvaluationError::UnreadLayer`), fails the commit, which can
 /// run again: setting the firing aside would drop what it derives for
 /// good, as no later commit fires it again for this one's writes.
 #[derive(Clone, Copy)]
@@ -1686,6 +1688,19 @@ fn evaluation(
             "rule {}, {what}: {error}",
             rule.this()
         ))),
+        // A layer standing at a claim this replica cannot read fails the
+        // read that takes it, and the commit with it, naming the layer
+        // and the block: the rule did not raise it, and setting the
+        // firing aside would answer the layer as empty.
+        EvaluationError::UnreadLayer {
+            layer,
+            tree,
+            reason,
+        } => Err(CommitError::Fact(DialogCorpusError::UnreadLayer {
+            layer,
+            tree,
+            reason,
+        })),
         error => Ok(format!(
             "rule {} was set aside in {what}, whose evaluation raised: {error}",
             rule.this()
@@ -1904,8 +1919,10 @@ async fn seeded_matches<'a>(
                     Ok(_) => {}
                     // The group's error is some row's, or arises only
                     // with the rows together: each row alone says which.
-                    Err(Seeded::Evaluation(EvaluationError::Store(error))) => {
-                        evaluation(rule, "a seeded firing", EvaluationError::Store(error))?;
+                    Err(Seeded::Evaluation(
+                        error @ (EvaluationError::Store(_) | EvaluationError::UnreadLayer { .. }),
+                    )) => {
+                        evaluation(rule, "a seeded firing", error)?;
                     }
                     Err(_) => {}
                 }

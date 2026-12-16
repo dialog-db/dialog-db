@@ -38,8 +38,8 @@ use crate::repository::branch::transaction::{DurableLayer, StackContext};
 use crate::repository::source::{Caches, Live, View};
 use crate::rules::error::{Held, refuse_invalid_rules, set_aside_report};
 use crate::stack::durable::{
-    Durables, Left, Local, Pinned, Pointed, Stood, Unread, cell, corrupt, judge, merge_claims,
-    point,
+    Durables, Left, Local, Pinned, Pointed, Stood, Unread, cell, corrupt, elected, judge,
+    merge_claims, point,
 };
 use crate::stack::layout::{Layout, Written, declared_in};
 use crate::stack::registry::Registry;
@@ -1401,9 +1401,9 @@ where
     // overlay as `session:`. A write named for a name that is no layer is
     // dropped, one named for any other layer is refused before anything
     // is settled or minted, and one named for `memory:` is the
-    // primary's. A durable layer no claim of whose pointer this replica
-    // can read is held too: a write into it lands beside the claims,
-    // which are left as they are.
+    // primary's. A durable layer whose newest claim this replica cannot
+    // read is held too: a write into it is refused there with
+    // `CommitError::LayerUnread`, and its claims are left as they are.
     let held: Vec<Entity> = stack
         .iter()
         .flat_map(|stack| {
@@ -1778,8 +1778,10 @@ pub(super) type Link = (
 /// beside a claim this replica cannot read
 /// ([`DurableLayer::contested`]), and whose pointer this link does not
 /// already name, has its claims merged first ([`merge_claims`]), as a
-/// sync merges them, and the writes build on the merge: the greatest
-/// claim this replica can read, merged with every other it can. Every
+/// sync merges them, and the writes build on the merge: the newest
+/// claim, merged with every other this replica can read. When the newest
+/// claim is one this replica cannot read, the write is refused with
+/// [`CommitError::LayerUnread`], naming the layer and the block. Every
 /// claim the merge descends from is retracted beside the pointer to what
 /// the writes mint. Built on one claim, the next revision of this
 /// replica's line would claim every revision of the line up to its
@@ -1883,8 +1885,10 @@ where
 /// does not read through
 /// ([`Durables::fault`](crate::stack::durable::Durables::fault)), or the
 /// read answered when asked of the local archive alone: the caller mints
-/// again, and the layer is then built without that tree, the write
-/// landing beside the claims naming it. The cells the write settles
+/// again. Made again, the write finds the layer's newest claim among the
+/// claims naming that tree, and is refused with
+/// [`CommitError::LayerUnread`]: it is never built on an older claim, or
+/// beside the newest. The cells the write settles
 /// against are what is asked of the local archive, and a mint reads more
 /// of the tree than those (the path of each index it writes): a write
 /// that fails again once they answered, `answered`, holds the tree as
@@ -1996,6 +2000,18 @@ where
                 .cloned()
                 .collect();
             let merged = Box::pin(merge_claims(state, &layer, &claims, &[], None, env)).await?;
+            // The layer stands at its newest claim: when that does not
+            // read, the write has nothing to build on and fails, rather
+            // than build on an older claim beside it.
+            if let Some(newest) = elected(&claims)
+                && let Some((claim, why)) = merged.unread.iter().find(|(claim, _)| claim == newest)
+            {
+                return Err(CommitError::LayerUnread {
+                    layer,
+                    tree: claim.tree.clone(),
+                    reason: why.reason.clone(),
+                });
+            }
             retract = merged.retract;
             beside = merged.beside;
             unread = merged.unread;
