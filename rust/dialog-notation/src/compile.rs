@@ -478,7 +478,10 @@ pub(crate) fn said(left_out: &crate::LeftOut, names: &BTreeMap<String, String>) 
     {
         let said = match left_out {
             crate::LeftOut::Rule {
-                concludes, reason, ..
+                concludes,
+                reason,
+                laid,
+                ..
             } => {
                 let concludes = concludes.to_string();
                 let relation = concludes.strip_prefix("on:").unwrap_or(&concludes);
@@ -499,6 +502,18 @@ pub(crate) fn said(left_out: &crate::LeftOut, names: &BTreeMap<String, String>) 
                     Some((domain, "_symbol")) => format!("the names of `{domain}`"),
                     _ => format!("`{relation}`"),
                 };
+                // Left out for concluding, beside what the read asks for,
+                // a relation only the notation lays: the store's reason
+                // names that relation by the notation's own name, and is
+                // said in the author's terms in its place.
+                if *laid {
+                    return format!(
+                        "a rule concluding {relation} was left out of this read, so it may \
+                         answer fewer rows: it also concludes a relation the notation keeps for \
+                         its own reads, which no rule stored on a branch may conclude, and \
+                         `dialog.rule/invalid` reports it"
+                    );
+                }
                 format!(
                     "a rule concluding {relation} was left out of this read, so it may answer \
                      fewer rows: {}",
@@ -510,8 +525,53 @@ pub(crate) fn said(left_out: &crate::LeftOut, names: &BTreeMap<String, String>) 
                 unindexed(said)
             ),
         };
-        crate::syntax::told_with(&said, names)
+        unnamed(&crate::syntax::told_with(&said, names))
     }
+}
+
+/// `text`, a warning the notation gives an author, with every name under
+/// its own namespace that is left in it once the names the author wrote
+/// are put back (a store's reason may name one) said as what it is to the
+/// author: no warning quotes a name the notation gave a relation of its
+/// own. A name is one by whole segment, `dialog.n.f.…/count`, never
+/// `dialog.name`.
+#[cfg(feature = "repository")]
+fn unnamed(text: &str) -> String {
+    const SAID: &str = "a relation the notation keeps for itself";
+    let namespace = dialog_query::notation::NAMESPACE;
+    let named = |c: char| c.is_alphanumeric() || ".-_/*".contains(c);
+    let mut said = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(namespace) {
+        let tail = &rest[at..];
+        let end = tail.find(|c: char| !named(c)).unwrap_or(tail.len());
+        let name = &tail[..end];
+        let before = rest[..at].chars().next_back();
+        let ours = !before.is_some_and(named)
+            && (name == namespace
+                || name.starts_with(&format!("{namespace}."))
+                || name.starts_with(&format!("{namespace}/")));
+        said.push_str(&rest[..at]);
+        match ours {
+            true => {
+                // Quoted by its name, `dialog.n.…`, the quotes go with it.
+                if said.ends_with('`') && tail[end..].starts_with('`') {
+                    said.pop();
+                    said.push_str(SAID);
+                    rest = &tail[end + 1..];
+                } else {
+                    said.push_str(SAID);
+                    rest = &tail[end..];
+                }
+            }
+            false => {
+                said.push_str(&tail[..end.max(1)]);
+                rest = &tail[end.max(1)..];
+            }
+        }
+    }
+    said.push_str(rest);
+    said
 }
 
 /// `text` with each `on:` index entity it names said as the relation it
@@ -4107,6 +4167,35 @@ fn folds_read(body: &Json) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No warning quotes a name the notation gave a relation of its own:
+    /// one left in it, quoted or bare, is said as what it is; a name that
+    /// only shares the letters, `dialog.name`, an attribute written in
+    /// the document, `xyz.t/name`, and the engine's own `dialog.rule/…`
+    /// stay as written.
+    #[cfg(feature = "repository")]
+    #[test]
+    fn it_says_no_name_the_notation_gave_a_relation_of_its_own() {
+        for (text, said) in [
+            (
+                "reserved: the rule concludes dialog.n.report.qabc123/c0, which Dialog-DB keeps",
+                "reserved: the rule concludes a relation the notation keeps for itself, which \
+                 Dialog-DB keeps",
+            ),
+            (
+                "needs: the rule reads `dialog.n.f.abc/count`, which only a rule derives",
+                "needs: the rule reads a relation the notation keeps for itself, which only a \
+                 rule derives",
+            ),
+            ("in dialog.n", "in a relation the notation keeps for itself"),
+            (
+                "dialog.name and xyz.t/name and dialog.rule/invalid",
+                "dialog.name and xyz.t/name and dialog.rule/invalid",
+            ),
+        ] {
+            assert_eq!(unnamed(text), said, "{text}");
+        }
+    }
     use crate::parse;
 
     /// What `text` compiles to, a primitive rule written as text: a

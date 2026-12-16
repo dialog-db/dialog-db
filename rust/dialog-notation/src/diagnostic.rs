@@ -39,6 +39,12 @@ pub enum LeftOut {
         concludes: Entity,
         /// Why it did not take part, as the store says it.
         reason: String,
+        /// Whether it did not take part because it concludes a relation
+        /// only the notation lays, which no stored rule may (the store's
+        /// `RuleError::Reserved` of such a relation): the store's reason
+        /// names that relation by the notation's own name, so a warning
+        /// says why in the author's terms and never quotes it.
+        laid: bool,
     },
     /// Something else the store says it left out, as it says it: what a
     /// later store reports that this notation does not know yet.
