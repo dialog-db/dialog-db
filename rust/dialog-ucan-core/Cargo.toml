@@ -68,6 +68,7 @@ property_test = ["dep:proptest", "dep:proptest-arbitrary-interop"]
 helpers = ["dep:dialog-credentials"]
 
 [lints.rust]
+unsafe_code = "forbid"
 unexpected_cfgs = { level = "warn", check-cfg = [
   "cfg(feature, values(\"web-integration-tests\"))",
   "cfg(dialog_test_wasm_integration)",

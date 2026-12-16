@@ -81,6 +81,23 @@ pub enum DialogCorpusError {
     #[error("A layer declaration no stack can build: {0}")]
     UnbuildableLayer(String),
 
+    /// A read takes a durable layer that stands at a tree this replica
+    /// cannot read: the newest claim of the layer's pointer names a tree
+    /// whose blocks are not held here and cannot be fetched now, or do
+    /// not read. The layer stands at that claim and at no older one, so
+    /// a read of it fails, as a read of a branch whose tree is missing a
+    /// block does, rather than read another state of the layer. Says the
+    /// layer, the tree and the block that did not read.
+    #[error("Layer {layer} stands at the tree {tree}, which this replica cannot read: {reason}")]
+    UnreadLayer {
+        /// The durable layer read.
+        layer: crate::Entity,
+        /// The tree the layer stands at.
+        tree: String,
+        /// What did not read, naming the block.
+        reason: String,
+    },
+
     /// Raw bytes could not be interpreted as an entity
     #[error("Could not convert bytes into entity: {0}")]
     InvalidEntity(String),

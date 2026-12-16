@@ -6,7 +6,6 @@ use std::mem;
 use std::sync::{Arc, Mutex};
 
 use dialog_capability::Did;
-use dialog_capability::access::AuthorizationFailure;
 use dialog_capability::{Fork, Provider, Subject};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::ConditionalSync;
@@ -30,8 +29,8 @@ use crate::repository::archive::persist;
 use crate::repository::archive::routes;
 use crate::repository::archive::{TreeEnv, erased};
 use crate::{
-    Branch, Checkpoint, Download, DownloadBranch, DownloadError, Index, PublishError, PullError,
-    Revision, SnapshotError, TreeReference, Upstream, UpstreamBranch,
+    Branch, Checkpoint, Download, DownloadBranch, Index, PublishError, PullError, Revision,
+    TreeReference, Upstream, UpstreamBranch,
 };
 use crate::{RemoteSite, ResolveEnv};
 
@@ -381,8 +380,12 @@ impl<'a> Pull<'a> {
 /// `download` names of the head it would adopt is fetched, and of every
 /// tree that head points the durable layers `pointing` at, all before any
 /// cell is written. A download that fails fails the pull, the head where
-/// it was, except a pointed tree the pull finds no block of ([`unheld`]),
-/// which the stack reports.
+/// it was, a pointed tree's as the head's: a tree the pull cannot bring
+/// as `download` asks, because no store it reaches holds it or for any
+/// other reason, is refused as [`PullError::Unbrought`], naming the layer
+/// and the tree, and nothing moves. [`Download::MinimalRanges`] brings
+/// nothing of any tree, the head's or a pointed one's, and adopts them by
+/// reference.
 async fn prepare_downloaded<'a, Env: PullEnv>(
     branch: &'a Branch,
     upstream: Upstream,
@@ -403,67 +406,48 @@ async fn prepare_downloaded<'a, Env: PullEnv>(
             .perform(env)
             .await?;
         if *download != Download::MinimalRanges && !pointing.is_empty() {
-            for (tree, held) in pointed_trees(branch, &upstream, revision, pointing, env).await? {
-                let downloaded = DownloadBranch::prepared(
+            for (layer, tree, held) in
+                pointed_trees(branch, &upstream, revision, pointing, env).await?
+            {
+                DownloadBranch::prepared(
                     branch,
                     upstream.clone(),
                     revision.clone(),
                     download.clone(),
                 )
-                .tree(tree, held)
+                .tree(tree.clone(), held)
                 .perform(env)
-                .await;
-                // A tree no peer this pull reaches holds, a peer's pointer
-                // at a tree it never had, is left as the claim names it:
-                // the stack passes the claim over, or sets the layer aside
-                // when no claim of it reads, and reports it. A download
-                // that could not be made now fails the pull.
-                match downloaded {
-                    Ok(_) => {}
-                    Err(error) if unheld(&error) => {}
-                    Err(error) => return Err(error.into()),
-                }
+                .await
+                .map_err(|error| PullError::Unbrought {
+                    layer,
+                    tree,
+                    reason: Box::new(error),
+                })?;
             }
         }
     }
     Ok(prepared)
 }
 
-/// Whether `error`, from downloading a tree a durable layer's pointer
-/// claims, says the tree's blocks are not held where the pull reads them
-/// (not found, or not the blocks they are named by), rather than that a
-/// read could not be made now: a storage that failed to answer, or an
-/// access refused.
-fn unheld(error: &DownloadError) -> bool {
-    let tree = match error {
-        DownloadError::Tree(tree) => tree,
-        DownloadError::Snapshot(SnapshotError::BlockDigestMismatch { .. }) => return true,
-        _ => return false,
-    };
-    !tree.unavailable()
-        && tree.rejection().is_none()
-        && AuthorizationFailure::authorization_failure(tree).is_none()
-}
-
 /// The trees `revision`, a head a pull of `branch` would adopt from
 /// `upstream`, points the durable layers `layers` at, each with the tree
-/// the branch's head points the layer at, the one the replica holds: what
-/// the pull downloads beside the head. A tree the head already points at
-/// is left out.
+/// the branch's head points the layer at, the one the replica holds, and
+/// the first layer `revision` points at it: what the pull downloads beside
+/// the head. A tree the head already points at is left out.
 async fn pointed_trees<Env: PullEnv>(
     branch: &Branch,
     upstream: &Upstream,
     revision: &Revision,
     layers: &[Entity],
     env: &Env,
-) -> Result<Vec<(TreeReference, Option<TreeReference>)>, PullError> {
+) -> Result<Vec<(Entity, TreeReference, Option<TreeReference>)>, PullError> {
     use crate::stack::durable::{elected, pointed};
     // The head's blocks may be held by reference, from the upstream.
     let _loan = routes::lend(branch.routes(), branch.of(), &upstream.fallback());
     let archive = branch.archive();
     let store = erased(env);
     let head = branch.revision();
-    let mut trees: Vec<(TreeReference, Option<TreeReference>)> = Vec::new();
+    let mut trees: Vec<(Entity, TreeReference, Option<TreeReference>)> = Vec::new();
     for layer in layers {
         let held = match &head {
             Some(head) => elected(&pointed(&archive, &head.tree, layer, store).await?)
@@ -472,9 +456,9 @@ async fn pointed_trees<Env: PullEnv>(
         };
         for claim in pointed(&archive, &revision.tree, layer, store).await? {
             if Some(&claim.tree) != held.as_ref()
-                && trees.iter().all(|(tree, _)| *tree != claim.tree)
+                && trees.iter().all(|(_, tree, _)| *tree != claim.tree)
             {
-                trees.push((claim.tree, held.clone()));
+                trees.push((layer.clone(), claim.tree, held.clone()));
             }
         }
     }

@@ -164,16 +164,22 @@ struct SendSyncDoNotApply(Pin<Box<dyn Future<Output = Result<(), DialogAsyncErro
 
 #[cfg(target_arch = "wasm32")]
 // SAFETY: wasm32 is single-threaded, so Send is vacuously satisfied
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 unsafe impl Send for SendSyncDoNotApply {}
 
 #[cfg(target_arch = "wasm32")]
 // SAFETY: wasm32 is single-threaded, so Sync is vacuously satisfied
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 unsafe impl Sync for SendSyncDoNotApply {}
 
 #[cfg(target_arch = "wasm32")]
 impl Future for SendSyncDoNotApply {
     type Output = Result<(), DialogAsyncError>;
 
+    // Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+    #[allow(unsafe_code)]
     fn poll(
         self: Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,

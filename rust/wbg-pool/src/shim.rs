@@ -218,6 +218,8 @@ fn healthy_daemon(state_path: &Path) -> Option<String> {
     }
 }
 
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 fn daemon_process_alive(state_path: &Path) -> bool {
     let raw = match std::fs::read_to_string(state_path) {
         Ok(raw) => raw,
@@ -248,6 +250,8 @@ fn wait_for_daemon(state_path: &Path, timeout: Duration) -> Result<String> {
     bail!("daemon did not become healthy within {timeout:?}")
 }
 
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 fn spawn_daemon(state_dir: &PathBuf) -> Result<()> {
     let exe = std::env::current_exe().context("failed to locate the wbg-pool binary")?;
     let log = std::fs::OpenOptions::new()

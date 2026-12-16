@@ -74,6 +74,7 @@ name = "se_replay"
 harness = false
 
 [lints.rust]
+unsafe_code = "deny"
 # `tonk_bench` builds in a worktree of main with `--cfg dialog_main`,
 # leaving out the stores main does not have.
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(dialog_main)"] }

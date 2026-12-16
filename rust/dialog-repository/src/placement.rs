@@ -697,6 +697,25 @@ impl Pointer<'_> {
             (branch_tree_attr(), tree_value(&self.revision.tree)),
         ]
     }
+
+    /// Write this pointer beside the claims the cells hold, superseding
+    /// none of them: for a layer one of whose claims the writer has not
+    /// read, where [`assert`](Statement::assert), under `last`, would
+    /// retire a claim nobody merged. The writer retracts, itself, each
+    /// claim this pointer's revision descends from.
+    pub(crate) fn assert_beside(self, update: &mut impl Update) {
+        for (the, is) in self.facts() {
+            update.associate(the, self.layer.clone(), is, Cardinality::Many);
+        }
+    }
+
+    /// The revision entity this pointer names, as its fact carries it.
+    pub(crate) fn named(&self) -> Option<Entity> {
+        match revision_entity(self.revision) {
+            Value::Entity(entity) => Some(entity),
+            _ => None,
+        }
+    }
 }
 
 impl Statement for Pointer<'_> {

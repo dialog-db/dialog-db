@@ -1833,6 +1833,13 @@ impl<'a> QueryEnv<'a> {
                 let Some(layer) = layer(&|| self.line_layer(index)) else {
                     continue;
                 };
+                // A durable layer standing at a tree this replica cannot
+                // read fails the read that takes it, naming the layer and
+                // the block, as a branch missing a block does: it is never
+                // read as empty or at an older claim.
+                if let Some(unread) = source.unread() {
+                    return Err(unread);
+                }
                 // A durable layer of a stack is read at the tree the
                 // primary's pointer facts of it name: those facts decided
                 // what this read reads, and a recording read holds them.

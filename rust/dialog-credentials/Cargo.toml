@@ -73,6 +73,7 @@ x25519-dalek = { workspace = true }
 wasm-bindgen-test = { workspace = true }
 
 [lints.rust]
+unsafe_code = "forbid"
 # These cfgs are used by the dialog_common::test proc macro
 unexpected_cfgs = { level = "warn", check-cfg = [
     "cfg(dialog_test_wasm_integration)",

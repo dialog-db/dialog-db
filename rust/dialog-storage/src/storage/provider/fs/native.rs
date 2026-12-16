@@ -851,6 +851,8 @@ fn token() -> u64 {
 /// Whether the process `pid` is running, in this process's PID namespace.
 /// Anything short of proof that it is not counts as running.
 #[cfg(unix)]
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 fn is_running(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else {
         return true;
@@ -868,6 +870,8 @@ fn is_running(pid: u32) -> bool {
 /// Whether the process `pid` is running. Anything short of proof that it is
 /// not counts as running.
 #[cfg(windows)]
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 fn is_running(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::{
         CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, STILL_ACTIVE,

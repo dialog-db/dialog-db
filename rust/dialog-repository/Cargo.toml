@@ -108,5 +108,6 @@ name = "rule_cache"
 harness = false
 
 [lints.rust]
+unsafe_code = "forbid"
 # This cfg is used by the dialog_common::test proc macro for wasm inner tests
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(dialog_test_wasm_integration)"] }
