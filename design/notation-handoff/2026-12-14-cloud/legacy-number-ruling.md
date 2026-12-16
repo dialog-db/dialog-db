@@ -164,3 +164,26 @@ may not succeed". So:
 - A float becomes a whole number through `math/floor`, `math/round` and `math/truncate`, which name how they
   approximate. There is no `integer/approximate` or `natural/approximate`. *That last part is the
   supervisor's reading, to confirm.*
+
+## Answered by the maintainer (2026-12-16, late): round and truncate, into the type's band
+
+**Supersedes `try-from` / `approximate` above.** The maintainer: "Actually I can't think of a case where I'd want
+to drop so try-from seems like a footgun. Maybe we should just adopt /truncate /round in general". On
+infinity: "I consider Infinity to not be part of any number besides number: itself so rounding and truncation
+should bring value into the band of the type. And documentation should clearly call out what happens with
+such a case. Alternatively we have to maybe address devision by 0 to eliminate potential for ever producing
+infinity, but I don't want to bloat the m1 with that".
+
+So, for milestone 1:
+- `<type>/round` (nearest) and `<type>/truncate` (toward zero) for float, float32, integer and natural. Every
+  one always answers; none gives no row.
+- A value the target holds exactly converts exactly under both.
+- A value outside the target's range, ±infinity among them, becomes the nearest end of the target's range:
+  integer max or min, natural max or 0, the largest or smallest float32, the largest or smallest float.
+  *Supervisor's reading, to confirm:* this holds for float and float32 too, so `float32/round` of `1e300` is the
+  largest float32, not +infinity, and `float/round` of a stored +infinity is the largest float.
+- The docs of each formula state the range-edge case and the infinity case in words and with an example.
+- There is no NaN case: NaN is never a value (#593), and a float operation that would give NaN already gives no
+  row.
+- `math/floor`, `math/round` and `math/truncate` stay as they are.
+- Keeping division by a float zero from ever producing infinity is not milestone 1; it is filed.
