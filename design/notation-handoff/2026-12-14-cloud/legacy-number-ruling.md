@@ -187,3 +187,11 @@ So, for milestone 1:
   row.
 - `math/floor`, `math/round` and `math/truncate` stay as they are.
 - Keeping division by a float zero from ever producing infinity is not milestone 1; it is filed.
+
+**Narrowed the same night.** The maintainer: "do we need <type>/truncate and <type>/round or would math/truncate
+and math/floor suffice, because given the inference I'd expect that it should work. If it is not lets no
+toverthing it and do <type>/round for now and maybe file a issue to make math/round and math/truncate capable of
+doing it". They can't today: the engine's `Round` and `Truncate` output an `i128` integer whatever the input, so
+they can't produce a float, float32 or natural, and they drop ±infinity. So milestone 1 builds only
+`float/round`, `float32/round`, `integer/round` and `natural/round`; no `<type>/truncate`. Inferring the output
+type of `math/round` and `math/truncate` is #1060.
