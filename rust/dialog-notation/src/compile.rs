@@ -793,26 +793,35 @@ impl Query {
             fill(slot)?.ok_or_else(|| Error::Refused(format!("a match leaves {slot:?} absent")))
         };
         let mut items = Vec::with_capacity(self.said.len() * 2);
-        for (relation, written) in &self.said {
-            // A relation is said with the value the match binds to its
-            // field. One the select wrote a plain value for, `:todo/done
-            // false`, binds no field and is said with that value; a
-            // pattern, `{:author "Ada"}` or `[_ ...]`, is said as what it
-            // matched.
-            let name = relation.rsplit('/').next().unwrap_or(relation);
-            let name = name.trim_end_matches('*');
-            let field = match self.fields.as_slice() {
-                [field] if self.said.len() == 1 => Some(field),
-                fields => fields.iter().find(|(label, _, _)| label == name),
-            };
+        for (index, (relation, written)) in self.said.iter().enumerate() {
+            // Each relation is said with what it matched, under the field
+            // of the row its place in the fact names
+            // ([`crate::phase::ask::row_field`]): the relation itself,
+            // never a field of a name alike. A fact of one relation is
+            // reported by its own read, whose one field is the relation.
+            let label = crate::phase::ask::row_field(index);
+            let field = self.fields.iter().find(|(held, _, _)| *held == label).or(
+                match self.fields.as_slice() {
+                    [field] if self.said.len() == 1 => Some(field),
+                    _ => None,
+                },
+            );
             let value = match (field, written) {
                 (Some((_, key, slot)), _) => match (key, fill(slot)?) {
-                    (_, None) => return self.filled(fill),
+                    // An optional relation the match finds absent is
+                    // said of nothing: no relation is printed for it.
+                    (_, None) => continue,
                     (None, Some(value)) => value,
                     (Some(key), Some(value)) => Syntax::Map(vec![(present(key)?, value)]),
                 },
+                // A relation written with a constant, which binds no
+                // field, matched that constant.
                 (None, Syntax::Constant(_)) => written.clone(),
-                (None, _) => return self.filled(fill),
+                (None, _) => {
+                    return Err(Error::Refused(format!(
+                        "the row of {relation} says no value of it"
+                    )));
+                }
             };
             items.push(
                 crate::syntax::entity(&format!("{relation}:"))

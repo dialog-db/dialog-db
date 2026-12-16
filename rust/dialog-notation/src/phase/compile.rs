@@ -855,6 +855,57 @@ pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
     ))
 }
 
+/// What a row says of `fact`'s value, as a report's field holds it: the
+/// value as [`engine_read`] reads it, with what only the read asks
+/// (its cardinality, an elector, its layer, whether it was deduced, its
+/// type) taken off, and whether it may be missing and the key of an
+/// entry kept. `None` for a value gathered or folded, which a row of
+/// several relations does not say.
+pub(crate) fn engine_reported(fact: &Fact) -> Result<Option<Syntax>, Error> {
+    let read = engine_read(fact)?;
+    let Some(held) = read
+        .operand()
+        .and_then(|operand| operand.terms.values().next())
+    else {
+        return Ok(None);
+    };
+    Ok(reported(held))
+}
+
+/// `held`, a read's term, as a row says it ([`engine_reported`]).
+fn reported(held: &Syntax) -> Option<Syntax> {
+    let Syntax::Application(operator, operand) = held else {
+        return Some(held.clone());
+    };
+    let word = match &**operator {
+        Syntax::Constant(_) => operator.as_label(),
+        _ => None,
+    };
+    let inner = || operand.items.first().and_then(reported);
+    match word {
+        Some("one" | "many" | "max" | "min") => inner(),
+        Some(word) if word == primitive::IN || word == primitive::DEDUCED => inner(),
+        Some(word) if word == primitive::CHANNEL => inner(),
+        Some(word) if word == primitive::OPTIONAL => {
+            let inner = inner()?;
+            wrap(primitive::OPTIONAL, inner).ok()
+        }
+        Some("entry") => {
+            let inner = inner()?;
+            Some(Syntax::Application(
+                operator.clone(),
+                Parameters {
+                    items: vec![inner],
+                    terms: operand.terms.clone(),
+                },
+            ))
+        }
+        Some(word) if crate::phase::is_type_word(word) => inner(),
+        _ if super::wrapped(held, "distinct").is_some() => None,
+        _ => Some(held.clone()),
+    }
+}
+
 /// A formula, a constraint or a type as the engine reads one:
 /// `(?d boolean/not ?f)` is `(:boolean/not ?d is: ?f)`.
 pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
