@@ -663,7 +663,7 @@ they name another crate. State as of 2026-12-13.
 | # | Criterion | Check, and the result that passes | State |
 |---|---|---|---|
 | 1 | Every check of #1025 is green on the final head, and the pull request is not a draft | `gh pr checks 1025` lists no failure and nothing pending; `gh pr view 1025 --json isDraft,headRefOid` | not met: draft. `a95944c17` passed 14 of 14 but lacks criteria 2, 4, 12 |
-| 2 | The final head contains every worker branch | `git merge-base --is-ancestor origin/<b> origin/feat/layered-todo-m1` exits 0 for `feat/m1-legacy-removal`, `feat/m1-view`, port A (`wip/m1-port-a-cloud`) and keyed read (`wip/m1-safe-nesting`); port B moved to milestone 1.2 (2026-12-16) | none merged |
+| 2 | The final head contains every worker branch | `git merge-base --is-ancestor origin/<b> origin/feat/layered-todo-m1` exits 0 for `feat/m1-legacy-removal`, `feat/m1-view`, port A (`wip/m1-port-a-cloud`, which holds port B) and keyed read (`wip/m1-safe-nesting`) | none merged |
 | 3 | NI's interaction table (below) runs through the rendered controls on both providers, the reopen row included, each step's ops touching only what it changed | `cargo test -p dialog-notation --test layered_todo` passes, including `it_runs_the_interaction_table_on_a_volatile_stack` and `it_runs_the_interaction_table_and_reopens_on_a_filesystem_stack` | tests exist on the pull request's branch and passed in CI at `a95944c17` |
 | 4a | The older pipeline is gone | `src/prelude.clj` and `src/expand.rs` do not exist; `grep -n ':name *:fact\|:name *:rule\|(all ' src/phase/prelude.clj` prints nothing | **moved to milestone 1.2 (2026-12-16)**; was: not met: both files present (64 and 6400 lines) |
 | 4b | No older spelling is accepted: each of rows L1 to L19 of the inventory (`design/notation-handoff/track-legacy-spellings.md`) is refused at the check, as an unknown form or by the ordinary rule it breaks, never by a refusal written for it | a test file with one case a row, each asserting the variant with `matches!` (to be written, `tests/not_accepted.rs`); `grep -rn 'Retired\|FORMER_WORDS' src` prints nothing | **moved to milestone 1.2 (2026-12-16)**; was: not met: test not written; the search prints 7 lines on `a95944c17` |
@@ -698,16 +698,17 @@ electors (criteria 5 and 6), keyed read, port A, the two principles
    number types, under `unless` or beside it) is refused at the check
    with a specific error, not accepted and answered wrongly. *The
    supervisor's reading of the maintainer's words, to confirm.*
-2. Port B (`feat/m1-port-b`): fixtures and remaining tests in the agreed
-   spelling.
-3. Criteria 4a to 4c: the older pipeline removed, no older spelling
-   accepted, no test or fixture in one. They follow port B.
-4. Criterion 15 beyond `dialog.branch/*`: the six other `dialog.`
+2. Criteria 4a to 4c: the older pipeline removed, no older spelling
+   accepted, no test or fixture in one. (Port B, `feat/m1-port-b` at
+   699fdd038, the fixtures and tests rewritten in the agreed spelling, is
+   not moved: port A's branch already merged it, so it lands with port A
+   and is reviewed in the combined review, criterion 16.)
+3. Criterion 15 beyond `dialog.branch/*`: the six other `dialog.`
    prefixes refused at the check, at install and at the commit, with
    #1055 (a fold's helper relation) and #1057 (`main`'s carve-out).
-5. Criterion 9: NI's "The notation, complete", written once the code
+4. Criterion 9: NI's "The notation, complete", written once the code
    settles.
-6. Criterion 8: dropped rather than moved if the realignment (`!`
+5. Criterion 8: dropped rather than moved if the realignment (`!`
    instead of `command`, `design/updates/journal.md`) comes first, since
    it removes `command`.
 

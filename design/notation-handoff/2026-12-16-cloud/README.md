@@ -17,7 +17,7 @@ Every state below was true at 16:40 UTC on 2026-12-16. Fetch first:
 | `feat/m1-legacy-removal` | aee5b96bf | where the legacy slice lands before the integration branch |
 | `wip/m1-safe-nesting` | 2441f0b33 | keyed read, review READY, waits for legacy |
 | `wip/m1-port-a-cloud` | af484046f | port A, fix round 6 done, re-review 5 running |
-| `feat/m1-port-b` | 699fdd038 | port B, not started since 2026-12-14 |
+| `feat/m1-port-b` | 699fdd038 | port B, fixtures in the agreed spelling; already merged into port A, lands with it |
 | `feat/source-maps` | 951be69cf | draft PR #1056, after milestone 1 (see "After milestone 1") |
 
 ## Slice by slice
@@ -51,7 +51,7 @@ Every state below was true at 16:40 UTC on 2026-12-16. Fetch first:
    The supervisor read the maintainer's "Accept and record" as allowing the Perf baseline of `rule-point` and
    `rule-recursive` to be re-recorded in that PR. Confirm with the maintainer before you do it.
 5. **The close:** the combined review (criterion 16), a green final head, the PR body, and the demo the
-   maintainer runs. Port B, removing the older pipeline (4a to 4c), criteria 8, 9 and most of 15, and number
+   maintainer runs. Removing the older pipeline (4a to 4c), criteria 8, 9 and most of 15, and number
    typing exact across types moved to **milestone 1.2** on 2026-12-16: see "Milestone 1.2" in
    `design/notation-requirements.md`. Milestone 1 is now legacy, keyed read and port A, then the close.
 
