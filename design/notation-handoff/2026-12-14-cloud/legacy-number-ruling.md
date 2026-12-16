@@ -195,3 +195,11 @@ doing it". They can't today: the engine's `Round` and `Truncate` output an `i128
 they can't produce a float, float32 or natural, and they drop ±infinity. So milestone 1 builds only
 `float/round`, `float32/round`, `integer/round` and `natural/round`; no `<type>/truncate`. Inferring the output
 type of `math/round` and `math/truncate` is #1060.
+
+## Answered by the maintainer (2026-12-16, 21:35)
+
+"Approve both", to:
+- the non-reviewer tests that assert a mix of number types is accepted (`quotient.rs`, `numbers.rs`, `live.rs`
+  `any + 1` in a view, `legacy4_neighbours.rs`, `legacy5_neighbours.rs`) change to expect the refusal, in the
+  separate approved expectation commit, with a single-type row kept where the behaviour is still reachable;
+- sized words count as their base type for the one-type check (`natural8` is a natural); float32 stays its own type.
