@@ -209,3 +209,9 @@ changes answers. Not built.
   Filed #1065 (a peer's non-bytes rule body is skipped silently).
 - Legacy: round 6 commit f62aaca56 on wip/m1-legacy-r6-checkpoint; the expectation commit and message work follow.
   Number typing is decided as R41 (Roc, with the lossy-conversion principle); `/` on natural/integer refused in 1.2.
+
+## Update, 2026-12-16 23:05
+
+- Port A #1061 Perf gate red: `subscribe-levels` checked a `distinct` as a list, but e3b6f5645 makes it a set (stored kind `SET = 3`; no release affected, since v0.5.0 has no composites; CHANGELOG:195 carries it, compat bullet corrected in c064a446c). The maintainer approved the scenario's expectation change: "Approve scenario fix". The port A worker makes it as one test-only commit at `rust/dialog-perf/src/scenario/fold.rs:157`. Port A re-review 6 (session_01QRSwC5N6HkUkLPopLxxfvF) still running.
+- Legacy #1062: round 6 at d53bf8938, out of draft. Re-review 6 NOT READY: F1 float32 arithmetic on a wider stored operand answers nothing; F2/F4 a result concluded into another number type's head is unchecked (natural8 200+100 into natural answers 300) and a natural8 sum into natural8 is over-refused; F5 a peer's mixed-type rule runs and answers wrongly instead of being quarantined; F6 two dropped test rows to restore. F3 (concept field made by arithmetic reads as any) filed as #1067 for M1.2. Probes on `review/legacy-probes-6` (2729ca600). Base merge (conflicts CHANGELOG.md, syntax.rs), then probes merge, then round 7, all by the legacy worker (session_01QRSwC6in1oy4QyERsdcXWg).
+- New risk noted to the maintainer: every rule with arithmetic compiles to a new stored identity after round 6; storing the document again adds the new rule beside the old. Unreleased builds only.
