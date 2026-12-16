@@ -893,3 +893,23 @@ the `!` suffix. When this is built (before or after milestone 1) is not
 yet his answer; the supervisor recommended right after milestone 1 and
 before tonk switches, since answers do not change and an old spelling
 is refused at the check.
+
+## 2026-12-16, Sequencing: source maps after the realignment
+
+**Asked.** Whether a definition's source map, designed on 2026-11-19 and
+built on `wip/engine-fold` but never merged, should land in milestone 1
+so that refusals of stored rules name variables as they were written.
+
+**Decided.** By the maintainer: "We can do sourcemap after", and "We also
+should do source maps only after we realign with decisions we make like !
+instead of commands to avoid redo when we change notation stuff again."
+Source maps come after milestone 1, and after the notation is realigned
+with the decisions recorded here (`!` as the channel mark, `command`
+dropped, claims carrying no `:in`). A fold's helper relation, which any
+stored rule can conclude today, is deferred to the same definitions work
+and written up as dialog-db/dialog-db#1055 ("Yes, but make sure we write
+it up").
+
+**The agent's reading, to confirm.** The order after milestone 1 is
+therefore: realign the notation, then store definitions with their source
+maps, then #1055 and macros as data.
