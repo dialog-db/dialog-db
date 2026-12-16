@@ -14,6 +14,19 @@ says how to cut a release.
 
 ## Unreleased
 
+### A host names the commands it serves, and a send only the host reads is not warned of
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025). The maintainer's decision of 2026-12-16 on the R10 warning and commands a host serves.
+
+A host that handles commands itself, a send a page posts and the host acts on, names them to the analyzer. The check says "no rule reads this command" only of a send that neither a rule nor the host reads.
+
+What this changes for you:
+
+- `Analyzer::serving(attributes)` (new): the command attributes the host serves, each by the attribute its claim stores it under (`xyz.counter/reset`). A send of one is not warned of.
+- A command the host does not name is warned of as before, one whose claim misspells the attribute the host serves included.
+
+Why: the warning said of a command the host serves that nothing reads it, which was not true, and a host had no way to say otherwise.
+
 ### Breaking: a select answers the facts an author could write back
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` ("How a select's answer is printed"), `design/notation-handoff/track-legacy-spellings.md` (A5, F10).

@@ -2931,6 +2931,61 @@ async fn it_says_a_command_is_unread_only_where_no_rule_reads_it() -> Result<()>
     Ok(())
 }
 
+/// A host names the commands it serves to the analyzer
+/// (`Analyzer::serving`), and "no rule reads this command" is said only
+/// of a send neither a rule nor the host reads (the maintainer,
+/// 2026-12-16). A send of a command the host serves is said nothing of.
+/// A command the host does not name, declared and read by no rule, is
+/// said so still, and so is one whose claim misspells the attribute the
+/// host serves: the host does not read what it does not name.
+#[dialog_common::test]
+async fn it_says_nothing_of_a_command_only_the_host_reads() -> Result<()> {
+    let unread = |said: &[dialog_notation::Diagnostic], attribute: &str| {
+        matches!(said, [warning]
+            if warning.message == "no rule reads this command"
+                && warning.unread.as_deref() == Some(attribute))
+    };
+    let analyzer = dialog_notation::Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .serving(["xyz.counter/reset"]);
+    let mut notebook = Notebook::open_analyzed(analyzer).await?;
+
+    let (_, said) = notebook
+        .submit(
+            "(command (:counter/reset! {:counter entity}) :xyz.counter/reset)
+             (:counter/reset! {:counter counter:a})",
+        )
+        .await?;
+    assert!(said.is_empty(), "the host serves it: {said:?}");
+
+    let (_, said) = notebook
+        .submit(
+            "(command (:counter/stop! {:counter entity}) :xyz.counter/stop)
+             (:counter/stop! {:counter counter:a})",
+        )
+        .await?;
+    assert!(unread(&said, "xyz.counter/stop"), "{said:?}");
+
+    let (_, said) = notebook
+        .submit(
+            "(command (:counter/rest! {:counter entity}) :xyz.counter/rset)
+             (:counter/rest! {:counter counter:a})",
+        )
+        .await?;
+    assert!(unread(&said, "xyz.counter/rset"), "{said:?}");
+
+    // The same send under an analyzer serving nothing is said so.
+    let mut plain = Notebook::open().await?;
+    let (_, said) = plain
+        .submit(
+            "(command (:counter/reset! {:counter entity}) :xyz.counter/reset)
+             (:counter/reset! {:counter counter:a})",
+        )
+        .await?;
+    assert!(unread(&said, "xyz.counter/reset"), "{said:?}");
+    Ok(())
+}
+
 /// A concept need not be about the entity its facts are of: a list's
 /// items are the to-dos that name it. It reads from either side.
 #[dialog_common::test]

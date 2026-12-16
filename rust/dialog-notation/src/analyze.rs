@@ -64,6 +64,9 @@ pub struct Analyzer {
     /// reads or writes is never kept as a shape after, which stores
     /// nothing, until those rules are retracted.
     stored: Vec<(Vec<dialog_corpus::Entity>, crate::syntax::Syntax)>,
+    /// The commands the host serves, by attribute: a send of one is read,
+    /// by the host, though no rule reads it ([`serving`](Self::serving)).
+    served: std::collections::BTreeSet<String>,
 }
 
 impl Analyzer {
@@ -93,7 +96,34 @@ impl Analyzer {
             expander: Expander::new()?,
             shapes: std::collections::BTreeMap::new(),
             stored: Vec::new(),
+            served: std::collections::BTreeSet::new(),
         })
+    }
+
+    /// This analyzer, for a host that serves the commands `attributes`
+    /// name, each by the attribute its claim stores it under,
+    /// `xyz.counter/reset`: the host reads a send of one, so the check
+    /// says "no rule reads this command" ([`crate::Diagnostic::unread`])
+    /// only of a send neither a rule nor the host reads. A command it
+    /// does not name, one declared under another attribute or misspelled
+    /// in its claim, is said so still.
+    pub fn serving<I, S>(mut self, attributes: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.served.extend(
+            attributes
+                .into_iter()
+                .map(|attribute| attribute.into().trim_start_matches(':').to_string()),
+        );
+        self
+    }
+
+    /// Whether the host serves the command stored under `attribute`
+    /// ([`serving`](Self::serving)).
+    pub(crate) fn serves(&self, attribute: &str) -> bool {
+        self.served.contains(attribute)
     }
 
     /// This analyzer, reading a view's template under `policies`: each

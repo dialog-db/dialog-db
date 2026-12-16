@@ -392,14 +392,15 @@ fn installed(steps: &[Step]) -> Vec<dialog_corpus::Entity> {
 }
 
 /// A warning on each send the document makes of a command no rule kept
-/// through `analyzer` reads, this document's included and one it
+/// through `analyzer` reads and the host does not serve
+/// ([`Analyzer::serving`]), this document's rules included and one it
 /// retracts left out: it is issued all the same, and said so at the form
 /// that sends it, [`Diagnostic::unread`]. A send of a form in `refused`
 /// is not made. Applied to a branch, a rule the branch holds that this
 /// analyzer never saw reads it as well (`crate::apply`).
 fn unread(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer, refused: &BTreeSet<usize>) {
     for (at, attribute) in analyzer.sent() {
-        if refused.contains(at) || analyzer.kept_reading(attribute) {
+        if refused.contains(at) || analyzer.kept_reading(attribute) || analyzer.serves(attribute) {
             continue;
         }
         let mut diagnostic = Diagnostic::unread(
