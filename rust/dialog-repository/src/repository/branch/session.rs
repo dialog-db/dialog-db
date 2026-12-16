@@ -68,7 +68,9 @@ use crate::schema::{
 use crate::stack::durable::{Durables, Pinned};
 use crate::stack::layout::Layout;
 use crate::{Branch, Ephemeral, RemoteSite, Snapshot, Staged};
-use dialog_query::notation::is_laid_only;
+use dialog_query::notation::{NAMESPACE, is_laid_only};
+use std::future::ready;
+use std::str::from_utf8;
 
 /// A composable query over one or more lines (branches, snapshots)
 /// plus an in-memory overlay.
@@ -2034,7 +2036,7 @@ impl<'a> QueryEnv<'a> {
                 streams = streams
                     .into_iter()
                     .map(|rows| -> FactStream<'a> {
-                        Box::pin(rows.try_filter(|row| std::future::ready(!laid_row(row))))
+                        Box::pin(rows.try_filter(|row| ready(!laid_row(row))))
                     })
                     .collect();
             }
@@ -2066,10 +2068,9 @@ impl<'a> QueryEnv<'a> {
 /// notation's namespace or a prefix of it.
 fn unnamed_may_reach_laid(input: &Selector<Constrained>) -> bool {
     input.attribute().is_none()
-        && input.attribute_prefix().is_none_or(|prefix| {
-            prefix.starts_with(dialog_query::notation::NAMESPACE)
-                || dialog_query::notation::NAMESPACE.starts_with(prefix)
-        })
+        && input
+            .attribute_prefix()
+            .is_none_or(|prefix| prefix.starts_with(NAMESPACE) || NAMESPACE.starts_with(prefix))
 }
 
 /// Whether `row` is a stored fact under a relation only the notation lays
@@ -2078,8 +2079,7 @@ fn unnamed_may_reach_laid(input: &Selector<Constrained>) -> bool {
 /// costs one comparison.
 fn laid_row(row: &FactView) -> bool {
     row.the_bytes().is_ok_and(|the| {
-        the.starts_with(dialog_query::notation::NAMESPACE.as_bytes())
-            && std::str::from_utf8(&the).is_ok_and(is_laid_only)
+        the.starts_with(NAMESPACE.as_bytes()) && from_utf8(&the).is_ok_and(is_laid_only)
     })
 }
 
