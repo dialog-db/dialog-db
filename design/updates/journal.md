@@ -975,3 +975,26 @@ relations of the shape subject, relation, value. Timing: with the legacy spellin
 **Constraints are not formulas.** Asked whether comparisons go with the operator spellings, the maintainer: "constraints
 like = <= >= aren't the same for me, those are constraints not formulas". So `(?a = ?b)`, `(?a <= ?b)`,
 `(?a >= ?b)` and the like stay as they are; the one-spelling decision applies to formulas.
+
+## 2026-12-16, DECIDED: number typing follows Roc
+
+The maintainer: "Like if type does not contradicts we use usage to infer if it contradicts we raise it at compile
+time asking user to use conversion that it is", and, on the supervisor's comparison with Roc and Elm: "Your roc's
+analysis was right which is what I tried to articulate I think". Then: "Maybe also capture it as decision so we don't
+have to go back to discussing this again".
+
+The decision, settled; do not reopen without the maintainer:
+1. A number's type comes from its use (claims, fields, other operands). Uses that agree are accepted.
+2. Uses that contradict are refused at the check, naming both types and the conversion to use. Different declared
+   number types contradict, sized types included (`natural8` and `natural`, `float32` and `float`). No implicit
+   widening.
+3. A literal takes the type its use needs; a whole literal fits any number type, a fractional one only a float type;
+   one out of its type's range is refused at the check.
+4. Conversion is always explicit, by a formula (`math/floor`, `math/round`, `math/truncate` today; the rest in #1064).
+5. Unlike Roc, nothing fails at run time: where Roc crashes (overflow, integer division by zero) a formula gives no
+   row, and its docs say so.
+6. One deliberate difference, for now: `/` takes any number type and gives a float (the maintainer, 2026-12-15:
+   "it probably should be inferred as float even if it's / 2"). It may move to Roc's rule, floats only, once the
+   conversions of #1064 exist.
+
+Where earlier rulings in `design/notation-handoff/2026-12-14-cloud/legacy-number-ruling.md` differ from this, this wins.
