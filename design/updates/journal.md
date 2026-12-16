@@ -959,3 +959,7 @@ Supervisor's readings, to confirm:
 - `?x op ?y` as a whole premise, `(?x + ?y)`, reads as the relation shape: `+` relating `?x` to `?y`, as
   `(?a < ?b)` does. So it cannot also mean "the sum of ?x and ?y" there; at most it could appear inside an
   expression place.
+
+**General forms noted, out of milestone 1.** The maintainer: "Ok maybe make some notes on general forms we want and
+lets leave it all out of M1, I'm not even sure we need + in first place given math/sum which I assume is same with
+different spelling". Notes in `forms.md`. Checked: `+` compiles to `math/sum`.
