@@ -1012,3 +1012,10 @@ Supervisor's application, to confirm:
 - Open: the principle allows a lossless widening without a conversion (`natural8` into `natural`, `float32` into
   `float`), where R41 rule 2 refuses every pair of different declared types. Milestone 1 keeps R41's stricter
   refusal, which accepts nothing lossy.
+
+**DECIDED: a lossless widening needs no conversion.** Asked whether, under the lossy-conversion principle, a widening
+that loses nothing (`natural8` into `natural`, `float32` into `float`) happens without a conversion, the maintainer:
+"Allow lossless widening". This amends rule 2 of "DECIDED: number typing follows Roc": uses of different number types
+contradict only when joining them would lose a value; a narrower type flows into a wider one that holds every value
+of it. Milestone 1 keeps the stricter refusal (it accepts nothing lossy); the widening is built in milestone 1.2 with
+`/` and the conversions (#1064).
