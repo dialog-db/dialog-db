@@ -171,3 +171,33 @@ Supervisor's reading: (ii) with B is accepted. Round 4's `PushError::Uncarried` 
   does not hold as not carried.
 - A pull never fails because of such a claim. The layer is set aside and reported.
 - A write that needs the unheld blocks fails.
+
+### Superseded by the maintainer, 2026-12-16
+
+The maintainer, verbatim: "Do we actually replicate roots of layers if they aren't read ? I think reality is
+that `pull` takes enum that tells how much to replicate / download and I think we should stick to it not
+reinvent other things. So if pull fails with requested replication nothing moves, if it succeeds the we do
+what push needs to do. I also realize that partial uploads will catalyze  the issue so we should not do it,
+we either perform push similar how it works without layer on main or it fails that way errors do not
+propagate through the network. We could choose more enum variants for pull and maybe even add some to push
+but for now this seems to make most sense to me"
+
+What the code does today (supervisor, read on wip/m1-layer-fixes-3 at 481487a7f):
+- Under `Download::MinimalRanges`, a pull fetches nothing of the primary or of any layer tree. Heads are
+  adopted by reference (`pull.rs` `prepare_downloaded`).
+- Under every other `Download`, a pull also downloads each tree the adopted head points a durable layer at,
+  with the same extent, before any cell is written. A download that could not be made fails the pull, and
+  nothing moves. The exception is a pointed tree whose blocks no store the pull reaches holds (`unheld`): the
+  pull goes on, and the stack passes that claim over.
+- The stack reads a layer at the greatest claim it can read (`stack/durable.rs` `read_claims`). A claim
+  whose blocks can't be fetched now (offline) is passed over the same way, and the layer reads and takes
+  writes at an older claim.
+
+Supervisor's reading of the decision, to confirm. It replaces "(ii) with B" above:
+- **Pull** follows the `Download` it was asked for, for the primary and for every pointed layer tree alike.
+  If what was asked can't be brought, the pull fails and nothing moves. The `unheld` exception goes.
+- **Push** works as on main, closure-complete for the primary and every layer tree it carries, or it fails
+  and publishes nothing. No partial upload. This is round 4's `PushError::Uncarried` (option A).
+- **Reads and writes** that descend into blocks that can't be fetched fail, as on the primary. The newest
+  claim stands, and an older readable claim is not substituted for one that can't be fetched now.
+- Open, to file after M1: recovering a layer whose blocks no store holds.
