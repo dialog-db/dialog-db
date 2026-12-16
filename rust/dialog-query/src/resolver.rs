@@ -682,10 +682,7 @@ pub(crate) fn rows(
         for (term, value) in slots {
             let bound = match (term, value) {
                 (Term::Constant(expected), Some(value)) => {
-                    if *expected != value
-                        && (expected.data_type() == value.data_type()
-                            || !expected.same_number(&value))
-                    {
+                    if !expected.same_number(&value) {
                         continue 'row;
                     }
                     Ok(())

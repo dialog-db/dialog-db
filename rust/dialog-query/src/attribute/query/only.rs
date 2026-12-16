@@ -343,9 +343,12 @@ fn admitted(
             winner
         }
     };
-    let Some((winner, standing)) = materialize_winner(winner)?
-        .and_then(|(winner, standing)| selector.admit(winner).map(|winner| (winner, standing)))
-    else {
+    let placement = placement.get_or_insert_with(|| selector.placement());
+    let Some((winner, standing)) = materialize_winner(winner)?.and_then(|(winner, standing)| {
+        selector
+            .admit_placed(placement, winner)
+            .map(|winner| (winner, standing))
+    }) else {
         return Ok(None);
     };
     // A constant value admits the winner a reader of the constant's

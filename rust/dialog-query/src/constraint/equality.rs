@@ -116,10 +116,11 @@ impl Equality {
 
     /// Whether two values are equal as this constraint decides it of a
     /// row both of whose sides are bound: one value, or two numbers of
-    /// one value whatever types they were read as (see
-    /// [`Value::same_number`]).
+    /// one value whatever types they were read as, the zeros one number
+    /// (see [`Value::same_number`]), as a pattern and a pinned scan
+    /// decide it.
     pub fn holds(this: &Value, is: &Value) -> bool {
-        this == is || (this.data_type() != is.data_type() && this.same_number(is))
+        this == is || this.same_number(is)
     }
 
     /// Creates a new equality constraint between two parameters.

@@ -1117,7 +1117,7 @@ A pure computation, similar to formulas in a spreadsheet. Given bound input fiel
 }
 ```
 
-**Quotient**: Divides the first value by the second. Produces no result when the divisor is zero. Called directly, two naturals or two integers divide as whole numbers; the notation's `/` reads both operands as floats first, so its quotient is a float whatever the operands are (`3 / 2` is `1.5`, 2026-12-15), and whole-number division there is `math/floor` of the quotient.
+**Quotient**: Divides the first value by the second. Produces no result when the divisor is zero. Called directly, two naturals or two integers divide as whole numbers; the notation's `/` reads both operands as floats first, so its quotient is a float whatever the operands are (`3 / 2` is `1.5`, 2026-12-15), and whole-number division there is `math/floor` of the quotient. There a whole zero divides nothing, written out (`0`, `0.0`, `-0.0`) or read, whatever it divides, a float zero read from data divides into an infinity, and a quotient under `unless` divides as it does outside it.
 
 ```json
 { 

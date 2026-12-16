@@ -36,6 +36,9 @@ pub(crate) struct Placement {
     the: Option<Kind>,
     of: Option<Kind>,
     is: Option<Kind>,
+    /// The value `is` is pinned to under a sized float
+    /// ([`pinned_value`]), read once for the scan.
+    pinned: Option<Value>,
     the_admitted: bool,
     of_admitted: bool,
 }
@@ -547,6 +550,7 @@ impl AttributeQueryAll {
         };
         let the = self.the.binding_kind();
         let of = self.of.binding_kind();
+        let is = self.is.kind();
         Placement {
             in_place: !self
                 .the
@@ -556,7 +560,8 @@ impl AttributeQueryAll {
             of_admitted: admits(&of, Type::Entity),
             the,
             of,
-            is: self.is.kind(),
+            pinned: is.as_ref().and_then(Kind::pinned),
+            is,
         }
     }
 
@@ -684,14 +689,20 @@ impl AttributeQueryAll {
         Ok(())
     }
 
-    pub(crate) fn admit(&self, mut fact: Fact) -> Option<Fact> {
-        if let Some(kind) = self.is.kind() {
+    pub(crate) fn admit(&self, fact: Fact) -> Option<Fact> {
+        self.admit_placed(&self.placement(), fact)
+    }
+
+    /// [`Self::admit`] by `placement`, the scan's kinds and pin read once
+    /// for the scan rather than for each row.
+    pub(crate) fn admit_placed(&self, placement: &Placement, mut fact: Fact) -> Option<Fact> {
+        if let Some(kind) = &placement.is {
             fact.is = kind.view(fact.is)?;
             // A value pinned under a sized float is checked here: the
             // range the scan read holds every number that reads as it,
             // and no comparison stands behind it to check each row.
-            if let Some(pinned) = kind.pinned()
-                && !fact.is.same_number(&pinned)
+            if let Some(pinned) = &placement.pinned
+                && !fact.is.same_number(pinned)
             {
                 return None;
             }
@@ -1043,7 +1054,7 @@ impl AttributeQueryAll {
         };
         // Typed `is`/`the` slots filter facts falling outside their
         // kinds.
-        let Some(fact) = self.admit(fact) else {
+        let Some(fact) = self.admit_placed(placement, fact) else {
             return Ok(None);
         };
         let mut extension = base.clone();

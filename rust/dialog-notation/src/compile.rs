@@ -31,6 +31,7 @@ use dialog_query::query::PremiseQuery;
 #[cfg(feature = "repository")]
 use dialog_query::query::PremiseRow;
 use dialog_query::supplied::{SyntaxExpandQuery, SyntaxReadQuery};
+use dialog_query::type_system::{Primitive, Type as ValueKind};
 use dialog_query::{
     Any, AttributeDescriptor, ConceptConclusion, ConceptQuery, DeductiveRule,
     DeductiveRuleDescriptor, FormulaQuery, InductiveRule, InductiveRuleDescriptor, ListPattern,
@@ -2445,20 +2446,27 @@ impl Scope {
     }
 
     /// `operand`, an input of a quotient, read as a float: a variable of
-    /// its own, typed `float`, that an `==` binds to the operand, so the
-    /// engine views a natural `3` as the float `3.0` (as a scan reads a
-    /// stored number through a type) and divides floats. A quotient is a
-    /// float whatever it divides (the maintainer, 2026-12-15: "it
-    /// probably should be inferred as float even if it's / 2"), and the
-    /// engine's own `math/quotient` divides two naturals as naturals.
-    /// Inside what must not hold, which Dialog-DB negates as one
-    /// proposition, the operand is left as it is.
+    /// its own that an `==` binds to the operand among the premises that
+    /// must hold, so the engine views a natural `3` as the float `3.0` (as
+    /// a scan reads a stored number through a type) and divides floats. A
+    /// quotient is a float whatever it divides (the maintainer,
+    /// 2026-12-15: "it probably should be inferred as float even if it's
+    /// / 2"), and the engine's own `math/quotient` divides two naturals as
+    /// naturals. The variable is of every type but the natural and the
+    /// integer, so the `==` reads each number as a float and passes every
+    /// other value, an absent one too, as it is: it never leaves a row
+    /// out, and a quotient inside what must not hold, which names the
+    /// variable, asks what the same quotient asks outside it, failing of
+    /// a value that is no number as the quotient does. A blank stays as
+    /// it is.
     fn floated(&mut self, operand: Json) -> Result<Json, Error> {
-        if self.negated {
+        if operand == json!({ "?": {} }) {
             return Ok(operand);
         }
         let place = self.fresh();
-        let float = dialog_query::type_system::Type::from(dialog_query::types::Type::Float);
+        let whole = Primitive::singleton(dialog_query::types::Type::UnsignedInt)
+            .union(Primitive::singleton(dialog_query::types::Type::SignedInt));
+        let float = ValueKind::Primitive(Primitive::ANY.without(whole));
         let typed = serde_json::to_value(
             dialog_query::Term::<dialog_query::types::Any>::typed_var(place.clone(), float),
         )
@@ -2468,22 +2476,77 @@ impl Scope {
         Ok(variable(&place))
     }
 
-    /// `divisor`, a quotient's `by`, read as a float ([`Self::floated`]),
-    /// where a division by it is one at all: a natural or an integer zero
-    /// divides nothing, as the engine's quotient of naturals or integers
-    /// answers nothing of it (#1042), and a float zero divides as a float
-    /// does. The engine's remainder of `1` by the divisor as it is read
-    /// holds of every divisor but an integer zero, so the rule asks it.
-    fn divisor(&mut self, divisor: Json) -> Result<Json, Error> {
+    /// A quotient of `of` by `by` that is `is`, each as written: the
+    /// engine's `math/quotient` of the two read as floats
+    /// ([`Self::floated`]), where a division by `by` is one at all. A
+    /// natural or an integer zero divides nothing, as the engine's
+    /// quotient of naturals or integers answers nothing of it (#1042),
+    /// and a float zero divides as a float does, into an infinity. A zero
+    /// written out, `0`, `0.0` or `-0.0`, is the number zero, and divides
+    /// nothing.
+    ///
+    /// Where the quotient must hold, the engine's own quotient of `1` by
+    /// `by` as it is read is asked beside it: it answers of every divisor
+    /// but a whole zero, `1.0 / 0.0` being an infinity. Inside what must
+    /// not hold, which Dialog-DB negates as one proposition, no such
+    /// premise can stand beside it: a zero written out makes a quotient
+    /// that never holds, and a divisor a premise binds divides as a float
+    /// there, which is what it divides as outside where the quotient is
+    /// a number written out, an infinity being none. A quotient there by
+    /// a divisor a premise binds, of a result that is anything else, is
+    /// refused.
+    fn quotient(
+        &mut self,
+        of: Json,
+        by: (Option<&Term>, Json),
+        is: (Option<&Term>, Json),
+    ) -> Result<Json, Error> {
+        let (by_term, by) = by;
+        let (is_term, is) = is;
+        let zero = by_term
+            .map(|term| value(term, None))
+            .transpose()?
+            .flatten()
+            .is_some_and(|divisor| divisor.same_number(&Value::UnsignedInt(0)));
         if self.negated {
-            return Ok(divisor);
+            if zero {
+                return Ok(json!({
+                    "assert": QUOTIENT,
+                    "where": { "of": 1, "by": 0, "is": { "?": {} } }
+                }));
+            }
+            let written = |term: Option<&Term>| {
+                term.map(|term| value(term, None))
+                    .transpose()
+                    .map(|value| value.flatten())
+            };
+            let divisor = written(by_term)?;
+            let result = written(is_term)?;
+            let finite = matches!(result, Some(Value::UnsignedInt(_) | Value::SignedInt(_)))
+                || matches!(result, Some(Value::Float(float)) if float.is_finite());
+            if divisor.is_none() && !finite {
+                return Err(Error::Unsupported(
+                    "a quotient inside what must not hold by a divisor a premise binds, of a \
+                     result that is no number written out: Dialog-DB negates one proposition, \
+                     which cannot say that a whole zero divides nothing; bind the quotient \
+                     where it must hold, `({:of ?x :by ?d} math/quotient ?q)`, and say what \
+                     must not hold of ?q"
+                        .into(),
+                ));
+            }
+        } else {
+            // A zero written out is the whole zero however it is
+            // written: `0.0` is the number `0`.
+            let reciprocal = self.fresh();
+            let divisor = if zero { json!(0) } else { by.clone() };
+            self.when.push(json!({
+                "assert": QUOTIENT,
+                "where": { "of": 1, "by": divisor, "is": variable(&reciprocal) }
+            }));
         }
-        let remainder = self.fresh();
-        self.when.push(json!({
-            "assert": "math/modulo",
-            "where": { "of": 1, "by": divisor.clone(), "is": variable(&remainder) }
-        }));
-        self.floated(divisor)
+        let of = self.floated(of)?;
+        let by = self.floated(by)?;
+        Ok(json!({ "assert": QUOTIENT, "where": { "of": of, "by": by, "is": is } }))
     }
 
     fn body(&mut self, rule: &Rule) -> Result<(), Error> {
@@ -2965,12 +3028,9 @@ impl Scope {
         let missing = |what: &str| Error::Refused(format!("({name} …) has no {what}"));
         let subject = || formula.subject.as_ref().ok_or_else(|| missing("subject"));
         let computed = |scope: &mut Self, selector: &str, first: &str, second: &str| {
-            let mut of = scope.term(subject()?, None)?;
-            let mut with = scope.term(formula.at("").ok_or_else(|| missing("`:` part"))?, None)?;
-            if selector == QUOTIENT {
-                of = scope.floated(of)?;
-                with = scope.divisor(with)?;
-            }
+            let of = scope.term(subject()?, None)?;
+            let second_term = formula.at("").ok_or_else(|| missing("`:` part"))?;
+            let with = scope.term(second_term, None)?;
             let is = match (&result, formula.at("is")) {
                 (Some(_), Some(_)) => {
                     return Err(Error::Refused(format!(
@@ -2981,6 +3041,9 @@ impl Scope {
                 (None, Some(is)) => scope.term(is, None)?,
                 (None, None) => return Err(missing("`is:` part")),
             };
+            if selector == QUOTIENT {
+                return scope.quotient(of, (Some(second_term), with), (formula.at("is"), is));
+            }
             Ok(json!({ "assert": selector, "where": { first: of, second: with, "is": is } }))
         };
         match name {
@@ -3158,16 +3221,6 @@ impl Scope {
                         inputs.join(", ")
                     )));
                 }
-                if engine == QUOTIENT {
-                    if let Some(of) = cells.remove("of") {
-                        let floated = self.floated(of)?;
-                        cells.insert("of".into(), floated);
-                    }
-                    if let Some(by) = cells.remove("by") {
-                        let floated = self.divisor(by)?;
-                        cells.insert("by".into(), floated);
-                    }
-                }
                 let is = match (&result, formula.at("is")) {
                     (Some(_), Some(_)) => {
                         return Err(Error::Refused(format!(
@@ -3178,6 +3231,11 @@ impl Scope {
                     (None, Some(is)) => self.term(is, None)?,
                     (None, None) => return Err(missing("`is:` part")),
                 };
+                if engine == QUOTIENT
+                    && let (Some(of), Some(by)) = (cells.remove("of"), cells.remove("by"))
+                {
+                    return self.quotient(of, (formula.at("by"), by), (formula.at("is"), is));
+                }
                 cells.insert("is".into(), is);
                 Ok(json!({ "assert": engine, "where": cells }))
             }

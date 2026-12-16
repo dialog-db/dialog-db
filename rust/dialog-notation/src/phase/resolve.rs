@@ -315,16 +315,16 @@ fn mistyped(asserted: &[Member], when: &[Member], relations: &Relations) -> Opti
             let Some(bound) = types.get(name) else {
                 continue;
             };
-            if super::view::fits(&declared, bound) {
+            let Some(unfit) = super::view::unfit(&declared, bound) else {
                 continue;
-            }
+            };
             return Some((
                 member.written(&[]),
                 Error::Mistyped(Box::new(crate::Mistyped {
                     write: member.form.to_string(),
                     variable: format!("?{name}"),
                     declared: declared.form().to_string(),
-                    bound: bound.said(),
+                    bound: unfit,
                 })),
             ));
         }
@@ -1336,33 +1336,34 @@ pub(crate) fn concept_members(
     members
 }
 
-/// The type the facts among `premises` give each variable they read, by
-/// the claim each fact fits in `relations`, where they give it one type;
-/// a variable two facts read as two types, or none reads, is not among
-/// them. What a view's handler sends is typed by it at check.
+/// The types the facts among `premises` give each variable they read, by
+/// the claim each fact fits in `relations`: every type they give it, each
+/// once, as a variable read by several facts holds a value of each, so
+/// `any` among others adds nothing and is left out. A variable no fact
+/// reads is not among them. What a view's handler sends, and what a
+/// write concludes, is typed by them at check, by every type at once
+/// ([`super::view::Bound::All`]).
 pub(crate) fn variable_types(
     premises: &[Syntax],
     relations: &Relations,
-) -> std::collections::BTreeMap<String, Type> {
+) -> std::collections::BTreeMap<String, Vec<Type>> {
     let written: Vec<Member> = premises
         .iter()
         .map(|premise| Member::at(premise.clone(), Vec::new()))
         .collect();
-    let mut types: std::collections::BTreeMap<String, Option<Type>> = Default::default();
+    let mut types: std::collections::BTreeMap<String, Vec<Type>> = Default::default();
     for (name, kind, _) in claimed(&written, relations) {
-        types
-            .entry(name)
-            .and_modify(|known| {
-                if known.as_ref() != Some(&kind) {
-                    *known = None;
-                }
-            })
-            .or_insert(Some(kind));
+        let known = types.entry(name).or_default();
+        if !known.contains(&kind) {
+            known.push(kind);
+        }
+    }
+    for known in types.values_mut() {
+        if known.len() > 1 {
+            known.retain(|kind| !matches!(kind, Type::Any));
+        }
     }
     types
-        .into_iter()
-        .filter_map(|(name, kind)| Some((name, kind?)))
-        .collect()
 }
 
 /// The type each variable the facts of `written` read holds, by the

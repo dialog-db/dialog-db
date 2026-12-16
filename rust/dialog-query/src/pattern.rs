@@ -596,26 +596,28 @@ impl Pattern {
     }
 }
 
-/// Match a pattern that is a term against a value: a constant by the
-/// value it reads as, as a scan matches one, and a variable by binding
-/// it, which a variable bound to another value, or typed for another,
-/// refuses. A blank binds nothing, and takes only a value its type, where
-/// it has one, reads, as a variable of that type does. Inside a map or a
-/// list a leaf is matched more narrowly (`Pattern::take_apart`).
 /// The type of `term` where it reads through a sized float, a member of
 /// a `float32` or `float64` field: `None` for every other term, which a
 /// pattern builds and matches as the value it is. Borrowed from the
-/// term, so a leaf of no type costs one match.
+/// term, so a leaf of no type, or of a type with no refinement, costs
+/// one match and no call.
+#[inline]
 fn sized_float(term: &Term<Any>) -> Option<&Kind> {
     match term {
         Term::Variable {
-            descriptor: Any(Some(kind)),
+            descriptor: Any(Some(kind @ Kind::Refined(..))),
             ..
         } if kind.float_view().is_some() => Some(kind),
         _ => None,
     }
 }
 
+/// Match a pattern that is a term against a value: a constant by the
+/// value it reads as, as a scan matches one, and a variable by binding
+/// it, which a variable bound to another value, or typed for another,
+/// refuses. A blank binds nothing, and takes only a value its type, where
+/// it has one, reads, as a variable of that type does. Inside a map or a
+/// list a leaf is matched more narrowly (`Pattern::take_apart`).
 fn unify_leaf(term: &Term<Any>, value: &Value, row: &mut Match) -> bool {
     // A pin, a number written out read where a sized float stands,
     // takes only the values that read as it: its type's interval is the

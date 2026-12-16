@@ -552,6 +552,11 @@ pub(crate) enum Bound {
     /// maintainer, 2026-12-14: "wider type can't flow int narrower
     /// one").
     Float,
+    /// A value of each of the types, two or more: what a variable read
+    /// by facts of claims of different types holds, `(?p :src/any ?x)
+    /// (?p :src/f ?x)` a `float`, as every one of them reads it. A field
+    /// holds it where it holds a value of each.
+    All(Vec<Type>),
 }
 
 impl Bound {
@@ -564,6 +569,11 @@ impl Bound {
             Bound::Set => "a set".into(),
             Bound::Number => "a number".into(),
             Bound::Float => "float".into(),
+            Bound::All(kinds) => kinds
+                .iter()
+                .map(|kind| kind.form().to_string())
+                .collect::<Vec<_>>()
+                .join(" and "),
             Bound::Written(value) => match value {
                 Syntax::Constant(Value::String(_)) => "text",
                 Syntax::Constant(Value::Boolean(_)) => "boolean",
@@ -709,12 +719,14 @@ fn arithmetic(
             Syntax::Variable(variable) => match types.get(variable) {
                 None if settled => untold = true,
                 None => return None,
-                Some(Bound::Typed(Type::Word(word))) if super::claim::number(word) => {
-                    let this = number_kind(word);
-                    // Two kinds are refused at the formula; what it
-                    // makes is no kind the check tells.
-                    untold |= kind.is_some_and(|before| before != this);
-                    kind = Some(this);
+                Some(bound) if number_words(bound).is_some() => {
+                    for word in number_words(bound).unwrap_or_default() {
+                        let this = number_kind(word);
+                        // Two kinds are refused at the formula; what it
+                        // makes is no kind the check tells.
+                        untold |= kind.is_some_and(|before| before != this);
+                        kind = Some(this);
+                    }
                 }
                 Some(Bound::Float) => {
                     untold |= kind.is_some_and(|before| before != "float");
@@ -739,6 +751,39 @@ fn arithmetic(
         return Some(Arithmetic::Kind(kind));
     }
     Some(computed(name, &written).map_or(Arithmetic::Number, Arithmetic::Computed))
+}
+
+/// The variables among `premises` that hold an entity whatever claim
+/// fits: a fact's subject, `?p` of `(?p :todo/title ?t)`, the name of the
+/// layer a fact is read on, `?l` of `(?p :todo/title* ?t :in ?l)`, and a
+/// variable `=` ties to one of these, through as many renamings as
+/// there are.
+fn entities(premises: &[Syntax]) -> BTreeSet<&str> {
+    let mut entities = layers(premises);
+    for premise in premises {
+        if formula_parts(premise).is_some() {
+            continue;
+        }
+        if let Some((Some(Syntax::Variable(subject)), _, _)) = fact_parts(premise) {
+            entities.insert(subject.as_str());
+        }
+    }
+    loop {
+        let mut learned = Vec::new();
+        for premise in premises {
+            if let Some((Syntax::Variable(a), "=", Syntax::Variable(b))) = formula_parts(premise) {
+                match (entities.contains(a.as_str()), entities.contains(b.as_str())) {
+                    (true, false) => learned.push(b.as_str()),
+                    (false, true) => learned.push(a.as_str()),
+                    _ => {}
+                }
+            }
+        }
+        if learned.is_empty() {
+            return entities;
+        }
+        entities.extend(learned);
+    }
 }
 
 /// The variables `premises` read a fact's layer into, `(?p :todo/title*
@@ -775,16 +820,18 @@ fn floats(input: &Syntax, types: &BTreeMap<String, Bound>) -> Option<String> {
         let Syntax::Variable(variable) = operand else {
             continue;
         };
-        let Some(Bound::Typed(Type::Word(word))) = types.get(variable) else {
+        let Some(words) = types.get(variable).and_then(number_words) else {
             continue;
         };
-        if !super::claim::number(word) || number_kind(word) != "float" {
-            continue;
+        for word in words {
+            if number_kind(word) != "float" {
+                continue;
+            }
+            widest = match widest {
+                Some(before) if super::claim::number_holds(before, word) => Some(before),
+                _ => Some(word),
+            };
         }
-        widest = match widest {
-            Some(before) if super::claim::number_holds(before, word) => Some(before),
-            _ => Some(word),
-        };
     }
     widest.map(str::to_string)
 }
@@ -849,26 +896,63 @@ pub(crate) fn arithmetic_misfit(
                 })),
             ))
         };
-        // A quotient divides its operands read as floats, whatever kind
-        // of number they are: an operand read as a number of any kind, or
-        // as `any`, is no misfit. One read as a type that holds no number,
-        // text or an entity (a layer among them), is, as the engine
-        // refuses it in a sum.
-        if name == "math/quotient" {
-            for (_, operand) in operands(input) {
-                let Syntax::Variable(variable) = operand else {
-                    continue;
-                };
-                if let Some(Bound::Typed(Type::Word(word))) = types.get(variable)
-                    && !super::claim::number(word)
-                {
-                    return refused(format!("?{variable}"), "float", word.clone());
-                }
-                if layers(premises).contains(variable.as_str()) {
-                    return refused(format!("?{variable}"), "float", "entity".into());
-                }
-            }
+        if !matches!(
+            name,
+            "math/sum"
+                | "math/difference"
+                | "math/product"
+                | "math/modulo"
+                | "math/quotient"
+                | "math/floor"
+                | "math/round"
+                | "math/truncate"
+        ) {
             continue;
+        }
+        // An operand that holds no number is refused, whatever kind of
+        // number the formula reads its operands as: one written out that
+        // is no number, `"a"`, a list or a record, one `=` binds to such a
+        // value, `(?t = "a")`, one read as a type that holds no number,
+        // text or an entity, and one that is a fact's subject or the name
+        // of the layer a fact is read on, an entity. A quotient reads its
+        // operands as floats ([`crate::compile`]), so nothing else
+        // refuses its operand; the engine refuses one of any other
+        // arithmetic only where a claim types it. An operand read as a
+        // number of any kind, or as `any`, is no misfit.
+        let declared = if name == "math/quotient" {
+            "float"
+        } else {
+            "number"
+        };
+        let entities = entities(premises);
+        for (_, operand) in operands(input) {
+            let (said, bound) = match operand {
+                Syntax::Variable(variable) => {
+                    let bound = match types.get(variable) {
+                        _ if entities.contains(variable.as_str()) => Some("entity".to_string()),
+                        Some(Bound::Typed(Type::Any) | Bound::Number | Bound::Float) | None => None,
+                        Some(Bound::Typed(kind)) => {
+                            number(kind).is_none().then(|| kind.form().to_string())
+                        }
+                        Some(Bound::All(kinds)) => kinds
+                            .iter()
+                            .find(|kind| number(kind).is_none())
+                            .map(|kind| kind.form().to_string()),
+                        Some(Bound::Written(Syntax::Constant(value))) if numeric(value) => None,
+                        Some(written @ (Bound::Written(_) | Bound::Set)) => Some(written.said()),
+                    };
+                    (format!("?{variable}"), bound)
+                }
+                Syntax::Constant(value) if numeric(value) => continue,
+                Syntax::Constant(_) | Syntax::Tuple(_) | Syntax::Map(_) => (
+                    operand.to_string(),
+                    Some(Bound::Written(operand.clone()).said()),
+                ),
+                _ => continue,
+            };
+            if let Some(bound) = bound {
+                return refused(said, declared, bound);
+            }
         }
         if !matches!(
             name,
@@ -881,21 +965,23 @@ pub(crate) fn arithmetic_misfit(
             let Syntax::Variable(variable) = operand else {
                 continue;
             };
-            let word = match types.get(variable) {
-                Some(Bound::Typed(Type::Word(word))) => word.clone(),
+            let words: Vec<String> = match types.get(variable) {
                 // A float of no size declared is a float among them.
-                Some(Bound::Float) => "float".to_string(),
-                _ => continue,
+                Some(Bound::Float) => vec!["float".to_string()],
+                Some(bound) => match number_words(bound) {
+                    Some(words) => words.into_iter().map(str::to_string).collect(),
+                    None => continue,
+                },
+                None => continue,
             };
-            if !super::claim::number(&word) {
-                continue;
-            }
-            match kind {
-                Some((ref before, _)) if number_kind(before) != number_kind(&word) => {
-                    return refused(format!("?{variable}"), before, word);
+            for word in words {
+                match kind {
+                    Some((ref before, _)) if number_kind(before) != number_kind(&word) => {
+                        return refused(format!("?{variable}"), before, word);
+                    }
+                    Some(_) => {}
+                    None => kind = Some((word, variable)),
                 }
-                Some(_) => {}
-                None => kind = Some((word, variable)),
             }
         }
         let Some((word, _)) = kind else {
@@ -1073,7 +1159,14 @@ pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMa
     let elected: Vec<Syntax> = premises.iter().map(unelected).collect();
     let mut types: BTreeMap<String, Bound> = super::resolve::variable_types(&elected, relations)
         .into_iter()
-        .map(|(name, kind)| (name, Bound::Typed(kind)))
+        .filter_map(|(name, mut kinds)| {
+            let bound = match kinds.len() {
+                0 => return None,
+                1 => Bound::Typed(kinds.remove(0)),
+                _ => Bound::All(kinds),
+            };
+            Some((name, bound))
+        })
         .collect();
     for premise in premises {
         // What a fold makes is what the variable holds, whatever the
@@ -1433,7 +1526,7 @@ fn posted(
                     }
                     crate::view::Input::Variable(name) => {
                         if let Some(bound) = types.get(name)
-                            && !fits(&field.kind, bound)
+                            && let Some(unfit) = unfit(&field.kind, bound)
                         {
                             return Err(at(Error::Mistyped(Box::new(crate::Mistyped {
                                 write: format!(
@@ -1442,7 +1535,7 @@ fn posted(
                                 ),
                                 variable: format!("?{name}"),
                                 declared: field.kind.form().to_string(),
-                                bound: bound.said(),
+                                bound: unfit,
                             }))));
                         }
                         continue;
@@ -1520,6 +1613,7 @@ fn posted(
 pub(crate) fn fits(field: &Type, bound: &Bound) -> bool {
     match bound {
         Bound::Typed(kind) => holds(field, kind),
+        Bound::All(kinds) => kinds.iter().all(|kind| holds(field, kind)),
         Bound::Set => matches!(field, Type::Any),
         Bound::Number => matches!(field, Type::Any) || number(field).is_some(),
         Bound::Float => {
@@ -1530,6 +1624,29 @@ pub(crate) fn fits(field: &Type, bound: &Bound) -> bool {
         // say of a list written out.
         Bound::Written(Syntax::Tuple(_)) => matches!(field, Type::Any),
         Bound::Written(value) => field.misfit(value).is_none(),
+    }
+}
+
+/// What a field of type `field` does not hold of `bound` ([`fits`]), as
+/// a refusal names it: of a value of several types, the first type it
+/// does not hold; `None` where it holds it.
+pub(crate) fn unfit(field: &Type, bound: &Bound) -> Option<String> {
+    match bound {
+        Bound::All(kinds) => kinds
+            .iter()
+            .find(|kind| !holds(field, kind))
+            .map(|kind| kind.form().to_string()),
+        bound => (!fits(field, bound)).then(|| bound.said()),
+    }
+}
+
+/// The number type words `bound` is read as: its type's, or each of its
+/// types', where every one is a number type; `None` otherwise.
+fn number_words(bound: &Bound) -> Option<Vec<&str>> {
+    match bound {
+        Bound::Typed(kind) => Some(vec![number(kind)?]),
+        Bound::All(kinds) => kinds.iter().map(number).collect(),
+        _ => None,
     }
 }
 
