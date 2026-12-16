@@ -108,6 +108,20 @@ async fn planted(notebook: &Notebook, facts: &[(String, String, Value)]) -> Resu
     Ok(())
 }
 
+/// Whether `submitted`, what [`Notebook::submit`] gave back, is the
+/// refusal at the check of a form the narrowing of 2026-12-16 refuses
+/// (the maintainer: "Approve narrowing"), or the ruling on a quotient
+/// under `unless`: `Error::Unsupported`.
+fn unsupported<T>(submitted: &Result<T>) -> bool {
+    matches!(
+        submitted
+            .as_ref()
+            .err()
+            .and_then(|error| error.downcast_ref::<Error>()),
+        Some(Error::Unsupported(_))
+    )
+}
+
 /// The dividends and other first operands planted.
 fn firsts() -> Vec<Value> {
     vec![
@@ -295,6 +309,15 @@ async fn it_negates_a_formula_of_a_nan_or_an_infinity_as_its_complement() -> Res
         for y in ["f", "any", "f32"] {
             let premises =
                 format!("(?p :a/{x} ?x) (?p :b/{y} ?y) ({{:of ?x :by ?y}} math/quotient ?q)");
+            // A quotient of operands of two number types, or of an `any`
+            // read, is refused at the check.
+            if (x, y) != ("f", "f") {
+                let refused = notebook.submit(&format!("(select {premises})")).await;
+                if !unsupported(&refused) {
+                    wrong.push(format!("{premises}: {:?}", refused.map(|(rows, _)| rows)));
+                }
+                continue;
+            }
             for formula in [
                 "({:of ?q :with 1} math/sum 2)",
                 "({:of ?q :times 0} math/product 0)",
@@ -331,6 +354,22 @@ async fn it_negates_an_infix_quotient_by_unequal_as_its_complement() -> Result<(
             let unequal = notebook
                 .submit(&format!("(select {premises} (?r != (/ ?x : {divisor})))"))
                 .await;
+            // A quotient of a natural by a float, or of an `any` read, is
+            // a mix of number types, refused at the check both ways; one
+            // under `!=` by a divisor a premise binds is refused by the
+            // ruling on a quotient under `unless`.
+            let narrowed = x == "any" || (x == "n" && divisor == "?y");
+            let ruled = divisor == "?y";
+            if narrowed || ruled {
+                if (narrowed && !unsupported(&equal)) || !unsupported(&unequal) {
+                    wrong.push(format!(
+                        "{premises} / {divisor}: = {:?}, != {:?}",
+                        equal.map(|(rows, _)| rows).map_err(|e| format!("{e:#}")),
+                        unequal.map(|(rows, _)| rows).map_err(|e| format!("{e:#}"))
+                    ));
+                }
+                continue;
+            }
             let (equal, unequal) = match (equal, unequal) {
                 (Ok(equal), Ok(unequal)) => (equal, unequal),
                 (equal, unequal) => {
@@ -412,13 +451,16 @@ async fn it_refuses_exactly_the_quotients_unless_cannot_ask() -> Result<()> {
             "(select (?p :a/n ?x) (unless ({:of ?x :by 2} math/quotient _)))",
             false,
         ),
+        // A quotient is a float, so one into a natural is a mix of number
+        // types, refused at the check (the maintainer, 2026-12-16,
+        // "Approve narrowing").
         (
             "(select (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :by 2} math/quotient ?r)))",
-            false,
+            true,
         ),
         (
             "(select (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :by 0.0} math/quotient ?r)))",
-            false,
+            true,
         ),
     ] {
         let refused = refusals(document);
@@ -492,6 +534,10 @@ async fn it_reads_every_negative_zero_as_zero_in_every_comparison() -> Result<()
         zero("(select (?p :dst/any ?v) (z:2 :r/f ?v))"),
         other("(select (?p :dst/any ?v) (unless (z:2 :r/f ?v)))"),
     ];
+    // Reads the narrowing of 2026-12-16 refuses at the check (the
+    // maintainer, "Approve narrowing"): arithmetic of an `any` read, and a
+    // `float32` product joined with a read of another number type.
+    let mut narrowed: Vec<String> = Vec::new();
     for claim in ["f32", "f", "any"] {
         let made = format!("(?p :a/{claim} ?x) ({{:of ?x :times 0.0}} math/product ?z)");
         for (test, zeroes) in [
@@ -507,6 +553,10 @@ async fn it_reads_every_negative_zero_as_zero_in_every_comparison() -> Result<()
             ("(unless ({:of ?z :with 0} math/sum 0))", false),
         ] {
             let read = format!("(select {made} {test})");
+            if claim == "any" || (claim == "f32" && test == "(z:2 :r/f ?z)") {
+                narrowed.push(read);
+                continue;
+            }
             // Both rows make a zero of a product by 0.0; only x:1's is -0.0.
             let expected = if zeroes {
                 vec!["x:1".to_string(), "x:2".to_string()]
@@ -520,11 +570,18 @@ async fn it_reads_every_negative_zero_as_zero_in_every_comparison() -> Result<()
     // `float32` read, and `unless` of the same join is its complement.
     for claim in ["f32", "any"] {
         let made = format!("(?p :a/{claim} ?x) ({{:of ?x :times 0.0}} math/product ?z)");
-        cases.push((
-            format!("(select {made} (z:1 :a/n ?z))"),
-            vec!["x:1".to_string(), "x:2".to_string()],
-        ));
-        cases.push((format!("(select {made} (unless (z:1 :a/n ?z)))"), vec![]));
+        narrowed.push(format!("(select {made} (z:1 :a/n ?z))"));
+        let unless = format!("(select {made} (unless (z:1 :a/n ?z)))");
+        match claim {
+            "any" => narrowed.push(unless),
+            _ => cases.push((unless, vec![])),
+        }
+    }
+    for read in narrowed {
+        let refused = notebook.submit(&read).await;
+        if !unsupported(&refused) {
+            wrong.push(format!("{read}: {:?}", refused.map(|(rows, _)| rows)));
+        }
     }
     for (read, expected) in cases {
         match notebook.submitted(&read).await {
@@ -696,14 +753,6 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
     for (read, expected) in [
         ("(select (?p :a/any ?x) (?p :a/f32 ?x))", vec!["x:1", "x:2"]),
         ("(select (?p :a/f32 ?x) (?p :a/any ?x))", vec!["x:1", "x:2"]),
-        (
-            "(select (?p :a/any ?x) (?p :a/f32 ?x) (?x = 0.1))",
-            vec!["x:1", "x:2"],
-        ),
-        (
-            "(select (?p :a/f32 ?x) (?p :a/any ?x) (?x = 0.1))",
-            vec!["x:1", "x:2"],
-        ),
         ("(select (?p :a/any ?x) (?p :a/f32 ?x) (?x != 0.1))", vec![]),
         (
             "(select (?p :a/any ?x) (?p :a/f32 ?x) (?x <= 0.1) (?x >= 0.1))",
@@ -722,6 +771,18 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
             wrong.push(format!(
                 "{read}: {found:?} (expected {expected:?}) {said:?}"
             ));
+        }
+    }
+    // A number written out tied to a variable read as two number types is
+    // refused at the check (the maintainer, 2026-12-16, "Approve
+    // narrowing").
+    for read in [
+        "(select (?p :a/any ?x) (?p :a/f32 ?x) (?x = 0.1))",
+        "(select (?p :a/f32 ?x) (?p :a/any ?x) (?x = 0.1))",
+    ] {
+        let refused = notebook.submit(read).await;
+        if !unsupported(&refused) {
+            wrong.push(format!("{read}: {:?}", refused.map(|(rows, _)| rows)));
         }
     }
     // A rule concluding such a variable into an `any` field is accepted
@@ -763,23 +824,52 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
 }
 
 /// What a formula could compute before is still accepted: a natural sum,
-/// an integer difference, an `any` holding a number, a float32 product,
-/// each written out and bound by `=`.
+/// an integer difference, a float32 product, each written out and bound
+/// by `=`. Arithmetic of an `any` read is refused at the check, as no one
+/// number type (the maintainer, 2026-12-16, "Approve narrowing").
 #[dialog_common::test]
 async fn it_accepts_arithmetic_of_every_number() -> Result<()> {
     let mut wrong = Vec::new();
-    for document in [
-        "(deduce (?p :dst/any ?r) (?p :a/n ?x) ({:of ?x :with 2} math/sum ?r))",
-        "(deduce (?p :dst/any ?r) (?p :a/i ?x) ({:of ?x :subtract 2} math/difference ?r))",
-        "(deduce (?p :dst/any ?r) (?p :a/any ?x) ({:of ?x :times 2} math/product ?r))",
-        "(deduce (?p :dst/any ?r) (?p :a/f32 ?x) ({:of ?x :by 2} math/modulo ?r))",
-        "(deduce (?p :dst/any ?r) (?p :a/n _) (?o = 2) ({:of ?o :with 2} math/sum ?r))",
-        "(deduce (?p :dst/any ?r) (?p :a/n _) (?o = -2.5) ({:of ?o} math/floor ?r))",
-        "(deduce (?p :dst/any ?r) (?p :a/any ?o) ({:of ?o} math/round ?r))",
-        "(deduce (?p :dst/any ?r) (?p :a/n ?x) (?o = ?x) ({:of 2 :by ?o} math/quotient ?r))",
+    for (document, unsupported) in [
+        (
+            "(deduce (?p :dst/any ?r) (?p :a/n ?x) ({:of ?x :with 2} math/sum ?r))",
+            false,
+        ),
+        (
+            "(deduce (?p :dst/any ?r) (?p :a/i ?x) ({:of ?x :subtract 2} math/difference ?r))",
+            false,
+        ),
+        (
+            "(deduce (?p :dst/any ?r) (?p :a/any ?x) ({:of ?x :times 2} math/product ?r))",
+            true,
+        ),
+        (
+            "(deduce (?p :dst/any ?r) (?p :a/f32 ?x) ({:of ?x :by 2} math/modulo ?r))",
+            false,
+        ),
+        (
+            "(deduce (?p :dst/any ?r) (?p :a/n _) (?o = 2) ({:of ?o :with 2} math/sum ?r))",
+            false,
+        ),
+        (
+            "(deduce (?p :dst/any ?r) (?p :a/n _) (?o = -2.5) ({:of ?o} math/floor ?r))",
+            false,
+        ),
+        (
+            "(deduce (?p :dst/any ?r) (?p :a/any ?o) ({:of ?o} math/round ?r))",
+            true,
+        ),
+        (
+            "(deduce (?p :dst/any ?r) (?p :a/n ?x) (?o = ?x) ({:of 2 :by ?o} math/quotient ?r))",
+            false,
+        ),
     ] {
         let refused = refusals(document);
-        if !refused.is_empty() {
+        let ok = match unsupported {
+            true => matches!(refused.as_slice(), [Error::Unsupported(_)]),
+            false => refused.is_empty(),
+        };
+        if !ok {
             wrong.push(format!("{document}: {refused:?}"));
         }
     }

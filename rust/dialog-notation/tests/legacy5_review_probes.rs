@@ -301,7 +301,16 @@ async fn spellings(junk: bool) -> Result<()> {
                         answer(&mut notebook, &format!("(select {premises} {by_name})")).await;
                     let other =
                         answer(&mut notebook, &format!("(select {premises} {infixed})")).await;
-                    if one != other {
+                    // Both refused at the check, each as a mix of number
+                    // types (the maintainer, 2026-12-16, "Approve
+                    // narrowing"), ask one question too, said of each.
+                    let refused = |formula: &str| {
+                        matches!(
+                            refusals(&format!("(select {premises} {formula})")).as_slice(),
+                            [Error::Unsupported(_) | Error::Mistyped(_)]
+                        )
+                    };
+                    if one != other && !(refused(&by_name) && refused(&infixed)) {
                         tally.wrong.push(format!(
                             "{premises}: {by_name} {one:?} but {infixed} {other:?}"
                         ));
@@ -622,8 +631,11 @@ async fn it_compares_an_infix_result_as_the_same_formula_by_name() -> Result<()>
             .map(|(the, of, is)| (the.to_string(), of.to_string(), is))
             .collect();
         planted(&notebook, &facts).await?;
+        // Each is a mix of number types, refused at the check (the
+        // maintainer, 2026-12-16, "Approve narrowing"): naturals into a
+        // `float32`, `any` reads, and a quotient, a float, into a natural.
         let found = answer(&mut notebook, read).await;
-        if found != Ok(["x:1".to_string()].into()) {
+        if !matches!(refusals(read).as_slice(), [Error::Unsupported(_)]) || found.is_ok() {
             wrong.push(format!("{read}: {found:?}"));
         }
     }

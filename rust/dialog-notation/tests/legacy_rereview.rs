@@ -83,8 +83,10 @@ async fn a_quotient_of_any_by_a_whole_float_answers_as_before() -> Result<()> {
     let mut notebook = Notebook::open_with(dialog_html::policies()).await?;
     notebook.submit(CLAIMS).await?;
     if !refused.is_empty() {
+        // Arithmetic of an `any` read is refused at the check as no one
+        // number type (the maintainer, 2026-12-16, "Approve narrowing").
         assert!(
-            matches!(refused.as_slice(), [Error::Mistyped(_)]),
+            matches!(refused.as_slice(), [Error::Unsupported(_)]),
             "{refused:?}"
         );
         assert!(notebook.submit(rule).await.is_err(), "{rule} is refused");

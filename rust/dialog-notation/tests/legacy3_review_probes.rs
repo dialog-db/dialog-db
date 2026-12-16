@@ -169,8 +169,8 @@ async fn it_writes_nothing_of_a_refused_wider_float_chain() -> Result<()> {
 /// A float of a size no type declares is accepted into a `float32`
 /// field and its members: a number written out, `=` to one, through a
 /// chain, arithmetic of a `float32` read and a number written out, a
-/// quotient of naturals, a sum of that quotient and a `float32` read,
-/// and a read of `any`.
+/// quotient of naturals, and a read of `any`; a sum of that quotient and
+/// a `float32` read is refused as a mix of number types.
 #[dialog_common::test]
 async fn it_accepts_an_inferred_float_into_float32() -> Result<()> {
     let documents = [
@@ -181,8 +181,6 @@ async fn it_accepts_an_inferred_float_into_float32() -> Result<()> {
         "(deduce (?p :dst/f32 ?y) (?p :src/n ?x) ({:of ?x :by 3} math/quotient ?y))",
         r#"(deduce (?p :x/rec {:a ?y :b "t"}) (?p :src/n ?x) ({:of ?x :by 3} math/quotient ?y))"#,
         r#"(assert (?p :x/keyed {"k" ?y}) (?p :src/n ?x) ({:of 1 :by ?x} math/quotient ?y))"#,
-        "(deduce (?p :dst/f32 ?y) (?p :src/f32 ?a) (?p :src/n ?x) \
-         ({:of ?x :by 3} math/quotient ?q) ({:of ?q :with ?a} math/sum ?y))",
         "(deduce (?p :dst/f32 ?y) (?p :src/f32 ?a) ({:of ?a :by 3} math/quotient ?y))",
         "(deduce (?p :dst/f32 ?x) (?p :src/any ?x))",
     ];
@@ -192,6 +190,15 @@ async fn it_accepts_an_inferred_float_into_float32() -> Result<()> {
         if !refused.is_empty() {
             wrong.push(format!("{document}: {refused:?}"));
         }
+    }
+    // A sum of that quotient, a float, and a `float32` read is a mix of
+    // number types, refused at the check (the maintainer, 2026-12-16,
+    // "Approve narrowing").
+    let mixed = "(deduce (?p :dst/f32 ?y) (?p :src/f32 ?a) (?p :src/n ?x) \
+                 ({:of ?x :by 3} math/quotient ?q) ({:of ?q :with ?a} math/sum ?y))";
+    let refused = refusals(mixed);
+    if !matches!(refused.as_slice(), [Error::Unsupported(_)]) {
+        wrong.push(format!("{mixed}: {refused:?}"));
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
