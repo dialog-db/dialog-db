@@ -429,10 +429,32 @@ impl<'a> View<'a> {
 }
 
 /// A line held by value, behind a [`Source`].
+///
+/// Each variant is one pointer, so a [`Source`] is the size of a
+/// [`View`] and a read collects its views into sources in place, with no
+/// allocation of its own: a durable layer that stands at a tree this
+/// replica cannot read is held behind one pointer with its reason.
 #[derive(Debug, Clone)]
 enum Held {
     Branch(Arc<Branch>),
     Snapshot(Arc<Snapshot>),
+    Unread(Arc<UnreadLine>),
+}
+
+// A read collects its views into sources in place
+// (`QueryLayer::composite`), which reuses the views' buffer only while a
+// source is no larger than a view and aligned as one.
+const _: () = assert!(
+    size_of::<Source>() <= size_of::<View<'static>>()
+        && align_of::<Source>() == align_of::<View<'static>>()
+);
+
+/// A durable layer's line standing at a tree this replica cannot read,
+/// and why ([`Source::unreadable`]).
+#[derive(Debug)]
+struct UnreadLine {
+    snapshot: Snapshot,
+    unread: Unreadable,
 }
 
 /// A pinned line that owns its branch or snapshot: a [`View`] whose only
@@ -452,12 +474,22 @@ pub(crate) struct Source {
     revision: Option<Revision>,
 }
 
+/// A durable layer that stands at a tree this replica cannot read: the
+/// layer, the tree, and what did not read, naming the block.
+#[derive(Debug)]
+pub(crate) struct Unreadable {
+    pub(crate) layer: Entity,
+    pub(crate) tree: String,
+    pub(crate) reason: String,
+}
+
 impl Source {
     /// The line held, borrowed.
     fn live(&self) -> Live<'_> {
         match &self.held {
             Held::Branch(branch) => Live::Branch(branch),
             Held::Snapshot(snapshot) => Live::Snapshot(snapshot),
+            Held::Unread(line) => Live::Snapshot(&line.snapshot),
         }
     }
 
@@ -476,6 +508,20 @@ impl Source {
     pub(crate) fn overlay(&self) -> &Ephemeral {
         self.live().overlay()
     }
+
+    /// The error a read that takes this line fails with, when the line
+    /// stands at a tree this replica cannot read
+    /// ([`DialogCorpusError::UnreadLayer`]).
+    pub(crate) fn unread(&self) -> Option<DialogCorpusError> {
+        match &self.held {
+            Held::Unread(line) => Some(DialogCorpusError::UnreadLayer {
+                layer: line.unread.layer.clone(),
+                tree: line.unread.tree.clone(),
+                reason: line.unread.reason.clone(),
+            }),
+            Held::Branch(_) | Held::Snapshot(_) => None,
+        }
+    }
 }
 
 impl Source {
@@ -486,6 +532,17 @@ impl Source {
         Source {
             held: Held::Snapshot(Arc::new(snapshot)),
             revision,
+        }
+    }
+
+    /// `snapshot`, a durable layer's line, standing at a tree this
+    /// replica cannot read: every read that takes it fails, naming the
+    /// layer and the block ([`DialogCorpusError::UnreadLayer`]), and none
+    /// reads it as empty or at another tree.
+    pub(crate) fn unreadable(snapshot: Snapshot, unread: Unreadable) -> Self {
+        Source {
+            held: Held::Unread(Arc::new(UnreadLine { snapshot, unread })),
+            revision: None,
         }
     }
 }

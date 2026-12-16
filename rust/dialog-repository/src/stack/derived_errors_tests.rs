@@ -21,6 +21,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use base58::ToBase58 as _;
 use dialog_corpus::{
     Cardinality, Changes, DialogCorpusError, Entity, Selector, Statement as _, Update as _, Value,
 };
@@ -357,6 +358,33 @@ async fn notes_read<S: PeerSpace>(
     if layer {
         query = query.with_layer(Term::Constant(Value::Entity(entity("memory:notes"))));
     }
+    rows_of(stack, session, query).await
+}
+
+/// What `stack` reads of `doc/note` through the layer `layer`, as
+/// `of value`, sorted.
+async fn read_in<S: PeerSpace>(
+    stack: &Stack,
+    session: &Peer<S, Session>,
+    layer: &str,
+) -> Result<Vec<String>> {
+    let query = AttributeQuery::from(
+        Term::<Relation>::from(Relation::from(
+            "doc/note".parse::<dialog_corpus::Relation>()?,
+        ))
+        .of(Term::<Entity>::var("e"))
+        .is(Term::<String>::var("v")),
+    )
+    .with_layer(Term::Constant(Value::Entity(entity(layer))));
+    rows_of(stack, session, query).await
+}
+
+/// The rows `query` reads through `stack`, as `of value`, sorted.
+async fn rows_of<S: PeerSpace>(
+    stack: &Stack,
+    session: &Peer<S, Session>,
+    query: AttributeQuery,
+) -> Result<Vec<String>> {
     let claims: Vec<dialog_query::Claim> = stack
         .query()
         .select(query)
@@ -522,14 +550,34 @@ async fn peer_pointer_rule_scenario<S: PeerSpace>(
 
 /// A pointer a peer syncs as plain data that names a revision this
 /// replica cannot read (a tree it does not hold) never stops a stack
-/// from opening: the layer is set aside and reported by
-/// `Stack::set_aside`, reads as empty, and refuses a write with
-/// `UnboundLayer`, nothing written; the primary answers as before.
+/// from opening: the claim, the layer's newest and only one, is reported
+/// by `Stack::set_aside`, and the layer stands at it. A read that takes
+/// the layer fails with `EvaluationError::UnreadLayer`, naming the
+/// layer, the tree and the block, a read with `in` unbound among them,
+/// and a write into the layer is refused with `CommitError::LayerUnread`,
+/// writing nothing: the layer is never read as empty or written beside
+/// the claim. A read of the primary alone answers as before, a write
+/// into the primary lands, and another durable layer reads and takes a
+/// write.
+///
+/// Before, the layer read as empty and a write into it landed beside
+/// the claim (the maintainer's ruling of 2026-12-16: the newest claim
+/// stands, with no fallback to an older one).
 async fn unreadable_pointer_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
     let branch = planted(session, peer, Changes::new()).await?;
+    branch
+        .transaction()
+        .assert(LayerDeclaration::new(
+            entity("memory:other"),
+            LayerType::Branch,
+        ))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
     let nowhere = TreeReference::from([7u8; 32]);
     arrive(
         &branch,
@@ -540,47 +588,102 @@ async fn unreadable_pointer_scenario<S: PeerSpace>(
     branch.refresh(session).await?;
 
     let stack = branch.stack().perform(session).await?;
-    let aside = stack.set_aside();
-    assert!(
-        aside
-            .iter()
-            .any(|aside| aside.layer == entity("memory:notes")
-                && aside.reason.contains("cannot read")),
-        "{aside:?}"
-    );
+    let reported = |stack: &Stack| {
+        stack.set_aside().iter().any(|aside| {
+            aside.layer == entity("memory:notes")
+                && aside.reason.contains("cannot read")
+                && aside.reason.contains("newest claim")
+        })
+    };
+    assert!(reported(&stack), "{:?}", stack.set_aside());
     let unrelated = vec![format!(
         "{} {:?}",
         entity("doc:other"),
         Value::String("unrelated".into())
     )];
     assert_eq!(
-        notes_read(&stack, session, false).await?,
+        read_in(&stack, session, dialog_corpus::MEMORY).await?,
         unrelated,
         "the primary answers as before"
     );
-    assert!(notes_read(&stack, session, true).await?.is_empty());
+    let block = nowhere.hash().to_base58();
+    let unread = |read: &Result<Vec<String>>| match read {
+        Ok(_) => false,
+        Err(error) => matches!(
+            error.downcast_ref::<dialog_query::EvaluationError>(),
+            Some(dialog_query::EvaluationError::UnreadLayer { layer, tree, reason })
+                if *layer == entity("memory:notes")
+                    && *tree == nowhere.to_string()
+                    && reason.contains(&block)
+        ),
+    };
+    let read = notes_read(&stack, session, true).await;
+    assert!(unread(&read), "a read of the layer: {read:?}");
+    let read = notes_read(&stack, session, false).await;
+    assert!(unread(&read), "a read with `in` unbound: {read:?}");
 
+    // A write into the layer is refused, and writes nothing: the claim
+    // is the only one in the primary, and still reported.
+    let pointers = stored(&branch, session, "dialog.branch/tree").await?;
     let head = branch.revision();
-    let refused = stack
+    let written = stack
         .assert(note_in_layer("doc:1", "one"))
         .perform(session)
         .await;
     assert!(
         matches!(
-            &refused,
-            Err(CommitError::UnboundLayer { layer, .. }) if *layer == "memory:notes"
+            &written,
+            Err(CommitError::LayerUnread { layer, tree, reason })
+                if *layer == entity("memory:notes") && *tree == nowhere && reason.contains(&block)
         ),
-        "{refused:?}"
+        "{written:?}"
     );
     branch.refresh(session).await?;
-    assert_eq!(branch.revision(), head, "nothing written");
+    assert_eq!(branch.revision(), head, "the refused write wrote nothing");
+    assert_eq!(
+        stored(&branch, session, "dialog.branch/tree").await?,
+        pointers
+    );
+    assert!(reported(&stack), "{:?}", stack.set_aside());
 
-    // A write into the primary lands beside it.
+    // A write into the primary lands.
     stack
         .assert(the!("doc/note").of(entity("doc:2")).is("two".to_string()))
         .perform(session)
         .await?;
-    assert_eq!(notes_read(&stack, session, false).await?.len(), 2);
+    assert_eq!(
+        read_in(&stack, session, dialog_corpus::MEMORY).await?.len(),
+        2,
+        "the note of the primary, and the one written now"
+    );
+
+    // Another durable layer answers, and takes a write, beside it.
+    assert!(
+        !stack
+            .set_aside()
+            .iter()
+            .any(|aside| aside.layer == entity("memory:other")),
+        "only the unreadable layer is reported"
+    );
+    stack
+        .assert(
+            the!("doc/note")
+                .of(entity("doc:3"))
+                .is("three".to_string())
+                .at(entity("memory:other")),
+        )
+        .perform(session)
+        .await?;
+    assert_eq!(
+        read_in(&stack, session, "memory:other").await?,
+        vec![format!(
+            "{} {:?}",
+            entity("doc:3"),
+            Value::String("three".into())
+        )]
+    );
+    let read = notes_read(&stack, session, true).await;
+    assert!(unread(&read), "{read:?}");
     Ok(())
 }
 

@@ -95,6 +95,7 @@ use dialog_query::{
 };
 use futures_util::{StreamExt as _, TryStreamExt};
 
+use super::{DurableLayer, StackContext};
 use crate::Ephemeral;
 use crate::placement::{
     channel_layer, is_channel, is_layer, memory_layer, session_layer, take_dispatched,
@@ -105,6 +106,7 @@ use crate::repository::source::View;
 use crate::rules::error::Hydrated;
 use crate::rules::error::{Held, set_aside_cell};
 use crate::rules::{TriggerFootprint, on_attr, reads_attr, source_attr, transient_attr};
+use crate::stack::durable::{Durables, Local, claims, judge};
 use crate::stack::effect::invoked;
 use crate::{CommitError, RemoteSite, Revision, RuleCache, Staged};
 use std::fmt::Display;
@@ -688,7 +690,7 @@ fn installed_rules(changes: &Changes) -> BTreeSet<Entity> {
 
 /// What a dispatch reads rules with: every capability a committed probe
 /// of a line needs.
-trait RuleEnv:
+pub(crate) trait RuleEnv:
     Provider<BlobRead>
     + Provider<Get>
     + Provider<Put>
@@ -910,6 +912,93 @@ impl OverlayTriggers {
             .filter(|(holder, entity)| !overlay.removes(holder, entity))
             .map(|(_, entity)| entity.clone())
     }
+}
+
+impl StackContext {
+    /// Read, for each durable layer the transaction reads, the rule
+    /// triggers its tree holds, which every dispatch over the layer looks
+    /// up ([`Dispatch::resolve`]): held by the tree's head from then on,
+    /// so the dispatch reads them here once and its induction not again.
+    ///
+    /// A layer whose tree does not read there (a block under its root
+    /// that no store this replica reaches holds, or one it does not hold
+    /// and cannot fetch now) is held as a tree that does not read through
+    /// ([`Durables::fault`](crate::stack::durable::Durables::fault)), and
+    /// the layers are read again at `base`, the primary the commit builds
+    /// on, without the claims naming it: the transaction reads and
+    /// builds on the layer at the next claim that reads, or as empty, and
+    /// the commit goes on. A peer's tree that does not read through fails
+    /// no commit. A read this replica's own storage failed to answer, or
+    /// answered with bytes that are not the block, fails.
+    pub(super) async fn probe<Env: RuleEnv>(
+        &mut self,
+        base: Option<&Revision>,
+        env: &Env,
+    ) -> Result<(), CommitError> {
+        // Once a claim of a layer at most: each pass reads every layer's
+        // triggers or takes a tree out of the layers.
+        loop {
+            if !probe_lines(&self.state, &self.durables, env).await? {
+                return Ok(());
+            }
+            let pinned = self
+                .state
+                .repin(base.map(|head| &head.tree), crate::erased(env))
+                .await?;
+            self.durables = self.state.lines(&pinned);
+            // The composite reads the primary first and each durable
+            // layer after it, in the layers' order.
+            for (at, durable) in self.durables.iter().enumerate() {
+                if let Some(source) = self.composite.sources.get_mut(at + 1) {
+                    *source = durable.source();
+                }
+            }
+            self.pinned = pinned;
+        }
+    }
+}
+
+/// Read the rule triggers the tree of each of `lines` holds, as every
+/// dispatch over the layer does ([`Dispatch::resolve`]), where the
+/// tree's head does not hold them yet. A tree that does not read there
+/// is held by `state` as one that does not read through
+/// ([`Durables::fault`]). Answers whether one was found: the layers are
+/// then to be read again, without the claims naming it.
+///
+/// A read this replica's own storage failed to answer, or answered with
+/// bytes that are not the block, fails.
+pub(crate) async fn probe_lines<Env: RuleEnv>(
+    state: &Durables,
+    lines: &[DurableLayer],
+    env: &Env,
+) -> Result<bool, CommitError> {
+    let mut faulted = false;
+    for durable in lines {
+        let Some(revision) = &durable.revision else {
+            continue;
+        };
+        let view = durable.view_at(Some(revision));
+        if view.rule_cache().footprint(revision).is_some() {
+            continue;
+        }
+        let Err(error) = Dispatch::resolve(view, env).await else {
+            continue;
+        };
+        let archive = state.archive();
+        let store = crate::erased(env);
+        let local = Local(store);
+        let locally = async {
+            for the in [on_attr(), reads_attr()] {
+                claims(&archive, &revision.tree, &the, None, &local).await?;
+            }
+            Ok(())
+        };
+        if let Err(why) = judge(error, locally).await? {
+            state.fault(&revision.tree, why);
+            faulted = true;
+        }
+    }
+    Ok(faulted)
 }
 
 /// The trigger-index attributes, built once.
@@ -1595,7 +1684,9 @@ struct Emits<'e> {
 /// no layer, no text key or a key its collection cannot hold; a seed whose
 /// evaluation raised an evaluation error; a firing in full whose
 /// evaluation did. What the store fails with (an evaluation's
-/// `EvaluationError::Store`, a probe's read) fails the commit, which can
+/// `EvaluationError::Store`, a probe's read), and a read of a layer that
+/// stands at a claim this replica cannot read
+/// (`EvaluationError::UnreadLayer`), fails the commit, which can
 /// run again: setting the firing aside would drop what it derives for
 /// good, as no later commit fires it again for this one's writes.
 #[derive(Clone, Copy)]
@@ -1619,6 +1710,19 @@ fn evaluation(
             "rule {}, {what}: {error}",
             rule.this()
         ))),
+        // A layer standing at a claim this replica cannot read fails the
+        // read that takes it, and the commit with it, naming the layer
+        // and the block: the rule did not raise it, and setting the
+        // firing aside would answer the layer as empty.
+        EvaluationError::UnreadLayer {
+            layer,
+            tree,
+            reason,
+        } => Err(CommitError::Fact(DialogCorpusError::UnreadLayer {
+            layer,
+            tree,
+            reason,
+        })),
         error => Ok(format!(
             "rule {} was set aside in {what}, whose evaluation raised: {error}",
             rule.this()
@@ -1837,8 +1941,10 @@ async fn seeded_matches<'a>(
                     Ok(_) => {}
                     // The group's error is some row's, or arises only
                     // with the rows together: each row alone says which.
-                    Err(Seeded::Evaluation(EvaluationError::Store(error))) => {
-                        evaluation(rule, "a seeded firing", EvaluationError::Store(error))?;
+                    Err(Seeded::Evaluation(
+                        error @ (EvaluationError::Store(_) | EvaluationError::UnreadLayer { .. }),
+                    )) => {
+                        evaluation(rule, "a seeded firing", error)?;
                     }
                     Err(_) => {}
                 }

@@ -55,7 +55,7 @@ pub(crate) mod layer_names;
 
 use crate::report::Entry;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::ops::RangeInclusive;
 #[cfg(test)]
@@ -530,6 +530,11 @@ pub(crate) struct RuleKey {
     pub(crate) staged: Vec<(usize, Blake3Hash)>,
 }
 
+/// How many heads a rule cache holds the trigger footprint of
+/// ([`RuleCacheInner::footprints`]): a primary and the durable layers of
+/// a stack, each at the head a commit builds on and the one it mints.
+const FOOTPRINTS: usize = 8;
+
 #[derive(Debug, Default)]
 struct RuleCacheInner {
     /// Which rule entities derive an attribute, each with the standing
@@ -537,8 +542,12 @@ struct RuleCacheInner {
     /// attribute's `on:` entity and tagged with the head it was scanned
     /// at, so a head advance (commit/pull) re-scans it.
     derived: HashMap<Entity, (Revision, Vec<(Entity, Installed)>)>,
-    /// The committed trigger footprint, as of a branch head.
-    footprint: Option<(Revision, TriggerFootprint)>,
+    /// The committed trigger footprints, each as of the head it was
+    /// scanned at, the latest last: at most [`FOOTPRINTS`]. A stack's
+    /// primary and its durable layers share this cache and each line has
+    /// a head of its own, so one slot would be taken by each line in
+    /// turn and every dispatch would scan them all again.
+    footprints: VecDeque<(Revision, TriggerFootprint)>,
     /// Committed inductive-rule entities watching an `on:` entity, as
     /// of a branch head.
     triggers: HashMap<Entity, (Revision, Vec<Entity>)>,
@@ -1048,15 +1057,27 @@ impl RuleCache {
     /// The committed trigger footprint if scanned at `head`; `None` if
     /// absent or stale.
     pub(crate) fn footprint(&self, head: &Revision) -> Option<TriggerFootprint> {
-        match &self.inner.read().footprint {
-            Some((scanned_at, footprint)) if scanned_at == head => Some(footprint.clone()),
-            _ => None,
-        }
+        // The latest first, and by tree before the whole revision: a miss
+        // (every commit's new head) is then a hash compare per slot.
+        self.inner
+            .read()
+            .footprints
+            .iter()
+            .rev()
+            .find(|(scanned_at, _)| scanned_at.tree == head.tree && scanned_at == head)
+            .map(|(_, footprint)| footprint.clone())
     }
 
     /// Record the committed trigger footprint at `head`.
     pub(crate) fn record_footprint(&self, head: Revision, footprint: TriggerFootprint) {
-        self.inner.write().footprint = Some((head, footprint));
+        let mut inner = self.inner.write();
+        inner
+            .footprints
+            .retain(|(scanned_at, _)| scanned_at.tree != head.tree || *scanned_at != head);
+        if inner.footprints.len() >= FOOTPRINTS {
+            inner.footprints.pop_front();
+        }
+        inner.footprints.push_back((head, footprint));
     }
 
     /// Cached committed inductive-rule entities watching `on` if

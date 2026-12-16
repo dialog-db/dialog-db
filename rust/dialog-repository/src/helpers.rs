@@ -19,7 +19,7 @@ use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::archive::{Get, Import};
 use dialog_search_tree::{NodeBody, PersistentNode};
 use parking_lot::Mutex;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 // Operator-dependent helpers (test_session, unique_name, ...) live in
 // `dialog_peer::helpers`: the operator sits above this crate, so tests
@@ -835,6 +835,166 @@ where
             action(&self.inner).await;
             self.inner.execute(input).await
         })
+    }
+}
+
+/// How a [`Failing`] env answers the read of the tree node it was given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    /// The store fails to answer, however the read is asked: a backend
+    /// that could not be read.
+    Fails,
+    /// The store answers bytes that are not the block, however the read
+    /// is asked: this replica holds the block and it does not verify.
+    Corrupt,
+    /// No store holds the block: the local archive and the remote both
+    /// answer that they do not have it.
+    Absent,
+    /// The local archive does not hold the block and the remote does not
+    /// answer.
+    Away,
+    /// The local archive does not hold the block and the remote answers
+    /// bytes that are not it.
+    Tampered,
+}
+
+/// A [`Provider`] wrapper whose storage does not read some tree nodes:
+/// forwards every effect to the env it wraps, except a read of a node a
+/// test names ([`fail`](Self::fail), [`fault`](Self::fault)), which is
+/// answered as its [`Fault`] says.
+///
+/// This is how a test tells a store that failed, or that holds bytes
+/// that do not verify, from a block that is not held: the first two must
+/// fail the operation that read it, where the last is a claim passed
+/// over.
+///
+/// Clones share the nodes, the count and the record of what was asked.
+pub struct Failing<P> {
+    inner: P,
+    nodes: Arc<Mutex<HashMap<Blake3Hash, Fault>>>,
+    failed: Arc<AtomicU64>,
+    asked: Arc<Mutex<HashSet<Blake3Hash>>>,
+}
+
+impl<P: fmt::Debug> fmt::Debug for Failing<P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Failing")
+            .field("inner", &self.inner)
+            .field("failed", &self.failed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<P: Clone> Clone for Failing<P> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            nodes: Arc::clone(&self.nodes),
+            failed: Arc::clone(&self.failed),
+            asked: Arc::clone(&self.asked),
+        }
+    }
+}
+
+impl<P> Failing<P> {
+    /// Wrap `inner`, failing nothing: every read is answered as the
+    /// wrapped env answers it.
+    pub fn new(inner: P) -> Self {
+        Self {
+            inner,
+            nodes: Arc::new(Mutex::new(HashMap::new())),
+            failed: Arc::new(AtomicU64::new(0)),
+            asked: Arc::new(Mutex::new(HashSet::new())),
+        }
+    }
+
+    /// The env this one wraps.
+    pub fn inner(&self) -> &P {
+        &self.inner
+    }
+
+    /// Fail every read of the tree node `node` from now.
+    pub fn fail(&self, node: Blake3Hash) {
+        self.fault(node, Fault::Fails);
+    }
+
+    /// Answer every read of the tree node `node` as `fault` says from
+    /// now, beside the nodes named before.
+    pub fn fault(&self, node: Blake3Hash, fault: Fault) {
+        self.nodes.lock().insert(node, fault);
+    }
+
+    /// Answer every read again.
+    pub fn heal(&self) {
+        self.nodes.lock().clear();
+    }
+
+    /// Every tree node a read has asked for, answered as a fault says
+    /// or not: how a test learns which blocks a path reads.
+    pub fn asked(&self) -> HashSet<Blake3Hash> {
+        self.asked.lock().clone()
+    }
+
+    /// How many reads have been answered as the fault says.
+    pub fn failed(&self) -> u64 {
+        self.failed.load(Ordering::SeqCst)
+    }
+}
+
+impl<P: dialog_common::Holds> dialog_common::Holds for Failing<P> {
+    fn held(&self, key: &str) -> Option<dialog_common::Held> {
+        self.inner.held(key)
+    }
+
+    fn hold(&self, key: String, handle: dialog_common::Held) {
+        self.inner.hold(key, handle)
+    }
+
+    fn held_or(&self, key: &str, make: &dyn Fn() -> dialog_common::Held) -> dialog_common::Held {
+        self.inner.held_or(key, make)
+    }
+}
+
+impl<C, P> Provider<C> for Failing<P>
+where
+    C: Command + 'static,
+    C::Input: ConditionalSend + 'static,
+    C::Output: ConditionalSend + 'static,
+    P: Provider<C> + ConditionalSync,
+{
+    fn execute(&self, input: C::Input) -> Resume<'_, C::Output> {
+        let hit = (&input as &dyn Any)
+            .downcast_ref::<nodes::Read<CorpusNode>>()
+            .and_then(|read| {
+                self.asked.lock().insert(read.name.clone());
+                self.nodes
+                    .lock()
+                    .get(&read.name)
+                    .map(|fault| (*fault, read.local))
+            });
+        if let Some((fault, local)) = hit {
+            use dialog_storage::DialogStorageError;
+            let storage = |error| Err(DialogSearchTreeError::Storage(error));
+            let unverified = || {
+                DialogStorageError::Verification(
+                    "Retrieved bytes did not match the provided hash".into(),
+                )
+            };
+            let answer: Result<Option<CorpusNode>, DialogSearchTreeError> = match (fault, local) {
+                (Fault::Fails, _) => storage(DialogStorageError::Storage("the disk failed".into())),
+                (Fault::Corrupt, _) | (Fault::Tampered, false) => storage(unverified()),
+                (Fault::Absent, _) | (Fault::Away | Fault::Tampered, true) => Ok(None),
+                (Fault::Away, false) => storage(DialogStorageError::Storage(
+                    "the remote did not answer".into(),
+                )),
+            };
+            let answer: Box<dyn Any> = Box::new(answer);
+            if let Ok(output) = answer.downcast::<C::Output>() {
+                self.failed.fetch_add(1, Ordering::SeqCst);
+                return Resume::now(*output);
+            }
+        }
+        self.inner.execute(input)
     }
 }
 

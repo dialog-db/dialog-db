@@ -1551,38 +1551,6 @@ impl Signature {
         }
     }
 
-    /// The constant `call` writes where a head holds one under `label`:
-    /// `None` where the call leaves that place open, with a variable,
-    /// `_`, or nothing.
-    #[cfg(any(test, feature = "inspect"))]
-    fn written<'a>(call: &'a Parameters, label: &str) -> Option<&'a Syntax> {
-        let term = match label {
-            OF => call.items.first(),
-            label => call.terms.get(label),
-        };
-        term.filter(|term| matches!(term, Syntax::Constant(_)))
-    }
-
-    /// Whether `call` fits a definition of this signature: it applies
-    /// the name, writes no parameter name the definition has not, and
-    /// writes no constant other than the one the definition's head holds
-    /// at the same place. A call that leaves such a place open fits, and
-    /// so does one that writes a constant where the head has a variable.
-    #[cfg(any(test, feature = "inspect"))]
-    pub fn fits(&self, call: &Syntax) -> bool {
-        let (Some(name), Some(operand)) = (call.applies(), call.operand()) else {
-            return false;
-        };
-        name == self.name
-            && operand
-                .terms
-                .keys()
-                .all(|label| self.parameters.contains(label))
-            && self.constants.iter().all(|(label, constant)| {
-                Self::written(operand, label).is_none_or(|written| written.to_string() == *constant)
-            })
-    }
-
     /// The signature as a value: a map.
     #[cfg(any(test, feature = "inspect"))]
     pub fn value(&self) -> Result<Value, Error> {

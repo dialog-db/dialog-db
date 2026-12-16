@@ -281,3 +281,81 @@ async fn it_joins_concurrent_gets_within_a_vault_only() -> Result<()> {
     );
     Ok(())
 }
+
+/// A GET every caller abandoned does not answer the next GET of its block.
+///
+/// The site joins concurrent GETs of one block, and a walk that fails on
+/// one node drops its reads of the others. A GET dropped after it issued
+/// its read, which finds the block absent, is uploaded past, and the next
+/// GET of the block must find it. When the site held its GETs strongly
+/// (`Flight`), the abandoned GET stayed joinable, the next GET joined it,
+/// and it answered the absence it had read before the upload.
+#[dialog_common::test]
+async fn it_does_not_answer_an_abandoned_get_after_an_upload() -> Result<()> {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+
+    let env = setup().await;
+    let site = dialog_remote_fs::Fs::default();
+    let content = format!("uploaded late {}", dialog_storage::unique_name("block")).into_bytes();
+    let digest = Blake3Hash::hash(&content);
+    let get = || {
+        env.subject
+            .clone()
+            .reader()
+            .archive()
+            .catalog("index")
+            .get(digest.clone())
+            .fork(&env.address)
+    };
+
+    // Drive one GET until it has issued its read, then abandon it: the
+    // first poll parks at the start of the request, the second issues the
+    // read of a block nobody has uploaded. A read that finds the block
+    // absent before the second poll returns completes the GET, which
+    // leaves the site; issue another until one is still reading.
+    use dialog_storage::resource::Resource as _;
+    let filesystem = dialog_storage::provider::FileSystem::open(env.address.location()).await?;
+    let mut context = Context::from_waker(Waker::noop());
+    let mut reading = false;
+    for _ in 0..100 {
+        let invocation = get().attest(dialog_remote_fs::FsAuthorization::new(filesystem.clone()));
+        let mut abandoned = Box::pin(invocation.perform(&site));
+        let start = abandoned.as_mut().poll(&mut context);
+        assert!(start.is_pending(), "a GET parks at its start: {start:?}");
+        match abandoned.as_mut().poll(&mut context) {
+            Poll::Pending => {
+                drop(abandoned);
+                reading = true;
+                break;
+            }
+            Poll::Ready(found) => assert!(
+                matches!(found, Ok(None)),
+                "nothing is uploaded yet: {found:?}"
+            ),
+        }
+    }
+    assert!(reading, "a GET was abandoned while it read");
+    // Let the abandoned read finish finding the block absent.
+    dialog_common::time::sleep(std::time::Duration::from_millis(100)).await;
+
+    helpers::perform_through(
+        &site,
+        env.subject
+            .clone()
+            .writer()
+            .archive()
+            .catalog("index")
+            .put(content.clone())
+            .fork(&env.address),
+    )
+    .await??;
+
+    let found = helpers::perform_through(&site, get()).await??;
+    assert_eq!(
+        found,
+        Some(content),
+        "a GET after the upload finds the block"
+    );
+    Ok(())
+}
