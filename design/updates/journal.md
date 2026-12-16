@@ -998,3 +998,17 @@ The decision, settled; do not reopen without the maintainer:
    conversions of #1064 exist.
 
 Where earlier rulings in `design/notation-handoff/2026-12-14-cloud/legacy-number-ruling.md` differ from this, this wins.
+
+**The principle behind number typing (DECIDED).** The maintainer: "Lets make a rule more clear and then judge thing
+based on that, if operation does conversion that will be lossy we want user to make that decision intentionally".
+On `/` refusing a natural or integer operand (its values past 2^53 do not fit a float exactly): "yes, unless doing it
+now is cheaper". It is not cheaper now: most division probes of the legacy slice divide naturals, so they would all
+change in a round already running. Built in milestone 1.2, with the conversions (#1064).
+
+Supervisor's application, to confirm:
+- `/` of a type whose every value is exact in the result's float (natural8/16/32, integer8/16/32, float32 into
+  float) is accepted; of `natural` or `integer` it is refused, asking for a conversion.
+- A decimal literal such as `0.1` into a float type is how a float literal is read (nearest), not a conversion.
+- Open: the principle allows a lossless widening without a conversion (`natural8` into `natural`, `float32` into
+  `float`), where R41 rule 2 refuses every pair of different declared types. Milestone 1 keeps R41's stricter
+  refusal, which accepts nothing lossy.
