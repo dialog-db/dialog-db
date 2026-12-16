@@ -13,7 +13,7 @@ Every state below was true at 16:40 UTC on 2026-12-16. Fetch first:
 | branch | head | what |
 |---|---|---|
 | `feat/layered-todo-m1` | b52750a9a | integration branch, PR #1025 into `feat/notation-integration` (#1022); the layers slice merged here at 16:50 |
-| `wip/m1-legacy-fixes-3` | 62ce3f3f6 | legacy/numbers slice, fix round 5 done; re-review 5 in cloud session `session_01QRSwC6D4qq3tFpPR9L22pq`, probes to `review/legacy-probes-5` |
+| `wip/m1-legacy-fixes-3` | 401a7f2e6 | legacy/numbers slice: re-review 5 NOT READY (5 MUST), its probes added; waits on the maintainer's choice of narrowing (see "Update, 19:30") |
 | `feat/m1-legacy-removal` | aee5b96bf | where the legacy slice lands before the integration branch |
 | `wip/m1-safe-nesting` | 2441f0b33 | keyed read, review READY, waits for legacy |
 | `wip/m1-port-a-cloud` | 950d3b614 | port A: re-review 5 NOT READY (one MUST), its probes added; fix round 7 in cloud session `session_01QRSwC48hrZQjc2s5TdCmbH` |
@@ -132,3 +132,23 @@ we make like ! instead of commands to avoid redo when we change notation stuff a
 - Stable rustc 1.100.1's clippy fires `needless_bool` in `rust/dialog-credentials/src/credential/export.rs`
   (lines 123 and 142). CI's clippy will fail on any branch once CI uses that toolchain. Fix those lines with
   a plain expression, not an allow.
+
+## Update, 19:30
+
+Legacy re-review 5 (session `session_01QRSwC6D4qq3tFpPR9L22pq`) was NOT READY, with 5 MUST findings. Its probes
+are on the slice at 401a7f2e6 (`legacy5_review_probes.rs`).
+- Round 5 introduced two of them: an infix result joined across rows, and answers that depend on premise
+  order.
+- The other three are formulas with mixed number types answering wrong rows. Infix still types its result
+  through the claim it is set equal to, and `any` operands go wrong even when every operand is `any`.
+- The sweep found 1199 wrong cases of 3689.
+- Perf is flat. Rule identity moves for arithmetic rules, and only builds that were never released are
+  affected.
+- The failing #1049 probe is that bug alone, about 10 lines to fix.
+
+This is the pattern the supervisor said would end the per-path fix rounds. The proposal put to the
+maintainer: in milestone 1, a formula, written by name or infix, is accepted only when every operand and its
+result are read as one declared number type (natural, integer, float or float32), or are constants that fit
+it. Every other mix, `any` included, is refused at the check. A sixth round would then be that check plus
+#1049, with no engine work. Reviewer probes that expect rows for a mixed formula would change to expect the
+refusal, which needs the maintainer's approval.
