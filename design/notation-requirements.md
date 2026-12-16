@@ -207,6 +207,11 @@ contradicts we use usage to infer if it contradicts we raise it at compile time 
 "Your roc's analysis was right which is what I tried to articulate". Full text: `design/updates/journal.md`,
 2026-12-16, "DECIDED: number typing follows Roc". Do not reopen without the maintainer.
 
+Principle behind R41 (the maintainer, 2026-12-16): "if operation does conversion that will be lossy we want user
+to make that decision intentionally". Judge number typing by it. Milestone 1.2: `/` refuses an operand whose type does
+not fit its float exactly (`natural`, `integer`), with #1064's conversions. Open: whether a lossless widening
+(`natural8` into `natural`) needs no conversion; milestone 1 refuses it.
+
 **R13.** Supplied formulas are written infix,
 `({:text ?s} syntax/read {:at ?n :tree ?t})`; the labelled spelling is
 legacy.
