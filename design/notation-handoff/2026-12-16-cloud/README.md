@@ -201,3 +201,11 @@ Also from the maintainer on lifting intermediates out of `unless`: "whenever pip
 to pass those could be lifted into premises". Supervisor's note: that holds only for formulas that always give
 exactly one result; lifting a formula that can give no result (division by a whole zero, a parse) or several results
 changes answers. Not built.
+
+## Update, 2026-12-16 21:45
+
+- Port A: round 8 at 5e8136a1e (signed, no trailers, only the approved #903 test changed). #1061 is out of draft;
+  bounded re-review 6 runs in session_01QRSwC5N6HkUkLPopLxxfvF, probes to review/port-a-probes-6; CI running.
+  Filed #1065 (a peer's non-bytes rule body is skipped silently).
+- Legacy: round 6 commit f62aaca56 on wip/m1-legacy-r6-checkpoint; the expectation commit and message work follow.
+  Number typing is decided as R41 (Roc, with the lossy-conversion principle); `/` on natural/integer refused in 1.2.
