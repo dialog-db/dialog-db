@@ -621,18 +621,17 @@ fn it_types_what_a_formula_makes_whatever_its_operands_are() {
             "{send} {binds}: {refused:?}"
         );
     }
-    for (head, _) in [("(?p :dst/t ?r)", "text"), ("(?p :dst/e ?r)", "entity")] {
+    for (head, declared) in [("(?p :dst/t ?r)", "text"), ("(?p :dst/e ?r)", "entity")] {
         for formula in [
             "({:of ?x :with 1} math/sum ?r)",
             "({:of 1 :subtract ?x} math/difference ?r)",
         ] {
-            // Arithmetic of an `any` read is no one number type, refused
-            // at the check (the maintainer, 2026-12-16, "Approve
-            // narrowing"), whatever field it is concluded into.
             let rule = format!("{MORE}\n(deduce {head} (?p :any/v ?x) {formula})");
             let refused = refusals(&rule);
             assert!(
-                matches!(refused.as_slice(), [Error::Unsupported(_)]),
+                matches!(refused.as_slice(), [Error::Mistyped(mistyped)]
+                    if mistyped.variable == "?r" && mistyped.declared == declared
+                        && mistyped.bound == "a number"),
                 "{rule}: {refused:?}"
             );
         }
