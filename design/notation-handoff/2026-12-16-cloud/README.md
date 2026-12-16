@@ -152,3 +152,13 @@ result are read as one declared number type (natural, integer, float or float32)
 it. Every other mix, `any` included, is refused at the check. A sixth round would then be that check plus
 #1049, with no engine work. Reviewer probes that expect rows for a mixed formula would change to expect the
 refusal, which needs the maintainer's approval.
+
+## Update, 2026-12-16 late
+
+- Conversions: `<type>/round` and `<type>/truncate`, always answering, clamped into the type's range, infinity
+  included (legacy-number-ruling.md, 27f5029b8). Sent to the legacy round 6 worker. Infinity from arithmetic: #1058.
+- Port A's filter on reads that name no relation (+1.06% on an entity-wide read): accepted for milestone 1. The
+  maintainer: "I accept your recommendation but please create an issue and write up clearly scenario". Filed as
+  #1059, with the scenario. The "set aside on arrival" idea is withdrawn: with lazy replication there is no arrival.
+- Port A still waits on the R8 conflict: (b) the check refuses any write of `dialog.rule/source` and the #903 test
+  expects that refusal at the check, or (c) drop the `source` case from R8. Supervisor recommends (b).
