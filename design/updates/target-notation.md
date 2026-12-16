@@ -41,7 +41,7 @@ And the two non-negotiable principles (`.claude/rules/design-principles.md`, R1 
 - **Claims carry no `:in` (no layer in declaration)** — **DECIDED** (2026-12-15, `journal.md:870–873`): *"Concepts are defined as `(concept (?todo :todo/model { :title ?title :status ?status }) ...)` so we don't have where :todo/model goes and claims no longer carry `:in` hence it all aligns no ?"* Where a fact lives is stated at the write (`:in`, `!`, or `:memory` default), never on the claim.
 - **Claim head has no `entity` placeholder** — **READING (to confirm)** (coordinator call B2, `track-legacy-spellings.md:35`): `(claim (:todo/title text) :app.todo/title)`, not `(claim (entity :todo/title text) ...)`.
 - **Attribute identifier required or inferred on a claim?** — **OPEN** (`journal.md:637–640`, `questions.md` Q27). Today `phase/claim.rs:505` requires an explicit `:domain/name` (or `{:the :domain/name}`). On 2026-12-14 the maintainer questioned what `:app.todo/toggle` buys for a local one-off trigger while noting it is worth having for external processes.
-- **Are claims stored and synced on the branch?** — **OPEN** (open decision 11 in `notation-requirements.md:595`). However, the maintainer's 2026-12-14 decision on resolving attributes from the database (`journal.md:841–843`: *"Document may not have own declaration so resolution from db and surfacing choice if there are multiple is required"*) and dormancy on revoked triggers (Q9) both require claim/attribute declarations to be stored on the branch.
+- **Claims/attributes are stored on the branch (for DB resolution and dormancy)** — **DECIDED (by consequence, 2026-12-14 & 2026-12-16)** (`journal.md:841–843`, OQ5, OQ7): resolving attributes from the database, surfacing ambiguous choices, and making effects dormant on a revoked trigger require attribute declarations to be stored on the branch.
 
 ### 2. Concepts
 
@@ -69,7 +69,7 @@ And the two non-negotiable principles (`.claude/rules/design-principles.md`, R1 
 ### 3. `!` and `:in` (layers and channels)
 
 ```clj
-; Unmarked read: all layers (see Open Question OQ2 on whether :channel is excluded)
+; Unmarked read: all layers (including :channel)
 (?todo :todo/title ?title)
 
 ; Unmarked write: defaults to :memory
@@ -79,19 +79,19 @@ And the two non-negotiable principles (`.claude/rules/design-principles.md`, R1 
 (assert (:todo/toggle! {:item ?todo}))
 (_ :todo/toggle! {:item ?todo})
 
-; Explicit :in: any layer or named channel (position of :in on assert is OPEN, see OQ1)
-(assert (?todo :todo/status :done :in :session))       ; M1 fact-internal spelling
-(assert (?todo :todo/status :done) :in :session)       ; 2026-12-15 maintainer example
-(assert (:mail/send {:to ?u} :in channel:outbox))      ; named channel, no !
+; Explicit :in: always inside the fact (any layer or named channel; no ! with :in)
+(assert (?todo :todo/status :done :in :session))
+(assert (:mail/send {:to ?u} :in channel:outbox))
 ```
 
 - **`!` is shorthand for `:channel`, on both reads and writes, and refuses `:in`** — **DECIDED** (2026-12-14, `journal.md:755–760`; 2026-12-15, `journal.md:854–868`):
   > "I think maybe ! implying just assertion to :channel and on read from channel and removing ability to specify :in gets all the benefits without any of the tradeoffs so it could just be a shot form for querying and asserting into channel as opposed to memory"
   > "what we should not allow is `(assert (:todo/toggle! {:todo ?todo}) :in channel:outbox)` because `(assert (:todo/toggle! {:todo ?todo}))` is shortcut for `(assert (:todo/toggle {:todo ?todo}) :in :channel)`"
-- **Unmarked read covers all layers; unmarked write defaults to `:memory`** — **DECIDED** (2026-12-15, `journal.md:854–858`, revising 2026-12-14 `journal.md:767–772`):
+- **Unmarked read covers all layers (including `:channel`); unmarked write defaults to `:memory`** — **DECIDED** (2026-12-15, `journal.md:854–858`; confirmed 2026-12-16, OQ2):
   > "we actually may have to do that unmarked read should read from all layers and unmarked write maybe writes into :memory by default That said ! marked reads should imply reading from :channel and note accept :in"
-- **Conflict / OPEN (OQ2): does an unmarked read ("all layers") exclude `:channel`?** On 2026-12-14 (`journal.md:772`) an unmarked read excluded `:channel` because it defaulted to `:memory`. When revised on 2026-12-15 to "all layers", excluding `:channel` was not re-stated explicitly. **READING (to confirm):** unmarked read covers all *retained* layers (`memory:`, `session:`, named memory/session) and excludes `:channel`; `:channel` is read only via `!` or `:in :channel`.
-- **Conflict / OPEN (OQ1): `:in` inside the fact vs after the fact on `assert`/`retract`.** M1 writes `:in` *inside* the fact (`(assert (?todo :todo/title ?t :in ?layer) ...)`). The 2026-12-15 examples write `:in` *after* the fact (`(assert (?todo :todo/status :done) :in :session)`), which collides with R40 (keywords after a form's head are relations on the form's own entity). See Conflicts §12 and OQ1.
+  > (2026-12-16, OQ2): *"I'm not sure I would exclude channels because it would be inconsistent with explicit select from channel, because if unconstrained read does not include channel how does read from channel then even works."*
+  *(Note: because channel rows live only for one round during induction and are never persisted, an unconstrained read in a `select` outside a tick sees nothing from `:channel`; during a tick, an unconstrained read sees `:channel` alongside other layers unless constrained with `:in`.)*
+- **`:in` sits inside the fact on `assert`/`retract` (consistent with premises and R40)** — **DECIDED** (2026-12-16, OQ1): *"Inside"*. Keywords *after* a form's head remain relations on the form's own entity (R40).
 - **Layer existence and rules layers (R25–R27)** — **DECIDED** (2026-12-13, `notation-requirements.md:367–400`): reading unknown `session:<name>` or `channel:<name>` reads empty; writing creates it and writes its layer record; `active:` does not exist; `memory:<name>` requires declaration; rules run from `session:` / `session:<name>` and memory layers only.
 - **Named channels (`channel:<name>`)** — **DECIDED** (2026-12-15, `journal.md:863–866`): addressed with `:in channel:<name>` without `!`. Note: `journal.md:752–753` ("A handler posts only `!`; rules do every write and all routing") is **READING (to confirm)** (maintainer said *"Seems like a bad idea, but maybe not"*, `journal.md:740–742`).
 
@@ -116,15 +116,17 @@ And the two non-negotiable principles (`.claude/rules/design-principles.md`, R1 
 - **Omitted subject derives entity from relation + payload** — **DECIDED** (2026-12-13, `journal.md:236–237`; 2026-12-14, `journal.md:777–783`): *"I like idea of omitted entity implying derive from relation name + value as shortcut"*, and *"I would start with attribute identifier + payload and consider adding revision in the future if it proves problematic."*
 - **Subjectless premise `(:todo/toggle! {:item ?t})` vs explicit `(_ :todo/toggle! {:item ?t})`** — **DECIDED (compromise allowed)** (2026-12-15, `journal.md:880–884`): *"Yes that was decided because I thought writing `(_ :todo/toggle {:todo ?todo})` is not much longer but less ambigius. I'm ok with compromising this though."*
 - **Decomposition: causes stand alone, several effects on one relation act as a union** — **DECIDED** (2026-12-13, `journal.md:43–46`, `344–349`).
-- **`effect` as a prelude macro over `induce`, with `(assert FACT)` and `(retract FACT)` in its body, one trigger relation in its head (for now), `:name` after head** — **DECIDED (as direction; details OPEN)** (2026-12-14, `journal.md:444–450`, `504–515`, `542–555`):
+- **`effect` as a prelude macro over `induce`, with `(assert FACT)` and `(retract FACT)` in its body, one trigger relation in its head (for now), `:name` after head** — **DECIDED** (2026-12-14, `journal.md:444–450`, `504–515`, `542–555`; 2026-12-16, OQ7, OQ8):
   - Macro over `induce`: *"Yeah I think effect as a macro seems visible now and arguably a better choice"* (viable).
   - Body writes: *"Maybe effect can then go back to having `(assert (…))` and `(retract (…))`."*
   - Head required (for now): *"I think for now lets say it does because that is how we can revoke them."*
-  - Finding & revoking: *"we would want to find it by head signature and than narrow down by name metadata."*
+  - Finding & revoking: *"we would want to find it by head signature and than narrow down by name metadata."* Trigger stored as the resolved attribute identifier (`dialog.rule/trigger` / `effect/on`, **DECIDED**, 2026-12-16, OQ7: *"As per rec"*).
+  - Revoking a trigger claim makes its effects **dormant** (stopped, reported, and woken if reasserted) — **DECIDED** (2026-12-16, OQ7: *"As per rec"*).
+  - Premised top-level `assert`/`retract` are **retired** once `effect` lands (top-level `assert`/`retract` always write once; reactive rules are `effect` or core `induce`) — **DECIDED** (2026-12-16, OQ8): *"assert / retract meant to be prelude macros and I do think we could retire them."*
   - `:name` is a built-in relation on the effect entity (R40).
-  - **OPEN inside `effect`**: whether premised top-level `assert`/`retract` stays beside `effect` (Q1); what fact stores the head signature (`effect/on` vs pattern, Q26); whether a name holds a set of effects ("adds", Q8, **READING to confirm**); whether revoking a trigger makes effects dormant (Q9); exact spelling of revoking an effect by query (Q7); whether `void` is permanently withdrawn (Q12, **READING to confirm**).
+  - **Still OPEN / READING inside `effect`**: whether a name holds a set of effects ("adds", Q8, **READING to confirm**); exact spelling of revoking an effect by query (Q7); whether `void` is permanently withdrawn (Q12, **READING to confirm**).
 - **Retraction by pattern `(retract (s :a _))`** — **READING (to confirm)** (`migration.md:51–55`). Not built in M1; replaces 9 drag-cleanup rules with 5 in `layered-todo.clj`.
-- **Termination of chained effects / self-writes** — **DECIDED** (2026-12-13, Q14, `journal.md:230–231`): *"We already have limit on induction to oscillating cases or runaway loops"* (`MAX_ROUNDS = 16`). See Conflicts §12 for tension with `design-principles.md`.
+- **Termination of chained effects / self-writes** — **DECIDED** (2026-12-13, Q14, `journal.md:230–231`; 2026-12-16, OQ10): *"We already have limit on induction to oscillating cases or runaway loops"* (`MAX_ROUNDS = 16`), and *"I actually would like that to be preference not constant that user could tweak, but constant is ok for now."* Recorded as an explicit exception to R1; peer-synced runaways remain quarantined per R2.
 
 ### 5. `unless` (and `!=`)
 
@@ -155,16 +157,15 @@ And the two non-negotiable principles (`.claude/rules/design-principles.md`, R1 
 - **Formulas are relations from inputs to outputs; one spelling per formula** — **DECIDED** (2026-12-13 R13 `notation-requirements.md:216–219`; 2026-12-16 `journal.md:919–921`, `967–969`):
   > "Yeah I'll drop all the cute spelling that were added as second path that was never min intention and in fact is a violation of my expectations"
   Operator spellings (`(+ ?x ?y)`, `(?r = (+ ?x : 1))`, `(+ ?a : ?b is: ?c)`) and labelled prefix formulas (`(text/concat ... is: ?x)`, `(dialog/position ... is: ?at)`, `(id ?t ...)`, `(syntax/read text: ?s ...)`) are removed. Any shorthand like `((+ ?x ?y) = ?z)` is at most a prelude macro after M1, never a second check path (`journal.md:933–935`).
-- **Formula input shape: named record `{:of ?x :with ?y}` vs positional tuple `[?x ?y]`** — **OPEN** (`journal.md:921–928`, `forms.md:17–19`, `2026-12-16-README.md:196–198`). R13 and M1 use named records; on 2026-12-16 the maintainer recalled `([?x ?y] + ?z)` and said *"I don't know what the spelling is I suppose"* and *"I'm not even sure we need + in first place given math/sum."* See OQ3.
-- **Number typing follows Roc + lossy-conversion principle + lossless widening (R41)** — **DECIDED** (2026-12-16, `journal.md:979–1021`, `notation-requirements.md:202–214`):
+- **Formula input shape: named record is canonical; tuple/operator forms are macros** — **DECIDED** (2026-12-16, OQ3): *"Yes it always meant to be a macro also `[?x ?y]` is single parameter or it meant to be."* Named records (`({:of ?x :with ?y} math/sum ?z)`) are the single canonical spelling; any shorter tuple/operator form is a prelude macro after M1 (with `[?x ?y]` as a single tuple parameter if used).
+- **Number typing follows Roc + lossy-conversion principle + all lossless widening (R41)** — **DECIDED** (2026-12-16, `journal.md:979–1021`, `notation-requirements.md:202–214`, OQ4):
   1. A number's type comes from its use; agreeing uses are accepted.
   2. Uses that contradict are refused at the check, naming both types and the conversion to use.
-  3. **Lossless widening needs no conversion** (amending rule 2, 2026-12-16, `journal.md:1016–1021`: *"Allow lossless widening"*): a narrower type flows into a wider one that holds every value of it (`natural8` → `natural`, `float32` → `float`); Milestone 1 keeps the stricter refusal and Milestone 1.2 builds widening.
+  3. **All lossless widenings need no conversion** (amending rule 2, 2026-12-16, `journal.md:1016–1021`: *"Allow lossless widening"*; confirmed OQ4: *"Lossless widening is ok"*): any narrower type flows into any wider one that holds every value of it (`natural8` → `natural`, `float32` → `float`, `natural8/16/32` and `integer8/16/32` → `float`, `natural8/16` and `integer8/16` → `float32`). Milestone 1 keeps the stricter refusal; Milestone 1.2 builds widening.
   4. A literal takes the type its use needs: a whole literal fits any number type, a fractional one only a float type (nearest value for float types, `legacy-number-ruling.md:99–105`); out-of-range literals are refused at the check.
   5. Conversion is always explicit by formula (`math/floor`, `math/round`, `math/truncate` today; remaining conversions in #1064; inferred output type for `math/round`/`math/truncate` in #1060).
   6. Nothing fails at run time: overflow and division by zero give no row, documented.
   7. `/` (`math/quotient`): in M1 takes any number type and gives a float (`journal.md:996–998`); in Milestone 1.2 refuses `natural` and `integer` operands (whose values past $2^{53}$ do not fit `float` losslessly) until explicitly converted (`journal.md:1004–1010`).
-- **OPEN inside R41 (OQ4):** Does "Allow lossless widening" include cross-kind lossless widening (`natural8`/`16`/`32`, `integer8`/`16`/`32` into `float`; `natural8`/`16`, `integer8`/`16` into `float32`) in all formulas, or only same-kind widening plus `/`?
 
 ### 7. Constraints
 
@@ -208,7 +209,7 @@ And the two non-negotiable principles (`.claude/rules/design-principles.md`, R1 
 - **Hand-written primitive facts (`claim/one`, `claim/many`, `claim/max`, `claim/min`) are allowed as resolvers** — **DECIDED** (2026-12-13, R7, `notation-requirements.md:140–145`): *"I think of them as resolvers and yes we should allow them."*
 - **`(all ...)` is removed; multi-form macros conclude multiple `(syntax T)` members in written order** — **DECIDED** (2026-12-13, R10, `notation-requirements.md:174–180`; already built in PR #1061).
 - **Rules about syntax (macros) are stored and synced as data (R33–R36), starting after Milestone 1** — **DECIDED** (2026-12-13/14, `notation-requirements.md:465–525`, `801–806`): *"They should have being so please update spec and requirements because I'm tired of saying this"*, and *"Yeah lets get M1 done first or it never gets done."*
-- **Un-namespaced macro words reserved for core?** — **OPEN** (R40, `notation-requirements.md:226–235` vs R8 `notation-requirements.md:150–155`). See Conflicts §12 and OQ6.
+- **Non-core macros require a namespace (R40 over R8)** — **DECIDED** (2026-12-16, OQ6): *"Non core macros require namespace."* Un-namespaced macro words (`concept`, `claim`, `effect`) are reserved for core/built-ins; library and document macros must be namespaced (`view/html`, `app/query`). `tests/query_word.rs` (`a_document_may_define_a_macro_named_query`) updates accordingly when R40 is enforced.
 - **Deterministic macro application order & macro resolution API** — **OPEN** (`notation-requirements.md:856–859`).
 
 ### 9. Views
@@ -244,14 +245,15 @@ And the two non-negotiable principles (`.claude/rules/design-principles.md`, R1 
 ; Collections: {text entity}, {position entity}  (requires * on claim name, R22/R23)
 ```
 
-- **Shared notion is the *attribute*; `:app.todo/toggle` is the attribute identifier, and the attribute includes its value type** — **DECIDED** (2026-12-14, `journal.md:678–693`, `841–845`):
+- **Shared notion is the *attribute*; `:app.todo/toggle` is the attribute identifier, and the attribute includes its value type and cardinality (breaking v0.6 design)** — **DECIDED** (2026-12-14, `journal.md:678–693`, `841–845`; 2026-12-16, OQ5, OQ9):
   > "I think attribute is a more correct term, it's an attribute without stating channel / layer or entity it comes from or goes to"
   > "`app.todo/toggle` is attribute identifier not an attribute itself."
-  > (On type becoming part of the attribute so two types are no conflict and `Unlike` goes away): *"I like that."*
+  > (2026-12-16, OQ5): *"I thought types were part in the cal already somewhere like attribute definitions capture it as far as I recall. Either way 0.6 is breaking change so I want 0.6 to do what's best not compromise and require another breaking change."*
+  > (2026-12-16, OQ9, on whether an attribute implies cardinality): *"Yes."*
+  *(Code check: `AttributeDescriptor` in `rust/dialog-query/src/attribute/descriptor.rs:292–307` already carries `the`, `content_type: Option<Type>`, and `cardinality: Cardinality`, while documenting `layer` as "No part of the attribute's identity". In `dialog-corpus`, `AttributeKey` is still keyed by `domain/name` alone. Making type part of stored attribute identity in v0.6 is the clean breaking change so two types of one name never collide and `QuarantineReason::Unlike` can be removed without compromising R2.)*
 - **Ambiguous resolution from DB refused at compile time, listing choices; compiled output inlines unambiguously** — **DECIDED** (2026-12-14, `journal.md:826–828`, `841–843`):
   > "if there is an ambiguity compiler rejects and list out options to choose from and compiled version inlines unambiguously so other forms added have no impact."
   > "Document may not have own declaration so resolution from db and surfacing choice if there are multiple is required."
-- **Does an attribute imply cardinality?** — **OPEN** (2026-12-14, `journal.md:690–698`). Maintainer: *"Although I'm still not sure if attribute implies cardinality or not."* Coordinator recommended no (cardinality stays with `*` on the claim/concept).
 - **Keywords on forms are relations on the form's own entity; un-namespaced are built-ins (R40)** — **DECIDED** (2026-12-14, `journal.md:508–515`, `notation-requirements.md:222–235`).
 - **No application or rule write may name a `dialog.` relation (R39)** — **DECIDED** (2026-12-14, `notation-requirements.md:414–425`). Refused at check, install, and commit; peer data tolerated on read (R2).
 - **Collections: positional list vs reorderable set (R22); domain-named collection claims with value-type filtering (R23)** — **DECIDED** (`notation-requirements.md:330–356`).
@@ -280,34 +282,18 @@ And the two non-negotiable principles (`.claude/rules/design-principles.md`, R1 
 
 ---
 
-### 12. Conflicts between decisions and with `design-principles.md`
+### 12. Conflicts resolved and remaining tensions with `design-principles.md`
 
-1. **`:in` placement on `assert`/`retract` conflicts with R40.**
-   - By R40 (2026-12-14), a keyword after a form's head is a relation on the form's own entity: `(effect HEAD :name :app/flip ...)`.
-   - On 2026-12-15 (`journal.md:863–868`), the maintainer wrote `(assert (?todo :todo/status :done) :in :session)`.
-   - Concrete conflict: in `(assert (?todo :todo/status :done) :in :session (?todo :todo/toggle! {}))`, does `:in :session` say *where the rule is stored* (R40) or *where `:todo/status` is written*? In M1 (`layered-todo.clj:237`), `:in` is inside the fact: `(assert (?todo :todo/title ?title :in ?layer) ...)`. Keeping `:in` inside the fact resolves the conflict cleanly.
-
-2. **Type as part of attribute identity vs `dialog-corpus` storage, R23, and R2.**
-   - On 2026-12-14 (`journal.md:843–845`), the maintainer approved making the type part of the attribute and removing `QuarantineReason::Unlike`.
-   - Concrete conflict with `design-principles.md` (R2): in `dialog-corpus`, stored facts are keyed by `domain/name` alone (untyped). If `QuarantineReason::Unlike` is removed *without* making the type part of the stored attribute key in `dialog-corpus` / `dialog-query`, a peer's rule concluding `app.todo/x` as `text` will silently collide with a local rule concluding `app.todo/x` as `integer` in the same index — breaking R2. Conversely, changing the stored attribute key in `dialog-corpus` is a **v0.5.0 breaking stored-format change** (R3) and conflicts with R23's domain-sharing model where *"value types filter out things that misalign."*
-
-3. **Runaway effect cycles caught by `MAX_ROUNDS` (Q14) conflicts with `design-principles.md` (R1).**
-   - Concrete example:
-     ```clj
-     (claim (:c/ping integer) :app.c/ping)
-     (effect (?e :c/ping! ?n) ({:of ?n :with 1} math/sum ?m) (assert (?e :c/ping! ?m)))
-     ```
-   - This document installs cleanly at check and commit time (when no `:c/ping!` is present). Later, when a user sends `(e:1 :c/ping! 0)`, the commit fails at round 16 with `InductionDivergence`. That violates R1 (*"Whatever a check accepts must work afterwards... It is never accepted there and failed later"*). `MAX_ROUNDS` satisfies R2 for *peer* rules, not R1 for local rules. (Acknowledged in `questions.md` Q14; still a live principle tension.)
-
-4. **R40's second half (un-namespaced macro words reserved for core) conflicts with R8 (`query` free for a document macro).**
-   - R8 (`notation-requirements.md:150–158`) and `tests/query_word.rs` (`a_document_may_define_a_macro_named_query`) explicitly allow a document to define an un-namespaced macro named `query`.
-   - R40 (`notation-requirements.md:226–235`) suggests reserving un-namespaced macro words for core/built-ins. Both cannot hold simultaneously.
-
-5. **Unmarked read = "all layers" (2026-12-15) vs `!` = `:channel` isolation.**
-   - If an unmarked read `(?t :todo/title ?v)` reads `:channel` in addition to `:memory` and `:session`, then an instant `(?t :todo/title! "draft")` sent on `:channel` will be read by every unmarked reader and elected against stored titles in that round, defeating the isolation between retained state and channel events.
-
-6. **R41 lossless widening vs overflow on sized types (`natural8`, `integer8`) under R1.**
-   - In `dialog-corpus`, all numbers share one stored number band (`ordvalue.rs`). Under R41 rule 5, overflow gives no row (never crashes). If `({:of ?a :with ?b} math/sum ?c)` on `natural8` computes `200 + 100 = 300` without clamping/filtering at the `natural8` bound, it would either store an out-of-range value or fail at commit — violating R1. Every arithmetic formula over a sized type must enforce the target type's range at evaluation time so overflow yields no row.
+1. **`:in` placement vs R40 — RESOLVED (2026-12-16, OQ1):** `:in` sits inside the fact (`(assert (?todo :todo/status :done :in :session))`), leaving keywords after a form's head strictly for relations on the form's own entity (R40).
+2. **R40 vs R8 on un-namespaced macro words — RESOLVED (2026-12-16, OQ6):** Non-core macros require a namespace; `tests/query_word.rs` updates to test a namespaced macro when R40 is enforced.
+3. **Type as part of attribute identity vs `dialog-corpus` storage & R2 — RESOLVED for v0.6 (2026-12-16, OQ5):** v0.6 takes the breaking change in full rather than compromising and forcing a second break later. Note: the v0.6 storage design must still preserve R23's domain-sharing collection semantics.
+4. **Runaway effect cycles (`MAX_ROUNDS`, Q14) vs `design-principles.md` (R1) — ACCEPTED EXCEPTION (2026-12-16, OQ10):**
+   - Example: `(effect (?e :c/ping! ?n) ({:of ?n :with 1} math/sum ?m) (assert (?e :c/ping! ?m)))` installs cleanly and fails on round 16 when later triggered (`InductionDivergence`).
+   - Kept as an explicit exception to R1 (`MAX_ROUNDS` constant for now, user-tweakable preference later); peer-synced runaways remain quarantined per R2.
+5. **Unmarked read covering `:channel` (2026-12-16, OQ2) — DESIGN INVARIANT TO KEEP IN MIND:**
+   - Unmarked reads see all layers including `:channel` (consistent with `(?t :r ?v :in ?l)`). During a commit tick, a `!` assertion on a retained claim will be visible to unconstrained reads in that tick unless the reader specifies `:in`.
+6. **R41 lossless widening vs overflow on sized types (`natural8`, `integer8`) under R1 — IMPLEMENTATION REQUIREMENT:**
+   - In `dialog-corpus`, all numbers share one stored number band (`ordvalue.rs`). Under R41 rule 5, overflow gives no row (never crashes). Every arithmetic formula over a sized type must enforce the target type's range at evaluation time so overflow yields no row rather than storing an out-of-range value or failing at commit.
 
 ---
 
@@ -319,11 +305,11 @@ And the two non-negotiable principles (`.claude/rules/design-principles.md`, R1 
 | **Claim with `:in`** | `(claim (:layer/hidden boolean :in :session) :app.layer/hidden)` | `(claim (:layer/hidden boolean) :app.layer/hidden)` | Remove `:in` from claim head and map; move `:in :session` onto writes (and onto reads that want `:session` alone). | **Stored data:** none (claims are not stored today; facts stay in `session:`). **Rule identities:** **CHANGES** for rules whose unmarked reads previously inherited `claim.layer` (`:session`) and now read `Blank` (all retained layers). |
 | **Channel send / read (`!`)** | `(:todo/add! {:title ?t})` / `(_ :todo/add! {:title ?t})` (`!` is a literal character of the command's name; channel comes from claim) | `(:todo/add! {:title ?t})` / `(_ :todo/add! {:title ?t})` (`!` is shorthand for `:in :channel` on claim `:todo/add`; `:in` refused with `!`) | Resolve strips trailing `!`, looks up `:todo/add`, sets layer to `:channel`, refuses `:in` on that fact. | **Stored data:** none (channel facts are transient). **Rule identities:** unchanged for rules already reading/writing `:channel` under the same attribute. |
 | **Named channel send** | `(command (:mail/send {…} :in channel:outbox) :app/send)` then `(:mail/send {…})` | `(claim (:mail/send {…}) :app/send)` then `(assert (:mail/send {…} :in channel:outbox))` | Drop `:in` from declaration; put `:in channel:outbox` on the write (no `!`). | **Stored data:** none. **Rule identities:** unchanged. |
-| **Unmarked read / write** | Unmarked write → `claim.layer` or `:memory`; unmarked read → `claim.layer` or `Blank` (all layers) | Unmarked write → `:memory`; unmarked read → all retained layers (open: confirm `:channel` excluded) | Remove `claim.layer` branch in `phase/resolve.rs:744`. | **Stored data:** none. **Rule identities:** **CHANGES** only where `claim.layer` was previously set. |
-| **Premised write / Effect** | `(assert HEAD premise…)` / `(retract HEAD premise…)` / `assert*` / `retract*` | `(effect HEAD :name :app/x premise… (assert …) (retract …))` (macro over `induce`; Q1 open on retiring premised `assert`) | Add `effect` macro to `phase/prelude.clj`; store `:name` and trigger fact (`effect/on`, Q26) beside rule; add retraction by pattern `(retract (s :a _))` and dormancy (Q9). | **Stored data:** **ADDITIVE BREAKING** (new `dialog.rule/name`, trigger fact, and stored claims/declarations for dormancy; compatible with v0.5.0 per R3). **Rule identities:** unchanged if metadata sits outside rule hash (`migration.md:94`); **CHANGES** if `assert`/`retract` rules are combined into one multi-head `effect`. |
-| **Effect revocation** | `(retract rule:<hash>)` | Query by head signature + `:name`, retract matched effect (spelling open, Q7/Q26) | Retraction by pattern over stored rule metadata. | **Stored data:** none beyond stored metadata above. **Rule identities:** unchanged. |
-| **Formulas (one spelling)** | Both relation form `({:of ?x :with 1} math/sum ?s)` AND operator/labelled forms `(+ ?x ?y)`, `(?r = (+ ?x : 1))`, `(dialog/position … is: ?at)`, `(id ?t …)` | Relation form only: `({:of ?x :with 1} math/sum ?s)` (open: record vs tuple, OQ3). Sugar only via prelude macros after M1. | Delete operator/labelled formula paths in `phase/view.rs`, `compile.rs`, `expand.rs`, `syntax.rs` (M1.2 criteria 4a–4c). | **Stored data:** none. **Rule identities:** **CHANGES** for rules rewritten from infix/operator forms (already moved in PR #1062 for arithmetic/`!=`). |
-| **Number typing (R41)** | M1 (#1062): single declared type per formula; `/` takes any number → float; no conversions beyond `math/floor`/`round`/`truncate` | Roc + lossless widening (`natural8`→`natural`, `float32`→`float`); `/` refuses `natural`/`integer`; explicit conversions (#1064) | Update `number_holds` / `arithmetic` / `formula_result` in `phase/claim.rs`, `phase/view.rs`, `compile.rs`; add conversion formulas (#1064). | **Stored data:** none (single number band in `dialog-corpus`). **Rule identities:** **CHANGES** for rules whose operand/result numeric coercion changes. |
+| **Unmarked read / write** | Unmarked write → `claim.layer` or `:memory`; unmarked read → `claim.layer` or `Blank` (all layers) | Unmarked write → `:memory`; unmarked read → all layers including `:channel` (OQ2) | Remove `claim.layer` branch in `phase/resolve.rs:744`. | **Stored data:** none. **Rule identities:** **CHANGES** only where `claim.layer` was previously set. |
+| **Premised write / Effect** | `(assert HEAD premise…)` / `(retract HEAD premise…)` / `assert*` / `retract*` | `(effect HEAD :name :app/x premise… (assert …) (retract …))` (macro over `induce`; premised `assert`/`retract` retired, OQ8) | Add `effect` macro to `phase/prelude.clj`; retire premised `assert`/`retract`; store `:name` and resolved trigger attribute (`dialog.rule/trigger`, OQ7) beside rule; add retraction by pattern `(retract (s :a _))` and dormancy (OQ7). | **Stored data:** **ADDITIVE BREAKING** (new `dialog.rule/name`, trigger fact, and stored claims/declarations for dormancy; compatible with v0.5.0 per R3). **Rule identities:** unchanged if metadata sits outside rule hash (`migration.md:94`); **CHANGES** if `assert`/`retract` rules are combined into one multi-head `effect`. |
+| **Effect revocation** | `(retract rule:<hash>)` | Query by head signature + `:name`, retract matched effect (spelling open, Q7) | Retraction by pattern over stored rule metadata. | **Stored data:** none beyond stored metadata above. **Rule identities:** unchanged. |
+| **Formulas (one spelling)** | Both relation form `({:of ?x :with 1} math/sum ?s)` AND operator/labelled forms `(+ ?x ?y)`, `(?r = (+ ?x : 1))`, `(dialog/position … is: ?at)`, `(id ?t …)` | Named-record relation form only: `({:of ?x :with 1} math/sum ?s)` (OQ3). Any operator/tuple shorthand is a prelude macro after M1. | Delete operator/labelled formula paths in `phase/view.rs`, `compile.rs`, `expand.rs`, `syntax.rs` (M1.2 criteria 4a–4c). | **Stored data:** none. **Rule identities:** **CHANGES** for rules rewritten from infix/operator forms (already moved in PR #1062 for arithmetic/`!=`). |
+| **Number typing (R41)** | M1 (#1062): single declared type per formula; `/` takes any number → float; no conversions beyond `math/floor`/`round`/`truncate` | Roc + all lossless widenings (OQ4); `/` refuses `natural`/`integer`; explicit conversions (#1064) | Update `number_holds` / `arithmetic` / `formula_result` in `phase/claim.rs`, `phase/view.rs`, `compile.rs`; add conversion formulas (#1064). | **Stored data:** none (single number band in `dialog-corpus`). **Rule identities:** **CHANGES** for rules whose operand/result numeric coercion changes. |
 | **Constraints** | Infix `(?a = ?b)`, `(?a < ?b)`, `(?a != ?b)` plus legacy prefix `(== ?a is: ?b)`, `(< ?a : ?b)` | Infix only: `=`, `!=`, `<`, `<=`, `>`, `>=` | Drop prefix/labelled constraint spellings with legacy removal (M1.2). | **Stored data:** none. **Rule identities:** unchanged for infix rules. |
 | **`unless`** | Single premise `(unless P)`; division under `unless` refused (`Unsupported`) | Same in M1.2; multi-premise `unless` via helper-rule macro after M1 | No change in M1.2; helper-rule expansion in Macros as data. | **Stored data:** none. **Rule identities:** new helper rule identity for multi-premise `unless` (post-M1). |
 | **Views (`view/html`)** | Rust built-in macro (`phase/view.rs`); accepts direct markup head `(?p :todo/page [:main …])` or bound var `(?p :todo/page ?h)` + `(?h = […])` | Direct markup head (R17); `view/html` defined as stored data macro (R35, post-M1) | Port fixtures/tests to direct markup head; replace Rust `phase/view.rs` with stored macros after M1. | **Stored data:** **ADDITIVE** (stored syntax rules after M1). **Rule identities:** unchanged if expanded `concept` matches. |
@@ -435,76 +421,26 @@ Every count below was measured directly on `origin/feat/layered-todo-m1` (`b5275
 
 ---
 
-## Part 4: Batched open questions for the maintainer
+## Part 4: Decisions on batched questions (2026-12-16) and remaining open items
 
-Each question states a concrete case, the options with trade-offs, and a recommendation.
+### Resolved by the maintainer (2026-12-16)
 
-### OQ1. Where does `:in` sit on `assert`/`retract` — inside the fact or after the head?
-- **Case:** M1 writes `(assert (?todo :todo/title ?title :in ?layer) ...)` (`layered-todo.clj:237`). Your 2026-12-15 examples (`journal.md:863–868`) wrote `(assert (?todo :todo/status :done) :in :session)` and `(assert (:todo/toggle {:todo ?todo}) :in channel:outbox)`. By R40, a keyword *after* a form's head is a relation asserted on the form's own entity (like `:name :app/flip` on `effect`).
-- **Options:**
-  1. **Inside the fact** — `(assert (?todo :todo/status :done :in :session))`, `(assert (:todo/toggle {:todo ?todo} :in channel:outbox))`. Consistent with premises, `assert*`, and R40 (leaving `:in` after the head free to place the *rule* itself if ever needed).
-  2. **After the head on `assert`/`retract`** — matches the 2026-12-15 examples, but breaks R40 and cannot distinguish "rule stored in `:session`" from "fact written to `:session`" or place two heads of `assert*` in different layers.
-- **Recommendation:** **Option 1 (inside the fact)** everywhere.
+| # | Question | Maintainer's answer (verbatim, 2026-12-16) | Decision |
+|---|---|---|---|
+| **OQ1** | Where `:in` sits on `assert`/`retract` | *"Inside"* | Always inside the fact: `(assert (?todo :todo/status :done :in :session))`. Keywords after a form's head stay relations on the form entity (R40). |
+| **OQ2** | Does an unmarked read exclude `:channel`? | *"I'm not sure I would exclude channels because it would be inconsistent with explicit select from channel, because if unconstrained read does not include channel how does read from channel then even works."* | Unmarked reads cover **all layers including `:channel`**. |
+| **OQ3** | Formula input shape (record vs tuple) | *"Yes it always meant to be a macro also `[?x ?y]` is single parameter or it meant to be"* | Named record is the single canonical spelling; any operator/tuple form is a prelude macro after M1 (with `[?x ?y]` as a single tuple parameter if used). |
+| **OQ4** | Scope of R41 lossless widening | *"Lossless widening is ok"* | All lossless widenings (including cross-kind into `float`/`float32` where exact) need no conversion. |
+| **OQ5** | Type as part of attribute identity (v0.6 break) | *"I thought types were part in the cal already somewhere like attribute definitions capture it as far as I recall. Either way 0.6 is breaking change so I want 0.6 to do what's best not compromise and require another breaking change."* | Take the clean v0.6 breaking change: type is part of the attribute (`AttributeDescriptor` already has `content_type` and `cardinality`), stored on the branch; remove `QuarantineReason::Unlike`. |
+| **OQ6** | R40 vs R8 on un-namespaced macro words | *"Non core macros require namespace"* | Un-namespaced macro words are reserved for core/built-ins; non-core macros must be namespaced (`view/html`, `app/query`). |
+| **OQ7** | Effect trigger fact (Q26) & dormancy (Q9) | *"As per rec"* | Store the resolved attribute identifier as the trigger fact; revoking a trigger claim makes its effects **dormant**. |
+| **OQ8** | Premised `assert`/`retract` after `effect` (Q1) | *"assert / retract meant to be prelude macros and I do think we could retire them."* | Retire premised top-level `assert`/`retract` once `effect` lands; top-level `assert`/`retract` write once. |
+| **OQ9** | Does an attribute imply cardinality? | *"Yes"* | Cardinality is part of the attribute (consistent with `AttributeDescriptor::cardinality`). |
+| **OQ10** | Runaway effect cycles (`MAX_ROUNDS`, Q14 vs R1) | *"I actually would like that to be preference not constant that user could tweak, but constant is ok for now"* | Keep `MAX_ROUNDS` (16) as a constant for now (explicit R1 exception), and make it a user-configurable preference later. |
 
-### OQ2. Does an unmarked read ("all layers") exclude `:channel`?
-- **Case:** On 2026-12-15 you revised unmarked reads to cover all layers (`journal.md:855–858`), with `!` reading `:channel`. Suppose `:todo/title` is a claim, `t:1` has title `"Milk"` in `:memory`, and something sends `(t:1 :todo/title! "temp")` on `:channel`. Does an unmarked read `(?t :todo/title ?v)` see `"temp"` in that round?
-- **Options:**
-  1. **Exclude `:channel` (all *retained* layers: `memory:*` + `session:*`)** — `:channel` is read only with `!` or `:in :channel`. Prevents transient channel events from leaking into state reads and electing against stored facts.
-  2. **Include `:channel`** — literally all layers; any `!` assertion on a retained claim leaks into every unmarked read during that tick.
-- **Recommendation:** **Option 1 (exclude `:channel`)**.
+### Remaining open items (not yet put or deferred to later milestones)
 
-### OQ3. Formula input shape: named record or positional tuple?
-- **Case:** R13 and M1 write `({:of ?x :with ?y} math/sum ?z)` and `({:member ?t :after ?lo :before ?hi} dialog/position ?at)`. On 2026-12-16 (`journal.md:921–928`) you recalled `([?x ?y] + ?z)` and asked whether `+` is even needed beside `math/sum`.
-- **Options:**
-  1. **Named record for all formulas** — `({:of ?x :with ?y} math/sum ?z)`. Already built across M1, self-documenting for non-commutative/optional inputs (`math/difference`, `math/quotient`, `dialog/position`), and matches concept records.
-  2. **Positional tuple for binary arithmetic, named record for the rest** — shorter for arithmetic, but introduces two input conventions for formulas.
-- **Recommendation:** **Option 1 (named record)** as the single canonical spelling; if a shorter arithmetic form is wanted later, add it as a prelude macro once macros as data land.
-
-### OQ4. Scope of R41 lossless widening: same-kind only, or cross-kind into `float`/`float32` too?
-- **Case:** Under *"Allow lossless widening"* (2026-12-16, `journal.md:1016–1021`), `natural8` → `natural` and `float32` → `float` need no conversion. What about `({:of ?n :with ?f} math/sum ?r)` where `?n` is `natural32` and `?f` is `float` (every `natural32` is exact in `f64`), or `natural16` + `float32` (exact in `f32`)?
-- **Options:**
-  1. **All lossless widenings (including `natural8/16/32` and `integer8/16/32` into `float`, and `8/16` into `float32`)** — follows the lossy-conversion principle literally; matches `/` accepting `natural8/16/32` into `float`.
-  2. **Same-kind only** (`natural8`→`natural`, `integer8`→`integer`, `float32`→`float`, plus `natural8/16/32`→`integer`) — simpler mental model (never silently crosses integer↔float), with `/` as the one float-producing exception.
-- **Recommendation:** **Option 1** if judged strictly by the lossy-conversion principle, or **Option 2** if you want integer→float always explicit outside `/`. Please pick one before Milestone 1.2 implements widening.
-
-### OQ5. How does "type is part of the attribute" work in storage (`dialog-corpus`)?
-- **Case:** On 2026-12-14 (`journal.md:841–845`) you approved making the type part of the attribute so two types of one name do not conflict and `QuarantineReason::Unlike` goes away. Today `dialog-corpus` keys facts by `domain/name` alone (untyped).
-- **Options:**
-  1. **Encode type into the stored attribute identity in `dialog-corpus`** — completely eliminates cross-type collisions and `Unlike`, but is a **breaking stored-format change** against v0.5.0 (R3) and affects R23's domain-sharing collections.
-  2. **Keep `domain/name` in `dialog-corpus`; type lives in stored claim/attribute descriptors in `dialog-notation`/`dialog-query`** — avoids a v0.5.0 corpus format break, and compiler resolves from DB + refuses ambiguity; however, two peers writing different types under one `domain/name` still share one stored slot, so `Unlike` (or value-type filtering on read) must stay for R2.
-- **Recommendation:** **Option 2** for the realignment (keeps v0.5.0 corpus compatibility and R23 intact while delivering DB resolution and unambiguous compilation), unless you explicitly want a corpus v0.6 format break now.
-
-### OQ6. R40 vs R8: may a document define an un-namespaced macro like `query`?
-- **Case:** R8 (`tests/query_word.rs`) requires that a document may define a macro named `query` (un-namespaced). R40 (`journal.md:513–515`) suggested reserving un-namespaced macro words for core/built-ins, like `concept`/`claim`/`effect`, with library macros namespaced (`view/html`).
-- **Options:**
-  1. **Reserve un-namespaced macro words for core (enforce R40)** — update R8 / `tests/query_word.rs` to define a namespaced macro (e.g., `app/query`). Prevents user macros from colliding with future core forms.
-  2. **Allow un-namespaced document macros (keep R8)** — R40 applies to form-metadata keywords (`:name`), not macro words; `view/html` is namespaced by convention.
-- **Recommendation:** **Option 1 (reserve un-namespaced macro words for core)**, since it prevents future core additions from breaking user documents.
-
-### OQ7. What fact stores an effect's head signature (Q26), and does a retracted trigger make effects dormant (Q9)?
-- **Case:** Today `dialog.rule/on` indexes *every* premise attribute of an `induce` rule, not just the head trigger. Finding effects "by head signature and then narrow down by name metadata" (`journal.md:506–507`) needs a dedicated head fact. And revoking a trigger claim leaves existing effects on it.
-- **Options:**
-  - Trigger fact: **(a) `dialog.rule/trigger` (or `effect/on`) storing the resolved attribute identifier** (recommended: invariant under variable renaming), vs **(b) storing a quoted pattern** (sensitive to variable names).
-  - Revoked trigger: **(a) dormant** — effects stop firing, are reported, and wake if the claim is reasserted (recommended; matches your 2026-12-02 rule for concepts), vs **(b) cascade delete** (reaches into other authors' documents).
-- **Recommendation:** **(a) resolved attribute identifier** for the trigger fact, and **(a) dormant** for revoked triggers.
-
-### OQ8. Does premised top-level `assert`/`retract` stay once `effect` lands (Q1)?
-- **Case:** Once `(effect HEAD :name :app/x premise… (assert …) (retract …))` is in the prelude, `(assert HEAD premise…)` and `(retract HEAD premise…)` are a second way to write an inductive rule (while premise-less `(assert FACT)` writes once).
-- **Options:**
-  1. **Retire premised `assert`/`retract` once `effect` lands** — top-level `assert`/`retract` always write once (eliminating the dual meaning); every reactive rule is an `effect` (or core `induce`).
-  2. **Keep both** — no porting pressure for existing tests, but top-level `assert` keeps two meanings.
-- **Recommendation:** **Option 1 (retire premised `assert`/`retract`)** as part of the `effect` rollout, keeping core `induce` for low-level rules.
-
-### OQ9. Does an attribute imply cardinality? (`journal.md:690–698`)
-- **Case:** `:app.todo/tag` declared with `*` in one document and without `*` in another.
-- **Options:**
-  1. **No — cardinality stays on the claim/concept (`*`), not the attribute** (recommended: single-valuedness is an election among candidates; also allows read-only `*` inspection of candidates if adopted).
-  2. **Yes — cardinality is part of the attribute** (prevents two documents from disagreeing on cardinality for one attribute identifier, matching M1's `Relations::uncardinal`).
-- **Recommendation:** **Option 2** if claims are stored on the branch and shared across documents (preventing one document from writing `Replace` while another writes `Assert` on the same attribute), paired with a read-only candidate-inspection syntax if needed.
-
-### OQ10. Runaway effect cycles vs `design-principles.md` (R1)
-- **Case:** On 2026-12-13 (Q14) you chose `MAX_ROUNDS` (16) for oscillating/runaway effects instead of a check-time cycle refusal. A self-triggering effect accepted at check can then fail on a later commit when triggered, which breaks R1 (*"What is accepted runs"*).
-- **Options:**
-  1. **Keep `MAX_ROUNDS` and record it as an explicit exception to R1** (allows bounded stepping loops in one commit; peers are already protected by quarantine).
-  2. **Refuse static effect cycles at check time** (strictly keeps R1; forbids bounded multi-round loops in one commit).
-- **Recommendation:** **Option 1**, with an explicit note in `design-principles.md` or the notation spec that induction termination is bounded at `MAX_ROUNDS` (like general recursion), while peer-synced runaways are quarantined per R2.
+- **Effect revocation syntax (Q7):** exact written form for retracting an effect matched by trigger + `:name` (once retraction by pattern exists).
+- **Confirming coordinator readings:** `effect` `:name` holding a set ("adds", Q8), `void` permanently withdrawn (Q12), two displays using two relation names (R18), spread syntax `[:ul ... {?at ROW}]` / `[:ul ... #{ROW}]` (open decision 13), and whether a claim's attribute identifier may be inferred when omitted (Q27).
+- **Read-only `*` inspection** of all candidates of an unstarred claim (open decision 5 in `notation-requirements.md`).
+- **Macros as data (post-M1):** deterministic macro load/application order and macro-time resolution API (`notation-requirements.md:856–859`).
