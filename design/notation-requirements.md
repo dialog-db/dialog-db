@@ -209,8 +209,9 @@ contradicts we use usage to infer if it contradicts we raise it at compile time 
 
 Principle behind R41 (the maintainer, 2026-12-16): "if operation does conversion that will be lossy we want user
 to make that decision intentionally". Judge number typing by it. Milestone 1.2: `/` refuses an operand whose type does
-not fit its float exactly (`natural`, `integer`), with #1064's conversions. Open: whether a lossless widening
-(`natural8` into `natural`) needs no conversion; milestone 1 refuses it.
+not fit its float exactly (`natural`, `integer`), with #1064's conversions. Decided: a lossless widening
+(`natural8` into `natural`, `float32` into `float`) needs no conversion ("Allow lossless widening"); milestone 1
+refuses it, milestone 1.2 builds it.
 
 **R13.** Supplied formulas are written infix,
 `({:text ?s} syntax/read {:at ?n :tree ?t})`; the labelled spelling is
