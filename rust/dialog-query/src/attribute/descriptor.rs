@@ -725,7 +725,12 @@ impl AttributeDescriptor {
                 })?;
             Ok(Attribution {
                 the,
-                is: value.clone(),
+                is: match self.content_type() {
+                    Some(view @ Type::DecimalPlaces(_)) => {
+                        value.viewed_as(view).expect("validated decimal")
+                    }
+                    _ => value,
+                },
                 cardinality: self.cardinality,
                 layer: self.constant_layer(),
             })

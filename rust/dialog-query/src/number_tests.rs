@@ -1665,3 +1665,44 @@ fn human_notation_round_trips_numbers() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[dialog_common::test]
+async fn decimal_write_back_preserves_digits_only_the_wider_reader_sees() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let who = Entity::new()?;
+    let full = field_concept("cell/value", Some("decimal:"), None);
+    let cents = field_concept("cell/value", Some("decimal:2"), None);
+    let decimal = |text: &str| Value::Decimal(text.parse().unwrap());
+    let original = "4.369000000000000000000000000001";
+    assert!(typed_write(&cents, decimal(original)).is_err());
+    for (view, amount, observed, stored) in [
+        (&full, original, "4.36", original),
+        (&cents, "4.36", "4.36", original),
+        (&cents, "4.37", "4.37", "4.37"),
+    ] {
+        let mut statement = typed_write(view, decimal(amount))?;
+        statement.this = who.clone();
+        branch
+            .transaction()
+            .assert(statement)
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        assert_eq!(field_values(&source, &full).await?, vec![decimal(stored)]);
+        assert_eq!(
+            field_values(&source, &cents).await?,
+            vec![decimal(observed)]
+        );
+        assert_eq!(field_matches(&source, &cents, decimal(observed)).await?, 1);
+        assert_eq!(field_matches(&source, &cents, decimal("4.38")).await?, 0);
+        assert_eq!(
+            live_claims(&source, &the!("cell/value"), &who).await?.len(),
+            1
+        );
+    }
+    Ok(())
+}

@@ -565,8 +565,8 @@ fn it_writes_the_layout_the_documentation_draws() {
     );
     // A record's keys are symbols in the table, its entries their places.
     let record = Composite::record([(relation("geo/lat"), Value::Boolean(true))]).unwrap();
-    let mut expected = vec![TABLE, 2, 11, ValueDataType::Boolean as u8, 1];
-    expected.extend_from_slice(&[ValueDataType::Symbol as u8]);
+    let mut expected = vec![TABLE, 2, 11, ValueDataType::Boolean.byte(), 1];
+    expected.extend_from_slice(&[ValueDataType::Symbol.byte()]);
     expected.extend_from_slice(b"geo/lat\0");
     expected.extend_from_slice(&[MAP, 1, 3, 1, TOKEN_REF, 0]);
     assert_eq!(record.to_bytes().as_ref(), expected);
@@ -580,20 +580,20 @@ fn it_writes_the_layout_the_documentation_draws() {
         ),
     ])
     .unwrap();
-    let mut expected = vec![TABLE, 5, 27, ValueDataType::Entity as u8];
+    let mut expected = vec![TABLE, 5, 27, ValueDataType::Entity.byte()];
     expected.extend_from_slice(b"tuple:\0");
-    expected.extend_from_slice(&[ValueDataType::String as u8, b'a', 0]);
-    expected.extend_from_slice(&[ValueDataType::String as u8, b'b', 0]);
-    expected.extend_from_slice(&[ValueDataType::String as u8]);
+    expected.extend_from_slice(&[ValueDataType::String.byte(), b'a', 0]);
+    expected.extend_from_slice(&[ValueDataType::String.byte(), b'b', 0]);
+    expected.extend_from_slice(&[ValueDataType::String.byte()]);
     expected.extend_from_slice(b"items\0");
-    expected.extend_from_slice(&[ValueDataType::String as u8]);
+    expected.extend_from_slice(&[ValueDataType::String.byte()]);
     expected.extend_from_slice(b"type\0");
     expected.extend_from_slice(&[
         MAP,
         2,
         12,
         3,
-        ValueDataType::Composite as u8,
+        ValueDataType::Composite.byte(),
         LIST,
         2,
         4,
@@ -833,7 +833,7 @@ fn it_refuses_a_key_no_entry_uses() {
     let mut atoms = atoms;
     atoms.push(
         more.into_iter()
-            .find(|atom| atom.first() == Some(&(ValueDataType::Number as u8)))
+            .find(|atom| atom.first() == Some(&(ValueDataType::Number.byte())))
             .unwrap(),
     );
     atoms.sort();
@@ -879,7 +879,7 @@ fn it_reserves_the_atom_reference_byte() {
     assert!(
         ValueDataType::ALL
             .iter()
-            .all(|kind| *kind as u8 != ValueDataType::ATOM_REFERENCE)
+            .all(|kind| kind.byte() != ValueDataType::ATOM_REFERENCE)
     );
     let mut key = vec![crate::ENTITY_KEY_TAG];
     key.extend_from_slice(b"test:a\0test/v\0");
@@ -887,7 +887,7 @@ fn it_reserves_the_atom_reference_byte() {
     assert!(crate::split_record_components(&key).is_none());
     let mut fine = key.clone();
     let at = fine.len() - 2;
-    fine[at] = ValueDataType::String as u8;
+    fine[at] = ValueDataType::String.byte();
     assert!(
         crate::split_record_components(&fine).is_some(),
         "the same key of a type parses"
@@ -1001,7 +1001,7 @@ fn it_refuses_a_number_under_a_type_other_than_the_band() {
     // The natural 3 under `natural:`'s type byte and in its own encoding,
     // which a key outside the band holds: a composite holds every number in
     // the band, so it holds no atom of `natural:`.
-    let mut slot = vec![ValueDataType::UnsignedInt as u8];
+    let mut slot = vec![ValueDataType::UnsignedInt.byte()];
     crate::encode_key_value(&natural(3), 0, &mut slot);
     assert!(matches!(
         refused(&list_of(&slot)),
@@ -1009,7 +1009,7 @@ fn it_refuses_a_number_under_a_type_other_than_the_band() {
     ));
     // A number in the band's encoding with more bytes than it needs reads
     // as the number, and is not its encoding.
-    let mut slot = vec![ValueDataType::Number as u8];
+    let mut slot = vec![ValueDataType::Number.byte()];
     dialog_number::encode_f64(3.0, &mut slot);
     let canonical = Composite::list([natural(3)])
         .unwrap()
@@ -1029,7 +1029,7 @@ fn it_refuses_a_composite_in_the_table() {
 
 #[dialog_common::test]
 fn it_refuses_nan_in_bytes() {
-    let mut slot = vec![ValueDataType::Number as u8];
+    let mut slot = vec![ValueDataType::Number.byte()];
     dialog_number::encode_f64(f64::NAN, &mut slot);
     let mut bytes = vec![TABLE, 0, 0, LIST, 1, slot.len() as u8];
     bytes.extend(slot);
@@ -1440,7 +1440,7 @@ fn measure_reading_a_field_of_a_stored_syntax_tree() {
 /// reads past the end.
 #[dialog_common::test]
 fn it_refuses_a_boolean_atom_cut_short() {
-    let bytes = [TABLE, 1, 1, ValueDataType::Boolean as u8];
+    let bytes = [TABLE, 1, 1, ValueDataType::Boolean.byte()];
     assert!(Composite::split_atoms(&bytes).is_none());
     assert!(Composite::from_bytes(&bytes).is_err());
     let mut with_body = bytes.to_vec();
