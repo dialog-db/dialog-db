@@ -12,8 +12,7 @@ Every state below was true at 16:40 UTC on 2026-12-16. Fetch first:
 
 | branch | head | what |
 |---|---|---|
-| `feat/layered-todo-m1` | dc8cb1d96 | integration branch, PR #1025 into `feat/notation-integration` (#1022) |
-| `wip/m1-layer-fixes-3` | 43eab980c | layers slice, PR #1054 into `feat/layered-todo-m1` |
+| `feat/layered-todo-m1` | b52750a9a | integration branch, PR #1025 into `feat/notation-integration` (#1022); the layers slice merged here at 16:50 |
 | `wip/m1-legacy-fixes-3` | 7d32a1457 | legacy/numbers slice, fix round 5 in progress (uncommitted, see below) |
 | `feat/m1-legacy-removal` | aee5b96bf | where the legacy slice lands before the integration branch |
 | `wip/m1-safe-nesting` | 2441f0b33 | keyed read, review READY, waits for legacy |
@@ -23,14 +22,8 @@ Every state below was true at 16:40 UTC on 2026-12-16. Fetch first:
 
 ## Slice by slice
 
-1. **Layers, PR #1054.** Independent review READY (round 6). Round 7 (43eab980c) only fixes the Perf gate
-   regression: `Source` had grown larger than `View`, so each read allocated a new buffer, and the trigger
-   footprint cache compared whole revisions. The supervisor read the diff and found it changes no behaviour.
-   At 16:40 every check was green except `test:native:release`, still running. Squash-merge when it is
-   green, with the title `fix(repository)!: a pull follows its download, a layer stands at its newest claim,
-   a push carries everything or nothing (#1054)` and a body of at most three lines. Then unsubscribe. Do not
-   re-record baselines: the bot lists 68 scenarios that got faster, and re-recording them is the
-   maintainer's call.
+1. **Layers, PR #1054.** Merged into `feat/layered-todo-m1` at 16:50 as b52750a9a, every check green on its
+   final head 43eab980c. The other slices merge the new integration head before their own PRs.
 2. **Legacy/numbers, `wip/m1-legacy-fixes-3`.** Re-review 4 was NOT READY. Its probes are committed at
    7d32a1457 (`legacy4_review_probes.rs`, 5 of 11 failing). Round 5 runs as a local agent in
    `/home/user/wt-legacy` (build dir `/home/user/target-layers`). It is asked to decide a number's type in
