@@ -50,9 +50,10 @@ Every state below was true at 16:40 UTC on 2026-12-16. Fetch first:
    it lands after legacy: merge it into `feat/m1-legacy-removal`, then fix A-M1, A-M2, pa1, pa2 and pa7 there.
    The supervisor read the maintainer's "Accept and record" as allowing the Perf baseline of `rule-point` and
    `rule-recursive` to be re-recorded in that PR. Confirm with the maintainer before you do it.
-5. **Port B** (`feat/m1-port-b`), then **remove the older pipeline** (criterion 4a), then **criterion 15 /
-   R39**, then the **combined review** (criterion 16), a green final head, the PR body, and the demo the
-   maintainer runs. These are as in the 2026-12-14 README.
+5. **The close:** the combined review (criterion 16), a green final head, the PR body, and the demo the
+   maintainer runs. Port B, removing the older pipeline (4a to 4c), criteria 8, 9 and most of 15, and number
+   typing exact across types moved to **milestone 1.2** on 2026-12-16: see "Milestone 1.2" in
+   `design/notation-requirements.md`. Milestone 1 is now legacy, keyed read and port A, then the close.
 
 ## Rulings given on 2026-12-15 and 2026-12-16 (do not reopen)
 
@@ -76,7 +77,9 @@ Recorded in the maintainer's words in `../2026-12-14-cloud/legacy-number-ruling.
 
 ## Decisions waiting on the maintainer
 
-None at 16:40. Two readings of the supervisor's own wait for confirmation, so raise them when they matter:
+None at 17:00. Three readings of the supervisor's own wait for confirmation, so raise them when they matter:
+- the narrowed number typing for milestone 1 ("Milestone 1.2", item 1, in the requirements): a combination
+  the legacy slice does not make exact is refused at the check;
 - the keyed-read baseline re-record (slice 4);
 - the order after milestone 1, recorded in `design/updates/journal.md` (2026-12-16): realign the notation,
   then store definitions with source maps, then #1055, then macros as data.
