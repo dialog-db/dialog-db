@@ -1399,7 +1399,8 @@ fn left_unread(reports: &[String], tree: &TreeReference) -> bool {
 ///
 /// Either way, a sync that pulls nothing new leaves the claim, and a
 /// peer that takes `a`'s primary by reference
-/// ([`Download::MinimalRanges`]) still finds it.
+/// ([`Download::MinimalRanges`]) still finds it, and reads the layer as
+/// `a` does.
 ///
 /// Before the maintainer's ruling of 2026-12-16, `b`'s claim was passed
 /// over when it was the newest, and `a`'s writes landed beside it.
@@ -1469,6 +1470,12 @@ async fn unreadable_claim_kept<S: PeerSpace>(
         &claims_of(&replicas[0], operator).await?
     ));
     reported(&replicas[0].stack);
+    let read = replicas[0].read(operator).await;
+    if peer_elected {
+        assert!(unread_layer(&read, &nowhere()), "after the sync: {read:?}");
+    } else {
+        assert_eq!(read?, expected, "after the sync");
+    }
 
     // The peer that takes `a`'s primary by reference still holds the
     // claim.
@@ -1484,6 +1491,14 @@ async fn unreadable_claim_kept<S: PeerSpace>(
     assert!(holds_the_unreadable(
         &claims_of(&replicas[1], operator).await?
     ));
+    // `b` stands where `a` does: at the claim it cannot read when that
+    // is the newest, else at `a`'s, reading every note `a` wrote.
+    let read = replicas[1].read(operator).await;
+    if peer_elected {
+        assert!(unread_layer(&read, &nowhere()), "b reads: {read:?}");
+    } else {
+        assert_eq!(read?, expected, "b reads");
+    }
     Ok(())
 }
 

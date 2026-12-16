@@ -39,7 +39,7 @@ use crate::repository::source::{Caches, Live, View};
 use crate::rules::error::{Held, refuse_invalid_rules, set_aside_report};
 use crate::stack::durable::{
     Durables, Left, Local, Pinned, Pointed, Stood, Unread, cell, corrupt, elected, judge,
-    merge_claims, point,
+    merge_claims, point, read_failure,
 };
 use crate::stack::layout::{Layout, Written, declared_in};
 use crate::stack::registry::Registry;
@@ -54,8 +54,8 @@ use dialog_corpus::history::{CausalityCache, Context, ContextCache, RevisionReco
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::tree::WriteScope;
 use dialog_corpus::{
-    Change, Changes, Entity, Fact, Relation as CorpusRelation, Select, Selector, Statement,
-    Update as _, Value,
+    Change, Changes, DialogCorpusError, Entity, Fact, Relation as CorpusRelation, Select, Selector,
+    Statement, Update as _, Value,
 };
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import, Put};
@@ -867,6 +867,14 @@ impl TransactionCommit<&Branch> {
             )
         });
         let scheduled = self.stack.as_ref().map(|stack| stack.scheduled.clone());
+        // The layers the link writes into: a read that fails in one of
+        // them, a rule's read the write fires included, refuses the write.
+        let written: Vec<Entity> = self
+            .changes
+            .shares()
+            .iter()
+            .map(|(layer, _)| layer.clone())
+            .collect();
         let minted = Box::pin(mint_link(
             View::at(Live::Branch(branch), base.as_ref()),
             |profile, issuer| branch.commit_identity(profile, issuer),
@@ -886,18 +894,43 @@ impl TransactionCommit<&Branch> {
                 // A read the commit made of a durable layer's tree in a
                 // rule's body met a block that is on no store this
                 // replica reaches. The tree is held as one that does not
-                // read through, the stack reads the layers again without
-                // the claims naming it, and the commit is refused as one
+                // read through, and the stack reads the layers again
+                // without the claims naming it. When the tree is the one a
+                // layer stands at, its newest claim, the layer stands at
+                // it still, and the commit fails as a read of that layer
+                // fails, with `UnreadLayer` naming the layer, the tree and
+                // the block: run again, it meets the same layer. When the
+                // link writes into that layer, the read was one its write
+                // fired, and the write is refused as one into a layer
+                // standing at a tree that does not read, `LayerUnread`, as
+                // it is when run again (see `refuse_unread_layers`). When the
+                // tree is an older claim's, the commit is refused as one
                 // whose layers moved under it: run again, it reads the
-                // layer at the next claim that reads and lands. Nothing
-                // was written. A retraction that cannot read the tree it
-                // retracts from is not that: run again without the tree,
-                // it would take nothing out, so it fails as it is, every
-                // time, and the tree is not held as anything. Any other
-                // failure is the commit's own.
+                // layer without that claim and lands. Nothing was written.
+                // A write into a layer that met the block has already said
+                // so (`LayerUnread`, or `RetractionUnread` beside an older
+                // claim), and any other failure is the commit's own.
+                // A write that met a block of the tree the layer stands at
+                // held that tree as one that does not read through: the
+                // layer stands at it, reported, as when a rule's read met
+                // it below.
+                if let (Some((state, _)), CommitError::LayerUnread { tree, .. }) = (&pinned, &error)
+                    && state.faulted(tree).is_some()
+                {
+                    state
+                        .repin(base.as_ref().map(|head| &head.tree), erased(env))
+                        .await?;
+                    if let Some(scheduled) = &scheduled {
+                        scheduled.store(true, Ordering::Release);
+                    }
+                    return Err(error);
+                }
                 let blamed = match &pinned {
                     Some((state, read))
-                        if !matches!(error, CommitError::RetractionUnread { .. }) =>
+                        if !matches!(
+                            error,
+                            CommitError::RetractionUnread { .. } | CommitError::LayerUnread { .. }
+                        ) =>
                     {
                         state.blame(read, &error, erased(env)).await
                     }
@@ -906,18 +939,35 @@ impl TransactionCommit<&Branch> {
                 if let Some((state, _)) = &pinned
                     && let Some(tree) = &blamed
                 {
-                    state.fault(
-                        tree,
-                        Unread {
-                            reason: error.to_string(),
-                            later: true,
-                        },
-                    );
-                    state
+                    let why = Unread {
+                        reason: read_failure(&error),
+                        later: true,
+                    };
+                    state.fault(tree, why.clone());
+                    let repinned = state
                         .repin(base.as_ref().map(|head| &head.tree), erased(env))
                         .await?;
                     if let Some(scheduled) = scheduled {
                         scheduled.store(true, Ordering::Release);
+                    }
+                    let standing = repinned.blocked.iter().position(|blocked| {
+                        blocked
+                            .as_ref()
+                            .is_some_and(|(claim, _)| claim.tree == *tree)
+                    });
+                    if let Some(layer) = standing.and_then(|index| state.layers().get(index)) {
+                        if written.contains(layer) {
+                            return Err(CommitError::LayerUnread {
+                                layer: layer.clone(),
+                                tree: tree.clone(),
+                                reason: why.reason,
+                            });
+                        }
+                        return Err(CommitError::Fact(DialogCorpusError::UnreadLayer {
+                            layer: layer.clone(),
+                            tree: tree.to_string(),
+                            reason: why.reason,
+                        }));
                     }
                     return Err(PublishError::VersionMismatch {
                         expected: base_version,
@@ -1281,6 +1331,42 @@ fn route_shares(
     Ok((routed, primary))
 }
 
+/// Refuse a write into a durable layer standing at a tree found not to
+/// read through ([`DurableLayer::blocked`], [`Durables::faulted`]) with
+/// [`CommitError::LayerUnread`], naming the layer, the tree and what did
+/// not read, before anything reads the layer: a rule the write fires,
+/// reading the layer, would fail first, and the write would be refused as
+/// a read is, though its run that found the tree not to read was refused
+/// as a write. The tree stays held so until the next sync, and the write
+/// would be refused at its mint all the same. A layer standing at a claim
+/// that could not be read now (its tree not fetched while offline) is
+/// left to the mint, which reads the claim again and merges it when it
+/// reads; and a layer a sync's merge repoints is the merge's to write.
+fn refuse_unread_layers(
+    shares: &[(Entity, Changes)],
+    stack: &StackContext,
+) -> Result<(), CommitError> {
+    for (layer, _) in shares {
+        if writes_pointer(&stack.pointers, layer) {
+            continue;
+        }
+        if let Some((claim, why)) = stack
+            .durables
+            .iter()
+            .find(|durable| durable.layer == *layer)
+            .and_then(|durable| durable.blocked.as_ref())
+            .filter(|(claim, _)| stack.state.faulted(&claim.tree).is_some())
+        {
+            return Err(CommitError::LayerUnread {
+                layer: layer.clone(),
+                tree: claim.tree.clone(),
+                reason: why.reason.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// The refusal of `share`, a write named for `layer`, which the writes
 /// cannot land in: [`CommitError::UnboundLayer`], naming the first
 /// attribute it writes.
@@ -1446,6 +1532,9 @@ where
     }
     let shares = routed;
     let (shares, primary) = route_shares(shares, &held, through_stack)?;
+    if let Some(stack) = &stack {
+        refuse_unread_layers(&shares, stack)?;
+    }
     changes.apply(primary);
     // Only a link retracting something into a layer has a retraction
     // to check; every other commit goes on as it did, building no view
@@ -1896,15 +1985,14 @@ where
 /// storage failed to answer, or answered with bytes that are not the
 /// block, fails.
 ///
-/// A share that retracts is never made again beside a tree: one that
-/// cannot read through the tree it builds on fails with
-/// [`CommitError::RetractionUnread`], and the tree is not held as one
-/// that does not read through, so every run of the commit meets the
-/// same read and fails the same way. A tree built beside another holds
-/// no retraction of what that one holds. For the same reason a
-/// retraction of a fact the tree it builds on does not hold, minted
-/// beside a claim it cannot read through, fails when that claim may
-/// hold the fact ([`retracts_beside`]).
+/// A share that retracts is no different: one that cannot read through
+/// the tree it builds on holds that tree as one that does not read
+/// through, and made again is refused with [`CommitError::LayerUnread`],
+/// as an assertion is, whatever ran before it. A retraction of a fact
+/// the tree it builds on does not hold, minted beside an older claim it
+/// cannot read through, fails with [`CommitError::RetractionUnread`]
+/// when that claim may hold the fact ([`retracts_beside`]): a tree built
+/// beside another holds no retraction of what that one holds.
 #[allow(clippy::too_many_arguments)]
 async fn mint_durable<Env>(
     state: &Durables,
@@ -2078,7 +2166,7 @@ where
             };
             // A failure naming a block, and not one of bytes this replica
             // holds that do not verify, is a read of the tree.
-            let reason = error.to_string();
+            let reason = read_failure(&error);
             let unheld = !corrupt(&error) && reason.contains("blake3#");
             let judged = match judge(error, locally).await? {
                 Ok(()) if *answered && unheld => Err(Unread {
@@ -2088,18 +2176,10 @@ where
                 judged => judged,
             };
             return match judged {
-                // A retraction takes a fact out of the tree the write
-                // builds on, and a tree built beside that one holds no
-                // retraction of it: landed there, the retraction would
-                // be dropped and the fact back at the next merge. The
-                // commit fails, and the tree is held as nothing, so a
-                // commit run again meets the same read and fails alike
-                // until the block reads.
-                Err(why) if retracts => Err(CommitError::RetractionUnread {
-                    layer: layer.clone(),
-                    tree: base.tree.clone(),
-                    reason: why.reason,
-                }),
+                // An assertion and a retraction alike: the tree is held
+                // as one that does not read through, and the write is
+                // made again, which finds the layer's newest claim among
+                // the claims naming it and is refused with `LayerUnread`.
                 Err(why) => {
                     // The tree the write builds on, and every claim it
                     // was merged from: which of them holds the block

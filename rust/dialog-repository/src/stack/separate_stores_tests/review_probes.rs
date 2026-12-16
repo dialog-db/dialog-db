@@ -46,7 +46,8 @@ async fn claims_with_holes<S: PeerSpace>(replica: &Apart<S>) -> Result<Vec<Strin
 }
 
 /// M1 neighbour: a retraction in a batch, after a link that writes into
-/// the primary, fails with `RetractionUnread`. A link that writes into
+/// the primary, is refused (`LayerUnread`, or `UnboundLayer` until a
+/// later link can write a durable layer). A link that writes into
 /// the layer meets the block, and the layer's newest claim does not
 /// read: it is refused with `LayerUnread`, naming the layer, the tree
 /// and the block, on every run, so no link retracts after it. Nothing is
@@ -55,7 +56,7 @@ async fn claims_with_holes<S: PeerSpace>(replica: &Apart<S>) -> Result<Vec<Strin
 /// Before the maintainer's ruling of 2026-12-16, the link into the layer
 /// landed beside the claim, which was passed over, and the link after it
 /// that retracts failed with `RetractionUnread`.
-async fn batch_retraction<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
+async fn batch_link_refusals<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
     let (mut a, _, failing, mut expected, branch, stack) = own_tree_beyond(replicas).await?;
     let own = stack.pointed(&notes()).expect("a points the layer").tree;
     let target = expected[MANY / 2].clone();
@@ -77,10 +78,10 @@ async fn batch_retraction<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
     // A later link of a batch cannot write a durable layer at all yet
     // (`UnboundLayer`, dialog-db/dialog-db#1039): until it can, what
     // must hold is that the retraction never lands and is never the
-    // retry signal. Narrow both asserts to `RetractionUnread` with #1039.
+    // retry signal. Narrow both asserts to `LayerUnread` with #1039: the
+    // retraction meets the tree the layer stands at, its newest claim.
     assert!(
-        retraction_unread(&second, &own)
-            || matches!(&second, Err(CommitError::UnboundLayer { .. })),
+        layer_unread(&second, &own) || matches!(&second, Err(CommitError::UnboundLayer { .. })),
         "link two: {}",
         shown(&second)
     );
@@ -117,7 +118,7 @@ async fn batch_retraction<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
 async fn it_refuses_a_retraction_in_a_batch() -> Result<()> {
     let seed = Seed::new(4101);
     let _entropy = seed.entropy();
-    batch_retraction(apart(&seed, volatile_peers(&seed, 2).await).await?).await
+    batch_link_refusals(apart(&seed, volatile_peers(&seed, 2).await).await?).await
 }
 
 #[dialog_common::test]
@@ -125,23 +126,25 @@ async fn it_refuses_a_retraction_in_a_batch_on_the_filesystem() -> Result<()> {
     let seed = Seed::new(4102);
     let _entropy = seed.entropy();
     let root = tempfile::tempdir()?;
-    batch_retraction(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?).await
+    batch_link_refusals(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?).await
 }
 
 /// M1 neighbour: a commit that fires a rule whose body reads a range of
-/// the layer's tree that does not read through (the path that is still
-/// refused with `VersionMismatch` and run again) and, in the same
-/// commit, retracts a note of that tree. Through an `Invocation`, which
-/// runs it again by itself, and through a `StackTransaction` run as a
-/// caller runs one refused as stale: no run lands. Once the commit has
-/// met the block, the layer stands at a claim that does not read, its
-/// newest, so the run after it is refused as one whose rule reads that
-/// layer, with `UnreadLayer` naming the layer, the tree and the block.
-/// Once the blocks read, the note is there.
+/// the layer's tree that does not read through and, in the same commit,
+/// retracts a note of that tree. Through an `Invocation`, and through a
+/// `StackTransaction` run as a caller runs one refused as stale: no run
+/// lands. The tree is the layer's newest claim, so every run, the first
+/// included, is refused as a write into that layer, with `LayerUnread`
+/// naming the layer, the tree and the block, whether the rule's read or
+/// the retraction meets the block first. Once the blocks read, the note
+/// is there.
 ///
-/// Before the maintainer's ruling of 2026-12-16, the claim was passed
-/// over, the rule read the layer as empty, and the run after it failed
-/// with `RetractionUnread`.
+/// Before the layers re-review of round 5, the first run was refused as
+/// one whose layers moved under it (`VersionMismatch`), and the runs
+/// after it as a read, `Fact(UnreadLayer)`. Before the
+/// maintainer's ruling of 2026-12-16, the claim was passed over, the
+/// rule read the layer as empty, and the run after it failed with
+/// `RetractionUnread`.
 async fn rule_and_retraction<S: PeerSpace>(
     replicas: Vec<Apart<S>>,
     invocation: bool,
@@ -193,18 +196,13 @@ async fn rule_and_retraction<S: PeerSpace>(
     let target = written[MANY / 3].clone();
     let mut changes = pings.clone();
     changes.merge(noted(&target, false));
-    // A commit refused as one whose rule reads the layer, standing at a
-    // claim that does not read: the error names the layer, the tree and
-    // a block of it that no store holds.
+    // A commit refused as one writing into the layer, standing at a claim
+    // that does not read: the error names the layer, the tree and a block
+    // of it that no store holds.
     let unread = |outcome: &Result<(), CommitError>| {
-        beyond.iter().any(|block| {
-            let block = block.as_bytes().to_base58();
-            matches!(
-                outcome,
-                Err(CommitError::Fact(DialogCorpusError::UnreadLayer { layer, tree, reason }))
-                    if *layer == notes() && *tree == own.tree.to_string() && reason.contains(&block)
-            )
-        })
+        beyond
+            .iter()
+            .any(|block| unwritable_layer_at(outcome, &own.tree, block.as_bytes()))
     };
     let mut outcomes = Vec::new();
     if invocation {
@@ -222,19 +220,7 @@ async fn rule_and_retraction<S: PeerSpace>(
                 .await
                 .map(|_| ());
             outcomes.push(format!("{run}: {}", shown(&outcome)));
-            if run == "first" {
-                // The first run meets the block, and is refused as one
-                // whose layers moved under it.
-                assert!(
-                    matches!(
-                        &outcome,
-                        Err(CommitError::Publish(PublishError::VersionMismatch { .. }))
-                    ),
-                    "{outcomes:?}"
-                );
-            } else {
-                assert!(unread(&outcome), "{outcomes:?}");
-            }
+            assert!(unread(&outcome), "{outcomes:?}");
         }
     }
     branch.refresh(&failing).await?;

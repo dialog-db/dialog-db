@@ -432,7 +432,7 @@ pub(crate) async fn judge<T>(
     let damaged = corrupt(&error);
     if unreadable_claim(&error) && !damaged {
         return Ok(Err(Unread {
-            reason: error.to_string(),
+            reason: read_failure(&error),
             later: false,
         }));
     }
@@ -441,11 +441,26 @@ pub(crate) async fn judge<T>(
         Err(held) if corrupt(&held) => Err(held),
         Err(held) if unreadable_claim(&held) => Ok(Err(Unread {
             reason: format!(
-                "it is not held in the local archive and could not be fetched now: {error}"
+                "it is not held in the local archive and could not be fetched now: {}",
+                read_failure(&error)
             ),
             later: true,
         })),
         Err(_) => Err(error),
+    }
+}
+
+/// What `error`, met reading a tree, says of the read: the failure of the
+/// tree or of the content it holds, without the wording of the commit or
+/// the dispatch the read was made for. It is the reason a claim is held
+/// as unread ([`Unread`]), which a read of the layer reports as well as a
+/// write into it.
+pub(crate) fn read_failure(error: &CommitError) -> String {
+    match error {
+        CommitError::Fact(error) => error.to_string(),
+        CommitError::Tree(error) => error.to_string(),
+        CommitError::Induction(reason) => reason.clone(),
+        error => error.to_string(),
     }
 }
 

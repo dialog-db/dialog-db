@@ -1976,16 +1976,19 @@ async fn it_fails_on_a_block_it_holds_that_does_not_verify_and_refuses_one_it_do
 /// no remote holds one, the stack opens: the claim is the newest, and
 /// the layer stands at it and is reported. A read of the layer fails
 /// with `UnreadLayer`, naming the layer, the tree and a block under its
-/// root, and a write into the layer is refused with `LayerUnread`,
+/// root, in a reason that says what the read met and names no commit,
+/// and a write into the layer is refused with `LayerUnread`,
 /// writing nothing. Once the blocks read again, `a` reads every note,
 /// with one claim and nothing reported.
 ///
-/// Before the maintainer's ruling of 2026-12-16, the claim was passed
-/// over and a write into the layer landed beside it. Before that, the
-/// layer was set aside, read as nothing and refused every write with
-/// `UnboundLayer`; and where the root read and a block under it was
-/// absent, the layer read and a write into it failed with "Tree
-/// operation failed: ... Block not found in storage".
+/// Before the layers re-review of round 5, the read's reason began
+/// "Fact decode failed during commit". Before the maintainer's ruling of
+/// 2026-12-16, the claim was passed over and a write into the layer
+/// landed beside it. Before that, the layer was set aside, read as
+/// nothing and refused every write with `UnboundLayer`; and where the
+/// root read and a block under it was absent, the layer read and a write
+/// into it failed with "Tree operation failed: ... Block not found in
+/// storage".
 async fn own_sole_claim<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
     let (mut a, b) = pair(replicas);
     let (notes_of_a, expected) = many("a");
@@ -2056,6 +2059,15 @@ async fn own_sole_claim<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
             .iter()
             .any(|block| unread_layer_at(&read, &own.tree, block.as_bytes())),
         "{read:?}"
+    );
+    assert!(
+        matches!(
+            read.as_ref()
+                .map_err(|error| error.downcast_ref::<dialog_query::EvaluationError>()),
+            Err(Some(dialog_query::EvaluationError::UnreadLayer { reason, .. }))
+                if !reason.to_lowercase().contains("commit")
+        ),
+        "the reason speaks of the read: {read:?}"
     );
     let written = stack
         .transaction()
@@ -2229,17 +2241,19 @@ fn ping(id: &str) -> Changes {
 /// reads nowhere on its own account, where a block is on no store. The
 /// tree reads wherever the stack reads it, so the stack opens with
 /// nothing reported and a commit firing no rule lands. A commit firing
-/// the rule meets the block: it is refused as one whose layers moved
-/// under it (`VersionMismatch`) and writes nothing, and the claim naming
-/// the tree, the layer's newest and only one, is reported: the layer
-/// stands at it. The same commit run again is refused with
-/// `UnreadLayer`, naming the layer, the tree and the block, and writes
-/// nothing. Through an invocation, which runs again by itself, the
-/// commit is refused alike, writing nothing.
+/// the rule meets the block: it is refused with `UnreadLayer`, naming
+/// the layer, the tree and the block, on its first run, and writes
+/// nothing, and the claim naming the tree, the layer's newest and only
+/// one, is reported: the layer stands at it. The same commit run again
+/// is refused alike, and so is one through an invocation, writing
+/// nothing.
 ///
-/// Before the maintainer's ruling of 2026-12-16, the claim was passed
-/// over, and the commit run again, or through an invocation, landed
-/// reading nothing of the layer. Before that, the commit failed with
+/// Before the layers re-review of round 5, the first run was refused as
+/// one whose layers moved under it (`VersionMismatch`), and only the run
+/// after it with `UnreadLayer`, though no run could land. Before the
+/// maintainer's ruling of 2026-12-16, the claim was passed over, and the
+/// commit run again, or through an invocation, landed reading nothing
+/// of the layer. Before that, the commit failed with
 /// "Commit-time induction failed: ... Block not found in storage"
 /// however often it was run.
 async fn rule_body_reads<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
@@ -2320,31 +2334,6 @@ async fn rule_body_reads<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
         .await?;
     branch.refresh(&failing).await?;
     let head = branch.revision();
-    let refused = stack
-        .transaction()
-        .assert(pings.clone())
-        .commit()
-        .publish()
-        .perform(&failing)
-        .await;
-    assert!(
-        matches!(
-            &refused,
-            Err(CommitError::Publish(PublishError::VersionMismatch { .. }))
-        ),
-        "{:?}",
-        refused
-            .as_ref()
-            .map(|_| "landed")
-            .map_err(|error| format!("{error:?}"))
-    );
-    branch.refresh(&failing).await?;
-    assert_eq!(branch.revision(), head, "the refused commit wrote nothing");
-    assert!(
-        stands_unread(&reports(&stack), &own.tree),
-        "{:?}",
-        reports(&stack)
-    );
     let unread = |refused: &Result<(), CommitError>| {
         beyond.iter().any(|block| {
             let block = block.as_bytes().to_base58();
@@ -2355,6 +2344,22 @@ async fn rule_body_reads<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
             )
         })
     };
+    let refused = stack
+        .transaction()
+        .assert(pings.clone())
+        .commit()
+        .publish()
+        .perform(&failing)
+        .await
+        .map(|_| ());
+    assert!(unread(&refused), "the first run: {refused:?}");
+    branch.refresh(&failing).await?;
+    assert_eq!(branch.revision(), head, "the refused commit wrote nothing");
+    assert!(
+        stands_unread(&reports(&stack), &own.tree),
+        "{:?}",
+        reports(&stack)
+    );
     let refused = stack
         .transaction()
         .assert(pings.clone())
@@ -2410,21 +2415,23 @@ async fn it_refuses_a_commit_whose_rule_cannot_read_through_a_claims_tree_on_the
 }
 
 /// A retraction from a layer's tree that does not read through where
-/// the retraction reads it: a block of the replica's own claim is on no
-/// store, under a range the stack reads nowhere on its own account, so
-/// the stack opens with nothing reported. A tree built beside that one
-/// holds no retraction of what it holds, so the retraction does not land
-/// beside the claim as an assertion does: it fails with
-/// `RetractionUnread`, naming the tree, writes nothing, and holds the
-/// tree as nothing, so nothing is reported and the same retraction run
-/// again fails alike. An assertion into the layer then meets the block
-/// too: the layer's newest claim does not read, so the assertion is
-/// refused with `LayerUnread`, naming the layer, the tree and the block,
-/// and writes nothing. Once the blocks read again, the note is still
-/// there, at one claim, and nothing is reported.
+/// the retraction reads it: a block of the replica's own claim, the
+/// layer's newest, is on no store, under a range the stack reads nowhere
+/// on its own account, so the stack opens with nothing reported. The
+/// retraction meets the block and is refused as any write into a layer
+/// standing at a tree that does not read: with `LayerUnread`, naming the
+/// layer, the tree and the block, on its first run and every run after
+/// it, writing nothing. The tree is held as one that does not read
+/// through, so the layer stands at it and it is reported. An assertion
+/// into the layer is then refused alike. Once the blocks read again, the
+/// note is still there, at one claim, and nothing is reported.
 ///
-/// Before the maintainer's ruling of 2026-12-16, the assertion landed
-/// beside the claim, which was passed over.
+/// Before the layers re-review of round 5, the retraction failed with
+/// `RetractionUnread` and held the tree as nothing, so an assertion run
+/// first was refused with `LayerUnread` and a retraction run first with
+/// `RetractionUnread`: one cause, two errors, by order. Before the
+/// maintainer's ruling of 2026-12-16, the assertion landed beside the
+/// claim, which was passed over.
 ///
 /// Landed beside the claim, the retraction was dropped without a word
 /// and the note was back at the next merge; refused as a commit whose
@@ -2489,17 +2496,12 @@ async fn retraction_through<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()>
             .publish()
             .perform(&failing)
             .await;
+        let refused = refused.map(|_| ());
         assert!(
-            matches!(
-                &refused,
-                Err(CommitError::RetractionUnread { layer, tree, reason })
-                    if *layer == notes() && *tree == own.tree && reason.contains("blake3#")
-            ),
-            "{run}: {:?}",
-            refused
-                .as_ref()
-                .map(|_| "landed")
-                .map_err(|error| format!("{error:?}"))
+            beyond
+                .iter()
+                .any(|block| unwritable_layer_at(&refused, &own.tree, block.as_bytes())),
+            "{run}: {refused:?}"
         );
         branch.refresh(&failing).await?;
         assert_eq!(
@@ -2507,10 +2509,10 @@ async fn retraction_through<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()>
             head,
             "{run}: the refused retraction wrote nothing"
         );
-        assert_eq!(
-            reports(&stack),
-            Vec::<String>::new(),
-            "{run}: the tree is held as nothing"
+        assert!(
+            stands_unread(&reports(&stack), &own.tree),
+            "{run}: the layer stands at the tree: {:?}",
+            reports(&stack)
         );
     }
     let written = stack
@@ -2557,6 +2559,212 @@ async fn it_refuses_a_retraction_from_a_tree_it_cannot_read_through_on_the_files
     let _entropy = seed.entropy();
     let root = tempfile::tempdir()?;
     retraction_through(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?).await
+}
+
+/// One block of a replica's own claim, the layer's newest, is on no
+/// store: an interior block under the root, which the stack reads
+/// nowhere on its own account, so it opens with nothing reported, and
+/// which an assertion into the layer, a retraction from it and a rule
+/// reading it all read. Each is refused with its own error, naming the
+/// layer, the tree and the block, whatever order they run in, on the
+/// first run of each and the run after it: the assertion and the
+/// retraction with `LayerUnread`, the commit whose rule reads the layer,
+/// writing nothing into it, with `Fact(UnreadLayer)`. None writes
+/// anything, and after the first the layer stands at the tree and is
+/// reported. The assertion and the retraction write the attribute the
+/// rule reads, so each fires the rule, whose read meets the block before
+/// the write does: the write is refused as a write all the same.
+///
+/// Before the layers re-review of round 5, one cause had up to four
+/// outcomes, by what ran before: a write gave `LayerUnread`, or
+/// `VersionMismatch` on its first run when it fired the rule; a rule read gave `VersionMismatch` on its
+/// first run and `Fact(UnreadLayer)` after it; a retraction gave
+/// `RetractionUnread`, which did not hold the tree as unread, so what
+/// ran after it saw nothing.
+async fn one_cause<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
+    #[derive(Debug, Clone, Copy)]
+    enum Write {
+        Assertion,
+        Retraction,
+        RuleRead,
+    }
+    use Write::{Assertion, Retraction, RuleRead};
+
+    let (a, _) = pair(replicas);
+    let (notes_of_a, written) = many("a");
+    a.commit(notes_of_a).await?;
+    let mut rule = Changes::new();
+    seen_note()?.assert(&mut rule);
+    arrive(a.stack.primary(), &a.operator, rule).await?;
+    a.stack.repoint(&a.operator).await?;
+    a.sync(Download::QueriedRanges).await?;
+    let own = a.stack.pointed(&notes()).expect("a points the layer");
+    let root = Blake3Hash::from(*own.tree.hash());
+    let reports = |stack: &Stack| -> Vec<String> {
+        stack
+            .set_aside()
+            .into_iter()
+            .filter(|aside| aside.layer == notes())
+            .map(|aside| aside.reason)
+            .collect()
+    };
+
+    let recording = Failing::new(a.operator.clone());
+    let branch = a
+        .repository
+        .branch("main")
+        .open()
+        .perform(&recording)
+        .await?;
+    let stack = branch.stack().perform(&recording).await?;
+    stack
+        .transaction()
+        .assert(tagged("plain"))
+        .commit()
+        .publish()
+        .perform(&recording)
+        .await?;
+    let own_reads = recording.asked();
+    let beyond: Vec<Blake3Hash> =
+        reachable_blocks(&a.operator, a.stack.primary().of(), once(root.clone()))
+            .await?
+            .into_iter()
+            .filter(|block| *block != root && !own_reads.contains(block))
+            .collect();
+
+    // The three touch one document's note.
+    let document = &written[MANY / 2];
+    let changes = |write: Write| match write {
+        Assertion => {
+            let mut changes = Changes::new();
+            AttributeStatement {
+                the: QueryRelation::from("doc/note".parse::<Relation>().unwrap()),
+                of: format!("doc:{document}").parse().unwrap(),
+                is: Value::String(format!("again {document}")),
+                cardinality: Some(Cardinality::Many),
+            }
+            .at(notes())
+            .assert(&mut changes);
+            changes
+        }
+        Retraction => noted(document, false),
+        RuleRead => ping(document),
+    };
+    let run = |stack: Stack, failing: Failing<Peer<S, Session>>, write: Write| async move {
+        stack
+            .transaction()
+            .assert(changes(write))
+            .commit()
+            .publish()
+            .perform(&failing)
+            .await
+            .map(|_| ())
+    };
+    let open = |faulted: Vec<Blake3Hash>| {
+        let a = &a;
+        async move {
+            let failing = Failing::new(a.operator.clone());
+            for block in faulted {
+                failing.fault(block, Fault::Absent);
+            }
+            let branch = a.repository.branch("main").open().perform(&failing).await?;
+            let stack = branch.stack().perform(&failing).await?;
+            anyhow::Ok((failing, branch, stack))
+        }
+    };
+
+    // The block: the first of the tree's blocks the stack does not read
+    // on its own account that each of the three meets, the same for all.
+    let mut met = Vec::new();
+    for write in [Assertion, Retraction, RuleRead] {
+        let (failing, _, stack) = open(beyond.clone()).await?;
+        let refused = run(stack, failing, write).await;
+        let named: Vec<&Blake3Hash> = beyond
+            .iter()
+            .filter(|block| shown(&refused).contains(&block.as_bytes().to_base58()))
+            .collect();
+        assert!(named.len() == 1, "{write:?} names one block: {refused:?}");
+        met.push(named[0].clone());
+    }
+    assert!(
+        met.iter().all(|block| *block == met[0]),
+        "the three meet one block first: {met:?}"
+    );
+    let block = met[0].clone();
+
+    let refused_as = |write: Write, outcome: &Result<(), CommitError>| match write {
+        Assertion | Retraction => unwritable_layer_at(outcome, &own.tree, block.as_bytes()),
+        RuleRead => {
+            let block = block.as_bytes().to_base58();
+            matches!(
+                outcome,
+                Err(CommitError::Fact(DialogCorpusError::UnreadLayer { layer, tree, reason }))
+                    if *layer == notes() && *tree == own.tree.to_string() && reason.contains(&block)
+            )
+        }
+    };
+    let variant = |outcome: &Result<(), CommitError>| match outcome {
+        Ok(()) => "landed".to_string(),
+        Err(CommitError::LayerUnread { .. }) => "LayerUnread".to_string(),
+        Err(CommitError::RetractionUnread { .. }) => "RetractionUnread".to_string(),
+        Err(CommitError::Fact(DialogCorpusError::UnreadLayer { .. })) => {
+            "Fact(UnreadLayer)".to_string()
+        }
+        Err(error) => format!("{error:?}"),
+    };
+    let mut wrong = Vec::new();
+    for order in [
+        [Assertion, Retraction, RuleRead],
+        [Assertion, RuleRead, Retraction],
+        [Retraction, Assertion, RuleRead],
+        [Retraction, RuleRead, Assertion],
+        [RuleRead, Assertion, Retraction],
+        [RuleRead, Retraction, Assertion],
+    ] {
+        let (failing, branch, stack) = open(vec![block.clone()]).await?;
+        assert_eq!(reports(&stack), Vec::<String>::new(), "{order:?}: opens");
+        let head = branch.revision();
+        for write in order {
+            for attempt in ["first", "second"] {
+                let refused = run(stack.clone(), failing.clone(), write).await;
+                if !refused_as(write, &refused) {
+                    wrong.push(format!(
+                        "{order:?}, {write:?}, {attempt} run: {}",
+                        variant(&refused)
+                    ));
+                }
+                branch.refresh(&failing).await?;
+                assert_eq!(
+                    branch.revision(),
+                    head,
+                    "{order:?}, {write:?}, {attempt} run: nothing written"
+                );
+                assert!(
+                    stands_unread(&reports(&stack), &own.tree),
+                    "{order:?}, {write:?}, {attempt} run: {:?}",
+                    reports(&stack)
+                );
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_refuses_each_write_through_one_missing_block_alike_in_any_order() -> Result<()> {
+    let seed = Seed::new(4171);
+    let _entropy = seed.entropy();
+    one_cause(apart(&seed, volatile_peers(&seed, 2).await).await?).await
+}
+
+#[dialog_common::test]
+async fn it_refuses_each_write_through_one_missing_block_alike_in_any_order_on_the_filesystem()
+-> Result<()> {
+    let seed = Seed::new(4172);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    one_cause(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?).await
 }
 
 /// [`quiesce`], for replicas of which one published a head without the
@@ -2668,11 +2876,12 @@ fn unread(error: &anyhow::Error) -> bool {
 /// then pulled a primary whose claims it fetched nothing of; or as it
 /// is, holding of its layer's tree what it happened to read. The last
 /// may not read a range of its own layer until it is back: its reads
-/// may fail, and its writes land, beside its own claim where the tree
-/// that names does not read through. A retraction does not land beside:
-/// one that has to read a block it does not hold fails with
-/// `RetractionUnread`, writing nothing, and the note stays. Having
-/// pulled its primary and not
+/// may fail, and a write that meets a block it does not hold, an
+/// assertion or a retraction, is refused with `LayerUnread`, writing
+/// nothing, and the layer stands at a claim it cannot read until it
+/// syncs. A retraction beside an older claim it cannot read through
+/// fails with `RetractionUnread`, writing nothing, and the note stays.
+/// Having pulled its primary and not
 /// fetched the whole of that tree, it may not hold what a commit reads
 /// of the primary itself: such a commit fails, naming the block, and
 /// writes nothing.
@@ -2786,11 +2995,13 @@ async fn wide_apart<S: PeerSpace>(
                     .perform(&replicas[at].operator)
                     .await;
                 match retracting {
-                    // A retraction that has to read a block of its
-                    // layer's tree the replica does not hold, offline
-                    // holding of it only what it read, fails, naming the
-                    // block, and writes nothing: the note is not
-                    // retracted.
+                    // A retraction beside an older claim that has to
+                    // read a block of that claim's tree the replica does
+                    // not hold, offline holding of it only what it read,
+                    // fails, naming the block, and writes nothing: the
+                    // note is not retracted. One that meets the tree the
+                    // layer stands at is refused with `LayerUnread`
+                    // ([`landed`]).
                     Err(CommitError::RetractionUnread { .. }) if partial[at] => {
                         steps.push(format!("{name}: (refused, the tree does not read)"));
                         if replicas[at].stack.primary().revision() != head {
@@ -3160,12 +3371,14 @@ fn refused_naming_the_block<T>(outcome: &Result<T, CommitError>) -> bool {
     )
 }
 
-/// Whether `outcome` is the refusal of a retraction from `tree` in the
-/// layer, `RetractionUnread`, naming the block that does not read.
-fn retraction_unread<T>(outcome: &Result<T, CommitError>, tree: &TreeReference) -> bool {
+/// Whether `outcome` is the refusal of a write into the layer standing
+/// at `tree`, which does not read through: `LayerUnread`, naming the
+/// layer, the tree and the block that does not read. An assertion and a
+/// retraction are refused alike.
+fn layer_unread<T>(outcome: &Result<T, CommitError>, tree: &TreeReference) -> bool {
     matches!(
         outcome,
-        Err(CommitError::RetractionUnread { layer, tree: unread, reason })
+        Err(CommitError::LayerUnread { layer, tree: unread, reason })
             if *layer == notes() && unread == tree && reason.contains("blake3#")
     )
 }
@@ -3203,11 +3416,7 @@ async fn retraction_rerun<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
             .perform(&failing)
             .await;
         branch.refresh(&failing).await?;
-        assert!(
-            retraction_unread(&outcome, &own),
-            "{run}: {}",
-            shown(&outcome)
-        );
+        assert!(layer_unread(&outcome, &own), "{run}: {}", shown(&outcome));
         outcomes.push((run, refused_naming_the_block(&outcome), shown(&outcome)));
         assert_eq!(
             branch.revision(),
@@ -3255,7 +3464,7 @@ async fn invocation_retraction<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<
     let head = branch.revision();
     let outcome = stack.assert(noted(&target, false)).perform(&failing).await;
     branch.refresh(&failing).await?;
-    assert!(retraction_unread(&outcome, &own), "{}", shown(&outcome));
+    assert!(layer_unread(&outcome, &own), "{}", shown(&outcome));
     let moved = branch.revision() != head;
     a.reopen().await?;
     a.sync(Download::QueriedRanges).await?;
@@ -3306,11 +3515,7 @@ async fn mixed_rerun<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
             .perform(&failing)
             .await;
         branch.refresh(&failing).await?;
-        assert!(
-            retraction_unread(&outcome, &own),
-            "{run}: {}",
-            shown(&outcome)
-        );
+        assert!(layer_unread(&outcome, &own), "{run}: {}", shown(&outcome));
         outcomes.push((
             run,
             refused_naming_the_block(&outcome),
@@ -3835,7 +4040,7 @@ async fn retraction_once_read<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<(
         .publish()
         .perform(&failing)
         .await;
-    assert!(retraction_unread(&refused, &own), "{}", shown(&refused));
+    assert!(layer_unread(&refused, &own), "{}", shown(&refused));
     branch.refresh(&failing).await?;
     assert_eq!(
         branch.revision(),
@@ -4074,8 +4279,8 @@ async fn it_reports_the_pull_when_a_partial_sync_cannot_read_the_layers_on_the_f
 /// under which every block of `ours` it does not read as it opens is on
 /// no store (with `leaves`, only those the read of its history does not
 /// read either): its pull, following [`Download::QueriedRanges`], fails
-/// with `Unbrought`, naming the layer and a tree the head it would adopt
-/// points the layer at, and `a`'s head is where it was. Once
+/// with `Unbrought`, naming the layer and `b`'s tree, and `a`'s head,
+/// claims, reads, reports and tracking are where they were. Once
 /// `b` uploads its tree, every replica reads every note, at one claim,
 /// with nothing reported.
 ///
@@ -4113,6 +4318,11 @@ async fn ours_unread<S: PeerSpace>(replicas: Vec<Apart<S>>, own: bool, leaves: b
         .iter()
         .map(|rival| rival.stack.pointed(&notes()).expect("a rival").tree)
         .collect();
+    assert_eq!(rivals.len(), 2);
+    assert!(
+        rivals[0] != rivals[1] && !rivals.contains(&retiring),
+        "two rivals beside the retiring claim"
+    );
     for rival in [&c, &d] {
         rival.pull().await?;
         rival.push().await?;
@@ -4162,18 +4372,39 @@ async fn ours_unread<S: PeerSpace>(replicas: Vec<Apart<S>>, own: bool, leaves: b
     }
     let branch = a.repository.branch("main").open().perform(&failing).await?;
     let stack = branch.stack().perform(&failing).await?;
-    let head = branch.revision();
+    // What `a` stands at: its head, the claims of the layer it holds,
+    // the notes it reads, what it reports, and the tracking cell.
+    let stands = |branch: &crate::Branch| {
+        let head = branch.revision();
+        let tracking = (
+            format!("{:?}", branch.tracked()),
+            format!("{:?}", branch.based()),
+        );
+        (head, tracking)
+    };
+    let before = stands(&branch);
+    let claims = a.claims().await?;
+    let reads = a.read().await?;
+    let reports = a.reports();
     let synced = stack.sync(Download::QueriedRanges).perform(&failing).await;
+    // The head `a` would adopt points the layer at `retiring` and at the
+    // two rivals. The rivals' trees are on the remote, and `retiring`,
+    // published without its tree, is the one the pull cannot bring,
+    // whichever order it brings them in.
     assert!(
         matches!(
             &synced,
             Err(SyncError::Pull(PullError::Unbrought { layer, tree, .. }))
-                if *layer == notes() && (*tree == retiring || rivals.contains(tree))
+                if *layer == notes() && *tree == retiring
         ),
         "{synced:?}"
     );
     branch.refresh(&failing).await?;
-    assert_eq!(branch.revision(), head, "nothing moved");
+    assert_eq!(stands(&branch), before, "nothing moved");
+    a.reopen().await?;
+    assert_eq!(a.claims().await?, claims, "the claims did not move");
+    assert_eq!(a.read().await?, reads, "the reads did not move");
+    assert_eq!(a.reports(), reports, "nothing more is reported");
 
     b.upload_layer().await?;
     a.reopen().await?;

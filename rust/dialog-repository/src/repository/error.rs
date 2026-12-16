@@ -626,16 +626,17 @@ pub enum CommitError {
         error: FieldTypeError,
     },
 
-    /// A retraction written into a durable layer has to read a block of
-    /// a tree the layer holds that this replica does not hold and no
-    /// remote it reaches serves now: the tree the write builds on, where
-    /// the retraction takes the fact out, or a tree the write would be
-    /// minted beside, which may hold the fact. A tree minted beside
-    /// another holds no retraction of what that one holds, so landed
-    /// there the retraction would take nothing out, and the fact would
-    /// be back at the next merge. The commit is refused, every time it
-    /// is run, until the block reads, and nothing is written, the rest
-    /// of the commit included. This is not the signal to run the commit
+    /// A retraction written into a durable layer whose newest claim reads
+    /// has to read a block of an older claim's tree, one the write would
+    /// be minted beside and which may hold the fact, that this replica
+    /// does not hold and no remote it reaches serves now. A tree minted
+    /// beside another holds no retraction of what that one holds, so
+    /// landed there the retraction would take nothing out, and the fact
+    /// would be back at the next merge. A retraction that cannot read the
+    /// tree the layer stands at, its newest claim, is refused as any
+    /// write into it is, with [`CommitError::LayerUnread`]. The commit is
+    /// refused, every time it is run, until the block reads, and nothing
+    /// is written, the rest of the commit included. This is not the signal to run the commit
     /// again ([`PublishError::VersionMismatch`]): run again, it meets the
     /// same block.
     #[error("A retraction in {layer} cannot read the tree {tree} it retracts from: {reason}")]
@@ -654,7 +655,12 @@ pub enum CommitError {
     /// that claim, and a write builds on where the layer stands, so it is
     /// refused and nothing is written, the rest of the commit included,
     /// until the tree reads. It is never built on an older claim or
-    /// beside the unread one.
+    /// beside the unread one. An assertion and a retraction are refused
+    /// alike, on the first run and every run after it, whatever ran
+    /// before, and so is one whose rule, fired by the write, meets the
+    /// tree first; a commit that writes nothing into the layer, whose
+    /// rule reads it, fails with [`DialogCorpusError::UnreadLayer`]
+    /// inside [`CommitError::Fact`].
     #[error("A write into {layer} cannot read the tree {tree} the layer stands at: {reason}")]
     LayerUnread {
         /// The durable layer written into.
