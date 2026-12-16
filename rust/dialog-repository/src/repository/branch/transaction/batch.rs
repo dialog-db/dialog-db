@@ -869,12 +869,18 @@ impl TransactionCommit<&Branch> {
         let scheduled = self.stack.as_ref().map(|stack| stack.scheduled.clone());
         // The layers the link writes into: a read that fails in one of
         // them, a rule's read the write fires included, refuses the write.
-        let written: Vec<Entity> = self
-            .changes
-            .shares()
-            .iter()
-            .map(|(layer, _)| layer.clone())
-            .collect();
+        // Only a stack has durable layers to blame, and only a link writing
+        // into a layer has any: a branch alone, or a link writing into the
+        // primary alone, collects nothing.
+        let written: Vec<Entity> = match &self.stack {
+            Some(_) => self
+                .changes
+                .shares()
+                .iter()
+                .map(|(layer, _)| layer.clone())
+                .collect(),
+            None => Vec::new(),
+        };
         let minted = Box::pin(mint_link(
             View::at(Live::Branch(branch), base.as_ref()),
             |profile, issuer| branch.commit_identity(profile, issuer),
@@ -915,7 +921,7 @@ impl TransactionCommit<&Branch> {
                 // layer stands at it, reported, as when a rule's read met
                 // it below.
                 if let (Some((state, _)), CommitError::LayerUnread { tree, .. }) = (&pinned, &error)
-                    && state.faulted(tree).is_some()
+                    && state.is_faulted(tree)
                 {
                     state
                         .repin(base.as_ref().map(|head| &head.tree), erased(env))
@@ -1346,17 +1352,25 @@ fn refuse_unread_layers(
     shares: &[(Entity, Changes)],
     stack: &StackContext,
 ) -> Result<(), CommitError> {
+    // A stack whose layers all read, which is every stack but one holding
+    // a claim it cannot read, looks at nothing more.
+    if stack
+        .durables
+        .iter()
+        .all(|durable| durable.blocked.is_none())
+    {
+        return Ok(());
+    }
     for (layer, _) in shares {
-        if writes_pointer(&stack.pointers, layer) {
-            continue;
-        }
-        if let Some((claim, why)) = stack
+        let Some((claim, why)) = stack
             .durables
             .iter()
             .find(|durable| durable.layer == *layer)
             .and_then(|durable| durable.blocked.as_ref())
-            .filter(|(claim, _)| stack.state.faulted(&claim.tree).is_some())
-        {
+        else {
+            continue;
+        };
+        if stack.state.is_faulted(&claim.tree) && !writes_pointer(&stack.pointers, layer) {
             return Err(CommitError::LayerUnread {
                 layer: layer.clone(),
                 tree: claim.tree.clone(),
@@ -2044,7 +2058,7 @@ where
     let standing = durable
         .revision
         .as_ref()
-        .filter(|revision| state.faulted(&revision.tree).is_some())
+        .filter(|revision| state.is_faulted(&revision.tree))
         .and_then(|revision| Pointed::naming(&layer, revision));
     let base = match earlier {
         // A layer an earlier link of the chain minted for stands on
@@ -2120,7 +2134,7 @@ where
                 unread
                     .iter()
                     .map(|(claim, _)| claim)
-                    .filter(|claim| state.faulted(&claim.tree).is_some()),
+                    .filter(|claim| state.is_faulted(&claim.tree)),
             )
             .collect();
         Box::pin(retracts_beside(

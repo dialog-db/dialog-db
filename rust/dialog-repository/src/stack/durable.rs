@@ -1075,6 +1075,12 @@ impl Durables {
         self.faults.read().get(tree).cloned()
     }
 
+    /// Whether `tree` is held as one that does not read through, without
+    /// copying why.
+    pub(crate) fn is_faulted(&self, tree: &TreeReference) -> bool {
+        self.faults.read().contains_key(tree)
+    }
+
     /// Forget every tree held as one that does not read through: what a
     /// sync does as it begins, so a claim whose blocks a peer has
     /// uploaded since, or a remote serves again, is read again. Answers

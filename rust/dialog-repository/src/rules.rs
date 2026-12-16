@@ -55,7 +55,7 @@ pub(crate) mod layer_names;
 
 use crate::report::Entry;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::ops::RangeInclusive;
 #[cfg(test)]
@@ -547,7 +547,7 @@ struct RuleCacheInner {
     /// primary and its durable layers share this cache and each line has
     /// a head of its own, so one slot would be taken by each line in
     /// turn and every dispatch would scan them all again.
-    footprints: Vec<(Revision, TriggerFootprint)>,
+    footprints: VecDeque<(Revision, TriggerFootprint)>,
     /// Committed inductive-rule entities watching an `on:` entity, as
     /// of a branch head.
     triggers: HashMap<Entity, (Revision, Vec<Entity>)>,
@@ -1057,11 +1057,14 @@ impl RuleCache {
     /// The committed trigger footprint if scanned at `head`; `None` if
     /// absent or stale.
     pub(crate) fn footprint(&self, head: &Revision) -> Option<TriggerFootprint> {
+        // The latest first, and by tree before the whole revision: a miss
+        // (every commit's new head) is then a hash compare per slot.
         self.inner
             .read()
             .footprints
             .iter()
-            .find(|(scanned_at, _)| scanned_at == head)
+            .rev()
+            .find(|(scanned_at, _)| scanned_at.tree == head.tree && scanned_at == head)
             .map(|(_, footprint)| footprint.clone())
     }
 
@@ -1070,11 +1073,11 @@ impl RuleCache {
         let mut inner = self.inner.write();
         inner
             .footprints
-            .retain(|(scanned_at, _)| *scanned_at != head);
+            .retain(|(scanned_at, _)| scanned_at.tree != head.tree || *scanned_at != head);
         if inner.footprints.len() >= FOOTPRINTS {
-            inner.footprints.remove(0);
+            inner.footprints.pop_front();
         }
-        inner.footprints.push((head, footprint));
+        inner.footprints.push_back((head, footprint));
     }
 
     /// Cached committed inductive-rule entities watching `on` if

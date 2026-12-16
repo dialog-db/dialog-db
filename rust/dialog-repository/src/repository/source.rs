@@ -256,7 +256,6 @@ impl<'a> View<'a> {
         Source {
             held: self.live.to_owned(),
             revision: self.revision.map(Cow::into_owned),
-            unread: None,
         }
     }
 
@@ -430,10 +429,32 @@ impl<'a> View<'a> {
 }
 
 /// A line held by value, behind a [`Source`].
+///
+/// Each variant is one pointer, so a [`Source`] is the size of a
+/// [`View`] and a read collects its views into sources in place, with no
+/// allocation of its own: a durable layer that stands at a tree this
+/// replica cannot read is held behind one pointer with its reason.
 #[derive(Debug, Clone)]
 enum Held {
     Branch(Arc<Branch>),
     Snapshot(Arc<Snapshot>),
+    Unread(Arc<UnreadLine>),
+}
+
+// A read collects its views into sources in place
+// (`QueryLayer::composite`), which reuses the views' buffer only while a
+// source is no larger than a view and aligned as one.
+const _: () = assert!(
+    size_of::<Source>() <= size_of::<View<'static>>()
+        && align_of::<Source>() == align_of::<View<'static>>()
+);
+
+/// A durable layer's line standing at a tree this replica cannot read,
+/// and why ([`Source::unreadable`]).
+#[derive(Debug)]
+struct UnreadLine {
+    snapshot: Snapshot,
+    unread: Unreadable,
 }
 
 /// A pinned line that owns its branch or snapshot: a [`View`] whose only
@@ -451,10 +472,6 @@ enum Held {
 pub(crate) struct Source {
     held: Held,
     revision: Option<Revision>,
-    /// Why a read of this line fails, for a durable layer that stands at
-    /// a tree this replica cannot read ([`Source::unread`]): `None` for
-    /// every line that reads.
-    unread: Option<Arc<Unreadable>>,
 }
 
 /// A durable layer that stands at a tree this replica cannot read: the
@@ -472,6 +489,7 @@ impl Source {
         match &self.held {
             Held::Branch(branch) => Live::Branch(branch),
             Held::Snapshot(snapshot) => Live::Snapshot(snapshot),
+            Held::Unread(line) => Live::Snapshot(&line.snapshot),
         }
     }
 
@@ -495,13 +513,14 @@ impl Source {
     /// stands at a tree this replica cannot read
     /// ([`DialogCorpusError::UnreadLayer`]).
     pub(crate) fn unread(&self) -> Option<DialogCorpusError> {
-        self.unread
-            .as_deref()
-            .map(|unread| DialogCorpusError::UnreadLayer {
-                layer: unread.layer.clone(),
-                tree: unread.tree.clone(),
-                reason: unread.reason.clone(),
-            })
+        match &self.held {
+            Held::Unread(line) => Some(DialogCorpusError::UnreadLayer {
+                layer: line.unread.layer.clone(),
+                tree: line.unread.tree.clone(),
+                reason: line.unread.reason.clone(),
+            }),
+            Held::Branch(_) | Held::Snapshot(_) => None,
+        }
     }
 }
 
@@ -513,7 +532,6 @@ impl Source {
         Source {
             held: Held::Snapshot(Arc::new(snapshot)),
             revision,
-            unread: None,
         }
     }
 
@@ -523,9 +541,8 @@ impl Source {
     /// reads it as empty or at another tree.
     pub(crate) fn unreadable(snapshot: Snapshot, unread: Unreadable) -> Self {
         Source {
-            held: Held::Snapshot(Arc::new(snapshot)),
+            held: Held::Unread(Arc::new(UnreadLine { snapshot, unread })),
             revision: None,
-            unread: Some(Arc::new(unread)),
         }
     }
 }
@@ -537,7 +554,6 @@ impl From<Branch> for Source {
         Source {
             held: Held::Branch(Arc::new(branch)),
             revision,
-            unread: None,
         }
     }
 }
@@ -549,7 +565,6 @@ impl From<Snapshot> for Source {
         Source {
             held: Held::Snapshot(Arc::new(snapshot)),
             revision,
-            unread: None,
         }
     }
 }
