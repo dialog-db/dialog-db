@@ -20,6 +20,8 @@
 //!
 //! Each runs on the volatile and the filesystem providers.
 
+use std::fmt::Debug;
+
 use anyhow::Result;
 use dialog_corpus::{
     Cardinality, Changes, DialogCorpusError, Entity, Statement as _, Update as _, Value,
@@ -191,7 +193,7 @@ async fn diagnosed<S: PeerSpace>(
     Ok(found)
 }
 
-fn reserved<T: std::fmt::Debug>(result: &Result<T, CommitError>) -> bool {
+fn reserved<T: Debug>(result: &Result<T, CommitError>) -> bool {
     matches!(
         result,
         Err(CommitError::Fact(DialogCorpusError::ReservedRelation(said))) if said.contains("dialog.n.")
