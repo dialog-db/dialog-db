@@ -259,6 +259,18 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
             return Err(refused);
         }
     }
+    // Arithmetic not of one number type is refused once what the rule
+    // writes is checked, so a write refused before is refused as it was.
+    if let Some((formula, error)) = super::view::arithmetic_mixed(&premises, &unless, relations) {
+        let at = core
+            .when
+            .iter()
+            .chain(&core.unless)
+            .find(|member| member.form == formula)
+            .map(|member| member.written(&[]))
+            .unwrap_or_default();
+        return Err((at, error));
+    }
     for (set, members, into) in [
         ("assert", &core.assert, &mut primitive.assert),
         ("retract", &core.retract, &mut primitive.retract),
@@ -1351,6 +1363,58 @@ pub(crate) fn concept_members(
     members
 }
 
+/// Of the record `head` concludes, each member whose variable the facts
+/// of `written`, a concept's body, read as two number types or more,
+/// `any` counted as one, with those types ([`Claim::read_as`]).
+pub(crate) fn members_read_as(
+    head: &Syntax,
+    written: &[Member],
+    relations: &Relations,
+) -> std::collections::BTreeMap<String, Vec<Type>> {
+    let reads = number_reads(written, relations);
+    let Some((_, _, Syntax::Map(entries))) = fact_parts(head) else {
+        return Default::default();
+    };
+    entries
+        .iter()
+        .filter_map(|(key, value)| {
+            let name = member(key)?;
+            let variable = match option(value).unwrap_or(value) {
+                Syntax::Variable(variable) => variable,
+                _ => return None,
+            };
+            let kinds = reads.get(variable).filter(|kinds| kinds.len() > 1)?;
+            Some((name.to_string(), kinds.clone()))
+        })
+        .collect()
+}
+
+/// The number types, `any` among them, the facts of `written` read each
+/// variable as, by the claim each fact fits in `relations`, each type
+/// once and in the order first read: a member of a concept read as two
+/// or more gives each ([`Claim::read_as`]). Unlike [`variable_types`],
+/// `any` beside another type is kept, since arithmetic and a number
+/// tied to the variable are told by every read.
+pub(crate) fn number_reads(
+    written: &[Member],
+    relations: &Relations,
+) -> std::collections::BTreeMap<String, Vec<Type>> {
+    let mut reads: std::collections::BTreeMap<String, Vec<Type>> = Default::default();
+    for (name, kind, _) in claimed(written, relations) {
+        let number = match &kind {
+            Type::Any => true,
+            Type::Word(word) => super::claim::number(word),
+            _ => false,
+        };
+        let held = reads.entry(name).or_default();
+        if number && !held.contains(&kind) {
+            held.push(kind);
+        }
+    }
+    reads.retain(|_, kinds| !kinds.is_empty());
+    reads
+}
+
 /// The types the facts among `premises` give each variable they read, by
 /// the claim each fact fits in `relations`: every type they give it, each
 /// once, as a variable read by several facts holds a value of each, so
@@ -1415,25 +1479,42 @@ pub(crate) fn tied_across_number_types(
             _ => None,
         })
         .collect();
-    if !tied.iter().any(|(_, _, is)| numeric(is)) {
-        return None;
-    }
     let written: Vec<Member> = premises
         .iter()
         .map(|premise| Member::at(premise.clone(), Vec::new()))
         .collect();
-    let mut kinds: std::collections::BTreeMap<String, Vec<Type>> = Default::default();
-    for (name, kind, _) in claimed(&written, relations) {
-        let number = match &kind {
-            Type::Any => true,
-            Type::Word(word) => super::claim::number(word),
-            _ => false,
+    // A number written in a member of a concept read as several number
+    // types is tied to that member's variable in the concept's body.
+    for premise in premises {
+        let Some((Some(subject), relation, value)) = fact_parts(premise) else {
+            continue;
         };
-        let held = kinds.entry(name).or_default();
-        if number && !held.contains(&kind) {
-            held.push(kind);
+        let Syntax::Map(entries) = &value else {
+            continue;
+        };
+        let Some(claim) = relation
+            .as_label()
+            .and_then(|name| relations.fitting(name, subject, &value).ok())
+        else {
+            continue;
+        };
+        for (key, value) in entries {
+            let Some((name, read)) = member(key).and_then(|name| claim.read_as.get_key_value(name))
+            else {
+                continue;
+            };
+            if numeric(value) {
+                return Some((
+                    premise.clone(),
+                    tie_refused(premise, &format!(":{name}"), value, read),
+                ));
+            }
         }
     }
+    if !tied.iter().any(|(_, _, is)| numeric(is)) {
+        return None;
+    }
+    let kinds = number_reads(&written, relations);
     // The classes the equalities of two variables tie, each by a root.
     let mut root: std::collections::BTreeMap<String, String> = Default::default();
     fn find(root: &std::collections::BTreeMap<String, String>, name: &str) -> String {
@@ -1470,21 +1551,29 @@ pub(crate) fn tied_across_number_types(
             }
         }
         if read.len() > 1 {
-            let types: Vec<String> = read.iter().map(|kind| kind.form().to_string()).collect();
+            let read: Vec<Type> = read.into_iter().cloned().collect();
             return Some((
                 (*premise).clone(),
-                Error::Unsupported(format!(
-                    "{premise} ties a number written out to ?{this}, which facts of claims of \
-                     two number types read ({}): each read would match {constant} as its own \
-                     claim holds it, while the reads joined through ?{this} compare in the \
-                     type they share, so the two need not agree, and a variable read as two \
-                     number types is not compared with a number written out yet",
-                    types.join(", ")
-                )),
+                tie_refused(premise, &format!("?{this}"), constant, &read),
             ));
         }
     }
     None
+}
+
+/// The refusal of `premise`, which ties the number `constant` to `this`,
+/// a variable or a concept's member that facts of claims of the number
+/// types `read` read ([`tied_across_number_types`]).
+fn tie_refused(premise: &Syntax, this: &str, constant: &Syntax, read: &[Type]) -> Error {
+    let types: Vec<String> = read.iter().map(|kind| kind.form().to_string()).collect();
+    Error::Unsupported(format!(
+        "{premise} ties a number written out to {this}, which facts of claims of two number \
+         types read ({}): each read would match {constant} as its own claim holds it, while \
+         the reads joined through {this} compare in the type they share, so the two need not \
+         agree, and a value read as two number types is not compared with a number written \
+         out in milestone 1",
+        types.join(", ")
+    ))
 }
 
 /// The types `kinds`, what the claims of the facts reading one variable
@@ -1553,6 +1642,19 @@ fn claimed(written: &[Member], relations: &Relations) -> Vec<(String, Type, bool
             continue;
         };
         bind(&value, &claim.value, false, &mut known);
+        // A member of a concept read as several number types is read as
+        // each of them ([`Claim::read_as`]).
+        if let Syntax::Map(entries) = &value {
+            for (key, value) in entries {
+                let kinds = super::member(key).and_then(|name| claim.read_as.get(name));
+                let value = option(value).unwrap_or(value);
+                if let (Some(kinds), Syntax::Variable(name)) = (kinds, value) {
+                    for kind in kinds {
+                        known.push((name.clone(), kind.clone(), false));
+                    }
+                }
+            }
+        }
     }
     known
 }

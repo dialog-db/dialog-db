@@ -507,6 +507,16 @@ pub struct Claim {
     pub form: Syntax,
     /// Whether a `concept` declared it.
     pub concept: bool,
+    /// Of a concept, each member of its record whose variable the claims
+    /// of its body read as two number types or more, `any` counted as
+    /// one, `(?p :a/any ?x) (?p :a/f32 ?x)`, with those types: its one
+    /// type ([`Field`]) says the type that holds the rest, while which
+    /// read the rule binds the member through is not told, so a number
+    /// tied to the member is refused as one tied to the variable is
+    /// ([`super::resolve::tied_across_number_types`]), and arithmetic of
+    /// it as arithmetic of the variable is
+    /// ([`super::view::arithmetic_misfit`]).
+    pub(crate) read_as: BTreeMap<String, Vec<Type>>,
 }
 
 impl Claim {
@@ -913,6 +923,7 @@ impl Claim {
             layer,
             form: tree.clone(),
             concept: false,
+            read_as: BTreeMap::new(),
         };
         Ok((claim, name_at))
     }
@@ -985,6 +996,7 @@ impl Claim {
             layer: None,
             form,
             concept: true,
+            read_as: BTreeMap::new(),
         }
     }
 }

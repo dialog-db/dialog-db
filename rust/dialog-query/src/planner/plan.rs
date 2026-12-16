@@ -51,6 +51,13 @@ pub struct Header {
     /// such a variable, since the comparison keeps the answer exact. `None`
     /// when no comparison of the rule proved one, which is most rules.
     pub proved: Option<Arc<Environment>>,
+    /// Of a formula under `unless`, each output variable the rule reads
+    /// through a sized float ([`Kind::float_view`]), with its type: the
+    /// formula reads the value it makes through the type before it
+    /// compares it with the row's, as the same formula outside `unless`
+    /// binds its value through an equality of the type
+    /// ([`viewed_outputs`]). `None` for every other step.
+    pub viewed: Option<Arc<Vec<(String, Kind)>>>,
 }
 
 /// A finalized, ready-to-execute query step produced by the planner.
@@ -218,7 +225,7 @@ impl Plan {
             Plan::Scan(_, query) => Application::evaluate(*query, selection, env),
             Plan::OptionalScan(_, query) => Application::evaluate(*query, selection, env),
             Plan::Concept(header, query) => query.evaluate_proved(selection, env, header.proved),
-            Plan::Formula(_, query) => query.evaluate(selection, env),
+            Plan::Formula(header, query) => query.evaluate_viewed(selection, env, header.viewed),
             Plan::Constraint(_, constraint) => constraint.evaluate(selection),
             Plan::Resolver(_, query) => query.evaluate(env, selection),
             Plan::Negate(_, inner) => negate(*inner, selection, env),
@@ -252,7 +259,9 @@ impl Plan {
             Plan::Concept(header, query) => {
                 Box::pin(query.evaluate_proved(selection, env, header.proved))
             }
-            Plan::Formula(_, query) => Box::pin(query.evaluate(selection, env)),
+            Plan::Formula(header, query) => {
+                Box::pin(query.evaluate_viewed(selection, env, header.viewed))
+            }
             Plan::Constraint(_, constraint) => Box::pin(constraint.evaluate(selection)),
             Plan::Resolver(_, query) => Box::pin(query.evaluate(env, selection)),
             Plan::Negate(_, inner) => Box::pin(negate(*inner, selection, env)),

@@ -312,6 +312,18 @@ fn admitted(
         None => winner.layer().cloned(),
     };
     let layer = stamp.as_ref();
+    // A scan whose value is pinned under a sized float carries the row's
+    // own value in its kind ([`super::all::pinned_value`]), so what it
+    // places is decided for this row alone: decided once, every later
+    // row would be checked against the first row's value.
+    let own;
+    let placement: &Placement = match selector.pins_value() {
+        true => {
+            own = selector.placement();
+            &own
+        }
+        false => placement.get_or_insert_with(|| selector.placement()),
+    };
     // A winner the scan's kinds admit as stored is bound in place (see
     // `AttributeQueryAll::place`); one checked against a constant value
     // is materialized to compare it.
@@ -319,7 +331,6 @@ fn admitted(
         None => {
             // Decided on the first winner, not per scan: a scan probed
             // once per row of the step before it often elects nothing.
-            let placement = placement.get_or_insert_with(|| selector.placement());
             match selector.place(placement, base, winner)? {
                 Placed::InPlace(row, standing, viewed) => {
                     let mut extension = base.clone();
@@ -343,7 +354,6 @@ fn admitted(
             winner
         }
     };
-    let placement = placement.get_or_insert_with(|| selector.placement());
     let Some((winner, standing)) = materialize_winner(winner)?.and_then(|(winner, standing)| {
         selector
             .admit_placed(placement, winner)

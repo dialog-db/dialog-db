@@ -535,20 +535,26 @@ fn declare_concept(
         return Ok(None);
     };
     let members = resolve::concept_members(&head.form, &when, &core.when, relations);
+    let read_as = resolve::members_read_as(&head.form, &core.when, relations);
     match declared {
         Some(claim) => Relations::concept(&claim, &members)
-            .map(Some)
+            .map(|mut claim| {
+                claim.read_as = read_as;
+                Some(claim)
+            })
             .map_err(|(_, error)| error),
         // No claim declares its name: it infers its own.
         None if relations.claims(name).iter().all(|claim| claim.concept) => {
-            Ok(Some(Claim::inferred(
+            let mut claim = Claim::inferred(
                 name,
                 Type::Record(members),
                 match name.ends_with('*') {
                     true => Cardinality::Many,
                     false => Cardinality::One,
                 },
-            )))
+            );
+            claim.read_as = read_as;
+            Ok(Some(claim))
         }
         None if !relations.has_concept(name, &Type::Record(members.clone())) => {
             Err(crate::Error::Refused(format!(

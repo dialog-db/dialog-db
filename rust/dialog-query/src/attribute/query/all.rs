@@ -1011,7 +1011,8 @@ impl AttributeQueryAll {
     /// and tombstone layers upstream never did. A row whose stored bytes
     /// fail validation (`CorruptEntry`) is a corrupt or foreign-written
     /// tree entry: ignored rather than failing the query. `placement` is
-    /// decided on the scan's first row. Inlined, as it was before it was
+    /// decided on the scan's first row, unless the scan's value is pinned.
+    /// Inlined, as it was before it was
     /// written once for both kinds of row: called per row, with the row
     /// moved in.
     #[inline(always)]
@@ -1022,7 +1023,18 @@ impl AttributeQueryAll {
         fact: FactView,
         layer: Option<&Entity>,
     ) -> Result<Option<Match>, EvaluationError> {
-        let placement = placement.get_or_insert_with(|| self.placement());
+        // A scan whose value is pinned under a sized float carries the
+        // row's own value in its kind ([`pinned_value`]), so what it places
+        // is decided for this row alone: decided once, every later row
+        // would be checked against the first row's value.
+        let own;
+        let placement: &Placement = match self.pins_value() {
+            true => {
+                own = self.placement();
+                &own
+            }
+            false => placement.get_or_insert_with(|| self.placement()),
+        };
         // The layer the row lies in: the one the read named or bound, or
         // the one a row of another layer than the primary says it came
         // from. The standing carries it, so what is deduced from the row

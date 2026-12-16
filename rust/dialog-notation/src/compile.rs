@@ -2540,24 +2540,18 @@ impl Scope {
         format!("?[{}]", self.fresh)
     }
 
-    /// `operand`, an operand of arithmetic, as a variable of its own of
+    /// `operand`, an operand of a quotient, as a variable of its own of
     /// `kind` that an `==` binds to it among the premises that must hold,
-    /// whether the arithmetic must hold or must not: the formula reads its
-    /// operands through it, and so does the same formula under `unless`.
-    /// Dialog-DB's type inference types a formula's cells by one scheme,
-    /// and a variable it reads would take the scheme's type, which would
-    /// change what a claim reads it as (an `any` holding `0.5` read as the
-    /// natural `0` beside a natural operand, a `float` read rounded to a
-    /// `float32` beside a `float32` one) where the formula must hold and
-    /// not where it must not. Bound so, the scheme types the variable of
-    /// its own alone, and the formula computes on what the claims read,
-    /// either way. The `==` reads the operand through `kind`: of every
-    /// type for a sum, a difference, a product, a remainder and a floor,
-    /// so it passes the value as it is, and of every type but the natural
-    /// and the integer for a quotient ([`Self::quotient`]), so it reads a
-    /// number as a float. Either passes every other value, an absent one
-    /// too, as it is: it never leaves a row out, and arithmetic of a
-    /// value that is no number fails as it did. A blank stays as it is.
+    /// whether the quotient must hold or must not: the quotient reads its
+    /// operands through it, and so does the same quotient under `unless`.
+    /// The `==` reads the operand through `kind`, every type but the
+    /// natural and the integer ([`Self::quotient`]), so it reads a number
+    /// as a float and divides floats (the maintainer, 2026-12-15: "it
+    /// probably should be inferred as float even if it's / 2"), where the
+    /// engine's own `math/quotient` divides two naturals as naturals. It
+    /// passes every other value, an absent one too, as it is: it never
+    /// leaves a row out, and a quotient of a value that is no number fails
+    /// as it did. A blank stays as it is.
     fn operand(&mut self, operand: Json, kind: ValueKind) -> Result<Json, Error> {
         if operand == json!({ "?": {} }) {
             return Ok(operand);
@@ -2572,49 +2566,17 @@ impl Scope {
         Ok(variable(&place))
     }
 
-    /// `is`, what arithmetic makes, as the formula is given it: where the
-    /// arithmetic must hold and `is` is a variable, a variable of its own
-    /// that an `==` sets equal to it, so the scheme of the formula's cells
-    /// ([`Self::operand`]) types neither what a claim reads into `is` nor
-    /// what it is compared as, and the value made is compared with it as
-    /// the same formula under `unless` compares it, one number by
-    /// [`dialog_query::Value::same_number`]. A number written out, a blank,
-    /// a variable of the compile's own and what must not hold are given
-    /// as they are.
-    fn made(&mut self, is: Json) -> Json {
-        // A variable of the compile's own ([`Self::fresh`]), what lifted
-        // arithmetic makes, is read only by the `==` that binds the term
-        // written to it, which compares as this one would.
-        let named = is
-            .get("?")
-            .and_then(|variable| variable.get("name"))
-            .and_then(Json::as_str)
-            .is_some_and(|name| {
-                !name
-                    .strip_prefix("?[")
-                    .and_then(|name| name.strip_suffix(']'))
-                    .is_some_and(|number| number.chars().all(|c| c.is_ascii_digit()))
-            });
-        if self.negated || !named {
-            return is;
-        }
-        let place = self.fresh();
-        self.when.push(json!({
-            "assert": "==",
-            "where": { "this": is, "is": variable(&place) }
-        }));
-        variable(&place)
-    }
-
     /// The one place arithmetic is compiled, written infix, `(+ ?x : 1)`,
     /// or by the engine's name, `({:of ?x :with 1} math/sum ?r)`, where it
     /// must hold and where it must not: the engine's formula `selector` of
-    /// `cells`, its operands by cell, that is `is`. Each operand a variable
-    /// is read through a variable of its own ([`Self::operand`]), and so
-    /// is each operand of a quotient, which reads numbers as floats; what
-    /// it makes is compared as [`Self::made`] says. A number written out
-    /// among the operands of any other arithmetic is given as written, and
-    /// the engine adapts it to the operands' kind, `?n + 1.0` adding `1`.
+    /// `cells`, its operands by cell, that is `is`. Each operand of a
+    /// quotient is read as a float ([`Self::operand`]). Every other
+    /// operand is given as written: the check accepts arithmetic only of
+    /// operands and a result read as one number type
+    /// ([`crate::phase::view::arithmetic_misfit`]), so the scheme Dialog-DB's
+    /// type inference types the formula's cells by is that type, and reads
+    /// each as its claim does. A number written out among them is adapted
+    /// by the engine to that type, `?n + 1.0` adding `1`.
     fn arithmetic(
         &mut self,
         selector: &str,
@@ -2629,14 +2591,11 @@ impl Scope {
                         .union(Primitive::singleton(dialog_query::types::Type::SignedInt));
                     self.operand(operand, ValueKind::Primitive(Primitive::ANY.without(whole)))?
                 }
-                _ if operand.get("?").and_then(|held| held.get("name")).is_some() => {
-                    self.operand(operand, ValueKind::Primitive(Primitive::ANY))?
-                }
                 _ => operand,
             };
             computed.insert(cell, operand);
         }
-        computed.insert("is".into(), self.made(is));
+        computed.insert("is".into(), is);
         Ok(json!({ "assert": selector, "where": computed }))
     }
 
@@ -2737,10 +2696,16 @@ impl Scope {
                 // arithmetic asks, `(unless ({:of ?x :by 2} math/quotient
                 // ?r))`, through the one place arithmetic is compiled
                 // ([`Self::arithmetic`]).
-                let equal = computed_unequal(&equal).unwrap_or(equal);
+                let computed = computed_unequal(&equal);
+                let arithmetic = computed.is_some();
+                let equal = computed.unwrap_or(equal);
                 // What is refused of it is said of the `!=` written.
                 let compiled = self.formula(&equal, None).map_err(|error| match error {
                     Error::Refused(why) => Error::Refused(why.replacen("(== ", "(!= ", 1)),
+                    Error::Unsupported(why) if arithmetic => Error::Unsupported(format!(
+                        "`!=` of arithmetic asks that the arithmetic not hold, as `unless` \
+                         of it does, so it is refused as `unless` of it is: {why}"
+                    )),
                     other => other,
                 })?;
                 self.unless.push(compiled);

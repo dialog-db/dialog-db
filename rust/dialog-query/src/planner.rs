@@ -12,10 +12,12 @@ use crate::attribute::query::AttributeQuery;
 use crate::attribute::query::all::pushes_interval;
 use crate::constraint::Constraint;
 use crate::error::{Infeasible, TypeError};
+use crate::negation::Negation;
 use crate::pattern;
 use crate::proposition::Proposition;
 use crate::rule::types::TypeEnv;
-use crate::schema::RANGE_SCAN_COST;
+use crate::schema::{RANGE_SCAN_COST, Requirement};
+use crate::type_system::Type as Kind;
 use crate::{Environment, Premise};
 use core::mem;
 use std::sync::Arc;
@@ -43,6 +45,10 @@ pub struct Planner {
     /// filters. Set when the premises are narrowed, and `None` for a rule
     /// that compares nothing with a constant.
     proved: Option<Environment>,
+    /// The variables the rule reads through a sized float, never absent,
+    /// each with its type: what a formula under `unless` reads its outputs
+    /// through ([`Header::viewed`]). Set when the premises are narrowed.
+    floated: Vec<(String, Kind)>,
 }
 
 impl Planner {
@@ -57,6 +63,7 @@ impl Planner {
             types: Some(types),
             ranged: None,
             proved: None,
+            floated: Vec::new(),
         }
     }
 
@@ -138,6 +145,7 @@ impl Planner {
             let step_env = bound.clone();
             cost += step_cost;
             bound.extend(&binds);
+            let viewed = self.viewed(&premise);
             steps.push(Plan::lower(
                 premise,
                 Header {
@@ -145,6 +153,7 @@ impl Planner {
                     binds,
                     env: step_env,
                     proved: shared.clone(),
+                    viewed,
                 },
             ));
         }
@@ -238,7 +247,43 @@ impl Planner {
         }
         self.premises = premises;
         self.proved = proved;
+        self.floated = types
+            .iter()
+            .filter(|(_, kind)| kind.float_view().is_some() && !kind.is_optional())
+            .map(|(name, kind)| (name.clone(), kind.clone()))
+            .collect();
         Ok(())
+    }
+
+    /// Of `premise`, a formula under `unless`, each output variable the
+    /// rule reads through a sized float, with its type
+    /// ([`Header::viewed`]); `None` for any other premise, or a formula
+    /// with no such output.
+    fn viewed(&self, premise: &Premise) -> Option<Arc<Vec<(String, Kind)>>> {
+        let Premise::Unless(Negation(Proposition::Formula(formula))) = premise else {
+            return None;
+        };
+        if self.floated.is_empty() {
+            return None;
+        }
+        let cells = formula.cells();
+        let viewed: Vec<(String, Kind)> = formula
+            .parameters()
+            .iter()
+            .filter(|(cell, _)| {
+                cells
+                    .get(cell)
+                    .is_some_and(|cell| matches!(cell.requirement(), Requirement::Optional))
+            })
+            .filter_map(|(_, term)| {
+                let name = term.name()?;
+                self.floated
+                    .iter()
+                    .find(|(floated, _)| floated == name)
+                    .cloned()
+            })
+            .collect();
+        (!viewed.is_empty()).then(|| Arc::new(viewed))
     }
 
     /// Build a planning error when no remaining premise is feasible:
@@ -379,6 +424,7 @@ impl From<Vec<Premise>> for Planner {
             types: None,
             ranged: None,
             proved: None,
+            floated: Vec::new(),
         }
     }
 }
