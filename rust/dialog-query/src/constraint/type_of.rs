@@ -147,7 +147,12 @@ impl Term<Any> {
     /// `?x` is numeric: an unsigned integer, a signed integer, or a
     /// float.
     pub fn number(self) -> Premise {
-        self.typed_as(Kind::from(Primitive::NUMBERS))
+        self.typed_as(Kind::from(Primitive::NUMERIC))
+    }
+
+    /// Read a finite number at full decimal precision.
+    pub fn decimal(self) -> Premise {
+        self.typed_as(Kind::from(ValueType::Decimal))
     }
 
     /// `?x` is an entity.
