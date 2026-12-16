@@ -89,7 +89,7 @@ fn placed_deductions() -> Result<Vec<(&'static str, DeductiveRule)>> {
     Ok(vec![
         ("session:x", placed("session:x".into())?),
         ("memory:", placed("memory:".into())?),
-        ("?layer", placed(var("layer"))?),
+        ("?~1", placed(var("layer"))?),
     ])
 }
 
