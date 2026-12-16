@@ -426,7 +426,20 @@ fn decimal_aggregate_results_must_fit_the_head() {
             "reduce":{"value":{"apply":apply,"of":var("n")}}
         }))
         .unwrap();
-        descriptor.compile()
+        // An authored open rule cannot reduce. Test the shared analysis
+        // used for folds without weakening the separate open-rule check.
+        use crate::Premise;
+        use crate::rule::{RuleKind, analyzer::analyze_with};
+        assert!(matches!(
+            descriptor.clone().compile(),
+            Err(TypeError::ReduceInOpenRule { .. })
+        ));
+        analyze_with(
+            descriptor.deduce,
+            descriptor.when.into_iter().map(Premise::Assert).collect(),
+            RuleKind::Deductive,
+            descriptor.reduce.into_iter().collect(),
+        )
     };
     reduce(json!("sum"), "decimal:2").unwrap();
     assert!(reduce(json!("sum"), "decimal:1").is_err());

@@ -264,6 +264,16 @@ impl Value {
         })
     }
 
+    /// The view through which a constant or write observes stored numbers.
+    pub(crate) fn lens(&self) -> ValueDataType {
+        match self {
+            Self::Decimal(Decimal {
+                places: Some(n), ..
+            }) => ValueDataType::DecimalPlaces(*n),
+            _ => self.data_type(),
+        }
+    }
+
     /// Whether a reader of `asserted`'s type observes this stored value as
     /// `asserted`: a number is read through the lens of the asserted
     /// number's type (the integer 4 observes a stored 4.3 as 4, and a float
@@ -275,12 +285,7 @@ impl Value {
         if self.data_type().is_number() && asserted.data_type().is_number() {
             return self
                 .clone()
-                .viewed_as(match asserted {
-                    Value::Decimal(Decimal {
-                        places: Some(n), ..
-                    }) => ValueDataType::DecimalPlaces(*n),
-                    _ => asserted.data_type(),
-                })
+                .viewed_as(asserted.lens())
                 .is_some_and(|viewed| viewed == *asserted);
         }
         self == asserted
@@ -399,6 +404,13 @@ impl Value {
     /// were tagged) may name the right value under the wrong type; a slot
     /// that declares its type conforms it.
     pub fn conform(self, kind: ValueDataType) -> Value {
+        if matches!(
+            kind,
+            ValueDataType::Decimal | ValueDataType::DecimalPlaces(_)
+        ) && kind.holds(&self)
+        {
+            return self.viewed_as(kind).expect("a value the view holds");
+        }
         match (self, kind.storage()) {
             (Value::Entity(entity), ValueDataType::String) => Value::String(entity.to_string()),
             (Value::String(text), ValueDataType::Entity) => match Entity::from_str(&text) {
@@ -2005,10 +2017,10 @@ impl ValueDataType {
     /// band. A sized number type is keyed as its storage type's band.
     pub fn band(self, value_encoding: u32) -> Self {
         match self.storage() {
-            ValueDataType::UnsignedInt
-            | ValueDataType::SignedInt
-            | ValueDataType::Float
-            | Self::Decimal
+            // Even in a tree with separate integer and float bands,
+            // decimal keys use the existing self-delimiting number slot.
+            Self::Decimal => Self::Number,
+            ValueDataType::UnsignedInt | ValueDataType::SignedInt | ValueDataType::Float
                 if value_encoding == NUMBER_BAND =>
             {
                 ValueDataType::Number

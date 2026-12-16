@@ -370,7 +370,7 @@ impl ConceptQuery {
             };
             if let Some(kind) = kind {
                 let fitted = value.clone().conform(kind);
-                if &fitted != value {
+                if &fitted != value || matches!(kind, Type::DecimalPlaces(_)) {
                     conformed.push((name.clone(), fitted));
                 }
             }

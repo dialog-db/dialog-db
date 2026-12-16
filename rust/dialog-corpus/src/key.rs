@@ -129,9 +129,13 @@ impl EncodedValue {
         // already exceeds the threshold, the value spills without running the
         // full order-preserving encode (which is only needed for its length
         // here — the spilled payload is built from the RAW bytes below).
-        if encoded_len_lower_bound(value) <= inline_n {
+        // A numeric key ends at its last digit. Replacing the tail by
+        // an escaped byte prefix would make it undecodable and break
+        // ordering among decimal values sharing that prefix.
+        let number = value_type == ValueDataType::Number;
+        if number || encoded_len_lower_bound(value) <= inline_n {
             let encoded = encode_key_value_owned(value, manifest.value_encoding);
-            if encoded.len() <= inline_n {
+            if number || encoded.len() <= inline_n {
                 return Self {
                     value_type,
                     payload: ValuePayload::Inline(encoded),
@@ -909,6 +913,25 @@ mod tests {
             Some(Value::String(big).to_reference().as_slice()),
             "the trailing hash addresses the archive block"
         );
+        Ok(())
+    }
+
+    #[dialog_common::test]
+    async fn decimal_keys_remain_self_delimiting_past_the_byte_spill_threshold()
+    -> anyhow::Result<()> {
+        let value = Value::Decimal(format!("0.{}1", "1234567890".repeat(100)).parse()?);
+        for encoding in [0, crate::NUMBER_BAND] {
+            let manifest = Manifest {
+                inline_n: 64,
+                value_encoding: encoding,
+                ..Manifest::default()
+            };
+            let key = EntityKey::from_fact(&fact(value.clone()), &manifest);
+            assert!(!key.value_is_spilled());
+            let (decoded, rest) = decode_value(key.value_type(), key.value_payload()).unwrap();
+            assert!(rest.is_empty());
+            assert_eq!(decoded, value);
+        }
         Ok(())
     }
 

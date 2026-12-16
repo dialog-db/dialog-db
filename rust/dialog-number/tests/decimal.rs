@@ -166,3 +166,32 @@ fn it_matches_integer_arithmetic_on_a_grid_of_signed_ratios() {
         }
     }
 }
+
+#[dialog_common::test]
+fn exact_scalar_reads_never_change_the_numeric_key() {
+    use dialog_number::{Scalar, read_exact_scalar};
+    for text in [
+        "0",
+        "-42",
+        "0.1",
+        "-0.125",
+        "1.7976931348623157e308",
+        "5e-324",
+        "0.10000000000000001",
+        "-1.000000000000000000000001",
+        "1e-400",
+        "1e400",
+    ] {
+        let value = decimal(text);
+        let mut bytes = value.to_bytes();
+        bytes.push(0);
+        let (scalar, read) = read_exact_scalar(&bytes).unwrap();
+        assert_eq!(read, bytes.len() - 1);
+        match scalar {
+            Some(Scalar::Integer(n)) => assert_eq!(value, Number::from(n)),
+            Some(Scalar::Natural(n)) => assert_eq!(value, Number::from(n)),
+            Some(Scalar::Float(n)) => assert_eq!(value, Number::from(n)),
+            None => assert_ne!(value, Number::from(value.to_f64())),
+        }
+    }
+}

@@ -1697,6 +1697,8 @@ async fn decimal_write_back_preserves_digits_only_the_wider_reader_sees() -> any
             field_values(&source, &cents).await?,
             vec![decimal(observed)]
         );
+        assert_eq!(field_matches(&source, &cents, decimal(observed)).await?, 1);
+        assert_eq!(field_matches(&source, &cents, decimal("4.38")).await?, 0);
         assert_eq!(
             live_claims(&source, &the!("cell/value"), &who).await?.len(),
             1

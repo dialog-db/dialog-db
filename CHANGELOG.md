@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Decimal rules require an explicit choice when precision could be lost
 
-[Design](design/decimal-arithmetic.md) · [Examples](guide/src/facts.md#decimal-amounts)
+[#1050](https://github.com/dialog-db/dialog-db/pull/1050) · [Design](design/decimal-arithmetic.md) · [Examples](guide/src/facts.md#decimal-amounts)
 
 The compiler checks exact decimal arithmetic against each result's
 scale. Reads through `decimal:2` round down to cents. Writes must already

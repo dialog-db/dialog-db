@@ -505,6 +505,41 @@ pub enum Scalar {
 /// Allocates nothing for a number of up to 24 base-100 digits.
 pub fn read_scalar(bytes: &[u8]) -> Result<(Scalar, usize), DecodeError> {
     let (head, read) = Head::read(bytes)?;
+    Ok((scalar_of(head, bytes, read)?, read))
+}
+
+/// Read a scalar only if converting it back to a number reproduces the
+/// encoded value. A longer decimal returns None, so the caller can decode
+/// its digits without ever storing a rounded approximation.
+pub fn read_exact_scalar(bytes: &[u8]) -> Result<(Option<Scalar>, usize), DecodeError> {
+    let (head, read) = Head::read(bytes)?;
+    let finite = match &head {
+        Head::Finite {
+            negative,
+            exponent,
+            digits,
+        } => Some((*negative, *exponent, *digits)),
+        Head::Special(_) => None,
+    };
+    let scalar = scalar_of(head, bytes, read)?;
+    if let (Some((negative, exponent, digits)), Scalar::Float(value)) = (finite, scalar) {
+        if !value.is_finite() || value == 0.0 {
+            return Ok((None, read));
+        }
+        let candidate = float(value.abs());
+        if candidate.exponent != exponent
+            || !digits
+                .iter()
+                .map(|byte| digit(*byte, negative))
+                .eq(candidate.digits().iter().copied())
+        {
+            return Ok((None, read));
+        }
+    }
+    Ok((Some(scalar), read))
+}
+
+fn scalar_of(head: Head<'_>, bytes: &[u8], read: usize) -> Result<Scalar, DecodeError> {
     let scalar = match head {
         Head::Special(Repr::Zero) => Scalar::Integer(0),
         Head::Special(special) => Scalar::Float(special_f64(&special)),
@@ -524,7 +559,7 @@ pub fn read_scalar(bytes: &[u8]) -> Result<(Scalar, usize), DecodeError> {
             None => Scalar::Float(float_of(bytes, read, negative, exponent, digits)?),
         },
     };
-    Ok((scalar, read))
+    Ok(scalar)
 }
 
 /// The float a finite number's encoding names, by the fast path or else

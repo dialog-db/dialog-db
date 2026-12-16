@@ -157,26 +157,20 @@ pub fn decode_value(value_type: ValueDataType, bytes: &[u8]) -> Option<(Value, &
 /// Decodes a number in the [`Number`](ValueDataType::Number) band. The band
 /// does not record which type wrote a number, so one reads back as the
 /// narrowest type that holds it: a whole number as a natural when it is
-/// not negative and as an integer when it is, and any other as a float.
+/// not negative and as an integer when it is, then as a float if it reproduces the key, otherwise as a decimal.
 /// `3`, `3.0` and the natural `3` are one value in the band, as they are
 /// in identity, and a typed read views the value as the type it declares.
 fn decode_number(bytes: &[u8]) -> Option<(Value, &[u8])> {
-    let (scalar, read) = dialog_number::read_scalar(bytes).ok()?;
+    use dialog_number::{Number, Scalar, read_exact_scalar};
+    let (scalar, read) = read_exact_scalar(bytes).ok()?;
     let value = match scalar {
-        dialog_number::Scalar::Integer(integer) => match u128::try_from(integer) {
+        Some(Scalar::Integer(integer)) => match u128::try_from(integer) {
             Ok(natural) => Value::UnsignedInt(natural),
             Err(_) => Value::SignedInt(integer),
         },
-        dialog_number::Scalar::Natural(natural) => Value::UnsignedInt(natural),
-        dialog_number::Scalar::Float(float) => {
-            // Preserve the historical float representation only if it
-            // reproduces the exact key. Longer decimals need all digits.
-            if dialog_number::Number::from(float).to_bytes() == bytes[..read] {
-                Value::Float(float)
-            } else {
-                Value::decimal(dialog_number::Number::decode(&bytes[..read]).ok()?).ok()?
-            }
-        }
+        Some(Scalar::Natural(natural)) => Value::UnsignedInt(natural),
+        Some(Scalar::Float(float)) => Value::Float(float),
+        None => Value::decimal(Number::decode(&bytes[..read]).ok()?).ok()?,
     };
     Some((value, &bytes[read..]))
 }
