@@ -913,3 +913,19 @@ it up").
 **The agent's reading, to confirm.** The order after milestone 1 is
 therefore: realign the notation, then store definitions with their source
 maps, then #1055 and macros as data.
+
+## 2026-12-16, Spelling direction: everything is a relation
+
+The maintainer: "As of spelling general direction is that we everything becomes expressed as relation claims are
+relation from entity to value, concepts are relations from entity to derived records and formulas are relations
+from inputs to outputs". Earlier the same day, on the formula spelling: "I don't know what the spelling is I
+suppose", having recalled `([?x ?y] + ?z)`; the record (R13, legacy track L11) has `({:of ?x :with ?y} math/sum ?z)`.
+
+Supervisor's readings, to confirm:
+- Both spellings fit the direction: inputs in the subject place, the formula as the relation, the output in the value
+  place. They differ in whether inputs are a named record or a positional tuple, and whether operator names like `+`
+  exist. A named record says which input is which (the minuend of a difference, optional inputs) and is shaped like
+  a concept's record; a tuple is shorter for arithmetic.
+- A comparison `(?a < ?b)` already fits: subject, relation, value.
+- A nested expression in a value place, `(?r = (+ (+ ?x 0) ?y))`, does not fit: an expression is not a term. Under
+  this direction it goes, with the hidden intermediate that made it unsupported under `unless`.
