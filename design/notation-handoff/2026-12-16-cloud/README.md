@@ -181,3 +181,23 @@ starts if accepted it merges if not PR feedback is captured and another round st
 #1061 port A (wip/m1-port-a-cloud), #1062 legacy (wip/m1-legacy-fixes-3; round 6 WIP on
 wip/m1-legacy-r6-checkpoint), #1063 keyed read (wip/m1-safe-nesting, lands after legacy). `<type>/round` is out of
 milestone 1 (issue filed). Workers push after every commit.
+
+## Update, 2026-12-16 21:20: minimal changes to land
+
+The maintainer: "lets do minimal changes we can to land understanding that spelling will change and therefor time
+spend on making specific spelling work is wasted". Applied:
+- Legacy: nested arithmetic `(?r = (+ (+ ?x : 0) : ?y))` under `unless`/`!=` stays refused (`Unsupported`), with a
+  message naming the cause and the rewrite. The sweep accepts that refusal (approved expectation change). `(+ ?x : ?y)`
+  is the L11 legacy spelling; its removal is milestone 1.2 (criteria 4a–4c).
+- By-name vs infix: only differences in outcome are fixed; wording differences are left.
+- Reviews of the remaining slices judge correctness (nothing accepted fails later, no wrong answers), not the polish
+  of a spelling that will change.
+
+Open for the realignment, not milestone 1: the record (R13; legacy track L11; design/updates) spells arithmetic
+`({:of ?x :with ?y} math/sum ?z)`. The maintainer recalled `([?x ?y] + ?z)` and said "I don't know what the
+spelling is". Settle it in the design thread before the realignment builds anything.
+
+Also from the maintainer on lifting intermediates out of `unless`: "whenever pipelined expression are only captured
+to pass those could be lifted into premises". Supervisor's note: that holds only for formulas that always give
+exactly one result; lifting a formula that can give no result (division by a whole zero, a parse) or several results
+changes answers. Not built.
