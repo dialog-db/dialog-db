@@ -912,6 +912,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     // repeat its shape reads, and a repeat written `(... ROW)` is
     // refused (`crate::view::shape::spread`). A rule about syntax is a
     // template.
+    let mut claimed: Option<Relations> = None;
     for (at, tree) in trees.iter_mut().enumerate() {
         let about_syntax = tree
             .operand()
@@ -938,6 +939,33 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             .and_then(|operand| operand.items.first())
             .is_some_and(is_fact);
         if agreed_head && matches!(tree.applies(), Some("concept" | "rule")) {
+            // A number written out tied to a variable read as two number
+            // types is refused before the closure makes it the constant
+            // of every read (`super::resolve::tied_across_number_types`).
+            let body = tree
+                .operand()
+                .map(|operand| operand.items[1..].to_vec())
+                .unwrap_or_default();
+            let known = claimed.get_or_insert_with(|| {
+                let mut known = relations.clone();
+                for tree in written {
+                    if let Some(claim) = claim(tree, rules)
+                        && let Ok(claim) = Claim::read(&claim)
+                    {
+                        known.declare(claim);
+                    }
+                }
+                known
+            });
+            if let Some((tie, error)) = super::resolve::tied_across_number_types(&body, known) {
+                let path = body
+                    .iter()
+                    .position(|premise| *premise == tie)
+                    .map(|at| vec![Segment::Item(at + 1)])
+                    .unwrap_or_default();
+                refused.push((at, (path, error)));
+                continue;
+            }
             // One whose equalities are all it holds, `(?layer = :memory)`
             // beside an `unless`, keeps them: they are what must hold.
             let holds = |tree: &Syntax| {

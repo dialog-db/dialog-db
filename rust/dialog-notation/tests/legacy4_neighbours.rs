@@ -195,6 +195,60 @@ async fn it_refuses_a_quotient_under_unless_it_cannot_ask_as_outside() -> Result
     Ok(())
 }
 
+/// The refusal of a quotient under `unless` by a divisor a premise binds
+/// suggests only a rewrite that asks the same: of `_`, a test of the
+/// divisor, `(?y = 0)` of naturals or integers, where no quotient exists;
+/// of a variable, none, the form said to be unsupported. Neither
+/// suggests binding the quotient where it must hold, which leaves out
+/// the rows of a whole zero that `unless` keeps.
+#[dialog_common::test]
+async fn it_suggests_only_an_equivalent_rewrite_of_a_quotient_under_unless() -> Result<()> {
+    let mut wrong = Vec::new();
+    for (document, said, unsaid) in [
+        (
+            "(select (?p :src/n ?x) (?p :src/d ?y) (unless ({:of ?x :by ?y} math/quotient _)))",
+            &["no quotient exists", "whole zero", "`(?y = 0)`"][..],
+            &["bind the quotient", "unsupported"][..],
+        ),
+        (
+            "(select (?p :src/n ?x) (?p :src/d ?y) (?p :src/f ?r) \
+             (unless ({:of ?x :by ?y} math/quotient ?r)))",
+            &["?r", "unsupported", "no form that asks the same"][..],
+            &["bind the quotient", "= 0)"][..],
+        ),
+        (
+            "(select (?p :src/n ?x) (?p :src/d ?y) (?p :src/f ?r) (?r != (/ ?x : ?y)))",
+            &["?r", "unsupported", "no form that asks the same"][..],
+            &["bind the quotient", "= 0)"][..],
+        ),
+    ] {
+        let refused = refusals(document);
+        let ok = matches!(refused.as_slice(), [Error::Unsupported(message)]
+            if said.iter().all(|word| message.contains(word))
+                && unsaid.iter().all(|word| !message.contains(word)));
+        if !ok {
+            wrong.push(format!("{document}: {refused:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    // The rewrite suggested of `_` asks the same of naturals: the rows
+    // `(?y = 0)` answers are those no quotient exists of.
+    let mut notebook = notebook(&[
+        "(assert (x:1 :src/n 3)) (assert (x:1 :src/d 0))",
+        "(assert (x:2 :src/n 3)) (assert (x:2 :src/d 2))",
+    ])
+    .await?;
+    let (rows, _) = notebook
+        .submit("(select (?p :src/n ?x) (?p :src/d ?y) (?y = 0))")
+        .await?;
+    assert_eq!(subjects(&rows), vec!["x:1".to_string()], "{rows:?}");
+    let (rows, _) = notebook
+        .submit("(select (?p :src/n ?x) (?p :src/d ?y) ({:of ?x :by ?y} math/quotient _))")
+        .await?;
+    assert_eq!(subjects(&rows), vec!["x:2".to_string()], "{rows:?}");
+    Ok(())
+}
+
 /// A sum of a `float32` read under `unless` asks what the same sum asks
 /// outside it, a peer's unrounded value included: the rows `unless`
 /// keeps are those the positive read leaves out.

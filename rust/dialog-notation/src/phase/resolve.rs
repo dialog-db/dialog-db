@@ -230,11 +230,26 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
     // Arithmetic whose operands are no one kind of number is refused at
     // the formula, whatever its result flows into.
     let premises: Vec<Syntax> = core.when.iter().map(|member| member.form.clone()).collect();
-    if let Some((formula, error)) = super::view::arithmetic_misfit(&premises, relations) {
+    let unless: Vec<Syntax> = core
+        .unless
+        .iter()
+        .map(|member| member.form.clone())
+        .collect();
+    if let Some((formula, error)) = super::view::arithmetic_misfit(&premises, &unless, relations) {
         let at = core
             .when
             .iter()
+            .chain(&core.unless)
             .find(|member| member.form == formula)
+            .map(|member| member.written(&[]))
+            .unwrap_or_default();
+        return Err((at, error));
+    }
+    if let Some((tie, error)) = tied_across_number_types(&premises, relations) {
+        let at = core
+            .when
+            .iter()
+            .find(|member| member.form == tie)
             .map(|member| member.written(&[]))
             .unwrap_or_default();
         return Err((at, error));
@@ -1351,19 +1366,141 @@ pub(crate) fn variable_types(
         .iter()
         .map(|premise| Member::at(premise.clone(), Vec::new()))
         .collect();
-    let mut types: std::collections::BTreeMap<String, Vec<Type>> = Default::default();
+    let mut claimed_kinds: std::collections::BTreeMap<String, Vec<Type>> = Default::default();
     for (name, kind, _) in claimed(&written, relations) {
-        let known = types.entry(name).or_default();
-        if !known.contains(&kind) {
-            known.push(kind);
+        claimed_kinds.entry(name).or_default().push(kind);
+    }
+    claimed_kinds
+        .into_iter()
+        .map(|(name, kinds)| (name, held(kinds)))
+        .collect()
+}
+
+/// The first equality of `premises` that must hold and ties a number
+/// written out to a variable that facts of claims of two number types
+/// read, `any` counted as one, with the refusal of it: `(?p :a/any ?x)
+/// (?p :a/f32 ?x) (?x = 0.1)`. A variable tied to a constant is that
+/// constant in every read of it (`crate::expand::closure`), and each read
+/// matches the constant as its own claim holds it, while the reads joined
+/// through the variable compare in the type they share
+/// (`dialog_query`'s meet of the two): the two need not agree, so the
+/// form is refused at the check, not answered wrongly. Exact number
+/// typing across number types is milestone 1.2's
+/// (`design/notation-requirements.md`). Variables a positive `=` of two
+/// variables ties are one; an equality under `unless` is a test of a
+/// row, which compares through the meet as the join does, and is kept.
+pub(crate) fn tied_across_number_types(
+    premises: &[Syntax],
+    relations: &Relations,
+) -> Option<(Syntax, Error)> {
+    let numeric = |value: &Syntax| {
+        matches!(
+            value,
+            Syntax::Constant(Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_))
+        )
+    };
+    let tied: Vec<(&Syntax, &str, &Syntax)> = premises
+        .iter()
+        .filter_map(|premise| {
+            let (left, name, right) = formula_parts(premise)?;
+            (name == "=").then_some((premise, left, right))
+        })
+        .filter_map(|(premise, left, right)| match (left, right) {
+            (Syntax::Variable(this), Syntax::Variable(_)) => Some((premise, this.as_str(), right)),
+            (Syntax::Variable(this), constant) | (constant, Syntax::Variable(this))
+                if numeric(constant) =>
+            {
+                Some((premise, this.as_str(), constant))
+            }
+            _ => None,
+        })
+        .collect();
+    if !tied.iter().any(|(_, _, is)| numeric(is)) {
+        return None;
+    }
+    let written: Vec<Member> = premises
+        .iter()
+        .map(|premise| Member::at(premise.clone(), Vec::new()))
+        .collect();
+    let mut kinds: std::collections::BTreeMap<String, Vec<Type>> = Default::default();
+    for (name, kind, _) in claimed(&written, relations) {
+        let number = match &kind {
+            Type::Any => true,
+            Type::Word(word) => super::claim::number(word),
+            _ => false,
+        };
+        let held = kinds.entry(name).or_default();
+        if number && !held.contains(&kind) {
+            held.push(kind);
         }
     }
-    for known in types.values_mut() {
-        if known.len() > 1 {
-            known.retain(|kind| !matches!(kind, Type::Any));
+    // The classes the equalities of two variables tie, each by a root.
+    let mut root: std::collections::BTreeMap<String, String> = Default::default();
+    fn find(root: &std::collections::BTreeMap<String, String>, name: &str) -> String {
+        let mut at = name.to_string();
+        while let Some(up) = root.get(&at).filter(|up| **up != at) {
+            at = up.clone();
+        }
+        at
+    }
+    for (_, this, is) in &tied {
+        if let Syntax::Variable(is) = is {
+            let (this, is) = (find(&root, this), find(&root, is));
+            if this != is {
+                root.insert(this, is);
+            }
         }
     }
-    types
+    for (premise, this, constant) in &tied {
+        if !numeric(constant) {
+            continue;
+        }
+        let class = find(&root, this);
+        let mut read: Vec<&Type> = Vec::new();
+        let mut members: Vec<&String> = kinds
+            .keys()
+            .filter(|name| find(&root, name) == class)
+            .collect();
+        members.sort();
+        for name in &members {
+            for kind in &kinds[*name] {
+                if !read.contains(&kind) {
+                    read.push(kind);
+                }
+            }
+        }
+        if read.len() > 1 {
+            let types: Vec<String> = read.iter().map(|kind| kind.form().to_string()).collect();
+            return Some((
+                (*premise).clone(),
+                Error::Unsupported(format!(
+                    "{premise} ties a number written out to ?{this}, which facts of claims of \
+                     two number types read ({}): each read would match {constant} as its own \
+                     claim holds it, while the reads joined through ?{this} compare in the \
+                     type they share, so the two need not agree, and a variable read as two \
+                     number types is not compared with a number written out yet",
+                    types.join(", ")
+                )),
+            ));
+        }
+    }
+    None
+}
+
+/// The types `kinds`, what the claims of the facts reading one variable
+/// give it, as the variable holds them: each once, and `any` among others
+/// left out, since it adds nothing.
+pub(crate) fn held(kinds: impl IntoIterator<Item = Type>) -> Vec<Type> {
+    let mut held: Vec<Type> = Vec::new();
+    for kind in kinds {
+        if !held.contains(&kind) {
+            held.push(kind);
+        }
+    }
+    if held.len() > 1 {
+        held.retain(|kind| !matches!(kind, Type::Any));
+    }
+    held
 }
 
 /// The type each variable the facts of `written` read holds, by the
@@ -1463,11 +1600,24 @@ fn typed_members(
                     _ => (None, false),
                 },
             };
+            // A member carries every type the body's claims give its
+            // variable, as a variable read by several claims holds a value
+            // of each ([`variable_types`]): the one of them that holds
+            // every other, `float` of a `float` and an `any` read, so a
+            // write of the member is checked against each.
             let found = variable.and_then(|variable| {
-                known
-                    .iter()
-                    .find(|(name, _, _)| name == variable)
-                    .map(|(_, kind, bound_optional)| (kind.clone(), *bound_optional))
+                let kinds: Vec<Type> = held(
+                    known
+                        .iter()
+                        .filter(|(name, _, _)| name == variable)
+                        .map(|(_, kind, _)| kind.clone()),
+                );
+                known.iter().find(|(name, _, _)| name == variable).map(
+                    |(_, kind, bound_optional)| {
+                        let kind = super::view::holding(&kinds).unwrap_or_else(|| kind.clone());
+                        (kind, *bound_optional)
+                    },
+                )
             });
             let (kind, bound_optional) = match (found, value) {
                 (Some(found), _) => found,

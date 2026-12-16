@@ -922,7 +922,7 @@ Constraints restrict variable bindings within a rule body.
 
 ##### Equality
 
-An equality constraint asserts that two terms must hold equal values. It can filter (both bound), infer (one bound, one free), or fail (neither bound).
+An equality constraint asserts that two terms must hold equal values. It can filter (both bound), infer (one bound, one free), or fail (neither bound). Two numbers are equal where they are one number (`Value::same_number`), `-0.0` the number zero. Two variables of declared types, both bound, are compared through the meet of their types, as one variable read by both reads them: a peer's unrounded `0.1` read as `any` equals a `float32` read of `0.1`, as the join of the two reads binds them. The same equality under `unless` is typed as it is where it holds, so it fails of exactly the rows the equality keeps.
 
 ```json
 {
@@ -1076,6 +1076,8 @@ A pure computation, similar to formulas in a spreadsheet. Given bound input fiel
 ##### Math Formulas
 
 **Sum**: Adds two integer values.
+
+The notation compiles every arithmetic formula, `+ - * /` and the `math/*` names, where it must hold and under `unless` alike, with each variable operand read through a variable of its own (an `==` among the premises that must hold), and, where it must hold, its result bound to a variable of its own that an `==` sets equal to the variable written: Dialog-DB's type inference types a formula's cells by one scheme, and a variable the formula reads directly would take it, which would change what its claim reads it as (an `any` holding `0.5` read as the natural `0` beside a natural operand) where the formula must hold and not where it must not. A formula's value is compared with a number the row already holds as one number, `same_number`, not through the held number's type.
 
 ```json
 { 
