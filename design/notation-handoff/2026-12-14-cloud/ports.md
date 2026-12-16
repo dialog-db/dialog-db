@@ -62,3 +62,20 @@ The maintainer, verbatim: "A makes sense"
 To build in port A's next round: a host declares the commands it serves to the `Analyzer`, and the warning
 fires only for a command neither a rule nor the host reads. The same question returns after milestone 1,
 when `command` gives way to claims asserted on a channel.
+
+## Answered by the maintainer (2026-12-16)
+
+- **F3, the name a refusal gives a variable layer:** option (b). A
+  refusal of a stored or laid rule names the variable as the stored rule
+  spells it (`?~1`). The four reviewer probes expect that name and keep
+  every other check. Their words: "We can do sourcemap after". The
+  written name comes back with the source map of a definition, designed
+  2026-11-19 and built on `wip/engine-fold` but never merged. It lands
+  after milestone 1.
+- **Folds, a stored rule concluding a fold's helper relation
+  `dialog.n.f.<h>`:** deferred to the definitions work after milestone 1
+  and written up as dialog-db/dialog-db#1055. Their words: "Yes, but make
+  sure we write it up."
+- **Order of work after milestone 1, in their words:** "We also should do
+  source maps only after we realign with decisions we make like ! instead
+  of commands to avoid redo when we change notation stuff again."
