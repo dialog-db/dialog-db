@@ -2570,8 +2570,9 @@ impl Scope {
     /// or by the engine's name, `({:of ?x :with 1} math/sum ?r)`, where it
     /// must hold and where it must not: the engine's formula `selector` of
     /// `cells`, its operands by cell, that is `is`. Each operand of a
-    /// quotient is read as a float ([`Self::operand`]). Every other
-    /// operand is given as written: the check accepts arithmetic only of
+    /// quotient is read as a float ([`Self::operand`]), and what it makes
+    /// is given as [`Self::made`] says. Every other operand is given as
+    /// written: the check accepts arithmetic only of
     /// operands and a result read as one number type
     /// ([`crate::phase::view::arithmetic_misfit`]), so the scheme Dialog-DB's
     /// type inference types the formula's cells by is that type, and reads
@@ -2595,8 +2596,39 @@ impl Scope {
             };
             computed.insert(cell, operand);
         }
-        computed.insert("is".into(), is);
+        computed.insert("is".into(), self.made(is));
         Ok(json!({ "assert": selector, "where": computed }))
+    }
+
+    /// `is`, what arithmetic makes, as the formula is given it: where the
+    /// arithmetic must hold and `is` is a variable an author wrote, a
+    /// variable of its own that an `==` sets equal to it. Written infix,
+    /// `(?r = (+ ?x : 1))`, arithmetic makes a variable of its own that an
+    /// `==` sets equal to `?r`; by name, `({:of ?x :with 1} math/sum ?r)`,
+    /// it is given the same shape, so a stored rule of either, which
+    /// reads back by name, compiles to the rule it was. A number written
+    /// out, a blank, a variable of the compile's own and what must not
+    /// hold are given as they are.
+    fn made(&mut self, is: Json) -> Json {
+        let named = is
+            .get("?")
+            .and_then(|variable| variable.get("name"))
+            .and_then(Json::as_str)
+            .is_some_and(|name| {
+                !name
+                    .strip_prefix("?[")
+                    .and_then(|name| name.strip_suffix(']'))
+                    .is_some_and(|number| number.chars().all(|c| c.is_ascii_digit()))
+            });
+        if self.negated || !named {
+            return is;
+        }
+        let place = self.fresh();
+        self.when.push(json!({
+            "assert": "==",
+            "where": { "this": is, "is": variable(&place) }
+        }));
+        variable(&place)
     }
 
     /// A quotient of `of` by `by` that is `is`, each as written: the
@@ -2824,6 +2856,16 @@ impl Scope {
             Term::Formula(formula) if formula.name == "id" => self.id(formula, None),
             Term::Formula(formula) => {
                 if self.negated {
+                    if matches!(formula.name.as_str(), "+" | "-" | "*" | "/") {
+                        return Err(Error::Unsupported(format!(
+                            "({} …) inside what must not hold: a nested formula needs an \
+                             intermediate result, and `unless` negates one premise (Dialog-DB \
+                             negates one proposition). Bind the intermediate outside `unless`, \
+                             as `({{:of ?x :with 0}} math/sum ?t) (unless ({{:of ?t :with ?y}} \
+                             math/sum ?r))` does",
+                            formula.name
+                        )));
+                    }
                     return Err(Error::Unsupported(format!(
                         "({} …) inside what must not hold: Dialog-DB negates one proposition",
                         formula.name

@@ -1272,14 +1272,33 @@ fn shape<'a>(
     if !is_arithmetic(name) {
         return Ok(None);
     }
-    let unsupported = |said: String| {
+    // The refusal, said of the types that contradict, `types`, with the
+    // formula that converts between them where there is one: a float
+    // into an integer is a floor, a rounding or a truncation; no formula
+    // converts between other number types yet (#1064).
+    let unsupported = |said: String, types: &[&str]| {
+        let base = |kind: &str| {
+            types
+                .iter()
+                .any(|word| crate::primitive::sized(word).0 == kind)
+        };
+        let convert = match (types.is_empty(), base("float"), base("integer")) {
+            (true, _, _) => "Write a number the type holds".to_string(),
+            (false, true, true) => "Convert the float into an integer with math/floor, \
+                                    math/round or math/truncate"
+                .to_string(),
+            (false, _, _) => format!(
+                "No formula converts between {} yet (#1064)",
+                types.join(" and ")
+            ),
+        };
         Error::Unsupported(format!(
-            "{written} {said}: in milestone 1 arithmetic is computed exactly only where \
-             every operand and its result are read as one number type, natural, integer, \
-             float or float32, or are numbers written out that fit it; a quotient's result \
-             is a float, a difference of naturals an integer, and a floor's, a \
-             rounding's or a truncation's an integer. Read every term through claims of \
-             one number type"
+            "{written} {said}: in milestone 1 arithmetic is computed \
+             exactly only where every operand and its result are read as one number type, \
+             natural, integer, float or float32 (a sized type its own), or are numbers \
+             written out that fit it; a quotient's result is a float, a difference of \
+             naturals an integer, and a floor's, a rounding's or a truncation's an integer. \
+             {convert}"
         ))
     };
     let term = |term: &Syntax| match term {
@@ -1301,19 +1320,26 @@ fn shape<'a>(
     for (operand, read) in &operands {
         match read {
             Read::Many(kinds) => {
-                return Err(unsupported(format!(
-                    "reads {} as {}, which is no one number type",
-                    term(operand),
-                    kinds.join(" and ")
-                )));
+                let types: Vec<&str> = kinds.iter().map(String::as_str).collect();
+                return Err(unsupported(
+                    format!(
+                        "reads {} as {}, no one number type",
+                        term(operand),
+                        kinds.join(" and ")
+                    ),
+                    &types,
+                ));
             }
             Read::One(word) => match &kind {
                 Some((before, at)) if before != word => {
-                    return Err(unsupported(format!(
-                        "reads {} as {before} and {} as {word}",
-                        term(at),
-                        term(operand)
-                    )));
+                    return Err(unsupported(
+                        format!(
+                            "reads {} as {before} and {} as {word}",
+                            term(at),
+                            term(operand)
+                        ),
+                        &[before, word],
+                    ));
                 }
                 Some(_) => {}
                 None => kind = Some((word.clone(), operand)),
@@ -1345,11 +1371,15 @@ fn shape<'a>(
     if let Some(makes) = &makes {
         match &result {
             Read::Many(kinds) => {
-                return Err(unsupported(format!(
-                    "reads its result {} as {}, which is no one number type",
-                    term(is),
-                    kinds.join(" and ")
-                )));
+                let types: Vec<&str> = kinds.iter().map(String::as_str).collect();
+                return Err(unsupported(
+                    format!(
+                        "reads its result {} as {}, no one number type",
+                        term(is),
+                        kinds.join(" and ")
+                    ),
+                    &types,
+                ));
             }
             Read::One(word) if word != makes => {
                 let what = match name {
@@ -1357,10 +1387,13 @@ fn shape<'a>(
                     "math/difference" => "a difference",
                     _ => "what it makes",
                 };
-                return Err(unsupported(format!(
-                    "reads its result {} as {word}, and {what} is {makes}",
-                    term(is)
-                )));
+                return Err(unsupported(
+                    format!(
+                        "reads its result {} as {word}, and {what} is {makes}",
+                        term(is)
+                    ),
+                    &[word, makes],
+                ));
             }
             _ => {}
         }
@@ -1389,11 +1422,11 @@ fn shape<'a>(
     }
     for (at, word, value) in written_out {
         if !fits(word, value) {
-            return Err(unsupported(format!(
-                "reads {} as {word}, which {} is not",
-                term(at),
-                Syntax::Constant(value.clone())
-            )));
+            let written = Syntax::Constant(value.clone());
+            return Err(unsupported(
+                format!("reads {} as {word}, and {written} is no {word}", term(at)),
+                &[],
+            ));
         }
     }
     Ok(match (makes, kind) {
