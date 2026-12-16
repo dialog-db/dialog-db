@@ -1213,7 +1213,15 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
                             .and_then(|name| members.iter().find(|(known, _)| known == name))
                             .map(|(_, field)| field.kind.clone())
                             .unwrap_or(Type::Any);
-                        (key.clone(), annotate(member_value, &field, role))
+                        // A member is written as the field it is in is:
+                        // of a sized float type, the type's nearest value
+                        // of whatever binds it ([`declared`]).
+                        let written = annotate(member_value, &field, role);
+                        let written = match written {
+                            Syntax::Variable(_) => declared(written, &field, role),
+                            written => written,
+                        };
+                        (key.clone(), written)
                     })
                     .collect(),
             ),
@@ -1239,10 +1247,21 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
                         .unwrap_or(Type::Any);
                     match (rest(key), member_value) {
                         (true, _) => (key.clone(), member_value.clone()),
-                        // A record is matched whole, so a number in it is
-                        // its member type's nearest value, never a read.
-                        (false, Syntax::Constant(_)) => {
-                            (key.clone(), nearest(member_value, &field))
+                        // A number read in a member is typed by it, as a
+                        // fact's value is: of a sized float type it reads
+                        // the stored numbers that read as its nearest
+                        // value of the type (a pin), of any other the
+                        // number it is.
+                        (false, Syntax::Constant(constant)) => {
+                            let near = nearest(member_value, &field);
+                            match field.word() {
+                                Some(word)
+                                    if sized_float(word) && constant.data_type().is_number() =>
+                                {
+                                    (key.clone(), super::apply(word, vec![near]))
+                                }
+                                _ => (key.clone(), near),
+                            }
                         }
                         (false, _) => (key.clone(), annotate(member_value, &field, role)),
                     }

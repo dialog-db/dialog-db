@@ -21,6 +21,10 @@ const CLAIMS: &str = r#"
 (claim (:src/i integer) :xyz.src/i)
 (claim (:src/f float) :xyz.src/f)
 (claim (:src/any any) :xyz.src/any)
+(claim (:src/t text) :xyz.src/t)
+(claim (:src/e entity) :xyz.src/e)
+(claim (:src/m* natural) :xyz.src/m)
+(claim (:dst/fs* float) :xyz.dst/fs)
 (claim (:dst/n natural) :xyz.dst/n)
 (claim (:dst/i integer) :xyz.dst/i)
 (claim (:dst/f float) :xyz.dst/f)
@@ -192,5 +196,66 @@ async fn it_answers_nothing_of_a_division_by_an_integer_zero() -> Result<()> {
     .await?;
     let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
     assert_eq!(rows, ["(xyz.dst e:2 any: 1.5)"]);
+    Ok(())
+}
+
+/// A quotient divides numbers: an operand read as a type that holds no
+/// number, text or an entity, or read as a layer's name, `:in ?l`, is
+/// `Error::Mistyped` at the check, naming the operand, `float` and what
+/// it is read as, and nothing is installed. So no layer's name reaches a
+/// quotient, and what a quotient makes is a float, which names no layer:
+/// no notation rule passes a layer's name through `math/quotient`, and
+/// `dialog_repository`'s reading of where a rule names a layer, which
+/// ties no formula's number to its input, sees every one there is.
+#[dialog_common::test]
+async fn it_refuses_a_quotient_of_a_layer_or_of_what_is_no_number() -> Result<()> {
+    for (rule, variable, bound) in [
+        (
+            "(deduce (?p :dst/fs* ?r) (?p :src/m* ?x :in ?l) ({:of ?l :by 2} math/quotient ?r))",
+            "?l",
+            "entity",
+        ),
+        (
+            "(deduce (?p :dst/fs* ?r) (?p :src/m* ?x :in ?l) ({:of 2 :by ?l} math/quotient ?r))",
+            "?l",
+            "entity",
+        ),
+        (
+            "(deduce (?p :dst/f ?r) (?p :src/t ?t) ({:of ?t :by 2} math/quotient ?r))",
+            "?t",
+            "text",
+        ),
+        (
+            "(deduce (?p :dst/f ?r) (?p :src/e ?e) ({:of 2 :by ?e} math/quotient ?r))",
+            "?e",
+            "entity",
+        ),
+    ] {
+        let refused = refusals(rule);
+        assert!(
+            matches!(refused.as_slice(), [Error::Mistyped(mistyped)]
+                if mistyped.variable == variable && mistyped.declared == "float"
+                    && mistyped.bound == bound),
+            "{rule}: {refused:?}"
+        );
+        let mut notebook = notebook(&[
+            "(assert (e:1 :src/m* 4)) (assert (e:1 :src/t \"a\")) (assert (e:1 :src/e e:2))",
+        ])
+        .await?;
+        let submitted = notebook.submit(rule).await;
+        assert!(
+            matches!(
+                submitted
+                    .as_ref()
+                    .map_err(|error| error.downcast_ref::<Error>()),
+                Err(Some(Error::Mistyped(_)))
+            ),
+            "{rule}: {submitted:?}"
+        );
+        for read in ["(select (?p :dst/fs* ?v))", "(select (?p :dst/f ?v))"] {
+            let (rows, _) = notebook.submit(read).await?;
+            assert!(rows.is_empty(), "{rule} wrote {rows:?}");
+        }
+    }
     Ok(())
 }

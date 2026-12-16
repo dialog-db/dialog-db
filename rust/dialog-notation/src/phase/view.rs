@@ -541,6 +541,17 @@ pub(crate) enum Bound {
     /// an operand read as `any`: a field of a number type or of `any`
     /// holds it, and no other.
     Number,
+    /// A float whose size no type declares, so it takes the size of
+    /// the float field it flows into, which keeps its nearest value:
+    /// what a quotient makes of operands of no float type, `?n / 2`
+    /// (the maintainer, 2026-12-15: "it probably should be inferred as
+    /// float even if it's / 2"), and arithmetic of such floats and
+    /// numbers written out. A field of a float type of any size, or of
+    /// `any`, holds it. A float read through a claim is of the claim's
+    /// type, its size declared, and no narrower field holds it (the
+    /// maintainer, 2026-12-14: "wider type can't flow int narrower
+    /// one").
+    Float,
 }
 
 impl Bound {
@@ -552,6 +563,7 @@ impl Bound {
             Bound::Typed(kind) => kind.form().to_string(),
             Bound::Set => "a set".into(),
             Bound::Number => "a number".into(),
+            Bound::Float => "float".into(),
             Bound::Written(value) => match value {
                 Syntax::Constant(Value::String(_)) => "text",
                 Syntax::Constant(Value::Boolean(_)) => "boolean",
@@ -589,9 +601,12 @@ fn formula_result(
         // A quotient is a float whatever it divides (the maintainer,
         // 2026-12-15: "it probably should be inferred as float even if
         // it's / 2"): `3 / 2` is `1.5`. The compile divides the operands
-        // read as floats ([`crate::compile`]); a float of a size follows
-        // where it flows, as any float does.
-        "math/quotient" => word("float"),
+        // read as floats ([`crate::compile`]). Its size is the widest
+        // float type an operand is read as, and of no float operand
+        // takes the size of where it flows ([`Bound::Float`]).
+        "math/quotient" => {
+            Some(floats(input, types).map_or(Bound::Float, |word| Bound::Typed(Type::Word(word))))
+        }
         "math/sum" | "math/product" | "math/modulo" | "math/difference" => {
             Some(match arithmetic(name, input, types, settled)? {
                 // The difference is its inputs' kind read as a number
@@ -601,6 +616,8 @@ fn formula_result(
                     Bound::Typed(Type::Word("integer".into()))
                 }
                 Arithmetic::Kind(kind) => Bound::Typed(Type::Word(kind.into())),
+                Arithmetic::Float(Some(word)) => Bound::Typed(Type::Word(word)),
+                Arithmetic::Float(None) => Bound::Float,
                 Arithmetic::Computed(value) => Bound::Written(Syntax::Constant(value)),
                 Arithmetic::Number => Bound::Number,
             })
@@ -620,9 +637,13 @@ fn formula_result(
 /// What Dialog-DB's arithmetic makes of its operands, as the check
 /// types it ([`arithmetic`]).
 enum Arithmetic {
-    /// A number of the kind, `natural`, `integer` or `float`, of the
-    /// operands read from a claim.
+    /// A number of the kind, `natural` or `integer`, of the operands
+    /// read from a claim.
     Kind(&'static str),
+    /// A float, of the widest float type an operand is read as
+    /// ([`floats`]), or of a size no type declares where none is
+    /// ([`Bound::Float`]).
+    Float(Option<String>),
     /// Of numbers written out alone, the number the engine computes of
     /// them: a literal, which fits where it flows as a number written
     /// there would.
@@ -695,6 +716,10 @@ fn arithmetic(
                     untold |= kind.is_some_and(|before| before != this);
                     kind = Some(this);
                 }
+                Some(Bound::Float) => {
+                    untold |= kind.is_some_and(|before| before != "float");
+                    kind = Some("float");
+                }
                 Some(Bound::Written(Syntax::Constant(value))) if numeric(value) => {
                     written.push((slot, value));
                 }
@@ -707,10 +732,61 @@ fn arithmetic(
     if untold {
         return Some(Arithmetic::Number);
     }
+    if kind == Some("float") {
+        return Some(Arithmetic::Float(floats(input, types)));
+    }
     if let Some(kind) = kind {
         return Some(Arithmetic::Kind(kind));
     }
     Some(computed(name, &written).map_or(Arithmetic::Number, Arithmetic::Computed))
+}
+
+/// The variables `premises` read a fact's layer into, `(?p :todo/title*
+/// ?t :in ?l)`: each an entity, the layer's name.
+fn layers(premises: &[Syntax]) -> BTreeSet<&str> {
+    let mut layers = BTreeSet::new();
+    for premise in premises {
+        let Syntax::Application(_, parts) = premise else {
+            continue;
+        };
+        for pair in parts.items.windows(2) {
+            if let [label, Syntax::Variable(variable)] = pair
+                && label.as_label() == Some("in")
+            {
+                layers.insert(variable.as_str());
+            }
+        }
+        if let Some(Syntax::Variable(variable)) = parts.terms.get("in") {
+            layers.insert(variable.as_str());
+        }
+    }
+    layers
+}
+
+/// The widest float type an operand of an arithmetic formula's `input`
+/// is read as, a declared size: `float` (and `float64`) wider than
+/// `float32`, an unsized `float` the widest. `None` where no operand is
+/// read as a float type: a float of numbers written out, of naturals or
+/// integers divided, or of such floats, whose size is where it flows
+/// ([`Bound::Float`]).
+fn floats(input: &Syntax, types: &BTreeMap<String, Bound>) -> Option<String> {
+    let mut widest: Option<&str> = None;
+    for (_, operand) in operands(input) {
+        let Syntax::Variable(variable) = operand else {
+            continue;
+        };
+        let Some(Bound::Typed(Type::Word(word))) = types.get(variable) else {
+            continue;
+        };
+        if !super::claim::number(word) || number_kind(word) != "float" {
+            continue;
+        }
+        widest = match widest {
+            Some(before) if super::claim::number_holds(before, word) => Some(before),
+            _ => Some(word),
+        };
+    }
+    widest.map(str::to_string)
 }
 
 /// The number Dialog-DB's arithmetic `name` computes of the numbers
@@ -762,14 +838,6 @@ pub(crate) fn arithmetic_misfit(
         let Some((input, name, _)) = formula_parts(premise) else {
             continue;
         };
-        // A quotient divides its operands read as floats, whatever their
-        // kinds: no operand of it is misfit.
-        if !matches!(
-            name,
-            "math/sum" | "math/difference" | "math/product" | "math/modulo"
-        ) {
-            continue;
-        }
         let refused = |variable: String, declared: &str, bound: String| {
             Some((
                 premise.clone(),
@@ -781,20 +849,50 @@ pub(crate) fn arithmetic_misfit(
                 })),
             ))
         };
-        let mut kind: Option<(&str, &str)> = None;
+        // A quotient divides its operands read as floats, whatever kind
+        // of number they are: an operand read as a number of any kind, or
+        // as `any`, is no misfit. One read as a type that holds no number,
+        // text or an entity (a layer among them), is, as the engine
+        // refuses it in a sum.
+        if name == "math/quotient" {
+            for (_, operand) in operands(input) {
+                let Syntax::Variable(variable) = operand else {
+                    continue;
+                };
+                if let Some(Bound::Typed(Type::Word(word))) = types.get(variable)
+                    && !super::claim::number(word)
+                {
+                    return refused(format!("?{variable}"), "float", word.clone());
+                }
+                if layers(premises).contains(variable.as_str()) {
+                    return refused(format!("?{variable}"), "float", "entity".into());
+                }
+            }
+            continue;
+        }
+        if !matches!(
+            name,
+            "math/sum" | "math/difference" | "math/product" | "math/modulo"
+        ) {
+            continue;
+        }
+        let mut kind: Option<(String, &str)> = None;
         for (_, operand) in operands(input) {
             let Syntax::Variable(variable) = operand else {
                 continue;
             };
-            let Some(Bound::Typed(Type::Word(word))) = types.get(variable) else {
-                continue;
+            let word = match types.get(variable) {
+                Some(Bound::Typed(Type::Word(word))) => word.clone(),
+                // A float of no size declared is a float among them.
+                Some(Bound::Float) => "float".to_string(),
+                _ => continue,
             };
-            if !super::claim::number(word) {
+            if !super::claim::number(&word) {
                 continue;
             }
             match kind {
-                Some((before, _)) if number_kind(before) != number_kind(word) => {
-                    return refused(format!("?{variable}"), before, word.clone());
+                Some((ref before, _)) if number_kind(before) != number_kind(&word) => {
+                    return refused(format!("?{variable}"), before, word);
                 }
                 Some(_) => {}
                 None => kind = Some((word, variable)),
@@ -803,7 +901,7 @@ pub(crate) fn arithmetic_misfit(
         let Some((word, _)) = kind else {
             continue;
         };
-        let kind = number_kind(word);
+        let kind = number_kind(&word);
         for (_, operand) in operands(input) {
             // A number written in the formula, or each one a variable
             // bound to numbers written out alone reaches it through
@@ -1424,6 +1522,10 @@ pub(crate) fn fits(field: &Type, bound: &Bound) -> bool {
         Bound::Typed(kind) => holds(field, kind),
         Bound::Set => matches!(field, Type::Any),
         Bound::Number => matches!(field, Type::Any) || number(field).is_some(),
+        Bound::Float => {
+            matches!(field, Type::Any)
+                || number(field).is_some_and(|word| number_kind(word) == "float")
+        }
         // A list is no value of a type word, which `misfit` does not
         // say of a list written out.
         Bound::Written(Syntax::Tuple(_)) => matches!(field, Type::Any),
@@ -1443,13 +1545,9 @@ fn number(kind: &Type) -> Option<&str> {
 /// type a view's premises read the variable it is filled with as: one is
 /// any, a number is one of a kind and size the field holds
 /// ([`super::claim::number_holds`]), or one says no less than the other.
-/// A float of any size fits a sized float field: the write keeps its
-/// nearest value of the field's type, as it keeps a number written out
-/// ([`super::resolve`]'s `declared`, the engine's write view).
 fn holds(field: &Type, bound: &Type) -> bool {
     if let (Some(field), Some(bound)) = (number(field), number(bound)) {
-        let floats = |word: &str| crate::primitive::sized(word).0 == "float";
-        return super::claim::number_holds(field, bound) || (floats(field) && floats(bound));
+        return super::claim::number_holds(field, bound);
     }
     matches!(field, Type::Any)
         || matches!(bound, Type::Any)

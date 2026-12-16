@@ -1865,6 +1865,37 @@ fn shape(
                 };
                 Pattern::Term(optional_member(word, named.to_string())?)
             }
+            // A number read where a sized float member stands,
+            // `(float32 0.1)`: the stored numbers that read as it, the
+            // engine's pin of the value under the type, as a fact's value
+            // is ([`Scope::fact`]). A pin is bound by nothing else, so the
+            // pattern is taken apart, never built and looked up.
+            Syntax::Application(..) if crate::phase::typed_number(node).is_some() => {
+                let pinned = crate::phase::typed_number(node).and_then(|(word, number)| {
+                    let kind = sized_float(word)?;
+                    let Syntax::Constant(written) = number else {
+                        return None;
+                    };
+                    let read = kind.view(written.clone())?;
+                    kind.pin(&read)
+                });
+                // Where a blank goes by a name of its own, so that a row
+                // can say what stood there, the pin does too.
+                match pinned {
+                    Some(pin) => Pattern::Term(match name(None) {
+                        Variable::Variable {
+                            name: Some(named), ..
+                        } => Variable::<Any>::typed_var(named.to_string(), pin),
+                        _ => Variable::<Any>::blank().with_kind(pin),
+                    }),
+                    None => {
+                        return Err(Error::Refused(format!(
+                            "{node}: no {} reads the number",
+                            node.applies().unwrap_or("type")
+                        )));
+                    }
+                }
+            }
             // A member of a type, `(boolean ?done)` or `(entity _)`: a
             // variable or a blank of the type, which takes only a value
             // the type reads.
@@ -1942,10 +1973,31 @@ fn optional_member(word: &str, name: String) -> Result<Variable<Any>, Error> {
     })
 }
 
+/// The engine's type of `word` where it is a sized float type, `float32`
+/// or `float64`: a type reading every number as its nearest value of the
+/// size. `None` for every other word.
+fn sized_float(word: &str) -> Option<dialog_query::type_system::Type> {
+    if !crate::phase::resolve::sized_float(word) {
+        return None;
+    }
+    let corpus: dialog_query::types::Type =
+        serde_json::from_value(json!(crate::primitive::type_uri(word))).ok()?;
+    Some(dialog_query::type_system::Type::from(corpus))
+}
+
 /// A variable named `name`, or a blank where there is none, of the type
 /// `word`: a member of a record pattern that takes only a value the type
-/// reads.
+/// reads. Of a sized float type it reads through the size: a record
+/// built of it holds the variable's nearest value of the size, and a
+/// record taken apart binds it to the member's nearest value
+/// (`dialog_query::Pattern`).
 fn typed_member(word: &str, name: Option<String>) -> Result<Variable<Any>, Error> {
+    if let Some(kind) = sized_float(word) {
+        return Ok(match name {
+            Some(name) => Variable::<Any>::typed_var(name, kind),
+            None => Variable::<Any>::blank().with_kind(kind),
+        });
+    }
     fn of<T>(name: Option<String>) -> Variable<Any>
     where
         T: dialog_query::types::Typed,
@@ -2535,6 +2587,28 @@ impl Scope {
                     Some(name) => Variable::var(self.name(name)),
                     None => Variable::blank(),
                 })?;
+                spelled(&pattern)
+            }
+            // What must not hold is one proposition, whose record is the
+            // pattern in its cell: a blank in it anything, and each of its
+            // variables one the premises that must hold bind.
+            Term::Struct(form) if self.negated => {
+                let bound = self.bound.clone();
+                let mut unbound = Vec::new();
+                let pattern = shape(form, true, &mut |name| match name {
+                    Some(name) if bound.contains(name) => Variable::var(self.name(name)),
+                    Some(name) => {
+                        unbound.push(name.to_string());
+                        Variable::blank()
+                    }
+                    None => Variable::blank(),
+                })?;
+                if let Some(name) = unbound.first() {
+                    return Err(Error::Refused(format!(
+                        "?{name} is in `unless` and no premise binds it: write `_` for \
+                         anything at all"
+                    )));
+                }
                 spelled(&pattern)
             }
             Term::Struct(form) => {
