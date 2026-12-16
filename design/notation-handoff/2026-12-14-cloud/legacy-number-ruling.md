@@ -151,4 +151,4 @@ The maintainer, right after: "I'm ok with not allowing mixed-type arithmetic, bu
 formulas to go between the types otherwise you may not be able to handle cases where types do not align".
 Added to legacy round 6: `float/from`, `float32/from`, `integer/from` and `natural/from`. Each answers
 nothing for a value outside its target's range, and the one-type refusal suggests the conversion. The names
-follow `text/from` and `entity/from`. *They are the supervisor's choice, to confirm.*
+follow `text/from` and `entity/from`; the maintainer confirmed them: "Keep these names".
