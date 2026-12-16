@@ -44,3 +44,21 @@ the known conflict between aee5b96bf's feature gating and e9e26cf5f (keep `answe
 - `it_gives_what_a_document_declares_as_data` is replaced by exact whole-value expectations plus an
   old-to-new assertion table; the fixture `todo.clj` is not edited.
 - No named-channel declaration for milestone 1. The `:todo/fake2*` row is now `Error::Uncardinal`.
+
+## Commands a host serves (answered 2026-12-16)
+
+The question asked: the check warns "no rule reads this command" when a document sends a command no rule
+reads. A host may serve the command itself, in Rust: for example `(assert (:mail/send! {:to "a@b.org" :body
+"hi"}))` sent by email from the host, or tonk's commands with Rust handlers. The warning is already silent
+for sends from view handlers, but a top-level send of a host-served command still warns. Options:
+- (a) hosts declare the commands they serve to the analyzer;
+- (b) drop the warning;
+- (c) keep it as is.
+
+The supervisor recommended (a).
+
+The maintainer, verbatim: "A makes sense"
+
+To build in port A's next round: a host declares the commands it serves to the `Analyzer`, and the warning
+fires only for a command neither a rule nor the host reads. The same question returns after milestone 1,
+when `command` gives way to claims asserted on a channel.
