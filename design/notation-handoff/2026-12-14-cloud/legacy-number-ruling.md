@@ -137,3 +137,12 @@ Supervisor's reading, to confirm:
   refused as `Mistyped`, as the code and the changelog already say. Their
   word: "X". This replaces the supervisor's earlier reading, recorded
   above, that a natural into a float is fine.
+
+## Answered by the maintainer (2026-12-16, evening)
+
+The supervisor proposed, after legacy re-review 5 found 5 MUST findings: in milestone 1, a formula, by name
+or infix, is accepted only when every operand and its result are read as one declared number type (natural,
+integer, float or float32) or are constants that fit it. Every other mix, `any` included, is refused at the
+check. Reviewer probes that expect rows for such a mix, including the three division-under-`unless` rows and
+the two constant-tied-across-types rows, change to expect the refusal, and no other assertion in them
+changes. The maintainer: "Approve narrowing". Exactness across number types is milestone 1.2.

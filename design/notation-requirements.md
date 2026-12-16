@@ -696,8 +696,13 @@ electors (criteria 5 and 6), keyed read, port A, the two principles
    accepts runs, and a combination the slice does not make exact (an
    arithmetic formula or a join whose operands may be of different
    number types, under `unless` or beside it) is refused at the check
-   with a specific error, not accepted and answered wrongly. *The
-   supervisor's reading of the maintainer's words, to confirm.*
+   with a specific error, not accepted and answered wrongly. Narrowed
+   further and approved by the maintainer on 2026-12-16 ("Approve
+   narrowing"): in milestone 1 a formula, by name or infix, is accepted
+   only when every operand and its result are read as one declared number
+   type (natural, integer, float or float32) or are constants that fit
+   it. Every other mix, `any` included, is refused at the check, and the
+   reviewer probes that expect rows for such a mix expect the refusal.
 2. Criteria 4a to 4c: the older pipeline removed, no older spelling
    accepted, no test or fixture in one. (Port B, `feat/m1-port-b` at
    699fdd038, the fixtures and tests rewritten in the agreed spelling, is
