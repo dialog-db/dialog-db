@@ -12,7 +12,7 @@ mod pick_migration;
 mod quarantine;
 #[cfg(test)]
 mod refuse_tests;
-pub(crate) use induce::induction_ignores;
+pub(crate) use induce::{induction_ignores, probe_lines};
 mod query;
 mod succession;
 mod transact;

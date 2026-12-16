@@ -626,6 +626,51 @@ pub enum CommitError {
         error: FieldTypeError,
     },
 
+    /// A retraction written into a durable layer whose newest claim reads
+    /// has to read a block of an older claim's tree, one the write would
+    /// be minted beside and which may hold the fact, that this replica
+    /// does not hold and no remote it reaches serves now. A tree minted
+    /// beside another holds no retraction of what that one holds, so
+    /// landed there the retraction would take nothing out, and the fact
+    /// would be back at the next merge. A retraction that cannot read the
+    /// tree the layer stands at, its newest claim, is refused as any
+    /// write into it is, with [`CommitError::LayerUnread`]. The commit is
+    /// refused, every time it is run, until the block reads, and nothing
+    /// is written, the rest of the commit included. This is not the signal to run the commit
+    /// again ([`PublishError::VersionMismatch`]): run again, it meets the
+    /// same block.
+    #[error("A retraction in {layer} cannot read the tree {tree} it retracts from: {reason}")]
+    RetractionUnread {
+        /// The durable layer the retraction is written into.
+        layer: Entity,
+        /// The tree the retraction has to read.
+        tree: TreeReference,
+        /// What could not be read: the read's error, naming the block.
+        reason: String,
+    },
+
+    /// A write into a durable layer whose newest claim names a tree this
+    /// replica cannot read: its blocks are not held here and no store it
+    /// reaches serves them now, or they do not read. The layer stands at
+    /// that claim, and a write builds on where the layer stands, so it is
+    /// refused and nothing is written, the rest of the commit included,
+    /// until the tree reads. It is never built on an older claim or
+    /// beside the unread one. An assertion and a retraction are refused
+    /// alike, on the first run and every run after it, whatever ran
+    /// before, and so is one whose rule, fired by the write, meets the
+    /// tree first; a commit that writes nothing into the layer, whose
+    /// rule reads it, fails with [`DialogCorpusError::UnreadLayer`]
+    /// inside [`CommitError::Fact`].
+    #[error("A write into {layer} cannot read the tree {tree} the layer stands at: {reason}")]
+    LayerUnread {
+        /// The durable layer written into.
+        layer: Entity,
+        /// The tree its newest claim names.
+        tree: TreeReference,
+        /// What could not be read, naming the block.
+        reason: String,
+    },
+
     /// A write succeeding a claim under cardinality one could not
     /// read the claims of its cell to elect the one it succeeds.
     #[error("Succession failed: {0}")]
@@ -856,6 +901,27 @@ pub enum PullError {
         theirs: Box<Revision>,
     },
 
+    /// The head the pull would adopt points the durable layer `layer` at
+    /// `tree`, and the pull could not bring that tree as its
+    /// [`Download`](crate::Download) asks: no store the pull reaches holds
+    /// it, or a read of it failed. The pull follows its download for every
+    /// tree it adopts, the head's and each pointed one's, so it fails and
+    /// nothing moves: no head, cell or layer state.
+    /// [`Download::MinimalRanges`](crate::Download::MinimalRanges) brings
+    /// no tree and is never refused this way.
+    #[error(
+        "The tree {tree:?} the upstream points layer {layer} at could not be brought: {reason}"
+    )]
+    Unbrought {
+        /// The durable layer the adopted head points.
+        layer: Entity,
+        /// The tree the pointer names.
+        tree: TreeReference,
+        /// Why the download of the tree failed, naming the block, blob or
+        /// value it could not bring.
+        reason: Box<DownloadError>,
+    },
+
     /// The branch's upstreams could not be resolved.
     #[error(transparent)]
     Upstreams(#[from] ResolveUpstreamsError),
@@ -922,6 +988,23 @@ pub enum PushError {
         /// The upstream branch entity.
         upstream: String,
         /// Why its peer could not be resolved.
+        reason: String,
+    },
+
+    /// A tree a pointer claim of the head names has content no store the
+    /// push can ask holds: not this replica, not the target, not any
+    /// tracked remote. The head is not published to that upstream, and
+    /// nothing of the tree above that content lands there, so the
+    /// upstream holds no block of the tree without every block under
+    /// it. Pushes to other upstreams are not held back
+    /// ([`PushError::Partial`]).
+    #[error("The tree {tree:?} that a claim of layer {layer} names cannot be carried: {reason}")]
+    Uncarried {
+        /// The durable layer the claim points.
+        layer: Entity,
+        /// The tree the claim names.
+        tree: TreeReference,
+        /// What could not be found, naming the block, blob or value.
         reason: String,
     },
 

@@ -431,16 +431,18 @@ impl Layout {
         };
         let contested = carried(&pinned.contested);
         let unread = carried(&pinned.unread);
-        let kept = layers.iter().all(|layer| held.layers().contains(layer));
-        let aside = pinned
-            .aside
-            .into_iter()
-            .filter(|aside| layers.contains(&aside.layer))
+        let blocked = layers
+            .iter()
+            .map(|layer| {
+                let at = held.layers().iter().position(|old| old == layer)?;
+                pinned.blocked.get(at).cloned().flatten()
+            })
             .collect();
-        let passed = pinned
-            .passed
+        let kept = layers.iter().all(|layer| held.layers().contains(layer));
+        let reported = pinned
+            .reported
             .into_iter()
-            .filter(|passed| layers.contains(&passed.layer))
+            .filter(|reported| layers.contains(&reported.layer))
             .collect();
         let waiting = pinned
             .waiting
@@ -451,11 +453,11 @@ impl Layout {
         durables.set(Pinned {
             at: if kept { pinned.at } else { None },
             revisions,
-            aside,
-            passed,
+            reported,
             waiting,
             contested,
             unread,
+            blocked,
         });
         *held = Arc::new(durables);
     }

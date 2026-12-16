@@ -856,7 +856,10 @@ impl Stack {
     /// layer the stack has not created. A durable layer is read at the
     /// tree the primary points it at in the head the query reads: a head
     /// another stack or another handle moved, the layer with it, is read
-    /// where it now points the layer.
+    /// where it now points the layer. A read that takes a durable layer
+    /// whose newest claim names a tree this replica cannot read fails
+    /// with `EvaluationError::UnreadLayer`, naming the layer, the tree and
+    /// the block: the layer is never read as empty or at an older claim.
     pub fn query(&self) -> QueryLayer<'_> {
         // The stack's own layer is read as `session:` beside the branch
         // metadata; the primary's session overlay, read with it, is then
@@ -930,6 +933,17 @@ mod convergence_tests;
 
 #[cfg(test)]
 mod merge_history_tests;
+
+// Native only: each replica is a peer with a store of its own and they
+// meet at a remote, which is a directory the filesystem remote serves;
+// no remote a browser reaches is provisioned for these tests. On wasm
+// `merge_history_tests` runs instead, on the volatile provider alone,
+// over one store, with the claim that does not read forged or its read
+// failed by the env
+// (`it_keeps_a_claim_it_cannot_read_through_its_own_writes`,
+// `it_opens_offline_with_a_claim_it_cannot_fetch`,
+// `it_fails_to_open_when_its_own_storage_fails_under_a_claim`). The file
+// comment of `separate_stores_tests` lists what no test covers on wasm.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod separate_stores_tests;
 

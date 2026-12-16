@@ -19,7 +19,7 @@ use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::archive::{Get, Import};
 use dialog_search_tree::{NodeBody, PersistentNode};
 use parking_lot::Mutex;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 // Operator-dependent helpers (test_session, unique_name, ...) live in
 // `dialog_peer::helpers`: the operator sits above this crate, so tests
@@ -844,21 +844,42 @@ where
     }
 }
 
-/// A [`Provider`] wrapper whose storage fails to answer the read of one
-/// tree node: forwards every effect to the env it wraps, except a read
-/// of the node a test names ([`fail`](Self::fail)), which fails as a
-/// backend that could not be read, however the read is asked (through
-/// the remote or of the local archive alone).
+/// How a [`Failing`] env answers the read of the tree node it was given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    /// The store fails to answer, however the read is asked: a backend
+    /// that could not be read.
+    Fails,
+    /// The store answers bytes that are not the block, however the read
+    /// is asked: this replica holds the block and it does not verify.
+    Corrupt,
+    /// No store holds the block: the local archive and the remote both
+    /// answer that they do not have it.
+    Absent,
+    /// The local archive does not hold the block and the remote does not
+    /// answer.
+    Away,
+    /// The local archive does not hold the block and the remote answers
+    /// bytes that are not it.
+    Tampered,
+}
+
+/// A [`Provider`] wrapper whose storage does not read some tree nodes:
+/// forwards every effect to the env it wraps, except a read of a node a
+/// test names ([`fail`](Self::fail), [`fault`](Self::fault)), which is
+/// answered as its [`Fault`] says.
 ///
-/// This is how a test tells a store that failed from a block that is
-/// not held: the first must fail the operation that read it, where the
-/// second is a claim passed over or a layer set aside.
+/// This is how a test tells a store that failed, or that holds bytes
+/// that do not verify, from a block that is not held: the first two must
+/// fail the operation that read it, where the last is a claim passed
+/// over.
 ///
-/// Clones share the node and the count.
+/// Clones share the nodes, the count and the record of what was asked.
 pub struct Failing<P> {
     inner: P,
-    node: Arc<Mutex<Option<Blake3Hash>>>,
+    nodes: Arc<Mutex<HashMap<Blake3Hash, Fault>>>,
     failed: Arc<AtomicU64>,
+    asked: Arc<Mutex<HashSet<Blake3Hash>>>,
 }
 
 impl<P: fmt::Debug> fmt::Debug for Failing<P> {
@@ -874,8 +895,9 @@ impl<P: Clone> Clone for Failing<P> {
     fn clone(&self) -> Self {
         Self {
             inner: self.inner.clone(),
-            node: Arc::clone(&self.node),
+            nodes: Arc::clone(&self.nodes),
             failed: Arc::clone(&self.failed),
+            asked: Arc::clone(&self.asked),
         }
     }
 }
@@ -886,8 +908,9 @@ impl<P> Failing<P> {
     pub fn new(inner: P) -> Self {
         Self {
             inner,
-            node: Arc::new(Mutex::new(None)),
+            nodes: Arc::new(Mutex::new(HashMap::new())),
             failed: Arc::new(AtomicU64::new(0)),
+            asked: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -898,15 +921,27 @@ impl<P> Failing<P> {
 
     /// Fail every read of the tree node `node` from now.
     pub fn fail(&self, node: Blake3Hash) {
-        *self.node.lock() = Some(node);
+        self.fault(node, Fault::Fails);
+    }
+
+    /// Answer every read of the tree node `node` as `fault` says from
+    /// now, beside the nodes named before.
+    pub fn fault(&self, node: Blake3Hash, fault: Fault) {
+        self.nodes.lock().insert(node, fault);
     }
 
     /// Answer every read again.
     pub fn heal(&self) {
-        *self.node.lock() = None;
+        self.nodes.lock().clear();
     }
 
-    /// How many reads have been failed.
+    /// Every tree node a read has asked for, answered as a fault says
+    /// or not: how a test learns which blocks a path reads.
+    pub fn asked(&self) -> HashSet<Blake3Hash> {
+        self.asked.lock().clone()
+    }
+
+    /// How many reads have been answered as the fault says.
     pub fn failed(&self) -> u64 {
         self.failed.load(Ordering::SeqCst)
     }
@@ -934,16 +969,33 @@ where
     P: Provider<C> + ConditionalSync,
 {
     fn execute(&self, input: C::Input) -> Resume<'_, C::Output> {
-        let fails = (&input as &dyn Any)
+        let hit = (&input as &dyn Any)
             .downcast_ref::<nodes::Read<CorpusNode>>()
-            .is_some_and(|read| self.node.lock().as_ref() == Some(&read.name));
-        if fails {
-            let failure: Result<Option<CorpusNode>, DialogSearchTreeError> =
-                Err(DialogSearchTreeError::Storage(
-                    dialog_storage::DialogStorageError::Storage("the disk failed".into()),
-                ));
-            let failure: Box<dyn Any> = Box::new(failure);
-            if let Ok(output) = failure.downcast::<C::Output>() {
+            .and_then(|read| {
+                self.asked.lock().insert(read.name.clone());
+                self.nodes
+                    .lock()
+                    .get(&read.name)
+                    .map(|fault| (*fault, read.local))
+            });
+        if let Some((fault, local)) = hit {
+            use dialog_storage::DialogStorageError;
+            let storage = |error| Err(DialogSearchTreeError::Storage(error));
+            let unverified = || {
+                DialogStorageError::Verification(
+                    "Retrieved bytes did not match the provided hash".into(),
+                )
+            };
+            let answer: Result<Option<CorpusNode>, DialogSearchTreeError> = match (fault, local) {
+                (Fault::Fails, _) => storage(DialogStorageError::Storage("the disk failed".into())),
+                (Fault::Corrupt, _) | (Fault::Tampered, false) => storage(unverified()),
+                (Fault::Absent, _) | (Fault::Away | Fault::Tampered, true) => Ok(None),
+                (Fault::Away, false) => storage(DialogStorageError::Storage(
+                    "the remote did not answer".into(),
+                )),
+            };
+            let answer: Box<dyn Any> = Box::new(answer);
+            if let Ok(output) = answer.downcast::<C::Output>() {
                 self.failed.fetch_add(1, Ordering::SeqCst);
                 return Resume::now(*output);
             }
