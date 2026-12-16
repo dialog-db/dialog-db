@@ -663,25 +663,53 @@ they name another crate. State as of 2026-12-13.
 | # | Criterion | Check, and the result that passes | State |
 |---|---|---|---|
 | 1 | Every check of #1025 is green on the final head, and the pull request is not a draft | `gh pr checks 1025` lists no failure and nothing pending; `gh pr view 1025 --json isDraft,headRefOid` | not met: draft. `a95944c17` passed 14 of 14 but lacks criteria 2, 4, 12 |
-| 2 | The final head contains every worker branch | `git merge-base --is-ancestor origin/<b> origin/feat/layered-todo-m1` exits 0 for `feat/m1-legacy-removal`, `feat/m1-view`, `feat/m1-port-a`, `feat/m1-port-b`, `feat/m1-keyed-read` | none merged |
+| 2 | The final head contains every worker branch | `git merge-base --is-ancestor origin/<b> origin/feat/layered-todo-m1` exits 0 for `feat/m1-legacy-removal`, `feat/m1-view`, port A (`wip/m1-port-a-cloud`) and keyed read (`wip/m1-safe-nesting`); port B moved to milestone 1.2 (2026-12-16) | none merged |
 | 3 | NI's interaction table (below) runs through the rendered controls on both providers, the reopen row included, each step's ops touching only what it changed | `cargo test -p dialog-notation --test layered_todo` passes, including `it_runs_the_interaction_table_on_a_volatile_stack` and `it_runs_the_interaction_table_and_reopens_on_a_filesystem_stack` | tests exist on the pull request's branch and passed in CI at `a95944c17` |
-| 4a | The older pipeline is gone | `src/prelude.clj` and `src/expand.rs` do not exist; `grep -n ':name *:fact\|:name *:rule\|(all ' src/phase/prelude.clj` prints nothing | not met: both files present (64 and 6400 lines) |
-| 4b | No older spelling is accepted: each of rows L1 to L19 of the inventory (`design/notation-handoff/track-legacy-spellings.md`) is refused at the check, as an unknown form or by the ordinary rule it breaks, never by a refusal written for it | a test file with one case a row, each asserting the variant with `matches!` (to be written, `tests/not_accepted.rs`); `grep -rn 'Retired\|FORMER_WORDS' src` prints nothing | not met: test not written; the search prints 7 lines on `a95944c17` |
-| 4c | No test or fixture is written in an older spelling | the inventory's searches for L1 to L14 over `tests/` and `examples/` print nothing | not met |
+| 4a | The older pipeline is gone | `src/prelude.clj` and `src/expand.rs` do not exist; `grep -n ':name *:fact\|:name *:rule\|(all ' src/phase/prelude.clj` prints nothing | **moved to milestone 1.2 (2026-12-16)**; was: not met: both files present (64 and 6400 lines) |
+| 4b | No older spelling is accepted: each of rows L1 to L19 of the inventory (`design/notation-handoff/track-legacy-spellings.md`) is refused at the check, as an unknown form or by the ordinary rule it breaks, never by a refusal written for it | a test file with one case a row, each asserting the variant with `matches!` (to be written, `tests/not_accepted.rs`); `grep -rn 'Retired\|FORMER_WORDS' src` prints nothing | **moved to milestone 1.2 (2026-12-16)**; was: not met: test not written; the search prints 7 lines on `a95944c17` |
+| 4c | No test or fixture is written in an older spelling | the inventory's searches for L1 to L14 over `tests/` and `examples/` print nothing | **moved to milestone 1.2 (2026-12-16)**; was: not met |
 | 5 | `query` is no word of the notation: `(query …)` fails exactly as `(frobnicate …)` does, and a document's macro named `query` runs | `cargo test -p dialog-notation --test query_word` | on `feat/m1-legacy-removal`, not merged |
 | 6 | Electors and aggregators work in a head and in a premise, in `select`, `concept`, `deduce` and a view; a premise's `distinct` answers a set (R9) | `cargo test -p dialog-notation --test within --test election --test premise_folds` | on `feat/m1-legacy-removal` at `8bf75dd29`; C33 items 3 to 5 remain; not re-reviewed |
 | 7 | `view/html` is the view form: markup directly in its head, markup and handlers checked at the check; a plain `view` fails as an unknown word; a `select` of a view is written as of any concept (R15 to R17) | `cargo test -p dialog-notation --test display_macro --test handlers --test bound_field` | on `feat/m1-view` at `ef704fbc8`; second review's fixes not re-reviewed; not merged |
-| 8 | A command is a claim in the channel: `(command (:r T) :attr)` expands to `(claim (:r T :in :channel) :attr)` with no `:cardinality :many`; nothing tells a command by its shape | `grep -rn 'marks_command' src` prints nothing; `grep -n 'cardinality :many' src/phase/prelude.clj` prints nothing; `cargo test -p dialog-notation --test commands --test send` | not built (job C34) |
-| 9 | NI has a section "The notation, complete" listing every accepted form and saying nothing else is accepted (R6); NI line 5 corrected | read NI; every form the section lists appears in `tests/accepted.rs`, and no form `accepted.rs` exercises is missing from it | not written |
+| 8 | A command is a claim in the channel: `(command (:r T) :attr)` expands to `(claim (:r T :in :channel) :attr)` with no `:cardinality :many`; nothing tells a command by its shape | `grep -rn 'marks_command' src` prints nothing; `grep -n 'cardinality :many' src/phase/prelude.clj` prints nothing; `cargo test -p dialog-notation --test commands --test send` | **moved to milestone 1.2 (2026-12-16)**; was: not built (job C34) |
+| 9 | NI has a section "The notation, complete" listing every accepted form and saying nothing else is accepted (R6); NI line 5 corrected | read NI; every form the section lists appears in `tests/accepted.rs`, and no form `accepted.rs` exercises is missing from it | **moved to milestone 1.2 (2026-12-16)**; was: not written |
 | 10 | Layers exist as L0 says, replicas converge, and rules run only from the session and memory layers (R25 to R27) | `cargo test -p dialog-repository --features helpers,integration-tests stack::` passes (`existence_tests`, `convergence_tests`, `rule_layers_tests`) | built; the review's S-H1 (a merge among four replicas drops a write) is not fixed on the pushed head |
 | 11 | Two replicas that reorder or create layers at once show one order, each layer once | `layered_todo.rs`: `it_converges_when_two_replicas_reorder_at_once`, `it_shows_layers_two_replicas_create_at_once_in_one_order` | pass in CI at `a95944c17` |
 | 12 | One rendering path, and the page is views only (R29 to R32) | `grep -rn 'Step::View\|html/render\|watch_plan' rust/*/src rust/*/examples` prints nothing (checked 2026-12-13 on `a95944c17`: nothing); `examples/layered_todo/` holds no todo or layer name outside the fixture it loads (`grep -n 'todo/\|layer/' examples/layered_todo/*.rs` prints only the document path and `:page/begun!`) | met at `a95944c17`; to re-run on the merged head |
 | 13 | What is accepted runs (R1): no review finding of that kind is open. Named cases: a 200-deep acyclic chain of keyed reads answers (no nesting limit); a deduction citing two unordered layers; session writes in a snapshot | the pinning tests named in `m1-brief.md` sections Q, R, S and `track-keyed-read.md` W1 pass; the 200-deep chain is a test that answers, with no depth constant left in the keyed-read path | not met: fixes in progress |
 | 14 | A peer's data never breaks the replica (R2): a peer's mistyped definition, unlike record member, missing fold rule, and garbage in a layer pointer are each set aside and reported, the replica opens and unrelated reads answer as before, on both providers | the peer tests named in `m1-brief.md` R and S and `premise_folds.rs` `it_never_answers_from_a_missing_fold_rule_*` pass | partly: fold rule done on its branch; R and S in progress |
-| 15 | Nothing an application or rule writes names a `dialog.` relation (R39) | a test that a document's `assert`, a rule's conclusion and a command's rule each writing `dialog.layer/…` or `dialog.rule/…` are refused at the check with the specific variant, nothing written (named in `m1-brief.md`, "R-H1 amended") | not built |
+| 15 | Nothing an application or rule writes names a `dialog.` relation (R39) | a test that a document's `assert`, a rule's conclusion and a command's rule each writing `dialog.layer/…` or `dialog.rule/…` are refused at the check with the specific variant, nothing written (named in `m1-brief.md`, "R-H1 amended") | **moved to milestone 1.2 (2026-12-16)**: in milestone 1, `dialog.branch/*` stays refused, as on the integration branch since 4a7bb5bea; was: not built |
 | 16 | The combined head was reviewed by someone who wrote none of it, against this file and NI, and every finding of high or medium weight is fixed or listed under "Awaiting the maintainer" in the handoff | the review's findings and their commits, linked from the pull request's body | not done |
 | 17 | The repository's gates | `cargo fmt --all --check`; `cargo clippy --all --all-targets --all-features -- -D warnings`; the Perf and Replication gates green with no file under `perf/baseline/` or `soak/baseline/` changed (`git diff --stat origin/feat/notation-integration... -- perf/baseline soak/baseline` prints nothing) | green at `a95944c17` |
 | 18 | The changelog says what changed for an embedder, under `## Unreleased`, with a "Compatibility and migration" bullet for each stored change | read `CHANGELOG.md` against the diff's `!` commits | partly |
+
+**Milestone 1.2.** The maintainer, 2026-12-16, after hearing how far
+milestone 1 was: "Lets move everything not on critical path into m1.2 or
+something". The critical path is what the demo and its acceptance need:
+layers (merged), the view (merged), legacy removal with `query` and the
+electors (criteria 5 and 6), keyed read, port A, the two principles
+(criteria 13 and 14), and the close (criteria 1, 2, 3, 10 to 12, 16 to
+18). Moved to milestone 1.2, in the order to take them:
+
+1. Number typing exact across number types. Milestone 1 keeps the
+   rulings already given (`legacy-number-ruling.md`): what a check
+   accepts runs, and a combination the slice does not make exact (an
+   arithmetic formula or a join whose operands may be of different
+   number types, under `unless` or beside it) is refused at the check
+   with a specific error, not accepted and answered wrongly. *The
+   supervisor's reading of the maintainer's words, to confirm.*
+2. Port B (`feat/m1-port-b`): fixtures and remaining tests in the agreed
+   spelling.
+3. Criteria 4a to 4c: the older pipeline removed, no older spelling
+   accepted, no test or fixture in one. They follow port B.
+4. Criterion 15 beyond `dialog.branch/*`: the six other `dialog.`
+   prefixes refused at the check, at install and at the commit, with
+   #1055 (a fold's helper relation) and #1057 (`main`'s carve-out).
+5. Criterion 9: NI's "The notation, complete", written once the code
+   settles.
+6. Criterion 8: dropped rather than moved if the realignment (`!`
+   instead of `command`, `design/updates/journal.md`) comes first, since
+   it removes `command`.
 
 **The interaction table** (NI, "Milestone 1"; criterion 3 runs it, demo
 step 2 follows it):
