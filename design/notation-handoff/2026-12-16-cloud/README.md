@@ -165,3 +165,11 @@ refusal, which needs the maintainer's approval.
 - R8 decided: (b). The maintainer: "Refuse at check". A document's write of `dialog.rule/source` is refused at the
   check (`DialogOwned`), valid rule text included; the #903 test expects that refusal in its own approved commit.
   Sent to the port A worker as round 8. Conversions narrowed to `<type>/round` only; inferred types are #1060.
+- Noted for after milestone 1, not a decision: the maintainer's idea that dialog's own data (rules, branch head,
+  fold helpers) could live in its own index, replicated in full, with what is derived from it kept local:
+  "perhaps all the db internal stuff should be in it's own index that gets replicated in full and details derived
+  from it are derived locally instead of having it all inside a single db". It would remove the forgery class
+  behind #1055, #1057 and #1059 structurally. Unchecked: the size of that index, atomic commits across two indexes,
+  and the stored-format break. Note also that the notation's laid relations (`dialog.n.report`, `view.layer`,
+  `live`, ...) are never stored: their rules live on the session overlay; only `dialog.n.c` and `dialog.n.f` rules
+  are stored.
