@@ -77,9 +77,9 @@ Recorded in the maintainer's words in `../2026-12-14-cloud/legacy-number-ruling.
 
 ## Decisions waiting on the maintainer
 
-None at 17:00. Three readings of the supervisor's own wait for confirmation, so raise them when they matter:
-- the narrowed number typing for milestone 1 ("Milestone 1.2", item 1, in the requirements): a combination
-  the legacy slice does not make exact is refused at the check;
+None at 17:20. The narrowed number typing for milestone 1 ("Milestone 1.2", item 1, in the requirements:
+a combination the legacy slice does not make exact is refused at the check) was put to the maintainer, who
+answered "keep going". Two readings of the supervisor's own still wait for confirmation:
 - the keyed-read baseline re-record (slice 4);
 - the order after milestone 1, recorded in `design/updates/journal.md` (2026-12-16): realign the notation,
   then store definitions with source maps, then #1055, then macros as data.
@@ -96,6 +96,19 @@ we make like ! instead of commands to avoid redo when we change notation stuff a
 ## Issues filed in this run
 
 #1044 to #1049, #1051 to #1053, #1055 and #1057. None of them is milestone 1 scope.
+
+## Recoverable from outside (the maintainer, 2026-12-16: "make sure that nothing lives somewhere that can't be recovered from outside")
+
+- Legacy round 5's uncommitted edits: signed snapshot on `wip/m1-legacy-r5-checkpoint` (c025c1447, on
+  7d32a1457, unverified). The worker was told to push further checkpoints there.
+- Legacy round 5's brief: decide a number's type in one place, used by a formula outside `unless`, the same
+  formula under `unless`, infix arithmetic, concept fields and joins. Pass the reviewer's complement sweep
+  (`legacy4_review_probes.rs`), where each case is exact or refused at the check. For M2, first check whether
+  the base select answers x:1, and report if the probe is wrong. Keep the rulings in `legacy-number-ruling.md`.
+  Reword the refusal of division under `unless` so it suggests only an equivalent rewrite. Don't edit a
+  reviewer probe: list any that expects rows for a combination now refused.
+- Port A's fixer and reviewer run in cloud sessions, and their work is on `wip/m1-port-a-cloud` and
+  `review/port-a-probes-5`. Keyed read is on `wip/m1-safe-nesting`. Source maps are on `feat/source-maps` (#1056).
 
 ## Practicalities
 
