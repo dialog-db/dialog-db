@@ -173,3 +173,11 @@ refusal, which needs the maintainer's approval.
   and the stored-format break. Note also that the notation's laid relations (`dialog.n.report`, `view.layer`,
   `live`, ...) are never stored: their rules live on the session overlay; only `dialog.n.c` and `dialog.n.f` rules
   are stored.
+
+## Update, 2026-12-16 21:05: every slice is a draft PR into feat/layered-todo-m1
+
+The maintainer: "We should not hold a PR on the process just create it as draft it becomes non draft when review
+starts if accepted it merges if not PR feedback is captured and another round starts". Draft PRs:
+#1061 port A (wip/m1-port-a-cloud), #1062 legacy (wip/m1-legacy-fixes-3; round 6 WIP on
+wip/m1-legacy-r6-checkpoint), #1063 keyed read (wip/m1-safe-nesting, lands after legacy). `<type>/round` is out of
+milestone 1 (issue filed). Workers push after every commit.
