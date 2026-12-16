@@ -146,3 +146,9 @@ integer, float or float32) or are constants that fit it. Every other mix, `any` 
 check. Reviewer probes that expect rows for such a mix, including the three division-under-`unless` rows and
 the two constant-tied-across-types rows, change to expect the refusal, and no other assertion in them
 changes. The maintainer: "Approve narrowing". Exactness across number types is milestone 1.2.
+
+The maintainer, right after: "I'm ok with not allowing mixed-type arithmetic, but we should at least have
+formulas to go between the types otherwise you may not be able to handle cases where types do not align".
+Added to legacy round 6: `float/from`, `float32/from`, `integer/from` and `natural/from`. Each answers
+nothing for a value outside its target's range, and the one-type refusal suggests the conversion. The names
+follow `text/from` and `entity/from`. *They are the supervisor's choice, to confirm.*
