@@ -14,22 +14,33 @@ says how to cut a release.
 
 ## Unreleased
 
-### Decimal text and arithmetic preserve exact numeric keys
+### Decimal rules require an explicit choice when precision could be lost
 
-[Design](design/decimal-arithmetic.md). `dialog_number::Number` now parses
-finite decimal text and computes sums, differences, products and quotients
-directly. The query type system exposes local decimal precision checks.
+[Design](design/decimal-arithmetic.md) · [Examples](guide/src/facts.md#decimal-amounts)
+
+The compiler checks exact decimal arithmetic against each result's
+scale. Reads through `decimal:2` round down to cents. Writes must already
+fit. A cardinality-one write of the observed amount preserves finer digits.
 
 What this changes for you:
 
-- Use `decimal_divide` for an exact quotient or `decimal_divide_rounded`
-  with an explicit scale and rounding mode. A repeating exact quotient
-  reports `DecimalError::Repeating`.
-- Existing rules, numeric keys and wire formats are unchanged. The new
-  checks are available separately from rule compilation.
+- Write `{"decimal:":"0.10"}` for an exact value. Use `decimal:` for all
+  finite numbers or `decimal:n` for at most n fractional places.
+- Use the four `decimal/` arithmetic formulas and `decimal-avg` for decimal
+  calculations. Specify `floor`, `nearest` or `truncate` when exact fit is
+  unproven. Existing `math/` formulas retain their machine arithmetic.
+- Handle the new decimal variants in exhaustive Rust matches. Use
+  `ValueDataType::byte()` in place of an enum cast. Type names now return
+  `Cow<str>` to accommodate a declared scale.
 
-Why: a computed decimal such as 0.1 + 0.2 should have the same key as
-the value entered directly as 0.3.
+Why: a computed 0.1 + 0.2 should find the same fact as a literal 0.3.
+
+#### Compatibility and migration
+
+- Existing numeric keys retain their encoding. No rewrite or rule migration
+  is required. Upgrade readers before sharing decimal literals, declarations
+  or rules. Older readers do not know these forms and may approximate a
+  high-precision numeric key as a float.
 
 ### A push refuses to publish a head above content no store holds
 

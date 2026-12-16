@@ -72,6 +72,7 @@ impl Value {
             Value::String(text) => TEXT.reference_of(text.as_bytes()),
             Value::UnsignedInt(value) => number(|out| dialog_number::encode_u128(*value, out)),
             Value::SignedInt(value) => number(|out| dialog_number::encode_i128(*value, out)),
+            Value::Decimal(n) => number(|out| n.encode(out)),
             Value::Float(value) => number(|out| dialog_number::encode_f64(*value, out)),
             Value::Record(bytes) => RECORD.reference_of(bytes),
             Value::Composite(composite) => composite.reference(),

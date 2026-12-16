@@ -711,7 +711,7 @@ pub struct KeyLayout {
     tag: u8,
     entity: Span,
     attribute: Span,
-    value_type: ValueDataType,
+    value_type: u8,
     /// The value slot's payload: its offset and length.
     payload: (u32, u32),
     /// Where the spill tail (sentinel and whole-value hash) starts, after
@@ -850,7 +850,7 @@ pub fn parse_key_layout(bytes: &[u8]) -> Option<KeyLayout> {
         tag,
         entity,
         attribute,
-        value_type,
+        value_type: value_type.byte(),
         payload,
         spill,
         versioned,
@@ -860,7 +860,7 @@ pub fn parse_key_layout(bytes: &[u8]) -> Option<KeyLayout> {
 impl KeyLayout {
     /// The stored value's type, as the key records it.
     pub fn value_type(&self) -> ValueDataType {
-        self.value_type
+        self.value_type.into()
     }
 
     /// The key's components, borrowed from `bytes`, which must be the bytes
@@ -885,7 +885,7 @@ impl KeyLayout {
             tag: self.tag,
             entity: self.entity.view(bytes),
             attribute: self.attribute.view(bytes),
-            value_type: self.value_type,
+            value_type: self.value_type(),
             value,
             version,
         }

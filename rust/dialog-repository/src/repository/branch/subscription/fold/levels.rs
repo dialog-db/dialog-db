@@ -373,7 +373,7 @@ fn put_value(out: &mut Vec<u8>, value: &Option<Value>) {
     match value {
         Some(value) => {
             out.push(1);
-            out.push(value.data_type() as u8);
+            out.push(value.data_type().byte());
             put_bytes(out, &value.to_bytes());
         }
         None => out.push(0),

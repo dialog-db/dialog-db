@@ -1666,6 +1666,7 @@ dependencies = [
  "num-bigint",
  "num-integer",
  "ryu",
+ "serde",
  "thiserror 2.0.18",
  "wasm-bindgen-test",
  "zmij",

@@ -167,15 +167,15 @@ pub(super) fn slot_end(bytes: &[u8], at: usize, end: usize) -> Option<usize> {
     if kind == TOKEN_REF {
         return read_varint(bytes, at + 1).map(|(_, end)| end);
     }
-    let len = if kind == ValueDataType::Number as u8 {
+    let len = if kind == ValueDataType::Number.byte() {
         dialog_number::encoded_len(rest)?
-    } else if kind == ValueDataType::Composite as u8 {
+    } else if kind == ValueDataType::Composite.byte() {
         let nested = seq(bytes, at + 1)?;
         if nested.kind == TABLE {
             return None;
         }
         return Some(nested.end);
-    } else if kind == ValueDataType::Boolean as u8 {
+    } else if kind == ValueDataType::Boolean.byte() {
         1
     } else if scalar_terminated(kind) {
         terminated_len(rest)?
@@ -198,5 +198,5 @@ fn scalar_terminated(kind: u8) -> bool {
         ValueDataType::Symbol,
     ]
     .iter()
-    .any(|t| *t as u8 == kind)
+    .any(|t| t.byte() == kind)
 }

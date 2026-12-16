@@ -60,12 +60,13 @@ impl Display for Primitive {
         if self.required() == Self::ALL {
             write!(f, "Value")?;
         } else {
-            const ATOMS: [ValueType; 11] = [
+            const ATOMS: [ValueType; 12] = [
                 ValueType::String,
                 ValueType::Boolean,
                 ValueType::UnsignedInt,
                 ValueType::SignedInt,
                 ValueType::Float,
+                ValueType::Decimal,
                 ValueType::Bytes,
                 ValueType::Entity,
                 ValueType::Symbol,
@@ -108,7 +109,7 @@ impl Primitive {
     /// variable that "accepts anything" still demands a Present
     /// value.
     pub const ALL: Self = Self {
-        bits: 0b1101_1111_1111,
+        bits: 0b1_1101_1111_1111,
     };
 
     /// Every shape including the `Nothing` atom: the broadest
@@ -125,6 +126,12 @@ impl Primitive {
         bits: Self::bit_for(ValueType::UnsignedInt)
             | Self::bit_for(ValueType::SignedInt)
             | Self::bit_for(ValueType::Float),
+    };
+
+    /// All stored numbers, including exact decimals. The machine
+    /// arithmetic schemes keep their original NUMERIC bound.
+    pub const NUMBERS: Self = Self {
+        bits: Self::NUMERIC.bits | Self::bit_for(ValueType::Decimal),
     };
 
     /// The numeric primitives a result that may be negative or have a
@@ -152,7 +159,7 @@ impl Primitive {
 
     /// Comparable primitives: numeric, string-like, entity, bytes.
     pub const COMPARABLE: Self = Self {
-        bits: Self::NUMERIC.bits
+        bits: Self::NUMBERS.bits
             | Self::STRING_LIKE.bits
             | Self::bit_for(ValueType::Entity)
             | Self::bit_for(ValueType::Bytes),
@@ -185,7 +192,8 @@ impl Primitive {
             ValueType::List => 1 << 11,
             ValueType::Composite => (1 << 10) | (1 << 11),
             // Any number: all three number types.
-            ValueType::Number => (1 << 2) | (1 << 3) | (1 << 4),
+            ValueType::Number => (1 << 2) | (1 << 3) | (1 << 4) | (1 << 12),
+            ValueType::Decimal | ValueType::DecimalPlaces(_) => 1 << 12,
             // A sized number type is a member of its storage type.
             ValueType::U8 | ValueType::U16 | ValueType::U32 | ValueType::U64 | ValueType::U128 => {
                 1 << 2
@@ -266,7 +274,7 @@ impl Primitive {
     /// Does **not** yield the `Nothing` atom.
     pub fn iter(self) -> impl Iterator<Item = ValueType> {
         let bits = self.bits;
-        (0..12u32).filter_map(move |pos| {
+        (0..13u32).filter_map(move |pos| {
             if (bits & (1 << pos)) != 0 {
                 value_type_for_bit(pos)
             } else {
@@ -290,6 +298,7 @@ fn value_type_for_bit(pos: u32) -> Option<ValueType> {
         // 9 is the `Nothing` atom, which no value type is.
         10 => ValueType::Map,
         11 => ValueType::List,
+        12 => ValueType::Decimal,
         _ => return None,
     })
 }
@@ -306,7 +315,7 @@ impl From<ValueType> for Type {
     /// types meet (`natural:16` and `integer:8` read 0 to 127), and the view filters.
     fn from(vt: ValueType) -> Self {
         if vt.is_view() {
-            return Type::Refined(Primitive::NUMERIC, Refinement::view(vt));
+            return Type::Refined(Primitive::NUMBERS, Refinement::view(vt));
         }
         Type::Primitive(Primitive::singleton(vt))
     }
@@ -424,7 +433,7 @@ pub struct Refinement {
 /// A set of sized number types (`natural:8` .. `float:64`), one bit each, so a
 /// refinement carrying them stays small.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Views(u16);
+pub struct Views(u16, Option<u32>);
 
 impl Views {
     fn bit(view: ValueType) -> u16 {
@@ -434,7 +443,7 @@ impl Views {
 
     /// Whether the set holds no view.
     pub fn is_empty(&self) -> bool {
-        self.0 == 0
+        self.0 == 0 && self.1.is_none()
     }
 
     /// Every sized number type, in type order: what a set can hold.
@@ -460,16 +469,21 @@ impl Views {
         Self::SIZED
             .into_iter()
             .filter(|view| self.0 & Self::bit(*view) != 0)
+            .chain(self.1.map(ValueType::DecimalPlaces))
     }
 }
 
 impl FromIterator<ValueType> for Views {
     fn from_iter<I: IntoIterator<Item = ValueType>>(views: I) -> Self {
-        Views(
-            views
-                .into_iter()
-                .fold(0, |bits, view| bits | Self::bit(view)),
-        )
+        let mut set = Self::default();
+        for view in views {
+            if let ValueType::DecimalPlaces(scale) = view {
+                set.1 = Some(set.1.map_or(scale, |old| old.min(scale)));
+            } else {
+                set.0 |= Self::bit(view);
+            }
+        }
+        set
     }
 }
 
@@ -975,6 +989,7 @@ impl Type {
                 ValueType::SignedInt,
                 ValueType::UnsignedInt,
                 ValueType::Float,
+                ValueType::Decimal,
             ]
             .into_iter()
             .filter(|number| primitive.contains(*number))
@@ -1070,8 +1085,8 @@ impl Type {
         // numeric member may still match; a non-numeric literal never
         // adapts, so only rows of the literal's own type can order
         // against it and the membership narrows to exactly that type.
-        let admissible = if Primitive::NUMERIC.contains(value_type) {
-            Primitive::NUMERIC
+        let admissible = if Primitive::NUMBERS.contains(value_type) {
+            Primitive::NUMBERS
         } else {
             Primitive::singleton(value_type)
         };

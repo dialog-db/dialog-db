@@ -140,12 +140,12 @@ fn body(node: &Node, index: &BTreeMap<&[u8], usize>, limit: usize, out: &mut Vec
 fn order(left_node: &Node, right_node: &Node) -> Ordering {
     match (left_node, right_node) {
         (Node::Slot(a), Node::Slot(b)) => a.cmp(b),
-        (Node::Slot(a), _) => [a[0]].cmp(&[ValueDataType::Composite as u8]),
-        (_, Node::Slot(b)) => [ValueDataType::Composite as u8].cmp(&[b[0]]),
+        (Node::Slot(a), _) => [a[0]].cmp(&[ValueDataType::Composite.byte()]),
+        (_, Node::Slot(b)) => [ValueDataType::Composite.byte()].cmp(&[b[0]]),
         (left, right) => {
-            let mut a = vec![ValueDataType::Composite as u8];
+            let mut a = vec![ValueDataType::Composite.byte()];
             a.extend(encode(left, SCAN_LIMIT));
-            let mut b = vec![ValueDataType::Composite as u8];
+            let mut b = vec![ValueDataType::Composite.byte()];
             b.extend(encode(right, SCAN_LIMIT));
             a.cmp(&b)
         }
@@ -160,7 +160,7 @@ fn slot(node: &Node, index: &BTreeMap<&[u8], usize>, limit: usize) -> Vec<u8> {
             out
         }
         nested => {
-            let mut out = vec![ValueDataType::Composite as u8];
+            let mut out = vec![ValueDataType::Composite.byte()];
             body(nested, index, limit, &mut out);
             out
         }

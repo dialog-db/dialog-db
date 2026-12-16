@@ -28,6 +28,7 @@ pub fn encode_value(value: &Value, out: &mut Vec<u8>) {
         Value::UnsignedInt(number) => encode_u128(*number, out),
         Value::SignedInt(number) => encode_i128(*number, out),
         Value::Float(number) => encode_f64(*number, out),
+        Value::Decimal(number) => number.encode(out),
         Value::Boolean(boolean) => encode_bool(*boolean, out),
         Value::String(string) => encode_bytes(string.as_bytes(), out),
         Value::Bytes(bytes) => encode_bytes(bytes, out),
@@ -79,6 +80,13 @@ pub fn decode_value(value_type: ValueDataType, bytes: &[u8]) -> Option<(Value, &
     Some(match value_type {
         // The one number band: dialog-number's encoding of any number.
         ValueDataType::Number => return decode_number(bytes),
+        ValueDataType::Decimal | ValueDataType::DecimalPlaces(_) => {
+            let (number, read) = dialog_number::Number::read(bytes).ok()?;
+            let value = Value::decimal(number).ok()?;
+            value_type
+                .holds(&value)
+                .then_some((value, &bytes[read..]))?
+        }
         // A sized number type's value is encoded as its storage type.
         view @ (ValueDataType::U8
         | ValueDataType::U16
@@ -160,7 +168,15 @@ fn decode_number(bytes: &[u8]) -> Option<(Value, &[u8])> {
             Err(_) => Value::SignedInt(integer),
         },
         dialog_number::Scalar::Natural(natural) => Value::UnsignedInt(natural),
-        dialog_number::Scalar::Float(float) => Value::Float(float),
+        dialog_number::Scalar::Float(float) => {
+            // Preserve the historical float representation only if it
+            // reproduces the exact key. Longer decimals need all digits.
+            if dialog_number::Number::from(float).to_bytes() == bytes[..read] {
+                Value::Float(float)
+            } else {
+                Value::decimal(dialog_number::Number::decode(&bytes[..read]).ok()?).ok()?
+            }
+        }
     };
     Some((value, &bytes[read..]))
 }

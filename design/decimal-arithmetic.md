@@ -1,9 +1,9 @@
 # When a computed number misses the fact it should match
 
-**Phase: Building.** The [arithmetic](../rust/dialog-number/src/number/decimal.rs)
-and [local checks](../rust/dialog-query/src/type_system/decimal.rs) are
-available independently. The rule compiler, attribute declarations and
-query evaluator still use their existing numeric types.
+**Phase: Building.** The [arithmetic](../rust/dialog-number/src/number/decimal.rs),
+[precision checks](../rust/dialog-query/src/type_system/decimal.rs) and
+[formulas](../rust/dialog-query/src/formula/decimal.rs) implement the
+[decimal views and rule notation](../guide/src/facts.md#decimal-amounts).
 
 ## Description
 
@@ -32,8 +32,7 @@ the [Numbers guide](https://dialog.foundation/guide/facts.html#numbers).
 Keep one exact value in the relation. Extend the existing family of views
 with [`decimal:`](decimal-arithmetic/design-precision.md#should-there-be-a-bare-decimal)
 for all finite numbers at full stored precision, including whole numbers,
-and `decimal:s`, where `s` counts places after the point. This spelling
-is proposed. It describes a resolution, with no implied limit on whole digits.
+and `decimal:s`, where `s` counts places after the point. This describes a resolution, with no implied limit on whole digits.
 
 ```text
 one stored value    number:     decimal:3    decimal:2    integer:
@@ -59,7 +58,7 @@ Only an explicit choice by the author permits discarding digits.
 | `1 / d` for a variable decimal divisor | `decimal:` | Require a scale and mode unless the rule proves exactness. |
 
 Keep floor for reads. A rule constructing a new amount has no implicit
-rounding mode. In proposed pseudocode, `quotient(2, 3, round = nearest) → decimal:2`
+rounding mode. In pseudocode, `quotient(2, 3, round = nearest) → decimal:2`
 produces 0.67. Apply the same [static check](decimal-arithmetic/design-precision.md#proving-exactness)
 to products, sums and averages. Keep existing integer division and float
 operations available under their own contracts.
@@ -70,4 +69,4 @@ versioned rollout. It cannot recover digits already lost to a float.
 Read the [alternatives and prior art](decimal-arithmetic/direction.md),
 [precision decision](decimal-arithmetic/design-precision.md) and
 [worked cases](decimal-arithmetic/use-cases.md). The
-[journal](decimal-arithmetic/journal.md) lists what remains before building.
+[journal](decimal-arithmetic/journal.md) records the design discussion.

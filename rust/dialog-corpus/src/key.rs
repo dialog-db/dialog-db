@@ -172,7 +172,7 @@ fn encoded_len_lower_bound(value: &Value) -> usize {
         Value::Entity(entity) => entity.as_str().len(),
         // A number in the one band takes at least its class byte; the
         // fixed-width bands' 16 or 8 bytes only bound the others.
-        Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_) => 1,
+        Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_) | Value::Decimal(_) => 1,
         Value::Boolean(_) => 1,
         Value::Symbol(_) => 0,
     }

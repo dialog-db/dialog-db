@@ -12,8 +12,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use crate::attribute::AttributeStatement;
+use crate::attribute::{AttributeDescriptor, AttributeStatement};
 use crate::corpus::Type as ValueType;
+use crate::formula::FormulaQuery;
 use crate::query::Application as _;
 use crate::query::Output as _;
 use crate::rule::DeductiveRuleDescriptor;
@@ -253,4 +254,184 @@ async fn a_head_set_equal_to_a_constant_of_another_type_concludes_nothing() -> a
     let source = TestEnv::new(&branch, &operator, registry);
     assert_eq!(concluded(&source).await?, Vec::<Value>::new());
     Ok(())
+}
+
+fn decimal_rule(head: &str, formula: serde_json::Value) -> Result<DeductiveRule, TypeError> {
+    compile(
+        head,
+        serde_json::json!([
+            {"assert":{"with":{"n":field("source/n", Some("decimal:2"))}},
+             "where":{"this":var("this"),"n":var("n")}},
+            formula
+        ]),
+    )
+}
+
+#[dialog_common::test]
+fn decimal_precision_is_checked_at_the_producer() {
+    use serde_json::json;
+    let quotient = |by: serde_json::Value| {
+        json!({"assert":"decimal/quotient",
+        "where":{"of":1,"by":by,"is":var("value")}})
+    };
+    decimal_rule("decimal:3", quotient(json!(8))).unwrap();
+    for divisor in [json!(8), json!(3), var("n")] {
+        let mut op = quotient(divisor);
+        let error = decimal_rule("decimal:2", op.clone()).unwrap_err();
+        assert!(error.to_string().contains("round"), "{error}");
+        op["where"]["round"] = json!("nearest");
+        decimal_rule("decimal:2", op.clone()).unwrap();
+        assert!(decimal_rule("decimal:", op.clone()).is_err());
+        op["where"]["places"] = json!(3);
+        assert!(decimal_rule("decimal:2", op.clone()).is_err());
+        decimal_rule("decimal:", op).unwrap();
+    }
+    let product = json!({"assert":"decimal/product","where":{"of":var("n"),"times":var("n"),"is":var("value")}});
+    decimal_rule("decimal:4", product.clone()).unwrap();
+    assert!(decimal_rule("decimal:2", product).is_err());
+    assert!(decimal_rule("decimal:", quotient(json!(0))).is_err());
+}
+
+#[dialog_common::test]
+fn decimal_formulas_compute_exactly_after_a_wire_round_trip() -> anyhow::Result<()> {
+    use serde_json::json;
+    for (name, args, expected) in [
+        (
+            "sum",
+            json!({"of":{"decimal:":"0.1"},"with":{"decimal:":"0.2"}}),
+            "0.3",
+        ),
+        (
+            "difference",
+            json!({"of":1,"subtract":{"decimal:":"0.99"}}),
+            "0.01",
+        ),
+        (
+            "product",
+            json!({"of":{"decimal:":"0.05"},"times":3}),
+            "0.15",
+        ),
+        ("quotient", json!({"of":1,"by":8}), "0.125"),
+        (
+            "quotient",
+            json!({"of":2,"by":3,"round":"nearest","places":2}),
+            "0.67",
+        ),
+        (
+            "quotient",
+            json!({"of":-1,"by":3,"round":"floor","places":2}),
+            "-0.34",
+        ),
+        (
+            "quotient",
+            json!({"of":-1,"by":3,"round":"truncate","places":2}),
+            "-0.33",
+        ),
+    ] {
+        let mut op = json!({"assert":format!("decimal/{name}"),"where":args});
+        op["where"]["is"] = var("result");
+        let formula: FormulaQuery = serde_json::from_value(op)?;
+        let formula: FormulaQuery = serde_json::from_value(serde_json::to_value(formula)?)?;
+        let rows = formula.compute(Match::new())?;
+        assert_eq!(rows.len(), 1);
+        let value = rows[0].lookup(&Term::<Any>::var("result"))?.content()?;
+        assert_eq!(
+            value,
+            serde_json::from_value::<Value>(json!({"decimal:":expected}))?
+        );
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn decimal_rules_derive_the_rounded_value_from_stored_data() -> anyhow::Result<()> {
+    use serde_json::json;
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut tx = branch.transaction();
+    for value in [
+        json!({"decimal:":"2.009000000000000000001"}),
+        json!("hidden"),
+    ] {
+        tx = tx.assert(AttributeStatement {
+            the: the!("source/n"),
+            of: Entity::new()?,
+            is: serde_json::from_value(value)?,
+            cardinality: None,
+        });
+    }
+    tx.commit().publish().perform(&operator).await?;
+    for (mode, result) in [("nearest", "0.67"), ("floor", "0.66")] {
+        let rule = decimal_rule(
+            "decimal:2",
+            json!({"assert":"decimal/quotient",
+            "where":{"of":var("n"),"by":3,"round":mode,"is":var("value")}}),
+        )?;
+        let mut registry = RuleRegistry::new();
+        registry.register(rule)?;
+        let source = TestEnv::new(&branch, &operator, registry);
+        let rows = concluded(&source).await?;
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].same_number(&serde_json::from_value(json!({"decimal:":result}))?));
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+fn decimal_writes_validate_the_declared_view() -> anyhow::Result<()> {
+    let descriptor: AttributeDescriptor =
+        serde_json::from_value(serde_json::json!({"the":"price/amount","as":"decimal:2"}))?;
+    let original = Value::Decimal("4.369".parse()?);
+    assert!(descriptor.resolve(original.clone()).is_err());
+    assert!(descriptor.resolve(Value::String("4.36".into())).is_err());
+    assert!(descriptor.resolve(Value::Float(f64::INFINITY)).is_err());
+    let write = descriptor.resolve(Value::Decimal("4.36".parse()?))?;
+    assert!(original.reads_as(&write.is));
+    assert!(!original.reads_as(&descriptor.resolve(Value::Decimal("4.37".parse()?))?.is));
+    assert!(!original.reads_as(&Value::Decimal("4.36".parse()?)));
+    Ok(())
+}
+
+#[dialog_common::test]
+fn decimal_intermediates_are_checked_in_either_premise_order() {
+    use serde_json::json;
+    let read = json!({"assert":{"with":{"n":field("source/n",Some("decimal:2"))}},
+        "where":{"this":var("this"),"n":var("n")}});
+    let sum = json!({"assert":"decimal/sum","where":{"of":var("n"),"with":1,"is":var("total")}});
+    let half =
+        json!({"assert":"decimal/quotient","where":{"of":var("total"),"by":2,"is":var("value")}});
+    for body in [json!([read, sum, half]), json!([half, sum, read])] {
+        compile("decimal:3", body.clone()).unwrap();
+        assert!(compile("decimal:2", body).is_err());
+    }
+    assert!(
+        decimal_rule(
+            "decimal:2",
+            json!({"assert":"math/quotient",
+        "where":{"of":1,"by":3,"is":var("value")}})
+        )
+        .is_err()
+    );
+}
+
+#[dialog_common::test]
+fn decimal_aggregate_results_must_fit_the_head() {
+    use serde_json::json;
+    let reduce = |apply: serde_json::Value, head: &str| {
+        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+            "deduce":{"with":{"value":field("note/body",Some(head))}},
+            "when":[{"assert":{"with":{"n":field("source/n",Some("decimal:2"))}},
+                "where":{"this":var("this"),"n":var("n")}}],
+            "reduce":{"value":{"apply":apply,"of":var("n")}}
+        }))
+        .unwrap();
+        descriptor.compile()
+    };
+    reduce(json!("sum"), "decimal:2").unwrap();
+    assert!(reduce(json!("sum"), "decimal:1").is_err());
+    assert!(reduce(json!("avg"), "decimal:2").is_err());
+    let avg = json!({"decimal-avg":{"places":2,"round":"nearest"}});
+    reduce(avg.clone(), "decimal:2").unwrap();
+    assert!(reduce(avg, "decimal:1").is_err());
 }

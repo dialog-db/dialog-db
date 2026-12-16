@@ -94,6 +94,8 @@ Types like `integer:` and `float:` are not kinds of stored number. They are how 
 | Type | How it interprets a number |
 |---|---|
 | `number:` | as it is |
+| `decimal:` | as a finite decimal, including whole numbers, at full precision |
+| `decimal:2` | rounded down to two places after the decimal point |
 | `integer:` | as a whole number |
 | `natural:` | as a whole number that is not negative |
 | `float:` | as the nearest 64-bit float |
@@ -106,6 +108,22 @@ A number inside the range is viewed at the precision of the type. A relation hol
 > ℹ️ Writes go through the same lens. Under cardinality one, asserting `4` through an `integer:` attribute does nothing when the value observed through that attribute is already `4`, so a stored `4.3` stays `4.3`. Asserting `5` replaces the `4.3` with `5`.
 
 Dialog works this way so that apps using different lenses on the same relation can share it. An app with lower precision does not destroy detail that an app with higher precision cares about, because writing back what it read changes nothing. And the app with lower precision still observes the data at the level of precision it is able to handle, instead of failing on a number it did not expect.
+
+#### Decimal amounts
+
+Use a tagged string such as `{"decimal:":"4.369"}` to supply an exact amount in JSON. This keeps a JSON parser from first converting it to a float. The number after `decimal:` sets the maximum number of fractional places. It places no additional limit on the whole part.
+
+A `decimal:2` attribute reads `4.369` as `4.36` and `-4.369` as `-4.37`. Constructing a statement for that attribute with `4.369` fails. Writing back the observed `4.36` through a cardinality-one field preserves the stored `4.369`.
+
+Use `decimal/sum`, `decimal/difference`, `decimal/product` and `decimal/quotient` for exact calculations. A rule can put `1 / 8` directly into a `decimal:3` field. For a `decimal:2` field it must say how to round. The same goes for `1 / 3` and for division by a variable whose value the compiler cannot know.
+
+For example, if the rule declares `share` as `decimal:2`, this premise produces `0.67`.
+
+```json
+{"assert":"decimal/quotient","where":{"of":2,"by":3,"round":"nearest","is":{"?":{"name":"share"}}}}
+```
+
+For an intermediate result without a scaled field, put `"places":2` alongside `"round":"nearest"`. Nearest breaks ties away from zero. Use `"floor"` to round toward negative infinity or `"truncate"` to round toward zero. A decimal average takes both settings in its reduction, for example `"apply":{"decimal-avg":{"places":2,"round":"nearest"}}`. It rounds once, after summing the group exactly.
 
 ## Saying things: assert and retract
 

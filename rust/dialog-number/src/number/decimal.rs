@@ -7,7 +7,8 @@ use num_integer::Integer;
 use std::str::FromStr;
 
 /// How to choose between adjacent multiples of the target unit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Rounding {
     /// Toward negative infinity, as on a read through a scaled view.
     Floor,

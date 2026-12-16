@@ -802,7 +802,7 @@ impl serde::Serialize for Tagged<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         let mut written = serializer.serialize_map(Some(1))?;
-        written.serialize_entry(self.0.data_type().uri(), &self.0.untagged())?;
+        written.serialize_entry(&self.0.data_type().uri(), &self.0.untagged())?;
         written.end()
     }
 }
