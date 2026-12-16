@@ -418,18 +418,6 @@ pub(crate) struct Asked {
 /// Read by the repository driver alone (`apply`).
 #[cfg(feature = "repository")]
 impl Query {
-    /// Answer a report of a fold's relation as the relation folded, by
-    /// `folded` ([`crate::phase::Relations::folded`]): `(app.board b:1
-    /// score: 2)`, not the name the notation keeps the fold under.
-    pub(crate) fn answer_folds(&mut self, folded: &BTreeMap<String, (String, String)>) {
-        if let Some((domain, name)) = folded.get(&self.domain) {
-            self.domain = domain.clone();
-            if let [(label, _, _)] = self.fields.as_mut_slice() {
-                *label = name.clone();
-            }
-        }
-    }
-
     /// Every rule laid over the branch for this query: the folds its
     /// premises read, then the rule deriving its report. Borrowed where
     /// no fold is laid, as for nearly every query.
@@ -442,6 +430,18 @@ impl Query {
 }
 
 impl Query {
+    /// Answer a report of a fold's relation as the relation folded, by
+    /// `folded` ([`crate::phase::Relations::folded`]): `(app.board b:1
+    /// score: 2)`, not the name the notation keeps the fold under.
+    pub(crate) fn answer_folds(&mut self, folded: &BTreeMap<String, (String, String)>) {
+        if let Some((domain, name)) = folded.get(&self.domain) {
+            self.domain = domain.clone();
+            if let [(label, _, _)] = self.fields.as_mut_slice() {
+                *label = name.clone();
+            }
+        }
+    }
+
     /// The parameter names of the select's answer that a row may have
     /// absent: each field of the relation it reads that the relation
     /// holds optionally, `{:is (option ?x)}`, in the order of their
