@@ -152,3 +152,15 @@ formulas to go between the types otherwise you may not be able to handle cases w
 Added to legacy round 6: `float/from`, `float32/from`, `integer/from` and `natural/from`. Each answers
 nothing for a value outside its target's range, and the one-type refusal suggests the conversion. The names
 follow `text/from` and `entity/from`; the maintainer confirmed them: "Keep these names".
+
+**Superseded the same evening.** The maintainer wanted names that say whether a conversion loses precision
+or gives no row: "formulas should be clear about whether they loose precession or filter out", and then "I
+think maybe we should just do float/approximate and float/try-from which I think clear that it will try but
+may not succeed". So:
+- `<type>/try-from` converts exactly or gives no row, for float, float32, integer and natural. integer and
+  natural also take a float that is a whole number in range.
+- `<type>/approximate` always gives a row, possibly with loss, for float and float32. Beyond float32's range
+  it gives ±infinity.
+- A float becomes a whole number through `math/floor`, `math/round` and `math/truncate`, which name how they
+  approximate. There is no `integer/approximate` or `natural/approximate`. *That last part is the
+  supervisor's reading, to confirm.*
