@@ -123,3 +123,17 @@ Supervisor's reading, to confirm:
   otherwise `float`.
 - This is a notation typing rule. The engine's `math/quotient` keeps its Rust API.
 - Division by zero is unchanged: it concludes nothing (#1042).
+
+## Answered by the maintainer (2026-12-16)
+
+- Division under `unless` with a divisor a premise binds and a result
+  that is `_` or a variable (`(unless ({:of ?x :by ?d} math/quotient _))`):
+  option (a), refused at the check as `Unsupported` for milestone 1, with
+  negating several premises together filed for after it. Their words:
+  "A sound fine". The supervisor's addition, to confirm: the refusal's
+  suggested workaround is corrected, since binding the quotient where it
+  must hold drops the rows a whole-zero divisor gives, which `unless` keeps.
+- A natural or integer value read from data into a float field: (x),
+  refused as `Mistyped`, as the code and the changelog already say. Their
+  word: "X". This replaces the supervisor's earlier reading, recorded
+  above, that a natural into a float is fine.
