@@ -943,3 +943,19 @@ Supervisor's readings, to confirm:
   by a whole zero then gives the helper no row, so `unless` holds, as it should. This is also how `unless` over
   several premises could be a prelude macro rather than an engine feature.
 - Macros as data start after milestone 1 (decision 10), so none of this is milestone 1.
+
+**Hygiene by hashing; an inline form.** The maintainer: "Our macros should just leverage hashing everything is
+content addressed so we could potentially derive things but if not maybe we do need some inline form as I think
+you're saying here perhaps any binary formula could be written in form of (op ?x ?y) instead of ([?x ?y] op ?z) or
+maybe even as ?x op ?y directly".
+
+Supervisor's readings, to confirm:
+- A hashed name works for hygiene when it is spelled in a namespace no author can write, and derived from the
+  subexpression and its scope. Two identical subexpressions then share one variable. That is right for a formula
+  that gives exactly one result, and it joins what the author meant as two for a formula that can give several.
+  Inside `unless` the helper rule keeps the name local to the negation.
+- `(op ?x ?y)` is an expression: a term standing for a value, used where a value goes, `((+ ?x ?y) = ?z)`. A macro
+  expands it into the relation form. It is the legacy `(+ ?x : ?y)` without the label.
+- `?x op ?y` as a whole premise, `(?x + ?y)`, reads as the relation shape: `+` relating `?x` to `?y`, as
+  `(?a < ?b)` does. So it cannot also mean "the sum of ?x and ?y" there; at most it could appear inside an
+  expression place.
