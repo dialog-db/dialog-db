@@ -963,3 +963,11 @@ Supervisor's readings, to confirm:
 **General forms noted, out of milestone 1.** The maintainer: "Ok maybe make some notes on general forms we want and
 lets leave it all out of M1, I'm not even sure we need + in first place given math/sum which I assume is same with
 different spelling". Notes in `forms.md`. Checked: `+` compiles to `math/sum`.
+
+**Decided: no second spellings.** The maintainer: "Yeah I'll drop all the cute spelling that were added as second
+path that was never min intention and in fact is a violation of my expectations". Each formula has one spelling, its
+relation form; anything else is a prelude macro at most, never a second path through the check.
+
+Supervisor's reading, to confirm: what goes is the operator expressions (`(+ ?x ?y)`, `(?r = (+ ?x : 1))`, and the
+labelled `(+ ?a : ?b is: ?c)`); comparisons such as `(?a < ?b)` and `(?a = ?b)` stay, since they are already
+relations of the shape subject, relation, value. Timing: with the legacy spellings in milestone 1.2, not milestone 1.
