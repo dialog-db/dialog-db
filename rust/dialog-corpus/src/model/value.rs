@@ -671,6 +671,7 @@ impl<'de> de::Visitor<'de> for ValueVisitor {
 
 impl Value {
     /// Get the [`ValueDataType`] that corresponds to this variant of [`Value`]
+    #[inline]
     pub fn data_type(&self) -> ValueDataType {
         match self {
             Value::Bytes(_) => ValueDataType::Bytes,
@@ -698,23 +699,19 @@ impl Value {
     /// reference, for keying rows in memory.
     pub fn identity_key(&self) -> Vec<u8> {
         let mut key = Vec::with_capacity(17);
+        key.push(self.data_type().band(NUMBER_BAND).byte());
+        // Append borrowed payloads directly, without an intermediate Vec.
         match self {
-            Value::UnsignedInt(natural) => {
-                key.push(ValueDataType::Number.byte());
-                dialog_number::encode_u128(*natural, &mut key);
-            }
-            Value::SignedInt(integer) => {
-                key.push(ValueDataType::Number.byte());
-                dialog_number::encode_i128(*integer, &mut key);
-            }
-            Value::Float(float) => {
-                key.push(ValueDataType::Number.byte());
-                dialog_number::encode_f64(*float, &mut key);
-            }
-            other => {
-                key.push(other.data_type().band(NUMBER_BAND).byte());
-                key.extend_from_slice(&other.to_bytes());
-            }
+            Value::UnsignedInt(natural) => dialog_number::encode_u128(*natural, &mut key),
+            Value::SignedInt(integer) => dialog_number::encode_i128(*integer, &mut key),
+            Value::Float(float) => dialog_number::encode_f64(*float, &mut key),
+            Value::Decimal(number) => key.extend_from_slice(&number.to_bytes()),
+            Value::Entity(entity) => key.extend_from_slice(entity.as_str().as_bytes()),
+            Value::String(text) => key.extend_from_slice(text.as_bytes()),
+            Value::Bytes(bytes) | Value::Record(bytes) => key.extend_from_slice(bytes),
+            Value::Symbol(attribute) => key.extend_from_slice(attribute.key_bytes()),
+            Value::Boolean(value) => key.push(u8::from(*value)),
+            Value::Composite(value) => key.extend_from_slice(&value.to_bytes()),
         }
         key
     }

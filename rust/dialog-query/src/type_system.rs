@@ -191,7 +191,7 @@ impl Primitive {
             ValueType::Map | ValueType::CompositeRecord => 1 << 10,
             ValueType::List => 1 << 11,
             ValueType::Composite => (1 << 10) | (1 << 11),
-            // Any number: all three number types.
+            // Any number, including exact decimals.
             ValueType::Number => (1 << 2) | (1 << 3) | (1 << 4) | (1 << 12),
             ValueType::Decimal | ValueType::DecimalPlaces(_) => 1 << 12,
             // A sized number type is a member of its storage type.
@@ -273,15 +273,21 @@ impl Primitive {
     /// Iterate the [`ValueType`] members in discriminant order.
     /// Does **not** yield the `Nothing` atom.
     pub fn iter(self) -> impl Iterator<Item = ValueType> {
-        let bits = self.bits;
-        (0..13u32).filter_map(move |pos| {
-            if (bits & (1 << pos)) != 0 {
-                value_type_for_bit(pos)
-            } else {
-                None
-            }
-        })
+        set_bits(self.bits & !NOTHING_BIT).filter_map(value_type_for_bit)
     }
+}
+
+// Walk only the members present, in ascending order. Most fields have
+// one primitive and no views.
+fn set_bits(mut bits: u16) -> impl Iterator<Item = u32> {
+    std::iter::from_fn(move || {
+        if bits == 0 {
+            return None;
+        }
+        let index = bits.trailing_zeros();
+        bits &= bits - 1;
+        Some(index)
+    })
 }
 
 fn value_type_for_bit(pos: u32) -> Option<ValueType> {
@@ -477,9 +483,8 @@ impl Views {
     /// not every type, so a refinement's check costs what the set holds
     /// however many other types there are.
     pub fn iter(&self) -> impl Iterator<Item = ValueType> + '_ {
-        Self::SIZED
-            .into_iter()
-            .filter(|view| self.bits & Self::bit(*view) != 0)
+        set_bits(self.bits & (Self::SCALED - 1))
+            .map(|index| Self::SIZED[index as usize])
             .chain(self.places().map(ValueType::DecimalPlaces))
     }
 }
@@ -997,10 +1002,12 @@ impl Type {
             }
         }
         let primitive = self.primitive_part();
-        let value = if primitive.contains(value.data_type()) || !value.data_type().is_number() {
-            value
-        } else {
-            [
+        let shape = value.data_type();
+        if !primitive.contains(shape) {
+            if !shape.is_number() {
+                return None;
+            }
+            value = [
                 ValueType::SignedInt,
                 ValueType::UnsignedInt,
                 ValueType::Float,
@@ -1013,9 +1020,12 @@ impl Type {
                     .clone()
                     .viewed_as(number)
                     .filter(|viewed| viewed.data_type() == number)
-            })?
-        };
-        self.admits(&value).then_some(value)
+            })?;
+        }
+        match self {
+            Type::Primitive(_) => Some(value),
+            Type::Refined(_, r) => r.admits(&value).then_some(value),
+        }
     }
 
     /// Whether a variable of this type reads `value` at all: as it is,
