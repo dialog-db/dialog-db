@@ -92,22 +92,19 @@ pub(crate) fn row_field(at: usize) -> String {
 }
 
 /// `value`, a pattern a fact's relation is matched by, with each part
-/// it does not name named: a blank, the members of a record it does not
-/// name (a record in a fact is open) and the items of a list after
-/// `...`. `fresh` names each. What the pattern matched is then what its
-/// names are bound to. A set, a keyed entry's map and a constant are
-/// left as they are.
+/// it does not name named, at any depth: a blank, the members of a map it
+/// does not name (a map in a fact is open, a record or a dictionary) and
+/// the items of a list after `...`. `fresh` names each. Taken apart from
+/// the whole value by an equality, which is closed, it matches what the
+/// fact would. A set and a constant are left as they are.
 fn named_pattern(value: &Syntax, fresh: &mut dyn FnMut() -> Syntax) -> Syntax {
     let dots =
         |part: &Syntax| matches!(part, Syntax::Reference(symbol) if symbol == crate::pattern::REST);
     match value {
         Syntax::Blank => fresh(),
-        Syntax::Map(entries)
-            if !crate::select::is_set(value)
-                && entries
-                    .iter()
-                    .all(|(key, _)| dots(key) || key.as_label().is_some()) =>
-        {
+        // A map in a fact is open, a record or a dictionary alike, at any
+        // depth: the members it does not name are taken by `...`.
+        Syntax::Map(entries) if !crate::select::is_set(value) => {
             let mut named: Vec<(Syntax, Syntax)> = entries
                 .iter()
                 .filter(|(key, _)| !dots(key))
@@ -378,13 +375,12 @@ impl Asking<'_> {
             // variable of its own, and the pattern taken apart from that
             // value, every part of it named: the row says the value the
             // pattern matched.
-            let value = match (entry, value) {
-                (true, _) | (_, Syntax::Variable(_) | Syntax::Constant(_)) => value.clone(),
-                (false, Syntax::Blank) => fresh(),
-                (false, Syntax::Map(_) | Syntax::Tuple(_)) => {
+            let mut take = |value: &Syntax, resolved: Option<&Syntax>| match value {
+                Syntax::Blank => fresh(),
+                Syntax::Map(_) | Syntax::Tuple(_) => {
                     let whole = fresh();
-                    let written = match &resolved.is {
-                        resolved @ (Syntax::Map(_) | Syntax::Tuple(_)) => resolved,
+                    let written = match resolved {
+                        Some(resolved @ (Syntax::Map(_) | Syntax::Tuple(_))) => resolved,
                         _ => value,
                     };
                     let pattern = named_pattern(written, &mut fresh);
@@ -397,7 +393,26 @@ impl Asking<'_> {
                     ));
                     whole
                 }
-                (false, _) => value.clone(),
+                other => other.clone(),
+            };
+            let value = match (entry, value) {
+                // A keyed entry's map is its key and its value: the value
+                // is said as any relation's is, a blank or a pattern in it
+                // taken whole; the key as written.
+                (true, Syntax::Map(entries)) => {
+                    let one = entries.len() == 1;
+                    Syntax::Map(
+                        entries
+                            .iter()
+                            .map(|(key, held)| {
+                                let resolved = one.then_some(&resolved.is);
+                                (key.clone(), take(held, resolved))
+                            })
+                            .collect(),
+                    )
+                }
+                (true, other) => other.clone(),
+                (false, value) => take(value, Some(&resolved.is)),
             };
             let fact = super::resolve::body(&member(value.clone()), self.relations)?;
             let reported = super::compile::engine_reported(&fact)
