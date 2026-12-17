@@ -3,7 +3,7 @@
 This experiment stores a lexical index and a proximity map in one Dialog
 `PersistentTree`. The application supplies one resolved passage set per space.
 Keep the resulting root alongside the source revision. Reopen an earlier root
-with `Index::open` against the same catalog to query that snapshot. Retention
+with `Index::open` against the same subject to query that snapshot. Retention
 and replication of the tree blocks remain the caller's responsibility.
 
 ## Convergence contract
@@ -25,18 +25,18 @@ model pipeline produces identical bytes. Never assign IDs from arrival order.
 ## Layout and queries
 
 Keys have a one-byte namespace, a 32-byte digest and a big-endian u64 ID.
-Unused components are zero. Format 1 stores the following rows.
+Unused components are zero. Format 2 stores the following rows.
 
 | Namespace | Key | Value |
 |---|---|---|
 | 0 | singleton | profile, counts, vector root |
 | 1 | passage ID | text and original i16 coordinates |
-| 2 | BLAKE3(term), passage ID | token count and positions |
+| 2 | BLAKE3(term), inclusive upper ID | packed posting block |
 | 3 | BLAKE3(bucket bytes) | packed representatives or leaf records |
 
 - **Lexical.** Split on non-alphanumeric characters and lowercase each token.
   Pin the Rust Unicode tables for peers building across toolchain versions.
-  Range scans provide document frequency. BM25 uses k1 = 1.2 and b = 0.75.
+  The tail block supplies document frequency. BM25 uses k1 = 1.2 and b = 0.75.
   Matching the complete token sequence doubles the score. Edits recompute
   postings only for changed passages. This borrows positional retrieval from
   [FTS5](https://sqlite.org/fts5.html) and uses Dialog for ordered storage.
@@ -57,8 +57,39 @@ A level-zero edit rewrites only affected bucket paths. Changing any promoted
 point currently repartitions all vectors, writing only changed rows. The
 builder materializes that set in memory. Large duplicate clusters can create
 large buckets. A zero-dimensional profile with empty vectors builds only the lexical index.
-[Tonk Trails](../../browser/README.md) uses this mode in its WebAssembly worker.
+[Tonk Trails](https://github.com/tonk-labs/tonk/pull/1432) uses this mode in its WebAssembly worker.
 No embedding inference is included. This is an experimental storage format.
+
+## Posting blocks and merges
+
+Format 2 requires rebuilding from source passages when opening a format 1
+checkpoint. Each posting stores the passage ID gap, token count, occurrence
+count and position gaps as unsigned LEB128 integers. IDs restart from zero
+in each block and positions restart in each passage. This adapts the
+[FTS5 doclist and position list design](https://sqlite.org/fts5.html#the_fts_index)
+to stable unsigned IDs. The wire formats differ.
+
+Dialog’s geometric rank on a domain-separated term and ID ends a block
+with probability about 1/128. This is an expected size, with no hard cap.
+The row key is an inclusive upper bound, so an edit can seek directly to
+its block. Deleting a boundary joins the next block. The final row always
+uses u64::MAX and prefixes the term’s document frequency. A real passage
+with that ID belongs in the final row. Queries merge sorted cursors, holding
+a tail and at most one interior block per term plus the best k results.
+
+The posting_footprint test measures keys plus values for one term appearing
+at offsets 0, 3, 129 and 299 in 4,096 passages of length 300. Format 1 used
+331,776 bytes. Format 2 used 38,293 bytes for sequential IDs and 67,440 for
+scattered IDs. This excludes tree framing, source passages and other terms.
+
+This tree is a derived index separate from the corpus. Both branches can
+modify different postings inside the same row. Merge the source facts,
+then apply the resolved passage delta to either index. Choosing either
+packed row wholesale can discard edits. The same-block test exercises the
+delta step with two independent stores. A replicated region alongside
+EAV/AEV/VAE would need a shared policy for indexed attributes, identity
+and tokenization, plus a merge path that regenerates affected blocks
+and counts after resolving claims.
 
 ## Reproduce
 
