@@ -227,7 +227,19 @@ impl Planner {
             }
             (!proved.is_empty()).then_some(proved)
         });
-        let outputs = tied_to_floats(&self.premises, &types);
+        // What a formula derives through a sized type is asked only of a
+        // plan with a formula: every other plan is typed as it was.
+        let formulas = self.premises.iter().any(|premise| {
+            matches!(
+                premise,
+                Premise::Assert(Proposition::Formula(_))
+                    | Premise::Unless(Negation(Proposition::Formula(_)))
+            )
+        });
+        let outputs = match formulas {
+            true => tied_to_floats(&self.premises, &types),
+            false => None,
+        };
         let mut premises = Vec::with_capacity(self.premises.len());
         for premise in self.premises.drain(..) {
             match plan::apply_types(premise, &types) {
@@ -252,13 +264,15 @@ impl Planner {
         }
         self.premises = premises;
         self.proved = proved;
-        self.floated = outputs
-            .as_ref()
-            .unwrap_or(&*types)
-            .iter()
-            .filter(|(_, kind)| kind.sized_view().is_some() && !kind.is_optional())
-            .map(|(name, kind)| (name.clone(), kind.clone()))
-            .collect();
+        if formulas {
+            self.floated = outputs
+                .as_ref()
+                .unwrap_or(&*types)
+                .iter()
+                .filter(|(_, kind)| kind.sized_view().is_some() && !kind.is_optional())
+                .map(|(name, kind)| (name.clone(), kind.clone()))
+                .collect();
+        }
         Ok(())
     }
 
