@@ -91,6 +91,22 @@ impl<'a, E: Store> Replica<'a, E> {
         corpus: &'a Corpus,
         store: &'a E,
     ) -> Result<Option<Self>> {
+        Self::open_with(namespace, head, corpus, store, |_| async { Ok(false) }).await
+    }
+
+    /// Permit an earlier seal only when the caller can prove all intervening
+    /// revisions preserve this projection. Never accept an unverified merge.
+    pub async fn open_with<F>(
+        namespace: Digest,
+        head: &Revision,
+        corpus: &'a Corpus,
+        store: &'a E,
+        unchanged: impl FnOnce(dialog_corpus::history::Version) -> F,
+    ) -> Result<Option<Self>>
+    where
+        F: std::future::Future<Output = Result<bool>>,
+    {
+        use dialog_corpus::history::{VERSION_LENGTH, Version};
         ensure!(
             corpus.root().as_bytes() == head.tree.hash(),
             "different replica tree"
@@ -99,7 +115,18 @@ impl<'a, E: Store> Replica<'a, E> {
         else {
             return Ok(None);
         };
-        let Some(header) = dialog_corpus::search::search_header(&datum, head.version()) else {
+        let Some(bytes) = datum
+            .blob
+            .as_deref()
+            .and_then(|v| v.get(32..32 + VERSION_LENGTH))
+        else {
+            return Ok(None);
+        };
+        let sealed = Version::from_key_bytes(bytes)?;
+        if sealed != head.version() && !unchanged(sealed).await? {
+            return Ok(None);
+        }
+        let Some(header) = dialog_corpus::search::search_header(&datum, sealed) else {
             return Ok(None);
         };
         let (format, count, tokens): (u8, u64, u64) = serde_json::from_slice(header)?;

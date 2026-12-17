@@ -68,6 +68,15 @@ async fn cold_replica_can_answer_from_only_the_blocks_it_touched() -> Result<()>
             .await?
             .is_none()
     );
+    let later = head.advance(head.tree.clone(), branch.clone(), issuer.clone());
+    assert!(Replica::open(ns, &later, &cold, &remote).await?.is_none());
+    let expected = head.version();
+    let verified = Replica::open_with(ns, &later, &cold, &remote, |seal| async move {
+        Ok(seal == expected)
+    })
+    .await?
+    .unwrap();
+    assert_eq!(verified.search("rare phrase", 5, false).await?, hits);
     let merged = head.merge(&base, head.tree.clone(), branch.clone(), issuer.clone());
     assert!(Replica::open(ns, &merged, &cold, &remote).await?.is_none());
     let mut replacement = Projection::default();
