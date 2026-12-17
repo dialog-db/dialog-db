@@ -336,6 +336,16 @@ async fn it_divides_by_a_float_zero_and_not_by_a_whole_one() -> Result<()> {
     let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
     assert_eq!(subjects(&rows), ["x:2"], "{rows:?}");
     assert!(rows[0].contains("1.5"), "{rows:?}");
+    // Of floats, a float zero read from data divides as a float does,
+    // into an infinity (#1058 asks whether it should).
+    let mut floats = self::notebook(&[
+        "(deduce (?p :dst/any ?r) (?p :src/f ?y) ({:of 3.5 :by ?y} math/quotient ?r))",
+        "(assert (x:1 :src/f 0.0))",
+    ])
+    .await?;
+    let (rows, _) = floats.submit("(select (?p :dst/any ?v))").await?;
+    assert_eq!(subjects(&rows), ["x:1"], "{rows:?}");
+    assert!(rows[0].contains("inf"), "{rows:?}");
     Ok(())
 }
 

@@ -360,6 +360,25 @@ async fn it_negates_an_infix_quotient_by_unequal_as_its_complement() -> Result<(
             // ruling on a quotient under `unless`.
             let narrowed = x == "any" || (x == "n" && divisor == "?y");
             let ruled = divisor == "?y";
+            // The `=` of a float quotient by a bound float divisor is
+            // accepted and answers the rows whose quotient is `?r`, `5`:
+            // only `2.5 / 0.5`.
+            if x == "f" && divisor == "?y" {
+                let found = equal
+                    .as_ref()
+                    .ok()
+                    .filter(|(_, said)| said.iter().all(|said| said.refusal.is_none()));
+                let expected: BTreeSet<String> = ["e:3x7".to_string()].into();
+                if found.map(|(rows, _)| subjects(rows)) != Some(expected) {
+                    wrong.push(format!(
+                        "{premises} = (/ ?x : ?y): {:?}",
+                        equal
+                            .as_ref()
+                            .map(|(rows, _)| rows)
+                            .map_err(|e| format!("{e:#}"))
+                    ));
+                }
+            }
             if narrowed || ruled {
                 if (narrowed && !unsupported(&equal)) || !unsupported(&unequal) {
                     wrong.push(format!(
