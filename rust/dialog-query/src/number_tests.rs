@@ -1712,6 +1712,7 @@ async fn a_float32_scan_reads_each_candidate_with_its_own_pin() -> anyhow::Resul
         only: bool,
         rows: Vec<Match>,
     ) -> anyhow::Result<Vec<String>> {
+        use crate::query::Application;
         let input = stream::iter(rows.into_iter().map(Ok));
         let (the, of, cause) = (
             Term::from(the.clone()),
@@ -1720,12 +1721,12 @@ async fn a_float32_scan_reads_each_candidate_with_its_own_pin() -> anyhow::Resul
         );
         let found: Vec<Match> = if only {
             let query = AttributeQueryOnly::new(the, of, is.clone(), cause);
-            crate::query::Application::evaluate(query, input, source)
+            Application::evaluate(query, input, source)
                 .try_collect()
                 .await?
         } else {
             let query = AttributeQueryAll::new(the, of, is.clone(), cause);
-            crate::query::Application::evaluate(query, input, source)
+            Application::evaluate(query, input, source)
                 .try_collect()
                 .await?
         };
