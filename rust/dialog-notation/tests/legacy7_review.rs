@@ -456,7 +456,6 @@ fn it_accepts_a_result_written_into_its_own_number_type_everywhere() {
 /// 10000` nothing; read through an `any` lens over the same relation too.
 /// The rows in range conclude their sum.
 #[dialog_common::test]
-#[ignore = "fails: G3, G5"]
 async fn it_concludes_nothing_past_a_sized_types_range() -> Result<()> {
     let facts = [
         ("xyz.a/n8", "x:1", Value::UnsignedInt(200)),
@@ -531,7 +530,6 @@ async fn it_concludes_nothing_past_a_sized_types_range() -> Result<()> {
 /// `natural8` sum past its range writes nothing an `any` lens over the
 /// relation sees: no `300`, no `44`.
 #[dialog_common::test]
-#[ignore = "fails: G5"]
 async fn it_writes_nothing_past_a_sized_types_range() -> Result<()> {
     let mut notebook = notebook(&[
         ("xyz.a/n8", "x:1", Value::UnsignedInt(200)),
@@ -608,7 +606,6 @@ async fn it_concludes_no_natural8_sum_through_an_equality_into_a_natural() -> Re
 /// `natural8`, read back through that record's own claim, never answers
 /// a value past `natural8`'s range: `200 * 2` is no `natural8`.
 #[dialog_common::test]
-#[ignore = "fails: G3"]
 async fn it_reads_no_natural8_record_field_past_its_range() -> Result<()> {
     let mut notebook = notebook(&[
         ("xyz.a/n8", "x:1", Value::UnsignedInt(200)),
