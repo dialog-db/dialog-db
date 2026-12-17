@@ -78,3 +78,19 @@ True at 06:30 UTC on 2026-12-17. Fetch first: `git fetch origin '+refs/heads/*:r
   It predates this work and is outside the gate.
 - Issues filed this period: #1067 (F3, a concept field made by arithmetic reads as `any`), #1068 (port A
   SHOULDs), #1069 (clipping and reports).
+
+## Update, 06:55 UTC
+
+- Legacy re-review 8 (session_01QRSwC5mnZPNJJLK73CKVey) at 38ca41017: **READY**, no MUST. Probes on
+  `review/legacy-probes-8` (5f90c5d6, 7 tests, all pass).
+  - Suites: notation 1192/0/6, repository lib 1799/0/9.
+  - Not checked: float32 heads past their range, the 128-bit widths, view sends at run time, wasm/sync.
+  - One SHOULD, on wording only: the compatibility test's doc comment and the CHANGELOG note claim more
+    than the test pins.
+- The legacy worker was asked to do these, in order:
+  1. merge probes-8;
+  2. trim that wording;
+  3. fix subscribe-sequence;
+  4. merge `feat/layered-todo-m1` (6be6d9e65). #1062 has a merge conflict with it since port A merged.
+- Then a brief independent review of just those deltas: the perf fix and the conflict resolution. With
+  fully green CI, merge #1062 with a short squash message, then keyed read (#1063).
