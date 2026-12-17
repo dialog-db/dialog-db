@@ -20,7 +20,6 @@ use crate::{
     Binding, Cardinality, DynamicAttributeQuery, Entity, EvaluationError, JoinKey, Match, Term,
     Value, merge_join,
 };
-use dialog_capability::identity::Uri;
 use dialog_corpus::encode_value_owned;
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
@@ -49,9 +48,7 @@ async fn store(
             the: relation(the),
             of,
             is,
-            cause: None,
             cardinality: None,
-            pick: None,
         });
     }
     transaction.commit().publish().perform(operator).await?;
@@ -268,11 +265,54 @@ fn abbreviate_text(text: &str) -> String {
     }
 }
 
-/// An entity whose URI is not the canonical rendering of itself, as a
-/// peer that does not normalize could store one: `Uri::stored_unchecked`
-/// adopts the string as it is.
-fn uncanonical(uri: &str) -> Value {
-    Value::Entity(Entity::try_from(Uri::stored_unchecked(uri)).expect("any string has key bytes"))
+/// An entity value `stored` in place of `written`, which is as long: a
+/// string no entity of this dialog holds, as a writer this release does
+/// not control could store it.
+struct Foreign {
+    the: &'static str,
+    written: &'static str,
+    stored: &'static [u8],
+}
+
+/// Stores each claim of `foreign` on an entity of its own as raw index
+/// entries, its value's bytes replaced in every key: no entity of this
+/// release holds the stored string, so the bytes go in as they are.
+async fn store_foreign(
+    branch: &Branch,
+    operator: &Operator,
+    foreign: Vec<Foreign>,
+) -> anyhow::Result<()> {
+    let manifest = dialog_search_tree::Manifest::default();
+    let mut entries = Vec::new();
+    for Foreign {
+        the,
+        written,
+        stored,
+    } in foreign
+    {
+        anyhow::ensure!(written.len() == stored.len(), "same length");
+        let fact = dialog_corpus::Fact {
+            the: the.parse()?,
+            of: Entity::new()?,
+            is: Value::Entity(written.parse()?),
+        };
+        let datum = dialog_corpus::State::Added(dialog_corpus::Datum::for_fact(&fact));
+        for key in [
+            dialog_corpus::EntityKey::from_fact(&fact, &manifest).into_key(),
+            dialog_corpus::AttributeKey::from_fact(&fact, &manifest).into_key(),
+            dialog_corpus::ValueKey::from_fact(&fact, &manifest).into_key(),
+        ] {
+            let mut bytes = key.as_ref().to_vec();
+            let at = bytes
+                .windows(written.len())
+                .position(|window| window == written.as_bytes())
+                .ok_or_else(|| anyhow::anyhow!("the key holds the value's bytes"))?;
+            bytes[at..at + stored.len()].copy_from_slice(stored);
+            entries.push((dialog_corpus::Key::from(bytes), datum.clone()));
+        }
+    }
+    branch.commit_entries(entries).perform(operator).await?;
+    Ok(())
 }
 
 /// The values of `v` a scan of `the` yields from `seed`, or the error
@@ -296,21 +336,24 @@ async fn values(
         .collect())
 }
 
-/// A stored entity value another writer left uncanonical reads the same
-/// to a scan binding in place as to one binding eagerly. The eager read
-/// (`to_owned`, `decode_value`) parses an entity value and normalizes
-/// it; `checked` requires the canonical rendering and calls the row
-/// `CorruptEntry`, which the in-place scan passes over. So the same
-/// stored row reads in one scan of a query and is missing from another.
+/// A stored entity value another writer left uncanonical is a claim this
+/// dialog cannot read: a scan binding in place and one binding eagerly
+/// both pass it over, so the same stored row is missing from every scan
+/// of a query alike, and neither reads it as the entity it would parse
+/// to.
 #[dialog_common::test]
-async fn an_uncanonical_entity_value_reads_alike_in_place_and_eagerly() -> anyhow::Result<()> {
+async fn an_uncanonical_entity_value_is_passed_over_in_place_and_eagerly() -> anyhow::Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    store(
+    store_foreign(
         &branch,
         &operator,
-        vec![("link/to", uncanonical("User:bob"))],
+        vec![Foreign {
+            the: "link/to",
+            written: "user:bob",
+            stored: b"User:bob",
+        }],
     )
     .await?;
     let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
@@ -318,8 +361,8 @@ async fn an_uncanonical_entity_value_reads_alike_in_place_and_eagerly() -> anyho
     let eager = values(&source, "link/to", Match::eager()).await;
     let lazy = values(&source, "link/to", Match::new()).await;
     assert!(
-        matches!(&eager, Ok(values) if values.len() == 1),
-        "the eager scan reads the row, got {eager:?}"
+        matches!(&eager, Ok(values) if values.is_empty()),
+        "the eager scan passes the row over, got {eager:?}"
     );
     assert_eq!(
         format!("{lazy:?}"),
@@ -329,19 +372,23 @@ async fn an_uncanonical_entity_value_reads_alike_in_place_and_eagerly() -> anyho
     Ok(())
 }
 
-/// A stored entity value that is not a URI at all fails an eager scan
-/// (`decode_value` refuses it: `InvalidValue`, not `CorruptEntry`) and,
-/// as `checked` claims to classify as `to_owned` does, fails the scan
-/// binding in place too, rather than being passed over by it.
+/// A stored entity value that is not a URI at all is a claim this dialog
+/// cannot read: a scan binding eagerly and one binding in place both pass
+/// it over, and neither fails on it.
 #[dialog_common::test]
-async fn an_entity_value_that_is_no_uri_fails_in_place_as_it_fails_eagerly() -> anyhow::Result<()> {
+async fn an_entity_value_that_is_no_uri_is_passed_over_in_place_and_eagerly() -> anyhow::Result<()>
+{
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    store(
+    store_foreign(
         &branch,
         &operator,
-        vec![("link/to", uncanonical("not a uri"))],
+        vec![Foreign {
+            the: "link/to",
+            written: "not:a-uri",
+            stored: b"not a uri",
+        }],
     )
     .await?;
     let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
@@ -349,12 +396,12 @@ async fn an_entity_value_that_is_no_uri_fails_in_place_as_it_fails_eagerly() -> 
     let eager = values(&source, "link/to", Match::eager()).await;
     let lazy = values(&source, "link/to", Match::new()).await;
     assert!(
-        matches!(eager, Err(EvaluationError::Store(_))),
-        "the eager scan fails on the row, got {eager:?}"
+        matches!(&eager, Ok(values) if values.is_empty()),
+        "the eager scan passes the row over, got {eager:?}"
     );
     assert!(
-        matches!(lazy, Err(EvaluationError::Store(_))),
-        "expected the in-place scan to fail as the eager scan fails ({eager:?}), got {lazy:?}"
+        matches!(&lazy, Ok(values) if values.is_empty()),
+        "the in-place scan passes the row over, got {lazy:?}"
     );
     Ok(())
 }
@@ -447,9 +494,7 @@ async fn every_scan_reads_alike_in_place_and_eagerly() -> anyhow::Result<()> {
         the: relation("eq/text"),
         of: entities[4].clone(),
         is: Value::String("b".into()),
-        cause: None,
         cardinality: None,
-        pick: None,
     });
     transaction.commit().publish().perform(&operator).await?;
     let source = TestEnv::new(&branch, &operator, RuleRegistry::new());

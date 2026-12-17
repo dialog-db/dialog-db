@@ -161,7 +161,6 @@ fn field(entity: &Entity, attribute: &str, value: Value) -> Result<Fact, DialogC
         the: Relation::try_from(attribute.to_string())?,
         of: entity.clone(),
         is: value,
-        cause: None,
     })
 }
 
@@ -261,12 +260,9 @@ impl RetainDelegation<'_> {
     {
         let branch = self.branch;
         let store = erased(env);
-        let tree = branch.revision().map(|revision| {
-            Index::at(
-                branch.archive().index(),
-                NodeHash::from(*revision.tree.hash()),
-            )
-        });
+        let tree = branch
+            .revision()
+            .map(|revision| Index::at(branch.subject(), NodeHash::from(*revision.tree.hash())));
 
         let mut instructions = Vec::new();
         let mut retained = Vec::new();
@@ -298,12 +294,12 @@ impl RetainDelegation<'_> {
 
             let entity = Entity::from_blob(&index_hash)?;
             for fact in field_facts(&entity, &certificate)? {
-                instructions.push(Instruction::Assert(fact, dialog_corpus::Pick::All));
+                instructions.push(Instruction::Assert(fact, dialog_corpus::Cardinality::Many));
             }
             let envelope = Asset::stored(index_hash, bytes.len() as u64);
             instructions.push(Instruction::Assert(
                 envelope.fact()?,
-                dialog_corpus::Pick::Last,
+                dialog_corpus::Cardinality::One,
             ));
             retained.push(entity);
         }
@@ -373,10 +369,7 @@ impl RetractDelegation<'_> {
             return Ok(Vec::new());
         };
         let store = erased(env);
-        let tree = Index::at(
-            branch.archive().index(),
-            NodeHash::from(*revision.tree.hash()),
-        );
+        let tree = Index::at(branch.subject(), NodeHash::from(*revision.tree.hash()));
 
         let mut instructions = Vec::new();
         let mut entries = Vec::new();
@@ -533,9 +526,8 @@ mod tests {
                             .parse()
                             .expect("a valid entity"),
                         is: Value::UnsignedInt(fact),
-                        cause: None,
                     },
-                    dialog_corpus::Pick::All,
+                    dialog_corpus::Cardinality::Many,
                 )
             });
             branch
@@ -790,7 +782,7 @@ mod tests {
             let hash = *sink.finish().await?.as_bytes();
             let entity = Entity::from_legacy_blob(&hash)?;
             for fact in field_facts(&entity, &certificate)? {
-                instructions.push(Instruction::Assert(fact, dialog_corpus::Pick::All));
+                instructions.push(Instruction::Assert(fact, dialog_corpus::Cardinality::Many));
             }
             entries.push(BlobRecord::new(bytes.len() as u64).legacy_entry(&hash));
             legacy.push(entity);
@@ -848,9 +840,8 @@ mod tests {
                     the: DELEGATION_AUDIENCE.parse()?,
                     of: "user:mallory".parse()?,
                     is: Value::String("did:key:zForged".to_string()),
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )]))
             .perform(&operator)
             .await;

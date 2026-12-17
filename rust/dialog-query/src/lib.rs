@@ -38,6 +38,7 @@ pub mod concept;
 pub mod constraint;
 /// Static descriptor trait for attribute and concept metadata.
 pub mod descriptor;
+
 /// Variable binding environment used during query planning.
 pub mod environment;
 /// Error types for the query engine.
@@ -50,6 +51,8 @@ pub mod formula;
 /// dialog-query, so it can only ever be a dev-dependency here).
 #[cfg(test)]
 pub mod helpers;
+/// How a concept field chooses one of its relation's claims.
+pub mod selective;
 
 pub mod identity;
 /// The identities an earlier release gave attributes and concepts,
@@ -61,6 +64,8 @@ pub mod negation;
 pub mod optional;
 /// Named parameter bindings for rule and formula applications.
 pub mod parameters;
+/// Patterns: what a parameter holds, a term or a shape of terms.
+pub mod pattern;
 /// Query planner that compiles premises into execution plans.
 pub mod planner;
 /// Predicate trait and type aliases for type-safe queries.
@@ -93,6 +98,8 @@ pub mod source;
 pub mod statement;
 /// Stream utilities for async query result iteration.
 pub mod stream;
+/// Formulas the engine declares and a crate of dialog's own supplies.
+pub mod supplied;
 /// Term types for pattern matching with variables and constants.
 pub mod term;
 
@@ -108,10 +115,59 @@ mod number_tests;
 #[cfg(test)]
 mod typed_read_tests;
 
+/// A rule whose head declares a type its body does not bind, pinned as
+/// tests.
+#[cfg(test)]
+mod head_type_tests;
+
+/// A typed read of a stored attribute whose value is bound to a
+/// constant, pinned as tests.
+#[cfg(test)]
+mod stored_constant_tests;
+
+/// Cardinality-one succession across the types of one attribute,
+/// pinned as tests.
+#[cfg(test)]
+mod succession_tests;
+
+/// The order `max` and `min` pick numbers in, pinned as tests.
+#[cfg(test)]
+mod pick_order_tests;
+
+/// Arithmetic over numbers of different types, pinned as tests.
+#[cfg(test)]
+mod mixed_arithmetic_tests;
+
+/// Equality and joins over numbers of several types, pinned as tests.
+#[cfg(test)]
+mod equality_number_tests;
+
+/// The range predicates over numbers of several types, pinned as tests.
+#[cfg(test)]
+mod range_order_tests;
+
+/// A read of a deduced relation whose value is bound to a number
+/// constant, pinned as tests.
+#[cfg(test)]
+mod deduced_constant_tests;
+
+/// A typed read of a relation a rule deduces, pinned as tests.
+#[cfg(test)]
+mod deduced_typed_read_tests;
+
+/// What a read of a derived concept held to a constant costs, pinned as
+/// tests.
+#[cfg(test)]
+mod derived_constant_cost_tests;
 /// Scans binding rows in place against binding them eagerly, pinned as
 /// tests.
 #[cfg(test)]
 mod lazy_rows_tests;
+#[cfg(test)]
+mod optional_premise_tests;
+/// Concept fields that elect their claim, pinned as tests.
+#[cfg(test)]
+mod selective_tests;
 
 mod sort_order;
 pub use sort_order::*;
@@ -139,6 +195,7 @@ pub use formula::*;
 pub use negation::*;
 pub use optional::OptionalAttributeQuery;
 pub use parameters::*;
+pub use pattern::{ListPattern, MapPattern, MapPatternError, Pattern, Shape};
 pub use planner::*;
 pub use predicate::*;
 pub use premise::*;
@@ -148,8 +205,6 @@ pub use reduce::{Aggregator, Reduce, ReduceEntry, ReduceSpec};
 pub use resolver::*;
 pub use rule::*;
 pub use schema::*;
-// The pick a field reads under, from the facts crate.
-pub use dialog_corpus::Pick;
 pub use scope::*;
 pub use selection::*;
 pub use session::*;

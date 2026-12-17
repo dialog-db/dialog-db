@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 use dialog_baseline::se::{SeLog, se_instructions};
 use dialog_capability::Subject;
 use dialog_chronicle::{Chronicle, FILE_NAME, Options};
-use dialog_corpus::{Entity, Fact, Instruction, Pick, Relation, Selector, Value};
+use dialog_corpus::{Cardinality, Entity, Fact, Instruction, Relation, Selector, Value};
 use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::{Seed, open_peer_as, test_owned};
 use dialog_repository::RepositoryExt as _;
@@ -57,6 +57,8 @@ static ALLOCATED: AtomicU64 = AtomicU64::new(0);
 static PEAK: AtomicU64 = AtomicU64::new(0);
 
 // SAFETY: forwards to the system allocator, only counting.
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let now = ALLOCATED.fetch_add(layout.size() as u64, Relaxed) + layout.size() as u64;
@@ -290,9 +292,8 @@ macro_rules! run {
                                 the: Relation::from_str(&format!("bench/small-{field}"))?,
                                 of: Entity::from_str(entity)?,
                                 is: Value::String(format!("edit {n}")),
-                                cause: None,
                             },
-                            Pick::Last,
+                            Cardinality::One,
                         ))
                     })
                     .collect::<anyhow::Result<_>>()?;

@@ -238,7 +238,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use dialog_search_tree::helpers::test_catalog;
+    use dialog_search_tree::helpers::test_subject;
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
@@ -259,7 +259,7 @@ mod tests {
         let mut delta = ArchiveDelta::zero();
 
         // Base: empty.
-        let base = Corpus::empty_in(test_catalog());
+        let base = Corpus::empty_in(test_subject());
 
         // Current: one spilling fact (touches all three EAV/AEV/VAE orderings).
         let mut current = base.clone();
@@ -272,9 +272,8 @@ mod tests {
                         the: "doc/body".parse().unwrap(),
                         of: "doc:1".parse().unwrap(),
                         is: value.clone(),
-                        cause: None,
                     },
-                    crate::Pick::All,
+                    crate::Cardinality::Many,
                 )]),
             )
             .await?;
@@ -302,18 +301,20 @@ mod tests {
             the: "doc/body".parse().unwrap(),
             of: "doc:1".parse().unwrap(),
             is: Value::String("z".repeat(inline_n + 1)),
-            cause: None,
         };
 
         let store = Blocks::new();
         let mut delta = ArchiveDelta::zero();
 
         // Base: the spilled fact is asserted.
-        let mut base = Corpus::empty_in(test_catalog());
+        let mut base = Corpus::empty_in(test_subject());
         base.apply(
             &store,
             &mut delta,
-            stream::iter(vec![Instruction::Assert(fact.clone(), crate::Pick::All)]),
+            stream::iter(vec![Instruction::Assert(
+                fact.clone(),
+                crate::Cardinality::Many,
+            )]),
         )
         .await?;
         delta.flush_into(&store);
@@ -357,7 +358,6 @@ mod tests {
             the: "doc/body".parse().unwrap(),
             of: "doc:1".parse().unwrap(),
             is: Value::String("z".repeat(inline_n + 1)),
-            cause: None,
         };
         let reference = fact.is.to_reference();
 
@@ -365,7 +365,7 @@ mod tests {
         let mut delta = ArchiveDelta::zero();
 
         // Base: what the remote already has — nothing.
-        let base = Corpus::empty_in(test_catalog());
+        let base = Corpus::empty_in(test_subject());
 
         // Locally: assert the spilling fact, then retract it, each its own
         // version-tagged commit, before pushing either.
@@ -375,7 +375,10 @@ mod tests {
                 &store,
                 &mut delta,
                 Some(Version::new(Origin::from([1u8; 32]), Edition::new(0))),
-                stream::iter(vec![Instruction::Assert(fact.clone(), crate::Pick::All)]),
+                stream::iter(vec![Instruction::Assert(
+                    fact.clone(),
+                    crate::Cardinality::Many,
+                )]),
             )
             .await?;
         delta.flush_into(&store);
@@ -416,20 +419,22 @@ mod tests {
             the: "user/name".parse().unwrap(),
             of: "user:1".parse().unwrap(),
             is: Value::String("Alice".to_string()),
-            cause: None,
         };
 
         let store = Blocks::new();
         let mut delta = ArchiveDelta::zero();
 
-        let base = Corpus::empty_in(test_catalog());
+        let base = Corpus::empty_in(test_subject());
         let mut current = base.clone();
         current
             .apply_versioned(
                 &store,
                 &mut delta,
                 Some(Version::new(Origin::from([2u8; 32]), Edition::new(0))),
-                stream::iter(vec![Instruction::Assert(fact.clone(), crate::Pick::All)]),
+                stream::iter(vec![Instruction::Assert(
+                    fact.clone(),
+                    crate::Cardinality::Many,
+                )]),
             )
             .await?;
         delta.flush_into(&store);
@@ -457,7 +462,7 @@ mod tests {
         let store = Blocks::new();
         let mut delta = ArchiveDelta::zero();
 
-        let base = Corpus::empty_in(test_catalog());
+        let base = Corpus::empty_in(test_subject());
         let mut current = base.clone();
         current
             .apply(
@@ -468,9 +473,8 @@ mod tests {
                         the: "user/name".parse().unwrap(),
                         of: "user:1".parse().unwrap(),
                         is: Value::String("Alice".to_string()),
-                        cause: None,
                     },
-                    crate::Pick::All,
+                    crate::Cardinality::Many,
                 )]),
             )
             .await?;

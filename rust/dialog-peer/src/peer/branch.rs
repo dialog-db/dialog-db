@@ -1013,9 +1013,8 @@ mod tests {
                         the: "user/name".parse()?,
                         of: "user:elsewhere".parse()?,
                         is: Value::String("Elsewhere".into()),
-                        cause: None,
                     },
-                    dialog_corpus::Pick::All,
+                    dialog_corpus::Cardinality::Many,
                 )]
                 .into_iter()
                 .collect(),

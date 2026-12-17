@@ -27,11 +27,12 @@ thiserror = { workspace = true }
 dialog-common = { workspace = true, features = ["helpers"] }
 dialog-credentials = { workspace = true }
 dialog-effects = { workspace = true }
-dialog-storage = { workspace = true }
+dialog-storage = { workspace = true, features = ["helpers"] }
 tokio = { workspace = true, features = ["macros", "rt"] }
 wasm-bindgen-test = { workspace = true }
 
 [lints.rust]
+unsafe_code = "forbid"
 unexpected_cfgs = { level = "warn", check-cfg = [
   "cfg(feature, values(\"web-integration-tests\"))",
   "cfg(dialog_test_wasm_integration)",

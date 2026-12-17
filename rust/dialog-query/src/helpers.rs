@@ -618,7 +618,7 @@ where
 }
 
 // Node reads for the scans and resolver premises, through the same
-// counting store, in the branch's catalog.
+// counting store, of the branch's subject.
 #[dialog_capability::provider]
 impl<Env> Provider<nodes::Read<CorpusNode>> for JoinEnv<'_, Env>
 where
@@ -630,7 +630,7 @@ where
     ) -> Result<Option<CorpusNode>, DialogSearchTreeError> {
         let counting = CountingStore::new(self.operator, self.journal.clone());
         let mut line = read;
-        line.catalog = self.branch.archive().index();
+        line.subject = self.branch.subject();
         line.perform(&counting).await
     }
 }
@@ -643,7 +643,7 @@ where
     async fn execute(&self, preload: nodes::Preload<CorpusNode>) {
         let counting = CountingStore::new(self.operator, self.journal.clone());
         let mut line = preload;
-        line.catalog = self.branch.archive().index();
+        line.subject = self.branch.subject();
         line.perform(&counting).await
     }
 }
@@ -816,7 +816,7 @@ where
 
         let instructions: Vec<Instruction> = data
             .into_iter()
-            .map(|fact| Instruction::Assert(fact, dialog_corpus::Pick::All))
+            .map(|fact| Instruction::Assert(fact, dialog_corpus::Cardinality::Many))
             .collect();
         branch
             .transaction()
@@ -1017,7 +1017,8 @@ where
     }
 
     /// Import the real bug records from a `tonk export` CSV (the
-    /// `the,of,as,is,cause` layout) into the branch, asserting every
+    /// `the,of,as,is` layout, with the `cause` column earlier exports
+    /// wrote ignored) into the branch, asserting every
     /// `squash.bug/*` fact — including `detail` (the long free-text
     /// description) and `ident`, which the [`Bug`] concept join does not read
     /// but which are real facts that shape the tree. Returns each bug entity
@@ -1120,9 +1121,12 @@ where
         Ok(index)
     }
 
-    /// Replay a transaction-ordered fact log (`txn,at,the,of,as,is`, produced
-    /// by `scripts/se-transform.py` from a Stack Exchange site dump) as one
-    /// commit per `txn`, in file order.
+    /// Replay a transaction-ordered fact log (`txn,at,the,of,as,is`, rows
+    /// sharing a `txn` one commit; made from a Stack Exchange site dump by
+    /// [`se-transform.py`] on the `research-data` branch) as one commit per
+    /// `txn`, in file order.
+    ///
+    /// [`se-transform.py`]: https://github.com/dialog-db/dialog-db/blob/research-data/research/benchmark-dataset/se-transform.py
     ///
     /// The point of this fixture is ancestry. Every other seeder here writes
     /// its whole fact base in one or two transactions, which leaves nothing
@@ -1269,13 +1273,8 @@ where
                 entities.push(of.clone());
             }
             pending.push(Instruction::Assert(
-                Fact {
-                    the,
-                    of,
-                    is,
-                    cause: None,
-                },
-                dialog_corpus::Pick::All,
+                Fact { the, of, is },
+                dialog_corpus::Cardinality::Many,
             ));
         }
 
@@ -1815,14 +1814,18 @@ impl BenchEnv<Session<::dialog_storage::provider::storage::WebSpace>> {
 mod test {
 
     /// Replay a real transaction log and report cost against history depth.
-    /// Skipped unless `DIALOG_TXN_LOG` points at a file produced by
-    /// `scripts/se-transform.py`.
+    /// Skipped unless `DIALOG_TXN_LOG` points at a transaction log
+    /// (`txn,at,the,of,as,is`, rows sharing a `txn` one commit), as
+    /// [`se-transform.py`] on the `research-data` branch makes from a Stack
+    /// Exchange dump.
     ///
     /// This is the fixture with genuine ancestry: one commit per source edit,
     /// so the per-commit history work (skip-table construction, ancestry
     /// lookups, context derivation) is measured against real depth rather than
     /// against the two-commit history every other seeder leaves behind.
     /// `DIALOG_TXN_LIMIT` caps the replay.
+    ///
+    /// [`se-transform.py`]: https://github.com/dialog-db/dialog-db/blob/research-data/research/benchmark-dataset/se-transform.py
     #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
     #[cfg(not(target_arch = "wasm32"))]
     async fn it_replays_a_transaction_log() -> Result<()> {
@@ -2126,12 +2129,16 @@ mod test {
     /// Capture the node-size distribution of the tree a transaction-log
     /// replay leaves behind: history region plus live per-link novelty
     /// buffers, the shape a real commit sequence produces (deliberately not
-    /// canonicalized). Skipped unless `DIALOG_TXN_LOG` points at a file
-    /// produced by `scripts/se-transform.py`; `DIALOG_TXN_LIMIT` caps the
+    /// canonicalized). Skipped unless `DIALOG_TXN_LOG` points at a
+    /// transaction log (`txn,at,the,of,as,is`, rows sharing a `txn` one
+    /// commit), as [`se-transform.py`] on the `research-data` branch makes
+    /// from a Stack Exchange dump; `DIALOG_TXN_LIMIT` caps the
     /// replay (default 2048, 0 replays all). `DIALOG_TXN_MEM` switches to the
     /// in-memory backend — a deep replay writes cumulative block bytes far
     /// beyond the final tree (every commit rewrites its touched path), so the
     /// disk backend can exhaust storage long before the log ends.
+    ///
+    /// [`se-transform.py`]: https://github.com/dialog-db/dialog-db/blob/research-data/research/benchmark-dataset/se-transform.py
     #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
     #[cfg(not(target_arch = "wasm32"))]
     async fn it_reports_replay_distribution() -> Result<()> {
@@ -2204,12 +2211,8 @@ mod test {
             return Ok(());
         };
         let root = *revision.tree.hash();
-        // Any constrained selector works here; the catalog it names is the
-        // branch's archive index, which is where the tree nodes live.
-        let the: CorpusRelation = "se.post/title".parse()?;
-        let select = branch.claims().select(Selector::new().the(the)).to_owned();
         let store = env.operator();
-        let stats = distribution::capture(&select.catalog(), &root, store).await?;
+        let stats = distribution::capture(&branch.subject(), &root, store).await?;
         distribution::report(&format!("se-replay-{limit}"), &stats);
         Ok(())
     }

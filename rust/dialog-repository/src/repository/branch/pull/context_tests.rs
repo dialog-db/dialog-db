@@ -42,12 +42,11 @@ fn fact(of: &str) -> Fact {
         the: "post/title".parse().expect("attribute parses"),
         of: of.parse().expect("entity parses"),
         is: Value::String("body".to_string()),
-        cause: None,
     }
 }
 
 fn assert_one(of: &str) -> Instruction {
-    Instruction::Assert(fact(of), dialog_corpus::Pick::All)
+    Instruction::Assert(fact(of), dialog_corpus::Cardinality::Many)
 }
 
 pub mod note {
@@ -106,9 +105,8 @@ macro_rules! passing_writers {
                         the: "writer/mark".parse().expect("attribute parses"),
                         of: format!("mark:{tag}-{i}").parse().expect("entity parses"),
                         is: Value::String("passing".to_string()),
-                        cause: None,
                     },
-                    dialog_corpus::Pick::All,
+                    dialog_corpus::Cardinality::Many,
                 )]))
                 .perform($env)
                 .await?;
@@ -899,14 +897,14 @@ async fn it_answers_observes_after_a_takeover_at_zero_reads() -> Result<()> {
     // none (the branch handles keep their record caches).
     HeldCaches::of(&device).release(joiner.of());
     let store = &device;
-    let catalog = joiner.archive().index();
+    let subject = joiner.subject();
     device.reset();
     let seen = head_observes(
         &ours,
         &theirs,
         &ContextCache::new(),
         &joiner.records(),
-        &catalog,
+        &subject,
         &store,
     )
     .await?;
@@ -922,7 +920,7 @@ async fn it_answers_observes_after_a_takeover_at_zero_reads() -> Result<()> {
         &theirs,
         &ContextCache::new(),
         &Cache::new(),
-        &catalog,
+        &subject,
         &store,
     )
     .await?;

@@ -784,6 +784,8 @@ impl Stack {
                 .iter()
                 .map(|channel| channel.entity().clone())
                 .collect(),
+            session: None,
+            unshared: Vec::new(),
         }
     }
 
@@ -835,6 +837,15 @@ impl Stack {
         })
     }
 }
+
+#[cfg(test)]
+mod session_rules_tests;
+
+#[cfg(test)]
+mod staged_retraction_tests;
+
+#[cfg(test)]
+mod write_pair_tests;
 
 #[cfg(test)]
 mod tests {
@@ -981,9 +992,7 @@ mod tests {
             the: QueryRelation::from("counter/count".parse::<dialog_corpus::Relation>().unwrap()),
             of: of.clone(),
             is: dialog_corpus::Value::UnsignedInt(value.into()),
-            cause: None,
             cardinality: Some(Cardinality::One),
-            pick: Some(dialog_corpus::Pick::Last),
         }
         .at(at.clone())
     }
@@ -1203,7 +1212,7 @@ mod tests {
     }
 
     /// A rule's head whose descriptor names a memory layer lands there,
-    /// with its pick:
+    /// with its cardinality:
     /// a dispatched command increments a count the layer holds, and the
     /// commit, which writes nothing to the tree, still publishes.
     #[dialog_common::test]
@@ -1739,13 +1748,13 @@ mod tests {
             store.clone(),
             "session:state".parse()?,
             dialog_corpus::Value::String("memory".into()),
-            dialog_corpus::Pick::Last,
+            dialog_corpus::Cardinality::One,
         );
         declarations.associate(
             store,
             "memory:notes".parse()?,
             dialog_corpus::Value::String("durable".into()),
-            dialog_corpus::Pick::Last,
+            dialog_corpus::Cardinality::One,
         );
         branch
             .transaction()
@@ -2627,6 +2636,72 @@ mod tests {
         Ok(())
     }
 
+    /// The rows a counting subscription's first poll read.
+    async fn first_read(
+        mut subscription: crate::Subscription<AttributeQuery>,
+        env: &Operator,
+    ) -> Result<usize> {
+        subscription.poll(env).await?;
+        subscription
+            .rows_read()
+            .ok_or_else(|| anyhow::anyhow!("a counting subscription counts"))
+    }
+
+    /// A counting subscription counts the rows its reads give to its
+    /// evaluations, after the layers merge: a claim held by two layers
+    /// of a read that binds each row's layer is one row, and counts once.
+    /// Two claims that differ count twice.
+    #[dialog_common::test]
+    async fn it_counts_a_claim_two_layers_hold_once() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let same: Entity = "doc:1".parse()?;
+        let apart: Entity = "doc:2".parse()?;
+        stack
+            .transaction()
+            .assert(flag(&same, true, &state))
+            .assert(primary_flag(&same, true))
+            .assert(flag(&apart, true, &state))
+            .assert(primary_flag(&apart, false))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+
+        let query = selected_query().with_layer(Term::var("where"));
+        assert_eq!(
+            first_read(stack.subscription(query).counting(), &operator).await?,
+            3,
+            "doc:1's claim in both layers counts once, doc:2's two claims twice"
+        );
+        Ok(())
+    }
+
+    /// A counting subscription over a read that names no layer counts
+    /// each row it reads once.
+    #[dialog_common::test]
+    async fn it_counts_each_row_of_a_read_naming_no_layer() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        const ROWS: usize = 7;
+        let mut transaction = branch.transaction();
+        for index in 0..ROWS {
+            let doc: Entity = format!("doc:{index}").parse()?;
+            transaction = transaction.assert(primary_flag(&doc, index % 2 == 0));
+        }
+        transaction.commit().publish().perform(&operator).await?;
+
+        assert_eq!(
+            first_read(branch.subscribe(selected_query()).counting(), &operator).await?,
+            ROWS
+        );
+        Ok(())
+    }
+
     /// Declare, beside [`declare_state`]'s counter, a rule stepping the
     /// count the state layer holds to the next one a primary table of
     /// `succ/from` and `succ/to` names, and the table: 2 steps to 3,
@@ -3264,9 +3339,7 @@ mod tests {
             the: QueryRelation::from(the.parse::<dialog_corpus::Relation>().unwrap()),
             of: command.parse::<Entity>().expect("entity"),
             is: dialog_corpus::Value::Entity(node.clone()),
-            cause: None,
             cardinality: None,
-            pick: None,
         }
     }
 
@@ -4203,9 +4276,7 @@ mod tests {
             the: QueryRelation::from("doc/headline".parse::<dialog_corpus::Relation>().unwrap()),
             of: doc.clone(),
             is: dialog_corpus::Value::String(text.to_string()),
-            cause: None,
             cardinality: Some(Cardinality::One),
-            pick: Some(dialog_corpus::Pick::Last),
         }
         .at(at.clone())
     }
@@ -4571,6 +4642,110 @@ mod tests {
             notes_read(&reopened, &operator, notes_in(&notes)).await?,
             vec!["String(\"kept\") in memory:notes".to_string()],
             "the lost write is nowhere"
+        );
+        Ok(())
+    }
+
+    /// A layer write that loses the primary's compare-and-swap and is
+    /// minted again under the same version mints the same record, byte for
+    /// byte, whatever either attempt wrote: the record the losing attempt
+    /// left in the tree nothing names is the record the attempt that landed
+    /// wrote in another tree.
+    ///
+    /// This is the premise a revision record is read on: a version's
+    /// record is immutable (`TreeHistory::revision_record` memoizes it, and
+    /// takes one found in a buffer above the leaf once it verifies), which
+    /// holds because a record is a function of what its version is derived
+    /// from: the line and issuer, which give the origin, and the parents,
+    /// which give the edition and the skips, signed deterministically. If a
+    /// change ever let two attempts at one version differ, this fails, and
+    /// every reader that takes the first record that verifies would have
+    /// to choose between them.
+    #[dialog_common::test]
+    async fn it_mints_one_record_for_a_layer_version_however_many_attempts() -> Result<()> {
+        use crate::erased;
+        use crate::stack::durable::{elected, pointed};
+        use dialog_corpus::history::{History as _, TreeHistory, Version};
+
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let notes = declare_notes(&branch, &operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let doc: Entity = "doc:1".parse()?;
+        stack
+            .assert(note(&doc, "kept", &notes))
+            .perform(&operator)
+            .await?;
+
+        // The losing attempt: staged, then overtaken by another handle's
+        // commit of the primary.
+        let staged = stack
+            .transaction()
+            .assert(note(&doc, "lost", &notes))
+            .commit()
+            .perform(&operator)
+            .await?;
+        let losing = staged.revision();
+        let other = repo.branch("main").open().perform(&operator).await?;
+        other
+            .transaction()
+            .assert(
+                dialog_query::the!("doc/title")
+                    .of("doc:2".parse::<Entity>()?)
+                    .is("other".to_string()),
+            )
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        let lost = staged.publish().perform(&operator).await;
+        assert!(
+            matches!(
+                lost,
+                Err(CommitError::Publish(PublishError::VersionMismatch { .. }))
+            ),
+            "{lost:?}"
+        );
+
+        // The attempt that lands: another write on the same layer
+        // revision, so another tree under the same version.
+        branch.refresh(&operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        stack
+            .assert(note(&doc, "landed", &notes))
+            .perform(&operator)
+            .await?;
+        let landed = stack.pointed(&notes).expect("the layer moved");
+
+        // The layer revision the losing attempt minted, from the tree its
+        // primary revision pointed the layer at.
+        let store = erased(&operator);
+        let archive = stack.durables().archive();
+        let claims = pointed(&archive, &losing.tree, &notes, store).await?;
+        let orphan = elected(&claims).expect("the losing attempt pointed the layer");
+        assert_ne!(
+            orphan.tree, landed.tree,
+            "the losing attempt left a tree of its own"
+        );
+        assert_eq!(
+            Version::current_of(&orphan.revision),
+            Some(landed.entity()),
+            "the losing attempt minted the version the landed one has"
+        );
+        let version = landed.version();
+        let losing_record = TreeHistory::from_root(branch.subject(), orphan.tree.hash(), store)
+            .revision_record(&version)
+            .await?
+            .expect("the losing attempt recorded the version the landed one has");
+        let landed_record = TreeHistory::from_root(branch.subject(), landed.tree.hash(), store)
+            .revision_record(&version)
+            .await?
+            .expect("the attempt that landed recorded its version");
+        assert_eq!(
+            losing_record.to_bytes()?,
+            landed_record.to_bytes()?,
+            "one version, one record, whichever attempt minted it"
         );
         Ok(())
     }
@@ -5553,9 +5728,7 @@ mod tests {
             the: QueryRelation::from("counter/value".parse::<dialog_corpus::Relation>().unwrap()),
             of: of.clone(),
             is: dialog_corpus::Value::UnsignedInt(value.into()),
-            cause: None,
             cardinality: Some(Cardinality::One),
-            pick: Some(dialog_corpus::Pick::Last),
         }
     }
 
@@ -6214,7 +6387,7 @@ mod tests {
                     .expect("an attribute"),
                 of.clone(),
                 is.clone(),
-                dialog_corpus::Pick::Last,
+                dialog_corpus::Cardinality::One,
             );
         }
         changes
@@ -6265,7 +6438,6 @@ mod tests {
                     the: "test.event/time-stamp".parse()?,
                     of: command.clone(),
                     is: dialog_corpus::Value::UnsignedInt(7),
-                    cause: None,
                 }
             ])
         );

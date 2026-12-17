@@ -179,9 +179,8 @@ pub(crate) fn entity_facts(index: usize) -> Result<Vec<Instruction>> {
                     the: the.parse()?,
                     of: of.clone(),
                     is,
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             ))
         })
         .collect()
@@ -194,9 +193,8 @@ pub(crate) fn meta_facts(members: usize) -> Result<Vec<Instruction>> {
             the: "db/name".parse()?,
             of: "id:space".parse()?,
             is: Value::String("soak space".into()),
-            cause: None,
         },
-        dialog_corpus::Pick::All,
+        dialog_corpus::Cardinality::Many,
     )];
     for member in 0..members {
         let of: dialog_corpus::Entity = format!("member:{member}").parse()?;
@@ -205,18 +203,16 @@ pub(crate) fn meta_facts(members: usize) -> Result<Vec<Instruction>> {
                 the: "member/name".parse()?,
                 of: of.clone(),
                 is: Value::String(format!("Member {member}")),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         ));
         facts.push(Instruction::Assert(
             Fact {
                 the: "member/role".parse()?,
                 of,
                 is: Value::String(if member == 0 { "owner" } else { "editor" }.into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         ));
     }
     Ok(facts)
@@ -276,27 +272,24 @@ fn claim_facts() -> Result<Vec<Instruction>> {
                 the: "member/name".parse()?,
                 of: of.clone(),
                 is: Value::String("The Joiner".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         ),
         Instruction::Assert(
             Fact {
                 the: "member/role".parse()?,
                 of: of.clone(),
                 is: Value::String("editor".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         ),
         Instruction::Assert(
             Fact {
                 the: "member/joined".parse()?,
                 of,
                 is: Value::String("2026-09-01".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         ),
     ])
 }

@@ -43,29 +43,47 @@
 //! compose more sources, commit the transaction first and use
 //! [`Branch::query`](crate::Branch::query).
 //!
+//! The one composition it takes is a deductive rule laid over a single
+//! query, [`TransactionQuery::with_rule`]: a rule adds no fact, only a
+//! way of reading the facts there are, and it is read beside the
+//! transaction for that query, never staged in it.
+//!
 //! Deductive-rule resolution is built into the shared [`QueryEnv`] this
 //! routes through (a durable layer per branch + the overlay as a
 //! transient layer), so rules resolve identically whether a concept is
 //! queried mid-transaction or after commit — it's part of evaluating a
 //! query, not an optional composition.
 
-use dialog_capability::{Fork, Provider};
+use dialog_capability::{Capability, Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::DialogCorpusError;
 use dialog_corpus::tree::CorpusNode;
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Put};
-use dialog_effects::authority::Identify;
+use dialog_effects::authority::{Identify, Operator};
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::Resolve;
 use dialog_query::query::{Application, Output};
 use dialog_search_tree::nodes;
 
-use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
+use crate::repository::branch::session::{
+    Capabilities, CollectionKeys, Composite, KeysRequest, QueryEnv, shared_metadata,
+};
 use crate::repository::source::View;
-use crate::{RemoteSite, Staged};
+use crate::{Answered, Ephemeral, RemoteSite, Report, Staged};
+use dialog_corpus::{Changes, Statement as _};
+use dialog_query::DeductiveRule;
 use std::slice::from_ref;
+
+#[cfg(test)]
+use crate::layer::Order;
+#[cfg(test)]
+use crate::repository::branch::session::rows_in_order;
+#[cfg(test)]
+use dialog_corpus::selector::Constrained;
+#[cfg(test)]
+use dialog_corpus::{Fact, Selector};
 
 /// A non-composable query handle returned by
 /// [`Transaction::query`](crate::repository::branch::Transaction::query)
@@ -81,6 +99,10 @@ use std::slice::from_ref;
 pub struct TransactionQuery<'a> {
     view: View<'a>,
     layers: Vec<Staged>,
+    /// The deductive rules laid over this one query
+    /// ([`with_rule`](Self::with_rule)): read beside the transaction,
+    /// never staged in it.
+    rules: Changes,
     /// The layers a transaction through a session reads beside its
     /// line, with the guide that leads the read; `None` for a transaction
     /// on the line alone.
@@ -92,6 +114,7 @@ impl<'a> TransactionQuery<'a> {
         Self {
             view,
             layers,
+            rules: Changes::new(),
             composite: None,
         }
     }
@@ -102,15 +125,164 @@ impl<'a> TransactionQuery<'a> {
         self
     }
 
+    /// Lay `rule` over this query alone: what it derives from the
+    /// transaction's view, staged claims and stored ones, is read as a
+    /// rule on the branch is, and nothing of it is staged in the
+    /// transaction or written by its commit. Each call of
+    /// [`Transaction::query`](crate::repository::branch::Transaction::query)
+    /// starts with no rule laid over it, so one query's rules are never
+    /// another's.
+    ///
+    /// The one composition a transaction's view takes. It stays closed to
+    /// more fact sources, since what it reads is the branch and the
+    /// transaction's own writes and nothing else; a rule adds no fact,
+    /// only a way of reading the facts there are. It is for a read that
+    /// needs a rule of its own, a query of several premises, made in the
+    /// middle of a transaction, as [`QueryLayer::with`](crate::QueryLayer::with)
+    /// lays one over a branch.
+    pub fn with_rule(mut self, rule: DeductiveRule) -> Self {
+        rule.assert(&mut self.rules);
+        self
+    }
+
     /// Stage a query against this transaction's view. Call
     /// [`perform`](TransactionSelectQuery::perform) to execute.
     pub fn select<Q: Application>(self, query: Q) -> TransactionSelectQuery<'a, Q> {
         TransactionSelectQuery {
             view: self.view,
             layers: self.layers,
+            rules: self.rules,
             composite: self.composite,
             query,
         }
+    }
+}
+
+impl<'a> TransactionQuery<'a> {
+    /// Stage a read of the greatest keys of one collection against this
+    /// transaction's view: the line, the branch's session overlay, and the
+    /// transaction's staged writes, as
+    /// [`QueryLayer::keys`](crate::QueryLayer::keys) reads a layer. A cell a
+    /// staged choosing write settles is settled before the read, as for a
+    /// select. Call [`perform`](TransactionKeysQuery::perform) to execute.
+    pub fn keys(
+        self,
+        of: dialog_corpus::Entity,
+        domain: dialog_corpus::Symbol,
+        keyed: dialog_query::Keyed,
+        below: Option<dialog_corpus::Name>,
+        count: usize,
+    ) -> TransactionKeysQuery<'a> {
+        TransactionKeysQuery {
+            view: self.view,
+            layers: self.layers,
+            rules: self.rules,
+            composite: self.composite,
+            request: KeysRequest::new(of, domain, keyed, below, count),
+        }
+    }
+
+    /// The environment a read of this transaction runs in, as
+    /// [`TransactionSelectQuery::perform`] builds it, without a report.
+    fn env<'e, Env>(
+        view: View<'e>,
+        layers: Vec<Staged>,
+        rules: Changes,
+        composite: Option<Composite>,
+        operator: &Capability<Operator>,
+        env: &'e Env,
+    ) -> QueryEnv<'e>
+    where
+        Env: Capabilities + 'static,
+    {
+        let metadata = shared_metadata(from_ref(&view), operator);
+        let overlay = if rules.is_empty() {
+            metadata
+        } else {
+            let mut overlay = rules;
+            metadata.export().assert(&mut overlay);
+            Ephemeral::holding(overlay)
+        };
+        let composite = composite.unwrap_or_else(|| Composite::of(view.into_source()));
+        QueryEnv::over(composite, overlay, env).with_layers(layers)
+    }
+
+    /// The rows `selector` reads in this transaction's view, in `order`.
+    #[cfg(test)]
+    pub(crate) async fn rows_in<Env>(
+        self,
+        selector: Selector<Constrained>,
+        order: Order,
+        env: &'a Env,
+    ) -> Result<Vec<Fact>, DialogCorpusError>
+    where
+        Env: Capabilities + Provider<Identify> + 'static,
+    {
+        let operator = Identify
+            .perform(env)
+            .await
+            .map_err(|e| DialogCorpusError::Storage(format!("identify: {e}")))?;
+        let query_env = Self::env(
+            self.view,
+            self.layers,
+            self.rules,
+            self.composite,
+            &operator,
+            env,
+        );
+        rows_in_order(&query_env, selector, order).await
+    }
+}
+
+/// A read of the greatest keys of a collection on a [`TransactionQuery`].
+/// Created by [`TransactionQuery::keys`].
+pub struct TransactionKeysQuery<'a> {
+    view: View<'a>,
+    layers: Vec<Staged>,
+    rules: Changes,
+    composite: Option<Composite>,
+    request: Result<KeysRequest, DialogCorpusError>,
+}
+
+impl<'a> TransactionKeysQuery<'a> {
+    /// Execute the read. A `below` whose kind is not the collection's fails
+    /// with [`DialogCorpusError::InvalidRelation`].
+    pub async fn perform<Env>(self, env: &'a Env) -> Result<CollectionKeys, DialogCorpusError>
+    where
+        Env: Provider<BlobRead>
+            + Provider<Get>
+            + Provider<Put>
+            + Provider<Resolve>
+            + Provider<Identify>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Write<CorpusNode>>
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<BlobLoad>
+            + Provider<dialog_corpus::Preload>
+            + Provider<Fork<RemoteSite, Resolve>>
+            + Holds
+            + ConditionalSync
+            + 'static,
+    {
+        let TransactionKeysQuery {
+            view,
+            layers,
+            rules,
+            composite,
+            request,
+        } = self;
+        let request = request?;
+        let operator = Identify
+            .perform(env)
+            .await
+            .map_err(|e| DialogCorpusError::Storage(format!("identify: {e}")))?;
+        let query_env = TransactionQuery::env(view, layers, rules, composite, &operator, env);
+        let Some(selector) = request.selector() else {
+            return Ok(CollectionKeys::none());
+        };
+        let rows = query_env.select_reverse::<Env>(selector).await?;
+        request.take(rows).await
     }
 }
 
@@ -118,6 +290,7 @@ impl<'a> TransactionQuery<'a> {
 pub struct TransactionSelectQuery<'a, Q> {
     view: View<'a>,
     layers: Vec<Staged>,
+    rules: Changes,
     composite: Option<Composite>,
     query: Q,
 }
@@ -132,8 +305,10 @@ impl<'a, Q: Application> TransactionSelectQuery<'a, Q> {
     /// the line's stream (filtered by what the staged layers hide) with
     /// the metadata and the layers. The metadata is what keeps
     /// `Session` / `SessionBranch` / `BranchMetadata` visible
-    /// mid-transaction.
-    pub fn perform<Env>(self, env: &'a Env) -> impl Output<Q::Conclusion> + 'a
+    /// mid-transaction. The rows come with the [`Report`] of what the
+    /// query left out, readable at any point.
+    #[inline(always)]
+    pub fn perform<Env>(self, env: &'a Env) -> Answered<impl Output<Q::Conclusion> + 'a>
     where
         Env: Provider<BlobRead>
             + Provider<Get>
@@ -157,38 +332,59 @@ impl<'a, Q: Application> TransactionSelectQuery<'a, Q> {
         let TransactionSelectQuery {
             view,
             layers,
+            rules,
             composite,
             query,
         } = self;
-        async_stream::try_stream! {
-            let operator = Identify
-                .perform(env)
-                .await
-                .map_err(|e| DialogCorpusError::InvalidSignature(format!("identify: {e}")))?;
+        let report = Report::default();
+        let reporting = report.clone();
+        let finishing = report.finishing();
+        Answered::new(
+            async_stream::try_stream! {
+                // Held until the body ends, by its last row or an error:
+                // then the report is done.
+                let _finishing = finishing;
+                let operator = Identify
+                    .perform(env)
+                    .await
+                    .map_err(|e| DialogCorpusError::InvalidSignature(format!("identify: {e}")))?;
 
-            // The same schema-injected metadata Branch::query() folds
-            // in (Session, SessionBranch, per-branch BranchMetadata),
-            // shared rather than rebuilt, beside the transaction's
-            // staged layers.
-            let overlay = shared_metadata(from_ref(&view), &operator);
+                // The same schema-injected metadata Branch::query() folds
+                // in (Session, SessionBranch, per-branch BranchMetadata),
+                // shared rather than rebuilt, beside the transaction's
+                // staged layers.
+                let metadata = shared_metadata(from_ref(&view), &operator);
+                // The rules laid over this query join the metadata in the
+                // query's own overlay, as a branch query's do: read beside
+                // the transaction's layers, never staged in them.
+                let overlay = if rules.is_empty() {
+                    metadata
+                } else {
+                    let mut overlay = rules;
+                    metadata.export().assert(&mut overlay);
+                    Ephemeral::holding(overlay)
+                };
 
-            // A transaction query is just a single-line `QueryEnv`.
-            // Constructing the *same* env type the branch-session path
-            // uses is what guarantees identical behavior — fact reads,
-            // tombstones, schema metadata, and deductive-rule
-            // resolution all share one implementation.
-            let composite = composite.unwrap_or_else(|| Composite::of(view.into_source()));
-            let sources = composite.sources.clone();
-            let query_env = QueryEnv::over(composite, overlay, env).with_layers(layers);
-            let results = Box::pin(query.perform(&query_env));
-            // Mid-transaction queries drive the ambient preload queue
-            // like any other evaluation (see `crate::repository::fetch`).
-            let queue = Provider::<dialog_corpus::Speculation>::execute(env, ()).await;
-            let driven = crate::repository::fetch::Driven::new(results, sources, env, queue);
-            for await result in driven {
-                yield result?;
-            }
-        }
+                // A transaction query is just a single-line `QueryEnv`.
+                // Constructing the *same* env type the branch-session path
+                // uses is what guarantees identical behavior — fact reads,
+                // tombstones, schema metadata, and deductive-rule
+                // resolution all share one implementation.
+                let composite = composite.unwrap_or_else(|| Composite::of(view.into_source()));
+                let sources = composite.sources.clone();
+                let query_env =
+                    QueryEnv::reporting(composite, overlay, env, reporting).with_layers(layers);
+                let results = Box::pin(query.perform(&query_env));
+                // Mid-transaction queries drive the ambient preload queue
+                // like any other evaluation (see `crate::repository::fetch`).
+                let queue = Provider::<dialog_corpus::Speculation>::execute(env, ()).await;
+                let driven = crate::repository::fetch::Driven::new(results, sources, env, queue);
+                for await result in driven {
+                    yield result?;
+                }
+            },
+            report,
+        )
     }
 }
 
@@ -202,8 +398,11 @@ mod tests {
     use crate::schema::DidExt as _;
     use dialog_corpus::Entity;
     use dialog_peer::helpers::test_session_with_peer;
+    use dialog_peer::{Peer, Session};
     use dialog_query::query::Output;
+    use dialog_query::rule::DeductiveRuleDescriptor;
     use dialog_query::{Concept, ConceptDescriptor, Query, Term, the};
+    use dialog_storage::provider::storage::VolatileSpace;
 
     mod people {
 
@@ -476,6 +675,179 @@ mod tests {
         Ok(())
     }
 
+    /// A rule deriving `conclusion` from each `test/name`, read under
+    /// cardinality one.
+    fn naming(conclusion: &str) -> anyhow::Result<dialog_query::DeductiveRule> {
+        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "name": { "the": conclusion, "as": "text:" } } },
+            "when": [{
+                "assert": { "with": { "name": {
+                    "the": "test/name", "as": "text:", "cardinality": "one"
+                } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "name": { "?": { "name": "name" } }
+                }
+            }]
+        }))?;
+        Ok(descriptor.compile()?)
+    }
+
+    /// The names `rule`'s conclusion holds, read through `query`, sorted.
+    async fn derived(
+        query: super::TransactionQuery<'_>,
+        rule: &dialog_query::DeductiveRule,
+        operator: &Peer<VolatileSpace, Session>,
+    ) -> anyhow::Result<Vec<String>> {
+        let mut terms = dialog_query::Parameters::new();
+        terms.insert("this".into(), Term::var("this"));
+        terms.insert("name".into(), Term::var("name"));
+        let rows = query
+            .select(dialog_query::ConceptQuery {
+                predicate: rule.conclusion().clone(),
+                terms,
+            })
+            .perform(operator)
+            .try_vec()
+            .await?;
+        let mut names = rows
+            .iter()
+            .map(|row| {
+                match row
+                    .source()
+                    .lookup(&Term::<dialog_query::Any>::var("name"))
+                    .and_then(|binding| binding.content())?
+                {
+                    dialog_corpus::Value::String(name) => Ok(name),
+                    other => anyhow::bail!("a name that is no text: {other:?}"),
+                }
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        names.sort();
+        Ok(names)
+    }
+
+    /// A rule laid over one query of a transaction reads through the
+    /// transaction's view: the claims the branch holds and the ones the
+    /// transaction stages, a staged cardinality-one replace as the
+    /// commit will leave the cell.
+    #[dialog_common::test]
+    async fn it_reads_staged_and_stored_claims_through_a_rule_laid_over_a_query()
+    -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let alice: Entity = "id:alice".parse()?;
+        let bob: Entity = "id:bob".parse()?;
+        let carol: Entity = "id:carol".parse()?;
+        branch
+            .transaction()
+            .assert(Person {
+                this: alice.clone(),
+                name: people::Name("Alice".into()),
+            })
+            .assert(Person {
+                this: carol.clone(),
+                name: people::Name("Carol".into()),
+            })
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        let rule = naming("test/employee")?;
+        let tx = branch
+            .transaction()
+            .assert(Person {
+                this: bob.clone(),
+                name: people::Name("Bob".into()),
+            })
+            .assert(Person {
+                this: carol.clone(),
+                name: people::Name("Caroline".into()),
+            });
+        assert_eq!(
+            derived(tx.query().with_rule(rule.clone()), &rule, &operator).await?,
+            vec!["Alice", "Bob", "Caroline"],
+        );
+        Ok(())
+    }
+
+    /// A rule laid over a query is never staged: the commit writes the
+    /// transaction's own claims and no rule, and a query of the branch
+    /// after it derives nothing through the rule. Another query of the
+    /// same transaction does not read a rule laid over the first.
+    #[dialog_common::test]
+    async fn it_keeps_a_rule_laid_over_a_query_to_that_query() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let bob: Entity = "id:bob".parse()?;
+        let employee = naming("test/employee")?;
+        let contractor = naming("test/contractor")?;
+        let tx = branch.transaction().assert(Person {
+            this: bob.clone(),
+            name: people::Name("Bob".into()),
+        });
+
+        assert_eq!(
+            derived(tx.query().with_rule(employee.clone()), &employee, &operator).await?,
+            vec!["Bob"],
+        );
+        assert_eq!(
+            derived(
+                tx.query().with_rule(contractor.clone()),
+                &contractor,
+                &operator
+            )
+            .await?,
+            vec!["Bob"],
+        );
+        // Each query reads its own rule alone.
+        assert_eq!(
+            derived(
+                tx.query().with_rule(employee.clone()),
+                &contractor,
+                &operator
+            )
+            .await?,
+            Vec::<String>::new(),
+        );
+        assert_eq!(
+            derived(tx.query(), &employee, &operator).await?,
+            Vec::<String>::new(),
+        );
+
+        tx.commit().publish().perform(&operator).await?;
+        let rules: Vec<dialog_corpus::Fact> = futures_util::TryStreamExt::try_collect(
+            branch
+                .claims()
+                .select(dialog_corpus::Selector::new().the("dialog.rule/source".parse()?))
+                .to_owned()
+                .perform(&operator)
+                .await?,
+        )
+        .await?;
+        assert!(rules.is_empty(), "no rule was written: {rules:?}");
+        assert_eq!(
+            derived(branch.transaction().query(), &employee, &operator).await?,
+            Vec::<String>::new(),
+        );
+        let names: Vec<String> = branch
+            .query()
+            .select(Query::<Person> {
+                this: Term::var("this"),
+                name: Term::var("name"),
+            })
+            .perform(&operator)
+            .try_vec()
+            .await?
+            .into_iter()
+            .map(|person| person.name.0)
+            .collect();
+        assert_eq!(names, vec!["Bob".to_string()]);
+        Ok(())
+    }
+
     /// `Transaction::query()` must surface the same auto-injected
     /// session metadata that `Branch::query()` does. The txn view is
     /// "branch + pending changes" — schema-shaped facts the branch
@@ -734,11 +1106,9 @@ mod tests {
     }
 
     /// An uncommitted rule staged on a transaction derives a relation
-    /// the transaction's query elects over: the pending view reads the
-    /// pending candidates under `max` without the rule or the data
-    /// being committed. The choice is the query's, read over the
-    /// relation the rule derives into, whatever pick the rule's own
-    /// head declared.
+    /// another staged rule folds with `max`: the pending view reads the
+    /// pending candidates without the rules or the data being
+    /// committed.
     #[dialog_common::test]
     async fn it_elects_over_a_derived_relation_pending_in_the_transaction() -> anyhow::Result<()> {
         use dialog_query::rule::DeductiveRuleDescriptor;
@@ -752,7 +1122,7 @@ mod tests {
         let rule = {
             let json = serde_json::json!({
                 "deduce": { "with": {
-                    "salary": { "the": "org/dept-salary", "as": "natural:", "pick": "all:" }
+                    "salary": { "the": "org/dept-salary", "as": "natural:", "cardinality": "many" }
                 }},
                 "when": [{
                     "assert": { "with": {
@@ -770,8 +1140,10 @@ mod tests {
                 serde_json::from_value(json).expect("descriptor parses");
             descriptor.compile().expect("rule compiles")
         };
+        // The department's highest salary: a field picking `max`
+        // over the relation the rule derives.
         let dept_top: ConceptDescriptor = serde_json::from_value(serde_json::json!({ "with": {
-            "top": { "the": "org/dept-salary", "as": "natural:", "pick": "max:" }
+            "top": { "the": "org/dept-salary", "as": "natural:", "pick": "max" }
         }}))?;
 
         let dept: Entity = "id:dept-a".parse()?;
@@ -800,7 +1172,7 @@ mod tests {
         assert_eq!(
             rows.len(),
             1,
-            "the query elects among the pending rule's candidates"
+            "the pick chooses among the pending rule's candidates"
         );
         assert_eq!(*rows[0].entity(), dept);
         assert_eq!(rows[0].get::<u64>("top")?, 4);

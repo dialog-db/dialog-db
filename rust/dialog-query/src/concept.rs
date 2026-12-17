@@ -172,9 +172,7 @@ where
             is: <<N as Attribute>::Type as Into<Value>>::into(
                 <Self as Attribute>::value(self).clone(),
             ),
-            cause: None,
             cardinality: Some(descriptor.cardinality()),
-            pick: Some(descriptor.pick().clone()),
         };
         buf.push(expr);
     }
@@ -250,9 +248,7 @@ where
                 is: <<N as Attribute>::Type as Into<Value>>::into(
                     <N as Attribute>::value(inner).clone(),
                 ),
-                cause: None,
                 cardinality: Some(descriptor.cardinality()),
-                pick: Some(descriptor.pick().clone()),
             };
             buf.push(expr);
         }
@@ -388,6 +384,24 @@ pub trait Conclusion: ConditionalSend {
     /// holds its entity in place answers without building it.
     fn this_uri(&self) -> &str {
         self.this().as_str()
+    }
+
+    /// A hash of this conclusion, which a conclusion may give so that it
+    /// is told apart from others without comparing it with each: a
+    /// subscription compares a poll's rows of one entity with the rows it
+    /// kept for it, and a row with a fingerprint is compared only with the
+    /// rows of the same fingerprint.
+    ///
+    /// The contract: two conclusions that compare equal return the same
+    /// fingerprint, `None` included. Two that return different ones are
+    /// taken to be unequal without being compared, so a fingerprint that
+    /// breaks the contract loses rows, and one that collides costs a
+    /// comparison and nothing else. A conclusion whose equality no hash
+    /// agrees with (a float compared as `f64` compares, where `0.0` equals
+    /// `-0.0` and `NaN` equals nothing) returns `None`, the default, and
+    /// is compared with each of its entity's rows.
+    fn fingerprint(&self) -> Option<u64> {
+        None
     }
 }
 
@@ -1277,6 +1291,87 @@ mod tests {
         assert_eq!(birthday_facts.len(), 0);
 
         Ok(())
+    }
+
+    // Fields read with a selective aggregator: `#[dialog(pick = ..)]`.
+    mod game {
+        use crate::Attribute;
+
+        /// A score a player was awarded; every one is kept.
+        #[derive(Attribute, Clone, PartialEq)]
+        #[cardinality(many)]
+        pub struct Score(pub u32);
+
+        /// A player's nickname; a write succeeds the last.
+        #[derive(Attribute, Clone, PartialEq)]
+        #[cardinality(one)]
+        pub struct Nickname(pub String);
+    }
+
+    /// A player and their best score.
+    #[derive(Concept, Debug, Clone, PartialEq)]
+    pub struct Best {
+        pub this: Entity,
+        pub nickname: game::Nickname,
+        /// The greatest of the player's scores.
+        #[dialog(pick = max)]
+        pub score: game::Score,
+    }
+
+    /// A player and their newest score.
+    #[derive(Concept, Debug, Clone, PartialEq)]
+    pub struct Latest {
+        pub this: Entity,
+        /// The newest of the player's scores.
+        #[dialog(pick = last)]
+        pub score: game::Score,
+    }
+
+    /// A ranking aggregator over a cardinality-one attribute.
+    #[derive(Concept, Debug, Clone, PartialEq)]
+    pub struct Misranked {
+        pub this: Entity,
+        #[dialog(pick = max)]
+        pub nickname: game::Nickname,
+    }
+
+    #[dialog_common::test]
+    fn it_tags_an_aggregating_field_in_the_descriptor() {
+        use crate::selective::Selective;
+        let field = |descriptor: &ConceptDescriptor, name: &str| {
+            descriptor
+                .with()
+                .iter()
+                .find(|(field, _)| *field == name)
+                .map(|(_, field)| field.clone())
+                .expect("the field is present")
+        };
+        let best = Best::descriptor();
+        assert_eq!(field(best, "score").pick(), Some(Selective::Max));
+        assert_eq!(field(best, "score").cardinality(), crate::Cardinality::Many);
+        assert_eq!(field(best, "nickname").pick(), None);
+        assert_eq!(
+            field(Latest::descriptor(), "score").pick(),
+            Some(Selective::Last)
+        );
+        assert_ne!(
+            Best::descriptor().this(),
+            Latest::descriptor().this(),
+            "the aggregator is part of the concept"
+        );
+    }
+
+    /// A ranking aggregator over a cardinality-one attribute is refused
+    /// when the descriptor is first built, naming the attribute. Native
+    /// only: a wasm test cannot catch a panic. On wasm the same refusal
+    /// is the `TypeError::SelectiveAggregate` that
+    /// `selective_tests::it_refuses_an_aggregator_its_attribute_cannot_be_read_under`
+    /// checks.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    #[should_panic(expected = "game/nickname cannot be read with `pick: max`")]
+    fn it_refuses_a_ranking_aggregator_over_cardinality_one() {
+        let _ = Misranked::descriptor();
     }
 
     // Concept-typed fields: `#[dialog(conforms = C)]`.

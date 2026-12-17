@@ -329,13 +329,11 @@ pub(crate) fn facts_for(row: &FactRow) -> Result<[Fact; 2]> {
             the: Relation::from_str(NAME_ATTRIBUTE)?,
             of: entity.clone(),
             is: Value::String(row.name.clone()),
-            cause: None,
         },
         Fact {
             the: Relation::from_str(ROLE_ATTRIBUTE)?,
             of: entity,
             is: Value::String(row.role.clone()),
-            cause: None,
         },
     ])
 }
@@ -345,7 +343,7 @@ pub(crate) fn instructions_for(rows: &[FactRow]) -> Result<Vec<Instruction>> {
     let mut instructions = Vec::with_capacity(rows.len() * 2);
     for row in rows {
         instructions.extend(
-            facts_for(row)?.map(|fact| Instruction::Assert(fact, dialog_corpus::Pick::All)),
+            facts_for(row)?.map(|fact| Instruction::Assert(fact, dialog_corpus::Cardinality::Many)),
         );
     }
     Ok(instructions)

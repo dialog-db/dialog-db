@@ -23,7 +23,7 @@ use crate::{
     make_reference,
 };
 
-use super::{Cause, Entity, Relation, Value};
+use super::{Entity, Relation, Value};
 use crate::{Uri, ValueDataType};
 
 /// A [`Fact`] embodies a datum - a semantic triple - that may be stored in or
@@ -47,9 +47,6 @@ pub struct Fact {
         deserialize_with = "crate::model::value::from_utf8"
     )]
     pub is: Value,
-    /// The [`Cause`] of the [`Fact`], which is a reference to an ancester
-    /// version with a different [`Value`].
-    pub cause: Option<Cause>,
 }
 
 impl Debug for Fact {
@@ -58,7 +55,6 @@ impl Debug for Fact {
             .field("the", &self.the.to_string())
             .field("of", &self.of.to_string())
             .field("is", &self.is)
-            .field("cause", &self.cause.as_ref().map(|cause| cause.to_string()))
             .finish()
     }
 }
@@ -98,10 +94,12 @@ impl Fact {
     /// `spilled` (the block fetched by the key's 32-byte reference) when the key
     /// is spilled. Pass `spilled = None` for inline keys; pass `Some(bytes)` for
     /// spilled keys (an inline key with `Some` bytes just ignores them, and a
-    /// spilled key with `None` errors).
+    /// spilled key with `None` errors). A key that does not parse fails with
+    /// [`CorruptEntry`](DialogCorpusError::CorruptEntry), as a stored entry
+    /// this release cannot read.
     pub fn from_key_datum_with_value(
         key: &Key,
-        datum: &Datum,
+        _datum: &Datum,
         spilled: Option<Vec<u8>>,
     ) -> Result<Self, DialogCorpusError> {
         // Parse the key ONCE into borrowed components. Every ordering
@@ -113,10 +111,11 @@ impl Fact {
         // each of which re-ran `split_components` (a fresh alloc + full key
         // walk) — a scan reconstructing N facts paid ~6 such walks per fact,
         // which dominated the scan cost on the variable-length M3 key format.
-        let parts = varkey::parse_key_ref(key.as_ref()).ok_or_else(|| {
-            DialogCorpusError::InvalidKey("key did not parse into components".to_string())
-        })?;
-        reconstruct(&parts, datum, spilled)
+        // A stored key that does not parse, such as one of a value type
+        // this release does not know, is an entry this release cannot read.
+        let parts = varkey::parse_key_ref(key.as_ref())
+            .ok_or_else(|| DialogCorpusError::CorruptEntry(varkey::unparsed(key.as_ref())))?;
+        reconstruct(&parts, spilled)
     }
 
     /// Reconstructs a [`Fact`] from an already-parsed [`KeyRef`], a datum,
@@ -125,15 +124,15 @@ impl Fact {
     /// hands that same parse here so reconstruction adds no further key walk.
     pub fn from_key_ref_datum_value(
         parts: &KeyRef<'_>,
-        datum: &Datum,
+        _datum: &Datum,
         spilled: Option<Vec<u8>>,
     ) -> Result<Self, DialogCorpusError> {
-        reconstruct(parts, datum, spilled)
+        reconstruct(parts, spilled)
     }
 
     /// Reconstructs a fact for display when the raw value bytes are not
-    /// available: the entity, attribute, and cause come from the key and
-    /// payload, and a spilled value is stood in for by a `<spilled value>`
+    /// available: the entity and attribute come from the key, and a spilled
+    /// value is stood in for by a `<spilled value>`
     /// placeholder string. For a sync render path (the diagnose TUI) that has no
     /// store to fetch the spilled block. An inline key reconstructs its real
     /// value as usual.
@@ -170,7 +169,6 @@ impl Fact {
             the,
             of,
             is: Value::String("<spilled value>".to_string()),
-            cause: datum.cause.clone(),
         })
     }
 }
@@ -179,8 +177,7 @@ impl Fact {
 ///
 /// Scans yield these instead of owned [`Fact`]s because full
 /// materialization is the dominant per-row cost of a scan — an entity URI
-/// parse, an attribute alloc, a value decode with its allocs, and a cause
-/// clone, per row — and many consumers never need most of it (a count, a
+/// parse, an attribute alloc, and a value decode with its allocs, per row — and many consumers never need most of it (a count, a
 /// filter on one field, a re-encode). A scanned row holds the index key, its
 /// stored [`Datum`] payload, and (for a spilled value) the fetched block
 /// bytes, exactly as the scan produced them; the key already carries the
@@ -192,7 +189,6 @@ impl Fact {
 /// - [`the_bytes`](Self::the_bytes) / [`of_bytes`](Self::of_bytes) read one
 ///   field's raw bytes.
 /// - [`value`](Self::value) decodes just the value.
-/// - [`cause`](Self::cause) reads the payload's cause without any key walk.
 /// - [`sort_key`](Self::sort_key) derives the query layer's merge order
 ///   straight from the stored key bytes, with no value decode or re-encode.
 /// - [`to_owned`](Self::to_owned) materializes the full [`Fact`] for
@@ -247,6 +243,29 @@ impl From<Fact> for FactView {
 }
 
 impl FactView {
+    /// For tests only: a scanned row of `the` on `of` whose key carries
+    /// `value_type` and the value bytes `payload` as they are. A test builds
+    /// a row a tree may hold but no [`Fact`] can stand for with it, such as
+    /// one whose value does not decode.
+    #[cfg(any(test, feature = "helpers"))]
+    pub fn scanned(
+        the: &Relation,
+        of: &Entity,
+        value_type: ValueDataType,
+        payload: Vec<u8>,
+    ) -> Self {
+        let key = varkey::build_key(&varkey::KeyParts {
+            tag: ENTITY_KEY_TAG,
+            entity: of.to_string().into_bytes(),
+            attribute: the.as_str().as_bytes().to_vec(),
+            value_type,
+            value: varkey::ValuePayload::Inline(payload),
+            version: None,
+        });
+        let layout = varkey::parse_key_layout(&key).expect("a built key parses");
+        Self::new(KeyHandle::Owned(key), layout, Datum::default(), None)
+    }
+
     /// Assembles a view from a scanned entry's key handle, the layout the
     /// scan read from it, its payload, and (for a spilled value) the
     /// fetched block bytes.
@@ -272,8 +291,8 @@ impl FactView {
     /// line holds. Every write of one transaction lands in one commit
     /// and shares its version, so they stand equal here too, with the
     /// version's hash, not known yet, read as zero; what the commit
-    /// orders among them by cause and value, a read over the
-    /// transaction orders the same way.
+    /// orders among them by value, a read over the transaction orders
+    /// the same way.
     pub fn pending(fact: Fact, edition: Edition) -> Self {
         Self {
             backing: Backing::Owned {
@@ -320,14 +339,6 @@ impl FactView {
         self.versions()
             .map(|version| (version.edition, make_reference(version.key_bytes())))
             .max()
-    }
-
-    /// The [`Cause`] of this fact, if any, without touching the key.
-    pub fn cause(&self) -> Option<&Cause> {
-        match &self.backing {
-            Backing::Scanned { datum, .. } => datum.cause.as_ref(),
-            Backing::Owned { fact, .. } => fact.cause.as_ref(),
-        }
     }
 
     /// The raw bytes of this row's spilled value block, when the value
@@ -503,14 +514,12 @@ impl FactView {
         }
     }
 
-    /// Materializes the full owned [`Fact`]: entity, attribute, value,
-    /// and cause. This is the whole per-row cost scans stopped paying by
+    /// Materializes the full owned [`Fact`]: entity, attribute and
+    /// value. This is the whole per-row cost scans stopped paying by
     /// default — reach for it only when ownership is genuinely needed.
     pub fn to_owned(&self) -> Result<Fact, DialogCorpusError> {
         match &self.backing {
-            Backing::Scanned { datum, spilled, .. } => {
-                reconstruct(&self.parts()?, datum, spilled.clone())
-            }
+            Backing::Scanned { spilled, .. } => reconstruct(&self.parts()?, spilled.clone()),
             Backing::Owned { fact, .. } => Ok(fact.as_ref().clone()),
         }
     }
@@ -541,18 +550,17 @@ impl FactView {
     ///
     /// A versioned row beats one no revision tagged. Rows the version
     /// cannot separate (both unversioned, or both written by the same
-    /// revision) fall to the older rule: the higher cause wins, a caused
-    /// row beats an uncaused one, and equal (including absent) causes fall
-    /// to the hash of the value ([`Value::tiebreak`](crate::Value::tiebreak)),
-    /// the greater winning, so the tie favours no value over another. This
+    /// revision) fall straight to the hash of the value
+    /// ([`Value::tiebreak`](crate::Value::tiebreak)), the greater winning,
+    /// so the tie favours no value over another. This
     /// is the order
-    /// [`Pick::prefers`](crate::Pick::prefers) elects by under `last`,
+    /// [`Cardinality::newer`](crate::Cardinality::newer) elects by,
     /// in the tree, in a commit's settlement and in a concept read, so
     /// every read of a cell under `last` returns the same claim. Every
     /// tier is deterministic and commutative: folding any set of rows in
     /// any order elects the same row, which is what lets every replica
-    /// agree on the observed value without coordination. Versions and
-    /// causes read straight off the rows; only a genuine tie pays for the
+    /// agree on the observed value without coordination. Versions read
+    /// straight off the rows; only a genuine tie pays for the
     /// materialization the value needs.
     pub fn elect(self, challenger: FactView) -> Result<FactView, DialogCorpusError> {
         match (self.standing(), challenger.standing()) {
@@ -562,35 +570,26 @@ impl FactView {
             (None, Some(_)) => return Ok(challenger),
             _ => {}
         }
-        Ok(match (self.cause(), challenger.cause()) {
-            (Some(a), Some(b)) if a > b => self,
-            (Some(a), Some(b)) if a < b => challenger,
-            (Some(_), None) => self,
-            (None, Some(_)) => challenger,
-            _ => {
-                // Causes are equal: the value's hash is the deterministic
-                // tiebreaker, as it is for every other election of the
-                // cell. The value needs materialization, which is where a
-                // corrupt stored row (`CorruptEntry`) surfaces — such a row
-                // must be invisible to readers, so it LOSES to any
-                // materializable rival. Two corrupt rows elect either (the
-                // winner fails materialization downstream and is skipped
-                // there); any other error propagates.
-                use DialogCorpusError::CorruptEntry;
-                match (self.to_owned(), challenger.to_owned()) {
-                    (Ok(a), Ok(b)) => {
-                        if super::update::value_beats(&b.is, &a.is) {
-                            challenger
-                        } else {
-                            self
-                        }
-                    }
-                    (Ok(_), Err(CorruptEntry(_))) => self,
-                    (Err(CorruptEntry(_)), Ok(_)) => challenger,
-                    (Err(CorruptEntry(_)), Err(CorruptEntry(_))) => self,
-                    (Err(error), _) | (_, Err(error)) => return Err(error),
+        // The rows stand equal: the value's hash is the deterministic
+        // tiebreaker, as it is for every other election of the cell. The
+        // value needs materialization, which is where a corrupt stored row
+        // (`CorruptEntry`) surfaces — such a row must be invisible to
+        // readers, so it LOSES to any materializable rival. Two corrupt
+        // rows elect either (the winner fails materialization downstream
+        // and is skipped there); any other error propagates.
+        use DialogCorpusError::CorruptEntry;
+        Ok(match (self.to_owned(), challenger.to_owned()) {
+            (Ok(a), Ok(b)) => {
+                if super::update::value_beats(&b.is, &a.is) {
+                    challenger
+                } else {
+                    self
                 }
             }
+            (Ok(_), Err(CorruptEntry(_))) => self,
+            (Err(CorruptEntry(_)), Ok(_)) => challenger,
+            (Err(CorruptEntry(_)), Err(CorruptEntry(_))) => self,
+            (Err(error), _) | (_, Err(error)) => return Err(error),
         })
     }
 }
@@ -639,6 +638,8 @@ impl Piece {
     }
 
     /// The piece as text. Only for a piece made by [`Piece::text`].
+    // Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+    #[allow(unsafe_code)]
     fn read<'a>(&'a self, key: &'a [u8]) -> &'a str {
         // SAFETY: a text piece holds, or spans, bytes validated as UTF-8
         // when the row was checked, and a row's key bytes never change
@@ -660,6 +661,7 @@ enum Stored {
     SignedInt(i128),
     Float(f64),
     Boolean(bool),
+    Composite(super::Composite),
 }
 
 /// A row validated once, so everything that reads it afterwards reads its
@@ -668,13 +670,12 @@ enum Stored {
 /// [`FactView::to_owned`] would do; a row that fails it is not a
 /// `CheckedRow` ([`FactView::checked`]).
 ///
-/// It keeps the key, the cause and where each component sits, and nothing
+/// It keeps the key and where each component sits, and nothing
 /// else of the scanned row: the payload's versions are read once, by the
 /// scan, when it takes the row's standing.
 #[derive(Debug, Clone)]
 pub struct CheckedRow {
     key: Option<KeyHandle>,
-    cause: Option<Cause>,
     entity: Piece,
     attribute: Piece,
     value: Stored,
@@ -691,7 +692,36 @@ impl FactView {
     /// left to `to_owned`, which decides, so the in-place and the eager
     /// scan of a row agree.
     pub fn checked(self) -> Result<CheckedRow, DialogCorpusError> {
-        let (entity, attribute, value) = {
+        self.check_in_place(false)
+    }
+
+    /// [`Self::checked`], passing over a row this replica cannot read yet
+    /// ([`CorruptEntry`](DialogCorpusError::CorruptEntry)) through
+    /// [`pass_over`](crate::pass_over) before refusing it as `checked`
+    /// does: the caller takes such a row as absent, and any other error
+    /// as `checked` gives it.
+    #[inline]
+    pub fn checked_or_passed_over(self) -> Result<CheckedRow, DialogCorpusError> {
+        self.check_in_place(true)
+    }
+
+    /// `error`, passed over through [`pass_over`](crate::pass_over) when
+    /// it is a row this replica cannot read yet and `passing_over` asks
+    /// for that. Only a refusal pays for it.
+    #[cold]
+    fn refuse(&self, error: DialogCorpusError, passing_over: bool) -> DialogCorpusError {
+        if passing_over && let DialogCorpusError::CorruptEntry(reason) = &error {
+            crate::pass_over(self.key(), reason.clone());
+        }
+        error
+    }
+
+    /// Validates this row and builds its checked row in place: the pieces
+    /// are located in the key as they are checked, and the key is moved
+    /// into the row, with nothing in between.
+    #[inline(always)]
+    fn check_in_place(self, passing_over: bool) -> Result<CheckedRow, DialogCorpusError> {
+        let checked = (|| {
             let key = self.key().unwrap_or(&[]);
             // One walk of the key's components for all three.
             let (of, the, value) = match &self.backing {
@@ -710,26 +740,14 @@ impl FactView {
                             super::spilled_value_view(parts.value_type, bytes)
                         }
                     };
-                    // An entity whose stored URI is its canonical rendering
-                    // reads as stored: `to_owned`'s parse renders it
-                    // unchanged. That parse also refuses whitespace and
-                    // controls, which a canonical rendering can still hold
-                    // in an opaque path ("user:a b"), so they are checked
-                    // apart.
-                    let value = match value {
-                        Ok(super::ValueView::Entity(uri))
-                            if uri
-                                .chars()
-                                .any(|c| c.is_ascii_whitespace() || c.is_control())
-                                || Uri::check_stored(&uri).is_err() =>
-                        {
-                            None
-                        }
-                        Ok(view) => Some(view),
-                        Err(_) => None,
-                    };
-                    let Some(value) = value else {
-                        return self.checked_as_owned();
+                    // An entity value is read in place only when its stored
+                    // URI is its canonical rendering, with no whitespace or
+                    // control character: both readers above check it
+                    // (`check_stored_entity`), so one that is not falls to
+                    // `to_owned`, which decides, as any value that does not
+                    // decode does.
+                    let Ok(value) = value else {
+                        return Ok(None);
                     };
                     (
                         super::view::cow_str(parts.entity)?,
@@ -742,37 +760,38 @@ impl FactView {
             Uri::check_stored(&of)
                 .map_err(|error| DialogCorpusError::CorruptEntry(format!("{error}")))?;
             super::view::check_relation(&the)?;
-            (
+            Ok(Some((
                 Piece::text(key, of),
                 Piece::text(key, the),
                 Stored::of(key, value),
-            )
+            )))
+        })();
+        let (entity, attribute, value) = match checked {
+            Ok(Some(pieces)) => pieces,
+            Ok(None) => {
+                return self
+                    .checked_as_owned()
+                    .map_err(|error| self.refuse(error, passing_over));
+            }
+            Err(error) => return Err(self.refuse(error, passing_over)),
         };
-        let cause = self.cause().cloned();
         let key = match self.backing {
             Backing::Scanned { key, .. } => Some(key),
             Backing::Owned { .. } => None,
         };
         Ok(CheckedRow {
             key,
-            cause,
             entity,
             attribute,
             value,
         })
     }
-}
 
-impl FactView {
-    /// [`Self::checked`] for a row whose value is not read in place: the
-    /// row `to_owned` reads, held as owned pieces, or its refusal.
-    #[cold]
     fn checked_as_owned(&self) -> Result<CheckedRow, DialogCorpusError> {
         let fact = self.to_owned()?;
         let owned = |text: &str| Piece::Owned(text.as_bytes().into());
         Ok(CheckedRow {
             key: None,
-            cause: fact.cause.clone(),
             entity: owned(fact.of.as_str()),
             attribute: owned(fact.the.as_str()),
             value: Stored::of(&[], super::ValueView::from(&fact.is)),
@@ -794,6 +813,7 @@ impl Stored {
             super::ValueView::SignedInt(n) => Stored::SignedInt(n),
             super::ValueView::Float(n) => Stored::Float(n),
             super::ValueView::Boolean(b) => Stored::Boolean(b),
+            super::ValueView::Composite(composite) => Stored::Composite(composite),
         }
     }
 }
@@ -826,13 +846,19 @@ impl CheckedRow {
             Stored::SignedInt(n) => super::ValueView::SignedInt(*n),
             Stored::Float(n) => super::ValueView::Float(*n),
             Stored::Boolean(b) => super::ValueView::Boolean(*b),
+            Stored::Composite(composite) => super::ValueView::Composite(composite.clone()),
         }
     }
 
-    /// The entity, materialized. Skips the URI check `checked` made.
+    /// The entity, materialized. It checks the stored string again with
+    /// [`Uri::check_stored`], the deterministic check this row passed when
+    /// it was built, so the check cannot fail here: a row exists only for
+    /// an entity column that check admitted.
     pub fn entity(&self) -> Entity {
-        Entity::try_from(Uri::stored_unchecked(self.of_str()))
-            .expect("a checked row's entity materializes")
+        Entity::from_stored(self.of_str()).expect(
+            "Uri::check_stored admitted this entity column when the row was built, \
+             and it is deterministic",
+        )
     }
 
     /// The attribute, materialized.
@@ -845,11 +871,6 @@ impl CheckedRow {
         self.value_view()
             .to_value()
             .expect("a checked row's value materializes")
-    }
-
-    /// The cause, as stored.
-    pub fn cause(&self) -> Option<&Cause> {
-        self.cause.as_ref()
     }
 }
 
@@ -876,9 +897,13 @@ pub trait FactViewStream: Stream<Item = Result<FactView, DialogCorpusError>> + S
         Self: ConditionalSend,
     {
         self.filter_map(|row| async move {
-            match row.and_then(|view| view.to_owned()) {
+            let view = match row {
+                Ok(view) => view,
+                Err(error) => return Some(Err(error)),
+            };
+            match view.to_owned() {
                 Err(DialogCorpusError::CorruptEntry(reason)) => {
-                    tracing::warn!(%reason, "ignoring corrupt stored row");
+                    crate::pass_over(view.key(), reason);
                     None
                 }
                 other => Some(other),
@@ -918,18 +943,14 @@ fn as_corrupt_entry(error: DialogCorpusError) -> DialogCorpusError {
 }
 
 /// Reconstructs a [`Fact`] from a single borrowed parse of the key's
-/// components and its payload. The entity, attribute, and value type come from
+/// components. The entity, attribute, and value type come from
 /// the parsed key; the value is decoded inline from the key's payload or taken
 /// from `spilled` (the archive block bytes) when it spilled.
 ///
 /// Takes the already-parsed [`KeyRef`] so the whole reconstruction is a single
 /// key walk that borrows the key bytes; see
 /// [`Fact::from_key_datum_with_value`] for why.
-fn reconstruct(
-    parts: &KeyRef<'_>,
-    datum: &Datum,
-    spilled: Option<Vec<u8>>,
-) -> Result<Fact, DialogCorpusError> {
+fn reconstruct(parts: &KeyRef<'_>, spilled: Option<Vec<u8>>) -> Result<Fact, DialogCorpusError> {
     // These bytes came out of the tree — validation failures are classified
     // `CorruptEntry` (an ignorable row); see `entity_attribute`.
     let of = Entity::from_stored(from_utf8(&parts.entity).map_err(|error| {
@@ -942,12 +963,7 @@ fn reconstruct(
 
     let is = decode_value_parts(parts, spilled)?;
 
-    Ok(Fact {
-        the,
-        of,
-        is,
-        cause: datum.cause.clone(),
-    })
+    Ok(Fact { the, of, is })
 }
 
 /// Decodes a fact's [`Value`] from its parsed key components: the inline
@@ -960,6 +976,10 @@ pub(crate) fn decode_value_parts(
     parts: &KeyRef<'_>,
     spilled: Option<Vec<u8>>,
 ) -> Result<Value, DialogCorpusError> {
+    // These bytes came out of the tree: a value that does not decode, or
+    // that this dialog would not have written, is a claim no reader here
+    // can read (`CorruptEntry`), passed over as if absent. A spilled
+    // block not fetched is not such a claim, and stays an error.
     Ok(match parts.value {
         // The key carries the value's prefix and hash; the raw value bytes
         // live in a content-addressed archive block the caller fetched and
@@ -970,18 +990,28 @@ pub(crate) fn decode_value_parts(
                     "spilled value key has no fetched block bytes".to_string(),
                 )
             })?;
-            Value::try_from((parts.value_type, bytes))?
+            match parts.value_type.storage() {
+                ValueDataType::Entity => {
+                    let uri = from_utf8(&bytes).map_err(|error| {
+                        DialogCorpusError::CorruptEntry(format!(
+                            "spilled entity is not UTF-8: {error}"
+                        ))
+                    })?;
+                    Value::Entity(super::view::stored_entity(uri)?)
+                }
+                _ => Value::try_from((parts.value_type, bytes)).map_err(as_corrupt_entry)?,
+            }
         }
         // Decode the inline order-preserving value from the key.
         ValueRef::Inline(inline_payload) => {
             let (value, rest) =
                 decode_value(parts.value_type, inline_payload).ok_or_else(|| {
-                    DialogCorpusError::InvalidValue(
+                    DialogCorpusError::CorruptEntry(
                         "inline value payload did not decode".to_string(),
                     )
                 })?;
             if !rest.is_empty() {
-                return Err(DialogCorpusError::InvalidValue(
+                return Err(DialogCorpusError::CorruptEntry(
                     "inline value payload had trailing bytes".to_string(),
                 ));
             }
@@ -1000,7 +1030,7 @@ mod tests {
     use crate::key::varkey::{ValuePayload, build_key};
     use crate::{ValueDataType, encode_value_owned};
 
-    fn row(entity: &[u8], value: &str, version: Option<Version>, cause: Option<Cause>) -> FactView {
+    fn row(entity: &[u8], value: &str, version: Option<Version>) -> FactView {
         let parts = varkey::KeyParts {
             tag: ENTITY_KEY_TAG,
             entity: entity.to_vec(),
@@ -1014,20 +1044,17 @@ mod tests {
         FactView::new(
             KeyHandle::Owned(key),
             layout,
-            Datum {
-                cause,
-                blob: None,
-                version,
-                collapsed: vec![],
-                supersedes: vec![],
-                retraction: false,
+            {
+                let mut datum = Datum::default();
+                datum.version = version;
+                datum
             },
             None,
         )
     }
 
     fn view(entity: &[u8]) -> FactView {
-        row(entity, "v", None, None)
+        row(entity, "v", None)
     }
 
     fn version(origin: u8, edition: u64) -> Version {
@@ -1039,16 +1066,11 @@ mod tests {
     }
 
     /// Between concurrent revisions the deeper edition wins, in either
-    /// fold order, whatever the rows' causes say.
+    /// fold order.
     #[dialog_common::test]
     fn it_elects_the_deeper_edition_in_either_order() {
-        let shallow = row(
-            b"user:alice",
-            "Alice",
-            Some(version(1, 2)),
-            Some(Cause([9; 32])),
-        );
-        let deep = row(b"user:alice", "Alicia", Some(version(2, 3)), None);
+        let shallow = row(b"user:alice", "Alice", Some(version(1, 2)));
+        let deep = row(b"user:alice", "Alicia", Some(version(2, 3)));
         assert_eq!(
             elected(shallow.clone().elect(deep.clone())),
             Value::String("Alicia".into())
@@ -1070,8 +1092,8 @@ mod tests {
         };
         for index in 0..16u8 {
             let entity = format!("user:{index}");
-            let ours = row(entity.as_bytes(), "ours", Some(a), None);
-            let theirs = row(entity.as_bytes(), "theirs", Some(b), None);
+            let ours = row(entity.as_bytes(), "ours", Some(a));
+            let theirs = row(entity.as_bytes(), "theirs", Some(b));
             for winner in [ours.clone().elect(theirs.clone()), theirs.elect(ours)] {
                 let winner = winner.expect("elects");
                 assert_eq!(
@@ -1083,11 +1105,11 @@ mod tests {
     }
 
     /// A row a revision tagged beats one committed without a version,
-    /// whatever their causes.
+    /// whatever their values.
     #[dialog_common::test]
     fn it_prefers_a_versioned_row_to_an_unversioned_one() {
-        let tagged = row(b"user:alice", "Alice", Some(version(1, 1)), None);
-        let untagged = row(b"user:alice", "Alicia", None, Some(Cause([9; 32])));
+        let tagged = row(b"user:alice", "Alice", Some(version(1, 1)));
+        let untagged = row(b"user:alice", "Alicia", None);
         assert_eq!(
             elected(tagged.clone().elect(untagged.clone())),
             Value::String("Alice".into())
@@ -1099,38 +1121,35 @@ mod tests {
     }
 
     /// Two values one revision wrote for the same attribute cannot be told
-    /// apart by version, so they fall to the cause rule.
+    /// apart by version, so they fall straight to the hash of the value:
+    /// the greater hash wins, in either fold order.
     #[dialog_common::test]
-    fn it_falls_to_the_cause_rule_within_one_revision() {
-        let low = row(
-            b"user:alice",
-            "Alice",
-            Some(version(1, 1)),
-            Some(Cause([1; 32])),
+    fn it_falls_to_the_value_hash_within_one_revision() {
+        let (alice, alicia) = (
+            Value::String("Alice".into()),
+            Value::String("Alicia".into()),
         );
-        let high = row(
-            b"user:alice",
-            "Alicia",
-            Some(version(1, 1)),
-            Some(Cause([2; 32])),
-        );
-        assert_eq!(
-            elected(low.clone().elect(high.clone())),
-            Value::String("Alicia".into())
-        );
-        assert_eq!(elected(high.elect(low)), Value::String("Alicia".into()));
+        let expected = if alicia.tiebreak() > alice.tiebreak() {
+            alicia
+        } else {
+            alice
+        };
+        let a = row(b"user:alice", "Alice", Some(version(1, 1)));
+        let b = row(b"user:alice", "Alicia", Some(version(1, 1)));
+        assert_eq!(elected(a.clone().elect(b.clone())), expected);
+        assert_eq!(elected(b.elect(a)), expected);
     }
 
     /// A collapsed claim counts: a fact two revisions asserted stands at
     /// the deeper of them.
     #[dialog_common::test]
     fn it_stands_at_its_deepest_collapsed_claim() {
-        let mut shared = row(b"user:alice", "Alice", Some(version(1, 1)), None);
+        let mut shared = row(b"user:alice", "Alice", Some(version(1, 1)));
         match &mut shared.backing {
             Backing::Scanned { datum, .. } => datum.absorb_versions([&version(2, 5)]),
             Backing::Owned { .. } => unreachable!("scanned row"),
         }
-        let rival = row(b"user:alice", "Alicia", Some(version(3, 4)), None);
+        let rival = row(b"user:alice", "Alicia", Some(version(3, 4)));
         assert_eq!(
             elected(shared.clone().elect(rival.clone())),
             Value::String("Alice".into())
@@ -1138,7 +1157,7 @@ mod tests {
         assert_eq!(elected(rival.elect(shared)), Value::String("Alice".into()));
     }
 
-    /// In a cause-tied election a corrupt stored row (an entity that fails
+    /// In a tied election a corrupt stored row (an entity that fails
     /// read-side validation) loses to a materializable rival from either
     /// side, and two corrupt rows still elect without erroring (the winner
     /// is dropped at materialization instead).

@@ -1,5 +1,6 @@
 use crate::reads::*;
-use dialog_effects::archive::prelude::CatalogScope;
+use dialog_capability::Subject;
+use dialog_effects::archive::prelude::ArchiveScope;
 use std::ops::Bound;
 use std::str::FromStr;
 
@@ -11,9 +12,11 @@ use crate::Value;
 use crate::tree::CorpusExt as _;
 use crate::tree::{Corpus, SPILL_LOOKAHEAD, SpillCache, fetch_spilled_cached, spill_cache};
 use crate::{
-    DialogCorpusError, Entity, Key, Relation, State, history_claim_range, history_key_version,
+    AttributeKey, AttributeKeyPart, DialogCorpusError, Entity, EntityKeyPart, Fact, Key,
+    KeyViewConstruct, KeyViewMut as _, Relation, State, history_claim_range, history_key_version,
     history_region_range, history_version_range,
 };
+use dialog_search_tree::NoveltyOp;
 
 use super::{Claim, History, REVISION_ATTRIBUTE, Record, RevisionRecord, Version};
 
@@ -104,8 +107,51 @@ where
     /// skip table construction of [`extend_skips`](super::extend_skips))
     /// that re-walk the same spine are answered from whatever node cache the
     /// store keeps.
-    pub fn from_root(catalog: CatalogScope, root: &Blake3Hash, store: S) -> Self {
-        Self::new(Corpus::at(catalog, NodeHash::from(*root)), store)
+    pub fn from_root(subject: Subject, root: &Blake3Hash, store: S) -> Self {
+        Self::new(Corpus::at(subject, NodeHash::from(*root)), store)
+    }
+
+    /// The record of `version` among the ops still buffered on the route
+    /// to it, when one there verifies: read from what this replica holds,
+    /// never from a leaf ([`PersistentTree::first_buffered`]).
+    ///
+    /// Only the newest buffered op of each key is considered, so a record
+    /// a newer op retracted is not found here. A candidate that does not
+    /// verify, or whose value spilled out of its key and would need a load
+    /// to read, is passed over, and the walk to the leaf decides.
+    ///
+    /// [`PersistentTree::first_buffered`]: dialog_search_tree::PersistentTree::first_buffered
+    async fn buffered_record(
+        &self,
+        version: &Version,
+    ) -> Result<Option<RevisionRecord>, DialogCorpusError> {
+        let the = Relation::from_str(REVISION_ATTRIBUTE)?;
+        let of = version.entity();
+        let start = <AttributeKey<Key> as KeyViewConstruct>::min()
+            .set_attribute(AttributeKeyPart::from(&the))
+            .set_entity(EntityKeyPart::from(&of))
+            .into_key();
+        let end = <AttributeKey<Key> as KeyViewConstruct>::max()
+            .set_attribute(AttributeKeyPart::from(&the))
+            .set_entity(EntityKeyPart::from(&of))
+            .into_key();
+        let found = self
+            .tree
+            .first_buffered(&start, &end, &self.storage, |key, op| {
+                let NoveltyOp::Assert(State::Added(datum)) = op else {
+                    return None;
+                };
+                let fact =
+                    Fact::from_key_datum_with_value(&Key::from(key.to_vec()), &datum, None).ok()?;
+                let Value::Record(bytes) = &fact.is else {
+                    return None;
+                };
+                let record = RevisionRecord::try_from_bytes(bytes).ok()?;
+                record.verify(version).ok()?;
+                Some(record)
+            })
+            .await?;
+        Ok(found)
     }
 
     /// Attach a shared verified-record memo (see the `records` field).
@@ -185,7 +231,7 @@ where
                 let (key, datum) = entry?;
                 let spilled = fetch_spilled_cached(
                     &self.store,
-                    &self.tree.catalog().archive(),
+                    &ArchiveScope::new(self.tree.subject().clone()),
                     &self.spill,
                     &key,
                 )
@@ -201,8 +247,8 @@ where
     /// Read history over no tree at all — the shape of a branch with no
     /// revision. There is no root to read records from, so every lookup
     /// resolves to nothing without touching storage.
-    pub fn empty(catalog: CatalogScope, store: S) -> Self {
-        Self::new(Corpus::empty_in(catalog), store)
+    pub fn empty(subject: Subject, store: S) -> Self {
+        Self::new(Corpus::empty_in(subject), store)
     }
 
     /// Every record in the history region, in key order (ascending by
@@ -241,7 +287,7 @@ where
             if let State::Added(datum) = entry.value {
                 let spilled = fetch_spilled_cached(
                     &self.store,
-                    &self.tree.catalog().archive(),
+                    &ArchiveScope::new(self.tree.subject().clone()),
                     &self.spill,
                     &entry.key,
                 )
@@ -267,6 +313,17 @@ where
             .get_or_fetch::<_, DialogCorpusError>(version, async |_| Ok(None))
             .await?
         {
+            return Ok(Some(record));
+        }
+
+        // A record minted a moment ago rides a buffer on the route to its
+        // key, above a leaf this replica may never have read: a commit
+        // writes its record there, and only a flush pushes it down into a
+        // leaf (which the flush then holds). One there that verifies is
+        // the record of this version, since two valid records cannot share
+        // one, so the leaf need not be read.
+        if let Some(record) = self.buffered_record(version).await? {
+            self.records.insert(*version, record.clone());
             return Ok(Some(record));
         }
 

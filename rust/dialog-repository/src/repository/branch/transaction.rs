@@ -7,11 +7,16 @@ mod migration;
 #[cfg(test)]
 mod oracle;
 #[cfg(test)]
+mod pick_migration;
+#[cfg(test)]
 mod quarantine;
+#[cfg(test)]
+mod refuse_tests;
 pub(crate) use induce::induction_ignores;
 mod query;
 mod succession;
 mod transact;
+mod withdraw;
 pub use batch::*;
 pub use query::{TransactionQuery, TransactionSelectQuery};
 pub(crate) use succession::ReadSettlement;
@@ -21,10 +26,11 @@ pub use transact::Transact;
 
 use crate::Channel;
 use crate::Commit;
-use crate::placement::{Observed, control_layer};
+use crate::placement::{Observed, control_layer, session_layer};
 use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::session::{Composite, shared_metadata};
 use crate::repository::source::{Live, View};
+use crate::rules::error::refuse_invalid_rules;
 use crate::rules::{SharedRuleCache, TriggerFootprint, is_rule_attribute, on_attr, reads_attr};
 pub(crate) use crate::stack::durable::DurableLayer;
 use crate::stack::durable::{Durables, Pinned};
@@ -237,7 +243,7 @@ impl<L: Line> Transaction<L> {
     ///
     /// Each instruction is replayed as if it had been asserted or
     /// retracted on the transaction directly — `Assert` becomes an
-    /// entry under its pick, `Retract` a retraction entry —
+    /// entry under its cardinality, `Retract` a retraction entry —
     /// and the batch's asset changes are staged on the transaction.
     /// Useful for callers that build a [`Changes`] independently
     /// (e.g. a reactor accumulating effect outputs across rounds) and
@@ -275,6 +281,14 @@ impl<L: Line> Transaction<L> {
     /// the durable writes, then the transients, read as rows of
     /// [`control:`](crate::CONTROL). Shared, not copied.
     fn layers(&self) -> Vec<Staged> {
+        self.layers_over(&mut Composite::default())
+    }
+
+    /// [`layers`](Self::layers), read over `composite`: a share of a
+    /// layer it holds is read as the layer with the share applied
+    /// instead (see [`Composite::absorb`]), as the publish lands it and
+    /// as a round of induction reads it.
+    fn layers_over(&self, composite: &mut Composite) -> Vec<Staged> {
         let mut layers: Vec<Staged> = Vec::with_capacity(2);
         if !self.changes.is_empty() {
             layers.push(self.changes.clone());
@@ -282,9 +296,11 @@ impl<L: Line> Transaction<L> {
         if !self.transients.is_empty() {
             layers.push(self.transients.clone().in_layer(control_layer()));
         }
-        // Each share is read as the layer it is written into.
+        // Each other share is read as the layer it is written into.
         for (layer, share) in self.changes.shares() {
-            layers.push(Staged::from(share.clone()).in_layer(layer.clone()));
+            if !composite.absorb(layer, share) {
+                layers.push(Staged::from(share.clone()).in_layer(layer.clone()));
+            }
         }
         layers
     }
@@ -300,11 +316,24 @@ impl Transaction<&Branch> {
     /// stream before the merge. Dispatched transients are part of the
     /// view too. The transaction itself stays open and committable.
     pub fn query(&self) -> TransactionQuery<'_> {
-        let query = TransactionQuery::new(self.view(), self.layers());
-        match &self.stack {
-            Some(stack) => query.over(stack.composite.clone()),
-            None => query,
-        }
+        let mut composite = match &self.stack {
+            Some(stack) => stack.composite.clone(),
+            // Over no stack, a share of `session:` is read as the
+            // branch's session overlay with it applied, as the publish
+            // lands it there. A transaction with none reads the line as
+            // it always did.
+            None if self
+                .changes
+                .shares()
+                .iter()
+                .any(|(layer, _)| *layer == session_layer()) =>
+            {
+                Composite::of(self.view().to_source())
+            }
+            None => return TransactionQuery::new(self.view(), self.layers()),
+        };
+        let layers = self.layers_over(&mut composite);
+        TransactionQuery::new(self.view(), layers).over(composite)
     }
 
     /// The branch at the revision this transaction pinned.
@@ -441,6 +470,7 @@ impl TransactionCommit<&Snapshot> {
         let view = View::at(Live::Snapshot(snapshot), Some(&previous));
         let operator = Identify.perform(env).await?;
         let composite = Composite::of(view.to_source());
+        refuse_invalid_rules(&self.changes, &view.rule_cache())?;
         let mut changes = Box::pin(succession::settle(
             composite.clone(),
             shared_metadata(from_ref(&view), &operator),
@@ -448,10 +478,34 @@ impl TransactionCommit<&Snapshot> {
             env,
         ))
         .await?;
+        // A rule the commit retracts does not fire in it.
+        let retracted = withdraw::retracted_rules(&changes);
+        if !retracted.is_empty() {
+            Box::pin(withdraw::withdraw_retracted_rules(
+                &view.to_source(),
+                &retracted,
+                &mut changes,
+                env,
+            ))
+            .await?;
+        }
         // A snapshot commit reports only its revision: the transients
         // induction emitted surface on a staged
         // [`TransactionBatch::induced`] alone.
         induce::induce(&view, &composite, &mut changes, self.transients, None, env).await?;
+        // A rule body a rule's firing retracted is withdrawn as one the
+        // commit retracts itself, and the index facts are settled under
+        // every entity a body is retracted from, once every write is in.
+        let retracted = withdraw::retracted_rules(&changes);
+        if !retracted.is_empty() {
+            Box::pin(withdraw::settle_retracted_rules(
+                &view.to_source(),
+                &retracted,
+                &mut changes,
+                env,
+            ))
+            .await?;
+        }
 
         let touches_rules = touches_rules(&changes);
         let touches_rule_facts = touches_rule_facts(&changes);

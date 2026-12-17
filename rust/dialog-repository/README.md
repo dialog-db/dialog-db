@@ -2,7 +2,7 @@
 
 A git-like interface for Dialog-DB.
 
-Provides repositories with branches, remotes, push/pull, and merge, but for structured data instead of files. Each repository has its own identity (keypair), named branches with revision history, and remotes for replication. Information is stored as claims: `{ the, of, is, cause }` facts where `the` is the relation, `of` is the entity, `is` is the value, and `cause` is the provenance. Claims can be queried with typed concepts or deductive rules. Same name under the same profile always yields the same repository identity.
+Provides repositories with branches, remotes, push/pull, and merge, but for structured data instead of files. Each repository has its own identity (keypair), named branches with revision history, and remotes for replication. Information is stored as claims: `{ the, of, is }` facts where `the` is the relation, `of` is the entity and `is` is the value. Claims can be queried with typed concepts or deductive rules. Same name under the same profile always yields the same repository identity.
 
 ## Usage
 

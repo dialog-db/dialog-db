@@ -28,9 +28,11 @@ use crate::identity::{self, CONCEPT, field};
 use crate::memo::Memo;
 use crate::planner::Conjunction;
 use crate::rule::DeductiveRule;
+use dialog_corpus::identity::SYMBOL;
 use merkle_reference::{Reference, Type as ReferenceType};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Not;
 #[cfg(test)]
 use std::sync::Weak;
@@ -221,16 +223,48 @@ impl ConceptDescriptor {
         )
     }
 
+    /// Whether an application of this concept may bind `name`: its
+    /// entity, one of its fields, a field's key, or a layer a field
+    /// reads (`in: ?at`, bound under `at`).
+    pub(crate) fn binds(&self, name: &str) -> bool {
+        name == "this"
+            || self.with().iter().any(|(field, descriptor)| {
+                field == name
+                    || (matches!(descriptor.the(), The::Collection { .. })
+                        && The::is_key_operand(name, field))
+                    || descriptor.descriptor().layer().and_then(Term::name) == Some(name)
+            })
+    }
+
     /// The field of this concept when it is an attribute concept: a
     /// single required, non-conforming attribute. Such a concept is
     /// the relation of that attribute, whatever the field is named.
     pub fn attribute_field(&self) -> Option<(&str, &ConceptFieldDescriptor)> {
         let mut fields = self.with().iter();
         let (name, field) = fields.next()?;
-        if fields.next().is_some() || field.is_optional() || field.conforms().is_some() {
+        if fields.next().is_some()
+            || field.is_optional()
+            || field.conforms().is_some()
+            || field.pick().is_some()
+        {
             return None;
         }
         Some((name, field))
+    }
+
+    /// The relation this concept picks one claim of per entity, when it
+    /// is a concept of one required field that picks: the attribute
+    /// concept of that field, which reads every claim. What such a
+    /// concept answers for an entity moves exactly when that relation's
+    /// claims for the entity do.
+    pub fn picked_relation(&self) -> Option<&ConceptDescriptor> {
+        let mut fields = self.with().iter();
+        let (_, field) = fields.next()?;
+        if fields.next().is_some() || field.is_optional() || field.conforms().is_some() {
+            return None;
+        }
+        field.pick()?;
+        Some(field.attribute_concept())
     }
 
     /// The keyed-collection fields of this concept.
@@ -251,7 +285,8 @@ impl ConceptDescriptor {
     /// It maps each attribute, by the attribute's
     /// [reference](AttributeDescriptor::reference), to the field's options:
     /// `optional` to `true` for an optional field, and `conforms` to the
-    /// reference of the concept a concept-typed field's value conforms to.
+    /// reference of the concept a concept-typed field's value conforms to,
+    /// and `pick` to the pick's name for a field that declares one.
     /// A required plain field's options are the empty map. Field names and
     /// the description are not part of it, and the attributes and the target
     /// concept enter by reference, so the concept is the same whether they
@@ -268,6 +303,12 @@ impl ConceptDescriptor {
             }
             if let Some(target) = field.conforms() {
                 options.push((field::CONFORMS, target.reference()));
+            }
+            if let Some(aggregate) = field.pick() {
+                options.push((
+                    field::PICK,
+                    SYMBOL.reference_of(aggregate.name().as_bytes()),
+                ));
             }
             (
                 field.descriptor().reference(),
@@ -608,10 +649,10 @@ impl ConceptStatement {
 
 impl Statement for ConceptStatement {
     fn assert(self, update: &mut impl Update) {
-        // Each field is written under its own pick, as an attribute
-        // statement spelling that pick is: a `last` field's write
-        // succeeds the claim its cell holds, and is a no-op when the
-        // cell already reads as the written value.
+        // Each field is written under its own cardinality, as an
+        // attribute statement is: a cardinality one field's write
+        // succeeds the newest claim its cell holds, and is a no-op when
+        // the cell already reads as the written value.
         for attribution in self.with {
             match attribution.layer {
                 Some(layer) => update.associate_in(
@@ -619,13 +660,13 @@ impl Statement for ConceptStatement {
                     attribution.the,
                     self.this.clone(),
                     attribution.is,
-                    attribution.pick,
+                    attribution.cardinality,
                 ),
                 None => update.associate(
                     attribution.the,
                     self.this.clone(),
                     attribution.is,
-                    attribution.pick,
+                    attribution.cardinality,
                 ),
             }
         }
@@ -717,30 +758,48 @@ enum This {
 /// pins `this` to a constant, and the rows it yields must still
 /// compare equal to the ones retained from the open query, or every
 /// maintenance emits a retract-and-reassert of unchanged rows.
+///
+/// An operand that holds a pattern is a row's by the variables inside
+/// it: the variable standing for the whole value is not the one a run
+/// binds when the pattern holds a blank, so two rows that took apart
+/// different values would otherwise compare equal.
 impl PartialEq for ConceptConclusion {
     fn eq(&self, other: &Self) -> bool {
-        self.entity() == other.entity() && self.values() == other.values()
+        self.entity() == other.entity()
+            && self.values() == other.values()
+            && (!self.terms.has_shapes() || self.leaves() == other.leaves())
     }
 }
 
 impl ConceptConclusion {
+    /// What `term` resolves to in this row, `None` when absent or unbound.
+    fn resolve(&self, term: &Term<Any>) -> Option<Value> {
+        match term {
+            Term::Constant(value) => Some(value.clone()),
+            Term::Variable {
+                name: Some(name), ..
+            } => match self.source.lookup(&Term::<Any>::var(name.clone())) {
+                Ok(Binding::Present(value)) => Some(value),
+                _ => None,
+            },
+            Term::Variable { name: None, .. } => None,
+        }
+    }
+
     /// Each operand's resolved value, `None` when absent or unbound.
     fn values(&self) -> BTreeMap<&str, Option<Value>> {
         self.terms
             .iter()
-            .map(|(operand, term)| {
-                let value = match term {
-                    Term::Constant(value) => Some(value.clone()),
-                    Term::Variable {
-                        name: Some(name), ..
-                    } => match self.source.lookup(&Term::<Any>::var(name.clone())) {
-                        Ok(Binding::Present(value)) => Some(value),
-                        _ => None,
-                    },
-                    Term::Variable { name: None, .. } => None,
-                };
-                (operand.as_str(), value)
-            })
+            .map(|(operand, term)| (operand.as_str(), self.resolve(term)))
+            .collect()
+    }
+
+    /// The value of each variable inside the patterns the operands hold.
+    fn leaves(&self) -> BTreeMap<&str, Option<Value>> {
+        self.terms
+            .shapes()
+            .flat_map(|(_, pattern)| pattern.terms())
+            .filter_map(|term| Some((term.name()?, self.resolve(term))))
             .collect()
     }
 }
@@ -832,6 +891,21 @@ impl Conclusion for ConceptConclusion {
     fn this_uri(&self) -> &str {
         ConceptConclusion::this_uri(self)
     }
+
+    /// The entity and each operand's value, hashed. Two conclusions are
+    /// equal when their entities and their operands' values are (and,
+    /// where an operand holds a pattern, the values of the variables in
+    /// it, which only tell more rows apart), and a [`Value`] hashes as it
+    /// compares: a float by its bits, as it is told equal.
+    fn fingerprint(&self) -> Option<u64> {
+        let mut hasher = DefaultHasher::new();
+        self.this_uri().hash(&mut hasher);
+        for (operand, term) in self.terms.iter() {
+            operand.hash(&mut hasher);
+            self.resolve(term).hash(&mut hasher);
+        }
+        Some(hasher.finish())
+    }
 }
 
 impl From<ConceptDescriptor> for Entity {
@@ -900,6 +974,16 @@ impl Application for ConceptQuery {
     /// recomputed one does.
     fn bindings(&self, conclusion: &ConceptConclusion) -> Option<Match> {
         Some(conclusion.source.clone())
+    }
+
+    fn binds(&self) -> Option<Vec<&str>> {
+        let mut names = Vec::new();
+        for name in self.terms.leaves().filter_map(Term::name) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        Some(names)
     }
 
     /// A restriction pins `this` to a constant, so the rows it realizes
@@ -984,6 +1068,7 @@ mod tests {
     use crate::corpus::Type;
     use crate::the;
     use crate::{Attribute, Concept};
+    use std::error::Error;
 
     /// The implicit rule concludes a copy of its descriptor. Clones share
     /// the memo the rule is kept in, so a rule holding a plain copy holds
@@ -2525,5 +2610,99 @@ mod tests {
 
         // An empty string is treated as absent.
         assert_eq!(described.with_description("").description(), None);
+    }
+
+    /// Rows of one query, each a pair of values under `left` and
+    /// `right`: two of them equal exactly when their values are, as a
+    /// [`Value`] compares (a float by its bits, so `NaN` equals `NaN` and
+    /// `0.0` is not `-0.0`). A value is `None` for an operand left
+    /// absent.
+    fn conclusions(values: &[Option<Value>]) -> Result<Vec<ConceptConclusion>, Box<dyn Error>> {
+        let mut terms = Parameters::new();
+        terms.insert("this".to_string(), Term::var("this"));
+        terms.insert("left".to_string(), Term::var("left"));
+        terms.insert("right".to_string(), Term::var("right"));
+        let query = ConceptQuery {
+            terms,
+            predicate: ConceptDescriptor::try_from([
+                (
+                    "left",
+                    AttributeDescriptor::new(the!("pair/left"), "", Cardinality::One, None),
+                ),
+                (
+                    "right",
+                    AttributeDescriptor::new(the!("pair/right"), "", Cardinality::One, None),
+                ),
+            ])?,
+        };
+        let entities: [Entity; 2] = ["id:pair-a".parse()?, "id:pair-b".parse()?];
+        let mut rows = Vec::new();
+        for this in &entities {
+            for left in values {
+                for right in values {
+                    let mut source = Match::new();
+                    source.bind(&Term::var("this"), Value::Entity(this.clone()))?;
+                    for (operand, value) in [("left", left), ("right", right)] {
+                        match value {
+                            Some(value) => source.bind(&Term::var(operand), value.clone())?,
+                            None => source.bind_absent(&Term::var(operand))?,
+                        }
+                    }
+                    rows.push(query.realize(source)?);
+                }
+            }
+        }
+        Ok(rows)
+    }
+
+    /// A conclusion's fingerprint keeps the contract of
+    /// [`Conclusion::fingerprint`]: two rows that compare equal return
+    /// the same one. Every pair of rows of two entities, each holding two
+    /// operands drawn from values of every kind (floats that compare
+    /// unequal as `f64` would not, and equal where `f64` would not,
+    /// composites, records, symbols, entities, absent), is checked; the
+    /// values are listed twice, so equal rows built apart are among them.
+    #[dialog_common::test]
+    fn equal_conclusions_have_one_fingerprint() -> Result<(), Box<dyn Error>> {
+        let composite = |items: Vec<Value>| -> Result<Value, Box<dyn Error>> {
+            Ok(Value::Composite(dialog_corpus::Composite::list(items)?))
+        };
+        let kinds = vec![
+            None,
+            Some(Value::Float(0.0)),
+            Some(Value::Float(-0.0)),
+            Some(Value::Float(f64::NAN)),
+            Some(Value::Float(-f64::NAN)),
+            Some(Value::Float(1.5)),
+            Some(Value::UnsignedInt(3)),
+            Some(Value::SignedInt(-3)),
+            Some(Value::Boolean(true)),
+            Some(Value::String("3".into())),
+            Some(Value::Bytes(vec![3])),
+            Some(Value::Record(vec![0xA1, 3])),
+            Some(Value::Symbol(
+                "pair/left".parse::<dialog_corpus::Relation>()?,
+            )),
+            Some(Value::Entity("id:pair-a".parse()?)),
+            Some(composite(vec![Value::UnsignedInt(3), Value::Float(3.0)])?),
+            Some(composite(vec![Value::Float(-0.0)])?),
+        ];
+        let twice: Vec<Option<Value>> = kinds.iter().chain(&kinds).cloned().collect();
+        let rows = conclusions(&twice)?;
+        let mut equal = 0;
+        for a in &rows {
+            assert!(a.fingerprint().is_some(), "{a:?}");
+            for b in &rows {
+                if a == b {
+                    equal += 1;
+                    assert_eq!(a.fingerprint(), b.fingerprint(), "{a:?} and {b:?}");
+                }
+            }
+        }
+        assert!(
+            equal > rows.len(),
+            "rows equal to rows built apart are among them"
+        );
+        Ok(())
     }
 }

@@ -17,8 +17,8 @@
 //! - [`merge_grouped`] is the k-way merge that backs query-time
 //!   union of multiple sources. It preserves the "as-if merged into a
 //!   single physical tree" order via [`sort_key`](dialog_corpus::sort_key)
-//!   and dedupes identical `(the, of, is, cause)` facts within
-//!   each `(the, of)` run.
+//!   and dedupes identical `(the, of, is)` facts within each
+//!   `(the, of)` run.
 //! - [`Hidden`] + [`filter_hidden`] apply the tombstones an overlay
 //!   holds, with a transaction's staged retracts, to a source stream as
 //!   a filter — the mechanism that lets a
@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 use dialog_common::ConditionalSend;
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::{Cause, DialogCorpusError, FactStream, FactView, Selector, SortKey, sort_key};
+use dialog_corpus::{DialogCorpusError, FactStream, FactView, Selector, SortKey, sort_key};
 use dialog_search_tree::Manifest;
 use futures_util::{Stream, StreamExt, stream};
 
@@ -69,15 +69,14 @@ use futures_util::{Stream, StreamExt, stream};
 ///
 /// # Dedup: "same claim from two sources is still one claim"
 ///
-/// When the same `(the, of, is, cause)` claim appears in multiple
-/// inputs, only the first occurrence within a `(the, of)` run is
-/// yielded. The dedup region is the `(the, of)` run, tracked by the sort
-/// key's leading components; the fingerprint is the full [`SortKey`] plus
-/// the row's cause. The sort key's value tail identifies the value exactly
-/// (an inline tail is the value's lossless order-preserving encoding; a
-/// spilled tail carries the whole-value content hash), so two rows share a
-/// fingerprint iff they are the same `(the, of, is, cause)` claim — no
-/// value decode needed.
+/// When the same `(the, of, is)` claim appears in multiple inputs, only
+/// the first occurrence within a `(the, of)` run is yielded. The dedup
+/// region is the `(the, of)` run, tracked by the sort key's leading
+/// components; the fingerprint is the sort key's value tail. The tail
+/// identifies the value exactly (an inline tail is the value's lossless
+/// order-preserving encoding; a spilled tail carries the whole-value
+/// content hash), so two rows share a fingerprint iff they are the same
+/// `(the, of, is)` claim — no value decode needed.
 ///
 /// # Keys
 ///
@@ -90,11 +89,20 @@ use futures_util::{Stream, StreamExt, stream};
 /// formats. Each input stays grouped by `(the, of)` whatever its format, so
 /// runs still merge whole; only the order of values within a run may differ
 /// from a single tree's.
+///
+/// # Order
+///
+/// Every input runs in `order`. Under [`Order::Descending`] each input runs
+/// from its greatest sort key down, as a reverse scan reads, and the merge
+/// takes the greatest head first. It dedupes within each `(the, of)` run as
+/// the ascending merge does, and on a tie it takes the head of the first
+/// stream, so the precedence of the streams is the same in each order.
 #[inline]
 pub(crate) fn merge_grouped<'a>(
     streams: Vec<FactStream<'a>>,
     manifest: Manifest,
     keys: MergeKeys,
+    order: Order,
 ) -> FactStream<'a> {
     if streams.is_empty() {
         return Box::pin(stream::empty());
@@ -106,7 +114,32 @@ pub(crate) fn merge_grouped<'a>(
         // the dedup pass would be pure overhead. Pass through unchanged.
         return streams.into_iter().next().expect("len == 1");
     }
-    Box::pin(merged(streams, manifest, keys, |view, _| view))
+    match order {
+        Order::Ascending => Box::pin(merged(streams, manifest, keys, |view, _| view, before)),
+        Order::Descending => Box::pin(merged(streams, manifest, keys, |view, _| view, after)),
+    }
+}
+
+/// The order of the rows of a read: the order of a tree's keys, or its
+/// reverse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Order {
+    /// The least sort key first, as a forward scan reads.
+    Ascending,
+    /// The greatest sort key first, as a reverse scan reads.
+    Descending,
+}
+
+/// Whether a head of key `key` goes before the head of key `best` in an
+/// ascending merge.
+fn before(key: &SortKey, best: &SortKey) -> bool {
+    key < best
+}
+
+/// Whether a head of key `key` goes before the head of key `best` in a
+/// descending merge.
+fn after(key: &SortKey, best: &SortKey) -> bool {
+    key > best
 }
 
 /// [`merge_grouped`], with each row paired with the index of the input
@@ -117,6 +150,7 @@ pub(crate) fn merge_grouped_in<'a>(
     streams: Vec<FactStream<'a>>,
     manifest: Manifest,
     keys: MergeKeys,
+    order: Order,
 ) -> IndexedStream<'a> {
     if streams.is_empty() {
         return Box::pin(stream::empty());
@@ -125,7 +159,22 @@ pub(crate) fn merge_grouped_in<'a>(
         let rows = streams.into_iter().next().expect("len == 1");
         return Box::pin(rows.map(|row| row.map(|view| (view, 0))));
     }
-    Box::pin(merged(streams, manifest, keys, |view, index| (view, index)))
+    match order {
+        Order::Ascending => Box::pin(merged(
+            streams,
+            manifest,
+            keys,
+            |view, index| (view, index),
+            before,
+        )),
+        Order::Descending => Box::pin(merged(
+            streams,
+            manifest,
+            keys,
+            |view, index| (view, index),
+            after,
+        )),
+    }
 }
 
 /// A boxed stream of rows, each with the index of the input it came
@@ -142,16 +191,21 @@ pub(crate) type IndexedStream<'a> =
 
 /// The k-way merge behind [`merge_grouped`] and [`merge_grouped_in`],
 /// over two or more inputs; `emit` makes each yielded row from the
-/// winning head and the index of the input it was read from.
-fn merged<'a, Row, Emit>(
+/// winning head and the index of the input it was read from, and `goes`
+/// says whether one head goes before another: [`before`] for an ascending
+/// merge, [`after`] for a descending one. Generic over it, so each order
+/// compiles to its own merge and neither pays for the other.
+fn merged<'a, Row, Emit, Goes>(
     mut streams: Vec<FactStream<'a>>,
     manifest: Manifest,
     keys: MergeKeys,
     emit: Emit,
+    goes: Goes,
 ) -> impl Stream<Item = Result<Row, DialogCorpusError>> + ConditionalSend + 'a
 where
     Row: ConditionalSend + 'a,
     Emit: Fn(FactView, usize) -> Row + ConditionalSend + 'a,
+    Goes: Fn(&SortKey, &SortKey) -> bool + ConditionalSend + 'a,
 {
     async_stream::try_stream! {
         // One head slot per input: the stream's current front row paired
@@ -176,7 +230,7 @@ where
         // Fingerprints already yielded within the current (the, of) run.
         // Cleared whenever the run advances to a new group.
         let mut current_group: Option<(Vec<u8>, Vec<u8>)> = None;
-        let mut seen: HashSet<(Vec<u8>, Option<Cause>)> = HashSet::new();
+        let mut seen: HashSet<Vec<u8>> = HashSet::new();
 
         loop {
             let mut min_idx: Option<usize> = None;
@@ -185,7 +239,7 @@ where
                     let beats = match min_idx {
                         Some(min) => {
                             let (min_key, _) = heads[min].as_ref().expect("min slot filled");
-                            key < min_key
+                            goes(key, min_key)
                         }
                         None => true,
                     };
@@ -213,9 +267,9 @@ where
                 current_group = Some(group);
                 seen.clear();
             }
-            // Within the (the, of) run the value tail + cause identify the
-            // claim, so the fingerprint needs only those.
-            if seen.insert((tail, view.cause().cloned())) {
+            // Within the (the, of) run the value tail identifies the claim,
+            // so the fingerprint needs only that.
+            if seen.insert(tail) {
                 yield emit(view, idx);
             }
         }
@@ -347,7 +401,6 @@ mod tests {
             the: the.parse().expect("attribute"),
             of: of.parse().expect("entity"),
             is: Value::String(is.into()),
-            cause: None,
         }
     }
 
@@ -369,7 +422,12 @@ mod tests {
 
     #[dialog_common::test]
     async fn it_yields_empty_stream_when_no_inputs() -> anyhow::Result<()> {
-        let merged = merge_grouped(vec![], Manifest::default(), MergeKeys::Stored);
+        let merged = merge_grouped(
+            vec![],
+            Manifest::default(),
+            MergeKeys::Stored,
+            Order::Ascending,
+        );
         let items = collect(merged).await?;
         assert!(items.is_empty());
         Ok(())
@@ -385,6 +443,7 @@ mod tests {
             vec![stream_of(vec![a.clone(), a.clone()])],
             Manifest::default(),
             MergeKeys::Stored,
+            Order::Ascending,
         );
         let items = collect(merged).await?;
         assert_eq!(items.len(), 2);
@@ -400,9 +459,46 @@ mod tests {
             vec![stream_of(vec![a.clone()]), stream_of(vec![a.clone()])],
             Manifest::default(),
             MergeKeys::Stored,
+            Order::Ascending,
         );
         let items = collect(merged).await?;
         assert_eq!(items.len(), 1);
+        Ok(())
+    }
+
+    /// Two streams, each from its greatest sort key down, merge greatest
+    /// first, and a claim both hold comes out once, as in an ascending
+    /// merge.
+    #[dialog_common::test]
+    async fn it_merges_descending_streams_greatest_first() -> anyhow::Result<()> {
+        let a = fact("id:a", "test/name", "Alice");
+        let b = fact("id:b", "test/name", "Bob");
+        let c = fact("id:c", "test/name", "Carol");
+        let d = fact("id:d", "test/name", "Dan");
+        let ascending = collect(merge_grouped(
+            vec![
+                stream_of(vec![a.clone(), c.clone()]),
+                stream_of(vec![b.clone(), c.clone(), d.clone()]),
+            ],
+            Manifest::default(),
+            MergeKeys::Stored,
+            Order::Ascending,
+        ))
+        .await?;
+        let descending = collect(merge_grouped(
+            vec![
+                stream_of(vec![c.clone(), a.clone()]),
+                stream_of(vec![d.clone(), c.clone(), b.clone()]),
+            ],
+            Manifest::default(),
+            MergeKeys::Stored,
+            Order::Descending,
+        ))
+        .await?;
+        assert_eq!(ascending.len(), 4, "the claim both hold comes out once");
+        let mut reversed = ascending;
+        reversed.reverse();
+        assert_eq!(descending, reversed);
         Ok(())
     }
 
@@ -415,7 +511,7 @@ mod tests {
             "test/name".parse()?,
             alice.clone(),
             Value::String("Alice".into()),
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         );
         changes.dissociate(
             "test/name".parse()?,
@@ -454,14 +550,14 @@ mod tests {
 
         let store = Blocks::new();
         let mut delta = ArchiveDelta::zero();
-        let mut tree = Corpus::empty_with_manifest(store.catalog().clone(), manifest);
+        let mut tree = Corpus::empty_with_manifest(store.subject(), manifest);
         tree.apply(
             &store,
             &mut delta,
             stream::iter(
                 facts
                     .into_iter()
-                    .map(|fact| Instruction::Assert(fact, dialog_corpus::Pick::All)),
+                    .map(|fact| Instruction::Assert(fact, dialog_corpus::Cardinality::Many)),
             ),
         )
         .await?;
@@ -505,14 +601,26 @@ mod tests {
             ]
         };
 
-        let merged = collect(merge_grouped(scans(), small.clone(), MergeKeys::Fields)).await?;
+        let merged = collect(merge_grouped(
+            scans(),
+            small.clone(),
+            MergeKeys::Fields,
+            Order::Ascending,
+        ))
+        .await?;
         assert_eq!(
             merged,
             vec![shared.clone(), other.clone()],
             "the shared fact comes out once"
         );
 
-        let stored = collect(merge_grouped(scans(), small.clone(), MergeKeys::Stored)).await?;
+        let stored = collect(merge_grouped(
+            scans(),
+            small.clone(),
+            MergeKeys::Stored,
+            Order::Ascending,
+        ))
+        .await?;
         assert_eq!(
             stored.len(),
             3,

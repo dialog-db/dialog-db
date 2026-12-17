@@ -36,7 +36,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let fact_count = data.len();
 
     let blocks = Blocks::new();
-    let mut index = Corpus::empty_in(dialog_search_tree::helpers::test_catalog());
+    let mut index = Corpus::empty_in(dialog_search_tree::helpers::test_subject());
     let mut delta = ArchiveDelta::zero();
     apply_buffered(
         &mut index,
@@ -45,7 +45,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None,
         futures_util::stream::iter(
             data.into_iter()
-                .map(|fact| Instruction::Assert(fact, dialog_corpus::Pick::All)),
+                .map(|fact| Instruction::Assert(fact, dialog_corpus::Cardinality::Many)),
         ),
         false,
     )

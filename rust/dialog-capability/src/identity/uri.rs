@@ -36,6 +36,20 @@ use dialog_common::random;
 #[repr(transparent)]
 pub struct Uri(Box<str>);
 
+/// A string [`Uri::check_stored`] admitted: a URI in its canonical
+/// rendering, holding no whitespace or control character. Only that check
+/// makes one, so a [`Uri`] adopted from it through [`Uri::from_checked`]
+/// is one this dialog would write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Checked<'a>(&'a str);
+
+impl<'a> Checked<'a> {
+    /// The checked string.
+    pub fn as_str(&self) -> &'a str {
+        self.0
+    }
+}
+
 impl Hash for Uri {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.0.hash(state);
@@ -101,44 +115,72 @@ impl Uri {
     /// therefore holds a valid canonical URI by construction on every path,
     /// stored reads included.
     pub fn from_stored(s: &str) -> Result<Self, IdentityError> {
-        Self::check_stored(s)?;
-        Ok(Self(s.into()))
+        Ok(Self::from_checked(Self::check_stored(s)?))
     }
 
-    /// Checks that `s` is what [`Self::from_stored`] would adopt, without
-    /// building the [`Uri`]: a reader that only hands the stored string on
-    /// (an answer's encoder) validates the row without allocating.
-    pub fn check_stored(s: &str) -> Result<(), IdentityError> {
+    /// Checks that `s` is what this dialog writes and so reads back as
+    /// stored: a URI in its canonical rendering, holding no whitespace or
+    /// control character. A canonical rendering can still hold those in an
+    /// opaque path (`user:a b`), which a parse refuses, so they are refused
+    /// here too: no string this check admits is one a write could not
+    /// store. A string it refuses is a corrupt or foreign-written entry,
+    /// [`CorruptEntry`](IdentityError::CorruptEntry).
+    ///
+    /// The [`Checked`] it returns is the only way to adopt `s` without
+    /// checking it again, through [`Self::from_checked`]: a reader that only
+    /// hands the stored string on (an answer's encoder) validates the row
+    /// without allocating, and one that builds the [`Uri`] does so once.
+    pub fn check_stored(s: &str) -> Result<Checked<'_>, IdentityError> {
+        // A label is adopted as written, as a parse of it would be: it
+        // never reaches `url`. Text in a label's shape that breaks its
+        // grammar was not written by this dialog.
+        if label_shaped(s) {
+            return if is_label(s) {
+                Ok(Checked(s))
+            } else {
+                Err(IdentityError::CorruptEntry(format!(
+                    "stored entity is in a label's shape but is no label: {s:?}"
+                )))
+            };
+        }
         // The cheap proof first: for the common entity shapes (did:key,
         // user:, blob: — opaque-path non-special URIs) canonicality is
-        // PROVEN by a single byte scan, ~free per row. Everything else
-        // takes the real parse below. Same invariant either way.
+        // PROVEN by a single byte scan, whose bytes exclude whitespace and
+        // controls. Everything else takes the real parse below.
         if is_provably_canonical(s) {
-            return Ok(());
+            return Ok(Checked(s));
+        }
+        if s.chars().any(|c| c.is_ascii_whitespace() || c.is_control()) {
+            return Err(IdentityError::CorruptEntry(format!(
+                "stored entity holds whitespace or a control character: {s:?}"
+            )));
         }
         let url: Url = s.parse().map_err(|error| {
             IdentityError::CorruptEntry(format!("stored entity is not a URI: {error}"))
         })?;
-        // Canonicality subsumes the whitespace/control guard in `from_str`:
-        // `url::Url::parse` strips those characters, so a string containing
-        // them can never equal its own parse's rendering.
         if url.as_str() != s {
             return Err(IdentityError::CorruptEntry(format!(
                 "stored entity is not a canonical URI rendering: {s:?}"
             )));
         }
-        Ok(())
+        Ok(Checked(s))
     }
 
-    /// Adopts a stored string [`Self::check_stored`] already accepted,
-    /// without checking it again.
-    pub fn stored_unchecked(s: &str) -> Self {
-        Self(s.into())
+    /// Adopts the string [`Self::check_stored`] admitted, without checking
+    /// it again.
+    pub fn from_checked(checked: Checked<'_>) -> Self {
+        Self(checked.0.into())
     }
 
     /// The URI as its normalized string.
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The label's name, `ns/name` or `name`, when this is a label:
+    /// the text without its closing `:`.
+    pub fn as_label(&self) -> Option<&str> {
+        is_label(&self.0).then(|| &self.0[..self.0.len() - 1])
     }
 
     /// Convert this [`Uri`] to the byte representation expected for use as part
@@ -168,6 +210,70 @@ impl Uri {
         })
     }
 }
+
+/// Whether `s` is in a label's shape: exactly one `:`, and it is the last
+/// character. Such text is a label or nothing; it is never handed to
+/// `url`.
+pub(crate) fn label_shaped(s: &str) -> bool {
+    s.ends_with(':') && s.bytes().filter(|&b| b == b':').count() == 1
+}
+
+/// Whether `s` is a label: `name:` or `ns/name:`, read without `url`.
+///
+/// A label is what edn calls a keyword, and its grammar is edn's keyword's
+/// with one rule removed: `ns` and `name` are each one or more of the ASCII
+/// alphanumerics and `* + ! - _ ' ? < > = .`, neither starts with a digit,
+/// at most one `/` separates them, and no `:` is inside (edn allows `:`
+/// within a name; a label here has exactly one `:`, its last character). Case is kept. A label sits beside URIs in
+/// one entity range: its bytes are what a scheme-only URI's are, so a
+/// scheme-only URI an earlier release stored (`done:`) is the label
+/// `done`.
+///
+/// A label is kept out of [`is_provably_canonical`] on purpose: that
+/// proof claims `url` renders its input unchanged, which is false for a
+/// label (`url` lowercases `Foo:` and rewrites `file:` to `file:///`).
+/// Every site that consults the proof consults this beside it.
+pub(crate) fn is_label(s: &str) -> bool {
+    let Some(name) = s.strip_suffix(':') else {
+        return false;
+    };
+    is_label_name(name)
+}
+
+/// Whether `name` is a label's name, `name` or `ns/name` (see
+/// [`is_label`]).
+pub(crate) fn is_label_name(name: &str) -> bool {
+    let part = |part: &str| {
+        let mut bytes = part.bytes();
+        match bytes.next() {
+            Some(first) if !first.is_ascii_digit() && LABEL[usize::from(first)] => {
+                bytes.all(|byte| LABEL[usize::from(byte)])
+            }
+            _ => false,
+        }
+    };
+    match name.split_once('/') {
+        Some((namespace, name)) => part(namespace) && part(name),
+        None => part(name),
+    }
+}
+
+/// The bytes a label's `ns` and `name` may hold: ASCII alphanumerics and
+/// `* + ! - _ ' ? < > = .`. Neither `/` nor `:` is among them.
+static LABEL: [bool; 256] = {
+    let mut table = [false; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        let b = byte as u8;
+        table[byte] = b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'*' | b'+' | b'!' | b'-' | b'_' | b'\'' | b'?' | b'<' | b'>' | b'=' | b'.'
+            );
+        byte += 1;
+    }
+    table
+};
 
 /// Proves — without parsing — that `url::Url::parse(s)` would succeed and
 /// render exactly `s`, for a conservative subset of URIs: a lowercase
@@ -301,6 +407,20 @@ impl FromStr for Uri {
                 "URI must not contain whitespace or control characters: {s:?}"
             )));
         }
+        // A label is taken as written, without `url`: its case is kept
+        // and no scheme rule applies (`file:` stays `file:`, `http:` is
+        // read). Text in its shape that breaks its grammar is refused here
+        // rather than handed to `url`, which would read some of it as a
+        // scheme-only URI.
+        if label_shaped(s) {
+            return if is_label(s) {
+                Ok(Uri(s.into()))
+            } else {
+                Err(IdentityError::InvalidLabel(format!(
+                    "{s:?} is in a label's shape (one `:`, last) but breaks its grammar"
+                )))
+            };
+        }
         // A provably canonical input IS its own normalized rendering, so the
         // parse below would return it unchanged: skip it. Same proof (and
         // the same fallback) as the stored-read path in `from_stored`.
@@ -323,10 +443,23 @@ impl FromStr for Uri {
         // What is stored is the parser's normalized rendering, not the
         // input string — that is what makes `from_stored`'s canonicality
         // check exact: our own writes always pass it.
+        //
+        // The rendering is kept only if a read would adopt it as stored:
+        // `url` does not render every input to a string its own parse
+        // renders unchanged (`file://a//C|` renders `file://a/C|`,
+        // whose own parse renders otherwise). This is what makes every `Uri`,
+        // and so every `Entity`, one a read takes back as stored, so a
+        // write needs no check of its own.
         let url: Url = s
             .parse()
             .map_err(|error| IdentityError::InvalidUri(format!("{error}")))?;
-        Ok(Uri(String::from(url).into()))
+        let rendering = String::from(url);
+        if let Err(error) = Self::check_stored(&rendering) {
+            return Err(IdentityError::InvalidUri(format!(
+                "{s:?} renders as {rendering:?}, which does not read back: {error}"
+            )));
+        }
+        Ok(Uri(rendering.into()))
     }
 }
 
@@ -334,9 +467,9 @@ impl TryFrom<String> for Uri {
     type Error = IdentityError;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        // A provably canonical string is its own rendering, as in
-        // `from_str`; owned, it becomes the URI without being copied.
-        if is_provably_canonical(&value) {
+        // A provably canonical string, or a label, is its own rendering,
+        // as in `from_str`; owned, it becomes the URI without being copied.
+        if is_provably_canonical(&value) || is_label(&value) {
             return Ok(Uri(value.into_boxed_str()));
         }
         value.parse()

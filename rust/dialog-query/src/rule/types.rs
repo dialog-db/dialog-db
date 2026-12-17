@@ -26,13 +26,16 @@ use crate::FormulaQuery;
 use crate::Premise;
 use crate::Proposition;
 use crate::Term;
+use crate::constraint::Constraint;
 use crate::corpus::Type as ValueType;
 use crate::error::InferenceError;
 use crate::formula::number::Numeric;
+use crate::pattern::Pattern;
 use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
 use crate::type_system::unifier::{Context, Type as Inferred, VarId, lift};
-use std::collections::HashMap;
+use crate::types::Any;
+use std::collections::{HashMap, HashSet};
 
 /// One narrowing step recorded during inference: `premise`
 /// constrained `variable` to `to` (from `from`, or from nothing on
@@ -143,6 +146,16 @@ impl TypeEnv {
         // once every premise has contributed, so an operand a later
         // premise types still decides the output.
         let mut signed: Vec<SignedImage> = Vec::new();
+        // The variables a pattern makes hold composites: what an equality
+        // sets equal to a map or a list, a rest and a run.
+        // Checked once every premise has contributed (see
+        // [`Self::check_records`]).
+        let mut records: Vec<String> = Vec::new();
+        // The variables a premise declares optional, a slot whose content
+        // type admits `Nothing`: a member of a map keeps their
+        // optionality, and introduces none of its own.
+        // Worked out once, where a pattern first needs it.
+        let mut optional: Option<HashSet<String>> = None;
 
         for premise in premises {
             // Negation premises don't contribute; they filter on
@@ -169,9 +182,24 @@ impl TypeEnv {
             let params = premise.parameters();
 
             for (slot_name, field) in schema.iter() {
-                let Some(param) = params.get(slot_name) else {
+                let Some((param, shape)) = params.slot(slot_name) else {
                     continue;
                 };
+                // A slot holding a map or a list of terms is
+                // typed by its shape and its leaves, not as the
+                // variable standing for the whole.
+                if let Some(pattern) = shape {
+                    let optional =
+                        optional.get_or_insert_with(|| Self::declared_optional(premises));
+                    Self::infer_shape(
+                        &mut ctx,
+                        pattern,
+                        field.content_type(),
+                        &mut records,
+                        optional,
+                    )?;
+                    continue;
+                }
                 let Some(var_name) = param.name() else {
                     continue;
                 };
@@ -199,10 +227,26 @@ impl TypeEnv {
                 }
             }
 
+            // A variable an equality sets equal to a map
+            // or a list holds a record, in every row that passes it.
+            if let Proposition::Constraint(Constraint::Equality(equality)) = proposition {
+                for (shape, other) in [
+                    (&equality.this, &equality.is),
+                    (&equality.is, &equality.this),
+                ] {
+                    if shape.is_composite()
+                        && let Some(name) = other.name()
+                    {
+                        records.push(name.to_string());
+                    }
+                }
+            }
+
             Self::record_narrowings(&ctx, premise, &mut current, &mut narrowings);
         }
 
         Self::settle_signed(&mut ctx, &signed)?;
+        Self::check_records(&mut ctx, &records)?;
 
         let named: HashMap<String, VarId> = ctx
             .named_vars()
@@ -216,19 +260,25 @@ impl TypeEnv {
                 Inferred::Static(kind) => kind,
                 Inferred::Variable(root) => Kind::from(ctx.constraint(root)),
             };
-            // Only a number is narrowed from the head here: the band
-            // is what gives a declared number type a reading of an
-            // open numeric variable. The variable keeps its
-            // optionality either way; the required-head check judges
-            // that separately.
-            let numeric = declared.clone().required().primitive_part();
-            if numeric.intersect(Primitive::NUMERIC) != Some(numeric) {
-                continue;
-            }
-            let target = if open.is_optional() {
-                declared.clone().optional()
+            // An open variable is narrowed to what the head field
+            // holds: a rule concludes no value the field does not read.
+            // A number head narrows through its declared type, whose
+            // band is what gives it a reading of an open numeric
+            // variable; any other head narrows to its primitive types,
+            // its refinements (a prefix, a listing) are left to the
+            // values themselves. The variable keeps its optionality
+            // either way; the required-head check judges that
+            // separately.
+            let primitive = declared.clone().required().primitive_part();
+            let declared = if primitive.intersect(Primitive::NUMERIC) == Some(primitive) {
+                declared.clone()
             } else {
-                declared.clone().required()
+                Kind::from(primitive)
+            };
+            let target = if open.is_optional() {
+                declared.optional()
+            } else {
+                declared.required()
             };
             let membership = open.primitive_part();
             if membership == target.primitive_part()
@@ -332,6 +382,173 @@ impl TypeEnv {
                 return Err(InferenceError::Conflict {
                     variable: image.name.clone(),
                     reason: reason.to_string(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The variables a premise of `premises` binds in a slot whose
+    /// content type admits `Nothing`: an optional attribute's value, or a
+    /// concept's optional field.
+    fn declared_optional(premises: &[Premise]) -> HashSet<String> {
+        let mut optional = HashSet::new();
+        for premise in premises {
+            let Premise::Assert(proposition) = premise else {
+                continue;
+            };
+            if matches!(proposition, Proposition::Formula(_)) {
+                continue;
+            }
+            let schema = premise.schema();
+            let params = premise.parameters();
+            for (slot_name, field) in schema.iter() {
+                let Some((param, None)) = params.slot(slot_name) else {
+                    continue;
+                };
+                if field.content_type().is_some_and(Kind::is_optional)
+                    && let Some(name) = param.name()
+                {
+                    optional.insert(name.to_string());
+                }
+            }
+        }
+        optional
+    }
+
+    /// Contribute a map or a list of terms standing in a slot
+    /// of kind `slot`. The pattern's type follows from its shape and
+    /// its leaves:
+    ///
+    /// - a value of the shape is a composite map or list, so the slot has
+    ///   to read that shape, and one that reads only text is a conflict;
+    /// - a leaf keeps the descriptor a term has: a variable written as
+    ///   text is text wherever else the rule mentions it, and one
+    ///   written with no type is any present value, or, as a member of
+    ///   a map whose variable a premise declares `optional`, any value
+    ///   or none;
+    /// - a rest is a map and a run is a list, so each is checked against
+    ///   its corresponding composite shape.
+    fn infer_shape(
+        ctx: &mut Context,
+        pattern: &Pattern,
+        slot: Option<&Kind>,
+        records: &mut Vec<String>,
+        optional: &HashSet<String>,
+    ) -> Result<(), InferenceError> {
+        let shape_kind = match pattern {
+            Pattern::Map(_) => ValueType::Map,
+            Pattern::List(_) => ValueType::List,
+            Pattern::Term(_) => ValueType::Composite,
+        };
+        let shape = Inferred::Static(Kind::from(shape_kind));
+        if let Some(slot) = slot
+            && let Err(reason) = ctx.unify(&lift(&slot.clone().required()), &shape)
+        {
+            return Err(InferenceError::Conflict {
+                variable: pattern.to_string(),
+                reason: reason.to_string(),
+            });
+        }
+        Self::infer_leaves(ctx, pattern, records, optional)
+    }
+
+    fn infer_leaves(
+        ctx: &mut Context,
+        pattern: &Pattern,
+        records: &mut Vec<String>,
+        optional: &HashSet<String>,
+    ) -> Result<(), InferenceError> {
+        let leaf = |ctx: &mut Context, term: &Term<Any>| {
+            let Some(name) = term.name() else {
+                return Ok(());
+            };
+            let kind = term.kind().unwrap_or_else(|| Kind::from(Primitive::ALL));
+            let var = ctx.var_for_name(name);
+            ctx.unify(&lift(&kind), &Inferred::Variable(var))
+                .map(|_| ())
+                .map_err(|reason| InferenceError::Conflict {
+                    variable: name.to_string(),
+                    reason: reason.to_string(),
+                })
+        };
+        match pattern {
+            Pattern::Term(term) => leaf(ctx, term),
+            Pattern::Map(map) => {
+                for (_, part) in map.entries() {
+                    match part {
+                        // A member of a map that declares no type, of a
+                        // variable a premise declares optional, may be
+                        // absent: a record is built without it where it
+                        // is (see [`Pattern::build`]). The member keeps
+                        // that optionality, and introduces none.
+                        Pattern::Term(term)
+                            if term.kind().is_none()
+                                && term.name().is_some_and(|name| optional.contains(name)) =>
+                        {
+                            let Some(name) = term.name() else {
+                                continue;
+                            };
+                            let var = ctx.var_for_name(name);
+                            let kind = Kind::from(Primitive::ALL).optional();
+                            ctx.unify(&lift(&kind), &Inferred::Variable(var)).map_err(
+                                |reason| InferenceError::Conflict {
+                                    variable: name.to_string(),
+                                    reason: reason.to_string(),
+                                },
+                            )?;
+                        }
+                        _ => Self::infer_leaves(ctx, part, records, optional)?,
+                    }
+                }
+                Self::infer_remainder(ctx, map.rest(), records, leaf)
+            }
+            Pattern::List(list) => {
+                for part in list.items() {
+                    Self::infer_leaves(ctx, part, records, optional)?;
+                }
+                Self::infer_remainder(ctx, list.run(), records, leaf)
+            }
+        }
+    }
+
+    /// A rest or run variable holds a composite of the same shape.
+    fn infer_remainder(
+        ctx: &mut Context,
+        remainder: Option<&Term<Any>>,
+        records: &mut Vec<String>,
+        leaf: impl Fn(&mut Context, &Term<Any>) -> Result<(), InferenceError>,
+    ) -> Result<(), InferenceError> {
+        let Some(term) = remainder else {
+            return Ok(());
+        };
+        records.extend(term.name().map(String::from));
+        leaf(ctx, term)
+    }
+
+    /// Refuse a rule in which a variable a pattern makes hold a
+    /// composite cannot hold one, because another premise types it as something
+    /// else: a rest that a sum adds to, or a field of text read into a
+    /// map.
+    ///
+    /// The variable is checked and not narrowed. A variable narrowed to
+    /// a kind is stamped with it wherever a concept premise binds it,
+    /// and a concept field that declares no type then fails the query
+    /// on the first value of another kind it yields, where a pattern is
+    /// to drop that row.
+    fn check_records(ctx: &mut Context, records: &[String]) -> Result<(), InferenceError> {
+        let composite =
+            Primitive::singleton(ValueType::Map).union(Primitive::singleton(ValueType::List));
+        for name in records {
+            let var = ctx.var_for_name(name);
+            let kind = Self::resolve(ctx, var);
+            if kind.primitive_part().intersect(composite).is_none() {
+                return Err(InferenceError::Conflict {
+                    variable: name.clone(),
+                    reason: format!(
+                        "a pattern makes it hold a composite, and the rule's other premises make it \
+                         {kind}"
+                    ),
                 });
             }
         }

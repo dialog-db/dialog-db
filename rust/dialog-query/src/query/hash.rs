@@ -44,6 +44,9 @@ pub struct QueryHash(Blake3Hash);
 const CBOR: &[u8] = b"dag-cbor\0";
 /// Set before a JSON encoding.
 const JSON: &[u8] = b"json\0";
+/// Set before a query's identity and the identity of what is laid over
+/// it, so a query with statements laid never hashes like one without.
+const LAID: &[u8] = b"laid\0";
 
 impl QueryHash {
     /// The identity of `query`, or `None` when it has neither a
@@ -70,6 +73,26 @@ impl QueryHash {
     /// The hash.
     pub fn hash(&self) -> &Blake3Hash {
         &self.0
+    }
+
+    /// The identity of this query with statements laid over every
+    /// evaluation of it (a rule asserted beside the branch, written
+    /// nowhere), given as `laid`, the canonical encoding of each write
+    /// they make, each once and in one order (sorted): the hash of this
+    /// identity and of those encodings. Two standing queries of one query
+    /// with different statements laid answer differently, so they are
+    /// named apart; what is laid is a set, so the caller sorts and
+    /// deduplicates its writes, and the order they were laid in does not
+    /// name them apart.
+    pub fn laid<'a>(&self, laid: impl IntoIterator<Item = &'a [u8]>) -> Self {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(LAID);
+        hasher.update(self.0.as_bytes());
+        for write in laid {
+            hasher.update(&(write.len() as u64).to_be_bytes());
+            hasher.update(write);
+        }
+        Self(Blake3Hash::from(*hasher.finalize().as_bytes()))
     }
 }
 

@@ -1,17 +1,17 @@
-//! Succession of a claim under a choosing pick, settled at commit and
+//! Succession of a claim under cardinality one, settled at commit and
 //! in a transaction's own reads.
 //!
-//! A write through an attribute read under `last`, `max`, `min` or
-//! `top` succeeds the claim the attribute stands for: the candidate a
-//! read under the pick would return, over what the write observed.
-//! That is a transactional guarantee: a write observes the line and
-//! the writes before it in its own transaction, in order, and succeeds
-//! whatever a reader at that point would have observed. A write under
-//! `all` asserts and succeeds nothing. An inductive rule's head
-//! observes the round view it fired on.
+//! A write through an attribute of cardinality one succeeds the claim
+//! the attribute stands for: the newest candidate, the one a read
+//! returns, over what the write observed. That is a transactional
+//! guarantee: a write observes the line and the writes before it in its
+//! own transaction, in order, and succeeds whatever a reader at that
+//! point would have observed. A write under cardinality many asserts
+//! and succeeds nothing. An inductive rule's head observes the round
+//! view it fired on.
 //!
 //! What a read returns depends on the line and on the rules deriving
-//! the relation, so the statement records a [`Pick`] and the
+//! the relation, so the statement records a [`Cardinality`] and the
 //! settlement runs here, over the transaction's ordered log: each write
 //! is replayed in order over the claims the line holds for its cell;
 //! a succession elects among the live claims and the candidates rules
@@ -21,36 +21,34 @@
 //! as one more candidate. Writing a value the cell already holds writes
 //! nothing. At commit, a cell no rule derives is left to the tree,
 //! which elects among the cell's stored claims in the descent that
-//! writes the value ([`dialog_corpus::Instruction::Assert`] under a
-//! choosing [`Pick`]); the
-//! settlement here is for the cells rules derive, whose candidates the
-//! tree cannot see, and for a transaction's own reads. What a cell's
-//! writes settle to is squashed as one commit's
-//! writes are: an assertion a later retraction cancels leaves only the
-//! retraction, so a claim that lived only inside the transaction leaves
-//! no tombstone. The same settlement runs for a transaction's own
-//! reads, so a read over the transaction sees what the commit will
-//! leave.
+//! writes the value ([`dialog_corpus::Instruction::Assert`] under
+//! [`Cardinality::One`]); the settlement here is for the cells rules
+//! derive, whose candidates the tree cannot see, and for a
+//! transaction's own reads. What a cell's writes settle to is squashed
+//! as one commit's writes are: an assertion a later retraction cancels
+//! leaves only the retraction, so a claim that lived only inside the
+//! transaction leaves no tombstone. The same settlement runs for a
+//! transaction's own reads, so a read over the transaction sees what
+//! the commit will leave.
 
 use crate::repository::CellSettlement;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv};
 use crate::repository::staged::squash;
 use crate::rules::derives_attr;
-use crate::{CommitError, Ephemeral, Staged};
+use crate::{CommitError, Ephemeral, Staged, memory_layer};
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
 use dialog_corpus::{
-    Cause, Change, Changes, Entity, Fact, Pick, Relation as CorpusRelation, Select, Selector, Value,
+    Change, Changes, Entity, Fact, Relation as CorpusRelation, Select, Selector, Value,
 };
 use dialog_query::Application as _;
 use dialog_query::attribute::{AttributeDescriptor, Relation, The};
-use dialog_query::concept::query::Election;
 use dialog_query::query::Output as _;
 use dialog_query::rule::statement::Reach;
 use dialog_query::source::SelectRules;
 use dialog_query::types::Any;
 use dialog_query::{
-    Binding, Cardinality, Claim, ConceptDescriptor, ConceptFieldDescriptor, ConceptQuery, Match,
+    Binding, Cardinality, ConceptDescriptor, ConceptFieldDescriptor, ConceptQuery, Match,
     Parameters, Standing, Term,
 };
 use futures_util::TryStreamExt;
@@ -58,8 +56,8 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 
 /// Settle a transaction's writes for its commit against `sources`,
-/// read with `overlay`. A write under a choosing pick succeeds the
-/// claim the pick elects. Where no rule is involved and the session
+/// read with `overlay`. A write under cardinality one succeeds the
+/// newest claim. Where no rule is involved and the session
 /// overlay holds none of the cells, the tree sees every candidate: the
 /// batch passes through as written, and the tree elects in the descent
 /// that lands each write, in the order every election shares. Otherwise
@@ -136,10 +134,10 @@ pub(crate) async fn settle(
 
 /// A transaction's writes settled in the order it made them, as far as
 /// [`upto`](Self::upto): what the commit applies, and what a read of
-/// the transaction sees. Each write under a choosing pick elects
+/// the transaction sees. Each write under cardinality one elects
 /// among the cell's claims as the line and the writes before it leave
 /// them, and among the candidates rules derive through the line and
-/// the writes before it, already settled. A write under `all` and a
+/// the writes before it, already settled. A write under many and a
 /// retraction settle to themselves. One engine for the commit and for
 /// reads, so a transaction reads what its commit leaves; advanced only
 /// over writes it has not settled, so each write is settled once.
@@ -149,7 +147,7 @@ pub(crate) struct ReadSettlement {
     edition: Edition,
     /// How many of the log's writes are settled.
     upto: usize,
-    /// Each cell some write under a choosing pick wrote, with its
+    /// Each cell some write under cardinality one wrote, with its
     /// claims and what its writes settled to.
     cells: HashMap<(CorpusRelation, Entity), Cell>,
     /// The settled writes, as the view later writes read the derived
@@ -185,21 +183,26 @@ impl ReadSettlement {
             return Ok(());
         }
         let line = QueryEnv::over(composite.clone(), overlay.clone(), env);
+        // A share lands in the layer it names, which elects among its own
+        // rows of a cell, as the commit settles it: a row another layer
+        // holds is no claim it succeeds. The primary's writes are settled
+        // against every layer's claims, as the commit settles them.
+        let within = layer.layer().filter(|layer| **layer != memory_layer());
         for index in self.upto..log.len() {
             let (the, of, change) = &log[index];
             let key = (the.clone(), of.clone());
             if !self.cells.contains_key(&key) {
                 if !change.elects() {
-                    // A cell no choosing write has written yet: the
+                    // A cell no cardinality one write has written yet: the
                     // write settles to itself.
                     self.derives.gained(the, change);
                     self.prefix.apply_change(the, of, change);
                     continue;
                 }
-                // The cell's claims as the line holds them, with the
-                // cell's earlier writes, all settling to themselves,
-                // replayed over them.
-                let mut cell = Cell::over(claims_of(&line, the, of).await?);
+                // The cell's claims as the line holds them in `within`,
+                // with the cell's earlier writes, all settling to
+                // themselves, replayed over them.
+                let mut cell = Cell::over(claims_in(&line, the, of, within).await?);
                 for (earlier_the, earlier_of, earlier) in &log[..index] {
                     if earlier_the == the && earlier_of == of {
                         let written = cell.stage(earlier, &[], self.edition)?;
@@ -209,8 +212,8 @@ impl ReadSettlement {
                 self.cells.insert(key.clone(), cell);
             }
             let derived = match change {
-                Change::Assert(_, policy)
-                    if policy.elects() && self.derives.at(&line, the).await? =>
+                Change::Assert(_, cardinality)
+                    if cardinality.elects() && self.derives.at(&line, the).await? =>
                 {
                     let view = QueryEnv::over(composite.clone(), overlay.clone(), env)
                         .with_layers(vec![self.prefix.clone()]);
@@ -261,7 +264,6 @@ impl ReadSettlement {
             the: the.clone(),
             of: of.clone(),
             is: value.clone(),
-            cause: None,
         };
         let mut settlement = CellSettlement::default();
         for value in cell.line.iter().chain(held.iter()) {
@@ -289,10 +291,13 @@ impl ReadSettlement {
 /// Settle every succession `head` holds against `view`, the round view
 /// an inductive rule fired on, which is what its head observed: the
 /// claims the view holds, the writes before it in the round included,
-/// and the candidates rules derive through it.
+/// and the candidates rules derive through it. A write the cell already
+/// reads as settles to nothing, and the claim it reads is noted as
+/// asserted in `held_claims`: the round asserted a claim that holds.
 pub(crate) async fn resolve_against(
     view: &QueryEnv<'_>,
     head: &mut Changes,
+    held_claims: &mut Changes,
 ) -> Result<(), CommitError> {
     let cells = head.cells_with_successions();
     if cells.is_empty() {
@@ -306,6 +311,15 @@ pub(crate) async fn resolve_against(
         for change in &list {
             let written = cell.write(change, &derived, edition)?;
             cell.settled.extend(written);
+        }
+        for value in cell.kept.drain(..) {
+            dialog_corpus::Update::associate(
+                held_claims,
+                the.clone(),
+                of.clone(),
+                value,
+                dialog_corpus::Cardinality::Many,
+            );
         }
         head.put_cell(the, of, cell.squashed());
     }
@@ -337,15 +351,32 @@ fn overlay_holds(composite: &Composite, the: &CorpusRelation, of: &Entity) -> bo
             .any(|(_, memory)| !memory.scan(&selector).is_empty())
 }
 
-/// The claims a cell holds as `view` reads them: the stored claims a
-/// write can succeed, and the session overlay's rows, which it cannot.
+/// The claims a cell holds as `view` reads them in every layer (see
+/// [`claims_in`]).
 async fn claims_of(
     view: &QueryEnv<'_>,
     the: &CorpusRelation,
     of: &Entity,
 ) -> Result<Vec<Candidate>, CommitError> {
+    claims_in(view, the, of, None).await
+}
+
+/// The claims a cell holds as `view` reads them in `layer`, or in every
+/// layer when none is named: the stored claims a write can succeed, the
+/// commit's own writes bound for the primary among them (an earlier
+/// round of induction's included), and the rows it cannot: the session
+/// overlay's, a layer's share's and the loopback's.
+async fn claims_in(
+    view: &QueryEnv<'_>,
+    the: &CorpusRelation,
+    of: &Entity,
+    layer: Option<&Entity>,
+) -> Result<Vec<Candidate>, CommitError> {
     let failed = |error: &dyn Display| CommitError::Succession(error.to_string());
-    let selector = Selector::new().the(the.clone()).of(of.clone());
+    let mut selector = Selector::new().the(the.clone()).of(of.clone());
+    if let Some(layer) = layer {
+        selector = selector.in_layer(layer.clone());
+    }
     let rows = Provider::<Select<'_>>::execute(view, selector)
         .await
         .map_err(|error| failed(&error))?
@@ -355,13 +386,22 @@ async fn claims_of(
     let mut claims = Vec::with_capacity(rows.len());
     for row in rows {
         let fact = row.to_owned().map_err(|error| failed(&error))?;
+        // A row the commit's own writes hold is a claim the commit
+        // makes: a later write under one succeeds it, as a transaction's
+        // later write succeeds its earlier one.
+        let written = || {
+            let selector = Selector::new()
+                .the(the.clone())
+                .of(of.clone())
+                .is(fact.is.clone());
+            view.primary_writes()
+                .any(|layer| !layer.scan(&selector).is_empty())
+        };
+        let claim = row.key().is_some() || written();
         claims.push(Candidate {
-            standing: Some(Standing::new(
-                row.standing(),
-                Claim::from(fact.clone()).cause().clone(),
-            )),
+            standing: Some(Standing::new(row.standing())),
             value: fact.is,
-            claim: row.key().is_some(),
+            claim,
         });
     }
     Ok(claims)
@@ -511,6 +551,10 @@ struct Cell {
     /// not elect, whose version the commit refreshes. The transaction's
     /// row, not the line's, is the one a read sees.
     restaged: Vec<Value>,
+    /// The claims a write under one already read as, so that it settled
+    /// to nothing: each is the claim the read returns, which the write
+    /// leaves standing.
+    kept: Vec<Value>,
 }
 
 impl Cell {
@@ -525,6 +569,7 @@ impl Cell {
             live: claims,
             settled: Vec::new(),
             restaged: Vec::new(),
+            kept: Vec::new(),
         }
     }
 
@@ -553,10 +598,10 @@ impl Cell {
         squash(self.settled, &|value| line.contains(value))
     }
 
-    /// Replay one write: an assertion under `all` adds a claim, standing
+    /// Replay one write: an assertion under many adds a claim, standing
     /// at the commit's edition, as every write of the transaction does;
-    /// a retraction removes one; an assertion under a choosing pick
-    /// elects among the live claims and the derived candidates that are
+    /// a retraction removes one; an assertion under one elects the
+    /// newest among the live claims and the derived candidates that are
     /// not claims, retracts the elected claim when it is one and adds
     /// its value, or adds nothing when the cell holds the value already.
     /// Returns what the write settles to.
@@ -567,16 +612,15 @@ impl Cell {
         edition: Edition,
     ) -> Result<Vec<Change>, CommitError> {
         // A staged claim stands as a reader sees it: at the commit's
-        // edition with no cause, like every claim of one commit, so a
-        // tie among them falls to the value, as it does in every read
-        // and in the tree.
+        // edition, like every claim of one commit, so a tie among them
+        // falls to the value, as it does in every read and in the tree.
         let staged = |value: &Value| Candidate {
-            standing: Some(Standing::new(Some((edition, [0; 32])), Cause([0; 32]))),
+            standing: Some(Standing::new(Some((edition, [0; 32])))),
             value: value.clone(),
             claim: true,
         };
         Ok(match change {
-            Change::Assert(value, Pick::All) => {
+            Change::Assert(value, Cardinality::Many) => {
                 self.live.retain(|claim| claim.value != *value);
                 self.live.push(staged(value));
                 vec![change.clone()]
@@ -585,34 +629,39 @@ impl Cell {
                 self.live.retain(|claim| claim.value != *value);
                 vec![change.clone()]
             }
-            Change::Assert(value, policy) => {
-                // The claim a read under the pick returns, among the
-                // live claims (the written value's own claim included,
-                // when the cell holds it) and the derived candidates.
-                let pool: Vec<(Value, Option<Standing>, (Value, bool))> = self
+            Change::Assert(value, Cardinality::One) => {
+                // The claim a read returns, the newest, among the live
+                // claims (the written value's own claim included, when
+                // the cell holds it) and the derived candidates, of the
+                // written value's stratum: a claim of another is a claim
+                // of another relation, which the write succeeds none of.
+                let stratum = value.stratum();
+                let pool: Vec<&Candidate> = self
                     .live
                     .iter()
                     .chain(derived.iter().filter(|candidate| {
                         !self.live.iter().any(|claim| claim.value == candidate.value)
                     }))
-                    .map(|candidate| {
-                        (
-                            candidate.value.clone(),
-                            candidate.standing.clone(),
-                            (candidate.value.clone(), candidate.claim),
-                        )
-                    })
+                    .filter(|candidate| candidate.value.stratum() == stratum)
                     .collect();
-                let elected = Election::from(policy)
-                    .elect_claims(pool)
-                    .map_err(|error| CommitError::Succession(error.to_string()))?;
+                let elected = Cardinality::One
+                    .elect(
+                        pool.iter()
+                            .map(|candidate| (&candidate.value, candidate.standing.as_ref())),
+                    )
+                    .map(|index| (pool[index].value.clone(), pool[index].claim));
                 // The read returns a claim the written value already reads
                 // as, through the lens of its type (see `Value::reads_as`):
                 // the write changes nothing, as writing the integer 4 over
                 // a held 4.3 does, since an integer reader observes 4. An
                 // overlay row or a derived candidate of the value is not a
                 // claim, and the write lands beside it.
-                if matches!(&elected, Some((elected, true)) if elected.reads_as(value)) {
+                if let Some((elected, true)) = &elected
+                    && elected.reads_as(value)
+                {
+                    if !self.kept.contains(elected) {
+                        self.kept.push(elected.clone());
+                    }
                     return Ok(Vec::new());
                 }
                 let mut settled = Vec::with_capacity(2);
@@ -626,7 +675,7 @@ impl Cell {
                 self.live
                     .retain(|claim| !(claim.claim && claim.value == *value));
                 self.live.push(staged(value));
-                settled.push(Change::Assert(value.clone(), Pick::All));
+                settled.push(Change::Assert(value.clone(), Cardinality::Many));
                 settled
             }
         })
@@ -642,7 +691,7 @@ mod tests {
     use crate::helpers::test_repo;
     use anyhow::Result;
     use dialog_corpus::history::Edition;
-    use dialog_corpus::{Change, Entity, Pick, Relation as CorpusRelation, Selector, Value};
+    use dialog_corpus::{Change, Entity, Relation as CorpusRelation, Selector, Value};
     use dialog_credentials::Credential;
     use dialog_peer::helpers::test_session_with_peer;
     use dialog_query::attribute::Relation;
@@ -656,6 +705,91 @@ mod tests {
     use dialog_storage::provider::storage::VolatileSpace;
     use futures_util::StreamExt as _;
 
+    /// What a round of induction may succeed among the rows its view
+    /// reads of a cell: a stored claim and the commit's own write bound
+    /// for the primary, an earlier round's included. A row a layer's
+    /// share holds, or the loopback (`control:`), a transient, is read
+    /// and is no claim a write succeeds.
+    #[dialog_common::test]
+    async fn it_succeeds_the_commits_own_writes_and_no_transient_or_share() -> Result<()> {
+        use crate::repository::branch::session::{QueryEnv, shared_metadata};
+        use crate::repository::source::Live;
+        use crate::{Staged, control_layer};
+        use dialog_corpus::Update as _;
+        use dialog_effects::authority::Identify;
+        use std::slice::from_ref;
+
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let the: CorpusRelation = "xyz.r/o".parse()?;
+        let of: Entity = "x:1".parse()?;
+        let text = |value: &str| Value::String(value.into());
+        // Every write under many, so the view reads every row: a staged
+        // write under one would hide the stored claim it is to succeed.
+        let many = dialog_corpus::Cardinality::Many;
+
+        let mut stored = dialog_corpus::Changes::new();
+        stored.associate(the.clone(), of.clone(), text("stored"), many);
+        branch
+            .transaction()
+            .assert(stored)
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+
+        let mut written = dialog_corpus::Changes::new();
+        written.associate(the.clone(), of.clone(), text("written"), many);
+        let mut transient = dialog_corpus::Changes::new();
+        transient.associate(the.clone(), of.clone(), text("transient"), many);
+        let mut shared = dialog_corpus::Changes::new();
+        shared.associate(the.clone(), of.clone(), text("shared"), many);
+
+        let view = Live::from(&branch).pin();
+        let identity = Identify.perform(&operator).await?;
+        let metadata = shared_metadata(from_ref(&view), &identity);
+        let round = QueryEnv::new(vec![view.into_source()], metadata, &operator).with_layers(vec![
+            Staged::from(written),
+            Staged::from(transient).in_layer(control_layer()),
+            Staged::from(shared).in_layer("session:state".parse()?),
+        ]);
+
+        let mut read: Vec<(String, bool)> = super::claims_of(&round, &the, &of)
+            .await?
+            .into_iter()
+            .map(|candidate| (format!("{:?}", candidate.value), candidate.claim))
+            .collect();
+        read.sort();
+        let transient_read = read.iter().find(|(value, _)| value.contains("transient"));
+        assert_eq!(
+            transient_read,
+            Some(&(format!("{:?}", text("transient")), false)),
+            "the transient is read and is no claim"
+        );
+        assert!(
+            read.iter()
+                .filter(|(value, _)| value.contains("shared"))
+                .all(|(_, claim)| !claim),
+            "a layer's share is no claim"
+        );
+        let claims: Vec<&String> = read
+            .iter()
+            .filter(|(_, claim)| *claim)
+            .map(|(value, _)| value)
+            .collect();
+        assert_eq!(
+            claims,
+            vec![
+                &format!("{:?}", text("stored")),
+                &format!("{:?}", text("written"))
+            ],
+            "the stored claim and the commit's own write are claims"
+        );
+        Ok(())
+    }
+
     /// Two `last` writes of one cell in one transaction settle to the
     /// later one alone: the second succeeds the first, and the squash
     /// cancels the first's assertion against its retraction, so the
@@ -665,30 +799,30 @@ mod tests {
         let edition = Edition::from(7u64);
         let mut cell = super::Cell::over(Vec::new());
         for value in [200u32, 300] {
-            let change = Change::Assert(Value::UnsignedInt(value.into()), Pick::Last);
+            let change = Change::Assert(Value::UnsignedInt(value.into()), Cardinality::One);
             let written = cell.write(&change, &[], edition)?;
             cell.settled.extend(written);
         }
         assert_eq!(
             cell.settled,
             vec![
-                Change::Assert(Value::UnsignedInt(200), dialog_corpus::Pick::All),
+                Change::Assert(Value::UnsignedInt(200), dialog_corpus::Cardinality::Many),
                 Change::Retract(Value::UnsignedInt(200)),
-                Change::Assert(Value::UnsignedInt(300), dialog_corpus::Pick::All),
+                Change::Assert(Value::UnsignedInt(300), dialog_corpus::Cardinality::Many),
             ]
         );
         assert_eq!(
             cell.squashed(),
             vec![Change::Assert(
                 Value::UnsignedInt(300),
-                dialog_corpus::Pick::All
+                dialog_corpus::Cardinality::Many
             )]
         );
         Ok(())
     }
 
-    /// A write of `org/salary` under `max`: the statement a field
-    /// reading the relation under that pick writes.
+    /// A write of `org/salary` under cardinality one: the statement a
+    /// field of that cardinality writes.
     fn salary(of: &Entity, value: u32) -> AttributeStatement {
         AttributeStatement {
             the: Relation::from(
@@ -698,9 +832,7 @@ mod tests {
             ),
             of: of.clone(),
             is: Value::UnsignedInt(value.into()),
-            cause: None,
             cardinality: Some(Cardinality::One),
-            pick: Some(Pick::Max),
         }
     }
 
@@ -728,14 +860,14 @@ mod tests {
         Ok(values)
     }
 
-    /// `org/salary` read under `max` for `of`.
-    async fn read_max(
+    /// `org/salary` read for `of`.
+    async fn read_last(
         branch: &Branch,
         operator: &dialog_peer::Peer<VolatileSpace, dialog_peer::Session>,
         of: &Entity,
     ) -> Result<Vec<u64>> {
         let predicate: ConceptDescriptor = serde_json::from_value(serde_json::json!({ "with": {
-            "salary": { "the": "org/salary", "as": "natural:", "pick": "max:" }
+            "salary": { "the": "org/salary", "as": "natural:" }
         }}))?;
         let mut terms = Parameters::new();
         terms.insert("this".to_string(), Term::<Any>::constant(of.clone()));
@@ -750,12 +882,12 @@ mod tests {
             .collect()
     }
 
-    /// A write under `max` succeeds the claim a `max` read returns: the
-    /// greatest live claim is retracted beside the written value,
+    /// A write under cardinality one succeeds the claim a read returns:
+    /// the newest live claim is retracted beside the written value,
     /// whether the write is greater or smaller than it, so the cell
     /// holds one claim after each write and a read returns the latest.
     #[dialog_common::test]
-    async fn it_succeeds_the_claim_a_max_read_returns() -> Result<()> {
+    async fn it_succeeds_the_claim_a_read_returns() -> Result<()> {
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
@@ -775,7 +907,7 @@ mod tests {
                 "writing {write} succeeds the elected claim"
             );
             assert_eq!(
-                read_max(&branch, &operator, &alice).await?,
+                read_last(&branch, &operator, &alice).await?,
                 vec![expected as u64]
             );
         }
@@ -794,7 +926,7 @@ mod tests {
 
     /// Two writers succeed the same claim concurrently: each retracts
     /// the claim it observed and asserts its own, and the merge keeps
-    /// both of theirs, where the read under `max` elects. No write is
+    /// both of theirs, among which every replica's read elects the same. No write is
     /// lost and no merge is refused.
     #[dialog_common::test]
     async fn it_keeps_both_claims_of_concurrent_successions() -> Result<()> {
@@ -854,14 +986,18 @@ mod tests {
             vec![200, 300],
             "both successions stand; the claim both observed is gone"
         );
-        assert_eq!(read_max(&a, &operator, &alice).await?, vec![300]);
-        assert_eq!(read_max(&b, &operator, &alice).await?, vec![300]);
+        // The two successions are concurrent: which is newest is
+        // decided by their versions, the same way on every replica.
+        let read = read_last(&a, &operator, &alice).await?;
+        assert!(read == vec![200] || read == vec![300], "{read:?}");
+        assert_eq!(read_last(&b, &operator, &alice).await?, read);
         Ok(())
     }
 
-    /// A candidate a rule derives is not a claim: a write under `max`
-    /// succeeds the greatest stored claim and leaves the derived
-    /// candidate, which the read still elects while it is greater.
+    /// A candidate a rule derives is not a claim: a write the read
+    /// resolves to the derived candidate succeeds no stored claim and
+    /// stands beside it, and once the candidate is gone a write
+    /// succeeds the newest stored claim.
     #[dialog_common::test]
     async fn it_succeeds_stored_claims_only_beside_a_derived_candidate() -> Result<()> {
         let (operator, profile) = test_session_with_peer().await;
@@ -894,7 +1030,7 @@ mod tests {
             .publish()
             .perform(&operator)
             .await?;
-        assert_eq!(read_max(&branch, &operator, &alice).await?, vec![500]);
+        assert_eq!(read_last(&branch, &operator, &alice).await?, vec![500]);
 
         branch
             .transaction()
@@ -909,13 +1045,13 @@ mod tests {
             "the read elected the derived candidate, so no stored claim is succeeded"
         );
         assert_eq!(
-            read_max(&branch, &operator, &alice).await?,
-            vec![500],
-            "the derived candidate stands and still wins the read"
+            read_last(&branch, &operator, &alice).await?,
+            vec![200],
+            "the derived candidate stands, and the write is newer"
         );
 
-        // Once the derived candidate is gone, the greatest stored
-        // claim is what a read returns, and a write succeeds it.
+        // Once the derived candidate is gone, the newest stored claim
+        // is what a read returns, and a write succeeds it.
         branch
             .transaction()
             .retract(dialog_query::the!("org/bonus").of(alice.clone()).is(500u32))
@@ -932,15 +1068,15 @@ mod tests {
         Ok(())
     }
 
-    /// `org/salary` read for `of` under `select`, every row.
+    /// `org/salary` read for `of` under `cardinality`, every row.
     async fn read_under(
         branch: &Branch,
         operator: &dialog_peer::Peer<VolatileSpace, dialog_peer::Session>,
         of: &Entity,
-        select: &str,
+        cardinality: &str,
     ) -> Result<Vec<u64>> {
         let predicate: ConceptDescriptor = serde_json::from_value(serde_json::json!({ "with": {
-            "salary": { "the": "org/salary", "as": "natural:", "pick": select }
+            "salary": { "the": "org/salary", "as": "natural:", "cardinality": cardinality }
         }}))?;
         let mut terms = Parameters::new();
         terms.insert("this".to_string(), Term::<Any>::constant(of.clone()));
@@ -961,10 +1097,7 @@ mod tests {
     /// An `org/salary` fact for `of`, as a session asserts it into the
     /// overlay.
     fn session_salary(of: &Entity, value: u32) -> AttributeStatement {
-        AttributeStatement {
-            pick: None,
-            ..salary(of, value)
-        }
+        salary(of, value)
     }
 
     /// The session overlay is the newest facts: an overlay row wins a
@@ -980,7 +1113,7 @@ mod tests {
         let branch = repo.branch("main").open().perform(&operator).await?;
         let alice = Entity::new()?;
         let last = |value: u32| AttributeStatement {
-            pick: Some(Pick::Last),
+            cardinality: Some(Cardinality::One),
             ..salary(&alice, value)
         };
         branch
@@ -992,7 +1125,7 @@ mod tests {
             .await?;
         branch.overlay().assert(session_salary(&alice, 500))?;
         assert_eq!(
-            read_under(&branch, &operator, &alice, "last").await?,
+            read_under(&branch, &operator, &alice, "one").await?,
             vec![500],
             "the overlay row is the newest fact of the cell"
         );
@@ -1010,18 +1143,18 @@ mod tests {
             "the read elected the overlay row, so no stored claim is succeeded"
         );
         assert_eq!(
-            read_under(&branch, &operator, &alice, "last").await?,
+            read_under(&branch, &operator, &alice, "one").await?,
             vec![500],
             "the overlay row still stands above the written claim"
         );
         assert_eq!(
-            read_under(&branch, &operator, &alice, "all").await?,
+            read_under(&branch, &operator, &alice, "many").await?,
             vec![300, 400, 500]
         );
 
         branch.overlay().clear();
         assert_eq!(
-            read_under(&branch, &operator, &alice, "last").await?,
+            read_under(&branch, &operator, &alice, "one").await?,
             vec![400],
             "with the session row gone the written claim is the newest"
         );
@@ -1029,61 +1162,9 @@ mod tests {
         Ok(())
     }
 
-    /// Under `max` the overlay row ranks by value like any claim: a
-    /// write succeeds the stored claim the read elects beneath a
-    /// smaller overlay row, and retires nothing when the overlay row is
-    /// the greatest.
-    #[dialog_common::test]
-    async fn it_succeeds_the_stored_claim_a_max_read_elects_beside_the_overlay() -> Result<()> {
-        let (operator, profile) = test_session_with_peer().await;
-        let repo = test_repo(&operator, &profile).await;
-        let branch = repo.branch("main").open().perform(&operator).await?;
-        let alice = Entity::new()?;
-        branch
-            .transaction()
-            .assert(salary(&alice, 300))
-            .commit()
-            .publish()
-            .perform(&operator)
-            .await?;
-
-        branch.overlay().assert(session_salary(&alice, 100))?;
-        assert_eq!(read_max(&branch, &operator, &alice).await?, vec![300]);
-        branch
-            .transaction()
-            .assert(salary(&alice, 400))
-            .commit()
-            .publish()
-            .perform(&operator)
-            .await?;
-        assert_eq!(
-            stored(&branch, &operator, &alice).await?,
-            vec![400],
-            "the stored claim the read elected is succeeded; the overlay row is not a claim"
-        );
-        assert_eq!(read_max(&branch, &operator, &alice).await?, vec![400]);
-
-        branch.overlay().assert(session_salary(&alice, 500))?;
-        assert_eq!(read_max(&branch, &operator, &alice).await?, vec![500]);
-        branch
-            .transaction()
-            .assert(salary(&alice, 450))
-            .commit()
-            .publish()
-            .perform(&operator)
-            .await?;
-        assert_eq!(
-            stored(&branch, &operator, &alice).await?,
-            vec![400, 450],
-            "the read elected the overlay row, so no stored claim is succeeded"
-        );
-        assert_eq!(read_max(&branch, &operator, &alice).await?, vec![500]);
-        Ok(())
-    }
-
     /// A transaction reads the overlay above its own writes, as a read
     /// after its commit will: the overlay row stays the newest fact.
-    /// A transaction's writes under a choosing pick read back through
+    /// A transaction's writes under cardinality one read back through
     /// the transaction, by entity and over the whole relation, on a line
     /// holding nothing of them; a cell written twice reads as its later
     /// write alone, and a value written back after another reads once.
@@ -1095,7 +1176,7 @@ mod tests {
         let alice: Entity = "id:alice".parse()?;
         let bob: Entity = "id:bob".parse()?;
         let last = |of: &Entity, value: u32| AttributeStatement {
-            pick: Some(Pick::Last),
+            cardinality: Some(Cardinality::One),
             ..salary(of, value)
         };
         let carol: Entity = "id:carol".parse()?;
@@ -1109,7 +1190,7 @@ mod tests {
             .assert(last(&carol, 30));
 
         let predicate: ConceptDescriptor = serde_json::from_value(serde_json::json!({ "with": {
-            "salary": { "the": "org/salary", "as": "natural:", "pick": "last:" }
+            "salary": { "the": "org/salary", "as": "natural:" }
         }}))?;
         let mut terms = Parameters::new();
         terms.insert("this".to_string(), Term::<Any>::constant(alice.clone()));
@@ -1155,8 +1236,8 @@ mod tests {
         Ok(())
     }
 
-    /// A value the line holds, retracted and written back under a
-    /// choosing pick in one transaction, reads through the transaction
+    /// A value the line holds, retracted and written back under
+    /// cardinality one in one transaction, reads through the transaction
     /// once, and the commit keeps it; one retracted and replaced reads as
     /// the replacement, and the commit lands that.
     #[dialog_common::test]
@@ -1167,7 +1248,7 @@ mod tests {
         let alice: Entity = "id:alice".parse()?;
         let bob: Entity = "id:bob".parse()?;
         let last = |of: &Entity, value: u32| AttributeStatement {
-            pick: Some(Pick::Last),
+            cardinality: Some(Cardinality::One),
             ..salary(of, value)
         };
         branch
@@ -1187,7 +1268,7 @@ mod tests {
             .retract(last(&bob, 20))
             .assert(last(&bob, 25));
         let predicate: ConceptDescriptor = serde_json::from_value(serde_json::json!({ "with": {
-            "salary": { "the": "org/salary", "as": "natural:", "pick": "all:" }
+            "salary": { "the": "org/salary", "as": "natural:", "cardinality": "many" }
         }}))?;
         let mut terms = Parameters::new();
         terms.insert("this".to_string(), Term::<Any>::var("this"));
@@ -1220,7 +1301,7 @@ mod tests {
     }
 
     /// A commit that installs a rule lands every other cell it writes
-    /// under a choosing pick: one written once, which the tree
+    /// under cardinality one: one written once, which the tree
     /// settles, and one written twice with one value, which the
     /// transactor settles to a single claim.
     #[dialog_common::test]
@@ -1231,7 +1312,7 @@ mod tests {
         let alice: Entity = "id:alice".parse()?;
         let bob: Entity = "id:bob".parse()?;
         let last = |of: &Entity, value: u32| AttributeStatement {
-            pick: Some(Pick::Last),
+            cardinality: Some(Cardinality::One),
             ..salary(of, value)
         };
         let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
@@ -1294,7 +1375,7 @@ mod tests {
         let branch = repo.branch("main").open().perform(&operator).await?;
         let alice: Entity = "id:alice".parse()?;
         let last = |of: &Entity, value: u32| AttributeStatement {
-            pick: Some(Pick::Last),
+            cardinality: Some(Cardinality::One),
             ..salary(of, value)
         };
         branch
@@ -1309,7 +1390,7 @@ mod tests {
         let read = |value: u32| {
             let predicate: ConceptDescriptor =
                 serde_json::from_value(serde_json::json!({ "with": {
-                    "salary": { "the": "org/salary", "as": "natural:", "pick": "all:" }
+                    "salary": { "the": "org/salary", "as": "natural:", "cardinality": "many" }
                 }}))
                 .expect("a descriptor");
             let mut terms = Parameters::new();
@@ -1337,7 +1418,7 @@ mod tests {
         Ok(())
     }
 
-    /// A write under a choosing pick reads, through its transaction,
+    /// A write under cardinality one reads, through its transaction,
     /// as the commit will leave the cell: the line's claim it succeeds
     /// is gone from an `all` read, and a write of the value the line
     /// holds reads that claim once. A read of another cell settles
@@ -1350,7 +1431,7 @@ mod tests {
         let alice: Entity = "id:alice".parse()?;
         let bob: Entity = "id:bob".parse()?;
         let last = |of: &Entity, value: u32| AttributeStatement {
-            pick: Some(Pick::Last),
+            cardinality: Some(Cardinality::One),
             ..salary(of, value)
         };
         branch
@@ -1370,7 +1451,7 @@ mod tests {
         let read = |of: &Entity| {
             let predicate: ConceptDescriptor =
                 serde_json::from_value(serde_json::json!({ "with": {
-                    "salary": { "the": "org/salary", "as": "natural:", "pick": "all:" }
+                    "salary": { "the": "org/salary", "as": "natural:", "cardinality": "many" }
                 }}))
                 .expect("a descriptor");
             let mut terms = Parameters::new();
@@ -1419,7 +1500,7 @@ mod tests {
         let branch = repo.branch("main").open().perform(&operator).await?;
         let alice = Entity::new()?;
         let last = |value: u32| AttributeStatement {
-            pick: Some(Pick::Last),
+            cardinality: Some(Cardinality::One),
             ..salary(&alice, value)
         };
         branch
@@ -1452,7 +1533,7 @@ mod tests {
 
         transaction.commit().publish().perform(&operator).await?;
         assert_eq!(
-            read_under(&branch, &operator, &alice, "last").await?,
+            read_under(&branch, &operator, &alice, "one").await?,
             vec![500]
         );
         Ok(())
@@ -1468,7 +1549,7 @@ mod tests {
         let branch = repo.branch("main").open().perform(&operator).await?;
         let alice = Entity::new()?;
         let last = |value: u32| AttributeStatement {
-            pick: Some(Pick::Last),
+            cardinality: Some(Cardinality::One),
             ..salary(&alice, value)
         };
         branch
@@ -1489,7 +1570,7 @@ mod tests {
         assert_eq!(stored(&branch, &operator, &alice).await?, vec![300, 400]);
         branch.overlay().clear();
         assert_eq!(
-            read_under(&branch, &operator, &alice, "last").await?,
+            read_under(&branch, &operator, &alice, "one").await?,
             vec![400]
         );
         Ok(())
@@ -1542,7 +1623,7 @@ mod tests {
             vec![100, 150],
             "the derived candidate the transaction brings wins, so nothing is retired"
         );
-        assert_eq!(read_max(&branch, &operator, &alice).await?, vec![500]);
+        assert_eq!(read_last(&branch, &operator, &alice).await?, vec![500]);
         Ok(())
     }
 
@@ -1558,7 +1639,7 @@ mod tests {
         let branch = repo.branch("main").open().perform(&operator).await?;
         let alice = Entity::new()?;
         let last = |value: u32| AttributeStatement {
-            pick: Some(Pick::Last),
+            cardinality: Some(Cardinality::One),
             ..salary(&alice, value)
         };
         branch
@@ -1759,13 +1840,12 @@ mod tests {
         transaction: &[Write],
     ) -> Result<(Vec<u128>, Vec<u128>)> {
         let statement = |write: Write| {
-            let (value, pick) = match write {
-                Write::All(value) | Write::Retract(value) => (value, None),
-                Write::Last(value) => (value, Some(Pick::Last)),
+            let (value, cardinality) = match write {
+                Write::All(value) | Write::Retract(value) => (value, Cardinality::Many),
+                Write::Last(value) => (value, Cardinality::One),
             };
             AttributeStatement {
-                cardinality: pick.is_none().then_some(Cardinality::Many),
-                pick,
+                cardinality: Some(cardinality),
                 ..salary(of, value)
             }
         };
@@ -1823,9 +1903,9 @@ mod tests {
     }
 
     /// A write observes the writes before it in its transaction and
-    /// none after: `all` written after `last` stands beside it, and
-    /// `max` written after `all` succeeds the staged claim it elects,
-    /// leaving the committed one the read never returned.
+    /// none after: a many write after a one write stands beside it, and
+    /// a one write after a many write succeeds the staged claim, the
+    /// newest, leaving the committed ones the read never returned.
     #[dialog_common::test]
     async fn it_settles_a_cell_in_the_order_the_transaction_wrote_it() -> Result<()> {
         let (operator, profile) = test_session_with_peer().await;
@@ -1833,11 +1913,10 @@ mod tests {
         let branch = repo.branch("main").open().perform(&operator).await?;
         let alice = Entity::new()?;
         let last = |value: u32| AttributeStatement {
-            pick: Some(Pick::Last),
+            cardinality: Some(Cardinality::One),
             ..salary(&alice, value)
         };
         let all = |value: u32| AttributeStatement {
-            pick: None,
             cardinality: Some(Cardinality::Many),
             ..salary(&alice, value)
         };
@@ -1851,7 +1930,7 @@ mod tests {
             .await?;
 
         // `last(200)` observes {50} and succeeds it; `all(300)` comes
-        // after and appends.
+        // after and adds.
         branch
             .transaction()
             .assert(last(200))
@@ -1862,8 +1941,8 @@ mod tests {
             .await?;
         assert_eq!(stored(&branch, &operator, &alice).await?, vec![200, 300]);
 
-        // `max(150)` observes {200, 300, 400}: 400 was written before it
-        // in this transaction and is the greatest, so it is what the
+        // `salary(150)` observes {200, 300, 400}: 400 was written before
+        // it in this transaction and is the newest, so it is what the
         // write succeeds; 200 and 300 stay.
         branch
             .transaction()
@@ -1876,13 +1955,13 @@ mod tests {
         assert_eq!(
             stored(&branch, &operator, &alice).await?,
             vec![150, 200, 300],
-            "the staged claim the pick elected is gone, the others stand"
+            "the staged claim the read elected is gone, the others stand"
         );
         Ok(())
     }
 
-    /// A transaction reads what its commit will leave: a `max` write
-    /// below the committed claim succeeds it, and a read over the
+    /// A transaction reads what its commit will leave: a write below
+    /// the committed claim succeeds it, and a read over the
     /// transaction already returns the write alone.
     #[dialog_common::test]
     async fn it_reads_a_write_as_the_commit_will_settle_it() -> Result<()> {
@@ -1900,7 +1979,7 @@ mod tests {
 
         let transaction = branch.transaction().assert(salary(&alice, 150));
         let predicate: ConceptDescriptor = serde_json::from_value(serde_json::json!({ "with": {
-            "salary": { "the": "org/salary", "as": "natural:", "pick": "all:" }
+            "salary": { "the": "org/salary", "as": "natural:", "cardinality": "many" }
         }}))?;
         let mut terms = Parameters::new();
         terms.insert("this".to_string(), Term::<Any>::constant(alice.clone()));
@@ -1927,10 +2006,9 @@ mod tests {
         Ok(())
     }
 
-    /// A write under `last` succeeds the claim a `last` read returns:
-    /// of two live claims, the newer. The older stays, as under any
-    /// other pick; a `last` read returns the write afterwards, since
-    /// it is newer than both.
+    /// A write under cardinality one succeeds the claim a read returns:
+    /// of two live claims, the newer. The older stays; a read returns
+    /// the write afterwards, since it is newer than both.
     #[dialog_common::test]
     async fn it_succeeds_the_newest_claim_under_last() -> Result<()> {
         let (operator, profile) = test_session_with_peer().await;
@@ -1938,7 +2016,7 @@ mod tests {
         let branch = repo.branch("main").open().perform(&operator).await?;
         let alice = Entity::new()?;
 
-        // Two claims written without a pick, one revision apart, so
+        // Two claims written under cardinality many, one revision apart, so
         // the second is the newer.
         for value in [100u32, 200] {
             branch
@@ -1952,7 +2030,7 @@ mod tests {
         assert_eq!(stored(&branch, &operator, &alice).await?, vec![100, 200]);
 
         let last = AttributeStatement {
-            pick: Some(Pick::Last),
+            cardinality: Some(Cardinality::One),
             ..salary(&alice, 150)
         };
         branch

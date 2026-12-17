@@ -5,6 +5,7 @@
 //! type information and serialization utilities.
 
 use std::{
+    cmp::Ordering,
     fmt::{Debug, Display, Formatter, Result as FmtResult},
     hash::{Hash, Hasher},
     marker::PhantomData,
@@ -13,7 +14,9 @@ use std::{
 };
 
 use crate::Blake3Hash;
-use crate::{Cause, DialogCorpusError, Entity, Relation, TypeError, make_reference};
+use crate::{
+    Composite, CompositeKind, DialogCorpusError, Entity, Relation, TypeError, make_reference,
+};
 use base58::{FromBase58, ToBase58};
 use dialog_number::Number;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -59,6 +62,8 @@ pub enum Value {
     Record(Vec<u8>),
     /// A symbol type, used to distinguish attributes from other strings
     Symbol(Relation),
+    /// A map or a list of values (see [`Composite`]).
+    Composite(Composite),
 }
 
 /// A value as its bare payload, untagged: how a human-readable format
@@ -77,6 +82,7 @@ enum Bare<'a> {
     Float(f64),
     Record(&'a Vec<u8>),
     Symbol(&'a Relation),
+    Composite(&'a Composite),
 }
 
 impl Value {
@@ -91,6 +97,7 @@ impl Value {
             Value::Float(float) => Bare::Float(*float),
             Value::Record(record) => Bare::Record(record),
             Value::Symbol(relation) => Bare::Symbol(relation),
+            Value::Composite(composite) => Bare::Composite(composite),
         }
     }
 }
@@ -199,6 +206,25 @@ impl Value {
         self == asserted
     }
 
+    /// Whether this is a narrower representation than `other` of a
+    /// number both may be: the natural over the integer over the float,
+    /// and of two floats (the zeros) the positive one. The narrowest is
+    /// what a read of the band yields, so of one number held as two types
+    /// it is the one an election, a key or a binding keeps.
+    pub fn narrower(&self, other: &Value) -> bool {
+        fn width(value: &Value) -> u8 {
+            match value {
+                Value::UnsignedInt(_) => 0,
+                Value::SignedInt(_) => 1,
+                _ => 2,
+            }
+        }
+        match (self, other) {
+            (Value::Float(a), Value::Float(b)) => a.is_sign_positive() && b.is_sign_negative(),
+            _ => width(self) < width(other),
+        }
+    }
+
     /// Whether this and `other` are one number, by the identity the band
     /// gives numbers: the natural 3, the integer 3 and the float 3.0 are
     /// one, `-0.0` is 0, and a float is the decimal it prints as, so
@@ -209,6 +235,60 @@ impl Value {
         match (self.number(), other.number()) {
             (Some(a), Some(b)) => a == b,
             _ => self == other,
+        }
+    }
+
+    /// How this number orders against `other` by value, as the band keys
+    /// them: the natural 3, the integer 3 and the float 3.0 are equal, a
+    /// negative integer is less than every natural, `-0.0` is 0, NaN is
+    /// less than every other number and equal to itself, so the order is
+    /// total. `None` unless both are numbers. Two whole numbers, and a
+    /// whole number and a float while the whole number is at most `2^53`
+    /// in size, compare without allocating; beyond that they compare
+    /// through the band's [`Number`], which reads a float as the decimal
+    /// it prints as.
+    pub fn cmp_number(&self, other: &Value) -> Option<Ordering> {
+        /// The largest size a whole number has that every float near it
+        /// tells apart from its neighbours.
+        const EXACT: u128 = 1 << 53;
+        let whole_against_float = |whole: &Value, size: u128, negative: bool, float: f64| {
+            if float.is_nan() {
+                return Some(Ordering::Greater);
+            }
+            if size <= EXACT {
+                let whole = if negative {
+                    -(size as f64)
+                } else {
+                    size as f64
+                };
+                return whole.partial_cmp(&float);
+            }
+            Some(whole.number()?.cmp(&Number::from(float)))
+        };
+        match (self, other) {
+            (Value::UnsignedInt(a), Value::UnsignedInt(b)) => Some(a.cmp(b)),
+            (Value::SignedInt(a), Value::SignedInt(b)) => Some(a.cmp(b)),
+            (Value::UnsignedInt(a), Value::SignedInt(b)) => Some(match u128::try_from(*b) {
+                Ok(b) => a.cmp(&b),
+                Err(_) => Ordering::Greater,
+            }),
+            (Value::SignedInt(_), Value::UnsignedInt(_)) => {
+                other.cmp_number(self).map(Ordering::reverse)
+            }
+            (Value::Float(a), Value::Float(b)) => Some(match (a.is_nan(), b.is_nan()) {
+                (true, true) => Ordering::Equal,
+                (true, false) => Ordering::Less,
+                (false, true) => Ordering::Greater,
+                (false, false) => a.partial_cmp(b)?,
+            }),
+            (Value::UnsignedInt(a), Value::Float(b)) => whole_against_float(self, *a, false, *b),
+            (Value::SignedInt(a), Value::Float(b)) => {
+                whole_against_float(self, a.unsigned_abs(), *a < 0, *b)
+            }
+            (Value::Float(_), Value::UnsignedInt(_) | Value::SignedInt(_)) => {
+                other.cmp_number(self).map(Ordering::reverse)
+            }
+            _ => None,
         }
     }
 
@@ -286,7 +366,7 @@ impl Value {
         match self {
             Value::String(text) => Entity::from_str(text).is_err(),
             Value::SignedInt(integer) => *integer < 0,
-            Value::Symbol(_) | Value::Record(_) => false,
+            Value::Symbol(_) | Value::Record(_) | Value::Composite(_) => false,
             Value::Bytes(_)
             | Value::Entity(_)
             | Value::Boolean(_)
@@ -395,6 +475,20 @@ impl<'de> de::Visitor<'de> for ValueVisitor {
                 }
                 ValueDataType::Record => Value::Record(map.next_value()?),
                 ValueDataType::Symbol => Value::Symbol(map.next_value()?),
+                ValueDataType::Composite
+                | ValueDataType::Map
+                | ValueDataType::CompositeRecord
+                | ValueDataType::List => {
+                    let composite: Composite = map.next_value()?;
+                    let value = Value::Composite(composite);
+                    if !kind.holds(&value) {
+                        return Err(de::Error::custom(format!(
+                            "{value:?} is not a {}",
+                            kind.uri()
+                        )));
+                    }
+                    value
+                }
                 // Any number (`number:`) or one a sized number type holds
                 // (`natural:8` .. `float:64`), read as its bare spelling reads and
                 // held in the view's storage type.
@@ -486,6 +580,10 @@ impl Value {
             Value::Float(_) => ValueDataType::Float,
             Value::Record(_) => ValueDataType::Record,
             Value::Symbol(_) => ValueDataType::Symbol,
+            Value::Composite(composite) => match composite.kind() {
+                CompositeKind::Map => ValueDataType::Map,
+                CompositeKind::List => ValueDataType::List,
+            },
         }
     }
 
@@ -511,7 +609,7 @@ impl Value {
                 dialog_number::encode_f64(*float, &mut key);
             }
             other => {
-                key.push(other.data_type() as u8);
+                key.push(other.data_type().band(NUMBER_BAND) as u8);
                 key.extend_from_slice(&other.to_bytes());
             }
         }
@@ -531,6 +629,7 @@ impl Value {
             Value::Record(value) => value.to_owned(),
             // TODO: Change this to bytes of string representation
             Value::Symbol(value) => value.key_bytes().to_vec(),
+            Value::Composite(composite) => composite.to_bytes().into_owned(),
         }
     }
 
@@ -546,12 +645,25 @@ impl Value {
             Value::Float(number) => format!("float:{}", number),
             Value::Record(record) => format!("record:{}", record.to_base58()),
             Value::Symbol(attribute) => format!("attribute:{}", attribute),
+            Value::Composite(composite) => {
+                format!("composite:{}", composite.to_bytes().to_base58())
+            }
         }
     }
 
     /// Produce a hash reference to this [`Value`]
     pub fn to_reference(&self) -> Blake3Hash {
         make_reference(self.to_bytes())
+    }
+
+    /// The stratum this value belongs to: the relation, among those one
+    /// attribute names, that a claim of it is a claim of. A cardinality-one
+    /// write succeeds only the claims of its own stratum. Numbers of every
+    /// type are one stratum, as the band keys them; every other type is a
+    /// stratum of its own, so a listed text, a prefixed text and a text are
+    /// one (they are all text).
+    pub fn stratum(&self) -> ValueDataType {
+        self.data_type().band(NUMBER_BAND)
     }
 
     /// What an election compares two values by when nothing else
@@ -579,6 +691,7 @@ impl Hash for Value {
             Value::SignedInt(i) => i.hash(state),
             Value::Record(r) => r.hash(state),
             Value::Symbol(s) => s.hash(state),
+            Value::Composite(c) => c.hash(state),
         }
     }
 }
@@ -595,6 +708,7 @@ impl PartialEq for Value {
             (Value::Float(a), Value::Float(b)) => a.to_le_bytes() == b.to_le_bytes(),
             (Value::Record(a), Value::Record(b)) => a == b,
             (Value::Symbol(a), Value::Symbol(b)) => a == b,
+            (Value::Composite(a), Value::Composite(b)) => a == b,
             _ => false,
         }
     }
@@ -660,6 +774,9 @@ impl FromStr for Value {
             }
             "record" => Value::Record(value.from_base58().map_err(to_dialog_error_debug)?),
             "attribute" => Value::Symbol(Relation::from_str(value)?),
+            "composite" => Value::Composite(Composite::from_bytes(
+                &value.from_base58().map_err(to_dialog_error_debug)?,
+            )?),
             _ => {
                 return Err(DialogCorpusError::InvalidValue(
                     "Value part of serialized string is empty".into(),
@@ -747,6 +864,21 @@ impl TryFrom<(ValueDataType, Vec<u8>)> for Value {
             // spilled-value read-back path: a record above the inline
             // threshold must round-trip, not panic.
             ValueDataType::Record => Value::Record(value),
+            // A composite's bytes are its canonical encoding, checked as they
+            // are read: the spilled-value read-back path among others.
+            ValueDataType::Composite
+            | ValueDataType::Map
+            | ValueDataType::CompositeRecord
+            | ValueDataType::List => {
+                let value = Value::Composite(Composite::from_bytes(&value)?);
+                if !value_data_type.holds(&value) {
+                    return Err(DialogCorpusError::InvalidValue(format!(
+                        "{value:?} is not a {}",
+                        value_data_type.uri()
+                    )));
+                }
+                value
+            }
             ValueDataType::Symbol => match String::from_utf8(value) {
                 Ok(value) => Value::Symbol(Relation::try_from(
                     value.split('\u{0000}').take(1).collect::<String>(),
@@ -1028,6 +1160,26 @@ impl TryFrom<Value> for f32 {
     }
 }
 
+impl TryFrom<Value> for Composite {
+    type Error = TypeError;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        match value {
+            Value::Composite(composite) => Ok(composite),
+            _ => Err(TypeError::TypeMismatch(
+                ValueDataType::Composite,
+                value.data_type(),
+            )),
+        }
+    }
+}
+
+impl From<Composite> for Value {
+    fn from(value: Composite) -> Self {
+        Value::Composite(value)
+    }
+}
+
 impl TryFrom<Value> for Vec<u8> {
     type Error = TypeError;
 
@@ -1147,12 +1299,6 @@ impl From<Relation> for Value {
 impl From<usize> for Value {
     fn from(value: usize) -> Self {
         Value::UnsignedInt(value as u128)
-    }
-}
-
-impl From<Cause> for Value {
-    fn from(value: Cause) -> Self {
-        Value::Bytes(value.to_vec())
     }
 }
 
@@ -1327,7 +1473,8 @@ pub use dialog_search_tree::NUMBER_BAND;
 /// as a [`Value`].
 ///
 /// A type is named by an entity: `text:`, `integer:`, `natural:`,
-/// `float:`, `boolean:`, `bytes:`, `entity:`, `symbol:` and `record:`.
+/// `float:`, `boolean:`, `bytes:`, `entity:`, `symbol:`, `record:` and
+/// `composite:`.
 /// That is how it is written wherever it is serialized and what an
 /// attribute's identity hashes. The names the release before type
 /// entities wrote (`Text`, `SignedInteger`, ...) are still read, so
@@ -1391,11 +1538,42 @@ pub enum ValueDataType {
     F32 = 20,
     /// A number read as the nearest double-precision float: `float:64`.
     F64 = 21,
+    /// Any composite, a map or a list: `composite:` (see [`Composite`]).
+    /// The band every composite is keyed under, as every number is keyed
+    /// under [`Number`](Self::Number).
+    Composite = 22,
+    /// A map, a record or any other: `composite:map`. Types a slot, never
+    /// a key.
+    Map = 23,
+    /// A record, the sub-band of the map whose every key is an attribute:
+    /// `composite:record`. Types a slot, never a key.
+    CompositeRecord = 24,
+    /// A list: `composite:list`. Types a slot, never a key.
+    List = 25,
 }
 
+/// No variant takes [`ValueDataType::ATOM_REFERENCE`]'s byte.
+const _: () = {
+    let mut at = 0;
+    while at < ValueDataType::ALL.len() {
+        assert!(ValueDataType::ALL[at] as u8 != ValueDataType::ATOM_REFERENCE);
+        at += 1;
+    }
+};
+
 impl ValueDataType {
+    /// The byte a slot in a [`Composite`]'s body starts with when it refers
+    /// to a scalar in the composite's table of atoms, by its place there.
+    ///
+    /// It is reserved beside the type bytes so that no type ever takes it: a
+    /// body slot is either this or [`Composite`](Self::Composite), and a
+    /// reader tells them apart by the byte alone. It is not a type: no value
+    /// is of it, no fact holds it, and a key whose value starts with it does
+    /// not parse.
+    pub const ATOM_REFERENCE: u8 = 26;
+
     /// Every type, in discriminant order.
-    pub const ALL: [ValueDataType; 22] = [
+    pub const ALL: [ValueDataType; 26] = [
         ValueDataType::Bytes,
         ValueDataType::Entity,
         ValueDataType::Boolean,
@@ -1418,6 +1596,10 @@ impl ValueDataType {
         ValueDataType::I128,
         ValueDataType::F32,
         ValueDataType::F64,
+        ValueDataType::Composite,
+        ValueDataType::Map,
+        ValueDataType::CompositeRecord,
+        ValueDataType::List,
     ];
 
     /// The entity that names this type, such as `text:`.
@@ -1445,6 +1627,10 @@ impl ValueDataType {
             ValueDataType::I128 => "integer:128",
             ValueDataType::F32 => "float:32",
             ValueDataType::F64 => "float:64",
+            ValueDataType::Composite => "composite:",
+            ValueDataType::Map => "composite:map",
+            ValueDataType::CompositeRecord => "composite:record",
+            ValueDataType::List => "composite:list",
         }
     }
 
@@ -1474,6 +1660,10 @@ impl ValueDataType {
             ValueDataType::I128 => "integer:128",
             ValueDataType::F32 => "float:32",
             ValueDataType::F64 => "float:64",
+            ValueDataType::Composite => "composite:",
+            ValueDataType::Map => "composite:map",
+            ValueDataType::CompositeRecord => "composite:record",
+            ValueDataType::List => "composite:list",
         }
     }
 
@@ -1525,6 +1715,8 @@ impl ValueDataType {
             | ValueDataType::I64
             | ValueDataType::I128 => ValueDataType::SignedInt,
             ValueDataType::F32 | ValueDataType::F64 => ValueDataType::Float,
+            // A record is held as the map it is.
+            ValueDataType::CompositeRecord => ValueDataType::Map,
             other => other,
         }
     }
@@ -1562,7 +1754,33 @@ impl ValueDataType {
 
     /// Whether this is a sized number type (`natural:8` through `float:64`).
     pub fn is_view(self) -> bool {
-        self.storage() != self
+        matches!(
+            self,
+            ValueDataType::U8
+                | ValueDataType::U16
+                | ValueDataType::U32
+                | ValueDataType::U64
+                | ValueDataType::U128
+                | ValueDataType::I8
+                | ValueDataType::I16
+                | ValueDataType::I32
+                | ValueDataType::I64
+                | ValueDataType::I128
+                | ValueDataType::F32
+                | ValueDataType::F64
+        )
+    }
+
+    /// Whether this is one of the composite types: `composite:` and the
+    /// map, the record and the list in its band.
+    pub fn is_composite(self) -> bool {
+        matches!(
+            self,
+            ValueDataType::Composite
+                | ValueDataType::Map
+                | ValueDataType::CompositeRecord
+                | ValueDataType::List
+        )
     }
 
     /// Whether a value of this type holds `value` exactly: one of its own
@@ -1576,18 +1794,38 @@ impl ValueDataType {
         if matches!(value, Value::Float(float) if float.is_nan()) {
             return false;
         }
-        let actual = value.data_type();
         if self == ValueDataType::Number {
-            return actual.is_number();
+            return value.data_type().is_number();
         }
         if self.is_number() {
-            return actual.is_number()
+            return value.data_type().is_number()
                 && value
                     .clone()
                     .viewed_as(self)
                     .is_some_and(|viewed| viewed.same_number(value));
         }
-        actual == self
+        // The composite types last and out of line, so the scalar types'
+        // check is the one main makes.
+        if self.is_composite() {
+            return self.holds_composite(value);
+        }
+        value.data_type() == self
+    }
+
+    /// [`holds`](Self::holds) for the composite types: any composite for
+    /// `composite:`, and the kind each other one names.
+    #[cold]
+    #[inline(never)]
+    fn holds_composite(self, value: &Value) -> bool {
+        let Value::Composite(composite) = value else {
+            return false;
+        };
+        match self {
+            ValueDataType::Map => composite.is_map(),
+            ValueDataType::CompositeRecord => composite.is_record(),
+            ValueDataType::List => composite.is_list(),
+            _ => true,
+        }
     }
 
     /// Whether this is one of the number types.
@@ -1612,6 +1850,9 @@ impl ValueDataType {
             {
                 ValueDataType::Number
             }
+            // Every composite is keyed in the composite's band (a record's
+            // storage is the map's).
+            ValueDataType::Map | ValueDataType::List => ValueDataType::Composite,
             other => other,
         }
     }
@@ -1621,10 +1862,10 @@ impl ValueDataType {
         ValueDataType::Bytes
     }
 
-    /// The largest [`ValueDataType`] an index key carries. `number:` and the
-    /// sized number types type slots, never keys.
+    /// The largest [`ValueDataType`] an index key carries. The sized
+    /// number types type slots, never keys.
     pub fn max() -> Self {
-        ValueDataType::Number
+        ValueDataType::Composite
     }
 
     /// Check if the given value is of this type.
@@ -1659,6 +1900,10 @@ impl Display for ValueDataType {
             ValueDataType::Record => write!(f, "Record"),
             ValueDataType::Symbol => write!(f, "Symbol"),
             ValueDataType::Number => write!(f, "Number"),
+            ValueDataType::Composite => write!(f, "Composite"),
+            ValueDataType::Map => write!(f, "Map"),
+            ValueDataType::CompositeRecord => write!(f, "CompositeRecord"),
+            ValueDataType::List => write!(f, "List"),
             view => write!(f, "{}", view.uri()),
         }
     }
@@ -1683,6 +1928,10 @@ impl From<&u8> for ValueDataType {
             7 => ValueDataType::Record,
             8 => ValueDataType::Symbol,
             9 => ValueDataType::Number,
+            22 => ValueDataType::Composite,
+            23 => ValueDataType::Map,
+            24 => ValueDataType::CompositeRecord,
+            25 => ValueDataType::List,
             // A lossy fallback for infallible callers; the key-parse path
             // rejects unknown discriminants before reaching this (see
             // `varkey::value_payload_len`), so no persisted-byte path relies
@@ -1713,6 +1962,238 @@ impl From<bool> for ValueDataType {
 impl From<ValueDataType> for PhantomData<ValueDataType> {
     fn from(_value: ValueDataType) -> Self {
         PhantomData
+    }
+}
+
+#[cfg(test)]
+mod cmp_number_tests {
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    use super::*;
+    use std::cmp::Ordering;
+
+    fn cmp(a: &Value, b: &Value) -> Ordering {
+        let forward = a.cmp_number(b).expect("two numbers compare");
+        let backward = b.cmp_number(a).expect("two numbers compare");
+        assert_eq!(forward, backward.reverse(), "{a:?} against {b:?}");
+        forward
+    }
+
+    /// Integers either side of `2^53` against the floats around them: a
+    /// float there is a whole number, and the integers it cannot hold
+    /// order by their value against it.
+    #[dialog_common::test]
+    fn it_orders_whole_numbers_around_two_to_the_fifty_three_against_floats() {
+        let exact: u128 = 1 << 53;
+        let float = exact as f64;
+        assert_eq!(
+            cmp(&Value::UnsignedInt(exact), &Value::Float(float)),
+            Ordering::Equal
+        );
+        assert_eq!(
+            cmp(&Value::UnsignedInt(exact - 1), &Value::Float(float)),
+            Ordering::Less
+        );
+        assert_eq!(
+            cmp(&Value::UnsignedInt(exact + 1), &Value::Float(float)),
+            Ordering::Greater
+        );
+        assert_eq!(
+            cmp(&Value::UnsignedInt(exact + 2), &Value::Float(float + 2.0)),
+            Ordering::Equal
+        );
+        assert_eq!(
+            cmp(&Value::UnsignedInt(exact + 1), &Value::Float(float + 2.0)),
+            Ordering::Less
+        );
+        let negative = -(exact as i128);
+        assert_eq!(
+            cmp(&Value::SignedInt(negative), &Value::Float(-float)),
+            Ordering::Equal
+        );
+        assert_eq!(
+            cmp(&Value::SignedInt(negative - 1), &Value::Float(-float)),
+            Ordering::Less
+        );
+        assert_eq!(
+            cmp(&Value::SignedInt(negative + 1), &Value::Float(-float)),
+            Ordering::Greater
+        );
+    }
+
+    /// `u64::MAX` and `i64::MIN` against the floats nearest them. Past
+    /// `2^53` a float is the decimal it prints as, as the band keys it:
+    /// `2^64` is 18446744073709552000, greater than `u64::MAX`, and
+    /// `-2^63` is -9223372036854776000, less than `i64::MIN`, so the
+    /// order is the order their keys sort in.
+    #[dialog_common::test]
+    fn it_orders_the_widest_machine_integers_against_floats() {
+        let two_to_the_64 = 18_446_744_073_709_551_616.0;
+        let minus_two_to_the_63 = -9_223_372_036_854_775_808.0;
+        assert_eq!(
+            cmp(
+                &Value::UnsignedInt(u64::MAX as u128),
+                &Value::Float(two_to_the_64)
+            ),
+            Ordering::Less
+        );
+        assert_eq!(
+            cmp(
+                &Value::UnsignedInt(18_446_744_073_709_552_000),
+                &Value::Float(two_to_the_64)
+            ),
+            Ordering::Equal
+        );
+        assert_eq!(
+            cmp(
+                &Value::SignedInt(i64::MIN as i128),
+                &Value::Float(minus_two_to_the_63)
+            ),
+            Ordering::Greater
+        );
+        assert_eq!(
+            cmp(
+                &Value::SignedInt(-9_223_372_036_854_776_000),
+                &Value::Float(minus_two_to_the_63)
+            ),
+            Ordering::Equal
+        );
+    }
+
+    /// Zero is `-0.0` and `0.0`; NaN is less than every number and
+    /// equal to itself; the infinities bound every number.
+    #[dialog_common::test]
+    fn it_orders_zero_nan_and_the_infinities() {
+        assert_eq!(
+            cmp(&Value::UnsignedInt(0), &Value::Float(-0.0)),
+            Ordering::Equal
+        );
+        assert_eq!(
+            cmp(&Value::SignedInt(0), &Value::Float(0.0)),
+            Ordering::Equal
+        );
+        assert_eq!(
+            cmp(&Value::Float(-0.0), &Value::Float(0.0)),
+            Ordering::Equal
+        );
+        let nan = Value::Float(f64::NAN);
+        assert_eq!(cmp(&nan, &nan), Ordering::Equal);
+        for number in [
+            Value::UnsignedInt(0),
+            Value::UnsignedInt(u128::MAX),
+            Value::SignedInt(i128::MIN),
+            Value::Float(f64::NEG_INFINITY),
+            Value::Float(f64::INFINITY),
+        ] {
+            assert_eq!(cmp(&nan, &number), Ordering::Less, "NaN against {number:?}");
+        }
+        let infinity = Value::Float(f64::INFINITY);
+        let negative_infinity = Value::Float(f64::NEG_INFINITY);
+        for number in [
+            Value::UnsignedInt(u128::MAX),
+            Value::SignedInt(i128::MIN),
+            Value::SignedInt(i128::MAX),
+            Value::Float(f64::MAX),
+        ] {
+            assert_eq!(cmp(&infinity, &number), Ordering::Greater, "{number:?}");
+            assert_eq!(
+                cmp(&negative_infinity, &number),
+                Ordering::Less,
+                "{number:?}"
+            );
+        }
+    }
+
+    /// Equal numbers of different types compare equal, and a list of
+    /// numbers of every type sorts into one total order.
+    #[dialog_common::test]
+    fn it_orders_numbers_of_every_type_as_one() {
+        assert_eq!(
+            cmp(&Value::UnsignedInt(3), &Value::SignedInt(3)),
+            Ordering::Equal
+        );
+        assert_eq!(
+            cmp(&Value::UnsignedInt(3), &Value::Float(3.0)),
+            Ordering::Equal
+        );
+        assert_eq!(
+            cmp(&Value::SignedInt(-3), &Value::Float(-3.0)),
+            Ordering::Equal
+        );
+        assert_eq!(
+            cmp(&Value::UnsignedInt(3), &Value::SignedInt(-5)),
+            Ordering::Greater
+        );
+        assert_eq!(
+            cmp(&Value::UnsignedInt(10), &Value::Float(2.5)),
+            Ordering::Greater
+        );
+        let ordered = [
+            Value::Float(f64::NAN),
+            Value::Float(f64::NEG_INFINITY),
+            Value::SignedInt(i128::MIN),
+            Value::SignedInt(-5),
+            Value::Float(-0.5),
+            Value::UnsignedInt(0),
+            Value::Float(2.5),
+            Value::SignedInt(3),
+            Value::UnsignedInt(10),
+            Value::UnsignedInt(u128::MAX),
+            Value::Float(f64::INFINITY),
+        ];
+        for (i, a) in ordered.iter().enumerate() {
+            for (j, b) in ordered.iter().enumerate() {
+                assert_eq!(cmp(a, b), i.cmp(&j), "{a:?} against {b:?}");
+            }
+        }
+    }
+
+    /// The order is the order the band's keys sort in, for numbers of
+    /// every type across the range where a float stops holding every
+    /// whole number, so a pick and a range scan order numbers alike.
+    #[dialog_common::test]
+    fn it_orders_numbers_as_their_band_keys_sort() {
+        use crate::{NUMBER_BAND, encode_key_value_owned};
+        let mut numbers = vec![
+            Value::Float(f64::NAN),
+            Value::Float(f64::NEG_INFINITY),
+            Value::Float(f64::INFINITY),
+            Value::Float(-0.0),
+            Value::Float(0.5),
+            Value::Float(-2.5),
+            Value::UnsignedInt(u128::MAX),
+            Value::SignedInt(i128::MIN),
+        ];
+        for exponent in [52u32, 53, 54, 62, 63, 64, 100] {
+            let power = 1u128 << exponent;
+            for whole in [power - 1, power, power + 1] {
+                numbers.push(Value::UnsignedInt(whole));
+                numbers.push(Value::SignedInt(-(whole as i128)));
+            }
+            numbers.push(Value::Float(power as f64));
+            numbers.push(Value::Float(-(power as f64)));
+        }
+        for a in &numbers {
+            for b in &numbers {
+                let keys = encode_key_value_owned(a, NUMBER_BAND)
+                    .cmp(&encode_key_value_owned(b, NUMBER_BAND));
+                assert_eq!(cmp(a, b), keys, "{a:?} against {b:?}");
+            }
+        }
+    }
+
+    /// Only two numbers compare.
+    #[dialog_common::test]
+    fn it_compares_nothing_that_is_not_a_number() {
+        assert_eq!(
+            Value::UnsignedInt(3).cmp_number(&Value::String("3".into())),
+            None
+        );
+        assert_eq!(
+            Value::Boolean(true).cmp_number(&Value::UnsignedInt(1)),
+            None
+        );
     }
 }
 
@@ -1769,6 +2250,33 @@ mod deserialize_tests {
                 matches!(value, Value::Entity(_)),
                 "{uri:?} should decode as an Entity, got {value:?}",
             );
+        }
+    }
+
+    /// Untagged JSON text in a label's shape decodes as that label
+    /// entity, its case kept: `"Note:"` is the label `Note`, where the
+    /// release before decoded it as the URI `note:`, lowercased. Text that
+    /// is no label and no URI is still text. This pins the behaviour;
+    /// it is not chosen here.
+    #[dialog_common::test]
+    fn it_deserializes_label_shaped_text_as_a_label_entity() {
+        for (text, label) in [
+            ("Note:", "Note"),
+            ("done:", "done"),
+            ("on/click:", "on/click"),
+        ] {
+            let json = serde_json::to_string(text).expect("serialize");
+            let value: Value = serde_json::from_str(&json).expect("deserialize");
+            let Value::Entity(entity) = &value else {
+                panic!("{text:?} should decode as a label entity, got {value:?}");
+            };
+            assert_eq!(entity.as_str(), text, "{text:?}: case kept");
+            assert_eq!(entity.as_label(), Some(label), "{text:?}");
+        }
+        for text in ["1st:", "a b:", "Note"] {
+            let json = serde_json::to_string(text).expect("serialize");
+            let value: Value = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(value, Value::String(text.to_string()), "{text:?}");
         }
     }
 }
@@ -2154,6 +2662,47 @@ mod view_tests {
         }
         for (a, b) in [(U8, I8), (I8, U16), (U32, F32), (U64, F64), (F64, U64)] {
             assert!(!a.nests_in(b), "{a} not in {b}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    #![allow(unexpected_cfgs)]
+
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    use std::borrow::Cow;
+    use std::mem::{align_of, size_of};
+
+    use super::*;
+    use crate::ValueView;
+
+    /// A tag beside the largest scalar payload, the size `Value` and
+    /// `ValueView` had before composites: 32 bytes on a 64-bit target.
+    fn scalar_size(payload: usize) -> usize {
+        (payload.max(size_of::<u128>()) + 1).next_multiple_of(align_of::<u128>())
+    }
+
+    /// A composite costs no value that is not one: `Value`, `ValueView`
+    /// and an absent `Value` stay the size their scalars give them (32
+    /// bytes on a 64-bit target), and a `Composite` is no larger than the
+    /// `Vec` a `Value::Bytes` holds. Every row a scan, a commit or a query
+    /// moves holds these, so a larger composite would cost every one.
+    #[dialog_common::test]
+    fn it_keeps_values_the_size_their_scalars_give_them() {
+        assert!(size_of::<Composite>() <= size_of::<Vec<u8>>());
+        assert_eq!(size_of::<Value>(), scalar_size(size_of::<Vec<u8>>()));
+        assert_eq!(size_of::<Option<Value>>(), size_of::<Value>());
+        assert_eq!(
+            size_of::<ValueView<'static>>(),
+            scalar_size(size_of::<Cow<'static, [u8]>>())
+        );
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert_eq!(size_of::<Value>(), 32);
+            assert_eq!(size_of::<ValueView<'static>>(), 32);
         }
     }
 }

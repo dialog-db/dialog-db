@@ -50,6 +50,45 @@ pub async fn test_repo<S: PeerSpace, M: Mode>(
         .expect("test_repo: failed to open repository")
 }
 
+/// A session on a fresh peer kept on the filesystem under `root`, and the
+/// peer it is a session of: the native provider a peer stores its
+/// repositories with on a machine of its own.
+///
+/// Native only: the filesystem provider is the native one. In the browser
+/// a peer is kept in IndexedDB and OPFS.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub async fn filesystem_session_with_peer(
+    root: &Path,
+) -> anyhow::Result<(Peer<NativeSpace, Session>, Peer<NativeSpace>)> {
+    use dialog_capability::Subject;
+    use dialog_effects::storage::{Directory, Location};
+    use dialog_peer::helpers::{onboard, test_grant, test_state, test_system, unique_name};
+    use dialog_storage::provider::storage::CredentialStore;
+    use dialog_varsig::Principal as _;
+
+    let base = Directory::At(root.to_string_lossy().into_owned());
+    let name = unique_name("peer");
+    let storage = Storage::<NativeSpace>::default().owned_by(test_system().await.did());
+    let credential = dialog_peer::OpenCredential::open(name.clone())
+        .at(base.clone())
+        .perform(&CredentialStore::<NativeSpace>::default())
+        .await?;
+    let peer = Peer::new(credential.clone())
+        .at(Location::new(base.clone(), name))
+        .with(storage)
+        .space(test_state(&credential.did()))
+        .grant(test_grant().await)
+        .base(base)
+        .await?;
+    onboard(&peer).await?;
+    let session = peer
+        .session(b"test")
+        .space(peer.state())
+        .allow(Subject::any())
+        .await?;
+    Ok((session, peer))
+}
+
 /// The space a flaky test peer runs over: volatile, with a memory
 /// provider that loses the publishes a test plans.
 #[cfg(test)]
@@ -98,6 +137,8 @@ use dialog_effects::blob::Read as BlobRead;
 use dialog_peer::{Mode, Peer, PeerSpace, Session};
 #[cfg(test)]
 use dialog_storage::Flaky;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+use dialog_storage::provider::storage::NativeSpace;
 #[cfg(test)]
 use dialog_storage::provider::storage::Storage;
 #[cfg(test)]
@@ -108,6 +149,8 @@ use dialog_storage::provider::{Space, Volatile};
 use dialog_varsig::Did;
 #[cfg(test)]
 use std::iter::once;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+use std::path::Path;
 
 /// Make the peer reached at `address` a contact named `name`, and connect
 /// to its replica of the repository `subject`: what tests once did by
@@ -223,9 +266,8 @@ where
                         the: "device/link".parse().expect("valid attribute"),
                         of: format!("device:{round}-{i}").parse().expect("valid entity"),
                         is: Value::String(format!("device-{round}-{i}").repeat(24)),
-                        cause: None,
                     },
-                    dialog_corpus::Pick::All,
+                    dialog_corpus::Cardinality::Many,
                 )
             })
             .collect();
@@ -348,7 +390,7 @@ fn load_block<P: CountedLoads>(env: &Counting<P>, load: ArchiveLoad) -> Loaded<'
 // `Get`, `Hydrate` or `Import` it is. A node the env holds is at hand,
 // uncounted: no block is read for it.
 fn read_node<P: CountedLoads>(env: &Counting<P>, read: nodes::Read<CorpusNode>) -> NodeRead<'_> {
-    let Some(cache) = CorpusCache::of(env, read.catalog.subject()) else {
+    let Some(cache) = CorpusCache::of(env, read.subject.did()) else {
         return read.through_loader(|load| crate::load_or_hydrate(env, load), None);
     };
     if let Some(node) = cache.get_cached(&read.name) {
@@ -364,7 +406,7 @@ fn preload_node<P: CountedLoads>(
     env: &Counting<P>,
     preload: nodes::Preload<CorpusNode>,
 ) -> Resume<'_, ()> {
-    if CorpusCache::of(env, preload.catalog.subject()).is_none() {
+    if CorpusCache::of(env, preload.subject.did()).is_none() {
         return Resume::now(());
     }
     match read_node(env, preload.read()).into_now() {
@@ -880,6 +922,46 @@ pub(crate) async fn prune_unreachable<Env: RegistryEnv>(
     Ok(())
 }
 
+/// Land `changes` on `branch` as facts that arrive from elsewhere, a
+/// replica on another release or another implementation: through the
+/// machinery's commit, which neither refuses a rule body that does not
+/// compile here, nor induces, nor settles successions, as a pull lands
+/// what another replica wrote. What a test of foreign or older data
+/// writes with; a transaction refuses a rule body that is no rule here.
+#[cfg(test)]
+pub(crate) async fn arrive<Env>(
+    branch: &Branch,
+    env: &Env,
+    changes: dialog_corpus::Changes,
+) -> Result<crate::Revision, crate::CommitError>
+where
+    Env: Provider<BlobImport>
+        + Provider<BlobRead>
+        + Provider<Get>
+        + Provider<Put>
+        + Provider<Import>
+        + Provider<nodes::Write<CorpusNode>>
+        + ConditionalSync
+        + Provider<Resolve>
+        + Provider<Publish>
+        + Provider<Identify>
+        + Provider<Attest>
+        + Provider<ArchiveLoad>
+        + Provider<nodes::Read<CorpusNode>>
+        + Provider<nodes::Preload<CorpusNode>>
+        + Provider<BlobLoad>
+        + Provider<Fork<crate::RemoteSite, Resolve>>
+        + dialog_common::Holds
+        + ConditionalSync
+        + 'static,
+{
+    use futures_util::stream::iter;
+    branch
+        .commit(iter(changes.into_instructions()))
+        .perform(env)
+        .await
+}
+
 #[cfg(test)]
 mod prune_tests {
     #[cfg(target_arch = "wasm32")]
@@ -887,7 +969,7 @@ mod prune_tests {
 
     use anyhow::Result;
     use dialog_capability::Subject;
-    use dialog_corpus::{DialogCorpusError, Exporter, Fact, Instruction, Pick, Value};
+    use dialog_corpus::{Cardinality, DialogCorpusError, Exporter, Fact, Instruction, Value};
     use dialog_effects::archive::prelude::DEFAULT_CATALOG;
     use dialog_peer::helpers::{test_session_with_peer, unique_name};
     use futures_util::stream;
@@ -924,9 +1006,8 @@ mod prune_tests {
                 the: "prune/field".parse().expect("a relation"),
                 of: format!("user:{entity}").parse().expect("an entity"),
                 is: Value::String("x".into()),
-                cause: None,
             },
-            Pick::All,
+            Cardinality::Many,
         )
     }
 

@@ -327,9 +327,8 @@ mod tests {
                 the: "user/name".parse()?,
                 of: "user:1".parse()?,
                 is: Value::String("Alice".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -350,12 +349,11 @@ mod tests {
             the: "user/name".parse()?,
             of: "user:123".parse()?,
             is: Value::String("Alice".to_string()),
-            cause: None,
         };
         let _hash = branch
             .commit(stream::iter(vec![Instruction::Assert(
                 fact,
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )]))
             .perform(&operator)
             .await?;
@@ -467,27 +465,24 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:1".parse()?,
                     is: Value::String("Alice".into()),
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             ),
             Instruction::Assert(
                 Fact {
                     the: "user/email".parse()?,
                     of: "user:1".parse()?,
                     is: Value::String("alice@example.com".into()),
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             ),
             Instruction::Assert(
                 Fact {
                     the: "user/name".parse()?,
                     of: "user:2".parse()?,
                     is: Value::String("Bob".into()),
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             ),
         ];
 
@@ -534,27 +529,24 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:alice".parse()?,
                     is: Value::String("Alice".into()),
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             ),
             Instruction::Assert(
                 Fact {
                     the: "user/name".parse()?,
                     of: "user:bob".parse()?,
                     is: Value::String("Bob".into()),
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             ),
             Instruction::Assert(
                 Fact {
                     the: "user/email".parse()?,
                     of: "user:alice".parse()?,
                     is: Value::String("alice@example.com".into()),
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             ),
         ];
 
@@ -613,13 +605,12 @@ mod tests {
             the: "user/name".parse()?,
             of: "user:1".parse()?,
             is: Value::String("Alice".into()),
-            cause: None,
         };
 
         branch
             .commit(stream::iter(vec![Instruction::Assert(
                 fact.clone(),
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )]))
             .perform(&operator)
             .await?;
@@ -958,7 +949,7 @@ mod tests {
             // (entity, attribute) inside a single transaction must keep
             // both — cardinality-many accumulates, it does not collapse.
             #[derive(dialog_query::Attribute, Clone, PartialEq, Eq, PartialOrd, Ord)]
-            #[pick(all)]
+            #[cardinality(many)]
             #[domain("app.meta")]
             pub struct Tag(pub String);
 
@@ -2159,8 +2150,7 @@ mod tests {
             //
             // For each scan mode we commit the same facts to a real
             // branch and hold them in an overlay, then compare the
-            // ordered `sort_key` sequence. `Cause` differs (real commit
-            // vs `None`) so we don't compare full facts.
+            // ordered `sort_key` sequence.
             use dialog_corpus::selector::Constrained;
             use dialog_corpus::{
                 Changes, DialogCorpusError, FactStream, Selector, SortKey, Update as _, Value,
@@ -2235,7 +2225,12 @@ mod tests {
             // both the branch commit and the overlay from clones.
             let mut changes = Changes::new();
             for (e, a, v) in &facts {
-                changes.associate(a.clone(), e.clone(), v.clone(), dialog_corpus::Pick::All);
+                changes.associate(
+                    a.clone(),
+                    e.clone(),
+                    v.clone(),
+                    dialog_corpus::Cardinality::Many,
+                );
             }
 
             // Commit a clone to the branch (Changes itself is a Statement now).

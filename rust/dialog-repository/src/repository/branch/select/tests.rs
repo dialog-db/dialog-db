@@ -43,13 +43,12 @@ use crate::{Branch, HeldCaches, RemoteSite, Repository, Revision};
 /// The session every test commits and reads through.
 type Operator = Peer<VolatileSpace, Session>;
 
-/// A fact with no cause, as an application writes it.
+/// A fact, as an application writes it.
 fn fact(the: &str, of: Entity, is: Value) -> Result<Fact> {
     Ok(Fact {
         the: the.parse()?,
         of,
         is,
-        cause: None,
     })
 }
 
@@ -75,7 +74,7 @@ async fn assert_all(
         branch,
         facts
             .into_iter()
-            .map(|fact| Instruction::Assert(fact, dialog_corpus::Pick::All))
+            .map(|fact| Instruction::Assert(fact, dialog_corpus::Cardinality::Many))
             .collect(),
         operator,
     )
@@ -286,7 +285,7 @@ async fn it_leaves_no_key_when_assert_and_retract_a_novel_fact_in_one_batch() ->
     commit(
         &branch,
         vec![
-            Instruction::Assert(transient.clone(), dialog_corpus::Pick::All),
+            Instruction::Assert(transient.clone(), dialog_corpus::Cardinality::Many),
             Instruction::Retract(transient.clone()),
         ],
         &operator,
@@ -340,6 +339,80 @@ async fn it_selects_by_attribute_prefix() -> Result<()> {
             .iter()
             .all(|fact| String::from(&fact.the).starts_with("person/")),
         "every selected fact carries the prefix"
+    );
+    Ok(())
+}
+
+/// An attribute range under one entity ranges over the EAV index: the
+/// attribute follows the entity in the key, so the range holds the
+/// entity's facts between the bounds. This is the read of a window of a
+/// keyed collection, whose entries are keyed by the name half of their
+/// attribute.
+#[dialog_common::test]
+async fn it_selects_by_attribute_range() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let general = Entity::new()?;
+    let random = Entity::new()?;
+
+    let entry = |number: usize| format!("chat.channel.log/n{number:03}");
+    let mut facts = vec![fact(
+        "chat.channel/name",
+        general.clone(),
+        Value::String("general".into()),
+    )?];
+    for number in 0..200 {
+        facts.push(fact(
+            &entry(number),
+            general.clone(),
+            Value::String(format!("general {number}")),
+        )?);
+        facts.push(fact(
+            &entry(number),
+            random.clone(),
+            Value::String(format!("random {number}")),
+        )?);
+    }
+    assert_all(&branch, facts, &operator).await?;
+
+    let window = select(
+        &branch,
+        Selector::new()
+            .of(general.clone())
+            .the_at_least(entry(150))
+            .the_less_than(entry(160)),
+        &operator,
+    )
+    .await?;
+    let expected: Vec<String> = (150..160)
+        .map(|number| format!("general {number}"))
+        .collect();
+    assert_eq!(
+        window
+            .iter()
+            .map(|row| match &row.is {
+                Value::String(text) => text.clone(),
+                other => panic!("unexpected value {other:?}"),
+            })
+            .collect::<Vec<_>>(),
+        expected,
+        "the entries of one entity between the bounds, in key order"
+    );
+
+    // With no entity the range is of the AEV index, and holds the
+    // entries of every entity under the attributes in the range.
+    let both = select(
+        &branch,
+        Selector::new()
+            .the_greater_than(entry(197))
+            .the_at_most(entry(199)),
+        &operator,
+    )
+    .await?;
+    assert_eq!(
+        strings(&both),
+        vec!["general 198", "general 199", "random 198", "random 199"]
     );
     Ok(())
 }
@@ -523,6 +596,59 @@ async fn it_selects_by_entity_prefix() -> Result<()> {
     Ok(())
 }
 
+/// Labels and URIs share one entity range, ordered by their bytes, so an
+/// entity-prefix selector ranges over both as it ranged over URIs: `on`
+/// takes the labels `on/click:` and `on/key:`, the URI `on:x` and the
+/// label `once:`; `on/` takes the two `on/` labels alone; `done` takes
+/// `done:` and not `Done:`, whose case is kept.
+#[dialog_common::test]
+async fn it_selects_labels_and_uris_by_entity_prefix() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let names = [
+        "on/click:",
+        "on/key:",
+        "on:x",
+        "once:",
+        "done:",
+        "Done:",
+        "off:",
+    ];
+    let mut facts = Vec::new();
+    for name in names {
+        facts.push(fact(
+            "person/name",
+            name.parse()?,
+            Value::String(name.to_string()),
+        )?);
+    }
+    assert_all(&branch, facts, &operator).await?;
+
+    let selected = |prefix: &'static str| {
+        let branch = branch.clone();
+        let operator = &operator;
+        async move {
+            let facts = select(&branch, Selector::new().of_starting_with(prefix), operator).await?;
+            Ok::<_, anyhow::Error>(
+                facts
+                    .iter()
+                    .map(|fact| fact.of.as_str().to_string())
+                    .collect::<Vec<_>>(),
+            )
+        }
+    };
+    assert_eq!(
+        selected("on").await?,
+        vec!["on/click:", "on/key:", "on:x", "once:"],
+        "a scheme-short prefix takes labels and URIs, in byte order"
+    );
+    assert_eq!(selected("on/").await?, vec!["on/click:", "on/key:"]);
+    assert_eq!(selected("done").await?, vec!["done:"]);
+    assert_eq!(selected("Done").await?, vec!["Done:"]);
+    Ok(())
+}
+
 /// A value-prefix selector ranges over the VAE index. A string value's
 /// bytes are stored inline and order-preservingly in the key, so a prefix
 /// scan brackets the value dimension directly and returns exactly the
@@ -569,6 +695,47 @@ async fn it_selects_by_value_prefix() -> Result<()> {
     // A prefix that matches nothing returns nothing.
     let selected = select(&branch, Selector::new().is_starting_with("Zzz"), &operator).await?;
     assert!(selected.is_empty(), "no value begins with Zzz");
+    Ok(())
+}
+
+/// A value prefix on a named attribute finds every value of that attribute
+/// beginning with the prefix, whatever byte follows the prefix in the
+/// value. The prefix is an unterminated fragment of the value slot, so a
+/// range's lower edge that set the attribute after it (`Al ‖ person/name`)
+/// sorted above `Alice` (`i` < `p`) and the scan began past every match.
+#[dialog_common::test]
+async fn it_selects_by_value_prefix_on_a_named_attribute() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let alice = Entity::new()?;
+    let al = Entity::new()?;
+    let alzbeta = Entity::new()?;
+
+    assert_all(
+        &branch,
+        [
+            fact("person/name", alice.clone(), Value::String("Alice".into()))?,
+            fact("person/name", al, Value::String("Al".into()))?,
+            fact("person/name", alzbeta, Value::String("Alzbeta".into()))?,
+            fact("person/city", alice, Value::String("Albuquerque".into()))?,
+        ],
+        &operator,
+    )
+    .await?;
+
+    let name: Relation = "person/name".parse()?;
+    let selected = select(
+        &branch,
+        Selector::new().the(name).is_starting_with("Al"),
+        &operator,
+    )
+    .await?;
+    assert_eq!(
+        strings(&selected),
+        vec!["Al".to_string(), "Alice".into(), "Alzbeta".into()],
+        "every name beginning with Al, and no city"
+    );
     Ok(())
 }
 
@@ -1151,7 +1318,7 @@ async fn it_can_query_efficiently_by_entity_and_value() -> Result<()> {
     branch
         .commit(stream::iter(
             data.into_iter()
-                .map(|fact| Instruction::Assert(fact, dialog_corpus::Pick::All))
+                .map(|fact| Instruction::Assert(fact, dialog_corpus::Cardinality::Many))
                 .collect::<Vec<_>>(),
         ))
         .canonicalize()
@@ -1201,7 +1368,7 @@ async fn it_can_query_efficiently_by_attribute_and_value() -> Result<()> {
     branch
         .commit(stream::iter(
             data.into_iter()
-                .map(|fact| Instruction::Assert(fact, dialog_corpus::Pick::All))
+                .map(|fact| Instruction::Assert(fact, dialog_corpus::Cardinality::Many))
                 .collect::<Vec<_>>(),
         ))
         .canonicalize()
@@ -1245,7 +1412,7 @@ async fn it_uses_indexes_to_optimize_reads() -> Result<()> {
         .commit(stream::iter(
             generate_data(512)?
                 .into_iter()
-                .map(|fact| Instruction::Assert(fact, dialog_corpus::Pick::All))
+                .map(|fact| Instruction::Assert(fact, dialog_corpus::Cardinality::Many))
                 .collect::<Vec<_>>(),
         ))
         .canonicalize()
@@ -1335,11 +1502,11 @@ async fn it_produces_the_same_version_with_different_insertion_order() -> Result
 
     let mut forward = Changes::new();
     for fact in data.iter().cloned() {
-        forward.associate(fact.the, fact.of, fact.is, dialog_corpus::Pick::All);
+        forward.associate(fact.the, fact.of, fact.is, dialog_corpus::Cardinality::Many);
     }
     let mut backward = Changes::new();
     for fact in data.into_iter().rev() {
-        backward.associate(fact.the, fact.of, fact.is, dialog_corpus::Pick::All);
+        backward.associate(fact.the, fact.of, fact.is, dialog_corpus::Cardinality::Many);
     }
 
     let one = branch
@@ -1385,7 +1552,7 @@ async fn it_can_upsert_facts() -> Result<()> {
         &branch,
         vec![Instruction::Assert(
             fact("test/attribute", entity.clone(), Value::Boolean(true))?,
-            dialog_corpus::Pick::Last,
+            dialog_corpus::Cardinality::One,
         )],
         &operator,
     )
@@ -1453,7 +1620,7 @@ async fn it_avoids_unnecessary_storage_writes() -> Result<()> {
                 Entity::new()?,
                 Value::String("another value".into()),
             )?,
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&counting)
         .await?;
@@ -1550,6 +1717,10 @@ async fn it_spills_and_round_trips_every_value_type() -> Result<()> {
         // Exercises the 0x00-escape in the encoding.
         Value::Bytes(vec![0u8; n]),
         Value::Record(vec![7u8; n]),
+        Value::Composite(dialog_corpus::Composite::new([
+            ("doc/body".parse()?, Value::String("c".repeat(n))),
+            ("doc/tag".parse()?, Value::String("a".into())),
+        ])?),
     ];
     for value in values {
         assert!(
@@ -1571,6 +1742,60 @@ async fn it_spills_and_round_trips_every_value_type() -> Result<()> {
     Ok(())
 }
 
+/// An attribute declared `composite:` reads the composites a branch holds
+/// under it and nothing else: a value of another type at the same relation
+/// is not one it reads.
+#[dialog_common::test]
+async fn it_reads_composites_through_an_attribute_declared_composite() -> Result<()> {
+    use dialog_query::query::Output as _;
+    use dialog_query::types::Any;
+    use dialog_query::{ConceptDescriptor, ConceptQuery, Parameters, Term};
+
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let place = Value::Composite(dialog_corpus::Composite::new([
+        ("geo/lat".parse()?, Value::Float(37.77)),
+        ("geo/lon".parse()?, Value::Float(-122.42)),
+    ])?);
+    let (home, office) = (Entity::new()?, Entity::new()?);
+    assert_all(
+        &branch,
+        [
+            fact("x/where", home.clone(), place.clone())?,
+            fact("x/where", office.clone(), Value::String("downtown".into()))?,
+        ],
+        &operator,
+    )
+    .await?;
+
+    let predicate: ConceptDescriptor = serde_json::from_value(serde_json::json!({ "with": {
+        "place": { "the": "x/where", "as": "composite:" }
+    }}))?;
+    let mut terms = Parameters::new();
+    terms.insert("this".to_string(), Term::<Any>::var("this"));
+    terms.insert("place".to_string(), Term::<Any>::var("place"));
+    let rows = branch
+        .select(ConceptQuery { predicate, terms })
+        .perform(&operator)
+        .try_vec()
+        .await?;
+    let read: Vec<(Entity, dialog_corpus::Composite)> = rows
+        .iter()
+        .map(|row| {
+            Ok((
+                row.get::<Entity>("this")?,
+                row.get::<dialog_corpus::Composite>("place")?,
+            ))
+        })
+        .collect::<Result<_>>()?;
+    let Value::Composite(expected) = place else {
+        unreachable!()
+    };
+    assert_eq!(read, vec![(home, expected)]);
+    Ok(())
+}
+
 /// Replacing a fact whose prior value was spilled supersedes the prior
 /// (reconstructed via the block) and leaves exactly the new value,
 /// whether the new value is itself spilled or inline.
@@ -1589,7 +1814,7 @@ async fn it_replaces_a_spilled_prior() -> Result<()> {
                 &branch,
                 vec![Instruction::Assert(
                     fact("doc/body", entity.clone(), value)?,
-                    dialog_corpus::Pick::Last,
+                    dialog_corpus::Cardinality::One,
                 )],
                 &operator,
             )
@@ -1753,7 +1978,7 @@ async fn it_commits_identically_when_the_spine_is_reused() -> Result<()> {
             "test/value".parse()?,
             format!("entity:00000000-0000-0000-0000-{:012}", n % 40).parse()?,
             Value::String(format!("value {n}")),
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         );
 
         // The oracle opens a fresh handle (and therefore reads the root

@@ -16,8 +16,7 @@ use dialog_effects::blob::{BlobError, BlobReader, Import as BlobImport, Read as 
 use dialog_effects::memory::{Current, Publish, Resolve};
 use dialog_search_tree::nodes;
 use dialog_search_tree::{
-    Accessor, MissingBlocks, MissingPolicy, NodeBody, NoveltyOp, PersistentNode, Reading,
-    TreeDifference, into_owned,
+    MissingBlocks, MissingPolicy, NodeBody, NoveltyOp, PersistentNode, TreeDifference, into_owned,
 };
 use dialog_storage::provider::load::{load_spill, read_all};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
@@ -32,7 +31,7 @@ use crate::repository::archive::{erased, fill_import};
 use crate::repository::remote::Step;
 use crate::{
     Branch, ConnectedReplica, Index, PublishError, PublishRemoteBranchError, PushError,
-    RemoteEdition, RemoteSite, RepositoryMemoryExt, Revision, TreeReference, Upstream,
+    RemoteEdition, RemoteSite, RepositoryMemoryExt, Revision, TreeReference, Unheld, Upstream,
     UpstreamBranch,
 };
 use futures_util::future::join_all;
@@ -91,12 +90,12 @@ impl<'a> Push<'a> {
     /// - The novelty upload ships before the rejection. Those blocks are
     ///   content-addressed, so the target absorbs them idempotently and
     ///   nothing is corrupted, but the bandwidth is spent.
-    /// - The refusal arrives from the head write. A remote that says
-    ///   where it is (an access service does) gives
-    ///   [`PushError::NonFastForward`] naming its head, which is recorded
-    ///   for the pull that rebases onto it. One that does not gives
-    ///   [`PublishError::VersionMismatch`](crate::PublishError), so a
-    ///   caller that reports conflicts must recognize both.
+    /// - The refusal arrives from the head write, as
+    ///   [`PushError::NonFastForward`] naming the remote's head, which is
+    ///   recorded for the pull that rebases onto it. A remote that does
+    ///   not say where it is (S3 reached directly) costs one read of its
+    ///   head to learn it; when that head is the one this push published,
+    ///   another push of it came first, and this push has landed.
     pub fn assuming_upstream(mut self) -> Self {
         self.confirm_upstream = false;
         self
@@ -154,12 +153,16 @@ impl Push<'_> {
     /// everyday scenario-3 pull — diffs cleanly without hydration, and
     /// only blocks this replica minted are shipped. A head carrying
     /// subtrees adopted from *other* tracked remotes is adjudicated at
-    /// that boundary: content the target provably has (attribution when
-    /// it is the sole tracked remote, one existence probe per subtree
-    /// root otherwise) moves nothing; content it provably lacks is
+    /// that boundary, one existence probe per subtree root (and per blob
+    /// or spilled value held by reference), whichever remotes are
+    /// tracked: content the target has moves nothing; content it lacks is
     /// fetched from the remotes that hold it and streamed through to the
-    /// target without being persisted here. The push fails loudly only
-    /// for content reachable from no store at all.
+    /// target without being persisted here. Content reachable from no
+    /// store at all, as a block this replica minted and then lost, fails
+    /// the push with [`PushError::Unheld`] before the head is published.
+    /// A replica that holds what its head references, and one that
+    /// adopted the target's head and wrote on it, find no such boundary,
+    /// and the push asks the target nothing.
     pub async fn perform<Env>(self, env: &Env) -> Result<Option<Revision>, PushError>
     where
         Env: ResolveEnv
@@ -309,7 +312,7 @@ async fn holds<Env: ResolveEnv>(
         RemoteFallback::None => None,
     };
     let store = erased(env);
-    let catalog = branch.archive().index();
+    let subject = branch.subject();
     let target = match upstream.target() {
         Target::Local(name) => format!("branch {name}"),
         Target::Remote(entity) => format!("upstream {entity}"),
@@ -321,7 +324,7 @@ async fn holds<Env: ResolveEnv>(
                 version,
                 &branch.contexts(),
                 &branch.records(),
-                &catalog,
+                &subject,
                 &store,
             )
             .await?
@@ -330,7 +333,7 @@ async fn holds<Env: ResolveEnv>(
             }
             let history = branch.history(env);
             let context =
-                full_context(head, &branch.contexts(), &catalog, &store, &history).await?;
+                full_context(head, &branch.contexts(), &subject, &store, &history).await?;
             Ok::<_, dialog_corpus::DialogCorpusError>(context.observes(version))
         };
         answer.await.map_err(|error| match &serving {
@@ -536,6 +539,46 @@ where
 
                     match upstream.publish(revision.clone()).perform(env).await {
                         Ok(_) => {}
+                        // The remote refused the condition without saying
+                        // what it holds: S3 answers a failed conditional
+                        // write with 412 and nothing else, so a remote
+                        // reached directly on S3 refuses this way, and so
+                        // does an access service of a release that answers
+                        // a conflict with no body. A current access
+                        // service, and the volatile, filesystem and
+                        // IndexedDB stores, say what they hold, and take
+                        // the arm below. The head is read once. If it is exactly
+                        // the revision this push published, signature and
+                        // all, the push landed: another publish of this
+                        // replica's own head (a second sync racing this
+                        // one) won the condition with the same head.
+                        // Anything else is a head that moved, as below.
+                        //
+                        // Taking an exact match as landed hides no lost
+                        // write. Every publish is conditioned on the head
+                        // it read, and is made only of a head that builds
+                        // on it, so the remote reached this head through
+                        // heads it builds on: whatever stood between this
+                        // push's base and the head is in the head. Two
+                        // cases fall outside that, and neither is hidden
+                        // by this: a writer that resets the remote without
+                        // a fast-forward (whatever it overwrote was lost
+                        // to it, and this push failing would not bring it
+                        // back), and a forged head (only the revision this
+                        // push signed is equal to it).
+                        Err(PublishRemoteBranchError::Publish(PublishError::VersionMismatch {
+                            current: Current::Unknown,
+                            ..
+                        })) => {
+                            let held = upstream.fetch().perform(env).await?;
+                            if held.as_ref() != Some(&revision) {
+                                return Err(PushError::NonFastForward {
+                                    branch: branch.name().to_string(),
+                                    expected: base,
+                                    actual: held.map(|head| head.tree),
+                                });
+                            }
+                        }
                         // The remote moved since it was read, and said
                         // where it is: that head is recorded, verified as
                         // a fetched one is, so the pull that rebases onto
@@ -708,14 +751,15 @@ where
     //   on the target. Losing its subtraction only over-uploads
     //   held nodes, which idempotent content-addressed puts
     //   absorb. Sound at any remote count.
-    // - A block absent under OUR head is not our novelty (a
-    //   replica stores what it mints). Whether the TARGET has
-    //   it is adjudicated below, per unresolved subtree root:
-    //   free attribution when the target is the only tracked
-    //   remote, one existence probe otherwise, and a
-    //   fetch-forward transfer — streamed through, never
-    //   persisted locally — only for content the target
-    //   provably lacks.
+    // - A block absent under OUR head is either held by
+    //   reference or one this replica minted and lost. The one
+    //   local sign that tells them apart is the base naming it
+    //   (see the frontier below); for the rest, whether the
+    //   TARGET has it is asked, one existence probe per
+    //   unresolved subtree root, at any remote count; a
+    //   fetch-forward transfer (streamed through, never
+    //   persisted locally) follows only for content the target
+    //   lacks and another remote holds.
     let missing = MissingPolicy {
         source: MissingBlocks::Boundary,
         target: MissingBlocks::Boundary,
@@ -724,12 +768,12 @@ where
     // Both sides are boundaries, so the difference reads
     // the local archive's own word on every node (`Get`)
     // and never hydrates: absence is what it asks about.
-    let index = branch.archive().index();
+    let subject = branch.subject();
     let base_tree = match base {
-        Some(base) => Index::at(index.clone(), NodeHash::from(*base.hash())),
-        None => Index::empty_in(index.clone()),
+        Some(base) => Index::at(subject.clone(), NodeHash::from(*base.hash())),
+        None => Index::empty_in(subject.clone()),
     };
-    let current_tree = Index::at(index.clone(), NodeHash::from(*tree.hash()));
+    let current_tree = Index::at(subject.clone(), NodeHash::from(*tree.hash()));
     let tree_store = erased(env);
     let difference =
         TreeDifference::compute_with(&base_tree, &current_tree, &tree_store, &tree_store, missing)
@@ -751,14 +795,18 @@ where
     // and that holds only if every prefix of every push
     // (aborted ones included) leaves the store closure-complete.
     //
-    // Attribution first, since the shipment of by-reference
-    // content depends on it. When the target is the only remote
-    // reachable from the tracked upstream set, everything held
-    // by reference came from it — attribution, zero requests.
-    // Otherwise one probe per item settles it, and only content
-    // the target provably lacks is transferred, fetched from the
-    // remotes that have it and streamed through without being
-    // persisted.
+    // Where by-reference content can come from first, since its
+    // shipment depends on it: every remote reachable from the
+    // tracked upstream set but the target. One probe per item
+    // asks whether the target holds it, and only content the
+    // target lacks is transferred, fetched from the remotes that
+    // have it and streamed through without being persisted.
+    //
+    // Attributing everything held by reference to the target
+    // when it is the only such remote, at no request, would
+    // publish a hole above a block this replica minted and lost
+    // (see `lost_blocks` in the integration tests): absence from
+    // the local store cannot say which of the two a block is.
     //
     // Reachable means TRANSITIVE: a local upstream shares this
     // archive, but its head can hold content by reference from
@@ -772,6 +820,28 @@ where
     } else {
         source_remotes(&tracked, remote)
     };
+
+    // The by-reference frontier the target is asked about: the
+    // subtree roots the walk could not enter, less those the base
+    // names. The base is a tree the target holds whole, so a root it
+    // names (a child that a buffered write left unread under a node
+    // the base shares) is on the target without asking. A block this
+    // replica minted is not in the base, so a lost one is never
+    // excused this way.
+    let frontier: Vec<_> = difference
+        .unresolved_target()
+        .iter()
+        .filter(|link| !difference.source_names(&link.node))
+        .cloned()
+        .collect();
+
+    // With no other remote to forward from, the frontier is settled
+    // by probes alone, all at once and before anything is written: a
+    // root the target lacks is held nowhere, and the push is refused
+    // having uploaded nothing.
+    if sole_remote {
+        settle_frontier(&frontier, branch, remote, env).await?;
+    }
 
     // Ship the blocks the tree nodes reference but the node
     // upload does not carry: blob bytes and spilled value
@@ -790,7 +860,7 @@ where
     // and measured as the single largest cost of the push (one
     // round trip per spilled value, one after another).
     let shipments = shipment_refs(&difference)
-        .map(|shipment| ship(shipment, branch, remote, &sources, sole_remote, env))
+        .map(|shipment| ship(shipment, branch, remote, &sources, env))
         .buffer_unordered(SHIPMENT_CONCURRENCY)
         .try_collect::<()>();
     // Boxed like the node upload below: the stream carries the
@@ -808,7 +878,7 @@ where
         // outright. One shared visited set across roots — a
         // block reachable from two frontier links crosses once.
         let mut visited: HashSet<NodeHash> = HashSet::new();
-        for link in difference.unresolved_target() {
+        for link in &frontier {
             forward_subtree(
                 link.node.clone(),
                 branch,
@@ -875,6 +945,40 @@ where
         pending = rest;
     }
     Ok(())
+}
+
+/// Make sure the target holds every subtree root of `frontier`, the
+/// links a push's novelty walk found absent from the local store, when
+/// the target is the only remote the branch synced with: one probe per
+/// root, `SHIPMENT_CONCURRENCY` at a time, and nothing written. A
+/// present root implies its whole subtree (the closure invariant, see
+/// [`Push::perform`]). An absent one is held by no store this push can
+/// reach, since a link absent locally has no local copy to upload, and
+/// the push is refused with [`PushError::Unheld`].
+async fn settle_frontier<Env>(
+    frontier: &[dialog_search_tree::Link],
+    branch: &Branch,
+    target: &ConnectedReplica,
+    env: &Env,
+) -> Result<(), PushError>
+where
+    Env: Provider<Fork<RemoteSite, Get>> + ConditionalSync + 'static,
+{
+    let roots: Vec<NodeHash> = frontier.iter().map(|link| link.node.clone()).collect();
+    stream::iter(roots)
+        .map(|root| async move {
+            if remote_has_block(&root, target, env).await? {
+                Ok(())
+            } else {
+                Err(PushError::Unheld {
+                    branch: branch.name().to_string(),
+                    missing: Unheld::Node(root),
+                })
+            }
+        })
+        .buffer_unordered(SHIPMENT_CONCURRENCY)
+        .try_collect::<()>()
+        .await
 }
 
 /// The direct children of a tree node, by hash. A segment has none.
@@ -980,16 +1084,15 @@ const SHIPMENT_CONCURRENCY: usize = 16;
 
 /// Ship one thing a node references, ahead of the node: a blob's bytes
 /// through the remote import sink, or a spilled value block through a
-/// block put. Content this replica holds only by reference is not its
-/// to ship: with the target the sole remote it has the bytes by
-/// attribution, otherwise `ensure_*` adjudicates with one probe.
-#[allow(clippy::too_many_arguments)]
+/// block put. Content this replica does not hold is not its to ship:
+/// `ensure_*` asks the target for it with one probe, forwards it from
+/// another remote on a miss, and refuses the push when no store holds
+/// it.
 async fn ship<Env>(
     shipment: Result<ShipmentRef, dialog_corpus::DialogCorpusError>,
     branch: &Branch,
     remote: &ConnectedReplica,
     sources: &[ConnectedReplica],
-    sole_remote: bool,
     env: &Env,
 ) -> Result<(), PushError>
 where
@@ -1032,14 +1135,12 @@ where
                 .await;
             let source = match source {
                 Ok(source) => source,
-                // Bytes this replica never held: the record rode into the
-                // head by reference. Sole remote -> the target stores them
-                // by attribution; otherwise adjudicate — probe the target,
-                // forward from a source remote only on a miss.
+                // Bytes this replica does not hold: the record rode into
+                // the head by reference, or the bytes were lost. Probe the
+                // target, forward from a source remote on a miss, refuse
+                // when no store holds them.
                 Err(BlobError::NotFound(_)) => {
-                    if !sole_remote {
-                        ensure_blob_on_target(digest, size, branch, remote, sources, env).await?;
-                    }
+                    ensure_blob_on_target(digest, size, branch, remote, sources, env).await?;
                     return Ok(());
                 }
                 Err(error) => return Err(error.into()),
@@ -1097,21 +1198,19 @@ where
             let local = BlobLoad::new(branch.archive(), digest.clone());
             let bytes = match load_spill(env, &local).await? {
                 Some(bytes) => bytes,
-                // Held by reference: not this replica's to ship. Sole
-                // remote -> the target has it by attribution; otherwise
-                // adjudicate.
+                // Held by reference, or lost: not this replica's to
+                // ship. Probe the target, forward on a miss, refuse when
+                // no store holds it.
                 None => {
-                    if !sole_remote {
-                        ensure_spill_on_target(
-                            digest,
-                            LocalCopy::Missing,
-                            branch,
-                            remote,
-                            sources,
-                            env,
-                        )
-                        .await?;
-                    }
+                    ensure_spill_on_target(
+                        digest,
+                        LocalCopy::Missing,
+                        branch,
+                        remote,
+                        sources,
+                        env,
+                    )
+                    .await?;
                     return Ok(());
                 }
             };
@@ -1263,11 +1362,10 @@ where
         return Ok(());
     }
     let Some(bytes) = spill_from_anywhere(&digest, local, branch, sources, env).await? else {
-        return Err(dialog_search_tree::DialogSearchTreeError::Node(format!(
-            "spilled value {digest} is referenced by the head but reachable from no \
-             store: not local, not on the push target, not on any tracked remote"
-        ))
-        .into());
+        return Err(PushError::Unheld {
+            branch: branch.name().to_string(),
+            missing: Unheld::SpilledValue(digest),
+        });
     };
     upload_spill(&digest, &bytes, target, env).await
 }
@@ -1347,11 +1445,8 @@ where
     // own `Get` (a local load). A node this replica holds by reference
     // must not be hydrated to answer, since what is forwarded is streamed
     // through and the local archive keeps none of it.
-    let local = Accessor::new(env, &branch.archive().index()).reading(Reading {
-        local: true,
-        ..Reading::default()
-    });
-    if let Some(node) = local.load_node(hash).await? {
+    let local = nodes::Read::<CorpusNode>::new(branch.subject(), hash.clone()).locally();
+    if let Some(node) = local.perform(env).await? {
         return Ok(Some(node));
     }
     for source in sources {
@@ -1400,7 +1495,16 @@ where
     // An attempt is the whole transfer, since an import can fail at any
     // point up to its finish. The source found here serves the first;
     // one that follows a failed attempt is found again.
-    let mut opened = Some(blob_source(&digest, branch, sources, env).await?);
+    let source = match blob_source(&digest, branch, sources, env).await {
+        Err(BlobError::NotFound(_)) => {
+            return Err(PushError::Unheld {
+                branch: branch.name().to_string(),
+                missing: Unheld::Blob(digest),
+            });
+        }
+        source => source?,
+    };
+    let mut opened = Some(source);
     target
         .reach(|address| {
             let digest = digest.clone();
@@ -1528,11 +1632,10 @@ where
                     continue;
                 }
                 let Some(node) = node_from_anywhere(&hash, branch, sources, env).await? else {
-                    return Err(dialog_search_tree::DialogSearchTreeError::Node(format!(
-                        "node {hash} is referenced by the head but reachable from no store: \
-                         not local, not on the push target, not on any tracked remote"
-                    ))
-                    .into());
+                    return Err(PushError::Unheld {
+                        branch: branch.name().to_string(),
+                        missing: Unheld::Node(hash),
+                    });
                 };
                 let bytes = node.buffer()?.as_ref().to_vec();
 
@@ -1638,12 +1741,11 @@ mod tests {
             the: "user/name".parse()?,
             of: "user:123".parse()?,
             is: Value::String("Alice".to_string()),
-            cause: None,
         };
         let _hash = feature
             .commit(stream::iter(vec![Instruction::Assert(
                 fact,
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )]))
             .perform(&operator)
             .await?;
@@ -1686,18 +1788,16 @@ mod tests {
                         the: "doc/body".parse()?,
                         of: "doc:a".parse()?,
                         is: value.clone(),
-                        cause: None,
                     },
-                    dialog_corpus::Pick::All,
+                    dialog_corpus::Cardinality::Many,
                 ),
                 Instruction::Assert(
                     Fact {
                         the: "doc/body".parse()?,
                         of: "doc:b".parse()?,
                         is: value.clone(),
-                        cause: None,
                     },
-                    dialog_corpus::Pick::All,
+                    dialog_corpus::Cardinality::Many,
                 ),
             ]))
             .perform(&operator)
@@ -1758,9 +1858,8 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:123".parse()?,
                     is: Value::String("Alice".to_string()),
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )]))
             .perform(&operator)
             .await?;
@@ -1818,9 +1917,8 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:1".parse()?,
                     is: Value::String("Alice".to_string()),
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )]))
             .perform(&operator)
             .await?;
@@ -1885,9 +1983,8 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:123".parse()?,
                     is: Value::String("Alice".to_string()),
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )]))
             .perform(&operator)
             .await?;
@@ -1945,9 +2042,8 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:theirs".parse()?,
                     is: Value::String("Existing".to_string()),
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )]))
             .perform(&operator)
             .await?;
@@ -1959,9 +2055,8 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:ours".parse()?,
                     is: Value::String("New".to_string()),
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )]))
             .perform(&operator)
             .await?;
@@ -1987,9 +2082,8 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:main".parse()?,
                     is: Value::String("Main data".to_string()),
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )]))
             .perform(&operator)
             .await?;
@@ -2003,9 +2097,8 @@ mod tests {
                     the: "user/email".parse()?,
                     of: "user:feature".parse()?,
                     is: Value::String("feature@example.com".to_string()),
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )]))
             .perform(&operator)
             .await?;
@@ -2080,9 +2173,8 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:1".parse()?,
                     is: Value::String("Alice".into()),
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )]))
             .perform(&operator)
             .await?;
@@ -2128,9 +2220,8 @@ mod tests {
                         the: "user/name".parse()?,
                         of: format!("user:{value}").parse()?,
                         is: Value::String(value.into()),
-                        cause: None,
                     },
-                    dialog_corpus::Pick::All,
+                    dialog_corpus::Cardinality::Many,
                 )]))
                 .perform(&operator)
                 .await?;
@@ -2153,9 +2244,8 @@ mod tests {
                 the: "post/title".parse().expect("attribute parses"),
                 of: of.parse().expect("entity parses"),
                 is: Value::String(of.to_string()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )
     }
 

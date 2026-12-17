@@ -13,6 +13,11 @@ mod error;
 mod revision;
 mod uri;
 
+#[cfg(test)]
+mod construction_tests;
+#[cfg(test)]
+mod label_tests;
+
 pub use entity::*;
 pub use error::*;
 pub use revision::*;

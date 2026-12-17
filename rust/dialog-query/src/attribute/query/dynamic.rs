@@ -8,10 +8,10 @@ use crate::proposition::Proposition;
 use crate::query::Output;
 use crate::query::{Application, Restriction};
 use crate::selection::{Match, Selection};
+use crate::selective::Ranking;
 use crate::type_system::Type as Kind;
 use crate::types::{Any, Record};
 use crate::{Entity, EvaluationError, Parameters, Premise, Schema, Term, Value};
-use dialog_corpus::Cause;
 use serde::Serialize;
 use std::fmt::Display;
 use std::fmt::{Formatter, Result as FmtResult};
@@ -49,7 +49,7 @@ impl DynamicAttributeQuery {
         the: Term<Relation>,
         of: Term<Entity>,
         is: Term<Any>,
-        cause: Term<Cause>,
+        cause: Term<Vec<u8>>,
         cardinality: Option<Cardinality>,
     ) -> Self {
         match cardinality {
@@ -58,6 +58,38 @@ impl DynamicAttributeQuery {
             }
             _ => DynamicAttributeQuery::All(AttributeQueryAll::new(the, of, is, cause)),
         }
+    }
+
+    /// Whether `other` is this query written again: it reads the same
+    /// cells, bound alike, under the same cardinality. Two such queries
+    /// differ only in the handle each stores its claim under.
+    pub(crate) fn reads_as(&self, other: &Self) -> bool {
+        match (self, other) {
+            (DynamicAttributeQuery::All(one), DynamicAttributeQuery::All(other)) => {
+                one.reads_as(other)
+            }
+            (DynamicAttributeQuery::Only(one), DynamicAttributeQuery::Only(other)) => {
+                one.reads_as(other)
+            }
+            _ => false,
+        }
+    }
+
+    /// This query choosing one claim of each cell by `ranking`: the
+    /// read a concept field declaring a selective aggregator makes of its stored
+    /// claims.
+    pub(crate) fn ranked(self, ranking: Ranking) -> Self {
+        let query = match self {
+            DynamicAttributeQuery::Only(query) => query,
+            DynamicAttributeQuery::All(query) => AttributeQueryOnly::new(
+                query.the().clone(),
+                query.of().clone(),
+                query.is().clone(),
+                query.cause().clone(),
+            )
+            .with_layer(query.layer().clone()),
+        };
+        DynamicAttributeQuery::Only(query.ranked(ranking))
     }
 
     /// Get the 'the' (attribute) term.
@@ -93,6 +125,22 @@ impl DynamicAttributeQuery {
         }
     }
 
+    /// See [`AttributeQueryAll::is_ranged`].
+    pub(crate) fn is_ranged(&self) -> bool {
+        match self {
+            DynamicAttributeQuery::All(query) => query.is_ranged(),
+            DynamicAttributeQuery::Only(query) => query.is_ranged(),
+        }
+    }
+
+    /// See [`AttributeQueryAll::ranged`].
+    pub(crate) fn ranged(self) -> Self {
+        match self {
+            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.ranged()),
+            DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.ranged()),
+        }
+    }
+
     /// Return a copy with the `the`/`of` variable terms carrying
     /// the given kinds. See [`AttributeQueryAll::with_subject_kinds`].
     pub(crate) fn with_subject_kinds(self, the: Option<Kind>, of: Option<Kind>) -> Self {
@@ -107,7 +155,7 @@ impl DynamicAttributeQuery {
     }
 
     /// Get the 'cause' term.
-    pub fn cause(&self) -> &Term<Cause> {
+    pub fn cause(&self) -> &Term<Vec<u8>> {
         match self {
             DynamicAttributeQuery::All(q) => q.cause(),
             DynamicAttributeQuery::Only(q) => q.cause(),
@@ -252,6 +300,25 @@ impl Application for DynamicAttributeQuery {
             DynamicAttributeQuery::All(q) => Application::bindings(q, claim),
             DynamicAttributeQuery::Only(q) => Application::bindings(q, claim),
         }
+    }
+
+    fn binds(&self) -> Option<Vec<&str>> {
+        let mut names = Vec::new();
+        for name in [
+            self.the().name(),
+            self.of().name(),
+            self.is().name(),
+            self.cause().name(),
+            self.layer().name(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        Some(names)
     }
 
     fn restrict(&self, entity: &Entity) -> Restriction<Self> {

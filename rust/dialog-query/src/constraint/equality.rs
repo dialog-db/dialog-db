@@ -3,9 +3,19 @@
 //! Enforces that two terms must have equal values during query evaluation.
 //! Supports bidirectional inference: if one term is bound, the other will be
 //! inferred to have the same value.
+//!
+//! Either side may be a [`Pattern`]. A map or a list of terms is
+//! bound when every variable inside it is, and is then the value it
+//! builds. Where the other side is bound instead, the pattern takes that
+//! value apart and binds the variables inside it.
 
 use std::fmt;
 
+use crate::corpus::Type as ValueType;
+use crate::pattern::Pattern;
+use crate::rule::types::TypeEnv;
+use crate::selection::Match;
+use crate::type_system::Type as Kind;
 use crate::types::Any;
 pub use crate::{
     Binding, Cardinality, Environment, EvaluationError, Field, Parameters, Requirement, Schema,
@@ -30,6 +40,11 @@ const EQUALITY_COST: usize = 1;
 /// 3. **Error on Unbound**: When neither term is bound, the constraint cannot be evaluated
 ///    and raises a `ConstraintViolation` error.
 ///
+/// A side that is a map or a list of terms ([`Equality::between`])
+/// is bound when every variable inside it is. Inferring it from the other
+/// side takes the other side's value apart, and a value that is not of the
+/// pattern's shape filters the match.
+///
 /// # Example
 /// ```no_run
 /// # use dialog_query::constraint::equality::Equality;
@@ -40,15 +55,80 @@ const EQUALITY_COST: usize = 1;
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Equality {
     /// The left-hand parameter of the equality constraint
-    pub this: Term<Any>,
+    pub this: Pattern,
     /// The right-hand parameter of the equality constraint
-    pub is: Term<Any>,
+    pub is: Pattern,
+}
+
+/// The kind a side of an equality has: a leaf's own, and a record for a
+/// map or a list, which is what a value of that shape is kept
+/// as.
+fn kind_of(side: &Pattern) -> Option<Kind> {
+    match side {
+        Pattern::Term(term) => term.kind(),
+        _ => Some(Kind::from(ValueType::Map).union(&Kind::from(ValueType::List))),
+    }
+}
+
+/// Whether a bind took: `false` for a value the term's type does not
+/// read, any other failure an error.
+fn read(bound: Result<(), EvaluationError>) -> Result<bool, EvaluationError> {
+    match bound {
+        Ok(()) => Ok(true),
+        Err(EvaluationError::KindMismatch { .. }) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 impl Equality {
+    /// This equality with each variable that declares no type, a side
+    /// or a part of a map or a list, typed as `types` infers it: what the
+    /// rule proved of the variable, a head's declared type among it,
+    /// holds where the equality binds the variable too. So a member of a
+    /// record bound by an optional field is of a kind that may be absent,
+    /// and the record is built without it where it is.
+    pub(crate) fn typed(self, types: &TypeEnv) -> Self {
+        let leaf = |term: &Term<Any>| match term.name().and_then(|name| types.get(name)) {
+            Some(kind) if term.kind().is_none() => {
+                Term::typed_var(term.name().unwrap_or_default().to_string(), kind.clone())
+            }
+            _ => term.clone(),
+        };
+        // A side that is one term is typed as it is; a map or a list is
+        // rebuilt only where it holds a term to type.
+        let side = |pattern: Pattern| match pattern {
+            Pattern::Term(term) => Pattern::Term(leaf(&term)),
+            composite
+                if composite.terms().into_iter().any(|term| {
+                    term.kind().is_none()
+                        && term.name().is_some_and(|name| types.get(name).is_some())
+                }) =>
+            {
+                composite.map_terms(&leaf)
+            }
+            composite => composite,
+        };
+        Self {
+            this: side(self.this),
+            is: side(self.is),
+        }
+    }
+
     /// Creates a new equality constraint between two parameters.
     pub fn new(this: Term<Any>, is: Term<Any>) -> Self {
-        Self { this, is }
+        Self {
+            this: Pattern::Term(this),
+            is: Pattern::Term(is),
+        }
+    }
+
+    /// Creates an equality constraint between two patterns: a term, or a
+    /// map or a list of terms.
+    pub fn between(this: impl Into<Pattern>, is: impl Into<Pattern>) -> Self {
+        Self {
+            this: this.into(),
+            is: is.into(),
+        }
     }
 
     /// Returns the schema for this constraint.
@@ -61,7 +141,7 @@ impl Equality {
             "this".into(),
             Field {
                 description: "Term that must be equal to the \"is\" term.".into(),
-                content_type: self.this.kind(),
+                content_type: kind_of(&self.this),
                 requirement: requirement.required(),
                 cardinality: Cardinality::One,
             },
@@ -70,7 +150,7 @@ impl Equality {
             "is".into(),
             Field {
                 description: "Term that must be equal to the \"this\" term.".into(),
-                content_type: self.is.kind(),
+                content_type: kind_of(&self.is),
                 requirement: requirement.required(),
                 cardinality: Cardinality::One,
             },
@@ -93,8 +173,12 @@ impl Equality {
     /// Returns the parameters for this constraint.
     pub fn parameters(&self) -> Parameters {
         let mut params = Parameters::new();
-        params.insert("this".to_string(), self.this.clone());
-        params.insert("is".to_string(), self.is.clone());
+        for (name, side) in [("this", &self.this), ("is", &self.is)] {
+            match side {
+                Pattern::Term(term) => params.insert(name.to_string(), term.clone()),
+                shape => params.set(name.to_string(), shape.clone()),
+            }
+        }
         params
     }
 
@@ -109,81 +193,148 @@ impl Equality {
     /// A stream of matches that satisfy the constraint, with any necessary
     /// variable bindings added through inference.
     pub fn evaluate<M: Selection>(self, selection: M) -> impl Selection {
-        let this = self.this;
-        let is = self.is;
         try_stream! {
             for await candidate in selection {
                 let base = candidate?;
-
-                match (base.lookup(&this), base.lookup(&is)) {
-                    // Both Present: yield iff values match.
-                    (Ok(Binding::Present(this_val)), Ok(Binding::Present(is_val))) => {
-                        if this_val == is_val {
-                            yield base;
+                match (&self.this, &self.is) {
+                    (Pattern::Term(this), Pattern::Term(is)) => {
+                        match (base.lookup(this), base.lookup(is)) {
+                            // Both Present: yield iff values match, two
+                            // numbers of one value whatever types they
+                            // were read as (see [`Value::same_number`]).
+                            (Ok(Binding::Present(this_val)), Ok(Binding::Present(is_val))) => {
+                                if this_val == is_val
+                                    || (this_val.data_type() != is_val.data_type()
+                                        && this_val.same_number(&is_val))
+                                {
+                                    yield base;
+                                }
+                            }
+                            // Both Absent: Nothing == Nothing, yield.
+                            (Ok(Binding::Absent), Ok(Binding::Absent)) => {
+                                yield base;
+                            }
+                            // One side Absent, other Present: disjoint kinds
+                            // (Nothing vs primitive), can never be equal: filter.
+                            (Ok(Binding::Absent), Ok(Binding::Present(_)))
+                            | (Ok(Binding::Present(_)), Ok(Binding::Absent)) => {}
+                            // One side Present, other unbound: propagate the value.
+                            // A value the unbound term's type does not
+                            // read makes no row, as a scan into the same
+                            // term passes it over.
+                            (Err(_), Ok(Binding::Present(is_val))) => {
+                                let mut extension = base.clone();
+                                if read(extension.bind(this, is_val))? {
+                                    yield extension;
+                                }
+                            }
+                            (Ok(Binding::Present(this_val)), Err(_)) => {
+                                let mut extension = base.clone();
+                                if read(extension.bind(is, this_val))? {
+                                    yield extension;
+                                }
+                            }
+                            // One side Absent, other unbound: propagate Absent
+                            // iff the unbound term's kind explicitly admits
+                            // Nothing. Types are checked, not assumed:
+                            // carrying a claimed absence into a term requires
+                            // the term to have opted into absence, so an
+                            // untyped term filters.
+                            (Ok(Binding::Absent), Err(_)) => {
+                                if is.is_optional() {
+                                    let mut extension = base.clone();
+                                    extension.bind_absent(is)?;
+                                    yield extension;
+                                }
+                            }
+                            (Err(_), Ok(Binding::Absent)) => {
+                                if this.is_optional() {
+                                    let mut extension = base.clone();
+                                    extension.bind_absent(this)?;
+                                    yield extension;
+                                }
+                            }
+                            // Neither bound: equality has nothing to work with.
+                            (Err(_), Err(_)) => {
+                                Err(EvaluationError::ConstraintViolation {
+                                    constraint: format!("{} == {}", this, is)
+                                })?;
+                            }
                         }
                     }
-                    // Both Absent: Nothing == Nothing, yield.
-                    (Ok(Binding::Absent), Ok(Binding::Absent)) => {
-                        yield base;
-                    }
-                    // One side Absent, other Present: disjoint kinds
-                    // (Nothing vs primitive), can never be equal: filter.
-                    (Ok(Binding::Absent), Ok(Binding::Present(_)))
-                    | (Ok(Binding::Present(_)), Ok(Binding::Absent)) => {}
-                    // One side Present, other unbound: propagate the value.
-                    (Err(_), Ok(Binding::Present(is_val))) => {
-                        let mut extension = base.clone();
-                        extension.bind(&this, is_val)?;
-                        yield extension;
-                    }
-                    (Ok(Binding::Present(this_val)), Err(_)) => {
-                        let mut extension = base.clone();
-                        extension.bind(&is, this_val)?;
-                        yield extension;
-                    }
-                    // One side Absent, other unbound: propagate Absent
-                    // iff the unbound term's kind explicitly admits
-                    // Nothing. Types are checked, not assumed:
-                    // carrying a claimed absence into a term requires
-                    // the term to have opted into absence, so an
-                    // untyped term filters.
-                    (Ok(Binding::Absent), Err(_)) => {
-                        if is.is_optional() {
-                            let mut extension = base.clone();
-                            extension.bind_absent(&is)?;
+                    (this, is) => {
+                        if let Some(extension) = Self::unify(base, this, is)? {
                             yield extension;
                         }
                     }
-                    (Err(_), Ok(Binding::Absent)) => {
-                        if this.is_optional() {
-                            let mut extension = base.clone();
-                            extension.bind_absent(&this)?;
-                            yield extension;
-                        }
-                    }
-                    // Neither bound: equality has nothing to work with.
-                    (Err(_), Err(_)) => {
-                        Err(EvaluationError::ConstraintViolation {
-                            constraint: format!("{} == {}", this, is)
-                        })?;
-                    }
-                };
+                }
             }
         }
+    }
+
+    /// One row of an equality a side of which is a map
+    /// or a list of terms. A side every variable of which has a value is
+    /// that value: with both, the row passes when they are one value;
+    /// with one, the other side takes it apart, binding its variables,
+    /// and a value it does not match filters the row. A side that is
+    /// bound to nothing has no value of any shape, so the row is
+    /// filtered. With neither, the equality has nothing to work with.
+    fn unify(base: Match, this: &Pattern, is: &Pattern) -> Result<Option<Match>, EvaluationError> {
+        // A term absent in the row filters it, unless the term is of a
+        // kind that may be absent: as a member of a map, the record is
+        // built without it (see [`Pattern::build`]).
+        let absent = |side: &Pattern| {
+            side.terms()
+                .into_iter()
+                .any(|term| !term.is_optional() && matches!(base.lookup(term), Ok(Binding::Absent)))
+        };
+        if absent(this) || absent(is) {
+            return Ok(None);
+        }
+        let (value, other) = match (this.build(&base), is.build(&base)) {
+            // Two numbers of one value are equal whatever types they
+            // were read as (see [`Value::same_number`]); a pair of one
+            // type compares as it did.
+            (Some(this_val), Some(is_val)) => {
+                let equal = this_val == is_val
+                    || (this_val.data_type() != is_val.data_type()
+                        && this_val.same_number(&is_val));
+                return Ok(equal.then_some(base));
+            }
+            (Some(value), None) => (value, is),
+            (None, Some(value)) => (value, this),
+            (None, None) => {
+                // A side whose variables all have values and which
+                // still is no value (a rest that is not a map) equals
+                // nothing.
+                let environment = base.environment();
+                if this.is_bound(&environment) || is.is_bound(&environment) {
+                    return Ok(None);
+                }
+                return Err(EvaluationError::ConstraintViolation {
+                    constraint: format!("{} == {}", this, is),
+                });
+            }
+        };
+        let mut extension = base.clone();
+        Ok(other.unify(&value, &mut extension)?.then_some(extension))
     }
 }
 
 impl Display for Equality {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} == {}", self.this, self.is)
+        match (&self.this, &self.is) {
+            (Pattern::Term(this), Pattern::Term(is)) => write!(f, "{} == {}", this, is),
+            (this, is) => write!(f, "{} == {}", this, is),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::corpus::Composite;
     use crate::corpus::Type as ValueType;
-    use crate::selection::Match;
     use futures_util::TryStreamExt;
 
     #[dialog_common::test]
@@ -382,5 +533,100 @@ mod tests {
         let is_field = schema.get("is").expect("is field present");
         let content = is_field.content_type().expect("content_type present");
         assert_eq!(content.as_value_type(), Some(ValueType::UnsignedInt));
+    }
+
+    /// `{label: ?label, tag: tag}`, a record whose `tag` member is `tag`.
+    fn record(tag: Term<Any>) -> Pattern {
+        Pattern::map([
+            ("label".to_string(), Pattern::Term(Term::var("label"))),
+            ("tag".to_string(), Pattern::Term(tag)),
+        ])
+        .expect("a pattern")
+    }
+
+    fn labelled(tag: Option<&str>) -> Result<Match, EvaluationError> {
+        let mut candidate = Match::new();
+        candidate.bind(&Term::var("label"), Value::String("M1".into()))?;
+        match tag {
+            Some(tag) => candidate.bind(&Term::var("tag"), Value::String(tag.into()))?,
+            None => candidate.bind_absent(&Term::<Any>::var("tag"))?,
+        }
+        Ok(candidate)
+    }
+
+    /// A record built in a rule's body leaves out a member whose variable
+    /// is absent and of a kind that may be: the row stands, its record
+    /// without the member. Present, the member is in it.
+    #[dialog_common::test]
+    async fn it_builds_a_record_leaving_out_an_absent_optional_member()
+    -> Result<(), EvaluationError> {
+        let tag: Term<Any> = Term::<Option<String>>::var("tag").into();
+        let constraint = Equality::between(record(tag), Term::<Any>::var("row"));
+        for (given, built) in [
+            (None, vec![("label", "M1")]),
+            (Some("x"), vec![("label", "M1"), ("tag", "x")]),
+        ] {
+            let results: Vec<Match> = constraint
+                .clone()
+                .evaluate(labelled(given)?.seed())
+                .try_collect()
+                .await?;
+            assert_eq!(results.len(), 1, "{given:?}");
+            let expected = Composite::map(built.iter().map(|(key, value)| {
+                (Value::String((*key).into()), Value::String((*value).into()))
+            }))
+            .expect("a map");
+            assert_eq!(
+                results[0].value_of("row"),
+                Some(&Value::Composite(expected)),
+                "{given:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// A record whose absent member's variable is of a required kind, or
+    /// of none, is not built: the row is filtered, as before.
+    #[dialog_common::test]
+    async fn it_filters_a_record_with_an_absent_required_member() -> Result<(), EvaluationError> {
+        for tag in [
+            Term::<Any>::from(Term::<String>::var("tag")),
+            Term::<Any>::var("tag"),
+        ] {
+            let constraint = Equality::between(record(tag.clone()), Term::<Any>::var("row"));
+            let results: Vec<Match> = constraint
+                .evaluate(labelled(None)?.seed())
+                .try_collect()
+                .await?;
+            assert_eq!(results.len(), 0, "{tag:?}");
+        }
+        Ok(())
+    }
+
+    /// A record a row holds without an optional member is taken apart
+    /// with the member's variable absent.
+    #[dialog_common::test]
+    async fn it_takes_apart_a_record_without_an_optional_member() -> Result<(), EvaluationError> {
+        let tag: Term<Any> = Term::<Option<String>>::var("tag").into();
+        let constraint = Equality::between(record(tag), Term::<Any>::var("row"));
+        let mut candidate = Match::new();
+        candidate.bind(
+            &Term::var("row"),
+            Value::Composite(
+                Composite::map([(Value::String("label".into()), Value::String("M1".into()))])
+                    .expect("a map"),
+            ),
+        )?;
+        let results: Vec<Match> = constraint.evaluate(candidate.seed()).try_collect().await?;
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0].lookup(&Term::<Any>::var("tag"))?,
+            Binding::Absent
+        );
+        assert_eq!(
+            results[0].value_of("label"),
+            Some(&Value::String("M1".into()))
+        );
+        Ok(())
     }
 }

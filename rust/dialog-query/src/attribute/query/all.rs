@@ -9,6 +9,7 @@ use crate::formula::number::Numeric;
 use crate::hydration;
 use crate::query::Application;
 use crate::query::Output;
+use crate::schema::estimate_cost;
 use crate::selection::{Match, Part, Scanned, Selection, Standing};
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::{Any, Record};
@@ -18,7 +19,8 @@ use crate::{
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
 use dialog_corpus::{
-    Cause, CheckedRow, DialogCorpusError, Fact, FactView, Layered, Select, SelectIn, memory_layer,
+    CheckedRow, DialogCorpusError, Fact, FactView, Layered, Select, SelectIn,
+    TypeError as CorpusTypeError, ValueDataType, memory_layer,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
@@ -51,12 +53,38 @@ pub(crate) enum Placed {
     Corrupt,
 }
 
+/// What a read binds a `cause` term to, for every claim: 32 zero bytes.
+///
+/// Facts carry no cause. The term stays because it is part of the stored
+/// spelling of an attribute premise (`"cause"`, see
+/// [`proposition`](crate::proposition)): a rule stored with one must read
+/// back, hash to the identity it was stored under, and answer as it did,
+/// and before facts lost their cause every claim read as these bytes.
+pub(crate) const CAUSE: [u8; 32] = [0; 32];
+
+/// Whether `value`, standing where a `cause` term does, names the cause
+/// every claim reads as ([`CAUSE`]). A byte string is read as a cause
+/// always was: its first 32 bytes, padded with zeros. Any other value is a
+/// type error.
+pub(crate) fn names_the_cause(value: Value) -> Result<bool, CorpusTypeError> {
+    match value {
+        Value::Bytes(bytes) => Ok(bytes.iter().take(CAUSE.len()).all(|byte| *byte == 0)),
+        other => Err(CorpusTypeError::TypeMismatch(
+            ValueDataType::Bytes,
+            other.data_type(),
+        )),
+    }
+}
+
 /// Base EAV scan query that yields all matching facts.
 ///
 /// Represents a query against the fact store in the form
 /// `(the, of, is, cause)` where each position is a [`Term`]: either a
 /// constant that constrains the lookup or a variable that will be bound
 /// by the results. All matches are yielded without cardinality filtering.
+/// The `cause` binds 32 zero bytes for every claim: facts carry no cause,
+/// and the term is kept because the stored spelling of an attribute premise
+/// can name it. Leave it blank.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AttributeQueryAll {
     /// The relation identifier (e.g., "person/name")
@@ -65,8 +93,9 @@ pub struct AttributeQueryAll {
     of: Term<Entity>,
     /// The value
     is: Term<Any>,
-    /// The cause/provenance
-    cause: Term<Cause>,
+    /// The cause: every claim binds it to [`CAUSE`]. Kept for the stored
+    /// spelling of a premise that names it.
+    cause: Term<Vec<u8>>,
     /// The layer the facts are read from (`in:`): a constant reads one
     /// layer, a named variable reads every layer and binds the one each
     /// row came from, blank reads every layer. Boxed, and `None` for the
@@ -77,9 +106,28 @@ pub struct AttributeQueryAll {
     layer: Option<Box<Term<Entity>>>,
     /// Internal handle for claim storage.
     source: Term<Record>,
+    /// Whether a comparison of the same rule filters each row, so that the
+    /// interval of `is` is free to narrow how this scan reads. Only a planner
+    /// that saw the comparison sets it, with [`ranged`](Self::ranged). An
+    /// interval without it keeps the meaning it has with no comparison.
+    #[serde(skip)]
+    ranged: bool,
 }
 
 impl AttributeQueryAll {
+    /// Whether `other` reads what this query reads, bound as it binds:
+    /// every term and the layer alike. The handle each query stores its
+    /// claim under is minted per query, so two queries written alike
+    /// differ in it alone.
+    pub(crate) fn reads_as(&self, other: &Self) -> bool {
+        self.the == other.the
+            && self.of == other.of
+            && self.is == other.is
+            && self.cause == other.cause
+            && self.layer == other.layer
+            && self.ranged == other.ranged
+    }
+
     /// Create a new attribute query.
     ///
     /// The associative layer is scalar: a fact either exists or the
@@ -87,7 +135,7 @@ impl AttributeQueryAll {
     /// semantic-layer construct realized by
     /// [`OptionalAttributeQuery`](crate::optional::OptionalAttributeQuery), so a `Nothing` bit
     /// on the `is` term's kind is meaningless here and is stripped.
-    pub fn new(the: Term<Relation>, of: Term<Entity>, is: Term<Any>, cause: Term<Cause>) -> Self {
+    pub fn new(the: Term<Relation>, of: Term<Entity>, is: Term<Any>, cause: Term<Vec<u8>>) -> Self {
         Self::with_source(the, of, is, cause, Term::<Record>::unique())
     }
 
@@ -99,7 +147,7 @@ impl AttributeQueryAll {
         the: Term<Relation>,
         of: Term<Entity>,
         is: Term<Any>,
-        cause: Term<Cause>,
+        cause: Term<Vec<u8>>,
     ) -> Self {
         Self::with_source(the, of, is, cause, Term::blank())
     }
@@ -108,7 +156,7 @@ impl AttributeQueryAll {
         the: Term<Relation>,
         of: Term<Entity>,
         is: Term<Any>,
-        cause: Term<Cause>,
+        cause: Term<Vec<u8>>,
         source: Term<Record>,
     ) -> Self {
         let is = match (is.name(), is.kind()) {
@@ -124,6 +172,7 @@ impl AttributeQueryAll {
             cause,
             layer: None,
             source,
+            ranged: false,
         }
     }
 
@@ -190,6 +239,20 @@ impl AttributeQueryAll {
         Self { is, ..self }
     }
 
+    /// This scan, marked as one whose interval a comparison of the same rule
+    /// proved, which filters each row. See the field of the same name.
+    pub(crate) fn ranged(self) -> Self {
+        Self {
+            ranged: true,
+            ..self
+        }
+    }
+
+    /// Whether this scan is marked as [`ranged`](Self::ranged).
+    pub(crate) fn is_ranged(&self) -> bool {
+        self.ranged
+    }
+
     /// Return a copy with the `the`/`of` variable terms carrying
     /// the given kinds. The planner stamps what rule-level
     /// inference proved about the attribute and entity variables —
@@ -208,8 +271,8 @@ impl AttributeQueryAll {
         Self { the, of, ..self }
     }
 
-    /// Get the 'cause' term.
-    pub fn cause(&self) -> &Term<Cause> {
+    /// Get the 'cause' term. Every claim binds it to 32 zero bytes.
+    pub fn cause(&self) -> &Term<Vec<u8>> {
         &self.cause
     }
 
@@ -247,7 +310,7 @@ impl AttributeQueryAll {
         layer: Option<&Entity>,
     ) -> Result<(), EvaluationError> {
         let claim = Claim::from(fact);
-        let standing = Standing::new(version, claim.cause().clone());
+        let standing = Standing::new(version);
         self.bind_claim(candidate, &claim, layer)?;
         candidate.cite_owned(&self.source, claim);
         // The fact's standing is cited once, under the variable its
@@ -309,11 +372,7 @@ impl AttributeQueryAll {
             candidate.bind_variable(name, self.is.kind(), claim.is().clone())?;
         }
         if let Some(name) = self.cause.shared_name() {
-            candidate.bind_variable(
-                name,
-                self.cause.binding_kind(),
-                Value::Bytes(claim.cause().clone().0.into()),
-            )?;
+            candidate.bind_variable(name, self.cause.binding_kind(), Value::Bytes(CAUSE.into()))?;
         }
         Ok(())
     }
@@ -419,14 +478,11 @@ impl AttributeQueryAll {
             }
         }
         // The standing reads the payload's versions: taken here, once, as
-        // the checked row keeps only the key and the cause.
+        // the checked row keeps only the key.
         let standing = row.standing();
-        match row.checked() {
+        match row.checked_or_passed_over() {
             Ok(row) => Ok(Placed::InPlace(row, standing, viewed)),
-            Err(DialogCorpusError::CorruptEntry(reason)) => {
-                tracing::warn!(%reason, "ignoring corrupt stored row");
-                Ok(Placed::Corrupt)
-            }
+            Err(DialogCorpusError::CorruptEntry(_)) => Ok(Placed::Corrupt),
             Err(error) => Err(error),
         }
     }
@@ -444,8 +500,7 @@ impl AttributeQueryAll {
         viewed: Option<Value>,
         layer: Option<&Entity>,
     ) -> Result<(), EvaluationError> {
-        let cause = row.cause().cloned().unwrap_or(Cause([0; 32]));
-        let standing = Standing::new(version, cause.clone());
+        let standing = Standing::new(version);
         let row = Scanned::new(row, viewed);
         // `in` is bound as `merge` binds it: only by a scan naming it.
         let binds = self
@@ -480,11 +535,7 @@ impl AttributeQueryAll {
             candidate.bind_scanned(name, placement.is.as_ref(), &row, Part::Is, true)?;
         }
         if let Some(name) = self.cause.shared_name() {
-            candidate.bind_variable(
-                name,
-                self.cause.binding_kind(),
-                Value::Bytes(cause.0.into()),
-            )?;
+            candidate.bind_variable(name, self.cause.binding_kind(), Value::Bytes(CAUSE.into()))?;
         }
         candidate.cite_scanned(&self.source, &row);
         match self.is.shared_name() {
@@ -542,6 +593,7 @@ impl AttributeQueryAll {
             cause,
             layer,
             source: self.source.clone(),
+            ranged: self.ranged,
         }
     }
 
@@ -629,7 +681,7 @@ impl AttributeQueryAll {
         let of = self.of.is_bound(env);
         let is = self.is.is_bound(env);
 
-        Cardinality::Many.estimate(the, of, is)
+        estimate_cost(Cardinality::Many, the, of, is)
     }
 
     /// Returns the parameters for this query.
@@ -787,7 +839,7 @@ impl AttributeQueryAll {
         let fact = match fact.to_owned() {
             Ok(fact) => fact,
             Err(DialogCorpusError::CorruptEntry(reason)) => {
-                tracing::warn!(%reason, "ignoring corrupt stored row");
+                dialog_corpus::pass_over(fact.key(), reason);
                 return Ok(None);
             }
             Err(error) => return Err(error.into()),
@@ -878,6 +930,39 @@ impl TryFrom<&AttributeQueryAll> for Selector<Constrained> {
                     .and_then(|refinement| refinement.name_shape)
                 {
                     selector = selector.map(|s| s.with_name_shape(shape));
+                }
+                // An interval refinement on the attribute variable becomes
+                // a range of the attribute: under a bound entity, a part
+                // of that entity's facts in the EAV index, which is how a
+                // window of a keyed collection is read (the attribute of
+                // an entry is its domain, a `/`, and its key, so the
+                // attributes of one domain order as the keys do). The
+                // interval comes from a comparison that still filters each
+                // row: one over this variable, or one over the key of a
+                // collection, whose range `Conjunction::bounded` restates
+                // over the attribute. Pushed only when the kind admits
+                // attributes alone, as an interval over a value is.
+                if let Some(kind) = from.the.kind().as_ref()
+                    && kind.primitive_part().required() == Primitive::from(Type::Symbol)
+                    && let Some(interval) = kind
+                        .refinement()
+                        .and_then(|refinement| refinement.interval.as_ref())
+                    && interval.value_type == Type::Symbol
+                {
+                    for (bound, lower) in [(&interval.lower, true), (&interval.upper, false)] {
+                        let Some(bound) = bound else { continue };
+                        let Some((Value::Symbol(attribute), [])) =
+                            decode_value(Type::Symbol, &bound.encoded)
+                        else {
+                            continue;
+                        };
+                        selector = Some(push_attribute_bound(
+                            selector.take(),
+                            attribute.to_string(),
+                            bound.inclusive,
+                            lower,
+                        ));
+                    }
                 }
             }
         }
@@ -978,6 +1063,8 @@ impl TryFrom<&AttributeQueryAll> for Selector<Constrained> {
                     }
                     if across {
                         selector = selector.map(Selector::across_numbers);
+                    } else if from.ranged {
+                        selector = selector.map(Selector::narrowing_numbers);
                     }
                 }
             }
@@ -1001,6 +1088,56 @@ impl TryFrom<&AttributeQueryAll> for Selector<Constrained> {
             }),
         }
     }
+}
+
+/// Whether the selector of a scan bounds its value: `is` is a free variable
+/// whose kind carries an interval that the selector can state. Such a scan
+/// comes in value order, whatever else is true of it.
+pub(crate) fn selects_value_range(is: &Term<Any>) -> bool {
+    if !matches!(is, Term::Variable { .. }) {
+        return false;
+    }
+    let Some(kind) = is.kind() else {
+        return false;
+    };
+    let Some(interval) = kind
+        .refinement()
+        .and_then(|refinement| refinement.interval.as_ref())
+    else {
+        return false;
+    };
+    let Some((data_type, _)) = pushable_type(kind.primitive_part().required(), interval.value_type)
+    else {
+        return false;
+    };
+    [&interval.lower, &interval.upper]
+        .into_iter()
+        .flatten()
+        .any(|bound| adapt_bound(interval.value_type, &bound.encoded, data_type).is_some())
+}
+
+/// Whether a range of the stored number holds each row that a comparison over
+/// `is` keeps. The range applies to the stored number, and the comparison sees
+/// the number as the kind reads it, so the two must agree. They agree for a kind
+/// of one type other than a float, whose bound has a lens that reads each row the
+/// same way, and for a kind of every number type, which reads each as it is. They
+/// do not agree where a kind can round or narrow a number: `float:32` reads 0.1
+/// above 0.1000000001, `float:` reads the natural 2^53 + 1 as 2^53, and
+/// `natural:16` reads 5.5 as 5, though its bound crosses number types with no lens.
+pub(crate) fn pushes_interval(is: &Term<Any>) -> bool {
+    if !selects_value_range(is) {
+        return false;
+    }
+    let Some(kind) = is.kind() else {
+        return false;
+    };
+    let viewed = kind
+        .refinement()
+        .is_some_and(|refinement| !refinement.views.is_empty());
+    let primitive = kind.primitive_part().required();
+    !viewed
+        && primitive != Primitive::from(Type::Float)
+        && (primitive == Primitive::NUMERIC || single_comparable_type(primitive).is_some())
 }
 
 /// The type an interval bound is pushed as, if it can be, and whether it
@@ -1078,6 +1215,30 @@ fn push_bound(
             (true, false) => Selector::new().is_greater_than(value),
             (false, true) => Selector::new().is_at_most(value),
             (false, false) => Selector::new().is_less_than(value),
+        },
+    }
+}
+
+/// Extends `selector` with one bound of an attribute range, choosing the
+/// matching range constructor.
+fn push_attribute_bound(
+    selector: Option<Selector<Constrained>>,
+    attribute: String,
+    inclusive: bool,
+    lower: bool,
+) -> Selector<Constrained> {
+    match selector {
+        Some(constrained) => match (lower, inclusive) {
+            (true, true) => constrained.the_at_least(attribute),
+            (true, false) => constrained.the_greater_than(attribute),
+            (false, true) => constrained.the_at_most(attribute),
+            (false, false) => constrained.the_less_than(attribute),
+        },
+        None => match (lower, inclusive) {
+            (true, true) => Selector::new().the_at_least(attribute),
+            (true, false) => Selector::new().the_greater_than(attribute),
+            (false, true) => Selector::new().the_at_most(attribute),
+            (false, false) => Selector::new().the_less_than(attribute),
         },
     }
 }
@@ -1185,6 +1346,75 @@ mod tests {
         assert_eq!(selector.entity_prefix(), None);
         assert_eq!(selector.attribute_prefix(), None);
         assert_eq!(selector.value_prefix(), None);
+        Ok(())
+    }
+
+    /// An interval refinement on the attribute variable becomes a range of
+    /// the attribute on the selector, beside the domain prefix and the name
+    /// shape that the scan of a keyed collection carries. A kind that
+    /// admits more than attributes pushes none: a range of attributes
+    /// would drop the rows of its other members.
+    #[dialog_common::test]
+    fn it_pushes_an_attribute_interval_into_the_selector() -> anyhow::Result<()> {
+        let lower: CorpusRelation = "todo.list/n010".parse()?;
+        let upper: CorpusRelation = "todo.list/n020".parse()?;
+        let kind = Kind::from(Type::Symbol)
+            .with_prefix("todo.list/")
+            .expect("symbol is textual")
+            .with_name_shape(NameShape::Symbol)
+            .expect("shapes compose with prefixes")
+            .with_interval(&Value::Symbol(lower.clone()), true, true)
+            .expect("an attribute admits an interval")
+            .with_interval(&Value::Symbol(upper), false, false)
+            .expect("an attribute admits an interval");
+        let query = AttributeQueryAll::new(
+            Term::<Relation>::var("a").with_kind(kind),
+            Term::<Entity>::var("e"),
+            Term::var("v"),
+            Term::var("cause"),
+        );
+        let selector = Selector::<Constrained>::try_from(&query)?;
+        assert_eq!(selector.attribute_prefix(), Some("todo.list/"));
+        assert_eq!(selector.name_shape(), Some(NameShape::Symbol));
+        let pushed = selector
+            .attribute_lower()
+            .expect("the lower bound is pushed");
+        assert_eq!(pushed.attribute, "todo.list/n010");
+        assert!(pushed.inclusive);
+        let pushed = selector
+            .attribute_upper()
+            .expect("the upper bound is pushed");
+        assert_eq!(pushed.attribute, "todo.list/n020");
+        assert!(!pushed.inclusive);
+
+        // One side alone pushes that side alone.
+        let kind = Kind::from(Type::Symbol)
+            .with_interval(&Value::Symbol(lower.clone()), false, true)
+            .expect("an attribute admits an interval");
+        let query = AttributeQueryAll::new(
+            Term::<Relation>::var("a").with_kind(kind),
+            Term::<Entity>::var("e"),
+            Term::var("v"),
+            Term::var("cause"),
+        );
+        let selector = Selector::<Constrained>::try_from(&query)?;
+        assert!(!selector.attribute_lower().expect("pushed").inclusive);
+        assert!(selector.attribute_upper().is_none());
+
+        // An interval of text is no range of attributes.
+        let kind = Kind::from(Primitive::TEXTUAL)
+            .with_prefix("todo.list/")
+            .expect("text has a prefix")
+            .with_interval(&Value::String("todo.list/n010".into()), true, true)
+            .expect("text admits an interval");
+        let query = AttributeQueryAll::new(
+            Term::<Relation>::var("a").with_kind(kind),
+            Term::<Entity>::var("e"),
+            Term::var("v"),
+            Term::var("cause"),
+        );
+        let selector = Selector::<Constrained>::try_from(&query)?;
+        assert!(selector.attribute_lower().is_none() && selector.attribute_upper().is_none());
         Ok(())
     }
 
@@ -2140,6 +2370,98 @@ mod tests {
             is.content_type().is_none(),
             "untyped `is` term should yield unknown content_type"
         );
+    }
+
+    #[dialog_common::test]
+    async fn it_keeps_a_scan_that_reads_a_value_range_out_of_a_merge_join() -> anyhow::Result<()> {
+        use crate::attribute::query::AttributeQuery;
+        use crate::planner::Planner;
+        use crate::{Cardinality, Environment, Premise, Proposition};
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut tx = branch.transaction();
+        for i in 0..200u64 {
+            let entity: Entity = format!("id:thing-{i:03}").parse()?;
+            tx = tx
+                .assert(the!("thing/a").of(entity.clone()).is(1000.0 - i as f64))
+                .assert(the!("thing/b").of(entity.clone()).is(i as f64));
+        }
+        tx.commit().publish().perform(&operator).await?;
+        let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        let kind = Kind::from(Type::Float)
+            .with_interval(&Value::Float(0.0), true, true)
+            .expect("a float takes a bound");
+        let scan = |the, name: &str| {
+            AttributeQuery::new(
+                Term::from(the),
+                Term::<Entity>::var("this"),
+                Term::var(name).with_kind(kind.clone()),
+                Term::blank(),
+                Some(Cardinality::Many),
+            )
+        };
+        let plan = Planner::from(vec![
+            Premise::Assert(Proposition::Attribute(Box::new(scan(the!("thing/a"), "a")))),
+            Premise::Assert(Proposition::Attribute(Box::new(scan(the!("thing/b"), "b")))),
+        ])
+        .plan(&Environment::new())?;
+        let rows = Selection::try_vec(plan.evaluate(Match::new().seed(), &source)).await?;
+        assert_eq!(rows.len(), 200, "an entity with both attributes is a row");
+        Ok(())
+    }
+
+    #[dialog_common::test]
+    async fn it_keeps_an_interval_with_no_comparison_as_the_filter_of_its_scan()
+    -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        branch
+            .transaction()
+            .assert(the!("person/age").of(Entity::new()?).is(10u64))
+            .assert(the!("person/age").of(Entity::new()?).is(30u64))
+            .assert(the!("person/age").of(Entity::new()?).is(50u64))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch.rekey_storage(0).perform(&operator).await?;
+        let kind = Kind::from(Type::UnsignedInt)
+            .with_interval(&Value::UnsignedInt(30), true, true)
+            .expect("numeric admits an interval");
+        let query = AttributeQueryAll::new(
+            Term::from(the!("person/age")),
+            Term::<Entity>::var("e"),
+            Term::var("v").with_kind(kind),
+            Term::var("cause"),
+        );
+        let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        let results = query.perform(&source).try_vec().await?;
+        assert_eq!(results.len(), 2, "10 is below the bound");
+        Ok(())
+    }
+
+    /// A `cause` term reads every claim's cause as 32 zero bytes, what an
+    /// empty per-fact cause read as before facts lost it: a byte string
+    /// names it when its first 32 bytes are zero, as a cause was read from
+    /// one, and any other value is a type error.
+    #[dialog_common::test]
+    fn it_reads_every_cause_as_zero_bytes() -> anyhow::Result<()> {
+        assert!(names_the_cause(Value::Bytes(CAUSE.to_vec()))?);
+        assert!(names_the_cause(Value::Bytes(Vec::new()))?);
+        assert!(names_the_cause(Value::Bytes(
+            [vec![0; 32], vec![1]].concat()
+        ))?);
+        assert!(!names_the_cause(Value::Bytes(vec![1; 32]))?);
+        assert!(matches!(
+            names_the_cause(Value::String("cause".into())),
+            Err(CorpusTypeError::TypeMismatch(
+                ValueDataType::Bytes,
+                ValueDataType::String
+            ))
+        ));
+        Ok(())
     }
 }
 

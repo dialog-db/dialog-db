@@ -28,9 +28,7 @@ async fn contains_does_not_hydrate_a_scanned_value() -> anyhow::Result<()> {
             the: "slot/text".parse()?,
             of: Entity::new()?,
             is: Value::String("hello".into()),
-            cause: None,
             cardinality: None,
-            pick: None,
         })
         .commit()
         .publish()
@@ -100,9 +98,7 @@ async fn agrees_answers_as_the_bindings_compare() -> anyhow::Result<()> {
             the: format!("slot/v{index}").parse()?,
             of: of.clone(),
             is: value.clone(),
-            cause: None,
             cardinality: None,
-            pick: None,
         });
     }
     transaction.commit().publish().perform(&operator).await?;

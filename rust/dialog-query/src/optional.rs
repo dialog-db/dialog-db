@@ -3,6 +3,7 @@ use crate::attribute::query::DynamicAttributeQuery;
 use crate::environment::Environment;
 use crate::query::Application;
 use crate::selection::{Match, Selection};
+use crate::selective::Ranking;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use crate::{
@@ -10,7 +11,6 @@ use crate::{
     Schema, Term, try_stream,
 };
 use core::pin::Pin;
-use dialog_corpus::Cause;
 use std::fmt::Display;
 use std::fmt::{Formatter, Result as FmtResult};
 
@@ -55,11 +55,19 @@ impl OptionalAttributeQuery {
         the: Term<Relation>,
         of: Term<Entity>,
         is: Term<Any>,
-        cause: Term<Cause>,
+        cause: Term<Vec<u8>>,
         cardinality: Option<Cardinality>,
     ) -> Self {
         Self {
             query: DynamicAttributeQuery::new(the, of, is, cause, cardinality),
+        }
+    }
+
+    /// This left-join electing one claim of each cell by `ranking` (see
+    /// [`DynamicAttributeQuery::ranked`]).
+    pub(crate) fn ranked(self, ranking: Ranking) -> Self {
+        Self {
+            query: self.query.ranked(ranking),
         }
     }
 

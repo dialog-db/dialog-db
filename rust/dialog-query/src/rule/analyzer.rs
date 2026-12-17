@@ -27,20 +27,26 @@
 //! [`DeductiveRule::apply`](crate::DeductiveRule), which binds
 //! concrete values into the head.
 
+use crate::attribute::The;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::constraint::Constraint;
 use crate::corpus::Type as ValueType;
 use crate::error::{AnalysisError, TypeError};
+use crate::formula::FormulaQuery;
 use crate::planner::categorize;
 use crate::premise::Negation;
 use crate::proposition::Proposition;
+use crate::query::about_head;
 use crate::reduce::{ReduceEntry, ReduceSpec};
+use crate::resolver::ResolverQuery;
 use crate::rule::RuleKind;
 use crate::rule::canonical::Identity;
 use crate::rule::types::TypeEnv;
+use crate::supplied::{ANALYZE, READ};
+use crate::term::Term;
 use crate::type_system::unifier::Context;
 use crate::type_system::{Primitive, Type as Kind};
-use crate::{Entity, Environment, Premise, Term};
+use crate::{Entity, Environment, Premise};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -210,7 +216,9 @@ pub struct AnalyzedRule {
     pub authored: Option<Arc<Authored>>,
     /// The rule's canonical spelling (see
     /// [`canonical`](crate::rule::canonical)), which its identity
-    /// hashes; `None` for a body the notation cannot express.
+    /// hashes, when it was taken as the rule compiled: a rule its writer
+    /// compiles. `None` for a rule the engine writes for itself, which takes
+    /// its spelling on first ask (`DeductiveRule::canonical_spelling`).
     pub canonical: Option<Arc<Identity>>,
 }
 
@@ -282,21 +290,11 @@ impl AnalyzedRule {
     /// premises: its folds read the whole relation, so one entity's
     /// fact change moves its entire group's row.
     pub fn is_entity_local(&self) -> bool {
-        fn of_is_this(term: &Term<Entity>) -> bool {
-            matches!(term, Term::Variable { name: Some(name), .. } if &**name == "this")
-        }
-        if !self.reduce.is_empty() {
-            return false;
-        }
-        self.premises.iter().all(|premise| match premise {
-            Premise::Assert(Proposition::Attribute(query)) => of_is_this(query.of()),
-            Premise::Assert(Proposition::OptionalAttribute(query)) => of_is_this(query.of()),
-            Premise::Assert(Proposition::Constraint(_)) => true,
-            Premise::Assert(Proposition::Formula(_)) => true,
-            Premise::Unless(Negation(Proposition::Attribute(query))) => of_is_this(query.of()),
-            Premise::Unless(Negation(Proposition::Constraint(_))) => true,
-            _ => false,
-        })
+        self.reduce.is_empty()
+            && self
+                .premises
+                .iter()
+                .all(|premise| about_head(premise, "this"))
     }
 }
 
@@ -328,9 +326,22 @@ pub fn analyze(
 /// float not as an integer (it may have a fraction). Only a variable
 /// the body types as a number is held to the band; one it leaves
 /// open, or types outside the numbers, is not judged here.
-fn head_mismatch(field: &str, declared: &Kind, inferred: &Kind) -> Option<(ValueType, String)> {
+fn head_mismatch(
+    field: &str,
+    the: &The,
+    declared: &Kind,
+    inferred: &Kind,
+) -> Option<(ValueType, String)> {
     let present = inferred.clone().required().primitive_part();
     let target = declared.clone().required().primitive_part();
+    if let Some(shape) = disjoint(present, target) {
+        return Some((
+            shape,
+            format!(
+                "{the} holds no value of the one, so the rule would conclude nothing; bind ?{field} from a value the field reads, or declare the field {inferred}"
+            ),
+        ));
+    }
     let numbers = Primitive::NUMERIC;
     if present.intersect(numbers) != Some(present) || target.intersect(numbers).is_none() {
         return None;
@@ -361,6 +372,25 @@ fn head_mismatch(field: &str, declared: &Kind, inferred: &Kind) -> Option<(Value
     None
 }
 
+/// A shape of `present`, the types the body binds a head field's
+/// variable to, when the field's declared types, `target`, read none of
+/// them: the rule could conclude nothing the field holds. Numbers are
+/// one stratum, keyed by value whatever type wrote them, so a number
+/// field reads every number here and [`head_mismatch`] judges them
+/// through the band. Every other type is a stratum of its own: a text
+/// field reads no symbol and no entity. `None` when the body binds
+/// nothing it knows (an empty set) or something the field reads.
+fn disjoint(present: Primitive, target: Primitive) -> Option<ValueType> {
+    let mut readable = target;
+    if target.intersect(Primitive::NUMERIC).is_some() {
+        readable = readable.union(Primitive::NUMERIC);
+    }
+    if present.is_empty() || present.intersect(readable).is_some() {
+        return None;
+    }
+    present.iter().next()
+}
+
 /// [`analyze`] with a `reduce` clause: `(field, spec)` pairs in
 /// head-field order, empty for a plain rule.
 ///
@@ -388,6 +418,35 @@ pub fn analyze_with(
     kind: RuleKind,
     reduce: Vec<(String, ReduceSpec)>,
 ) -> Result<AnalyzedRule, AnalysisError> {
+    // No rule holds a formula or resolver the engine declares and another
+    // crate supplies (`crate::supplied`). A built-in formula is on every
+    // replica. One whose implementation comes from another crate is only
+    // where that crate is linked, and what it does would become part of
+    // what the stored rule means.
+    //
+    // Opening rules to them is this refusal removed, once what an
+    // implementation does is versioned in what a replica stores, and a
+    // replica holding no implementation judges such a rule when its rule
+    // set is assembled (a `RuleError`, quarantined as every rule it cannot
+    // compile is), not when a query asks it (an `EvaluationError`).
+    if let Some(formula) = premises.iter().find_map(|premise| {
+        let proposition = match premise {
+            Premise::Assert(proposition) | Premise::Unless(Negation(proposition)) => proposition,
+        };
+        match proposition {
+            Proposition::Formula(FormulaQuery::NotationRead(_)) => Some(READ),
+            Proposition::Resolver(resolver)
+                if matches!(**resolver, ResolverQuery::NotationAnalyze(_)) =>
+            {
+                Some(ANALYZE)
+            }
+            _ => None,
+        }
+    }) {
+        return Err(AnalysisError::SuppliedInRule {
+            formula: formula.to_string(),
+        });
+    }
     let head: Vec<(String, Kind)> = conclusion
         .with()
         .iter()
@@ -428,8 +487,9 @@ pub fn analyze_with(
             None => spec.of.kind(),
         }
         .unwrap_or_else(|| Kind::from(Primitive::ALL));
-        let entry = ReduceEntry::try_new(field.clone(), spec.apply, spec.of, &input_type)
-            .map_err(|error| AnalysisError::Reduce(Box::new(error)))?;
+        let entry =
+            ReduceEntry::try_listed(field.clone(), spec.apply, spec.of, spec.listed, &input_type)
+                .map_err(|error| AnalysisError::Reduce(Box::new(error)))?;
         let output = entry
             .output_type(&input_type)
             .expect("a checked entry has an output type by construction");
@@ -481,7 +541,9 @@ pub fn analyze_with(
         let Some(inferred) = types.get(field) else {
             continue;
         };
-        if let Some((offending, reason)) = head_mismatch(field, &declared, inferred) {
+        if let Some((offending, reason)) =
+            head_mismatch(field, descriptor.the(), &declared, inferred)
+        {
             let bound_by = types
                 .narrowings()
                 .iter()
@@ -502,6 +564,41 @@ pub fn analyze_with(
                 reason,
                 bound_by,
             });
+        }
+    }
+    // An inductive head writes each field into the layer it names
+    // (`in:`), which is an entity. A blank names none, and a variable
+    // the body binds only to values none of which is an entity names
+    // none either: refused here, rather than written into the primary
+    // when the rule fires. A deductive head places nothing, so its
+    // layer is not read here.
+    if kind == RuleKind::Inductive {
+        for (field, descriptor) in conclusion.with().iter() {
+            let refused = match descriptor.descriptor().layer() {
+                Some(Term::Variable { name: None, .. }) => Some((
+                    "_".to_string(),
+                    "is a blank, which names no layer".to_string(),
+                )),
+                Some(Term::Variable {
+                    name: Some(name), ..
+                }) => types
+                    .get(name)
+                    .filter(|inferred| !inferred.primitive_part().contains(ValueType::Entity))
+                    .map(|inferred| {
+                        (
+                            format!("?{name}"),
+                            format!("the body binds to {inferred}, never an entity"),
+                        )
+                    }),
+                _ => None,
+            };
+            if let Some((layer, reason)) = refused {
+                return Err(AnalysisError::HeadLayer {
+                    field: field.to_string(),
+                    layer,
+                    reason,
+                });
+            }
         }
     }
     let types = Arc::new(types);

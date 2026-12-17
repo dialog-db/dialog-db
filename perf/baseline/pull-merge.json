@@ -1,0 +1,31 @@
+{
+  "scenario": "pull-merge",
+  "size": 20000,
+  "profile": "release",
+  "outcome": {
+    "rows": 2
+  },
+  "counters": {
+    "archive.get": 530,
+    "archive.get.bytes": 23946212,
+    "archive.put": 36,
+    "archive.put.bytes": 2087056,
+    "span.apply_batch_reusing": 0,
+    "span.buffer_records": 0,
+    "span.commit": 0,
+    "span.resolve_bundle": 1,
+    "span.resolve_rules": 1,
+    "span.seal_batch": 0,
+    "span.settle": 0,
+    "span.write_instructions": 0
+  },
+  "instructions": 1305187489,
+  "instructions_outside_allocator": 1143202550,
+  "allocations": {
+    "alloc.bytes": 289499302,
+    "alloc.calls": 954443,
+    "free.calls": 951996,
+    "realloc.calls": 9320,
+    "realloc.from.bytes": 17520854
+  }
+}

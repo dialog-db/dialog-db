@@ -91,6 +91,7 @@ futures = "0.3"
 futures-core = "0.3"
 flate2 = "1"
 futures-util = "0.3"
+pin-project-lite = "0.2"
 hashbrown = "0.16"
 memmap2 = "0.9"
 hkdf = "0.12"
@@ -104,8 +105,8 @@ ipld-core = { version = "0.4", features = ["serde"] }
 # different type. An exact pin makes a divergence a resolver error rather than
 # a puzzling mismatch at the call site. `iroh-base` moves with it, since
 # `IrohAddress` wraps an `EndpointAddr` from there.
-iroh = { version = "=1.2.0", default-features = false }
-iroh-base = { version = "=1.2.0" }
+iroh = { version = "=1.6.0", default-features = false }
+iroh-base = { version = "=1.6.0" }
 form_urlencoded = "1"
 # getrandom = "0.3"
 getrandom = "0.2"
@@ -169,6 +170,7 @@ serde-big-array = "0.5"
 serde_bytes = "0.11"
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 serde_ipld_dagcbor = "0.6"
+serde_ignored = "0.1"
 serde_ipld_dagjson = "0.2"
 serde_json = "1"
 sha2 = "0.10"
@@ -196,7 +198,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 ucan = { git = "https://github.com/tonk-labs/rs-ucan.git", branch = "main", package = "ucan" }
 varsig = { git = "https://github.com/tonk-labs/rs-ucan.git", branch = "main", package = "varsig" }
 ulid = "1"
-url = { version = "2", features = ["serde"] }
+url = { version = "2.5.9", features = ["serde"] }
 ureq = { version = "2", features = ["json"] }
 percent-encoding = "2"
 wasm-bindgen = "=0.2.126"

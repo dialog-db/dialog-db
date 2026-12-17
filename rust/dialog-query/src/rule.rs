@@ -19,6 +19,7 @@ use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Value;
 use crate::error::{AnalysisError, TypeError};
 use crate::negation::Negation;
+use crate::pattern;
 use crate::planner::Planner;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
@@ -26,6 +27,7 @@ use crate::reduce::ReduceSpec;
 use crate::rule::analyzer::Authored;
 use crate::term::Term;
 use crate::{Environment, Type};
+use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::sync::Arc;
 
@@ -41,6 +43,8 @@ pub mod inductive;
 mod invariants;
 /// Premises collection type.
 pub mod premises;
+#[cfg(test)]
+mod strict_tests;
 
 pub(crate) mod reference;
 /// Rules as statements: `dialog.rule/*` vocabulary and install-by-assert.
@@ -177,58 +181,153 @@ pub trait Compile: Sized + Into<Rule> {
 /// analysis, plannability, and head grounding, parameterized over an
 /// optional `reduce` clause (`(field, spec)` pairs in head-field
 /// order; empty for a plain rule).
-/// Why `premises` and `reduce` cannot make a deductive rule, if they
-/// cannot: a deductive rule is open, installed as facts and read by
-/// whatever program exists when a query runs, so it admits no
-/// `reduce`: a fold withdraws its result when a fact arrives and has no
-/// reading inside a dependency cycle. An `unless` is admitted: outside
-/// a cycle it is stratified, and a rule closing a cycle through it is
-/// quarantined by the program analysis
-/// ([`ProgramAnalysis::quarantined`](crate::session::ProgramAnalysis::quarantined)). The
-/// check depends on the rule alone, never on the rest of the program,
-/// so no merge of rule sets is ever rejected.
-fn open_rule_error<T: Compile>(
-    conclusion: &ConceptDescriptor,
-    premises: &[Premise],
-    reduce: &[(String, ReduceSpec)],
-) -> Option<TypeError> {
-    // A negated attribute or concept premise asks that a fact be
-    // absent. Outside a dependency cycle that is stratified; a rule
-    // closing a cycle through it is quarantined, so either way the
-    // program evaluates. A fold has no such reading, so it stays out.
-    if !reduce.is_empty() {
-        let rule = Box::new(T::in_progress(conclusion.clone(), premises.to_vec()).into());
-        return Some(TypeError::ReduceInOpenRule { rule });
-    }
-    None
-}
-
+///
+/// A deductive rule an author writes admits no `reduce`. A computed
+/// value (a count, a sum) is none of the claims it was computed from,
+/// so concluded into an attribute it would compete with the claims
+/// stored there, and nothing could be written through it. Where such a
+/// value belongs is not settled, so the clause stays out of a deductive
+/// rule until it is; a field's `pick` chooses among a relation's
+/// claims instead (see [`compile_selective`]). The check depends on the
+/// rule alone, never on the rest of the program, so no merge of rule
+/// sets is ever rejected.
 pub(crate) fn compile_rule<T: Compile>(
     conclusion: ConceptDescriptor,
     premises: Vec<Premise>,
     reduce: Vec<(String, ReduceSpec)>,
 ) -> Result<T, TypeError> {
-    compile_rule_as::<T>(conclusion, premises, reduce, true)
+    if matches!(T::KIND, RuleKind::Deductive) && !reduce.is_empty() {
+        let rule = Box::new(T::in_progress(conclusion, premises).into());
+        return Err(TypeError::ReduceInOpenRule { rule });
+    }
+    compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Stored)
+}
+
+/// When a compiled rule takes its canonical spelling, and whether that
+/// spelling is one a body may store.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Spelling {
+    /// As it compiles, for a rule its writer compiles: one a commit
+    /// stores, or one decoded from a stored body. Its canonical spelling
+    /// is what the body holds, so it is planned as the reader will plan
+    /// it.
+    Stored,
+    /// As it compiles, for a rule the engine writes for itself while it
+    /// reads (a covering, selecting or respelled rule, a head split
+    /// from a source): its identity is asked for, but no body stores
+    /// it, so its spelling is not planned as a stored one.
+    Now,
+    /// On first ask: a rule the engine writes for itself, built for
+    /// every concept a query reads and rarely stored.
+    Deferred,
 }
 
 /// [`compile_rule`] for a rule the engine writes for itself: a
 /// concept's implicit rule, a selecting or covering rule, a head
 /// split from a source. Such a rule reads a field under whatever
-/// pick the reader declared, which is how the pick reaches the
-/// evaluation, so the open-rule check that an author's rule passes
-/// does not apply to it.
+/// cardinality the reader declared, which is how the cardinality
+/// reaches the evaluation, so the open-rule check that an author's rule
+/// passes does not apply to it.
 pub(crate) fn compile_internal<T: Compile>(
     conclusion: ConceptDescriptor,
     premises: Vec<Premise>,
 ) -> Result<T, TypeError> {
-    compile_rule_as::<T>(conclusion, premises, Vec::new(), false)
+    compile_rule_as::<T>(conclusion, premises, Vec::new(), Spelling::Now)
+}
+
+/// [`compile_internal`] for a selecting rule some of whose fields read a
+/// derived relation through a selective aggregator: each such field is
+/// folded with its aggregator over the claims the body binds.
+pub(crate) fn compile_selective<T: Compile>(
+    conclusion: ConceptDescriptor,
+    premises: Vec<Premise>,
+    reduce: Vec<(String, ReduceSpec)>,
+) -> Result<T, TypeError> {
+    compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Now)
+}
+
+/// [`compile_selective`] for a concept's own rule, the rule the engine
+/// builds for every concept a query reads: an empty `reduce` for its
+/// implicit rule, the folds of a selecting one otherwise. It takes its
+/// canonical spelling on first ask, since it is rarely stored, and runs
+/// as it was written.
+pub(crate) fn compile_concept<T: Compile>(
+    conclusion: ConceptDescriptor,
+    premises: Vec<Premise>,
+    reduce: Vec<(String, ReduceSpec)>,
+) -> Result<T, TypeError> {
+    compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Deferred)
+}
+
+#[cfg(test)]
+use std::cell::Cell;
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread planned a canonical spelling as one a
+    /// body stores (see [`Spelling::Stored`]).
+    static STORED_PLANS: Cell<usize> = const { Cell::new(0) };
+    /// Whether this thread's compiles add to a rule's working spelling a
+    /// negation reading variables nothing binds (see
+    /// [`with_unplannable_spelling`]).
+    static UNPLANNABLE_SPELLING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// How many times this thread planned a canonical spelling as one a body
+/// stores.
+#[cfg(test)]
+pub(crate) fn stored_plans() -> usize {
+    STORED_PLANS.with(Cell::get)
+}
+
+/// Runs `compile` with every rule's working spelling given a negation
+/// that reads variables nothing binds, after the authored spelling has
+/// planned: the shape a canonicalisation bug once gave a negated premise
+/// (#974), which no canonicalisation in this release produces. It lets a
+/// test reach the refusal of a spelling that does not plan.
+#[cfg(test)]
+pub(crate) fn with_unplannable_spelling<R>(compile: impl FnOnce() -> R) -> R {
+    UNPLANNABLE_SPELLING.with(|flag| flag.set(true));
+    let result = compile();
+    UNPLANNABLE_SPELLING.with(|flag| flag.set(false));
+    result
+}
+
+/// `canonical`, under [`with_unplannable_spelling`], with its first
+/// asserted premise negated over variables of its own.
+#[cfg(test)]
+fn spoiled(mut canonical: canonical::Canonical) -> Result<canonical::Canonical, TypeError> {
+    if !UNPLANNABLE_SPELLING.with(Cell::get) {
+        return Ok(canonical);
+    }
+    let first: Vec<Premise> = canonical
+        .premises
+        .iter()
+        .find(|premise| matches!(premise, Premise::Assert(_)))
+        .cloned()
+        .into_iter()
+        .collect();
+    if !first.is_empty() {
+        let unbound: deductive::rename::Rename = deductive::rename::variables(&first)
+            .into_iter()
+            .map(|variable| (variable.clone(), format!("{variable}_unbound")))
+            .collect();
+        for premise in deductive::rename::rename_premises(&first, &unbound)? {
+            if let Premise::Assert(proposition) = premise {
+                canonical
+                    .premises
+                    .push(Premise::Unless(Negation::not(proposition)));
+            }
+        }
+    }
+    Ok(canonical)
 }
 
 fn compile_rule_as<T: Compile>(
     conclusion: ConceptDescriptor,
     premises: Vec<Premise>,
     reduce: Vec<(String, ReduceSpec)>,
-    authored: bool,
+    spelling: Spelling,
 ) -> Result<T, TypeError> {
     // A concept with no required (`with`) attributes is
     // unconstructable (see `ConceptDescriptor`'s `TryFrom` /
@@ -243,28 +342,68 @@ fn compile_rule_as<T: Compile>(
     // A concept premise reads the fields it names and the required
     // ones: an optional field it leaves out decides nothing, and
     // selecting it could put the concept on a cycle with the rules
-    // deriving that field (see `ConceptQuery::narrowed`).
+    // deriving that field (see `ConceptQuery::narrowed`). An optional
+    // field bound to a variable the rule reads nowhere else is one it
+    // leaves out: the variable binds nothing, and a blank there is how
+    // the rule's identity spells it (`canonical::once_used`).
+    // Counted only for a rule that applies a concept with an optional
+    // field, which is the only place the count narrows anything.
+    // A concept premise binding a name its concept does not have is a
+    // misspelled field. It is refused once the analysis has run, so a
+    // variable the misspelling leaves unbound is refused as unbound.
+    let stray: Option<String> = premises.iter().find_map(|premise| match premise {
+        Premise::Assert(Proposition::Concept(query))
+        | Premise::Unless(Negation(Proposition::Concept(query))) => query.stray().map(String::from),
+        _ => None,
+    });
+    let reads_optional = premises.iter().any(|premise| match premise {
+        Premise::Assert(Proposition::Concept(query))
+        | Premise::Unless(Negation(Proposition::Concept(query))) => query
+            .predicate
+            .with()
+            .iter()
+            .any(|(_, field)| field.is_optional()),
+        _ => false,
+    });
+    // A premise written twice is the premise once, as the identity
+    // reads it: counted twice, a variable each copy uses once would be
+    // read as a join, and an optional field bound to it kept, which
+    // under `unless` leaves the variable unbound.
+    let premises = if reads_optional {
+        canonical::distinct(premises)?
+    } else {
+        premises
+    };
+    let once = if reads_optional {
+        canonical::once_used(
+            &conclusion,
+            &premises,
+            &reduce,
+            &deductive::rename::variables(&premises),
+        )
+    } else {
+        BTreeSet::new()
+    };
     let premises: Vec<Premise> = premises
         .into_iter()
         .map(|premise| match premise {
             Premise::Assert(Proposition::Concept(query)) => {
-                Premise::Assert(Proposition::Concept(query.narrowed()))
+                Premise::Assert(Proposition::Concept(query.narrowed_by(&once)))
             }
             Premise::Unless(Negation(Proposition::Concept(query))) => {
-                Premise::Unless(Negation(Proposition::Concept(query.narrowed())))
+                Premise::Unless(Negation(Proposition::Concept(query.narrowed_by(&once))))
             }
             other => other,
         })
         .collect();
+    // A concept premise that holds a map or a list of terms
+    // reads the whole value into a variable, and an equality between
+    // that variable and the pattern follows it, so everything that
+    // analyses or evaluates the body meets terms only.
     let display_premises = premises.clone();
+    let premises = pattern::lower(premises);
     let authored_reduce = reduce.clone();
     encodable_constants(&conclusion, &premises, &reduce)?;
-    if authored
-        && matches!(T::KIND, RuleKind::Deductive)
-        && let Some(error) = open_rule_error::<T>(&conclusion, &premises, &reduce)
-    {
-        return Err(error);
-    }
     let analysis = match analyzer::analyze_with(conclusion.clone(), premises, T::KIND, reduce) {
         Ok(analysis) => analysis,
         Err(err) => {
@@ -288,6 +427,7 @@ fn compile_rule_as<T: Compile>(
                     rule: Box::new(rule.into()),
                     concept,
                 },
+                AnalysisError::SuppliedInRule { formula } => TypeError::SuppliedInRule { formula },
                 AnalysisError::ReducedFieldCollision { field } => {
                     TypeError::ReducedFieldCollision {
                         rule: Box::new(rule.into()),
@@ -309,6 +449,16 @@ fn compile_rule_as<T: Compile>(
                     inferred,
                     reason,
                     bound_by,
+                },
+                AnalysisError::HeadLayer {
+                    field,
+                    layer,
+                    reason,
+                } => TypeError::HeadLayer {
+                    rule: Box::new(rule.into()),
+                    field,
+                    layer,
+                    reason,
                 },
                 // Entry-scoped reduce errors pass through unchanged.
                 AnalysisError::Reduce(error) => *error,
@@ -366,15 +516,44 @@ fn compile_rule_as<T: Compile>(
             variable,
         });
     }
+    // A head field writing into a variable layer (`in: ?at`) writes into
+    // the layer the body binds the variable to. One the body binds
+    // nowhere, or only under `unless`, which binds nothing, names no
+    // layer, so the rule is refused rather than written into the primary.
+    let unbound_layer = conclusion
+        .with()
+        .iter()
+        .filter_map(|(_, field)| field.descriptor().layer().and_then(Term::name))
+        .find(|layer| !join.binds.contains(layer));
+    if let Some(layer) = unbound_layer {
+        let mut required = Environment::new();
+        required.add(layer);
+        return Err(TypeError::RequiredBindings { required });
+    }
 
-    // The rule's canonical spelling: locals renamed by the body's
-    // structure and premises sorted, so one body spelled two ways is
-    // one rule to everything keyed by its identity. The head's operands
-    // (`this`, each field and each keyed field's key) are fixed names. The narrowed
-    // premises are canonicalised and analysed again, which is the
-    // same analysis under other names; the authored spelling is kept
-    // for display, and the canonical one is what the body stores.
-    let analysis = match canonical::canonicalize(
+    // The rule's canonical spelling: variables renamed by the body's
+    // structure, a variable used once spelled as a blank and premises
+    // sorted, so one body spelled two ways is one rule to everything
+    // keyed by its identity. The identity names the head's fields by
+    // the same structure, so how a writer labels them does not reach
+    // it; the spelling the rule runs under keeps the head's operands
+    // (`this`, each field and each keyed field's key) as written, since
+    // a query binds the head by them. The narrowed premises are
+    // canonicalised and analysed again, which is the same analysis
+    // under other names; the authored spelling is kept for display,
+    // and the canonical one is what the body stores. A rule the engine
+    // writes for itself takes it on first ask (see
+    // `DeductiveRule::canonical_spelling`), and runs as it was written.
+    // The checks the spelling makes of the rule as such, before it is
+    // deferred: a rule whose spelling waits is refused as any other.
+    if let Some(field) = stray {
+        return Err(TypeError::UnknownField { field });
+    }
+    canonical::reserved(&conclusion)?;
+    if spelling == Spelling::Deferred {
+        return Ok(T::from_analysis(analysis));
+    }
+    let canonical = canonical::canonicalize(
         &conclusion,
         &analysis.premises,
         &authored_reduce
@@ -388,30 +567,39 @@ fn compile_rule_as<T: Compile>(
                 (field.clone(), ReduceSpec::from(entry))
             })
             .collect::<Vec<_>>(),
-    )? {
-        Some(canonical) => {
-            let respelled = canonical.premises != analysis.premises;
-            let authored = Authored {
-                premises: analysis.premises,
-                reduce: analysis.reduce,
-            };
-            let mut analysis = analyzer::analyze_with(
-                conclusion.clone(),
-                canonical.premises,
-                T::KIND,
-                canonical.reduce,
-            )
-            .map_err(|error| TypeError::TypeInference {
-                reason: format!("canonical spelling fails analysis: {error:?}"),
-            })?;
-            if respelled {
-                analysis.authored = Some(Arc::new(authored));
-            }
-            analysis.canonical = Some(Arc::new(canonical.identity));
-            analysis
-        }
-        None => analysis,
+    )?;
+    #[cfg(test)]
+    let canonical = spoiled(canonical)?;
+    let respelled = canonical.premises != analysis.premises;
+    let authored = Authored {
+        premises: analysis.premises,
+        reduce: analysis.reduce,
     };
+    let mut analysis = analyzer::analyze_with(
+        conclusion.clone(),
+        canonical.premises,
+        T::KIND,
+        canonical.reduce,
+    )
+    .map_err(|error| TypeError::TypeInference {
+        reason: format!("canonical spelling fails analysis: {error:?}"),
+    })?;
+    if respelled {
+        // The body stores the canonical spelling, and reading it back
+        // plans it: one that does not plan (a variable a negation reads
+        // and nothing binds, say) is refused here with the error the
+        // reader would give, rather than stored and found unreadable. A
+        // rule the engine builds while it reads is never stored, so it
+        // does not pay for this plan on every read.
+        if spelling == Spelling::Stored {
+            #[cfg(test)]
+            STORED_PLANS.with(|count| count.set(count.get() + 1));
+            Planner::with_types(analysis.premises.clone(), analysis.types.clone())
+                .plan(&Environment::new())?;
+        }
+        analysis.authored = Some(Arc::new(authored));
+    }
+    analysis.canonical = Some(Arc::new(canonical.identity));
 
     Ok(T::from_analysis(analysis))
 }
@@ -458,6 +646,15 @@ fn encodable_constants(
         for (_, term) in premise.parameters().iter() {
             if let Term::Constant(value) = term {
                 refuse(value)?;
+            }
+        }
+        // A constant inside a map or a list of terms is stored as one
+        // is anywhere else.
+        for (_, pattern) in premise.parameters().shapes() {
+            for term in pattern.terms() {
+                if let Term::Constant(value) = term {
+                    refuse(value)?;
+                }
             }
         }
         if let Premise::Assert(Proposition::Concept(query))

@@ -185,7 +185,7 @@ where
                 // so re-asserting a recorded asset mints nothing.
                 instructions.push(Instruction::Assert(
                     asset.fact()?,
-                    dialog_corpus::Pick::Last,
+                    dialog_corpus::Cardinality::One,
                 ));
             }
             AssetChange::Discard(asset) => {
@@ -228,7 +228,7 @@ where
     };
     let store = erased(env);
     Ok(
-        Index::at(view.catalog(), NodeHash::from(*revision.tree.hash()))
+        Index::at(view.subject(), NodeHash::from(*revision.tree.hash()))
             .asset_size(&store, hash)
             .await?,
     )
@@ -248,7 +248,7 @@ where
 {
     write_blob(
         env,
-        &view.archive().index(),
+        &view.archive(),
         &Blake3Hash::from(*asset.hash()),
         content,
     )
@@ -357,7 +357,7 @@ mod tests {
             avatar(),
             alice(),
             Value::Entity(content),
-            dialog_corpus::Pick::Last,
+            dialog_corpus::Cardinality::One,
         );
         facts
     }
@@ -932,7 +932,7 @@ mod tests {
             fact.the,
             fact.of,
             Value::UnsignedInt(1_000_000),
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         );
         let refused = branch
             .transaction()

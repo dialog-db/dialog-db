@@ -1,7 +1,8 @@
 //! The write path: bulk and per-row commits, commits that rewrite one
 //! standing key every time, writes that succeed standing claims, writes
-//! to a relation a rule derives, and writes that dispatch a chain of
-//! inductive rules.
+//! to a relation a rule derives, writes that dispatch a chain of
+//! inductive rules, and a write that moves a derived relation an
+//! inductive rule reads beside a command no one wrote.
 // Measures the one-shot `.commit().publish().perform(..)` the gates were
 // recorded with; moving it to `Branch::transact` is the maintainer's call.
 #![allow(deprecated)]
@@ -10,7 +11,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use anyhow::Result;
-use dialog_corpus::{Pick, Value};
+use dialog_corpus::{Cardinality, Value};
 use dialog_query::InductiveRule;
 
 use super::{Outcome, Prepared, seed_stuff};
@@ -28,7 +29,7 @@ impl Prepared for Batch {
 
     fn measure<'a>(&'a mut self) -> Pin<Box<dyn Future<Output = Result<Outcome>> + 'a>> {
         Box::pin(async move {
-            seed_stuff(&self.env, self.size, Pick::All).await?;
+            seed_stuff(&self.env, self.size, Cardinality::Many).await?;
             Ok(Outcome::from([("facts".into(), 2 * self.size as u64)]))
         })
     }
@@ -59,7 +60,9 @@ impl Prepared for Rows {
                     fact(&this, "stuff/name", text(format!("name-{index}"))),
                     fact(&this, "stuff/role", text(format!("role-{}", index % 8))),
                 ];
-                self.env.commit(assert_all(facts, Pick::All)).await?;
+                self.env
+                    .commit(assert_all(facts, Cardinality::Many))
+                    .await?;
             }
             Ok(Outcome::from([("commits".into(), self.size as u64)]))
         })
@@ -95,7 +98,9 @@ impl Prepared for HotKey {
                     fact(&this, "stuff/name", text(format!("name-{index}"))),
                     fact(&marker, "marker/context", text("current")),
                 ];
-                self.env.commit(assert_all(facts, Pick::All)).await?;
+                self.env
+                    .commit(assert_all(facts, Cardinality::Many))
+                    .await?;
             }
             Ok(Outcome::from([("commits".into(), self.size as u64)]))
         })
@@ -128,7 +133,7 @@ impl Prepared for Succeed {
                     text(format!("renamed-{index}")),
                 )
             });
-            self.env.commit(assert_all(facts, Pick::Last)).await?;
+            self.env.commit(assert_all(facts, Cardinality::One)).await?;
             Ok(Outcome::from([("facts".into(), self.size as u64)]))
         })
     }
@@ -138,7 +143,7 @@ impl Prepared for Succeed {
 /// transaction renaming every one.
 pub async fn succeed(size: usize) -> Result<Box<dyn Prepared>> {
     let mut env = Env::open().await?;
-    seed_stuff(&env, size, Pick::Last).await?;
+    seed_stuff(&env, size, Cardinality::One).await?;
     env.reopen().await?;
     Ok(Box::new(Succeed { env, size }))
 }
@@ -162,7 +167,7 @@ impl Prepared for Derived {
                     text(format!("stored-{index}")),
                 )
             });
-            self.env.commit(assert_all(facts, Pick::Last)).await?;
+            self.env.commit(assert_all(facts, Cardinality::One)).await?;
             Ok(Outcome::from([("facts".into(), self.size as u64)]))
         })
     }
@@ -181,7 +186,7 @@ pub async fn derived(size: usize) -> Result<Box<dyn Prepared>> {
         }]
     }));
     env.install(&[copy]).await?;
-    seed_stuff(&env, size, Pick::Last).await?;
+    seed_stuff(&env, size, Cardinality::One).await?;
     env.reopen().await?;
     Ok(Box::new(Derived { env, size }))
 }
@@ -224,13 +229,147 @@ impl Prepared for Dispatch {
                     Value::Entity(entity("target", index)),
                 )
             });
-            self.env.commit(assert_all(facts, Pick::All)).await?;
+            self.env
+                .commit(assert_all(facts, Cardinality::Many))
+                .await?;
             Ok(Outcome::from([(
                 "facts".into(),
                 ((RELAYS + 1) * self.size) as u64,
             )]))
         })
     }
+}
+
+/// The notebook a block is reached from, derived by [`reach_rules`].
+fn reach() -> serde_json::Value {
+    serde_json::json!({ "with": {
+        "root": { "the": "doc.reach/root", "as": "entity:" }
+    }})
+}
+
+/// The command that inserts a block after another: a transient concept.
+fn insert() -> serde_json::Value {
+    serde_json::json!({ "with": {
+        "after": { "the": "cmd.insert/after", "as": "entity:" },
+        "block": { "the": "cmd.insert/block", "as": "entity:" }
+    }})
+}
+
+/// The recursive deductive rules of `doc.reach/root`: the notebook's
+/// first block is reached from it, and so is each block a reached block
+/// names next.
+fn reach_rules() -> [dialog_query::DeductiveRule; 2] {
+    let first = rule(serde_json::json!({
+        "deduce": reach(),
+        "when": [{
+            "assert": { "with": { "first": { "the": "doc.notebook/first", "as": "entity:" } } },
+            "where": { "this": var("root"), "first": var("this") }
+        }]
+    }));
+    let next = rule(serde_json::json!({
+        "deduce": reach(),
+        "when": [
+            { "assert": reach(), "where": { "this": var("prev"), "root": var("root") } },
+            {
+                "assert": { "with": { "next": { "the": "doc.block/next", "as": "entity:" } } },
+                "where": { "this": var("prev"), "next": var("this") }
+            }
+        ]
+    }));
+    [first, next]
+}
+
+/// The inductive rule that links a block after the one an insert command
+/// names, where that one is reached from a notebook: it reads the command
+/// beside a premise a recursive rule derives.
+fn insert_after() -> Result<InductiveRule> {
+    Ok(serde_json::from_value(serde_json::json!({
+        "assert!": {
+            "with": { "next": { "the": "doc.block/next", "as": "entity:" } }
+        },
+        "when": [
+            { "assert": insert(), "where": { "after": var("this"), "block": var("next") } },
+            { "assert": reach(), "where": { "this": var("this"), "root": var("root") } }
+        ]
+    }))?)
+}
+
+/// The `index`th block of the notebook.
+fn block(index: usize) -> dialog_corpus::Entity {
+    entity("block", index)
+}
+
+struct Induce {
+    env: Env,
+    size: usize,
+}
+
+impl Prepared for Induce {
+    fn env(&self) -> &Env {
+        &self.env
+    }
+
+    fn measure<'a>(&'a mut self) -> Pin<Box<dyn Future<Output = Result<Outcome>> + 'a>> {
+        Box::pin(async move {
+            // A move: the last block gets a next one, a plain fact and no
+            // command, so the insert rule has nothing to conclude.
+            self.env
+                .commit(assert_all(
+                    [fact(
+                        &block(self.size - 1),
+                        "doc.block/next",
+                        Value::Entity(block(self.size)),
+                    )],
+                    Cardinality::One,
+                ))
+                .await?;
+            Ok(Outcome::from([("facts".into(), 1)]))
+        })
+    }
+}
+
+/// `commit-induce-derived`: a notebook of `size` blocks linked as a list,
+/// a recursive deductive rule deriving the notebook each block is reached
+/// from, and an inductive rule reading an insert command beside it (the
+/// shape of #943 and #791); then a commit linking one more block, which
+/// writes no command. The commit moves the derived relation the rule
+/// reads, so the rule is a candidate of the round, and with no command
+/// row it is not fired in full. A full firing shows in the exact
+/// counters: with the skip taken out, the commit took 5 more
+/// `resolve_bundle` and `resolve_rules` and one `settle_cell`, and about
+/// 65 times the allocations, at 512 blocks.
+pub async fn induce_derived(size: usize) -> Result<Box<dyn Prepared>> {
+    let mut env = Env::open().await?;
+    let insert: dialog_query::ConceptDescriptor = serde_json::from_value(insert())?;
+    let [first, next] = reach_rules();
+    let links = (1..size).map(|index| {
+        fact(
+            &block(index - 1),
+            "doc.block/next",
+            Value::Entity(block(index)),
+        )
+    });
+    let start = fact(
+        &entity("notebook", 0),
+        "doc.notebook/first",
+        Value::Entity(block(0)),
+    );
+    env.branch
+        .transaction()
+        .assert(first)
+        .assert(next)
+        .assert(insert_after()?)
+        .assert(dialog_repository::Transient(insert.this()))
+        .integrate(assert_all(
+            std::iter::once(start).chain(links),
+            Cardinality::One,
+        ))
+        .commit()
+        .publish()
+        .perform(&env.operator)
+        .await?;
+    env.reopen().await?;
+    Ok(Box::new(Induce { env, size }))
 }
 
 /// `rule-dispatch`: a chain of inductive rules relaying `dispatch/a0`

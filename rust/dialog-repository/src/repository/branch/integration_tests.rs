@@ -10,15 +10,13 @@ use dialog_corpus::tree::CorpusNode;
 #[cfg(not(feature = "web-integration-tests"))]
 use dialog_effects::archive::Load as ArchiveLoad;
 #[cfg(not(feature = "web-integration-tests"))]
-use dialog_effects::archive::prelude::CatalogScope;
-#[cfg(not(feature = "web-integration-tests"))]
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::storage::Location;
 #[cfg(not(feature = "web-integration-tests"))]
 use dialog_search_tree::nodes;
 
 use dialog_effects::MethodExt as _;
-use dialog_effects::archive::prelude::{ArchiveExt as _, ArchiveScope};
+use dialog_effects::archive::prelude::ArchiveExt as _;
 use dialog_effects::blob::prelude::{ArchiveBlobExt as _, ReadBlobExt as _};
 use std::collections::HashSet;
 use std::ops::Range;
@@ -35,8 +33,9 @@ use dialog_capability::Subject;
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::Buffer;
 use dialog_corpus::Asset;
+use dialog_corpus::Entity;
 #[cfg(not(feature = "web-integration-tests"))]
-use dialog_corpus::{Changes, Entity, Update as _};
+use dialog_corpus::{Changes, Update as _};
 use dialog_corpus::{
     Datum, ENTITY_KEY_TAG, Fact, HISTORY_KEY_TAG, Instruction, Key, Selector, State, Value,
 };
@@ -66,9 +65,9 @@ use dialog_effects::{
     Rejection,
     blob::{BlobWriter, Import as BlobImportEffect},
 };
-use dialog_peer::Peer;
 #[cfg(not(feature = "web-integration-tests"))]
 use dialog_peer::helpers::test_owned;
+use dialog_peer::{Peer, PeerSpace};
 use dialog_remote_s3::helpers::S3Address;
 use dialog_remote_s3::{Address as S3SiteAddress, S3Credential};
 #[cfg(not(feature = "web-integration-tests"))]
@@ -76,9 +75,7 @@ use dialog_search_tree::Manifest;
 #[cfg(not(feature = "web-integration-tests"))]
 use dialog_search_tree::NoveltyOp;
 use dialog_search_tree::{NodeBody, Traversable as _, Visit, into_owned};
-#[cfg(not(feature = "web-integration-tests"))]
-use dialog_storage::provider::storage::Storage;
-use dialog_storage::provider::storage::VolatileSpace;
+use dialog_storage::provider::storage::{Storage, VolatileSpace};
 use futures_util::{StreamExt, stream};
 
 fn s3_site_address(s3: &S3Address) -> S3SiteAddress {
@@ -131,12 +128,11 @@ async fn it_pushes_to_s3_remote(s3: S3Address) -> Result<()> {
         the: "user/name".parse()?,
         of: "user:1".parse()?,
         is: Value::String("Alice".into()),
-        cause: None,
     };
     branch
         .commit(stream::iter(vec![Instruction::Assert(
             fact,
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -156,12 +152,11 @@ async fn it_fetches_from_s3_remote(s3: S3Address) -> Result<()> {
         the: "user/name".parse()?,
         of: "user:1".parse()?,
         is: Value::String("Alice".into()),
-        cause: None,
     };
     branch
         .commit(stream::iter(vec![Instruction::Assert(
             fact,
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -189,12 +184,11 @@ async fn it_push_and_pull_roundtrip(s3: S3Address) -> Result<()> {
         the: "user/name".parse()?,
         of: "user:1".parse()?,
         is: Value::String("Alice".into()),
-        cause: None,
     };
     branch
         .commit(stream::iter(vec![Instruction::Assert(
             fact,
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -269,9 +263,8 @@ async fn it_fails_over_to_an_address_that_answers(s3: S3Address) -> Result<()> {
                 the: "user/name".parse()?,
                 of: "user:1".parse()?,
                 is: Value::String("Alice".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -367,9 +360,8 @@ async fn it_ships_blobs_and_spilled_values_concurrently_on_push(s3: S3Address) -
                     the: "doc/body".parse().expect("valid attribute"),
                     of: format!("doc:{i}").parse().expect("valid entity"),
                     is: Value::String(format!("{i:04}{}", "x".repeat(inline_n))),
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )
         })
         .collect();
@@ -596,7 +588,7 @@ async fn it_ships_an_imported_asset_on_push_and_hydrates_on_read(s3: S3Address) 
         attachment,
         document.clone(),
         Value::Entity(content.clone()),
-        dialog_corpus::Pick::Last,
+        dialog_corpus::Cardinality::One,
     );
     branch_a
         .transaction()
@@ -675,7 +667,7 @@ async fn it_ships_an_imported_asset_on_push_and_hydrates_on_read(s3: S3Address) 
         "doc/cover".parse()?,
         "doc:2".parse::<Entity>()?,
         Value::Entity(content.clone()),
-        dialog_corpus::Pick::Last,
+        dialog_corpus::Cardinality::One,
     );
     branch_b
         .transaction()
@@ -783,7 +775,7 @@ async fn it_ships_a_spill_of_a_retracted_assets_bytes(s3: S3Address) -> Result<(
         body,
         document.clone(),
         Value::Bytes(payload.clone()),
-        dialog_corpus::Pick::Last,
+        dialog_corpus::Cardinality::One,
     );
 
     branch_a
@@ -1320,12 +1312,11 @@ async fn it_ships_spilled_values_on_push_and_hydrates_on_read(s3: S3Address) -> 
         the: "doc/body".parse()?,
         of: "doc:1".parse()?,
         is: value.clone(),
-        cause: None,
     };
     branch_a
         .commit(stream::iter(vec![Instruction::Assert(
             fact,
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator_a)
         .await?;
@@ -1459,7 +1450,6 @@ async fn it_pushes_a_retraction_of_a_pulled_spilled_fact(s3: S3Address) -> Resul
         the: "doc/body".parse()?,
         of: "doc:1".parse()?,
         is: Value::String("x".repeat(inline_n + 1)),
-        cause: None,
     };
 
     // --- Site A: commit the spilling fact, push. ---
@@ -1496,7 +1486,7 @@ async fn it_pushes_a_retraction_of_a_pulled_spilled_fact(s3: S3Address) -> Resul
     branch_a
         .commit(stream::iter(vec![Instruction::Assert(
             fact.clone(),
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator_a)
         .await?;
@@ -1676,9 +1666,8 @@ async fn it_polls_subscriptions_over_pulled_spilled_facts(s3: S3Address) -> Resu
                 the: "doc/body".parse()?,
                 of: "doc:1".parse()?,
                 is: Value::String(body.clone()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator_a)
         .await?;
@@ -1712,12 +1701,11 @@ async fn it_pull_returns_none_when_no_changes(s3: S3Address) -> Result<()> {
         the: "user/name".parse()?,
         of: "user:1".parse()?,
         is: Value::String("Alice".into()),
-        cause: None,
     };
     branch
         .commit(stream::iter(vec![Instruction::Assert(
             fact,
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -1749,12 +1737,11 @@ async fn it_pushes_and_pulls_data_between_repos(s3: S3Address) -> Result<()> {
         the: "user/name".parse()?,
         of: "user:alice".parse()?,
         is: Value::String("Alice".into()),
-        cause: None,
     };
     alice_branch
         .commit(stream::iter(vec![Instruction::Assert(
             fact,
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -1820,9 +1807,8 @@ async fn it_does_not_rewind_a_remote_with_a_head_a_reset_left_behind(s3: S3Addre
                 the: "user/name".parse().expect("attribute parses"),
                 of: of.parse().expect("entity parses"),
                 is: Value::String("x".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )
     };
     alice
@@ -1906,9 +1892,8 @@ async fn it_refuses_a_push_it_cannot_confirm_while_the_remote_is_unreachable(
                 the: "user/name".parse().expect("attribute parses"),
                 of: of.parse().expect("entity parses"),
                 is: Value::String("x".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )
     };
     let side = alice_repo.branch("side").open().perform(&operator).await?;
@@ -2003,9 +1988,8 @@ async fn it_reads_what_a_one_off_pull_brought(s3: S3Address) -> Result<()> {
                 the: "user/name".parse()?,
                 of: "user:alice".parse()?,
                 is: Value::String("Alice".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -2056,9 +2040,8 @@ async fn it_merges_over_a_tree_adopted_from_a_peer(s3: S3Address) -> Result<()> 
                 the: "user/name".parse()?,
                 of: "user:alice".parse()?,
                 is: Value::String("Alice".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -2086,9 +2069,8 @@ async fn it_merges_over_a_tree_adopted_from_a_peer(s3: S3Address) -> Result<()> 
                 the: "user/name".parse()?,
                 of: "user:bob".parse()?,
                 is: Value::String("Bob".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -2098,9 +2080,8 @@ async fn it_merges_over_a_tree_adopted_from_a_peer(s3: S3Address) -> Result<()> 
                 the: "user/name".parse()?,
                 of: "user:carol".parse()?,
                 is: Value::String("Carol".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .merge()
         .perform(&profile)
@@ -2142,12 +2123,11 @@ async fn it_keeps_a_retraction_through_a_concurrent_pull(s3: S3Address) -> Resul
         the: "user/name".parse()?,
         of: "user:alice".parse()?,
         is: Value::String("Alice".into()),
-        cause: None,
     };
     alice_branch
         .commit(stream::iter(vec![Instruction::Assert(
             fact.clone(),
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -2176,12 +2156,11 @@ async fn it_keeps_a_retraction_through_a_concurrent_pull(s3: S3Address) -> Resul
         the: "user/name".parse()?,
         of: "user:carol".parse()?,
         is: Value::String("Carol".into()),
-        cause: None,
     };
     alice_branch
         .commit(stream::iter(vec![Instruction::Assert(
             unrelated,
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -2278,9 +2257,8 @@ async fn it_pushes_novelty_after_adopting_the_upstream_head_by_reference(
                         the: "user/name".parse().expect("valid attribute"),
                         of: format!("user:{batch}-{i}").parse().expect("valid entity"),
                         is: Value::String(format!("resident-{batch}-{i}")),
-                        cause: None,
                     },
-                    dialog_corpus::Pick::All,
+                    dialog_corpus::Cardinality::Many,
                 )
             })
             .collect();
@@ -2324,9 +2302,8 @@ async fn it_pushes_novelty_after_adopting_the_upstream_head_by_reference(
                 the: "user/name".parse()?,
                 of: "user:bob".parse()?,
                 is: Value::String("Bob".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&env)
         .await?;
@@ -2348,9 +2325,8 @@ fn named(entity: &str, name: &str) -> Instruction {
             the: "user/name".parse().expect("valid attribute"),
             of: entity.parse().expect("valid entity"),
             is: Value::String(name.into()),
-            cause: None,
         },
-        dialog_corpus::Pick::All,
+        dialog_corpus::Cardinality::Many,
     )
 }
 
@@ -2370,22 +2346,90 @@ fn residents(batch: usize) -> Vec<Instruction> {
 /// A device that authored a subject and published it, and a second device
 /// that adopted its head and holds none of its tree: the two ends of the
 /// tests of what a replica holds once it adopts a head another moved.
-struct Followed {
+struct Followed<S: PeerSpace = VolatileSpace> {
     /// The authoring device's branch, and what it performs through.
     alice: Branch,
-    operator: Peer<VolatileSpace, dialog_peer::Session>,
+    operator: Peer<S, dialog_peer::Session>,
     /// The following device's branch, and the counting env it performs
     /// through.
     bob: Branch,
-    env: Counting<Peer<VolatileSpace, dialog_peer::Session>>,
+    env: Counting<Peer<S, dialog_peer::Session>>,
 }
 
 /// [`Followed`] over `s3`: four batches of residents published, and
 /// adopted by a follower that has read none of them.
 async fn followed(s3: &S3Address, name: &str) -> Result<Followed> {
     let (operator, profile) = test_session_with_peer().await;
-    let (alice_repo, alice) =
-        setup_repo_with_s3_remote(&operator, &profile, s3, &format!("{name}-a")).await?;
+    let repository = profile
+        .space(unique_name(&format!("{name}-a")))
+        .create()
+        .perform(&operator)
+        .await?;
+    following(
+        operator,
+        profile,
+        repository,
+        s3,
+        Follower::Opened(&unique_name(&format!("{name}-b"))),
+    )
+    .await
+}
+
+/// [`followed`] with every key and name derived from `seed`, so that the
+/// trees the two devices write are the same in every run: where each
+/// revision's record falls among the leaves is fixed. A line's identifier
+/// is drawn from the seed only while the caller holds
+/// [`Seed::entropy`]'s guard.
+async fn followed_from(seed: &Seed, s3: &S3Address) -> Result<Followed> {
+    let (operator, profile) = seed.session_with_peer().await;
+    let repository = profile
+        .space(seed.name("follow-a"))
+        .create()
+        .with_credential(seed.signer("repository").await?)
+        .perform(&operator)
+        .await?;
+    following(
+        operator,
+        profile,
+        repository,
+        s3,
+        Follower::Opened(&seed.name("follow-b")),
+    )
+    .await
+}
+
+/// The follower's space: opened under a name, with a key of its own
+/// that no seed derives, or created with a given key, so that its line,
+/// and where its own revisions' records fall, are the same in every run.
+enum Follower<'a> {
+    Opened(&'a str),
+    Created(
+        &'a str,
+        Box<dialog_credentials::Ed25519Signer<dialog_credentials::Extractable>>,
+    ),
+}
+
+/// The author's `repository` published over `s3` with four batches of
+/// residents, and the `follower`'s replica of it, which adopted that head
+/// and read none of it.
+async fn following<S: PeerSpace>(
+    operator: Peer<S, dialog_peer::Session>,
+    profile: Peer<S>,
+    alice_repo: Repository<SignerCredential>,
+    s3: &S3Address,
+    follower: Follower<'_>,
+) -> Result<Followed<S>> {
+    let site = s3_site_address(s3);
+    profile
+        .secrets()
+        .site(&site)
+        .save(S3Credential::new(&s3.access_key_id, &s3.secret_access_key))
+        .perform(&profile)
+        .await?;
+    let upstream = connect("origin", site, alice_repo.did(), &operator).await?;
+    let alice = alice_repo.branch("main").open().perform(&operator).await?;
+    let published = upstream.branch("main").open().perform(&operator).await?;
+    alice.set_upstream(published).perform(&operator).await?;
     for batch in 0..4 {
         alice
             .commit(stream::iter(residents(batch)))
@@ -2395,13 +2439,22 @@ async fn followed(s3: &S3Address, name: &str) -> Result<Followed> {
     alice.push().perform(&operator).await?;
 
     let env = Counting::new(operator.clone());
-    let bob_repo = profile
-        .space(unique_name(&format!("{name}-b")))
-        .open()
-        .perform(&env)
-        .await?;
+    let bob = match follower {
+        Follower::Opened(name) => {
+            let repository = profile.space(name).open().perform(&env).await?;
+            repository.branch("main").open().perform(&env).await?
+        }
+        Follower::Created(name, key) => {
+            let repository = profile
+                .space(name)
+                .create()
+                .with_credential(*key)
+                .perform(&env)
+                .await?;
+            repository.branch("main").open().perform(&env).await?
+        }
+    };
     let origin = connect("origin", s3_site_address(s3), alice_repo.did(), &env).await?;
-    let bob = bob_repo.branch("main").open().perform(&env).await?;
     let remote = origin.branch("main").open().perform(&env).await?;
     bob.set_upstream(remote).perform(&env).await?;
     bob.pull(crate::Download::MinimalRanges)
@@ -2416,7 +2469,7 @@ async fn followed(s3: &S3Address, name: &str) -> Result<Followed> {
     })
 }
 
-impl Followed {
+impl<S: PeerSpace> Followed<S> {
     /// The names the follower reads of `entity`, and how many blocks it
     /// fetched from the remote to read them.
     async fn names_of(&self, entity: &str) -> Result<(Vec<Value>, u64)> {
@@ -2440,6 +2493,71 @@ impl Followed {
             facts.into_iter().map(|fact| fact.is).collect(),
             self.env.count("Hydrate"),
         ))
+    }
+
+    /// Whether, in the head the author published last, `entity`'s name
+    /// and that head's own revision record are kept in one leaf: a fact
+    /// of the fixture's layout, read on the author's side, which holds
+    /// every block.
+    async fn named_beside_the_head_record(&self, entity: &str) -> Result<bool> {
+        use dialog_corpus::{
+            AttributeKey, AttributeKeyPart, Entity, EntityKey, EntityKeyPart, KeyViewConstruct,
+            KeyViewMut as _, Relation, history::REVISION_ATTRIBUTE,
+        };
+        use dialog_search_tree::{Reading, SearchOptions, TreeWalker};
+        use futures_util::StreamExt as _;
+
+        let head = self
+            .alice
+            .revision()
+            .context("the author published a head")?;
+        let subject = self.alice.subject();
+        let root = NodeHash::from(*head.tree.hash());
+        let tree = crate::Index::at(subject.clone(), root.clone());
+
+        let revision: Relation = REVISION_ATTRIBUTE.parse()?;
+        let record = head.version().entity();
+        let name: Relation = "user/name".parse()?;
+        let named: Entity = entity.parse()?;
+        let ranges = [
+            <AttributeKey<Key> as KeyViewConstruct>::min()
+                .set_attribute(AttributeKeyPart::from(&revision))
+                .set_entity(EntityKeyPart::from(&record))
+                .into_key()
+                ..=<AttributeKey<Key> as KeyViewConstruct>::max()
+                    .set_attribute(AttributeKeyPart::from(&revision))
+                    .set_entity(EntityKeyPart::from(&record))
+                    .into_key(),
+            <EntityKey<Key> as KeyViewConstruct>::min()
+                .set_entity(EntityKeyPart::from(&named))
+                .set_attribute(AttributeKeyPart::from(&name))
+                .into_key()
+                ..=<EntityKey<Key> as KeyViewConstruct>::max()
+                    .set_entity(EntityKeyPart::from(&named))
+                    .set_attribute(AttributeKeyPart::from(&name))
+                    .into_key(),
+        ];
+        let mut leaves = Vec::new();
+        for range in ranges {
+            let stream = tree.stream_range(range, &self.operator);
+            futures_util::pin_mut!(stream);
+            let key = stream
+                .next()
+                .await
+                .context("the head keeps the record and the name")??
+                .key;
+            let found = TreeWalker::<Key, State<Datum>>::new(Some(root.clone()))
+                .search(
+                    &key,
+                    &self.operator,
+                    &Reading::new(subject.clone()),
+                    SearchOptions::default(),
+                )
+                .await?
+                .context("the head's tree is not empty")?;
+            leaves.push(found.leaf.hash().clone());
+        }
+        Ok(leaves[0] == leaves[1])
     }
 
     /// The follower names `entity`, and how many blocks it fetched from
@@ -2501,11 +2619,78 @@ impl Followed {
 /// A pull asked for `Download::QueriedRanges`
 /// reads what changed along the paths this replica holds a leaf of before
 /// the head moves, and leaves what the replica never read by reference.
+///
+/// The pull also brings the leaf that keeps the adopted head's revision
+/// record, which lands where a hash of the head's version puts it. In a
+/// tree this small one leaf runs from the residents into the first
+/// records, so under random keys that leaf kept `user:9-9` in about one
+/// run in seven and the follower read it without a fetch. The keys here
+/// derive from a seed under which it does not, and the test says so
+/// before it relies on it;
+/// [`it_reads_what_the_head_record_kept_after_adopting_a_head_another_device_moved`]
+/// pins the other layout.
 #[dialog_common::test]
 async fn it_reads_what_it_held_after_adopting_a_head_another_device_moved(
     s3: S3Address,
 ) -> Result<()> {
-    let devices = followed(&s3, "follow-read").await?;
+    let seed = Seed::new(0);
+    let _entropy = seed.entropy();
+    let devices = read_and_adopt(&seed, &s3).await?;
+
+    assert!(
+        !devices.named_beside_the_head_record("user:9-9").await?,
+        "the fixture's layout moved: under seed {} the leaf that keeps the \
+         adopted head's record now keeps `user:9-9`, so choose the seed \
+         again",
+        seed.value()
+    );
+    let (names, fetched) = devices.names_of("user:9-9").await?;
+    assert_eq!(names, vec![Value::String("resident-9-9".into())]);
+    assert!(
+        fetched > 0,
+        "what the follower never read was left by reference, and is \
+         fetched on demand"
+    );
+
+    Ok(())
+}
+
+/// What the leaf that keeps the adopted head's revision record keeps
+/// beside it, the replica reads from its own blocks after the pull.
+///
+/// The counterpart of
+/// [`it_reads_what_it_held_after_adopting_a_head_another_device_moved`],
+/// under a seed whose layout puts `user:9-9` in that leaf.
+#[dialog_common::test]
+async fn it_reads_what_the_head_record_kept_after_adopting_a_head_another_device_moved(
+    s3: S3Address,
+) -> Result<()> {
+    let seed = Seed::new(4);
+    let _entropy = seed.entropy();
+    let devices = read_and_adopt(&seed, &s3).await?;
+
+    assert!(
+        devices.named_beside_the_head_record("user:9-9").await?,
+        "the fixture's layout moved: under seed {} the leaf that keeps the \
+         adopted head's record no longer keeps `user:9-9`, so choose the \
+         seed again",
+        seed.value()
+    );
+    let (names, fetched) = devices.names_of("user:9-9").await?;
+    assert_eq!(names, vec![Value::String("resident-9-9".into())]);
+    assert_eq!(
+        fetched, 0,
+        "the pull brought the leaf of the head's record, and what it keeps"
+    );
+
+    Ok(())
+}
+
+/// [`followed_from`] `seed`, with a follower that read `user:0-0`, then
+/// adopted the author's next head, and still reads it from its own
+/// blocks.
+async fn read_and_adopt(seed: &Seed, s3: &S3Address) -> Result<Followed> {
+    let devices = followed_from(seed, s3).await?;
 
     let (names, fetched) = devices.names_of("user:0-0").await?;
     assert_eq!(names, vec![Value::String("resident-0-0".into())]);
@@ -2529,16 +2714,7 @@ async fn it_reads_what_it_held_after_adopting_a_head_another_device_moved(
         "what the follower read from its own blocks before the pull, it \
          reads from them after"
     );
-
-    let (names, fetched) = devices.names_of("user:9-9").await?;
-    assert_eq!(names, vec![Value::String("resident-9-9".into())]);
-    assert!(
-        fetched > 0,
-        "what the follower never read was left by reference, and is \
-         fetched on demand"
-    );
-
-    Ok(())
+    Ok(devices)
 }
 
 /// A replica writes where it wrote before, once it adopted a head another
@@ -2592,6 +2768,424 @@ async fn it_writes_where_it_wrote_after_adopting_a_head_another_device_moved(
             "the follower's writes and the author's are all there: {names:?}"
         );
     }
+
+    Ok(())
+}
+
+/// A replica commits after a restart from its own blocks, where it
+/// committed before the restart.
+///
+/// A commit reads its parent's revision record, to carry the skip links
+/// along. A branch remembers the record of each revision it mints, so the
+/// next commit in the same process reads none. A commit writes its record
+/// into a buffer of the tree, not into the leaf the record routes to, so a
+/// replica that restarted, with nothing remembered, reads the record of
+/// its own last revision through a leaf it may never have held.
+///
+/// A reproduction: it fails on main. Under random keys the commit after
+/// the restart fetched in 2 runs of 400. With every key derived from a
+/// seed, the follower's own included, 5 of the first 1000 seeds fetch,
+/// exactly the 5 under which the restarted follower does not hold the
+/// leaf a lookup of its head's record starts at. The keys here derive
+/// from one of them, and the test asserts that layout before relying on
+/// it.
+#[dialog_common::test]
+async fn it_commits_after_a_restart_from_its_own_blocks(s3: S3Address) -> Result<()> {
+    let seed = Seed::new(328);
+    let _entropy = seed.entropy();
+    let storage = test_storage().await;
+    let location = Location::profile(seed.name("restart"));
+    let credential = seed.credential("profile").await?;
+    let session = |peer: Peer<VolatileSpace>| async move {
+        let operator = peer
+            .session(b"test")
+            .space(peer.state())
+            .allow(Subject::any())
+            .await?;
+        anyhow::Ok((operator, peer))
+    };
+    let (operator, profile) =
+        session(open_peer_as(storage.clone(), location.clone(), credential.clone()).await?).await?;
+    let alice_repo = profile
+        .space(seed.name("restart-a"))
+        .create()
+        .with_credential(seed.signer("repository").await?)
+        .perform(&operator)
+        .await?;
+    let follower = seed.name("restart-b");
+    let key = seed.signer("follower").await?;
+    let devices = following(
+        operator,
+        profile,
+        alice_repo,
+        &s3,
+        Follower::Created(&follower, Box::new(key)),
+    )
+    .await?;
+
+    devices.name("user:0-0", "first").await?;
+    assert_eq!(
+        devices.name("user:0-0", "second").await?,
+        0,
+        "the follower commits from its own blocks while it runs"
+    );
+
+    let (operator, restarted) = session(open_peer_as(storage, location, credential).await?).await?;
+    let env = Counting::new(operator);
+    let repository = restarted.space(follower).open().perform(&env).await?;
+    let bob = repository.branch("main").open().perform(&env).await?;
+    let head = bob.revision().context("the head survives the restart")?;
+    assert_eq!(Some(&head), devices.bob.revision().as_ref());
+
+    assert!(
+        !holds_the_leaf_of_its_record(&bob, &head, &env).await?,
+        "the fixture's layout moved: under seed {} the restarted follower \
+         holds the leaf a lookup of its head's record starts at, so choose \
+         the seed again",
+        seed.value()
+    );
+    env.reset();
+    bob.commit(stream::iter(vec![named("user:0-0", "third")]))
+        .perform(&env)
+        .await?;
+    assert_eq!(
+        env.count("Hydrate"),
+        0,
+        "the follower commits after a restart from its own blocks"
+    );
+
+    Ok(())
+}
+
+/// A durable layer an author wrote many rows into and synced, and a
+/// follower that synced it, both on `storage` under keys `seed` derives
+/// (the follower's space included), with the follower's stack.
+struct Layered<S: PeerSpace = VolatileSpace> {
+    notes: Entity,
+    /// The name of the follower's space.
+    space: String,
+    follower: crate::Stack,
+    env: Counting<Peer<S, dialog_peer::Session>>,
+}
+
+/// The `doc/note` of `doc` as `text`, written into `layer`.
+fn noted(doc: &Entity, text: &str, layer: &Entity) -> impl dialog_corpus::Statement {
+    use dialog_corpus::Statement as _;
+    dialog_query::the!("doc/note")
+        .of(doc.clone())
+        .is(text.to_string())
+        .at(layer.clone())
+}
+
+/// The session a test performs through on `peer`.
+async fn session_of<S: PeerSpace>(peer: &Peer<S>) -> Result<Peer<S, dialog_peer::Session>> {
+    Ok(peer
+        .session(b"test")
+        .space(peer.state())
+        .allow(Subject::any())
+        .await?)
+}
+
+/// [`Layered`] over `s3`, its profile opened at `location` on `storage`.
+async fn layered<S: PeerSpace>(
+    seed: &Seed,
+    s3: &S3Address,
+    storage: &Storage<S>,
+    location: &Location,
+) -> Result<Layered<S>> {
+    use crate::{LayerDeclaration, LayerType};
+    use dialog_corpus::{Changes, Statement as _};
+
+    let credential = seed.credential("profile").await?;
+    let profile = open_peer_as(storage.clone(), location.clone(), credential).await?;
+    let operator = session_of(&profile).await?;
+    let site = s3_site_address(s3);
+    profile
+        .secrets()
+        .site(&site)
+        .save(S3Credential::new(&s3.access_key_id, &s3.secret_access_key))
+        .perform(&profile)
+        .await?;
+
+    let notes: Entity = "memory:notes".parse()?;
+    let first = profile
+        .space(seed.name("author"))
+        .create()
+        .with_credential(seed.signer("repository").await?)
+        .perform(&operator)
+        .await?;
+    let main = first.branch("main").open().perform(&operator).await?;
+    main.transaction()
+        .assert(LayerDeclaration::new(notes.clone(), LayerType::Branch))
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    main.refresh(&operator).await?;
+    let origin = connect("origin", site.clone(), first.did(), &operator).await?;
+    main.set_upstream(origin.branch("main").open().perform(&operator).await?)
+        .perform(&operator)
+        .await?;
+    let author = main.stack().perform(&operator).await?;
+    for round in 0..4 {
+        let mut bulk = Changes::new();
+        for at in 0..100 {
+            noted(
+                &format!("doc:bulk-{round}-{at}").parse()?,
+                &format!("bulk {round} {at} ").repeat(8),
+                &notes,
+            )
+            .assert(&mut bulk);
+        }
+        author.assert(bulk).perform(&operator).await?;
+    }
+    author
+        .sync(crate::Download::MinimalRanges)
+        .perform(&operator)
+        .await?;
+
+    let env = Counting::new(operator.clone());
+    let space = seed.name("follower");
+    let second = profile
+        .space(space.clone())
+        .create()
+        .with_credential(seed.signer("follower").await?)
+        .perform(&env)
+        .await?;
+    let origin = connect("origin", site, first.did(), &env).await?;
+    let replica = second.branch("main").open().perform(&env).await?;
+    replica
+        .set_upstream(origin.branch("main").open().perform(&env).await?)
+        .perform(&env)
+        .await?;
+    let follower = replica
+        .stack()
+        .declare(LayerDeclaration::new(notes.clone(), LayerType::Branch))
+        .perform(&env)
+        .await?;
+    follower
+        .sync(crate::Download::QueriedRanges)
+        .perform(&env)
+        .await?;
+    Ok(Layered {
+        notes,
+        space,
+        follower,
+        env,
+    })
+}
+
+impl<S: PeerSpace> Layered<S> {
+    /// The follower writes its note as `text`, and how many blocks it
+    /// fetched from the remote to write it.
+    async fn write(&self, text: &str) -> Result<u64> {
+        self.env.reset();
+        self.follower
+            .assert(noted(&"doc:follower".parse()?, text, &self.notes))
+            .perform(&self.env)
+            .await?;
+        Ok(self.env.count("Hydrate"))
+    }
+}
+
+/// A replica writes into a durable layer again from its own blocks.
+///
+/// A write into a durable layer builds on the layer's revision, and its
+/// commit reads that revision's record to carry the skip links along.
+/// After the replica's own write that record is its own, and a commit
+/// writes its record into a buffer of the tree, not into the leaf the
+/// record routes to. A durable layer's line keeps no memo of the records
+/// it minted from one write to the next, so the next write read its own
+/// record through that leaf, and fetched it when the replica had never
+/// held it.
+///
+/// The keys here derive from a seed under which the replica does not
+/// hold that leaf (4 of the first 1000 seeds give that layout, and each
+/// of the 4 fetched), and the test asserts that layout before relying on
+/// it.
+#[dialog_common::test]
+async fn it_writes_a_durable_layer_again_from_its_own_blocks(s3: S3Address) -> Result<()> {
+    let seed = Seed::new(415);
+    let _entropy = seed.entropy();
+    let storage = test_storage().await;
+    let location = Location::profile(seed.name("layered"));
+    let layered = layered(&seed, &s3, &storage, &location).await?;
+
+    layered.write("first").await?;
+    let layer = layered
+        .follower
+        .pointed(&layered.notes)
+        .context("the follower's write moved the layer")?;
+    assert!(
+        !holds_the_leaf_of_its_record(layered.follower.primary(), &layer, &layered.env).await?,
+        "the fixture's layout moved: under seed {} the follower holds the \
+         leaf a lookup of its layer revision's record starts at, so choose \
+         the seed again",
+        seed.value()
+    );
+    assert_eq!(
+        layered.write("second").await?,
+        0,
+        "the follower writes into the layer again from its own blocks"
+    );
+    Ok(())
+}
+
+/// A replica writes into a durable layer after a restart from its own
+/// blocks: the restart variant of
+/// [`it_writes_a_durable_layer_again_from_its_own_blocks`], where no memo
+/// of any kind survives to stand in for the leaf.
+///
+/// The restarted replica opens its stack, which reads where the primary
+/// points the layer and the layer revision's record, then writes. Both
+/// the open and the write read the record the replica minted before the
+/// restart, so the fetches counted are those of the open and the write
+/// together: a replica that restarts offline opens its stack and writes.
+///
+/// The keys here derive from a seed under which the replica, after its
+/// first write, does not hold the leaf a lookup of its layer revision's
+/// record starts at, and the test asserts that layout before relying on
+/// it. A restart reads nothing, so it holds no more after it.
+#[dialog_common::test]
+async fn it_writes_a_durable_layer_after_a_restart_from_its_own_blocks(
+    s3: S3Address,
+) -> Result<()> {
+    let seed = Seed::new(415);
+    let _entropy = seed.entropy();
+    let storage = test_storage().await;
+    let location = Location::profile(seed.name("layered"));
+    let before = layered(&seed, &s3, &storage, &location).await?;
+    before.write("first").await?;
+    let layer = before
+        .follower
+        .pointed(&before.notes)
+        .context("the follower's write moved the layer")?;
+    assert!(
+        !holds_the_leaf_of_its_record(before.follower.primary(), &layer, &before.env).await?,
+        "the fixture's layout moved: under seed {} the follower holds the \
+         leaf a lookup of its layer revision's record starts at, so choose \
+         the seed again",
+        seed.value()
+    );
+    let notes = before.notes.clone();
+    let follower = before.space.clone();
+    drop(before);
+
+    let credential = seed.credential("profile").await?;
+    let restarted = open_peer_as(storage, location, credential).await?;
+    let env = Counting::new(session_of(&restarted).await?);
+    env.reset();
+    let repository = restarted.space(follower).open().perform(&env).await?;
+    let replica = repository.branch("main").open().perform(&env).await?;
+    let stack = replica
+        .stack()
+        .declare(crate::LayerDeclaration::new(
+            notes.clone(),
+            crate::LayerType::Branch,
+        ))
+        .perform(&env)
+        .await?;
+    assert_eq!(
+        named_layer(stack.pointed(&notes)),
+        named_layer(Some(layer)),
+        "the layer survives the restart"
+    );
+    stack
+        .assert(noted(&"doc:follower".parse()?, "second", &notes))
+        .perform(&env)
+        .await?;
+    assert_eq!(
+        env.count("Hydrate"),
+        0,
+        "the follower opens its stack and writes into the layer after a \
+         restart from its own blocks"
+    );
+    Ok(())
+}
+
+/// A revision a durable layer is pointed at, by what names it: its entity
+/// and its tree.
+fn named_layer(revision: Option<Revision>) -> Option<(Entity, crate::TreeReference)> {
+    revision.map(|revision| (revision.entity(), revision.tree))
+}
+
+/// Whether `branch`'s replica holds, without asking any remote, the leaf a
+/// lookup of `head`'s own revision record starts at: the leaf a commit on
+/// `head` reads to carry the skip links along.
+async fn holds_the_leaf_of_its_record(
+    branch: &Branch,
+    head: &Revision,
+    env: &Counting<Peer<VolatileSpace, dialog_peer::Session>>,
+) -> Result<bool> {
+    use dialog_corpus::tree::CorpusNode;
+    use dialog_corpus::{
+        AttributeKey, AttributeKeyPart, EntityKeyPart, KeyViewConstruct, KeyViewMut as _, Relation,
+        history::REVISION_ATTRIBUTE,
+    };
+    use dialog_search_tree::{NodeBody, Reading};
+
+    let revision: Relation = REVISION_ATTRIBUTE.parse()?;
+    let key = <AttributeKey<Key> as KeyViewConstruct>::min()
+        .set_attribute(AttributeKeyPart::from(&revision))
+        .set_entity(EntityKeyPart::from(&head.version().entity()))
+        .into_key();
+    let reading = Reading::new(branch.subject()).locally();
+    let mut at = dialog_common::Blake3Hash::from(*head.tree.hash());
+    loop {
+        let Some(node) = reading.read::<CorpusNode>(&at).perform(env).await? else {
+            return Ok(false);
+        };
+        match node.body() {
+            NodeBody::Segment(_) => return Ok(true),
+            NodeBody::Index(index) if index.is_empty() => return Ok(true),
+            NodeBody::Index(index) => at = index.hash_at(index.route(key.as_ref())?)?.clone(),
+        }
+    }
+}
+
+/// A replica's first commit on a head another device moved reads from its
+/// own blocks, wherever that head's revision record falls.
+///
+/// A commit reads its parent's revision record, to carry the skip links
+/// along. Before a pull the parent is the replica's own last revision,
+/// whose record it wrote. After a pull that adopted another device's head
+/// it is that head, whose record the replica never read, and a record is
+/// kept at a key hashed from its version: whether it fell in a leaf the
+/// replica held was chance. In a short history the records share a leaf
+/// or two and it mostly was held; in a long one it mostly was not, and the
+/// first keystroke after every pull waited on the remote.
+/// `Download::QueriedRanges` brings the record of the head it adopts.
+///
+/// The keys here derive from a seed under which that record falls in a
+/// leaf the follower never held (one of the first five hundred seeds
+/// does), so the outcome is the code's, not the run's: [`it_writes_where_it_wrote_after_adopting_a_head_another_device_moved`]
+/// met this in about one run in a hundred.
+#[dialog_common::test]
+async fn it_commits_on_an_adopted_head_from_its_own_blocks(s3: S3Address) -> Result<()> {
+    let seed = Seed::new(278);
+    let _entropy = seed.entropy();
+    let devices = followed_from(&seed, &s3).await?;
+
+    devices.name("user:0-0", "first").await?;
+    assert_eq!(
+        devices.name("user:0-0", "second").await?,
+        0,
+        "the follower holds the leaves it wrote to, and the record of its head"
+    );
+    devices.bob.push().perform(&devices.env).await?;
+    devices
+        .alice
+        .pull(crate::Download::MinimalRanges)
+        .perform(&devices.operator)
+        .await?;
+    devices.move_upstream("user:0-0", "renamed", 4..12).await?;
+    devices.adopt().await?;
+
+    assert_eq!(
+        devices.name("user:0-0", "third").await?,
+        0,
+        "the follower commits on the head it adopted from its own blocks"
+    );
 
     Ok(())
 }
@@ -2793,9 +3387,8 @@ async fn it_bridges_foreign_bulk_to_a_second_remote(s3: S3Address) -> Result<()>
                         the: "user/name".parse().expect("valid attribute"),
                         of: format!("user:{batch}-{i}").parse().expect("valid entity"),
                         is: Value::String(format!("resident-{batch}-{i}")),
-                        cause: None,
                     },
-                    dialog_corpus::Pick::All,
+                    dialog_corpus::Cardinality::Many,
                 )
             })
             .collect();
@@ -2805,9 +3398,8 @@ async fn it_bridges_foreign_bulk_to_a_second_remote(s3: S3Address) -> Result<()>
                     the: "doc/body".parse()?,
                     of: "doc:big".parse()?,
                     is: Value::String(big.clone()),
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             ));
         }
         alice_branch
@@ -2934,9 +3526,8 @@ async fn it_bridges_foreign_bulk_to_a_second_remote(s3: S3Address) -> Result<()>
                 the: "user/name".parse()?,
                 of: "user:bridge".parse()?,
                 is: Value::String("Bridge".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -3049,13 +3640,13 @@ where
 /// blocks they reference are all present too. This must hold after ANY
 /// prefix of a push, aborted pushes included: it is what entitles a
 /// later pusher to prune a whole subtree on one positive existence
-/// probe. The head is walked in `catalog` (the pusher's archive,
+/// probe. The head is walked as `subject`'s tree (the pusher's archive,
 /// optionally hydrating through a source remote), never trusting the
 /// remote under test for its own audit.
 #[cfg(not(feature = "web-integration-tests"))]
 async fn assert_remote_closure_complete(
     operator: &Peer<VolatileSpace, dialog_peer::Session>,
-    catalog: CatalogScope,
+    subject: Subject,
     head: NodeHash,
     remote: &ConnectedReplica,
 ) -> Result<()> {
@@ -3064,7 +3655,7 @@ async fn assert_remote_closure_complete(
     // a segment, buffered ops in an index node — both are bytes of the
     // node that holds them).
     let storage = operator;
-    let tree = Index::at(catalog, head);
+    let tree = Index::at(subject, head);
     let mut nodes: Vec<(NodeHash, Vec<NodeHash>, Vec<ShipmentRef>)> = Vec::new();
     let visits = tree.traverse_available(&storage);
     futures_util::pin_mut!(visits);
@@ -3219,9 +3810,8 @@ async fn it_leaves_an_aborted_push_closure_complete(s3: S3Address) -> Result<()>
                     the: "user/name".parse().expect("valid attribute"),
                     of: format!("user:{i}").parse().expect("valid entity"),
                     is: Value::String(format!("resident-{i}")),
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )
         })
         .collect();
@@ -3251,8 +3841,7 @@ async fn it_leaves_an_aborted_push_closure_complete(s3: S3Address) -> Result<()>
         .perform(&operator)
         .await?;
     let head = NodeHash::from(*branch.revision().expect("committed").tree.hash());
-    let index = branch.archive().index();
-    assert_remote_closure_complete(&operator, index, head, &origin).await?;
+    assert_remote_closure_complete(&operator, branch.subject(), head, &origin).await?;
 
     Ok(())
 }
@@ -3284,9 +3873,8 @@ async fn it_leaves_an_aborted_bridge_push_closure_complete(s3: S3Address) -> Res
                         the: "user/name".parse().expect("valid attribute"),
                         of: format!("user:{batch}-{i}").parse().expect("valid entity"),
                         is: Value::String(format!("resident-{batch}-{i}")),
-                        cause: None,
                     },
-                    dialog_corpus::Pick::All,
+                    dialog_corpus::Cardinality::Many,
                 )
             })
             .collect();
@@ -3344,9 +3932,8 @@ async fn it_leaves_an_aborted_bridge_push_closure_complete(s3: S3Address) -> Res
                 the: "user/name".parse()?,
                 of: "user:bridge".parse()?,
                 is: Value::String("Bridge".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -3365,8 +3952,7 @@ async fn it_leaves_an_aborted_bridge_push_closure_complete(s3: S3Address) -> Res
     // Audit B against the full head, hydrating the walk through A (the
     // bridge holds the adopted region only by reference).
     let head = NodeHash::from(*bridge_branch.revision().expect("committed").tree.hash());
-    let index = bridge_branch.archive().index();
-    assert_remote_closure_complete(&operator, index, head, &origin_b).await?;
+    assert_remote_closure_complete(&operator, bridge_branch.subject(), head, &origin_b).await?;
 
     Ok(())
 }
@@ -3397,9 +3983,8 @@ async fn it_forwards_content_adopted_through_a_local_upstream(s3: S3Address) -> 
                         the: "user/name".parse().expect("valid attribute"),
                         of: format!("user:{batch}-{i}").parse().expect("valid entity"),
                         is: Value::String(format!("resident-{batch}-{i}")),
-                        cause: None,
                     },
-                    dialog_corpus::Pick::All,
+                    dialog_corpus::Cardinality::Many,
                 )
             })
             .collect();
@@ -3526,9 +4111,8 @@ async fn it_two_party_convergence(s3: S3Address) -> Result<()> {
                 the: "user/name".parse()?,
                 of: "user:alice".parse()?,
                 is: Value::String("Alice".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -3564,9 +4148,8 @@ async fn it_two_party_convergence(s3: S3Address) -> Result<()> {
                 the: "user/name".parse()?,
                 of: "user:bob".parse()?,
                 is: Value::String("Bob".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -4070,9 +4653,8 @@ async fn it_authorizes_via_migrated_credentials(ucan: UcanS3Address) -> Result<(
                 the: "user/name".parse()?,
                 of: "user:alice".parse()?,
                 is: Value::String("Alice".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&alice_operator)
         .await?;
@@ -4244,9 +4826,8 @@ async fn it_collaborates_via_ucan_delegation(ucan: UcanS3Address) -> Result<()> 
                 the: "user/name".parse()?,
                 of: "user:alice".parse()?,
                 is: Value::String("Alice".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&alice_operator)
         .await?;
@@ -4322,9 +4903,8 @@ async fn it_collaborates_via_ucan_delegation(ucan: UcanS3Address) -> Result<()> 
                 the: "user/name".parse()?,
                 of: "user:bob".parse()?,
                 is: Value::String("Bob".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&bob_operator)
         .await?;
@@ -4403,9 +4983,8 @@ async fn it_pushes_and_pulls_via_ucan(ucan: UcanS3Address) -> Result<()> {
                 the: "user/name".parse()?,
                 of: "user:ucan-test".parse()?,
                 is: Value::String("UCAN User".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -4454,9 +5033,8 @@ async fn it_replicates_on_demand_and_caches_locally(s3: S3Address) -> Result<()>
                 the: "user/name".parse()?,
                 of: "user:alice".parse()?,
                 is: Value::String("Alice".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -4586,9 +5164,8 @@ async fn it_delegates_and_pushes_to_s3(s3: S3Address) -> Result<()> {
                 the: "user/name".parse()?,
                 of: "user:delegated".parse()?,
                 is: Value::String("Delegated Push".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -4655,9 +5232,8 @@ async fn it_delegates_pushes_and_pulls_via_s3(s3: S3Address) -> Result<()> {
                 the: "user/name".parse()?,
                 of: "user:alice".parse()?,
                 is: Value::String("Alice Delegated".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&alice_operator)
         .await?;
@@ -4764,9 +5340,8 @@ async fn it_downloads_missing_content_when_the_reach_asks_for_it(s3: S3Address) 
             the: "document/body".parse()?,
             of: "document:one".parse()?,
             is: Value::String("downloaded on demand".repeat(64)),
-            cause: None,
         },
-        dialog_corpus::Pick::All,
+        dialog_corpus::Cardinality::Many,
     )];
     branch_a
         .commit(stream::iter(facts))
@@ -4885,9 +5460,8 @@ async fn raw_spill_references<C: dialog_varsig::Principal>(
     repository: &Repository<C>,
     revision: &Revision,
 ) -> Result<(HashSet<NodeHash>, HashSet<NodeHash>)> {
-    let catalog = ArchiveScope::new(repository.subject()).index();
     let storage = env;
-    let tree = Index::at(catalog, NodeHash::from(*revision.tree.hash()));
+    let tree = Index::at(repository.subject(), NodeHash::from(*revision.tree.hash()));
 
     let mut current = HashSet::new();
     let mut history = HashSet::new();
@@ -4945,12 +5519,11 @@ async fn it_downloads_spilled_values_a_pull_never_shipped(s3: S3Address) -> Resu
         is: Value::String(
             "retired".repeat(dialog_search_tree::Manifest::default().inline_n as usize + 1),
         ),
-        cause: None,
     };
     branch_a
         .commit(stream::iter(vec![Instruction::Assert(
             retracted.clone(),
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator_a)
         .await?;
@@ -4997,9 +5570,8 @@ async fn it_downloads_spilled_values_a_pull_never_shipped(s3: S3Address) -> Resu
                 the: "note/text".parse()?,
                 of: "note:local".parse()?,
                 is: Value::String("site B novelty".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator_b)
         .await?;
@@ -5284,9 +5856,8 @@ async fn it_downloads_only_the_operational_regions(s3: S3Address) -> Result<()> 
                         // tree of a few 64KiB segments has no structure to
                         // prune, and the whole point is the pruning.
                         is: Value::String(format!("resident-{round}-{i}").repeat(24)),
-                        cause: None,
                     },
-                    dialog_corpus::Pick::All,
+                    dialog_corpus::Cardinality::Many,
                 )
             })
             .collect();
@@ -5422,9 +5993,8 @@ async fn it_downloads_one_block_at_a_time(s3: S3Address) -> Result<()> {
                         the: "user/name".parse().expect("valid attribute"),
                         of: format!("user:{round}-{i}").parse().expect("valid entity"),
                         is: Value::String(format!("resident-{round}-{i}").repeat(24)),
-                        cause: None,
                     },
-                    dialog_corpus::Pick::All,
+                    dialog_corpus::Cardinality::Many,
                 )
             })
             .collect();
@@ -5470,9 +6040,8 @@ async fn it_downloads_one_block_at_a_time(s3: S3Address) -> Result<()> {
                     the: "post/title".parse().expect("valid attribute"),
                     of: format!("post:{i}").parse().expect("valid entity"),
                     is: Value::String(format!("ours-{i}").repeat(24)),
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )
         })
         .collect();
@@ -5561,9 +6130,8 @@ async fn it_downloads_one_block_at_a_time_over_ucan(ucan: UcanS3Address) -> Resu
                         the: "user/name".parse().expect("valid attribute"),
                         of: format!("user:{round}-{i}").parse().expect("valid entity"),
                         is: Value::String(format!("resident-{round}-{i}").repeat(24)),
-                        cause: None,
                     },
-                    dialog_corpus::Pick::All,
+                    dialog_corpus::Cardinality::Many,
                 )
             })
             .collect();
@@ -5675,9 +6243,8 @@ async fn it_downloads_serially_while_pushing_concurrently(ucan: UcanS3Address) -
                         the: "user/name".parse().expect("valid attribute"),
                         of: format!("user:{round}-{i}").parse().expect("valid entity"),
                         is: Value::String(format!("resident-{round}-{i}").repeat(24)),
-                        cause: None,
                     },
-                    dialog_corpus::Pick::All,
+                    dialog_corpus::Cardinality::Many,
                 )
             })
             .collect();
@@ -5736,9 +6303,8 @@ async fn it_downloads_serially_while_pushing_concurrently(ucan: UcanS3Address) -
                     the: "post/title".parse().expect("valid attribute"),
                     of: format!("post:{i}").parse().expect("valid entity"),
                     is: Value::String(format!("ours-{i}").repeat(24)),
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )
         })
         .collect();
@@ -5965,9 +6531,8 @@ async fn it_downloads_delegation_blobs_concurrently(ucan: UcanS3Address) -> Resu
                     the: "device/link".parse().expect("valid attribute"),
                     of: format!("device:{i}").parse().expect("valid entity"),
                     is: Value::String(format!("device-{i}").repeat(24)),
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )
         })
         .collect();
@@ -6171,9 +6736,8 @@ async fn it_integrates_a_first_contact_unscreened(s3: S3Address) -> Result<()> {
                         the: "user/name".parse().expect("valid attribute"),
                         of: format!("user:{i}").parse().expect("valid entity"),
                         is: Value::String(format!("resident-{i:04}").repeat(16)),
-                        cause: None,
                     },
-                    dialog_corpus::Pick::All,
+                    dialog_corpus::Cardinality::Many,
                 )
             })
             .collect();
@@ -6198,12 +6762,11 @@ async fn it_integrates_a_first_contact_unscreened(s3: S3Address) -> Result<()> {
             the: "post/title".parse().expect("valid attribute"),
             of: format!("post:{i}").parse().expect("valid entity"),
             is: Value::String("ours".into()),
-            cause: None,
         };
         const OWN_FACTS: usize = 16;
         branch
             .commit(stream::iter((0..OWN_FACTS).map(|i| {
-                Instruction::Assert(facts(i), dialog_corpus::Pick::All)
+                Instruction::Assert(facts(i), dialog_corpus::Cardinality::Many)
             })))
             .perform(&operator)
             .await?;
@@ -6537,9 +7100,8 @@ async fn it_refuses_a_push_whose_cached_upstream_went_stale(s3: S3Address) -> Re
                 the: "user/name".parse()?,
                 of: "user:alice".parse()?,
                 is: Value::String("Alice".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -6572,9 +7134,8 @@ async fn it_refuses_a_push_whose_cached_upstream_went_stale(s3: S3Address) -> Re
                 the: "user/name".parse()?,
                 of: "user:alice-again".parse()?,
                 is: Value::String("Alice again".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -6593,9 +7154,8 @@ async fn it_refuses_a_push_whose_cached_upstream_went_stale(s3: S3Address) -> Re
                 the: "user/name".parse()?,
                 of: "user:bob".parse()?,
                 is: Value::String("Bob".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -6655,9 +7215,8 @@ async fn it_does_not_take_a_refused_record_for_the_remote_head(s3: S3Address) ->
                 the: "user/name".parse()?,
                 of: "user:alice".parse()?,
                 is: Value::String("Alice".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -6687,9 +7246,8 @@ async fn it_does_not_take_a_refused_record_for_the_remote_head(s3: S3Address) ->
                 the: "user/name".parse()?,
                 of: "user:alice-again".parse()?,
                 is: Value::String("Alice again".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -6726,10 +7284,12 @@ async fn it_does_not_take_a_refused_record_for_the_remote_head(s3: S3Address) ->
 /// The push is still refused and upstream still keeps the other
 /// writer's revision — the head write is conditional, so safety does
 /// not rest on the check that was skipped. What changes is when the
-/// refusal arrives and what it is called: after the upload rather than
-/// before it, and as a version mismatch rather than a non-fast-forward.
-/// A caller that reports conflicts has to recognize both, which is the
-/// trade [`Push::assuming_upstream`] documents.
+/// refusal arrives: after the upload rather than before it, which is the
+/// trade [`Push::assuming_upstream`] documents. It is still a
+/// non-fast-forward naming the head that won: S3 says only that the
+/// condition failed, so the push reads the remote's head once to learn
+/// it, rather than answering with the bare version mismatch it did
+/// before.
 #[dialog_common::test]
 async fn it_refuses_an_assumed_push_whose_upstream_moved(s3: S3Address) -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
@@ -6742,9 +7302,8 @@ async fn it_refuses_an_assumed_push_whose_upstream_moved(s3: S3Address) -> Resul
                 the: "user/name".parse()?,
                 of: "user:alice".parse()?,
                 is: Value::String("Alice".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -6773,9 +7332,8 @@ async fn it_refuses_an_assumed_push_whose_upstream_moved(s3: S3Address) -> Resul
                 the: "user/name".parse()?,
                 of: "user:alice-again".parse()?,
                 is: Value::String("Alice again".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -6793,9 +7351,8 @@ async fn it_refuses_an_assumed_push_whose_upstream_moved(s3: S3Address) -> Resul
                 the: "user/name".parse()?,
                 of: "user:bob".parse()?,
                 is: Value::String("Bob".into()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -6807,14 +7364,11 @@ async fn it_refuses_an_assumed_push_whose_upstream_moved(s3: S3Address) -> Resul
 
     assert!(
         matches!(
-            refused,
-            Err(crate::PushError::PublishRemoteBranch(
-                crate::PublishRemoteBranchError::Publish(
-                    crate::PublishError::VersionMismatch { .. }
-                )
-            ))
+            &refused,
+            Err(crate::PushError::NonFastForward { actual: Some(tree), .. }) if *tree == ahead
         ),
-        "an assumed push whose upstream moved is refused by the conditional write, got: {refused:?}"
+        "an assumed push whose upstream moved is refused by the conditional write, naming \
+         the head that won, got: {refused:?}"
     );
 
     let observer = contact("origin")
@@ -6860,9 +7414,8 @@ async fn it_hydrates_a_spill_a_legacy_remote_holds_as_a_block(s3: S3Address) -> 
                 the: "doc/body".parse()?,
                 of: "doc:1".parse()?,
                 is: value.clone(),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator_a)
         .await?;
@@ -7143,9 +7696,8 @@ fn note(of: &str, body: &str) -> Instruction {
             the: "note/body".parse().expect("attribute parses"),
             of: of.parse().expect("entity parses"),
             is: Value::String(body.into()),
-            cause: None,
         },
-        dialog_corpus::Pick::All,
+        dialog_corpus::Cardinality::Many,
     )
 }
 
@@ -7384,3 +7936,745 @@ async fn it_does_not_take_a_rival_head_of_one_version_as_seen(s3: S3Address) -> 
     );
     Ok(())
 }
+
+/// A rule that holds a pattern replicates as its facts: its body is in
+/// format 5, so a peer that pulls the branch gets the rule and it fires
+/// there, over what was pulled and over what is pulled after, and a
+/// subscription there through the rule stays current. Cross-target: the
+/// client runs on native and in the browser against the provisioned S3.
+#[dialog_common::test]
+async fn it_replicates_a_rule_that_holds_a_pattern(s3: S3Address) -> Result<()> {
+    use dialog_query::concept::query::ConceptQuery;
+    use dialog_query::query::Output as _;
+    use dialog_query::rule::body::format_of;
+    use dialog_query::types::Any;
+    use dialog_query::{
+        ConceptConclusion, ConceptDescriptor, DeductiveRule, MapPattern, Parameters, Pattern,
+        Premise, Proposition, Term, the,
+    };
+    use futures_util::TryStreamExt as _;
+
+    let text = |value: &str| Value::String(value.into());
+    let concept = |field: &str, relation: &str, value_type: &str| -> Result<ConceptDescriptor> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "with": { field: { "the": relation, "as": value_type, "cardinality": "many" } }
+        }))?)
+    };
+    // heading(this, heading) :- payload(this, {"title": heading, ...}).
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.set(
+        "payload".into(),
+        Pattern::Map(
+            MapPattern::new([(text("title"), Pattern::Term(Term::var("heading")))])?
+                .with_rest(Term::<Any>::blank()),
+        ),
+    );
+    let rule = DeductiveRule::new(
+        concept("heading", "note/heading", "text:")?,
+        vec![Premise::Assert(Proposition::Concept(ConceptQuery {
+            predicate: concept("payload", "note/payload", "composite:map")?,
+            terms,
+        }))],
+    )?;
+    let headings = || -> Result<ConceptQuery> {
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::var("this"));
+        terms.insert("heading".into(), Term::var("heading"));
+        Ok(ConceptQuery {
+            predicate: concept("heading", "note/heading", "text:")?,
+            terms,
+        })
+    };
+    let titles = |rows: &[ConceptConclusion]| -> Vec<(dialog_corpus::Entity, Value)> {
+        let mut titles: Vec<_> = rows
+            .iter()
+            .filter_map(|row| {
+                Some((
+                    row.entity().clone(),
+                    row.source().value_of("heading")?.clone(),
+                ))
+            })
+            .collect();
+        titles.sort_by(|a, b| a.0.cmp(&b.0));
+        titles
+    };
+    let payload = |title: &str| -> Result<dialog_corpus::Composite> {
+        Ok(dialog_corpus::Composite::map([(
+            text("title"),
+            text(title),
+        )])?)
+    };
+    let milk: dialog_corpus::Entity = "id:milk".parse()?;
+    let call: dialog_corpus::Entity = "id:call".parse()?;
+
+    // Alice installs the rule beside a payload and pushes.
+    let (alice_operator, alice_profile) = test_session_with_peer().await;
+    let (alice_repo, alice_branch) =
+        setup_repo_with_s3_remote(&alice_operator, &alice_profile, &s3, "pattern-rule-a").await?;
+    #[allow(deprecated)]
+    alice_branch
+        .transaction()
+        .assert(&rule)
+        .assert(
+            the!("note/payload")
+                .of(milk.clone())
+                .is(payload("Buy milk")?),
+        )
+        .commit()
+        .publish()
+        .perform(&alice_operator)
+        .await?;
+    assert!(
+        alice_branch
+            .push()
+            .perform(&alice_operator)
+            .await?
+            .is_some()
+    );
+
+    // Bob pulls from the same remote.
+    let (bob_operator, bob_profile) = test_session_with_peer().await;
+    let bob_repo = bob_profile
+        .space(unique_name("pattern-rule-b"))
+        .open()
+        .perform(&bob_operator)
+        .await?;
+    let bob_site = s3_site_address(&s3);
+    bob_profile
+        .secrets()
+        .site(&bob_site)
+        .save(S3Credential::new(&s3.access_key_id, &s3.secret_access_key))
+        .perform(&bob_profile)
+        .await?;
+    let bob_origin = connect("origin", bob_site, alice_repo.did(), &bob_operator).await?;
+    let bob_branch = bob_repo
+        .branch("main")
+        .open()
+        .perform(&bob_operator)
+        .await?;
+    let bob_remote = bob_origin
+        .branch("main")
+        .open()
+        .perform(&bob_operator)
+        .await?;
+    bob_branch
+        .set_upstream(bob_remote)
+        .perform(&bob_operator)
+        .await?;
+    assert!(
+        bob_branch
+            .pull(crate::Download::MinimalRanges)
+            .perform(&bob_operator)
+            .await?
+            .is_some()
+    );
+
+    // The rule arrived, as format 5, and fires on Bob's side.
+    let sources: Vec<Fact> = bob_branch
+        .claims()
+        .select(
+            Selector::new()
+                .of(rule.this())
+                .the("dialog.rule/source".parse()?),
+        )
+        .to_owned()
+        .perform(&bob_operator)
+        .await?
+        .try_collect()
+        .await?;
+    let [source] = sources.as_slice() else {
+        anyhow::bail!("one body pulled, found {}", sources.len());
+    };
+    assert!(
+        matches!(&source.is, Value::Bytes(bytes)
+            if format_of(bytes) == Some(5)),
+        "the pulled body is in format 5"
+    );
+    let mut subscription = bob_branch.subscribe(headings()?);
+    let first = subscription
+        .poll(&bob_operator)
+        .await?
+        .expect("the initial poll evaluates");
+    assert_eq!(
+        titles(&first.asserted),
+        vec![(milk.clone(), text("Buy milk"))]
+    );
+
+    // Alice writes another payload; once Bob pulls it the rule derives
+    // its heading there and the subscription reports it.
+    #[allow(deprecated)]
+    alice_branch
+        .transaction()
+        .assert(
+            the!("note/payload")
+                .of(call.clone())
+                .is(payload("Call mum")?),
+        )
+        .commit()
+        .publish()
+        .perform(&alice_operator)
+        .await?;
+    assert!(
+        alice_branch
+            .push()
+            .perform(&alice_operator)
+            .await?
+            .is_some()
+    );
+    bob_branch
+        .pull(crate::Download::MinimalRanges)
+        .perform(&bob_operator)
+        .await?;
+    let delta = subscription
+        .poll(&bob_operator)
+        .await?
+        .expect("the pulled payload is a delta");
+    assert_eq!(titles(&delta.asserted), vec![(call, text("Call mum"))]);
+    assert!(delta.retracted.is_empty());
+    let rows = bob_branch
+        .query()
+        .select(headings()?)
+        .perform(&bob_operator)
+        .try_vec()
+        .await?;
+    assert_eq!(rows.len(), 2);
+    Ok(())
+}
+
+/// A head a refused push recorded reads as stale when the watch delivers
+/// it, while the branch does not hold it, and a sync on that stale head
+/// takes it.
+///
+/// A push to a remote that moved records where the remote stands, then
+/// fails with `PushError::NonFastForward`, and merges nothing. When the
+/// watch then delivers that same head, it is the head recorded, so the
+/// observation is `Observation::Stale`: recorded, not taken. An embedder
+/// that reads a watch must sync its branch on `Stale` as on `Advanced`,
+/// as `Replicate` does (`replicate.rs`), or the branch stays behind a
+/// head nothing pulls.
+///
+/// The local S3 server refuses to watch a cell, so the test delivers the
+/// head as the watch does for each head the remote answers
+/// (`WatchRemoteBranch`): it observes the edition the remote holds.
+#[dialog_common::test]
+async fn it_observes_a_head_a_refused_push_recorded_as_stale_until_a_sync_takes_it(
+    s3: S3Address,
+) -> Result<()> {
+    let devices = followed(&s3, "stale-after-refusal").await?;
+    devices.name("user:0-0", "mine").await?;
+    devices
+        .alice
+        .commit(stream::iter(vec![named("user:0-1", "theirs")]))
+        .perform(&devices.operator)
+        .await?;
+    devices.alice.push().perform(&devices.operator).await?;
+    let theirs = devices
+        .alice
+        .revision()
+        .context("the author published a head")?;
+
+    let refused = devices.bob.push().perform(&devices.env).await;
+    assert!(
+        matches!(refused, Err(crate::PushError::NonFastForward { .. })),
+        "the remote moved, so the follower's push is refused: {refused:?}"
+    );
+    let Some(crate::Upstream::Remote { remote, branch, .. }) =
+        devices.bob.pulls().iter().next().cloned()
+    else {
+        anyhow::bail!("the follower pulls from no remote");
+    };
+    let upstream = remote.branch(branch).open().perform(&devices.env).await?;
+    assert_eq!(
+        upstream.revision(),
+        Some(theirs.clone()),
+        "the refused push recorded the head the remote holds"
+    );
+    let (names, _) = devices.names_of("user:0-1").await?;
+    assert!(
+        !names.contains(&Value::String("theirs".into())),
+        "the follower's branch does not hold the author's head: {names:?}"
+    );
+
+    let delivered = upstream
+        .cache()
+        .content()
+        .context("the remote head is recorded")?;
+    let observed = upstream.observe(delivered).perform(&devices.env).await?;
+    assert_eq!(
+        observed,
+        crate::Observation::Stale,
+        "the watch's delivery of a head already recorded is stale"
+    );
+    let (names, _) = devices.names_of("user:0-1").await?;
+    assert!(
+        !names.contains(&Value::String("theirs".into())),
+        "a stale observation takes nothing into the branch: {names:?}"
+    );
+
+    devices
+        .bob
+        .pull(crate::Download::QueriedRanges)
+        .assuming_upstream()
+        .perform(&devices.env)
+        .await?
+        .context("the sync on the stale head takes it")?;
+    for (entity, name) in [("user:0-0", "mine"), ("user:0-1", "theirs")] {
+        let (names, _) = devices.names_of(entity).await?;
+        assert!(
+            names.contains(&Value::String(name.into())),
+            "after the sync the follower holds {entity} {name:?}: {names:?}"
+        );
+    }
+    devices.bob.push().perform(&devices.env).await?;
+    Ok(())
+}
+
+/// `$race(&layered, $args...)` over a [`Layered`] keyed by `$seed`, on
+/// the platform's durable storage: the filesystem natively, in a
+/// directory of its own, and IndexedDB in the browser.
+macro_rules! on_durable_storage {
+    ($seed:expr, $s3:expr, $race:ident $(, $arg:expr)*) => {{
+        use dialog_effects::storage::Directory;
+        use dialog_peer::helpers::test_owned;
+        #[cfg(not(target_arch = "wasm32"))]
+        let (_root, storage, directory) = {
+            use dialog_storage::provider::storage::NativeSpace;
+            let root = tempfile::tempdir()?;
+            let directory = Directory::At(root.path().to_string_lossy().into_owned());
+            (
+                root,
+                test_owned(Storage::<NativeSpace>::default()).await,
+                directory,
+            )
+        };
+        #[cfg(target_arch = "wasm32")]
+        let (storage, directory) = {
+            use dialog_storage::provider::storage::WebSpace;
+            (
+                test_owned(Storage::<WebSpace>::default()).await,
+                Directory::Temp,
+            )
+        };
+        let location = Location::new(directory, unique_name("layered"));
+        $race(&layered($seed, $s3, &storage, &location).await? $(, $arg)*).await
+    }};
+}
+
+/// A [`Layered`] keyed by `seed`, in memory.
+async fn layered_in_memory(seed: &Seed, s3: &S3Address) -> Result<Layered> {
+    let storage = test_storage().await;
+    let location = Location::profile(seed.name("layered"));
+    layered(seed, s3, &storage, &location).await
+}
+
+/// Two writes into a durable layer through one replica, racing on one
+/// thread, both land, on the platform's durable storage: the filesystem
+/// natively, and IndexedDB in the browser.
+///
+/// A write through the stack commits a transaction on the primary and
+/// publishes its head with a compare-and-swap. The loser of a race
+/// between two of them loses that compare-and-swap with
+/// `VersionMismatch`, and the stack runs it again on the new head. Every
+/// note written is then in the layer.
+///
+/// On the filesystem the second write used to fail with "Concurrent
+/// write in progress": the head's cell is written under a lock file, and
+/// a second writer of the same process was refused it instead of waiting
+/// its turn, so it never reached the compare-and-swap and nothing ran it
+/// again. The volatile run is
+/// [`it_lands_durable_writes_racing_on_one_replica_in_memory`].
+#[dialog_common::test]
+async fn it_lands_durable_writes_racing_on_one_replica(s3: S3Address) -> Result<()> {
+    let seed = Seed::new(415);
+    let _entropy = seed.entropy();
+    on_durable_storage!(&seed, &s3, race_durable_writes, 2)
+}
+
+/// [`it_lands_durable_writes_racing_on_one_replica`] in memory.
+///
+/// In memory the writes do not overlap: a write to a volatile store
+/// never waits, so each runs to its end before the next begins, and none
+/// loses a compare-and-swap. This checks only that they all land; the
+/// race itself is the durable-storage run.
+#[dialog_common::test]
+async fn it_lands_durable_writes_racing_on_one_replica_in_memory(s3: S3Address) -> Result<()> {
+    let seed = Seed::new(415);
+    let _entropy = seed.entropy();
+    race_durable_writes(&layered_in_memory(&seed, &s3).await?, 2).await
+}
+
+/// Eight writes into a durable layer through one replica, racing, all
+/// land, on the platform's durable storage. Each round one of the eight
+/// wins the head and the others run again on it, so a write loses at
+/// most seven times, inside the stack's `MAX_RERUNS` of eight.
+#[dialog_common::test]
+async fn it_lands_eight_durable_writes_racing_on_one_replica(s3: S3Address) -> Result<()> {
+    let seed = Seed::new(415);
+    let _entropy = seed.entropy();
+    on_durable_storage!(&seed, &s3, race_durable_writes, 8)
+}
+
+/// [`it_lands_eight_durable_writes_racing_on_one_replica`] in memory.
+///
+/// In memory the writes do not overlap: a write to a volatile store
+/// never waits, so each runs to its end before the next begins, and none
+/// loses a compare-and-swap. This checks only that they all land; the
+/// race itself is the durable-storage run.
+#[dialog_common::test]
+async fn it_lands_eight_durable_writes_racing_on_one_replica_in_memory(
+    s3: S3Address,
+) -> Result<()> {
+    let seed = Seed::new(415);
+    let _entropy = seed.entropy();
+    race_durable_writes(&layered_in_memory(&seed, &s3).await?, 8).await
+}
+
+/// A write into a durable layer racing a sync of the stack, on one
+/// replica, lands, and the sync returns, on the platform's durable
+/// storage.
+#[dialog_common::test]
+async fn it_lands_a_durable_write_racing_a_sync(s3: S3Address) -> Result<()> {
+    let seed = Seed::new(415);
+    let _entropy = seed.entropy();
+    on_durable_storage!(&seed, &s3, race_a_write_and_a_sync)
+}
+
+/// [`it_lands_a_durable_write_racing_a_sync`] in memory.
+///
+/// In memory the writes do not overlap: a write to a volatile store
+/// never waits, so each runs to its end before the next begins, and none
+/// loses a compare-and-swap. This checks only that they all land; the
+/// race itself is the durable-storage run.
+#[dialog_common::test]
+async fn it_lands_a_durable_write_racing_a_sync_in_memory(s3: S3Address) -> Result<()> {
+    let seed = Seed::new(415);
+    let _entropy = seed.entropy();
+    race_a_write_and_a_sync(&layered_in_memory(&seed, &s3).await?).await
+}
+
+/// Five rounds of `writers` writes into `layered`'s durable layer, racing,
+/// each to a note of its own; then every note written is in the layer.
+async fn race_durable_writes<S: PeerSpace>(layered: &Layered<S>, writers: usize) -> Result<()> {
+    use futures_util::future::join_all;
+
+    let mut notes: Vec<(String, String)> = Vec::new();
+    for round in 0..5 {
+        let docs = (0..writers)
+            .map(|writer| format!("doc:w{writer}-{round}"))
+            .collect::<Vec<_>>();
+        let entities = docs
+            .iter()
+            .map(|doc| doc.parse::<Entity>())
+            .collect::<Result<Vec<_>, _>>()?;
+        let written = join_all(entities.iter().map(|doc| {
+            layered
+                .follower
+                .assert(noted(doc, "w", &layered.notes))
+                .perform(&layered.env)
+        }))
+        .await;
+        for (writer, result) in written.into_iter().enumerate() {
+            result.with_context(|| format!("round {round}: writer {writer} lands"))?;
+        }
+        notes.extend(docs.into_iter().map(|doc| (doc, "w".to_string())));
+    }
+    notes.sort();
+    assert_eq!(
+        notes_in(layered).await?,
+        notes,
+        "the layer holds every note the writers wrote"
+    );
+    Ok(())
+}
+
+/// Five rounds of a write into `layered`'s durable layer racing a sync of
+/// the stack; then every note written is in the layer.
+async fn race_a_write_and_a_sync<S: PeerSpace>(layered: &Layered<S>) -> Result<()> {
+    let mut notes: Vec<(String, String)> = Vec::new();
+    for round in 0..5 {
+        let doc = format!("doc:s-{round}");
+        let (written, synced) = futures_util::join!(
+            layered
+                .follower
+                .assert(noted(&doc.parse()?, "s", &layered.notes))
+                .perform(&layered.env),
+            layered
+                .follower
+                .sync(crate::Download::QueriedRanges)
+                .perform(&layered.env),
+        );
+        written.with_context(|| format!("round {round}: the write lands"))?;
+        synced.with_context(|| format!("round {round}: the sync returns"))?;
+        notes.push((doc, "s".into()));
+    }
+    notes.sort();
+    assert_eq!(
+        notes_in(layered).await?,
+        notes,
+        "the layer holds every note written beside the syncs"
+    );
+    Ok(())
+}
+
+/// The notes in `layered`'s durable layer but the fixture's bulk, as
+/// `(doc, note)`, sorted.
+async fn notes_in<S: PeerSpace>(layered: &Layered<S>) -> Result<Vec<(String, String)>> {
+    use dialog_corpus::Relation;
+    use dialog_query::attribute::Relation as QueryRelation;
+    use dialog_query::query::Output as _;
+    use dialog_query::{AttributeQuery, Term};
+
+    let query = AttributeQuery::from(
+        Term::<QueryRelation>::from(QueryRelation::from("doc/note".parse::<Relation>()?))
+            .of(Term::<Entity>::var("e"))
+            .is(Term::<String>::var("v")),
+    )
+    .with_layer(Term::Constant(Value::Entity(layered.notes.clone())));
+    let claims = layered
+        .follower
+        .query()
+        .select(query)
+        .perform(&layered.env)
+        .try_vec()
+        .await?;
+    let mut read = claims
+        .into_iter()
+        .filter(|claim| !claim.of.to_string().starts_with("doc:bulk-"))
+        .map(|claim| match claim.is {
+            Value::String(text) => Ok((claim.of.to_string(), text)),
+            other => Err(anyhow::anyhow!("a note that is no text: {other:?}")),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    read.sort();
+    Ok(read)
+}
+
+/// Two syncs of a stack racing on one replica both return, on the
+/// platform's durable storage, and the replica's write reaches the
+/// remote.
+///
+/// Each sync pushes the replica's head. Both push the same head from the
+/// same base, so the second's publish to the remote loses the
+/// compare-and-swap the first won, to the very head it meant to publish.
+///
+/// The remote says only that the condition failed, not what it holds,
+/// so the second push reads the remote's head once, finds it is the head
+/// it meant to publish, and has landed. Before, it failed on every
+/// provider with "Failed to publish revision to upstream: Version
+/// mismatch: expected …, found an unknown state", taking the lost
+/// compare-and-swap it could not see past for its answer.
+#[dialog_common::test]
+async fn it_lands_two_syncs_racing_on_one_replica(s3: S3Address) -> Result<()> {
+    let seed = Seed::new(415);
+    let _entropy = seed.entropy();
+    on_durable_storage!(&seed, &s3, race_two_syncs)
+}
+
+/// [`it_lands_two_syncs_racing_on_one_replica`] in memory, where it fails
+/// the same way: the race is at the remote, not in the replica's store.
+#[dialog_common::test]
+async fn it_lands_two_syncs_racing_on_one_replica_in_memory(s3: S3Address) -> Result<()> {
+    let seed = Seed::new(415);
+    let _entropy = seed.entropy();
+    race_two_syncs(&layered_in_memory(&seed, &s3).await?).await
+}
+
+/// Five rounds of a write into `layered`'s durable layer, then two syncs
+/// of the stack racing; then every note written is in the layer, and the
+/// remote's head, as the replica recorded it, is the replica's own.
+async fn race_two_syncs<S: PeerSpace>(layered: &Layered<S>) -> Result<()> {
+    let mut notes: Vec<(String, String)> = Vec::new();
+    for round in 0..5 {
+        let doc = format!("doc:t-{round}");
+        layered
+            .follower
+            .assert(noted(&doc.parse()?, "t", &layered.notes))
+            .perform(&layered.env)
+            .await?;
+        notes.push((doc, "t".into()));
+        let (first, second) = futures_util::join!(
+            layered
+                .follower
+                .sync(crate::Download::QueriedRanges)
+                .perform(&layered.env),
+            layered
+                .follower
+                .sync(crate::Download::QueriedRanges)
+                .perform(&layered.env),
+        );
+        first.with_context(|| format!("round {round}: the first sync returns"))?;
+        second.with_context(|| format!("round {round}: the second sync returns"))?;
+    }
+    notes.sort();
+    assert_eq!(
+        notes_in(layered).await?,
+        notes,
+        "the layer holds every note written between the syncs"
+    );
+    let primary = layered.follower.primary();
+    let Some(crate::Upstream::Remote { remote, branch, .. }) =
+        primary.pulls().iter().next().cloned()
+    else {
+        anyhow::bail!("the primary pulls from no remote");
+    };
+    let upstream = remote.branch(branch).open().perform(&layered.env).await?;
+    assert_eq!(
+        upstream.revision().map(|head| head.tree),
+        primary.revision().map(|head| head.tree),
+        "the syncs published the replica's head, and recorded it"
+    );
+    let target = primary
+        .pulls()
+        .iter()
+        .next()
+        .map(|upstream| upstream.target())
+        .context("the primary pulls from a remote")?;
+    let tracked = primary.tracked();
+    assert_eq!(
+        tracked
+            .synced
+            .iter()
+            .filter(|synced| synced.target == target)
+            .count(),
+        1,
+        "one sync point is recorded for the remote"
+    );
+    assert_eq!(
+        tracked.tree(&target),
+        primary.revision().map(|head| head.tree),
+        "the sync point is the head the syncs published"
+    );
+    Ok(())
+}
+
+/// A push that loses the remote's compare-and-swap to a head another
+/// device published, on a remote that does not say what it holds, is
+/// refused as `PushError::NonFastForward` naming that head, and its sync
+/// point does not move.
+///
+/// Pushed assuming the upstream, the push writes its head without
+/// reading the remote first, conditioned on the head it last recorded.
+/// The author's push moved the remote since, so the write fails, and S3
+/// answers that with 412 and nothing else. The push reads the remote's
+/// head once to learn what it holds. Only a remote that does not say
+/// what it holds takes this path: one reached on S3, as here, or an
+/// access service of a release that answers a conflict with no body.
+#[dialog_common::test]
+async fn it_refuses_a_push_that_lost_to_another_head_at_a_remote_that_does_not_say_which(
+    s3: S3Address,
+) -> Result<()> {
+    let devices = followed(&s3, "lost-unknown").await?;
+    devices.name("user:0-0", "mine").await?;
+    devices
+        .alice
+        .commit(stream::iter(vec![named("user:0-1", "theirs")]))
+        .perform(&devices.operator)
+        .await?;
+    devices.alice.push().perform(&devices.operator).await?;
+    let theirs = devices
+        .alice
+        .revision()
+        .context("the author published a head")?;
+
+    let target = devices
+        .bob
+        .pulls()
+        .iter()
+        .next()
+        .map(|upstream| upstream.target())
+        .context("the follower pulls from a remote")?;
+    let before = devices.bob.tracked().tree(&target);
+    let refused = devices
+        .bob
+        .push()
+        .assuming_upstream()
+        .perform(&devices.env)
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(crate::PushError::NonFastForward { actual: Some(tree), .. }) if *tree == theirs.tree
+        ),
+        "the push is refused, naming the head the author published: {refused:?}"
+    );
+    assert_eq!(
+        devices.bob.tracked().tree(&target),
+        before,
+        "a refused push does not move the sync point"
+    );
+    Ok(())
+}
+
+/// A push that loses the remote's compare-and-swap at a remote that does
+/// not say what it holds, and then cannot read what it holds, fails with
+/// that read's error: it is not taken for landed, and its sync point does
+/// not move.
+///
+/// The remote's head cell is made to hold bytes that are no revision,
+/// written there as any writer of the cell could, so the push's one read
+/// of it fails to decode.
+#[dialog_common::test]
+async fn it_reports_a_failed_read_after_losing_at_a_remote_that_does_not_say_what_it_holds(
+    s3: S3Address,
+) -> Result<()> {
+    use dialog_effects::memory::prelude::{
+        CellExt as _, MemoryExt as _, PublishCellExt as _, SpaceExt as _,
+    };
+
+    let devices = followed(&s3, "lost-unreadable").await?;
+    devices.name("user:0-0", "mine").await?;
+
+    let Some(crate::Upstream::Remote { remote, branch, .. }) =
+        devices.alice.pulls().iter().next().cloned()
+    else {
+        anyhow::bail!("the author pulls from no remote");
+    };
+    let recorded = remote
+        .branch(branch.clone())
+        .open()
+        .perform(&devices.operator)
+        .await?
+        .cache()
+        .content()
+        .context("the author recorded the remote's head")?;
+    remote
+        .did()
+        .writer()
+        .memory()
+        .space(format!("branch/{branch}"))
+        .cell("revision")
+        .publish(b"not a revision".to_vec(), Some(recorded.version))
+        .perform(&remote.connection(&devices.operator))
+        .await?;
+
+    let target = devices
+        .bob
+        .pulls()
+        .iter()
+        .next()
+        .map(|upstream| upstream.target())
+        .context("the follower pulls from a remote")?;
+    let before = devices.bob.tracked().tree(&target);
+    let failed = devices
+        .bob
+        .push()
+        .assuming_upstream()
+        .perform(&devices.env)
+        .await;
+    assert!(
+        matches!(&failed, Err(crate::PushError::FetchRemoteBranch(_))),
+        "the push fails with the read's error, not as landed: {failed:?}"
+    );
+    assert_eq!(
+        devices.bob.tracked().tree(&target),
+        before,
+        "a failed push does not move the sync point"
+    );
+    Ok(())
+}
+
+mod lost_blocks;
+mod push_costs;
+mod races;
+mod undecodable;

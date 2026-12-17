@@ -1,8 +1,9 @@
+use crate::RuleError;
 use crate::{Fetched, Revision, Target, TreeReference};
 use dialog_capability::access::{AuthorizationFailure, AuthorizeError};
 use dialog_capability::identity::IdentityError;
 use dialog_common::Blake3Hash;
-use dialog_corpus::DialogCorpusError;
+use dialog_corpus::{DialogCorpusError, Entity};
 use dialog_credentials::Ed25519SignerError;
 use dialog_effects::Rejection;
 use dialog_effects::archive::ArchiveError;
@@ -11,8 +12,10 @@ use dialog_effects::blob::BlobError;
 use dialog_effects::memory::{Current, MemoryError, Version};
 use dialog_effects::peer::PeerError as ContactError;
 use dialog_effects::storage::StorageError;
+use dialog_query::error::FieldTypeError;
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_storage::DialogStorageError;
+use std::fmt;
 use std::io;
 use thiserror::Error;
 
@@ -579,6 +582,21 @@ pub enum CommitError {
     #[error("Failed to resolve during commit: {0}")]
     Resolve(#[from] ResolveError),
 
+    /// The commit writes a rule body (`dialog.rule/source`) that is no
+    /// rule this release reads as it stands under its entity: bytes that
+    /// are no body, a body that does not compile, one in a format this
+    /// release does not read as it stands, or one stored under an entity
+    /// it does not hash to. Nothing is written. A rule installed through
+    /// the API compiles before it is written; this refuses one written as
+    /// a plain fact.
+    #[error("the rule {rule} does not compile here: {reason}")]
+    InvalidRule {
+        /// The entity the body was written under.
+        rule: Entity,
+        /// Why it is no rule here.
+        reason: RuleError,
+    },
+
     /// Commit-time induction still emitted novelty or transients after
     /// the round bound — a self-feeding cascade (e.g. a transient
     /// ping-pong between two rules, or an unguarded rule deriving from
@@ -590,7 +608,22 @@ pub enum CommitError {
     #[error("Commit-time induction failed: {0}")]
     Induction(String),
 
-    /// A write succeeding a claim under a choosing pick could not
+    /// A rule's head wrote an entry of a keyed collection under a key
+    /// that is not one of that collection's: no name for a dictionary,
+    /// no position for a sequence
+    /// ([`FieldTypeError::KeyShape`]).
+    #[error("the rule {rule} files an entry under a key its collection cannot hold: {error}")]
+    Key {
+        /// The rule's identity ([`InductiveRule::this`](dialog_query::rule::InductiveRule::this)).
+        /// A stored rule runs in its canonical spelling, which keeps none
+        /// of its author's field names; the collection's domain, in
+        /// `error`, says which field it was.
+        rule: Entity,
+        /// Why the key is not the collection's.
+        error: FieldTypeError,
+    },
+
+    /// A write succeeding a claim under cardinality one could not
     /// read the claims of its cell to elect the one it succeeds.
     #[error("Succession failed: {0}")]
     Succession(String),
@@ -642,6 +675,23 @@ pub enum CommitError {
         attribute: String,
         /// The layer its placement names.
         layer: String,
+    },
+
+    /// An inductive rule fired with the layer one of its head fields is
+    /// written in (`in: ?layer`) bound to no entity: text naming a
+    /// layer, a number, or nothing. A layer is an entity, so there is
+    /// no layer to write the field into, and the commit is refused
+    /// before anything is written.
+    #[error(
+        "Rule {rule} writes {attribute} into the layer its body bound to {value}, which is no entity"
+    )]
+    HeadLayerNotEntity {
+        /// The rule that fired.
+        rule: Entity,
+        /// The attribute its head writes.
+        attribute: String,
+        /// What the body bound the layer to.
+        value: String,
     },
 
     /// A [`Backup`](crate::Backup) restored on a branch other than the
@@ -907,6 +957,47 @@ pub enum PushError {
     /// The branch's upstreams could not be resolved.
     #[error(transparent)]
     Upstreams(#[from] ResolveUpstreamsError),
+
+    /// The head references content no store the push can reach holds:
+    /// not this replica's store, not the push target, not any other
+    /// remote the branch synced with. A replica stores what it mints, so
+    /// this is content it minted and then lost from its store (a disk
+    /// that dropped a file, a store cleared in part). The push is refused
+    /// before the head is published, so the target keeps its head, and no
+    /// replica is handed a head it cannot read through.
+    #[error(
+        "Branch {branch}'s head references {missing}, which no store holds: not this \
+         replica's store, not the push target, not any remote it synced with. Nothing \
+         was published"
+    )]
+    Unheld {
+        /// The local branch whose push was refused.
+        branch: String,
+        /// The first content found missing everywhere.
+        missing: Unheld,
+    },
+}
+
+/// Content a push needs on its target and found in no store
+/// ([`PushError::Unheld`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unheld {
+    /// A tree node, by its hash.
+    Node(Blake3Hash),
+    /// A blob's bytes, by their hash.
+    Blob(Blake3Hash),
+    /// A value too large for its row, by its reference.
+    SpilledValue(Blake3Hash),
+}
+
+impl fmt::Display for Unheld {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Unheld::Node(hash) => write!(f, "tree node {hash}"),
+            Unheld::Blob(hash) => write!(f, "blob {hash}"),
+            Unheld::SpilledValue(hash) => write!(f, "spilled value {hash}"),
+        }
+    }
 }
 
 /// Errors returned by cell resolve operations.

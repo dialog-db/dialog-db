@@ -45,14 +45,14 @@ use std::iter::repeat_n;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex};
 
-use crate::history::{Cause as HistoryCause, Claim, Record, RecordEntries, Version};
+use crate::history::{Cause, Claim, Record, RecordEntries, Version};
 use crate::key::value_payload as build_value_payload;
 use crate::{
-    ATTRIBUTE_KEY_TAG, ArchiveDelta, AttributeKey, AttributeKeyPart, Cause, CorpusWriter, Datum,
-    DeltaOverlay, DialogCorpusError, ENTITY_KEY_TAG, EntityKey, EntityKeyPart, Fact, FactView,
-    Instruction, Key, KeyView, KeyViewConstruct, KeyViewMut, Pick, Selector, SelectorMatch,
+    ATTRIBUTE_KEY_TAG, ArchiveDelta, AttributeKey, AttributeKeyPart, Cardinality, CorpusWriter,
+    Datum, DeltaOverlay, DialogCorpusError, ENTITY_KEY_TAG, EntityKey, EntityKeyPart, Fact,
+    FactView, Instruction, Key, KeyView, KeyViewConstruct, KeyViewMut, Selector, SelectorMatch,
     Standing, State, VALUE_KEY_TAG, Value, ValueDataType, ValueKey, decode_value_parts,
-    encode_bytes, encode_value_owned,
+    encode_bytes, encode_value_owned, escape_bytes,
     key::varkey::{self, KeyLayout, KeyRef, ValuePayload, ValueRef, parse_key_layout},
     key::{EncodedValue, fact_index_keys, fact_index_keys_with, reproject_index_keys},
     make_reference, match_selector_and_key_ref,
@@ -96,8 +96,8 @@ pub type CorpusNode = PersistentNode<Key, State<Datum>>;
 // still holds it (spec D3 on identical values).
 impl TreeValue for State<Datum> {
     /// Calibrated to measured rkyv footprints (the weight-proxy audit put
-    /// the mean serialized payload at ~129 bytes for a typical
-    /// cause-plus-version datum): base costs cover the enum and option
+    /// the mean serialized payload at ~129 bytes for a typical datum
+    /// with a filled reserved slot and a version): base costs cover the enum and option
     /// tags, alignment, and rkyv's relative-pointer overhead, and each
     /// version-sized component adds its 40 bytes plus bookkeeping. An
     /// estimate, not an exact encoding size — pacing needs a pure,
@@ -106,7 +106,7 @@ impl TreeValue for State<Datum> {
         match self {
             State::Removed => 16,
             State::Added(datum) => {
-                40 + datum.cause.as_ref().map_or(0, |_| 40)
+                40 + if datum.has_reserved() { 40 } else { 0 }
                     + datum.version.as_ref().map_or(0, |_| 48)
                     + 48 * (datum.collapsed.len() + datum.supersedes.len())
                     + datum.blob.as_ref().map_or(0, |blob| 16 + blob.len())
@@ -263,11 +263,12 @@ pub fn spill_cache() -> SpillCache {
 /// reference bytes from one parse rather than re-splitting the key per accessor.
 fn spilled_reference(key: &Key) -> Result<Option<Blake3Hash>, DialogCorpusError> {
     let Some(parts) = varkey::parse_key(key.as_ref()) else {
-        // An unparseable key is corruption, not an inline value: classifying
-        // it as "no spill" would silently read a wrong value.
-        return Err(DialogCorpusError::InvalidKey(
-            "key does not parse while resolving its spill reference".to_string(),
-        ));
+        // A stored key that does not parse is not an inline value:
+        // classifying it as "no spill" would read a wrong value. It is an
+        // entry this release cannot read, which a reader passes over.
+        return Err(DialogCorpusError::CorruptEntry(varkey::unparsed(
+            key.as_ref(),
+        )));
     };
     let ValuePayload::Spilled { hash, .. } = parts.value else {
         return Ok(None);
@@ -282,7 +283,9 @@ fn spilled_reference(key: &Key) -> Result<Option<Blake3Hash>, DialogCorpusError>
 /// loaded through `store` ([`load_spill`](crate::load_spill)). Returns `None`
 /// for an inline key (its value lives in the key, nothing to fetch),
 /// `Some(bytes)` for a spilled key. Errors if a spilled key's value is
-/// missing.
+/// missing, and with [`CorruptEntry`](DialogCorpusError::CorruptEntry) if
+/// `key` does not parse: a stored entry this release cannot read, which a
+/// reader passes over ([`pass_over`](crate::pass_over)).
 pub async fn fetch_spilled<S>(
     store: &S,
     archive: &ArchiveScope,
@@ -409,13 +412,14 @@ fn value_lower_edge(value: &Value, manifest: &Manifest) -> Vec<u8> {
 }
 
 /// Tighten a scan's `(start, end)` key pair with the selector's
-/// prefix bounds. A prefix on a field that also has an exact
-/// constraint is skipped — the exact value is already in the keys
-/// and is strictly tighter. Applying a prefix to a non-leading key
-/// dimension is sound (the range stays a superset of the matches;
-/// [`match_selector_and_key_ref`] filters the rest) and tightens the
-/// range whenever every more-significant dimension is exact.
-fn apply_prefix_bounds<K: KeyViewMut>(
+/// prefix bounds and its attribute and value ranges. A bound on a
+/// field that also has an exact constraint is skipped — the exact
+/// value is already in the keys and is strictly tighter. Applying a
+/// bound to a non-leading key dimension is sound (the range stays a
+/// superset of the matches; [`match_selector_and_key_ref`] filters
+/// the rest) and tightens the range whenever every more-significant
+/// dimension is exact.
+fn apply_prefix_bounds<K: KeyViewMut + AsRef<[u8]>>(
     start: K,
     end: K,
     selector: &Selector<Constrained>,
@@ -423,6 +427,9 @@ fn apply_prefix_bounds<K: KeyViewMut>(
 ) -> (K, K) {
     let mut start = start;
     let mut end = end;
+    // The edges a prefix gives the attribute segment, for the attribute
+    // bounds below to tighten.
+    let mut attribute_edges: (Option<Vec<u8>>, Option<Vec<u8>>) = (None, None);
     if selector.attribute().is_none()
         && let Some(prefix) = selector.attribute_prefix()
     {
@@ -449,6 +456,31 @@ fn apply_prefix_bounds<K: KeyViewMut>(
         };
         start = start.set_attribute(AttributeKeyPart(&lo));
         end = end.set_attribute(AttributeKeyPart(&hi));
+        attribute_edges = (Some(lo), Some(hi));
+    }
+    // An attribute range bounds the attribute segment from each side it
+    // names. The edge sits at the bound itself: an inclusive upper bound
+    // must reach every entity and value keyed under that attribute, which
+    // the max filler of the components after it gives, and an exclusive
+    // bound keeps the same edge, so the range stays a superset and the
+    // per-entry re-check drops the attribute at the bound. Beside a prefix
+    // the tighter edge of the two stands. An exact attribute is already in
+    // the keys, so it skips this, and the per-entry re-check applies the
+    // bounds to it.
+    if selector.attribute().is_none() {
+        let (prefix_lo, prefix_hi) = attribute_edges;
+        if let Some(bound) = selector.attribute_lower() {
+            let lo = bound.attribute.as_bytes();
+            if prefix_lo.as_deref().is_none_or(|edge| edge < lo) {
+                start = start.set_attribute(AttributeKeyPart(lo));
+            }
+        }
+        if let Some(bound) = selector.attribute_upper() {
+            let hi = bound.attribute.as_bytes();
+            if prefix_hi.as_deref().is_none_or(|edge| edge > hi) {
+                end = end.set_attribute(AttributeKeyPart(hi));
+            }
+        }
     }
     if selector.entity().is_none()
         && let Some(prefix) = selector.entity_prefix()
@@ -460,12 +492,16 @@ fn apply_prefix_bounds<K: KeyViewMut>(
     }
     let has_value_bounds = selector.value_lower().is_some() || selector.value_upper().is_some();
     // A value prefix bounds the value tail directly: the payload's inline
-    // order-preserving bytes for a string are the raw UTF-8, so the prefix's
-    // raw bytes are the lower bound and `prefix ‖ 0xFE…` the upper (mirroring
+    // order-preserving bytes for a string are its UTF-8 with each zero
+    // byte escaped, so the escaped prefix is the lower bound and it
+    // followed by `0xFE…` the upper (mirroring
     // the entity/attribute prefixes, but on the value slot). An exact value
-    // takes precedence and skips this. Only sound on the VAE ordering, where
-    // the value tail leads the key; on EAV/AEV the value is trailing, so
-    // `selector_range` routes a value-prefix scan to `ValueKey`.
+    // takes precedence and skips this. A value prefix needs every field
+    // before the value slot to be exact or at its minimum: `selector_range`
+    // routes it to `ValueKey`, where the value leads, unless the selector
+    // pins the entity, which routes it to `EntityKey`, where the exact
+    // entity (and attribute, when named) precede the value and the prefix
+    // edges bound the value under them.
     //
     // When explicit value bounds are ALSO present they take the value slot
     // instead (below) and the prefix stays a per-entry filter: the prefix's
@@ -484,9 +520,31 @@ fn apply_prefix_bounds<K: KeyViewMut>(
         // below the full probe bytes. The upper edge needs no clamp (cluster
         // keys terminate before the probe's next byte) and the per-entry
         // check re-establishes exactness.
+        //
+        // Both edges hold the prefix as a stored string's encoding begins
+        // with it, each zero byte escaped as `00 FF`: the raw bytes of a
+        // prefix holding a zero sort below the strings beginning with it
+        // (`A 00` against `A 00 FF`), whose keys then lie above the upper
+        // edge.
         let bytes = prefix.as_bytes();
-        let lo = prefix_lower(&bytes[..bytes.len().min(manifest.spill_prefix as usize)]);
-        let hi = prefix_upper(bytes);
+        let lo = prefix_lower(&escape_bytes(
+            &bytes[..bytes.len().min(manifest.spill_prefix as usize)],
+        ));
+        let hi = prefix_upper(&escape_bytes(bytes));
+        // The lower edge's fragment is unterminated, so whatever follows it
+        // in the key compares against the stored value's next byte: an
+        // attribute set after it (`Al ‖ person/name`) sorts above `Alice`
+        // (`i` < `p`), and the scan would begin past the matches. On the
+        // value-first order the attribute and entity follow the value, so
+        // they go to their minimum first, which a stored continuation or
+        // terminator never sorts below; the per-entry check keeps the
+        // result exact. On the entity-first order (an entity-pinned
+        // selector) they precede the value and stay as they are.
+        if start.as_ref().first() == Some(&VALUE_KEY_TAG) {
+            start = start
+                .set_attribute(AttributeKeyPart(&[]))
+                .set_entity(EntityKeyPart(&[]));
+        }
         start = start.set_value(ValueDataType::String, ValuePayload::Inline(lo));
         end = end.set_value(ValueDataType::String, ValuePayload::Inline(hi));
     }
@@ -586,7 +644,7 @@ pub trait CorpusExt {
     /// same key writes that a branch commit would.
     ///
     /// Each instruction touches all three EAV/AEV/VAE indexes; an
-    /// assertion under a choosing pick additionally scans the
+    /// assertion under cardinality one additionally scans the
     /// `(entity, attribute)` range to elect the prior it succeeds (and
     /// skips inserting when a same-valued prior is already in place,
     /// the no-op of writing a standing value).
@@ -722,6 +780,27 @@ pub trait CorpusExt {
     /// spilled value blocks across scans so a repeated read of the same large
     /// value skips the store fetch.
     fn scan<'s, S>(
+        self,
+        store: S,
+        cache: SpillCache,
+        selector: Selector<Constrained>,
+    ) -> impl Stream<Item = Result<FactView, DialogCorpusError>> + 's + ConditionalSend
+    where
+        Self: Sized,
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<blob::Load>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone
+            + 's;
+
+    /// [`scan`](Self::scan) in reverse: the same rows, the greatest key
+    /// first. It walks the same key range from its end, and matches and
+    /// filters each entry as [`scan`](Self::scan) does. The walk is lazy,
+    /// so a reader that stops after a few rows reads about those rows, and
+    /// the few more that the fetch of spilled values reads ahead.
+    fn scan_reverse<'s, S>(
         self,
         store: S,
         cache: SpillCache,
@@ -928,8 +1007,12 @@ impl CorpusExt for Corpus {
         while let Some(entry) = stream.next().await {
             let entry = entry?;
             if let State::Added(datum) = &entry.value {
-                let spilled =
-                    fetch_spilled(&storage, &self.catalog().archive(), &entry.key).await?;
+                let spilled = fetch_spilled(
+                    &storage,
+                    &ArchiveScope::new(self.subject().clone()),
+                    &entry.key,
+                )
+                .await?;
                 records.push(Fact::from_key_datum_with_value(&entry.key, datum, spilled)?);
             }
         }
@@ -1033,8 +1116,8 @@ impl CorpusExt for Corpus {
     {
         let tree = self;
         // Spilled value blocks are fetched by reference from the blobs of
-        // the archive the tree's catalog belongs to.
-        let archive = tree.catalog().archive();
+        // the archive of the subject whose tree this is.
+        let archive = ArchiveScope::new(tree.subject().clone());
         let storage = store;
         try_stream! {
             // Both the scan range and the per-entry match must be built under
@@ -1057,14 +1140,12 @@ impl CorpusExt for Corpus {
             // instead of holding the scan for one round trip per row.
             let staged = stream.map(|item| -> Result<Staged<_, FactView>, DialogCorpusError> {
                 let raw = item?;
-                // A key that does not parse is corruption; dropping it
-                // silently would make the corrupt entry vanish from results
-                // with no signal.
-                let layout = parse_key_layout(raw.key.as_ref()).ok_or_else(|| {
-                    DialogCorpusError::InvalidKey(
-                        "scanned entry's key does not parse".to_string(),
-                    )
-                })?;
+                // A key that does not parse, such as one of a value type
+                // this release does not know, is passed over as if absent.
+                let Some(layout) = parse_key_layout(raw.key.as_ref()) else {
+                    pass_over_unparsed(raw.key.as_ref());
+                    return Ok(Staged::Skip);
+                };
                 let parts = layout.view(raw.key.as_ref());
                 let verdict = match_selector_and_key_ref(&selector, &parts, &manifest);
                 if verdict == SelectorMatch::Excluded || !matches!(raw.value, State::Added(_)) {
@@ -1079,7 +1160,7 @@ impl CorpusExt for Corpus {
                 // before yielding. Only the value is decoded for the check,
                 // not the entity or attribute.
                 if verdict == SelectorMatch::NeedsValue
-                    && !value_predicates_admit(&selector, &decode_value_parts(&parts, None)?)
+                    && !value_admitted(&selector, raw.key.as_ref(), &parts, None)?
                 {
                     return Ok(Staged::Skip);
                 }
@@ -1107,10 +1188,12 @@ impl CorpusExt for Corpus {
                         // answered past the in-key prefix.
                         if verdict == SelectorMatch::NeedsValue {
                             let parts = layout.view(raw.key.as_ref());
-                            if !value_predicates_admit(
+                            if !value_admitted(
                                 selector,
-                                &decode_value_parts(&parts, Some(spilled.clone()))?,
-                            ) {
+                                raw.key.as_ref(),
+                                &parts,
+                                Some(spilled.clone()),
+                            )? {
                                 return Ok(None);
                             }
                         }
@@ -1126,6 +1209,43 @@ impl CorpusExt for Corpus {
                     }
                 })
                 .buffered(SPILL_LOOKAHEAD);
+            tokio::pin!(fetched);
+            for await item in fetched {
+                if let Some(view) = item? {
+                    yield view;
+                }
+            }
+        }
+    }
+
+    fn scan_reverse<'s, S>(
+        self,
+        store: S,
+        cache: SpillCache,
+        selector: Selector<Constrained>,
+    ) -> impl Stream<Item = Result<FactView, DialogCorpusError>> + 's + ConditionalSend
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<blob::Load>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone
+            + 's,
+    {
+        let tree = self;
+        let archive = ArchiveScope::new(tree.subject().clone());
+        let storage = store;
+        try_stream! {
+            // The range and the match are those of `scan`, under the
+            // manifest the facts were written with.
+            let manifest = tree.manifest(&storage).await?;
+            let selector = selector.for_manifest(&manifest);
+            let range = selector_range(&selector, &manifest);
+
+            let stream = tree.stream_range_handles_reverse(range, &storage);
+            let fetched =
+                scanned_views(stream, &selector, &manifest, &storage, &archive, &cache);
             tokio::pin!(fetched);
             for await item in fetched {
                 if let Some(view) = item? {
@@ -1152,8 +1272,8 @@ impl CorpusExt for Corpus {
     {
         let tree = self;
         // Spilled value blocks are fetched by reference from the blobs of
-        // the archive the tree's catalog belongs to.
-        let archive = tree.catalog().archive();
+        // the archive of the subject whose tree this is.
+        let archive = ArchiveScope::new(tree.subject().clone());
         let storage = store;
         try_stream! {
             // Both the scan range and the per-entry match must be built under
@@ -1168,11 +1288,10 @@ impl CorpusExt for Corpus {
             // that parse once its block has landed.
             let staged = stream.map(|item| -> Result<Staged<_, Fact>, DialogCorpusError> {
                 let raw = item?;
-                let layout = parse_key_layout(raw.key.as_ref()).ok_or_else(|| {
-                    DialogCorpusError::InvalidKey(
-                        "scanned entry's key does not parse".to_string(),
-                    )
-                })?;
+                let Some(layout) = parse_key_layout(raw.key.as_ref()) else {
+                    pass_over_unparsed(raw.key.as_ref());
+                    return Ok(Staged::Skip);
+                };
                 let parts = layout.view(raw.key.as_ref());
                 let verdict = match_selector_and_key_ref(&selector, &parts, &manifest);
                 if verdict == SelectorMatch::Excluded {
@@ -1185,7 +1304,7 @@ impl CorpusExt for Corpus {
                     let hash = hash.to_vec();
                     return Ok(Staged::Spilled { raw, layout, verdict, hash });
                 }
-                Ok(match reconstruct(&selector, &parts, datum, None, verdict)? {
+                Ok(match reconstruct(&selector, raw.key.as_ref(), &parts, datum, None, verdict)? {
                     Some(fact) => Staged::Ready(fact),
                     None => Staged::Skip,
                 })
@@ -1206,7 +1325,7 @@ impl CorpusExt for Corpus {
                         let State::Added(datum) = &raw.value else {
                             unreachable!("Added state checked above")
                         };
-                        reconstruct(selector, &parts, datum, Some(spilled), verdict)
+                        reconstruct(selector, raw.key.as_ref(), &parts, datum, Some(spilled), verdict)
                     }
                 })
                 .buffered(SPILL_LOOKAHEAD);
@@ -1218,6 +1337,109 @@ impl CorpusExt for Corpus {
             }
         }
     }
+}
+
+/// The rows of a scan of `raw`, in the order `raw` yields its entries:
+/// the stages of [`scan_reverse`](CorpusExt::scan_reverse), which match,
+/// filter and fetch as [`scan`](CorpusExt::scan) does. The forward scan
+/// keeps its own copy of them, as it was before the reverse read.
+/// An item is `None` for an entry whose spilled value fails the value
+/// predicates of `selector`.
+fn scanned_views<'r, S, R>(
+    raw: R,
+    selector: &'r Selector<Constrained>,
+    manifest: &'r Manifest,
+    storage: &'r S,
+    archive: &'r ArchiveScope,
+    cache: &'r SpillCache,
+) -> impl Stream<Item = Result<Option<FactView>, DialogCorpusError>> + 'r
+where
+    S: Provider<blob::Load> + ConditionalSync + 'r,
+    R: Stream<
+            Item = Result<
+                dialog_search_tree::Entry<dialog_search_tree::KeyHandle, State<Datum>>,
+                dialog_search_tree::DialogSearchTreeError,
+            >,
+        > + 'r,
+{
+    // Stage one, synchronous per entry: parse the key ONCE into borrowed
+    // components for matching and spill resolution, and finish every
+    // inline-valued row on the spot. Nothing else is materialized: the
+    // entry's key and payload travel into the yielded view as-is, and the
+    // consumer decides per row whether to borrow a field or reconstruct the
+    // whole fact. A row whose value spilled is handed on with its block
+    // reference, so the fetch it needs runs alongside its neighbours'
+    // (stage two) instead of holding the scan for one round trip per row.
+    let staged = raw.map(
+        move |item| -> Result<Staged<_, FactView>, DialogCorpusError> {
+            let raw = item?;
+            // A key that does not parse, such as one of a value type this
+            // release does not know, is passed over as if absent.
+            let Some(layout) = parse_key_layout(raw.key.as_ref()) else {
+                pass_over_unparsed(raw.key.as_ref());
+                return Ok(Staged::Skip);
+            };
+            let parts = layout.view(raw.key.as_ref());
+            let verdict = match_selector_and_key_ref(selector, &parts, manifest);
+            if verdict == SelectorMatch::Excluded {
+                return Ok(Staged::Skip);
+            }
+            if !matches!(raw.value, State::Added(_)) {
+                return Ok(Staged::Skip);
+            }
+            if let ValueRef::Spilled { hash, .. } = &parts.value {
+                let hash = hash.to_vec();
+                return Ok(Staged::Spilled {
+                    raw,
+                    layout,
+                    verdict,
+                    hash,
+                });
+            }
+            // A NeedsValue verdict means some value predicate's answer lies
+            // beyond what the key decides; re-check semantically before
+            // yielding. Only the value is decoded for the check, not the
+            // entity or attribute.
+            if verdict == SelectorMatch::NeedsValue
+                && !value_admitted(selector, raw.key.as_ref(), &parts, None)?
+            {
+                return Ok(Staged::Skip);
+            }
+            let State::Added(datum) = raw.value else {
+                return Ok(Staged::Skip);
+            };
+            Ok(Staged::Ready(FactView::new(raw.key, layout, datum, None)))
+        },
+    );
+    // Stage two: the spilled rows' block fetches, SPILL_LOOKAHEAD in
+    // flight, in row order.
+    staged
+        .map(move |staged| async move {
+            let (raw, layout, verdict, hash) = match staged? {
+                Staged::Spilled {
+                    raw,
+                    layout,
+                    verdict,
+                    hash,
+                } => (raw, layout, verdict, hash),
+                finished => return Ok(staged_ready(finished)),
+            };
+            let spilled = fetch_spilled_reference(storage, archive, cache, &hash).await?;
+            // The block is in hand now (it was fetched for the view anyway),
+            // so the value predicates can be answered past the in-key
+            // prefix.
+            if verdict == SelectorMatch::NeedsValue {
+                let parts = layout.view(raw.key.as_ref());
+                if !value_admitted(selector, raw.key.as_ref(), &parts, Some(spilled.clone()))? {
+                    return Ok(None);
+                }
+            }
+            let State::Added(datum) = raw.value else {
+                return Ok(None);
+            };
+            Ok::<_, DialogCorpusError>(Some(FactView::new(raw.key, layout, datum, Some(spilled))))
+        })
+        .buffered(SPILL_LOOKAHEAD)
 }
 
 /// How many spilled value blocks a scan keeps in flight ahead of the row
@@ -1249,16 +1471,28 @@ fn staged_ready<Raw, Ready>(staged: Staged<Raw, Ready>) -> Option<Ready> {
     }
 }
 
+/// Passes over ([`pass_over`](crate::pass_over)) a scanned entry whose
+/// `key` does not parse. Out of line: a scan of keys that parse never
+/// calls it. It returns nothing, and the scan builds its own
+/// `Staged::Skip`: a cold helper returning the generic `Staged` by value
+/// cost a forward scan about 5% more instructions on every row, keys that
+/// parse included.
+#[cold]
+#[inline(never)]
+fn pass_over_unparsed(key: &[u8]) {
+    crate::pass_over(Some(key), varkey::unparsed(key));
+}
+
 /// Reconstruct a scanned row as a whole fact, applying the value
 /// predicates a `NeedsValue` verdict deferred to the materialized value.
 ///
 /// A row whose stored bytes fail read-side validation (a non-canonical
 /// entity, a broken attribute — `CorruptEntry`) is a corrupt or
 /// foreign-written entry: skipped with a warning rather than failing the
-/// whole query. Structural key corruption (the parse before this) stays
-/// loud.
+/// whole query, as an entry whose key does not parse is before this.
 fn reconstruct(
     selector: &Selector<Constrained>,
+    key: &[u8],
     parts: &KeyRef<'_>,
     datum: &Datum,
     spilled: Option<Vec<u8>>,
@@ -1267,7 +1501,7 @@ fn reconstruct(
     let fact = match Fact::from_key_ref_datum_value(parts, datum, spilled) {
         Ok(fact) => fact,
         Err(DialogCorpusError::CorruptEntry(reason)) => {
-            tracing::warn!(%reason, "ignoring corrupt stored row in scan");
+            crate::pass_over(Some(key), reason);
             return Ok(None);
         }
         Err(error) => return Err(error),
@@ -1278,13 +1512,47 @@ fn reconstruct(
     Ok(Some(fact))
 }
 
+/// Whether the stored `key` is a claim of `fact`'s cell and of the
+/// written value's stratum: its entity and attribute bytes are `fact`'s,
+/// and its value type, through the number band, is the stratum of
+/// `fact`'s value. Read off the key, without decoding its value.
+fn of_stratum(key: &Key, fact: &Fact) -> bool {
+    varkey::parse_key_ref(key.as_ref()).is_some_and(|parts| {
+        parts.entity.as_ref() == fact.of.as_str().as_bytes()
+            && parts.attribute.as_ref() == fact.the.as_str().as_bytes()
+            && parts.value_type.band(NUMBER_BAND) == fact.is.stratum()
+    })
+}
+
+/// Whether the value of the row at `key` (parsed as `parts`, its spilled
+/// block `spilled`) passes `selector`'s value predicates. A value no
+/// reader can read passes none: the row is passed over
+/// ([`pass_over`](crate::pass_over)) as if absent.
+fn value_admitted(
+    selector: &Selector<Constrained>,
+    key: &[u8],
+    parts: &KeyRef<'_>,
+    spilled: Option<Vec<u8>>,
+) -> Result<bool, DialogCorpusError> {
+    match decode_value_parts(parts, spilled) {
+        Ok(value) => Ok(value_predicates_admit(selector, &value)),
+        Err(DialogCorpusError::CorruptEntry(reason)) => {
+            crate::pass_over(Some(key), reason);
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// The inclusive key range a selector's scan reads.
 ///
 /// Index choice: exact fields take priority (entity / value /
-/// attribute); prefix bounds pick the index whose leading dimension
-/// they constrain when no exact field does. The range is additionally
-/// tightened with whatever prefix bounds the selector carries (sound
-/// on any dimension, tight on leading ones) via
+/// attribute); prefix bounds, and the bounds of an attribute range,
+/// pick the index whose leading dimension they constrain when no exact
+/// field does. The range is additionally tightened with whatever
+/// bounds the selector carries (sound on any dimension, tight on
+/// leading ones and on one that follows exact fields, as an attribute
+/// range under one entity is) via
 /// [`apply_prefix_bounds`]; per-entry re-checking against the full
 /// selector happens during the scan, not here. The lower/upper bounds
 /// collapse to the same exact key when every component is
@@ -1336,7 +1604,9 @@ pub fn selector_range(
         || (selector.entity_prefix().is_some()
             && selector.value().is_none()
             && selector.attribute().is_none()
-            && selector.attribute_prefix().is_none());
+            && selector.attribute_prefix().is_none()
+            && selector.attribute_lower().is_none()
+            && selector.attribute_upper().is_none());
     if !by_entity
         && (selector.value().is_some()
             || selector.value_prefix().is_some()
@@ -1351,7 +1621,10 @@ pub fn selector_range(
         );
         start.into_key()..=end.into_key()
     } else if !by_entity
-        && (selector.attribute().is_some() || selector.attribute_prefix().is_some())
+        && (selector.attribute().is_some()
+            || selector.attribute_prefix().is_some()
+            || selector.attribute_lower().is_some()
+            || selector.attribute_upper().is_some())
     {
         let (start, end) = apply_prefix_bounds(
             AttributeKey(exact_bound(ATTRIBUTE_KEY_TAG, false)),
@@ -1437,7 +1710,7 @@ fn fold_record(earlier: &[Version], later: Record) -> Record {
     let mut versions = earlier.to_vec();
     versions.extend_from_slice(later.claim().cause.versions());
     let claim = Claim {
-        cause: HistoryCause::new(versions),
+        cause: Cause::new(versions),
         ..later.claim().clone()
     };
     if later.is_assertion() {
@@ -1460,7 +1733,7 @@ fn fold_record(earlier: &[Version], later: Record) -> Record {
 /// [`CorpusWriter::read`], which see the batch's own pending writes on both
 /// targets. On the buffered target that means the node buffers are merged into
 /// the scan: an election blind to a buffered prior would leave it live where
-/// the pick would have retired it, and a `Retract` blind to one would cite
+/// the write would have retired it, and a `Retract` blind to one would cite
 /// nothing and so cover nothing at merge time.
 ///
 /// `storage` loads the tree's nodes and spilled values; a value above the
@@ -1561,7 +1834,7 @@ where
             }
         }
         match instruction {
-            Instruction::Assert(fact, Pick::All) => {
+            Instruction::Assert(fact, Cardinality::Many) => {
                 changed = true;
                 // ONE value encode per instruction: the payload feeds all
                 // three index keys, and a spilling value's block bytes and
@@ -1582,7 +1855,7 @@ where
                         the: fact.the.clone(),
                         of: fact.of.clone(),
                         is: fact.is.clone(),
-                        cause: HistoryCause::genesis(),
+                        cause: Cause::genesis(),
                     });
                     buffer_record(&mut history_records, record, version);
                 }
@@ -1624,18 +1897,22 @@ where
                     )
                     .await?;
             }
-            Instruction::Assert(fact, policy) => {
+            Instruction::Assert(fact, Cardinality::One) => {
                 let entity_key = EntityKey::from_fact(&fact, manifest);
 
                 // Scan the cell's claims against the in-flight write target,
                 // so writes from earlier instructions in this batch are
                 // candidates too. Each prior is kept with its
                 // key, its versions and its standing: the deepest version it
-                // carries and its cause, which is how a read orders it.
+                // carries, which is how a read orders it.
                 let mut priors: Vec<(Key, Vec<Version>, Value, Standing)> = Vec::new();
                 // The prior holding the written value, when the cell holds
                 // it: one more candidate the election may return.
                 let mut held: Option<usize> = None;
+                // The claims of the cell this replica cannot read yet, with their
+                // versions: they take no part in the election, and the
+                // write evicts them as it replaces the claim it elects.
+                let mut unread: Vec<(Key, Vec<Version>)> = Vec::new();
                 {
                     let search_start = <EntityKey<Key> as KeyViewConstruct>::min()
                         .set_entity(entity_key.entity())
@@ -1650,18 +1927,54 @@ where
                     while let Some(candidate) = search_stream.next().await {
                         let candidate = candidate?;
                         if let State::Added(current_element) = &candidate.value {
-                            let spilled = fetch_spilled(
+                            let spilled = match fetch_spilled(
                                 storage,
-                                &transient.catalog().archive(),
+                                &ArchiveScope::new(transient.subject().clone()),
                                 &candidate.key,
                             )
-                            .await?;
-                            let current = Fact::from_key_datum_with_value(
+                            .await
+                            {
+                                Ok(spilled) => spilled,
+                                // A key whose value type this release
+                                // does not know does not parse: neither
+                                // its stratum nor its other orderings can
+                                // be read off it, so the write passes it
+                                // over and leaves it in place.
+                                Err(DialogCorpusError::CorruptEntry(reason)) => {
+                                    crate::pass_over(Some(candidate.key.as_ref()), reason);
+                                    continue;
+                                }
+                                Err(error) => return Err(error),
+                            };
+                            let current = match Fact::from_key_datum_with_value(
                                 &candidate.key,
                                 current_element,
                                 spilled,
-                            )?;
+                            ) {
+                                Ok(current) => current,
+                                Err(DialogCorpusError::CorruptEntry(reason)) => {
+                                    // Evicted only when the key says it is
+                                    // a claim of the written value's
+                                    // stratum, as a readable one would be
+                                    // succeeded.
+                                    if of_stratum(&candidate.key, &fact) {
+                                        crate::pass_over(Some(candidate.key.as_ref()), reason);
+                                        unread.push((
+                                            candidate.key.clone(),
+                                            current_element.versions().copied().collect(),
+                                        ));
+                                    }
+                                    continue;
+                                }
+                                Err(error) => return Err(error),
+                            };
                             if current.of != fact.of || current.the != fact.the {
+                                continue;
+                            }
+                            // A claim of another stratum is a claim of
+                            // another relation: the write succeeds none
+                            // of it.
+                            if current.is.stratum() != fact.is.stratum() {
                                 continue;
                             }
                             // The cell holds the written value when a
@@ -1680,17 +1993,16 @@ where
                                         (version.edition, make_reference(version.key_bytes()))
                                     })
                                     .max(),
-                                current.cause.clone().unwrap_or(Cause([0; 32])),
                             );
                             priors.push((candidate.key, versions, current.is, standing));
                         }
                     }
                 }
 
-                // The elected claim is the one a read under the pick
+                // The elected claim is the one a read
                 // returns over these priors, the written value's own claim
                 // among them when the cell holds it.
-                let elected = policy.elect(
+                let elected = Cardinality::One.elect(
                     priors
                         .iter()
                         .map(|(_, _, value, standing)| (value, Some(standing))),
@@ -1734,7 +2046,7 @@ where
                             the: fact.the.clone(),
                             of: fact.of.clone(),
                             is: elected_value,
-                            cause: HistoryCause::new(withdrawn),
+                            cause: Cause::new(withdrawn),
                         });
                         buffer_record(&mut history_records, record, version);
                     }
@@ -1743,6 +2055,17 @@ where
                     transient = transient.erase(&entity_key, storage).await?;
                     transient = transient.erase(&value_key, storage).await?;
                     transient = transient.erase(&attribute_key, storage).await?;
+                }
+                // The claims this replica cannot read yet are evicted as the elected
+                // one is: erased by key, and superseded by the new claim,
+                // whose record names their versions, so every replica
+                // that takes the write evicts them too.
+                for (key, versions) in unread {
+                    let (entity_key, attribute_key, value_key) = reproject_index_keys(&key)?;
+                    transient = transient.erase(&entity_key, storage).await?;
+                    transient = transient.erase(&value_key, storage).await?;
+                    transient = transient.erase(&attribute_key, storage).await?;
+                    superseded_versions.extend(versions);
                 }
 
                 // A record must not claim itself as its cause: a claim this
@@ -1756,7 +2079,7 @@ where
                         the: fact.the.clone(),
                         of: fact.of.clone(),
                         is: fact.is.clone(),
-                        cause: HistoryCause::new(superseded),
+                        cause: Cause::new(superseded),
                     });
                     buffer_record(&mut history_records, record, version);
                 }
@@ -1821,7 +2144,7 @@ where
                         the: fact.the.clone(),
                         of: fact.of.clone(),
                         is: fact.is.clone(),
-                        cause: HistoryCause::new(withdrawn),
+                        cause: Cause::new(withdrawn),
                     });
                     buffer_record(&mut history_records, record, version);
                 }
@@ -1880,7 +2203,8 @@ where
 
 #[cfg(test)]
 mod spill_cache_tests {
-    use dialog_search_tree::helpers::test_catalog;
+    use dialog_effects::archive::prelude::ArchiveScope;
+    use dialog_search_tree::helpers::test_subject;
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
@@ -1911,11 +2235,10 @@ mod spill_cache_tests {
                 the: "doc/body".parse().unwrap(),
                 of: format!("doc:{index}").parse().unwrap(),
                 is: Value::String(format!("{index}:").repeat(inline_n + 1)),
-                cause: None,
             })
             .collect();
         let mut delta = ArchiveDelta::zero();
-        let mut tree = Corpus::empty_in(test_catalog());
+        let mut tree = Corpus::empty_in(test_subject());
         tree.apply(
             &store,
             &mut delta,
@@ -1923,7 +2246,7 @@ mod spill_cache_tests {
                 facts
                     .iter()
                     .cloned()
-                    .map(|fact| Instruction::Assert(fact, crate::Pick::All)),
+                    .map(|fact| Instruction::Assert(fact, crate::Cardinality::Many)),
             ),
         )
         .await?;
@@ -1932,7 +2255,7 @@ mod spill_cache_tests {
 
         for owned in [false, true] {
             // A fresh spill cache and node cache: every spilled block reads.
-            let cold = Corpus::at(test_catalog(), tree.root().clone());
+            let cold = Corpus::at(test_subject(), tree.root().clone());
             store.reset();
             let values: Vec<Value> = if owned {
                 cold.scan_owned(store.clone(), spill_cache(), selector.clone())
@@ -1963,6 +2286,120 @@ mod spill_cache_tests {
                  but only {peak} read was ever in flight"
             );
         }
+        Ok(())
+    }
+
+    /// Composite values (records, a map of other keys, lists) go into a
+    /// tree and come out whole, by attribute, by entity and by value, one
+    /// past the inline threshold through its spilled block, and one
+    /// nesting another as it was written.
+    #[dialog_common::test]
+    async fn it_stores_and_finds_composite_values() -> anyhow::Result<()> {
+        use crate::selector::Constrained;
+        use crate::{Composite, Selector};
+        use futures_util::TryStreamExt as _;
+
+        let inline_n = dialog_search_tree::Manifest::default().inline_n as usize;
+        let at = |lat: f64| -> anyhow::Result<Value> {
+            Ok(Value::Composite(Composite::new([
+                ("geo/lat".parse()?, Value::Float(lat)),
+                ("geo/lon".parse()?, Value::Float(-122.42)),
+            ])?))
+        };
+        let big = Value::Composite(Composite::new([
+            ("doc/body".parse()?, Value::String("x".repeat(inline_n + 1))),
+            ("doc/tag".parse()?, Value::String("a".into())),
+            ("doc/tag".parse()?, Value::String("b".into())),
+        ])?);
+        let nested = Value::Composite(Composite::new([
+            ("place/name".parse()?, Value::String("home".into())),
+            ("place/at".parse()?, at(37.77)?),
+        ])?);
+        let keyed = Value::Composite(Composite::map([
+            (
+                Value::String("type".into()),
+                Value::Entity("tuple:".parse()?),
+            ),
+            (Value::UnsignedInt(7), nested.clone()),
+        ])?);
+        let short = Value::Composite(Composite::list([
+            Value::String("a".into()),
+            Value::String("a".into()),
+        ])?);
+        let long = Value::Composite(Composite::list(
+            (0..inline_n).map(|n| Value::String(format!("item {n}"))),
+        )?);
+        let facts: Vec<Fact> = [
+            at(1.0)?,
+            at(2.5)?,
+            big.clone(),
+            nested.clone(),
+            keyed,
+            short,
+            long,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, is)| Fact {
+            the: "x/where".parse().unwrap(),
+            of: format!("x:{index}").parse().unwrap(),
+            is,
+        })
+        .collect();
+        let store = CountingBlocks::new();
+        let mut delta = ArchiveDelta::zero();
+        let mut tree = Corpus::empty_in(test_subject());
+        tree.apply(
+            &store,
+            &mut delta,
+            stream::iter(
+                facts
+                    .iter()
+                    .cloned()
+                    .map(|fact| Instruction::Assert(fact, crate::Cardinality::Many)),
+            ),
+        )
+        .await?;
+        store.flush(&mut delta);
+
+        let read = |selector: Selector<Constrained>| {
+            let tree = Corpus::at(test_subject(), tree.root().clone());
+            let store = store.clone();
+            async move {
+                let mut values: Vec<Value> = tree
+                    .scan_owned(store, spill_cache(), selector)
+                    .map_ok(|fact| fact.is)
+                    .try_collect()
+                    .await?;
+                values.sort_by_key(|value| value.to_bytes());
+                anyhow::Ok(values)
+            }
+        };
+        let mut expected: Vec<Value> = facts.iter().map(|fact| fact.is.clone()).collect();
+        expected.sort_by_key(|value| value.to_bytes());
+
+        assert_eq!(
+            read(Selector::new().the("x/where".parse()?)).await?,
+            expected,
+            "every composite, by attribute"
+        );
+        for fact in &facts {
+            assert_eq!(
+                read(Selector::new().of(fact.of.clone())).await?,
+                vec![fact.is.clone()],
+                "a composite by its entity"
+            );
+            assert_eq!(
+                read(Selector::new().is(fact.is.clone())).await?,
+                vec![fact.is.clone()],
+                "a composite by its value"
+            );
+        }
+        let Value::Composite(read_back) = &read(Selector::new().of("x:3".parse()?)).await?[0]
+        else {
+            panic!("a composite reads back as one");
+        };
+        assert_eq!(read_back.field(&"place/at".parse()?), vec![at(37.77)?]);
         Ok(())
     }
 
@@ -1999,17 +2436,19 @@ mod spill_cache_tests {
         let value = Value::String("q".repeat(inline_n + 1));
         let store = CountingBlocks::new();
         let mut delta = ArchiveDelta::zero();
-        let mut tree = Corpus::empty_in(test_catalog());
+        let mut tree = Corpus::empty_in(test_subject());
         let fact = Fact {
             the: "doc/body".parse().unwrap(),
             of: "doc:1".parse().unwrap(),
             is: value.clone(),
-            cause: None,
         };
         tree.apply(
             &store,
             &mut delta,
-            stream::iter(vec![Instruction::Assert(fact.clone(), crate::Pick::All)]),
+            stream::iter(vec![Instruction::Assert(
+                fact.clone(),
+                crate::Cardinality::Many,
+            )]),
         )
         .await
         .unwrap();
@@ -2027,9 +2466,11 @@ mod spill_cache_tests {
         let cache = spill_cache();
 
         let before = store.reads();
-        let first = fetch_spilled_cached(&store, &test_catalog().archive(), &cache, &key).await?;
+        let first =
+            fetch_spilled_cached(&store, &ArchiveScope::new(test_subject()), &cache, &key).await?;
         let after_miss = store.reads();
-        let second = fetch_spilled_cached(&store, &test_catalog().archive(), &cache, &key).await?;
+        let second =
+            fetch_spilled_cached(&store, &ArchiveScope::new(test_subject()), &cache, &key).await?;
         let after_hit = store.reads();
 
         assert_eq!(first, Some(value.to_bytes()), "miss returns the block");
@@ -2047,8 +2488,9 @@ mod spill_cache_tests {
     async fn it_matches_the_uncached_fetch() -> anyhow::Result<()> {
         let (store, key, _value) = spilled_setup().await;
         let cache = spill_cache();
-        let cached = fetch_spilled_cached(&store, &test_catalog().archive(), &cache, &key).await?;
-        let uncached = fetch_spilled(&store, &test_catalog().archive(), &key).await?;
+        let cached =
+            fetch_spilled_cached(&store, &ArchiveScope::new(test_subject()), &cache, &key).await?;
+        let uncached = fetch_spilled(&store, &ArchiveScope::new(test_subject()), &key).await?;
         assert_eq!(cached, uncached);
         assert!(cached.is_some());
         Ok(())
@@ -2060,27 +2502,29 @@ mod spill_cache_tests {
     async fn it_returns_none_for_an_inline_key() -> anyhow::Result<()> {
         let store = CountingBlocks::new();
         let mut delta = ArchiveDelta::zero();
-        let mut tree = Corpus::empty_in(test_catalog());
+        let mut tree = Corpus::empty_in(test_subject());
         let fact = Fact {
             the: "user/name".parse().unwrap(),
             of: "user:1".parse().unwrap(),
             is: Value::String("Alice".to_string()),
-            cause: None,
         };
         tree.apply(
             &store,
             &mut delta,
-            stream::iter(vec![Instruction::Assert(fact.clone(), crate::Pick::All)]),
+            stream::iter(vec![Instruction::Assert(
+                fact.clone(),
+                crate::Cardinality::Many,
+            )]),
         )
         .await?;
         let key = EntityKey::from_fact(&fact, &dialog_search_tree::Manifest::default()).into_key();
         let cache = spill_cache();
         assert_eq!(
-            fetch_spilled_cached(&store, &test_catalog().archive(), &cache, &key).await?,
+            fetch_spilled_cached(&store, &ArchiveScope::new(test_subject()), &cache, &key).await?,
             None
         );
         assert_eq!(
-            fetch_spilled(&store, &test_catalog().archive(), &key).await?,
+            fetch_spilled(&store, &ArchiveScope::new(test_subject()), &key).await?,
             None
         );
         Ok(())
@@ -2139,10 +2583,25 @@ mod range_tests {
 }
 
 #[cfg(test)]
+mod attribute_below_tests;
+
+#[cfg(test)]
+mod value_prefix_nul_tests;
+
+#[cfg(test)]
+mod reverse_scan_tests;
+
+#[cfg(test)]
 mod number_band_tests;
 
 #[cfg(test)]
 mod number_semantics_tests;
+
+#[cfg(test)]
+pub(crate) mod unparsed_key_tests;
+
+#[cfg(test)]
+mod reserved_slot_tests;
 
 #[cfg(test)]
 mod selector_range_tests {
@@ -2156,10 +2615,11 @@ mod selector_range_tests {
     use std::str::FromStr as _;
 
     use super::{apply_prefix_bounds, selector_range};
+    use crate::key::fact_index_keys;
     use crate::selector::Constrained;
     use crate::{
-        AttributeKey, Entity, EntityKey, Key, KeyViewConstruct, KeyViewMut as _, Relation,
-        Selector, Value, ValueKey,
+        AttributeKey, Entity, EntityKey, Fact, Key, KeyViewConstruct, KeyViewMut as _, Relation,
+        Selector, Value, ValueKey, selector_admits_key,
     };
     use dialog_search_tree::Manifest;
 
@@ -2180,7 +2640,9 @@ mod selector_range_tests {
             || (selector.entity_prefix().is_some()
                 && selector.value().is_none()
                 && selector.attribute().is_none()
-                && selector.attribute_prefix().is_none())
+                && selector.attribute_prefix().is_none()
+                && selector.attribute_lower().is_none()
+                && selector.attribute_upper().is_none())
         {
             let (start, end) = apply_prefix_bounds(
                 <EntityKey<Key> as KeyViewConstruct>::min().apply_selector(selector, manifest),
@@ -2201,7 +2663,11 @@ mod selector_range_tests {
                 manifest,
             );
             start.into_key()..=end.into_key()
-        } else if selector.attribute().is_some() || selector.attribute_prefix().is_some() {
+        } else if selector.attribute().is_some()
+            || selector.attribute_prefix().is_some()
+            || selector.attribute_lower().is_some()
+            || selector.attribute_upper().is_some()
+        {
             let (start, end) = apply_prefix_bounds(
                 <AttributeKey<Key> as KeyViewConstruct>::min().apply_selector(selector, manifest),
                 <AttributeKey<Key> as KeyViewConstruct>::max().apply_selector(selector, manifest),
@@ -2261,6 +2727,19 @@ mod selector_range_tests {
             Selector::new()
                 .is_at_least(Value::UnsignedInt(5))
                 .is_at_most(Value::UnsignedInt(50)),
+            Selector::new().the_at_least("person/b"),
+            Selector::new().the_less_than("person/n"),
+            Selector::new()
+                .of(entity())
+                .the_at_least("person/b")
+                .the_less_than("person/n"),
+            Selector::new()
+                .the_starting_with("person/")
+                .the_greater_than("person/b")
+                .the_at_most("person/n"),
+            Selector::new()
+                .the_at_least("person/b")
+                .is_at_least(Value::UnsignedInt(10)),
         ];
         for value in probe_values(manifest) {
             matrix.push(Selector::new().is(value.clone()));
@@ -2300,6 +2779,146 @@ mod selector_range_tests {
         }
     }
 
+    /// A fact a selector matches is stored, on the index the selector
+    /// routes to, under a key inside the selector's range. Comparing the
+    /// range to another construction of it cannot catch a wrong edge, so
+    /// this holds the edges to the keys facts are written under: a value
+    /// prefix with and without an attribute named, a value equal to its
+    /// prefix, an empty prefix, a probe longer than `spill_prefix` against
+    /// a spilled and an inline value, and an entity-pinned prefix, which
+    /// routes to the entity-ordered key.
+    #[dialog_common::test]
+    async fn it_keeps_every_key_of_a_matching_fact_inside_the_range() {
+        // A small spill threshold and in-key prefix, so a probe can outrun
+        // the prefix a spilled value keeps.
+        let manifest = Manifest {
+            inline_n: 24,
+            spill_prefix: 8,
+            ..Manifest::default()
+        };
+        let probe = "abcdefghijkl";
+        let spilled = format!("{probe}{}", "z".repeat(32));
+        let inline = format!("{probe}m");
+        let city = Relation::from_str("person/city").expect("valid attribute");
+        let string = |text: &str| Value::String(text.to_string());
+        let named = || Selector::new().the(attribute());
+        let cases: Vec<(&str, Selector<Constrained>, Value)> = vec![
+            (
+                "prefix",
+                Selector::new().is_starting_with("Al"),
+                string("Alice"),
+            ),
+            (
+                "prefix, named",
+                named().is_starting_with("Al"),
+                string("Alice"),
+            ),
+            (
+                "value is the prefix",
+                Selector::new().is_starting_with("Al"),
+                string("Al"),
+            ),
+            (
+                "value is the prefix, named",
+                named().is_starting_with("Al"),
+                string("Al"),
+            ),
+            (
+                "next byte above the attribute, named",
+                named().is_starting_with("Al"),
+                string("Alzbeta"),
+            ),
+            (
+                "empty prefix",
+                Selector::new().is_starting_with(""),
+                string("Alice"),
+            ),
+            (
+                "empty prefix, named",
+                named().is_starting_with(""),
+                string("Alice"),
+            ),
+            (
+                "empty prefix, empty value, named",
+                named().is_starting_with(""),
+                string(""),
+            ),
+            (
+                "long probe, spilled",
+                Selector::new().is_starting_with(probe),
+                string(&spilled),
+            ),
+            (
+                "long probe, spilled, named",
+                named().is_starting_with(probe),
+                string(&spilled),
+            ),
+            (
+                "long probe, inline",
+                Selector::new().is_starting_with(probe),
+                string(&inline),
+            ),
+            (
+                "long probe, inline, named",
+                named().is_starting_with(probe),
+                string(&inline),
+            ),
+            (
+                "entity pinned",
+                Selector::new().of(entity()).is_starting_with("Al"),
+                string("Alice"),
+            ),
+            (
+                "entity pinned, named",
+                Selector::new()
+                    .of(entity())
+                    .the(attribute())
+                    .is_starting_with("Al"),
+                string("Al"),
+            ),
+            (
+                "other attribute",
+                Selector::new().is_starting_with("Al"),
+                string("Albuquerque"),
+            ),
+        ];
+        let mut outside = Vec::new();
+        for (case, selector, value) in cases {
+            let the = if case == "other attribute" {
+                city.clone()
+            } else {
+                attribute()
+            };
+            let fact = Fact {
+                the,
+                of: entity(),
+                is: value,
+            };
+            let range = selector_range(&selector, &manifest);
+            let (eav, aev, vae) = fact_index_keys(&fact, &manifest);
+            let tag = range.start().as_ref()[0];
+            let key = [eav, aev, vae]
+                .into_iter()
+                .find(|key| key.as_ref()[0] == tag)
+                .expect("the range is on one of the fact's indexes");
+            assert!(
+                selector_admits_key(&selector, key.as_ref(), &manifest),
+                "{case}: the selector matches the fact"
+            );
+            if key.as_ref() < range.start().as_ref() {
+                outside.push(format!("{case}: below the lower edge"));
+            }
+            if key.as_ref() > range.end().as_ref() {
+                outside.push(format!("{case}: above the upper edge"));
+            }
+        }
+        assert_eq!(
+            outside,
+            Vec::<String>::new(),
+            "every fact a selector matches is keyed inside its range"
+        );
+    }
+
     /// A selector constrained by its layer alone reads every fact: the
     /// whole entity index, edge to edge.
     #[dialog_common::test]
@@ -2315,8 +2934,329 @@ mod selector_range_tests {
 }
 
 #[cfg(test)]
+mod attribute_range_tests {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    use super::{Corpus, CorpusExt, selector_range, spill_cache};
+    use crate::selector::Constrained;
+    use crate::{ArchiveDelta, Entity, Fact, Instruction, Selector, Value};
+    use dialog_search_tree::Manifest;
+    use dialog_search_tree::helpers::{Blocks, test_subject};
+    use futures_util::{StreamExt as _, TryStreamExt as _, stream};
+    use std::ops::Range;
+
+    /// How many entries a log holds in these tests.
+    const ENTRIES: usize = 10_000;
+
+    fn channel() -> Entity {
+        "channel:general".parse().expect("an entity")
+    }
+
+    /// The attribute of entry `number` of a log: its domain, a `/`, and a
+    /// key that orders as the number does.
+    fn entry(number: usize) -> String {
+        format!("chat.channel.log/n{number:05}")
+    }
+
+    fn fact(the: &str, of: &str, is: Value) -> Fact {
+        Fact {
+            the: the.parse().expect("an attribute"),
+            of: of.parse().expect("an entity"),
+            is,
+        }
+    }
+
+    /// A tree that holds a log of [`ENTRIES`] entries under one channel,
+    /// with facts on each side of it: one attribute of the same channel
+    /// that sorts below the log's domain and two that sort above it, and
+    /// the same log under two other channels, one keyed below this
+    /// channel and one above.
+    async fn chat() -> anyhow::Result<(Corpus, Blocks)> {
+        let store = Blocks::new();
+        let mut delta = ArchiveDelta::zero();
+        let mut tree = Corpus::empty_in(test_subject());
+        let mut facts = vec![
+            fact(
+                "chat.box/name",
+                "channel:general",
+                "below".to_string().into(),
+            ),
+            fact(
+                "chat.channel.zone/n00010",
+                "channel:general",
+                "above".to_string().into(),
+            ),
+            fact(
+                "chat.channel/name",
+                "channel:general",
+                "general".to_string().into(),
+            ),
+        ];
+        for number in 0..ENTRIES {
+            facts.push(fact(
+                &entry(number),
+                "channel:general",
+                Value::Entity(format!("message:{number}").parse()?),
+            ));
+        }
+        for other in ["channel:a", "channel:random"] {
+            for number in [0, 4950, 9999] {
+                facts.push(fact(
+                    &entry(number),
+                    other,
+                    Value::Entity(format!("message:{other}:{number}").parse()?),
+                ));
+            }
+        }
+        tree.apply(
+            &store,
+            &mut delta,
+            stream::iter(
+                facts
+                    .into_iter()
+                    .map(|fact| Instruction::Assert(fact, crate::Cardinality::Many)),
+            ),
+        )
+        .await?;
+        delta.flush_into(&store);
+        Ok((tree, store))
+    }
+
+    /// The attributes of the rows a selector's scan yields, in scan order.
+    async fn scanned(
+        tree: &Corpus,
+        store: &Blocks,
+        selector: Selector<Constrained>,
+    ) -> anyhow::Result<Vec<(String, String)>> {
+        let rows: Vec<Fact> = tree
+            .clone()
+            .scan_owned(store.clone(), spill_cache(), selector)
+            .try_collect()
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.of.to_string(), row.the.to_string()))
+            .collect())
+    }
+
+    /// How many entries of the tree a selector's scan visits: every entry
+    /// its key range holds, matched or not.
+    async fn visited(tree: &Corpus, store: &Blocks, selector: &Selector<Constrained>) -> usize {
+        let range = selector_range(selector, &Manifest::default());
+        tree.stream_range(range, store).count().await
+    }
+
+    /// An attribute range under one entity is one range of the entity
+    /// index: the scan visits the entries between the bounds and no
+    /// other, however many entries the entity holds on each side.
+    #[dialog_common::test]
+    async fn it_reads_only_the_entries_between_attribute_bounds() -> anyhow::Result<()> {
+        let (tree, store) = chat().await?;
+        let window = Selector::new()
+            .of(channel())
+            .the_at_least(entry(4901))
+            .the_less_than(entry(5000));
+
+        let rows = scanned(&tree, &store, window.clone()).await?;
+        let expected: Vec<(String, String)> = (4901..5000)
+            .map(|number| ("channel:general".to_string(), entry(number)))
+            .collect();
+        assert_eq!(rows, expected, "the 99 entries of the window, in key order");
+
+        // The edge of an exclusive bound sits at the bound, so the scan
+        // visits the one entry there and drops it.
+        let visits = visited(&tree, &store, &window).await;
+        assert_eq!(
+            visits, 100,
+            "a window of 99 entries visits them and the entry at its exclusive bound, \
+             of {ENTRIES} under the entity"
+        );
+
+        // The whole log, by its domain, visits every entry of it.
+        let log = Selector::new()
+            .of(channel())
+            .the_starting_with("chat.channel.log/");
+        assert_eq!(visited(&tree, &store, &log).await, ENTRIES);
+        Ok(())
+    }
+
+    /// Each form of a bound admits the entries on its side, and an
+    /// exclusive one leaves out the entry at the bound.
+    #[dialog_common::test]
+    async fn it_admits_each_form_of_an_attribute_bound() -> anyhow::Result<()> {
+        let (tree, store) = chat().await?;
+        let log = || {
+            Selector::new()
+                .of(channel())
+                .the_starting_with("chat.channel.log/")
+        };
+        let numbers = |rows: Vec<(String, String)>| -> Vec<String> {
+            rows.into_iter().map(|(_, the)| the).collect()
+        };
+        let entries = |range: Range<usize>| -> Vec<String> { range.map(entry).collect() };
+
+        let at_least = scanned(&tree, &store, log().the_at_least(entry(9997))).await?;
+        assert_eq!(numbers(at_least), entries(9997..ENTRIES));
+        let greater = scanned(&tree, &store, log().the_greater_than(entry(9997))).await?;
+        assert_eq!(numbers(greater), entries(9998..ENTRIES));
+        let at_most = scanned(&tree, &store, log().the_at_most(entry(2))).await?;
+        assert_eq!(numbers(at_most), entries(0..3));
+        let less = scanned(&tree, &store, log().the_less_than(entry(2))).await?;
+        assert_eq!(numbers(less), entries(0..2));
+
+        // A bound that names no stored attribute bounds just the same.
+        let between = scanned(
+            &tree,
+            &store,
+            Selector::new()
+                .of(channel())
+                .the_greater_than("chat.channel.log/n00004x")
+                .the_less_than("chat.channel.log/n00007x"),
+        )
+        .await?;
+        assert_eq!(numbers(between), entries(5..8));
+
+        // Bounds that cross admit nothing.
+        let crossed = scanned(
+            &tree,
+            &store,
+            Selector::new()
+                .of(channel())
+                .the_at_least(entry(50))
+                .the_less_than(entry(10)),
+        )
+        .await?;
+        assert!(crossed.is_empty());
+        Ok(())
+    }
+
+    /// With no entity, an attribute range narrows the attribute index: it
+    /// reads the facts of every entity under the attributes in the range,
+    /// and the rows equal a filter over the whole index.
+    #[dialog_common::test]
+    async fn it_narrows_the_attribute_index_with_no_entity() -> anyhow::Result<()> {
+        let (tree, store) = chat().await?;
+        let window = Selector::new()
+            .the_at_least(entry(4950))
+            .the_at_most(entry(4951));
+        let mut rows = scanned(&tree, &store, window.clone()).await?;
+        rows.sort();
+
+        let everything = Selector::new().the_starting_with("chat.");
+        let mut filtered: Vec<(String, String)> = scanned(&tree, &store, everything)
+            .await?
+            .into_iter()
+            .filter(|(_, the)| *the >= entry(4950) && *the <= entry(4951))
+            .collect();
+        filtered.sort();
+        assert_eq!(rows, filtered);
+        assert_eq!(
+            rows,
+            vec![
+                ("channel:a".to_string(), entry(4950)),
+                ("channel:general".to_string(), entry(4950)),
+                ("channel:general".to_string(), entry(4951)),
+                ("channel:random".to_string(), entry(4950)),
+            ]
+        );
+        assert_eq!(
+            visited(&tree, &store, &window).await,
+            4,
+            "the range holds the facts under the two attributes alone"
+        );
+        Ok(())
+    }
+
+    /// A bound beside a prefix reads the part of the prefix that the bound
+    /// admits. Beside an exact attribute the bound only filters.
+    #[dialog_common::test]
+    async fn it_composes_an_attribute_bound_with_a_prefix_and_an_exact_attribute()
+    -> anyhow::Result<()> {
+        let (tree, store) = chat().await?;
+
+        // The bound alone reaches past the log's domain, into each domain
+        // above it; the prefix keeps the read inside the log.
+        let from = Selector::new().of(channel()).the_at_least(entry(9998));
+        let open = scanned(&tree, &store, from.clone()).await?;
+        assert_eq!(
+            open.iter().map(|(_, the)| the.as_str()).collect::<Vec<_>>(),
+            vec![
+                entry(9998).as_str(),
+                entry(9999).as_str(),
+                "chat.channel.zone/n00010",
+                "chat.channel/name",
+            ]
+        );
+        let inside = from.the_starting_with("chat.channel.log/");
+        let closed = scanned(&tree, &store, inside.clone()).await?;
+        assert_eq!(
+            closed
+                .iter()
+                .map(|(_, the)| the.clone())
+                .collect::<Vec<_>>(),
+            vec![entry(9998), entry(9999)]
+        );
+        assert_eq!(visited(&tree, &store, &inside).await, 2);
+
+        // A bound that a prefix already implies leaves the prefix's range.
+        let wide = Selector::new()
+            .of(channel())
+            .the_starting_with("chat.channel.log/")
+            .the_at_least("chat.");
+        assert_eq!(visited(&tree, &store, &wide).await, ENTRIES);
+
+        // An exact attribute decides the key range, and a bound beside it
+        // still filters: the attribute shows when the bounds admit it.
+        let exact = Selector::new().of(channel()).the(entry(7).parse()?);
+        let inside = exact.clone().the_at_least(entry(5));
+        assert_eq!(visited(&tree, &store, &inside).await, 1);
+        assert_eq!(
+            scanned(&tree, &store, inside).await?,
+            vec![("channel:general".to_string(), entry(7))]
+        );
+        let outside = exact.the_at_least(entry(5000));
+        assert_eq!(visited(&tree, &store, &outside).await, 1);
+        assert!(scanned(&tree, &store, outside).await?.is_empty());
+        Ok(())
+    }
+
+    /// Selectors that differ in a bound are different selectors, and the
+    /// ranges they demand differ, so a reader of one window is no reader
+    /// of another.
+    #[dialog_common::test]
+    fn it_tells_selectors_apart_by_their_attribute_bounds() {
+        let manifest = Manifest::default();
+        let window = |lower: usize, upper: usize| {
+            Selector::new()
+                .of(channel())
+                .the_at_least(entry(lower))
+                .the_less_than(entry(upper))
+        };
+        assert_eq!(window(10, 20), window(10, 20));
+        assert_ne!(window(10, 20), window(10, 21));
+        assert_ne!(window(10, 20), window(11, 20));
+        assert_ne!(
+            Selector::new().of(channel()).the_at_most(entry(20)),
+            Selector::new().of(channel()).the_less_than(entry(20)),
+            "an inclusive bound is not its exclusive form"
+        );
+
+        let below = selector_range(&window(10, 20), &manifest);
+        let above = selector_range(&window(30, 40), &manifest);
+        assert!(
+            below.end() < above.start(),
+            "two windows apart demand disjoint ranges"
+        );
+
+        let cells = window(10, 20).cells().expect("bounded cells");
+        assert_eq!(cells, window(10, 20), "the cells keep the attribute bounds");
+    }
+}
+
+#[cfg(test)]
 mod corrupt_row_tests {
-    use dialog_search_tree::helpers::test_catalog;
+    use dialog_search_tree::helpers::test_subject;
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
@@ -2341,7 +3281,7 @@ mod corrupt_row_tests {
     async fn poisoned_tree() -> anyhow::Result<(Corpus, Blocks)> {
         let store = Blocks::new();
         let mut delta = ArchiveDelta::zero();
-        let mut tree = Corpus::empty_in(test_catalog());
+        let mut tree = Corpus::empty_in(test_subject());
 
         let valid: Vec<Instruction> = ["user:alice", "user:bob", "user:carol"]
             .into_iter()
@@ -2351,9 +3291,8 @@ mod corrupt_row_tests {
                         the: "user/name".parse().expect("attribute"),
                         of: of.parse().expect("entity"),
                         is: Value::String(of.to_string()),
-                        cause: None,
                     },
-                    crate::Pick::All,
+                    crate::Cardinality::Many,
                 )
             })
             .collect();
@@ -2376,17 +3315,7 @@ mod corrupt_row_tests {
                     value: ValuePayload::Inline(encode_value_owned(&Value::String("evil".into()))),
                     version: None,
                 };
-                entries.push((
-                    Key::from(build_key(&parts)),
-                    State::Added(Datum {
-                        cause: None,
-                        blob: None,
-                        version: None,
-                        collapsed: vec![],
-                        supersedes: vec![],
-                        retraction: false,
-                    }),
-                ));
+                entries.push((Key::from(build_key(&parts)), State::Added(Datum::default())));
             }
         }
         tree.record(&store, &mut delta, entries.into()).await?;

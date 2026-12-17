@@ -6,7 +6,7 @@
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use dialog_search_tree::helpers::test_catalog;
+use dialog_search_tree::helpers::test_subject;
 use dialog_search_tree::{Manifest, PersistentTree, helpers::Blocks};
 use futures_util::{TryStreamExt as _, stream};
 
@@ -15,8 +15,8 @@ use crate::key::fact_index_keys;
 use crate::key::varkey::parse_key_ref;
 use crate::selector::Constrained;
 use crate::{
-    ArchiveDelta, Entity, Fact, Instruction, NUMBER_BAND, Pick, Relation, Selector, Value,
-    ValueDataType,
+    ArchiveDelta, Cardinality, Entity, Fact, FactView, Instruction, NUMBER_BAND, Relation,
+    Selector, Value, ValueDataType,
 };
 
 /// A tree written under `value_encoding`, holding `facts`.
@@ -26,11 +26,11 @@ async fn tree(value_encoding: u32, facts: Vec<Fact>) -> anyhow::Result<(Corpus, 
         value_encoding,
         ..Manifest::default()
     };
-    let mut tree: Corpus = PersistentTree::empty_with_manifest(test_catalog(), manifest);
+    let mut tree: Corpus = PersistentTree::empty_with_manifest(test_subject(), manifest);
     let mut delta = ArchiveDelta::zero();
     let instructions = facts
         .into_iter()
-        .map(|fact| Instruction::Assert(fact, Pick::All));
+        .map(|fact| Instruction::Assert(fact, Cardinality::Many));
     tree.apply(&store, &mut delta, stream::iter(instructions))
         .await?;
     delta.flush_into(&store);
@@ -50,7 +50,6 @@ fn sizes(values: &[Value]) -> anyhow::Result<Vec<Fact>> {
                 the: size(),
                 of: Entity::new()?,
                 is: value.clone(),
-                cause: None,
             })
         })
         .collect()
@@ -232,7 +231,6 @@ async fn it_holds_a_number_once_whatever_type_wrote_it() -> anyhow::Result<()> {
             the: size(),
             of: item.clone(),
             is,
-            cause: None,
         })
         .collect::<Vec<_>>();
     let (band, store) = tree(NUMBER_BAND, facts.clone()).await?;
@@ -246,6 +244,67 @@ async fn it_holds_a_number_once_whatever_type_wrote_it() -> anyhow::Result<()> {
             .await?
             .len(),
         2
+    );
+    Ok(())
+}
+
+/// A tree a release before 0.3.0 keyed in per-type bands holds `5` and
+/// `5.0` as two claims of one cell when one commit asserted both under
+/// cardinality many: that release wrote an assertion with no cause and
+/// stamped every claim of a commit with the commit's version, so the two
+/// stand equal. [`Value::tiebreak`] hashes the number, not the type, so
+/// it cannot tell them apart, and the election takes the narrowest type,
+/// the natural, whichever order it meets them in. That is what the tree
+/// answers once rewritten into the band (`rekey_tree`), which puts both
+/// claims on one key that reads back as the natural `5`, and what every
+/// stored read of the unmigrated tree already answered: each meets a
+/// cell's rows in key order, and per-type keys sort the natural first.
+#[dialog_common::test]
+async fn it_elects_one_of_a_number_held_as_two_types_in_either_order() -> anyhow::Result<()> {
+    let item = Entity::new()?;
+    let facts = [Value::UnsignedInt(5), Value::Float(5.0)]
+        .into_iter()
+        .map(|is| Fact {
+            the: size(),
+            of: item.clone(),
+            is,
+        })
+        .collect::<Vec<_>>();
+    let (per_type, store) = tree(0, facts).await?;
+    let rows: Vec<Fact> = per_type
+        .clone()
+        .scan_owned(
+            store.clone(),
+            SpillCache::with_budget(0),
+            Selector::new().of(item.clone()),
+        )
+        .try_collect()
+        .await?;
+    let [natural, float] = rows.as_slice() else {
+        anyhow::bail!("expected two claims of the cell, found {}", rows.len());
+    };
+    assert_eq!(
+        (&natural.is, &float.is),
+        (&Value::UnsignedInt(5), &Value::Float(5.0)),
+        "the scan meets the natural first"
+    );
+
+    let forward = FactView::from(natural.clone()).elect(FactView::from(float.clone()))?;
+    let backward = FactView::from(float.clone()).elect(FactView::from(natural.clone()))?;
+    assert_eq!(forward.to_owned()?.is, Value::UnsignedInt(5));
+    assert_eq!(backward.to_owned()?.is, Value::UnsignedInt(5));
+
+    let manifest = Manifest {
+        value_encoding: NUMBER_BAND,
+        ..per_type.manifest(&store).await?
+    };
+    let mut delta = ArchiveDelta::zero();
+    let band = super::rekey::rekey_tree(&per_type, &store, &mut delta, manifest).await?;
+    delta.flush_into(&store);
+    assert_eq!(
+        values(&band, &store, Selector::new().of(item)).await?,
+        vec![Value::UnsignedInt(5)],
+        "the rewrite holds the number once, read as the natural the election took"
     );
     Ok(())
 }

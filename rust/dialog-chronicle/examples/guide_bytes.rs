@@ -43,7 +43,7 @@ mod walk {
     use dialog_capability::Subject;
     use dialog_chronicle::{Chronicle, FILE_NAME};
     use dialog_common::Blake3Hash;
-    use dialog_corpus::{Changes, Entity, Fact, Instruction, Pick, Relation, Value};
+    use dialog_corpus::{Cardinality, Changes, Entity, Fact, Instruction, Relation, Value};
     use dialog_effects::storage::{Directory, Location};
     use dialog_peer::helpers::{Seed, open_peer_as, test_owned};
     use dialog_repository::RepositoryExt as _;
@@ -64,6 +64,8 @@ mod walk {
 
     /// Holds the writer's turn of the file at `path` until a line arrives
     /// on standard input.
+    // Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+    #[allow(unsafe_code)]
     pub fn hold(path: &str) -> anyhow::Result<()> {
         use std::os::fd::AsRawFd;
         let file = std::fs::OpenOptions::new()
@@ -95,7 +97,6 @@ mod walk {
             the: Relation::from_str(attribute)?,
             of: Entity::from_str(entity)?,
             is: Value::String(value.to_string()),
-            cause: None,
         })
     }
 
@@ -145,8 +146,14 @@ mod walk {
             branch,
             &operator,
             [
-                Instruction::Assert(fact("item:2", "demo.grocery/name", "Rye bread")?, Pick::All),
-                Instruction::Assert(fact("item:1", "demo.grocery/quantity", "1")?, Pick::All),
+                Instruction::Assert(
+                    fact("item:2", "demo.grocery/name", "Rye bread")?,
+                    Cardinality::Many
+                ),
+                Instruction::Assert(
+                    fact("item:1", "demo.grocery/quantity", "1")?,
+                    Cardinality::Many
+                ),
             ]
             .into_iter()
             .collect()
@@ -159,7 +166,7 @@ mod walk {
             &operator,
             [Instruction::Assert(
                 fact("item:1", "demo.grocery/name", "Oat milk")?,
-                Pick::All
+                Cardinality::Many
             )]
             .into_iter()
             .collect()
@@ -172,7 +179,7 @@ mod walk {
             &operator,
             [Instruction::Assert(
                 fact("item:1", "demo.grocery/name", "Oat milk, 2 L")?,
-                Pick::Last
+                Cardinality::One
             )]
             .into_iter()
             .collect()
@@ -210,7 +217,7 @@ mod walk {
             &operator,
             [Instruction::Assert(
                 fact("item:3", "demo.grocery/name", "Eggs")?,
-                Pick::All
+                Cardinality::Many
             )]
             .into_iter()
             .collect()
@@ -225,7 +232,7 @@ mod walk {
             &operator,
             [Instruction::Assert(
                 fact("item:3", "demo.grocery/quantity", "12")?,
-                Pick::All
+                Cardinality::Many
             )]
             .into_iter()
             .collect()
@@ -239,7 +246,7 @@ mod walk {
             &operator,
             [Instruction::Assert(
                 fact("item:2", "demo.grocery/quantity", "2")?,
-                Pick::All
+                Cardinality::Many
             )]
             .into_iter()
             .collect()
@@ -247,7 +254,7 @@ mod walk {
         let tries = std::sync::atomic::AtomicUsize::new(0);
         let changes: Changes = [Instruction::Assert(
             fact("item:4", "demo.grocery/name", "Coffee")?,
-            Pick::All,
+            Cardinality::Many,
         )]
         .into_iter()
         .collect();

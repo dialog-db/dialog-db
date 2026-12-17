@@ -138,6 +138,35 @@ impl Entity {
         (**self).as_str()
     }
 
+    /// The label entity named `name`, `name` or `ns/name`: its text is the
+    /// name and a closing `:` (`Entity::label("on/click")` is `on/click:`).
+    /// A name is one or two parts split by one `/`, each of ASCII
+    /// alphanumerics and `* + ! - _ ' ? < > = .`, not starting with a
+    /// digit; case is kept. Any other name is
+    /// [`InvalidLabel`](IdentityError::InvalidLabel).
+    pub fn label(name: &str) -> Result<Entity, IdentityError> {
+        if !super::uri::is_label_name(name) {
+            return Err(IdentityError::InvalidLabel(format!(
+                "{name:?} is no label name"
+            )));
+        }
+        let mut text = String::with_capacity(name.len() + 1);
+        text.push_str(name);
+        text.push(':');
+        Self::try_from(text)
+    }
+
+    /// Whether this entity is a label (see [`Entity::label`]).
+    pub fn is_label(&self) -> bool {
+        self.as_label().is_some()
+    }
+
+    /// The label's name when this entity is a label: its text without
+    /// the closing `:`.
+    pub fn as_label(&self) -> Option<&str> {
+        self.0.uri.as_label()
+    }
+
     /// Reconstructs an [`Entity`] from a string read back out of the index,
     /// verifying it is a canonical URI rendering (see [`Uri::from_stored`]).
     /// A string that fails the check is a corrupt or foreign-written entry

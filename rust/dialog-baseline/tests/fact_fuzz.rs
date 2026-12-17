@@ -78,10 +78,9 @@ fn generate(seed: u64, op_count: usize) -> Vec<Instruction> {
                     the,
                     of,
                     is: value(&mut rng),
-                    cause: None,
                 };
                 live.push(fact.clone());
-                Instruction::Assert(fact, dialog_corpus::Pick::All)
+                Instruction::Assert(fact, dialog_corpus::Cardinality::Many)
             }
             // Replace: cardinality-one supersession (cause chains from the
             // superseded fact — the ordering-sensitive path).
@@ -90,22 +89,23 @@ fn generate(seed: u64, op_count: usize) -> Vec<Instruction> {
                     the: the.clone(),
                     of: of.clone(),
                     is: value(&mut rng),
-                    cause: None,
                 };
-                // A `last` write retires the one claim the read elects,
-                // which the model can name only while the cell holds at
-                // most one; a fuller cell takes an append instead.
-                let held = live
-                    .iter()
-                    .filter(|held| held.the == the && held.of == of)
-                    .count();
+                // A `last` write retires the one claim the read elects
+                // among the claims of its own stratum, which the model can
+                // name only while the cell holds at most one of them; a
+                // fuller cell takes an append instead. Claims of another
+                // stratum stand beside it.
+                let stratum = fact.is.stratum();
+                let rival =
+                    |held: &Fact| held.the == the && held.of == of && held.is.stratum() == stratum;
+                let held = live.iter().filter(|held| rival(held)).count();
                 if held <= 1 {
-                    live.retain(|held| !(held.the == the && held.of == of));
+                    live.retain(|held| !rival(held));
                     live.push(fact.clone());
-                    Instruction::Assert(fact, dialog_corpus::Pick::Last)
+                    Instruction::Assert(fact, dialog_corpus::Cardinality::One)
                 } else {
                     live.push(fact.clone());
-                    Instruction::Assert(fact, dialog_corpus::Pick::All)
+                    Instruction::Assert(fact, dialog_corpus::Cardinality::Many)
                 }
             }
             // Retract a real fact when one exists...
@@ -120,7 +120,6 @@ fn generate(seed: u64, op_count: usize) -> Vec<Instruction> {
                 the,
                 of,
                 is: Value::String("never-asserted".into()),
-                cause: None,
             }),
         };
         ops.push(instruction);
@@ -262,7 +261,7 @@ async fn it_converges_across_canonicalization_points_with_supersession_and_spill
         }
 
         let tree = Corpus::at(
-            repo.catalog(),
+            repo.branch().subject(),
             NodeHash::from(*reference.revision().tree.hash()),
         );
         let divergences = tree.canonical_divergences(repo.operator()).await?;

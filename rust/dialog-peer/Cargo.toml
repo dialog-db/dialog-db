@@ -10,7 +10,7 @@ crate-type = ["rlib"]
 
 [features]
 default = []
-helpers = ["dep:anyhow", "dialog-common/helpers"]
+helpers = ["dep:anyhow", "dialog-common/helpers", "dialog-storage/helpers"]
 # Enable integration tests (tests with service provisioning)
 integration-tests = ["dialog-common/integration-tests"]
 # Enable web integration tests
@@ -84,5 +84,6 @@ tokio = { workspace = true, features = [
 ] }
 
 [lints.rust]
+unsafe_code = "forbid"
 # This cfg is used by the dialog_common::test proc macro for wasm inner tests
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(dialog_test_wasm_integration)"] }

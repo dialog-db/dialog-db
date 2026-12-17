@@ -12,6 +12,7 @@ pub use crate::proposition::Proposition;
 use crate::reduce::Aggregator;
 pub use crate::rule::Rule;
 pub use crate::rule::deductive::DeductiveRule;
+use crate::selective::Selective;
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
@@ -139,6 +140,29 @@ pub enum TypeError {
         /// The offending attribute selector.
         the: String,
     },
+    /// A deductive rule carries a `reduce` block. A computed value is
+    /// none of the claims it was computed from, so concluded into an
+    /// attribute it would compete with the claims stored there; where
+    /// it belongs is not settled, and until it is a deductive rule
+    /// admits no fold. A concept field's `pick` chooses among a
+    /// relation's claims instead.
+    #[error("Rule {rule} is deductive and folds: a deductive rule admits no `reduce`")]
+    ReduceInOpenRule {
+        /// The offending rule.
+        rule: Box<Rule>,
+    },
+
+    /// A concept field declares a selective aggregator its attribute
+    /// cannot be read under.
+    #[error("{the} cannot be read with `pick: {aggregate}`: {reason}")]
+    SelectiveAggregate {
+        /// The field's attribute selector.
+        the: String,
+        /// The selective aggregator it declares.
+        aggregate: Selective,
+        /// Why the attribute cannot be read under it.
+        reason: String,
+    },
     /// A keyed collection field is marked optional. A collection's
     /// key is projected by a formula over the matched attribute, and
     /// a formula filters an `Absent` input, so an optional collection
@@ -151,6 +175,14 @@ pub enum TypeError {
     OptionalCollection {
         /// The collection's domain.
         domain: String,
+    },
+
+    /// A rule's premise binds a name its concept does not have: not its
+    /// entity, a field, or a layer a field reads. A misspelled field.
+    #[error("A premise binds \"{field}\", which its concept does not have")]
+    UnknownField {
+        /// The name the premise binds.
+        field: String,
     },
 
     /// A rule declares a parameter that none of its premises use.
@@ -218,6 +250,25 @@ pub enum TypeError {
         bound_by: Option<String>,
     },
 
+    /// An inductive rule writes a head field into a layer (`in:`) that
+    /// is no entity: a blank, which names no layer, or a variable its
+    /// body binds to values of which none is an entity, such as text
+    /// naming a layer. A layer is an entity; bind the variable from an
+    /// entity-typed field, or write the field in a constant layer.
+    #[error(
+        "Rule {rule}: head field \"{field}\" is written in {layer}, which {reason}; a layer is an entity"
+    )]
+    HeadLayer {
+        /// The offending rule.
+        rule: Box<Rule>,
+        /// The head field.
+        field: String,
+        /// The layer term, as written: `?name`, or `_` for a blank.
+        layer: String,
+        /// Why that names no layer.
+        reason: String,
+    },
+
     /// A `Coalesce` constraint in this rule violates its type
     /// contract: its source must be set-widened (`Optional<α>`)
     /// and its `fallback` and `is` must each unify with `α`.
@@ -256,30 +307,6 @@ pub enum TypeError {
         concept: String,
     },
 
-    /// A deductive rule carries a `reduce` block. A deductive rule is
-    /// open: installed as facts, read by any rule installed later,
-    /// resolved against whatever program exists when a query runs. A
-    /// fold withdraws its previous result when a fact arrives, and
-    /// inside a cycle has no deterministic reading at all, so it
-    /// belongs to the closed places: a query, a subscription, an
-    /// inductive rule. An attribute's `pick` chooses among
-    /// the candidates every rule adds to instead.
-    #[error("Rule {rule} is deductive and folds: a deductive rule admits no `reduce`")]
-    ReduceInOpenRule {
-        /// The offending rule.
-        rule: Box<Rule>,
-    },
-
-    /// A concept field declares a `pick` its attribute cannot read
-    /// under.
-    #[error("Attribute {the} cannot be read as declared: {reason}")]
-    UnfitPick {
-        /// The attribute's selector.
-        the: String,
-        /// Why the pick does not fit.
-        reason: String,
-    },
-
     /// Type inference over a rule's premises produced a
     /// contradiction (a variable appears in slots with conflicting
     /// kinds). The planner cannot proceed because the rule has no
@@ -289,6 +316,37 @@ pub enum TypeError {
         /// Human-readable description of the conflict, including
         /// the offending variable.
         reason: String,
+    },
+
+    /// A rule holds a formula or resolver the engine declares and another
+    /// crate supplies ([`crate::supplied`]). A built-in formula is on
+    /// every replica; one whose implementation comes from another crate
+    /// is only where that crate is linked, and what it does would become
+    /// part of what a stored rule means. It is asked in a
+    /// [`PremiseQuery`](crate::query::PremiseQuery) alone.
+    #[error(
+        "A rule cannot hold \"{formula}\": its implementation is supplied from outside the \
+         engine, only where that code is, and what it does would become part of what the stored \
+         rule means; ask it in a premise query"
+    )]
+    SuppliedInRule {
+        /// The formula's or resolver's name.
+        formula: String,
+    },
+
+    /// A premise query selects a variable none of its premises binds.
+    #[error("The premise query selects \"{variable}\", which none of its premises binds")]
+    UnselectedVariable {
+        /// The variable.
+        variable: String,
+    },
+
+    /// A concept's field is named `this`, the name its entity has in
+    /// every query and rule: the field and the entity would be one.
+    #[error("A concept field cannot be named \"{field}\": that is the name of the entity")]
+    ReservedField {
+        /// The field.
+        field: String,
     },
 
     /// A rule names a constant its stored body cannot carry: dag-cbor
@@ -386,6 +444,19 @@ pub enum TypeError {
     #[error("Application requires at least one non-blank parameter")]
     UnparameterizedApplication,
 
+    /// A rule's variables are too symmetric for its canonical spelling
+    /// to be found: telling them apart would try more than `bound`
+    /// spellings, and the best of the ones tried would depend on the
+    /// names the rule was written with, so the rule has no identity.
+    #[error(
+        "The rule's variables are too symmetric to name canonically: telling them apart \
+         takes more than {bound} spellings"
+    )]
+    Unlabellable {
+        /// The most spellings the search tries.
+        bound: usize,
+    },
+
     /// Required bindings are not bound in the rule environment.
     #[error("Required bindings {required} are not bound in the rule environment")]
     RequiredBindings {
@@ -429,6 +500,43 @@ pub enum TypeError {
     ReducedFieldNotInHead {
         /// The unknown reduce key.
         field: String,
+    },
+
+    /// A fold's projection binds a field the fold already binds, a
+    /// grouping field or an aggregate's.
+    #[error("A fold's projection binds \"{field}\", which the fold already binds")]
+    ProjectionField {
+        /// The field the projection would bind.
+        field: String,
+    },
+
+    /// A fold's projection names a variable a folded row does not bind:
+    /// one that is neither a grouping field nor an aggregate's, or a
+    /// blank, so the projection could never be built.
+    #[error("A fold's projection \"{field}\" names {variable}, which the fold never binds")]
+    ProjectionVariable {
+        /// The field the projection would bind.
+        field: String,
+        /// The variable, or `_` for a blank.
+        variable: String,
+    },
+
+    /// A fold's projection names the field of an aggregate that is
+    /// absent over a group with no inputs (`min`, `max`, `avg`, `last`,
+    /// `top`), so a group with none would have no projection and drop out
+    /// of whatever collects it.
+    #[error(
+        "A fold's projection \"{field}\" names \"{aggregate}\", a {aggregator} that a group \
+         with no inputs has no value for; use an aggregate with an identity, such as \
+         count or distinct"
+    )]
+    ProjectionWithoutIdentity {
+        /// The field the projection would bind.
+        field: String,
+        /// The aggregate field the pattern names.
+        aggregate: String,
+        /// Its fold.
+        aggregator: Aggregator,
     },
 
     /// A body premise binds a variable with the same name as a
@@ -683,6 +791,59 @@ pub enum EvaluationError {
         parameter: String,
     },
 
+    /// A query asks a formula or resolver the engine declares and another
+    /// crate supplies ([`crate::supplied`]), and the environment it runs
+    /// in holds no implementation of it.
+    #[error(
+        "The formula \"{formula}\" is declared and no implementation of it is held where the \
+         query runs: supply one to the environment"
+    )]
+    Unsupplied {
+        /// The formula's or resolver's name.
+        formula: String,
+    },
+
+    /// An implementation supplied from outside the engine gave a value
+    /// for a cell its formula does not declare as an output: a fault in
+    /// the code that supplies it.
+    #[error(
+        "The formula \"{formula}\" gave a value for \"{cell}\", which it does not declare as an output"
+    )]
+    UndeclaredOutput {
+        /// The formula's name.
+        formula: String,
+        /// The cell.
+        cell: String,
+    },
+
+    /// An implementation supplied from outside the engine gave a value
+    /// its cell's declared type does not admit: a fault in the code that
+    /// supplies it.
+    #[error(
+        "The formula \"{formula}\" gave {actual:?} for \"{cell}\", which it declares as {expected}"
+    )]
+    MistypedOutput {
+        /// The formula's name.
+        formula: String,
+        /// The cell.
+        cell: String,
+        /// The type the cell declares.
+        expected: Box<Kind>,
+        /// The value's own type.
+        actual: Type,
+    },
+
+    /// An implementation supplied from outside the engine gave a row
+    /// without a value for an output its formula declares: a fault in the
+    /// code that supplies it.
+    #[error("The formula \"{formula}\" gave a row with no value for its output \"{cell}\"")]
+    MissingOutput {
+        /// The formula's name.
+        formula: String,
+        /// The cell.
+        cell: String,
+    },
+
     /// A selector matched no facts.
     #[error("Empty selector: {message}")]
     EmptySelector {
@@ -732,8 +893,9 @@ pub enum EvaluationError {
     /// growing. Rules are installed unconditionally
     /// (replicas must converge on the merged rule set), so this
     /// surfaces at query time, on exactly the queries whose closure
-    /// folds in a cycle. A deductive rule refuses `reduce` at compile
-    /// time, so no authored rule reaches it.
+    /// folds in a cycle. The program analysis quarantines a rule of
+    /// such a cycle, so this is left for a cycle with no rule to set
+    /// aside.
     #[error(
         "Aggregation through recursion: rules for {concept} fold over \
          {aggregated} inside the same dependency cycle; no stratified \
@@ -745,19 +907,6 @@ pub enum EvaluationError {
         concept: String,
         /// The aggregated concept inside the same cycle.
         aggregated: String,
-    },
-
-    /// A rule with no content address: its body uses a premise the
-    /// formal notation cannot express, such as a raw attribute scan, so
-    /// it can be neither stored nor set aside by the program analysis.
-    /// Every installed rule is written in the formal notation.
-    #[error(
-        "A rule concluding {concept} has no content address: write its body in the formal \
-         notation to install it"
-    )]
-    RuleWithoutIdentity {
-        /// The concept the rule concludes.
-        concept: String,
     },
 
     /// A dependency cycle reads itself through an absence test (a
@@ -993,6 +1142,14 @@ pub enum AnalysisError {
         /// The conclusion concept's URI.
         concept: String,
     },
+    /// A premise holds a formula or resolver the engine declares and
+    /// another crate supplies, which no rule may hold. See
+    /// [`TypeError::SuppliedInRule`].
+    #[error("rule holds {formula}, whose implementation is supplied from outside the engine")]
+    SuppliedInRule {
+        /// The formula's or resolver's name.
+        formula: String,
+    },
     /// A body premise binds a variable named as a *reduced* head
     /// field — two definitions for one field. See
     /// [`TypeError::ReducedFieldCollision`].
@@ -1025,6 +1182,18 @@ pub enum AnalysisError {
         /// The premise that gave the variable the shape the field
         /// does not read, when inference recorded one.
         bound_by: Option<String>,
+    },
+    /// An inductive head field is written into a layer that is no
+    /// entity: a blank, or a variable the body binds to values of
+    /// which none is an entity. See [`TypeError::HeadLayer`].
+    #[error("head field {field} is written in {layer}, which {reason}")]
+    HeadLayer {
+        /// The head field.
+        field: String,
+        /// The layer term, as written: `?name`, or `_` for a blank.
+        layer: String,
+        /// Why that names no layer.
+        reason: String,
     },
     /// A reduce entry failed its type check: the carried
     /// [`TypeError`] is one of the entry-scoped variants

@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::sync::{Arc, OnceLock};
 
-use dialog_corpus::{Cause, CheckedRow, ValueView};
+use dialog_corpus::{CheckedRow, ValueView};
 
 use super::Binding;
 use crate::Claim;
@@ -176,6 +176,7 @@ impl Slot {
                     (ValueView::Bytes(a), ValueView::Bytes(b))
                     | (ValueView::Record(a), ValueView::Record(b)) => Some(a == b),
                     (ValueView::Boolean(a), ValueView::Boolean(b)) => Some(a == b),
+                    (ValueView::Composite(a), ValueView::Composite(b)) => Some(a == b),
                     // Numbers and mixed types agree as values do.
                     _ => None,
                 }
@@ -236,7 +237,6 @@ impl Cited {
                         Some(Binding::Present(value)) => value.clone(),
                         _ => row.value(),
                     },
-                    cause: row.cause().cloned().unwrap_or(Cause([0; 32])),
                 })
             }),
         }

@@ -93,8 +93,8 @@ use dialog_common::{Blake3Hash, Buffer};
 use dialog_corpus::history::{Edition, Record};
 use dialog_corpus::tree::{Corpus, fetch_spilled};
 use dialog_corpus::{
-    ATTRIBUTE_KEY_TAG, BLOB_KEY_TAG, Datum, ENTITY_KEY_TAG, Fact, Instruction, Key, Pick, Relation,
-    State, VALUE_KEY_TAG, history_region_range,
+    ATTRIBUTE_KEY_TAG, BLOB_KEY_TAG, Cardinality, Datum, ENTITY_KEY_TAG, Fact, Instruction, Key,
+    Relation, State, VALUE_KEY_TAG, history_region_range,
 };
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_search_tree::{
@@ -1102,10 +1102,11 @@ fn history(directory: &Path) -> anyhow::Result<Vec<Vec<Instruction>>> {
     let mut stand_ins = 0usize;
     let mut reserved = 0usize;
     runtime.block_on(async {
-        // The replica answers every catalog's reads, so any catalog will do.
+        // The replica answers every subject's reads, so any subject will do.
         let did: Did = "did:key:zSingleFileCensus".parse()?;
-        let catalog = ArchiveScope::new(Subject::from(did)).index();
-        let tree = Corpus::at(catalog.clone(), head.clone());
+        let subject = Subject::from(did);
+        let archive = ArchiveScope::new(subject.clone());
+        let tree = Corpus::at(subject, head.clone());
         let (from, to) = history_region_range();
         let stream = tree.stream_range(from..=to, &replica);
         futures_util::pin_mut!(stream);
@@ -1116,7 +1117,7 @@ fn history(directory: &Path) -> anyhow::Result<Vec<Vec<Instruction>>> {
             let Some(version) = datum.version else {
                 continue;
             };
-            let spilled = match fetch_spilled(&replica, &catalog.archive(), &entry.key).await {
+            let spilled = match fetch_spilled(&replica, &archive, &entry.key).await {
                 Ok(spilled) => spilled,
                 Err(_) => {
                     stand_ins += 1;
@@ -1142,11 +1143,10 @@ fn history(directory: &Path) -> anyhow::Result<Vec<Vec<Instruction>>> {
                 the,
                 of: claim.of,
                 is: claim.is,
-                cause: None,
             };
             let instruction = match (assertion, superseding) {
-                (true, true) => Instruction::Assert(artifact, Pick::Last),
-                (true, false) => Instruction::Assert(artifact, Pick::All),
+                (true, true) => Instruction::Assert(artifact, Cardinality::One),
+                (true, false) => Instruction::Assert(artifact, Cardinality::Many),
                 (false, _) => Instruction::Retract(artifact),
             };
             revisions

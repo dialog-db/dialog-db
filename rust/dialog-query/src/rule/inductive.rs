@@ -22,10 +22,13 @@ use crate::corpus::Entity;
 use crate::error::TypeError;
 use crate::identity;
 use crate::negation::Negation;
+use crate::pattern;
 use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
 use crate::rule::analyzer::AnalyzedRule;
 use crate::rule::body;
+use crate::rule::canonical::Identity;
+use crate::rule::deductive::SPELLED;
 use crate::rule::reference;
 use crate::rule::{Compile, RuleKind, fmt_rule_schema};
 use crate::{Environment, Parameters, Proposition};
@@ -33,6 +36,7 @@ use descriptor::InductiveRuleDescriptor;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt::{Display, Formatter, Result as FmtResult};
+use std::sync::Arc;
 
 /// What a firing does with the head's bound facts: assert them into
 /// the next state, or retract them from it. `Retract` is the
@@ -141,41 +145,30 @@ impl InductiveRule {
         self.conclusion().apply(parameters)
     }
 
-    /// This rule's stored body, its canonical spelling in the current
-    /// body format, if the body is expressible in formal notation. Mirrors
-    /// [`DeductiveRule::try_encode`](crate::rule::DeductiveRule::try_encode):
-    /// rules built directly from raw [`AttributeQuery`](crate::AttributeQuery)
-    /// premises encode to nothing, because `Proposition`'s
-    /// formal-notation `Serialize` rejects attribute propositions.
-    pub fn try_encode(&self) -> Option<Vec<u8>> {
-        body::encode(&self.canonical_descriptor())
+    /// The rule's canonical spelling, taken as it compiled: an inductive
+    /// rule is always one its writer compiles.
+    fn spelling(&self) -> &Arc<Identity> {
+        self.analysis
+            .canonical
+            .as_ref()
+            .expect("an inductive rule takes its spelling as it compiles")
     }
 
-    /// This rule's content-addressed identity, if it has an encodable
-    /// body: `rule:` and the base58 of the merkle reference of its
-    /// canonical spelling (see [`reference`](crate::rule::reference)),
-    /// the same for every spelling of the body. The head is keyed
-    /// `assert!` or `retract!`, so an inductive rule never collides with
-    /// the deductive rule of the same body.
-    pub fn try_this(&self) -> Option<Entity> {
+    /// The rule's identity, from its canonical spelling.
+    fn identity(&self) -> Entity {
         let head = match self.polarity {
             Polarity::Assert => "assert!",
             Polarity::Retract => "retract!",
         };
-        let reference = match &self.analysis.canonical {
-            Some(identity) => reference::rule(
-                head,
-                &identity.conclusion,
-                &identity.premises,
-                &identity.reduce,
-            )?,
-            None => {
-                let descriptor = self.canonical_descriptor();
-                let conclusion = descriptor.assert.as_ref().or(descriptor.retract.as_ref())?;
-                reference::described(head, conclusion, &descriptor.when, &descriptor.unless, [])?
-            }
-        };
-        Some(identity::entity("rule:", reference))
+        let identity = self.spelling();
+        let reference = reference::rule(
+            head,
+            &identity.conclusion,
+            &identity.premises,
+            &identity.reduce,
+        )
+        .expect(SPELLED);
+        identity::entity("rule:", reference)
     }
 
     /// Whether this rule's body is what was stored under `entity`:
@@ -184,24 +177,25 @@ impl InductiveRule {
     /// the hash of its bytes, which stays inert until
     /// `Branch::upgrade_rules` re-installs it under its identity.
     pub fn stored_as(&self, entity: &Entity) -> bool {
-        self.try_this().as_ref() == Some(entity)
+        self.this() == *entity
     }
 
-    /// This rule's stored body, panicking if the rule has no
-    /// encodable body. Use on the storage path where the rule is known
-    /// to be storable (concept/formula bodies); prefer
-    /// [`try_encode`](Self::try_encode) otherwise.
+    /// This rule's stored body: its canonical spelling in the current
+    /// body format. Every rule that compiles has one: each premise it
+    /// can hold, a direct attribute read included, has a spelling.
     pub fn encode(&self) -> Vec<u8> {
-        self.try_encode()
-            .expect("rule body must encode in formal notation")
+        let holds_pattern = pattern::held(self.analysis.premises()).is_some();
+        body::encode(holds_pattern, &self.canonical_descriptor()).expect(SPELLED)
     }
 
-    /// Content-addressed identity, panicking if the rule has no
-    /// encodable body. Use on the storage path; prefer
-    /// [`try_this`](Self::try_this) otherwise.
+    /// This rule's content-addressed identity: `rule:` and the base58 of
+    /// the merkle reference of its canonical spelling (see
+    /// [`reference`](crate::rule::reference)), the same for every
+    /// spelling of the body. The head is keyed `assert!` or `retract!`,
+    /// so an inductive rule never collides with the deductive rule of
+    /// the same body. Every rule that compiles has one.
     pub fn this(&self) -> Entity {
-        self.try_this()
-            .expect("storable rule must have a content-addressed identity")
+        self.identity()
     }
 
     /// Rebuild a rule from a stored body, in this release's format or an
@@ -209,8 +203,26 @@ impl InductiveRule {
     /// human-readable reason: the body did not decode, or its descriptor
     /// did not compile.
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let descriptor: InductiveRuleDescriptor = body::decode(bytes)?;
-        descriptor.compile().map_err(|e| e.to_string())
+        Self::read(bytes).map_err(|error| error.to_string())
+    }
+
+    /// [`decode`](Self::decode), saying which way it failed: the bytes
+    /// decode to no descriptor, or the descriptor does not compile.
+    pub fn read(bytes: &[u8]) -> Result<Self, body::BodyError> {
+        Self::read_stamped(body::Stamp::of(bytes))
+    }
+
+    /// [`read`](Self::read) of a body whose [`Stamp`](body::Stamp) the
+    /// caller has read, which holds the bytes it was read from.
+    pub fn read_stamped(stamp: body::Stamp<'_>) -> Result<Self, body::BodyError> {
+        let descriptor: InductiveRuleDescriptor =
+            body::decode_stamped(stamp).map_err(body::BodyError::Undecodable)?;
+        let rule = descriptor
+            .compile()
+            .map_err(|error| body::BodyError::IllTyped(error.to_string()))?;
+        body::check_pattern(stamp, || pattern::held(rule.analysis.premises()))
+            .map_err(body::BodyError::Undecodable)?;
+        Ok(rule)
     }
 
     /// Round-trip this rule back to its serializable form. The head
@@ -226,19 +238,15 @@ impl InductiveRule {
     /// This rule in its canonical spelling, whose encoding its
     /// identity hashes.
     pub fn canonical_descriptor(&self) -> InductiveRuleDescriptor {
-        match &self.analysis.canonical {
-            Some(identity) => {
-                let mut descriptor = self.describe(&identity.premises);
-                let (assert, retract) = match self.polarity {
-                    Polarity::Assert => (Some(identity.conclusion.clone()), None),
-                    Polarity::Retract => (None, Some(identity.conclusion.clone())),
-                };
-                descriptor.assert = assert;
-                descriptor.retract = retract;
-                descriptor
-            }
-            None => self.describe(&self.analysis.premises),
-        }
+        let identity = self.spelling();
+        let mut descriptor = self.describe(&identity.premises);
+        let (assert, retract) = match self.polarity {
+            Polarity::Assert => (Some(identity.conclusion.clone()), None),
+            Polarity::Retract => (None, Some(identity.conclusion.clone())),
+        };
+        descriptor.assert = assert;
+        descriptor.retract = retract;
+        descriptor
     }
 
     fn describe(&self, premises: &[Premise]) -> InductiveRuleDescriptor {

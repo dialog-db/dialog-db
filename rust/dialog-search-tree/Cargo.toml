@@ -105,3 +105,6 @@ criterion = { version = "0.5", features = ["async_tokio"] }
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
 getrandom = { workspace = true, features = ["js"] }
 wasm-bindgen-test = { workspace = true }
+
+[lints.rust]
+unsafe_code = "deny"

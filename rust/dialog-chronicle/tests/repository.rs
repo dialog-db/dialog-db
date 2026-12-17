@@ -10,7 +10,7 @@ use dialog_capability::Subject;
 use dialog_chronicle::{Chronicle, FILE_NAME, Options};
 use dialog_common::{Blake3Hash, Buffer};
 use dialog_corpus::{
-    Changes, Entity, Fact, Instruction, Pick, Relation, Selector, Update as _, Value,
+    Cardinality, Changes, Entity, Fact, Instruction, Relation, Selector, Update as _, Value,
 };
 use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::{Seed, open_peer_as, test_owned, unique_name};
@@ -31,7 +31,6 @@ fn fact(entity: &str, name: &str) -> anyhow::Result<Fact> {
         the: Relation::from_str("person/name")?,
         of: Entity::from_str(entity)?,
         is: Value::String(name.to_string()),
-        cause: None,
     })
 }
 
@@ -97,7 +96,7 @@ async fn commit_facts(at: &Directory, peer: &str, name: &str) -> anyhow::Result<
                 let entity = format!("did:test:person-{commit}-{row}");
                 Ok(Instruction::Assert(
                     fact(&entity, &format!("person {commit}.{row}"))?,
-                    Pick::All,
+                    Cardinality::Many,
                 ))
             })
             .collect::<anyhow::Result<_>>()?;
@@ -313,16 +312,18 @@ fn compare(archive: &Chronicle, catalog: &str, hash: &Blake3Hash) -> anyhow::Res
     use dialog_search_tree::{NodeBody, PersistentNode, into_owned};
     type TreeNode = PersistentNode<Key, State<Datum>>;
 
+    let subject = Subject::from("did:test:served".parse::<dialog_capability::Did>()?);
+    // A node read names its subject, and reaches the catalog the node
+    // layer keeps a subject's nodes in: a block of any other is no node.
+    if catalog != dialog_search_tree::nodes::blocks_of(&subject).catalog_name() {
+        return Ok(false);
+    }
     let block = Buffer::from(archive.get(catalog, hash)?.expect("a block it lists"));
     let Ok(stored) = TreeNode::try_from(block.clone()) else {
         return Ok(false);
     };
-    let scope = dialog_effects::archive::prelude::ArchiveScope::new(Subject::from(
-        "did:test:served".parse::<dialog_capability::Did>()?,
-    ))
-    .catalog(catalog);
     // The archive answers a node read at once, from its mapping.
-    let Some(served) = Read::<TreeNode>::new(scope, hash.clone())
+    let Some(served) = Read::<TreeNode>::new(subject, hash.clone())
         .perform(archive)
         .into_now()
         .unwrap_or_else(|_| panic!("the archive answers a read at once"))?
@@ -481,7 +482,7 @@ async fn it_takes_unchanged_rows_from_the_node_a_commit_supersedes() -> anyhow::
                 changes.dissociate(named.the, named.of, named.is);
             } else {
                 let renamed = fact(&entity, &format!("renamed {commit}.{row}"))?;
-                changes.associate(renamed.the, renamed.of, renamed.is, Pick::Last);
+                changes.associate(renamed.the, renamed.of, renamed.is, Cardinality::One);
             }
         }
         commit!(branch, &operator, changes)?;
@@ -497,7 +498,7 @@ async fn it_takes_unchanged_rows_from_the_node_a_commit_supersedes() -> anyhow::
                 let entity = format!("did:test:person-{commit}-{row}");
                 Ok(Instruction::Assert(
                     fact(&entity, &format!("renamed {commit}.{row}"))?,
-                    Pick::All,
+                    Cardinality::Many,
                 ))
             })
             .collect::<anyhow::Result<_>>()?;
@@ -561,6 +562,69 @@ async fn it_selects_through_nodes_served_in_place() -> anyhow::Result<()> {
     assert!(
         archive.stats().served > before,
         "the tree read nodes the archive served in place"
+    );
+    Ok(())
+}
+
+/// The greatest keys of a collection read through nodes the archive
+/// serves from its rows, read in reverse from each leaf's end: the
+/// greatest first, below a key too, as through a node read from its block.
+#[dialog_common::test]
+async fn it_reads_the_greatest_keys_through_nodes_served_in_place() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let at = Directory::At(directory.path().to_string_lossy().into_owned());
+    let (peer, name) = (unique_name("peer"), unique_name("repo"));
+    let (operator, branch) = open!(at, peer, name);
+    let list = Entity::from_str("list:groceries")?;
+    for commit in 0..3 {
+        let changes: Changes = (0..100)
+            .map(|row| {
+                let number = commit * 100 + row;
+                Ok(Instruction::Assert(
+                    Fact {
+                        the: Relation::from_str(&format!("todo.list/n{number:03}"))?,
+                        of: list.clone(),
+                        is: Value::String(format!("item {number}")),
+                    },
+                    Cardinality::Many,
+                ))
+            })
+            .collect::<anyhow::Result<_>>()?;
+        commit!(branch, &operator, changes)?;
+    }
+    drop(branch);
+
+    let (operator, branch) = open!(at, peer, name);
+    let archive = Chronicle::open(directory.path().join(&name).join(FILE_NAME))?;
+    let before = archive.stats().served;
+    let domain = dialog_corpus::Symbol::from_str("todo.list")?;
+    let greatest = branch
+        .query()
+        .keys(
+            list.clone(),
+            domain.clone(),
+            dialog_query::Keyed::Dictionary,
+            None,
+            5,
+        )
+        .perform(&operator)
+        .await?;
+    assert_eq!(greatest.keys, ["n299", "n298", "n297", "n296", "n295"]);
+    let below = branch
+        .query()
+        .keys(
+            list,
+            domain,
+            dialog_query::Keyed::Dictionary,
+            Some(dialog_corpus::Name::try_from("n150")?),
+            3,
+        )
+        .perform(&operator)
+        .await?;
+    assert_eq!(below.keys, ["n149", "n148", "n147"]);
+    assert!(
+        archive.stats().served > before,
+        "the read walked nodes the archive served in place"
     );
     Ok(())
 }
@@ -649,7 +713,10 @@ async fn it_keeps_branch_heads_in_the_file() -> anyhow::Result<()> {
             let changes: Changes = (0..10)
                 .map(|row| {
                     let entity = format!("did:test:person-{commit}-{row}");
-                    Ok(Instruction::Assert(fact(&entity, "someone")?, Pick::All))
+                    Ok(Instruction::Assert(
+                        fact(&entity, "someone")?,
+                        Cardinality::Many,
+                    ))
                 })
                 .collect::<anyhow::Result<_>>()?;
             commit!(branch, &operator, changes)?;
@@ -707,7 +774,7 @@ fn tagged(tag: &str, commit: usize) -> anyhow::Result<Changes> {
             let entity = format!("did:test:{}-{commit}-{row}", tag.replace(' ', "-"));
             Ok(Instruction::Assert(
                 fact(&entity, &format!("{tag} {commit}.{row}"))?,
-                Pick::All,
+                Cardinality::Many,
             ))
         })
         .collect()
@@ -813,6 +880,8 @@ fn committer(
 /// this process's own, until the returned file is closed: as a process
 /// folding a long integration in holds it.
 #[cfg(unix)]
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 fn hold_turn(path: &Path) -> anyhow::Result<std::fs::File> {
     use std::os::fd::AsRawFd;
     let file = std::fs::OpenOptions::new()

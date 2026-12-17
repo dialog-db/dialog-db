@@ -26,6 +26,8 @@ use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::{Current, Publish, Resolve};
 use dialog_search_tree::nodes;
+#[cfg(feature = "helpers")]
+use futures_util::stream::{Empty, empty};
 use futures_util::{Stream, StreamExt as _, stream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -206,6 +208,23 @@ impl Branch {
     /// next inducing instant catches up over the lag.
     pub(crate) fn commit<Changes>(&self, changes: Changes) -> Commit<'_, Changes> {
         Commit::new(self, changes)
+    }
+}
+
+#[cfg(feature = "helpers")]
+impl Branch {
+    /// A commit of raw index `entries`, written as they are, past every
+    /// check a write makes (an entity this dialog would not read back
+    /// included). It exists to imitate a foreign writer in tests, such as
+    /// another implementation storing bytes this release would refuse to
+    /// write itself, and grants nothing a pull from such a peer does not.
+    /// An embedder must not call it.
+    #[doc(hidden)]
+    pub fn commit_entries(
+        &self,
+        entries: Vec<(Key, State<Datum>)>,
+    ) -> Commit<'_, Empty<Instruction>> {
+        self.commit(empty()).with_entries(entries)
     }
 }
 
@@ -718,7 +737,7 @@ where
         // blocks can hydrate from, so the failure surfaces — with its
         // cause — on the first read that needed it, while a commit every
         // block of which is local proceeds untouched.
-        let catalog = source.catalog();
+        let subject = source.subject();
         let store = erased(env);
 
         // Discover who we are up front: the revision is attributed to the
@@ -769,7 +788,7 @@ where
         let mut tree = match (self.rebuild, base_revision.as_ref()) {
             (Some(rebuilt), _) => rebuilt,
             (None, Some(base)) => {
-                let tree = Index::at(catalog.clone(), NodeHash::from(*base.tree.hash()));
+                let tree = Index::at(subject.clone(), NodeHash::from(*base.tree.hash()));
                 // A tree written the way an earlier release laid values out
                 // is read, never extended: it is rewritten first (see
                 // `Branch::migrate_storage`), and every write after that
@@ -787,7 +806,7 @@ where
                 }
                 tree
             }
-            (None, None) => Index::empty_in(catalog.clone()),
+            (None, None) => Index::empty_in(subject.clone()),
         };
 
         // Drain the change stream into the tree. EAV/AEV/VAE writes,
@@ -900,7 +919,7 @@ where
             if !changed && *tree.root().as_bytes() == *revision.tree.hash() {
                 return Ok(Outcome::Unchanged(revision));
             }
-            persist(&catalog, &mut delta, env).await?;
+            persist(&subject, &mut delta, env).await?;
             revision.tree = TreeReference::from(*tree.root().as_bytes());
             revision.signature = Attest::new(revision.payload()).perform(env).await?;
             return Ok(Outcome::Minted(Box::new(Minted {
@@ -923,7 +942,7 @@ where
         let parent = base_revision.as_ref().map(Revision::version);
         let skips = match base_revision.as_ref() {
             Some(base) => {
-                let history = TreeHistory::from_root(catalog.clone(), base.tree.hash(), store)
+                let history = TreeHistory::from_root(subject.clone(), base.tree.hash(), store)
                     .with_record_cache(source.records());
                 extend_skips(&history, &base.version()).await?
             }
@@ -947,13 +966,13 @@ where
             base_revision.as_ref(),
             version,
             &source.contexts(),
-            &catalog,
+            &subject,
             &store,
             || {
                 let base = base_revision
                     .as_ref()
                     .expect("only a commit with a parent walks its history");
-                TreeHistory::from_root(catalog.clone(), base.tree.hash(), store)
+                TreeHistory::from_root(subject.clone(), base.tree.hash(), store)
                     .with_record_cache(source.records())
             },
         )
@@ -1017,7 +1036,7 @@ where
         // reference-counted, so nothing is copied on the way in, and
         // providers with native batching persist it in a single round trip
         // (one IndexedDB transaction).
-        persist(&catalog, &mut delta, env).await?;
+        persist(&subject, &mut delta, env).await?;
 
         revision.tree = TreeReference::from(*tree.root().as_bytes());
         revision.publish_region(count);
@@ -1107,9 +1126,8 @@ mod tests {
                     the: "person/name".parse()?,
                     of: alice.parse()?,
                     is: Value::String("Alice".to_string()),
-                    cause: None,
                 },
-                dialog_corpus::Pick::Last,
+                dialog_corpus::Cardinality::One,
             )]))
             .perform(&operator)
             .await?;
@@ -1120,9 +1138,8 @@ mod tests {
                     the: "person/name".parse()?,
                     of: bob.parse()?,
                     is: Value::String("Bob".to_string()),
-                    cause: None,
                 },
-                dialog_corpus::Pick::Last,
+                dialog_corpus::Cardinality::One,
             )]))
             .perform(&operator)
             .await?;
@@ -1151,12 +1168,11 @@ mod tests {
             the: "user/name".parse()?,
             of: "user:123".parse()?,
             is: Value::String("Alice".to_string()),
-            cause: None,
         };
 
         let instructions = stream::iter(vec![Instruction::Assert(
             fact.clone(),
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]);
 
         let revision = branch.commit(instructions).perform(&operator).await?;
@@ -1213,9 +1229,8 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:a".parse()?,
                     is: Value::String("Alice".to_string()),
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )]))
             .perform(&operator)
             .await?;
@@ -1227,9 +1242,8 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:b".parse()?,
                     is: Value::String("Bob".to_string()),
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )]))
             .perform(&operator)
             .await?;
@@ -1343,9 +1357,8 @@ mod tests {
                 the: "user/name".parse()?,
                 of: entity.parse()?,
                 is: Value::String(name.to_string()),
-                cause: None,
             },
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]
         .into_iter()
         .collect())
@@ -1415,7 +1428,6 @@ mod history_tests {
             the: "post/title".parse().unwrap(),
             of: of.parse().unwrap(),
             is: Value::String(value.to_string()),
-            cause: None,
         }
     }
 
@@ -1431,7 +1443,7 @@ mod history_tests {
         let first = branch
             .commit(stream::iter(vec![Instruction::Assert(
                 title("post:1", "Hej"),
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )]))
             .perform(&operator)
             .await?;
@@ -1441,7 +1453,7 @@ mod history_tests {
         let second = branch
             .commit(stream::iter(vec![Instruction::Assert(
                 title("post:1", "Hi"),
-                dialog_corpus::Pick::Last,
+                dialog_corpus::Cardinality::One,
             )]))
             .perform(&operator)
             .await?;
@@ -1501,7 +1513,7 @@ mod history_tests {
         let third = branch
             .commit(stream::iter(vec![Instruction::Assert(
                 title("post:1", "Hello"),
-                dialog_corpus::Pick::Last,
+                dialog_corpus::Cardinality::One,
             )]))
             .perform(&operator)
             .await?;
@@ -1529,7 +1541,7 @@ mod history_tests {
         let revision = branch
             .commit(stream::iter(vec![Instruction::Assert(
                 title("post:1", "Hej"),
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )]))
             .perform(&operator)
             .await?;
@@ -1572,11 +1584,10 @@ mod history_tests {
             the: "dialog.db/revision".parse()?,
             of: "forged:revision".parse()?,
             is: Value::String("lies".to_string()),
-            cause: None,
         };
         for instruction in [
-            Instruction::Assert(forged.clone(), dialog_corpus::Pick::All),
-            Instruction::Assert(forged.clone(), dialog_corpus::Pick::Last),
+            Instruction::Assert(forged.clone(), dialog_corpus::Cardinality::Many),
+            Instruction::Assert(forged.clone(), dialog_corpus::Cardinality::One),
             Instruction::Retract(forged),
         ] {
             let result = branch
@@ -1609,7 +1620,7 @@ mod history_tests {
         let first = branch
             .commit(stream::iter(vec![Instruction::Assert(
                 title("post:1", "Hej"),
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )]))
             .perform(&operator)
             .await?;
@@ -1659,7 +1670,7 @@ mod history_tests {
         let first = branch
             .commit(stream::iter(vec![Instruction::Assert(
                 title("post:1", "Hej"),
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )]))
             .perform(&operator)
             .await?;
@@ -1700,7 +1711,7 @@ mod history_tests {
         let seed = repo.branch("main").open().perform(&operator).await?;
         seed.commit(stream::iter(vec![Instruction::Assert(
             title("post:1", "Hej"),
-            dialog_corpus::Pick::All,
+            dialog_corpus::Cardinality::Many,
         )]))
         .perform(&operator)
         .await?;
@@ -1723,7 +1734,7 @@ mod history_tests {
         let raced = reasserter
             .commit(stream::iter(vec![Instruction::Assert(
                 title("post:1", "Hej"),
-                dialog_corpus::Pick::Last,
+                dialog_corpus::Cardinality::One,
             )]))
             .perform(&operator)
             .await;
@@ -1765,7 +1776,7 @@ mod history_tests {
         let revision = branch
             .commit(stream::iter(vec![Instruction::Assert(
                 title("post:1", "Hej"),
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )]))
             .perform(&operator)
             .await?;
@@ -1776,10 +1787,7 @@ mod history_tests {
         use dialog_corpus::tree::CorpusExt as _;
 
         let store = &operator;
-        let tree = Index::at(
-            branch.archive().index(),
-            NodeHash::from(*revision.tree.hash()),
-        );
+        let tree = Index::at(branch.subject(), NodeHash::from(*revision.tree.hash()));
         let data = tree
             .select_data(store, &"post:1".parse()?, &"post/title".parse()?)
             .await?;

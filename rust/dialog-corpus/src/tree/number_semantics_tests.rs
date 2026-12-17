@@ -8,7 +8,7 @@
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use dialog_search_tree::helpers::test_catalog;
+use dialog_search_tree::helpers::test_subject;
 use dialog_search_tree::{Manifest, PersistentTree, helpers::Blocks};
 use futures_util::{TryStreamExt as _, stream};
 
@@ -16,7 +16,7 @@ use super::rekey::rekey_tree;
 use super::{Corpus, CorpusExt as _, SpillCache};
 use crate::selector::Constrained;
 use crate::{
-    ArchiveDelta, Entity, Fact, Instruction, NUMBER_BAND, Pick, Relation, Selector, Value,
+    ArchiveDelta, Cardinality, Entity, Fact, Instruction, NUMBER_BAND, Relation, Selector, Value,
     encode_key_value_owned,
 };
 
@@ -46,7 +46,7 @@ async fn tree(
         value_encoding,
         ..Manifest::default()
     };
-    let mut tree: Corpus = PersistentTree::empty_with_manifest(test_catalog(), manifest);
+    let mut tree: Corpus = PersistentTree::empty_with_manifest(test_subject(), manifest);
     let mut delta = ArchiveDelta::zero();
     tree.apply(&store, &mut delta, stream::iter(instructions))
         .await?;
@@ -68,9 +68,8 @@ fn sizes(values: &[Value]) -> anyhow::Result<Vec<Instruction>> {
                     the: size(),
                     of: Entity::new()?,
                     is: value.clone(),
-                    cause: None,
                 },
-                Pick::All,
+                Cardinality::Many,
             ))
         })
         .collect()
@@ -690,18 +689,16 @@ fn every_type_items() -> anyhow::Result<Vec<Instruction>> {
                 the: size(),
                 of: of.clone(),
                 is: value.clone(),
-                cause: None,
             },
-            Pick::All,
+            Cardinality::Many,
         ));
         instructions.push(Instruction::Assert(
             Fact {
                 the: "item/label".parse()?,
                 of,
                 is: Value::String(format!("{value:?}")),
-                cause: None,
             },
-            Pick::All,
+            Cardinality::Many,
         ));
     }
     Ok(instructions)

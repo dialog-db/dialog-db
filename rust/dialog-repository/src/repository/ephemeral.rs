@@ -47,8 +47,9 @@ use dialog_common::Blake3Hash;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::selector_range;
 use dialog_corpus::{
-    Cause, Changes, DialogCorpusError, Entity, EntityKey, Fact, Instruction, Key, KeyViewConstruct,
-    Pick, Relation, Selector, SortKey, Standing, Statement, Update, fact_index_keys, sort_key,
+    Cardinality, Changes, DialogCorpusError, Entity, EntityKey, Fact, Instruction, Key,
+    KeyViewConstruct, Relation, Selector, SortKey, Standing, Statement, Update, fact_index_keys,
+    selector_admits_key, sort_key,
 };
 use dialog_search_tree::Manifest;
 use parking_lot::RwLock;
@@ -316,7 +317,7 @@ impl Facts {
     }
 
     /// Whether any held fact is of attribute `the`.
-    fn holds_attribute(&self, the: &Relation) -> bool {
+    pub(crate) fn holds_attribute(&self, the: &Relation) -> bool {
         self.attributes
             .as_ref()
             .is_some_and(|attributes| attributes.contains_key(the))
@@ -335,8 +336,21 @@ impl Facts {
             return Vec::new();
         }
         let range = window.range(&self.manifest);
-        self.map
-            .range(range.start(), range.end())
+        // Bounds that cross hold no key, and a map refuses such a range.
+        if range.start() > range.end() {
+            return Vec::new();
+        }
+        let rows = self.map.range(range.start(), range.end());
+        if range_is_exact(window.selector) {
+            return rows.map(|(_, fact)| fact.clone()).collect();
+        }
+        // The range holds entries the selector excludes (an exact value
+        // after an attribute prefix, an entity after a value, bounds on a
+        // value, whose range spans every attribute since the value leads
+        // the key of the value index): each entry takes the check that a
+        // scan of a tree gives it.
+        let selector = window.selector.clone().for_manifest(&self.manifest);
+        rows.filter(|(key, _)| selector_admits_key(&selector, key.as_ref(), &self.manifest))
             .map(|(_, fact)| fact.clone())
             .collect()
     }
@@ -383,7 +397,9 @@ impl Facts {
                 row.extend((part.len() as u64).to_be_bytes());
                 row.extend(part);
             }
-            row.extend(fact.cause.as_ref().map_or([0; 32], |cause| cause.0));
+            // The 32 bytes a fact's cause took, which every fact left
+            // empty: kept so a rule set hashes as it did.
+            row.extend([0; 32]);
             row
         };
         let mut rows: Vec<Vec<u8>> = Vec::new();
@@ -465,6 +481,43 @@ impl<'s> Window<'s> {
         } else {
             selector_range(self.selector, manifest)
         }
+    }
+}
+
+/// Whether every entry inside `selector`'s range matches it, so a read
+/// can take the range as it is. True only for the shapes whose range is a
+/// run of exact leading components of the index it reads: an entity, with
+/// its attribute and value or its attribute alone; an attribute alone, or
+/// a domain prefix alone; a value with its attribute or alone; nothing at
+/// all (a read of a whole layer). Any other prefix, name, name shape,
+/// value bound or attribute range (whose range takes an exclusive end in,
+/// for the per-entry check to drop), and an exact component behind a free
+/// one (a value behind an entity whose attribute is free), leave entries
+/// in the range the selector excludes.
+fn range_is_exact(selector: &Selector<Constrained>) -> bool {
+    let narrowed = selector.entity_prefix().is_some()
+        || selector.attribute_name().is_some()
+        || selector.name_shape().is_some()
+        || selector.value_prefix().is_some()
+        || selector.value_lower().is_some()
+        || selector.value_upper().is_some()
+        || selector.attribute_lower().is_some()
+        || selector.attribute_upper().is_some();
+    if narrowed {
+        return false;
+    }
+    if selector.attribute_prefix().is_some() {
+        return selector.entity().is_none()
+            && selector.attribute().is_none()
+            && selector.value().is_none();
+    }
+    match (selector.entity(), selector.attribute(), selector.value()) {
+        (Some(_), Some(_), _)
+        | (Some(_), None, None)
+        | (None, Some(_), _)
+        | (None, None, Some(_))
+        | (None, None, None) => true,
+        (Some(_), None, Some(_)) => false,
     }
 }
 
@@ -591,20 +644,17 @@ impl Frozen {
 
     fn apply(&mut self, instruction: Instruction, delta: &mut Delta) {
         match instruction {
-            Instruction::Assert(fact, Pick::All) => self.insert(fact, delta),
-            // A write under a choosing pick among transients: the claim
-            // the pick elects of the cell gives way to the value.
+            Instruction::Assert(fact, Cardinality::Many) => self.insert(fact, delta),
+            // A write under cardinality one among transients: the claim
+            // the read elects of the cell gives way to the value.
             // Transients carry no version, so the election orders them by
-            // cause, then value.
+            // value.
             Instruction::Assert(fact, policy) => {
                 let cell: Vec<Fact> = self.facts.cell(&fact.of, &fact.the);
                 if cell.iter().any(|prior| prior.is == fact.is) {
                     return;
                 }
-                let standings: Vec<Standing> = cell
-                    .iter()
-                    .map(|prior| Standing::new(None, prior.cause.clone().unwrap_or(Cause([0; 32]))))
-                    .collect();
+                let standings: Vec<Standing> = cell.iter().map(|_| Standing::new(None)).collect();
                 let elected = policy.elect(
                     cell.iter()
                         .zip(standings.iter())
@@ -1015,7 +1065,7 @@ impl Frozen {
                 fact.the.clone(),
                 fact.of.clone(),
                 fact.is.clone(),
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             );
         }
         changes
@@ -1082,7 +1132,6 @@ mod tests {
             the: the_.parse().expect("attribute"),
             of: of.parse().expect("entity"),
             is: Value::String(is.into()),
-            cause: None,
         }
     }
 
@@ -1091,7 +1140,12 @@ mod tests {
 
     impl Statement for Claim {
         fn assert(self, update: &mut impl dialog_corpus::Update) {
-            update.associate(self.0.the, self.0.of, self.0.is, dialog_corpus::Pick::All);
+            update.associate(
+                self.0.the,
+                self.0.of,
+                self.0.is,
+                dialog_corpus::Cardinality::Many,
+            );
         }
 
         fn retract(self, update: &mut impl dialog_corpus::Update) {
@@ -1108,6 +1162,59 @@ mod tests {
             .of(of.parse().expect("entity"))
             .the(the_.parse().expect("attribute"));
         line.scan(&selector).into_iter().map(|f| f.is).collect()
+    }
+
+    /// An in-memory line reads a bound below an attribute as a tree does:
+    /// under one entity, the facts whose attribute sorts below the bound,
+    /// without the one at it; with no entity, the attribute index below it.
+    #[dialog_common::test]
+    fn it_scans_below_an_attribute_as_a_tree_does() -> anyhow::Result<()> {
+        let line = Ephemeral::new();
+        for (of, the_, is) in [
+            ("id:a", "chat.channel/name", "general"),
+            ("id:a", "chat.channel.log/n1", "one"),
+            ("id:a", "chat.channel.log/n2", "two"),
+            ("id:a", "chat.channel.log/n3", "three"),
+            ("id:a", "chat.channel.zone/n2", "zone"),
+            ("id:b", "chat.channel.log/n2", "other"),
+        ] {
+            line.assert(claim(of, the_, is))?;
+        }
+        let read = |selector: Selector<Constrained>| -> Vec<String> {
+            line.scan(&selector)
+                .into_iter()
+                .map(|fact| format!("{} {}", fact.of, fact.the))
+                .collect()
+        };
+        let of =
+            || -> anyhow::Result<Selector<Constrained>> { Ok(Selector::new().of("id:a".parse()?)) };
+        assert_eq!(
+            read(
+                of()?
+                    .with_domain(&"chat.channel.log".parse()?)
+                    .the_less_than("chat.channel.log/n3")
+            ),
+            vec!["id:a chat.channel.log/n1", "id:a chat.channel.log/n2"]
+        );
+        assert_eq!(
+            read(of()?.the_less_than("chat.channel.log/n2")),
+            vec!["id:a chat.channel.log/n1"]
+        );
+        let mut indexed = read(
+            Selector::new()
+                .the_starting_with("chat.channel.log/")
+                .the_less_than("chat.channel.log/n3"),
+        );
+        indexed.sort();
+        assert_eq!(
+            indexed,
+            vec![
+                "id:a chat.channel.log/n1",
+                "id:a chat.channel.log/n2",
+                "id:b chat.channel.log/n2"
+            ]
+        );
+        Ok(())
     }
 
     #[dialog_common::test]
@@ -1136,7 +1243,7 @@ mod tests {
         assert_eq!(line.len(), 1);
 
         // A second value accumulates; a write under `last` succeeds the
-        // one transient the pick elects and leaves the other.
+        // one transient the read elects and leaves the other.
         line.assert(
             the!("person/name")
                 .of("id:a".parse().unwrap())
@@ -1149,7 +1256,7 @@ mod tests {
             "person/name".parse().unwrap(),
             "id:a".parse().unwrap(),
             Value::String("C".into()),
-            dialog_corpus::Pick::Last,
+            dialog_corpus::Cardinality::One,
         );
         let succeeded = line.apply(changes).unwrap().expect("the write mints");
         assert_eq!(succeeded.retracted.len(), 1);
@@ -1162,7 +1269,7 @@ mod tests {
 
     /// A read naming an attribute is answered from the count of facts
     /// held per attribute when the store holds none of it, so the count
-    /// must follow every write: a replace under a choosing pick (the
+    /// must follow every write: a replace under cardinality one (the
     /// session write), a retract of the attribute's last fact and its
     /// re-assert, a tombstone over a fact held only beneath, and the
     /// lift of everything by `clear`.
@@ -1185,7 +1292,7 @@ mod tests {
             "person/name".parse().unwrap(),
             "id:a".parse().unwrap(),
             Value::String("B".into()),
-            dialog_corpus::Pick::Last,
+            dialog_corpus::Cardinality::One,
         );
         line.apply(replace).unwrap();
         assert_eq!(
@@ -1357,6 +1464,54 @@ mod tests {
             1
         );
         assert_eq!(line.len(), 4);
+    }
+
+    /// An in-memory store reads an attribute range as a tree does: the
+    /// facts of the entity between the bounds, without the attribute at
+    /// an exclusive bound.
+    #[dialog_common::test]
+    fn it_scans_an_attribute_range_as_a_tree_does() {
+        let line = Ephemeral::new();
+        for (of, the_, is) in [
+            ("id:a", "chat.channel/name", "general"),
+            ("id:a", "chat.channel.log/n1", "one"),
+            ("id:a", "chat.channel.log/n2", "two"),
+            ("id:a", "chat.channel.log/n3", "three"),
+            ("id:a", "chat.channel.zone/n2", "zone"),
+            ("id:b", "chat.channel.log/n2", "other"),
+        ] {
+            line.assert(claim(of, the_, is)).unwrap();
+        }
+        let read = |selector: Selector<Constrained>| -> Vec<String> {
+            line.scan(&selector)
+                .into_iter()
+                .map(|fact| format!("{} {}", fact.of, fact.the))
+                .collect()
+        };
+        let of = || Selector::new().of("id:a".parse().unwrap());
+        assert_eq!(
+            read(
+                of().the_at_least("chat.channel.log/n1")
+                    .the_less_than("chat.channel.log/n3")
+            ),
+            vec!["id:a chat.channel.log/n1", "id:a chat.channel.log/n2"]
+        );
+        assert_eq!(
+            read(
+                of().the_greater_than("chat.channel.log/n1")
+                    .the_at_most("chat.channel.log/n3")
+            ),
+            vec!["id:a chat.channel.log/n2", "id:a chat.channel.log/n3"]
+        );
+        // With no entity the range is of the attribute index.
+        assert_eq!(
+            read(
+                Selector::new()
+                    .the_at_least("chat.channel.log/n2")
+                    .the_less_than("chat.channel.log/n3")
+            ),
+            vec!["id:a chat.channel.log/n2", "id:b chat.channel.log/n2"]
+        );
     }
 
     #[dialog_common::test]
@@ -1803,5 +1958,73 @@ mod tests {
         line.retract(claim("id:other", "dialog.concept/transient", "x"))
             .unwrap();
         assert!(line.rules().is_some(), "a tombstone over a rule fact names");
+    }
+
+    /// A store holding `facts`.
+    fn holding(facts: &[Fact]) -> Facts {
+        let mut held = Facts::default();
+        for fact in facts {
+            held.insert(fact.clone());
+        }
+        held
+    }
+
+    /// An exact entity and an exact value with the attribute free: the
+    /// entity's range holds its other attributes' entries between the
+    /// value's bounds, and the scan answers only the entry the selector
+    /// admits.
+    #[dialog_common::test]
+    fn it_checks_a_value_behind_a_free_attribute_entry_by_entry() {
+        let held = holding(&[
+            fact("id:a", "doc/a", "x"),
+            fact("id:a", "doc/b", "y"),
+            fact("id:a", "doc/c", "x"),
+            fact("id:b", "doc/a", "x"),
+        ]);
+        let selector = Selector::new()
+            .of("id:a".parse().expect("entity"))
+            .is(Value::String("x".into()));
+        assert!(!range_is_exact(&selector), "the attribute stands between");
+        let mut answered: Vec<(String, String)> = held
+            .scan(&selector)
+            .into_iter()
+            .map(|fact| (fact.of.to_string(), fact.the.to_string()))
+            .collect();
+        answered.sort();
+        assert_eq!(
+            answered,
+            vec![
+                ("id:a".to_string(), "doc/a".to_string()),
+                ("id:a".to_string(), "doc/c".to_string()),
+            ],
+            "the entity's entry of another value is not answered"
+        );
+    }
+
+    /// A value bound reads the value index, whose range spans every
+    /// attribute: an entry of another attribute inside the bounds is
+    /// not answered.
+    #[dialog_common::test]
+    fn it_checks_a_value_bound_entry_by_entry() {
+        let held = holding(&[
+            fact("id:a", "doc/a", "m"),
+            fact("id:b", "doc/b", "m"),
+            fact("id:c", "doc/a", "z"),
+        ]);
+        let selector = Selector::new()
+            .the("doc/a".parse().expect("attribute"))
+            .is_at_least(Value::String("k".into()))
+            .is_at_most(Value::String("p".into()));
+        assert!(!range_is_exact(&selector), "a bound is no exact component");
+        let answered: Vec<(String, String)> = held
+            .scan(&selector)
+            .into_iter()
+            .map(|fact| (fact.of.to_string(), fact.the.to_string()))
+            .collect();
+        assert_eq!(
+            answered,
+            vec![("id:a".to_string(), "doc/a".to_string())],
+            "the other attribute's entry inside the bounds is not answered"
+        );
     }
 }

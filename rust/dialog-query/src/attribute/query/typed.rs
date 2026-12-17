@@ -2,7 +2,6 @@ use std::any::type_name;
 
 use crate::attribute::Attribute;
 use crate::attribute::AttributeDescriptor;
-use crate::attribute::expression::ExpressionCause;
 use crate::attribute::expression::typed::{StaticAttributeExpression, StaticAttributeStatement};
 use crate::attribute::query::dynamic::DynamicAttributeQuery;
 use crate::descriptor::Descriptor;
@@ -107,15 +106,13 @@ where
     }
 }
 
-impl<A, Because> From<StaticAttributeExpression<A, Entity, Term<A::Type>, Because>>
-    for StaticAttributeQuery<A>
+impl<A> From<StaticAttributeExpression<A, Entity, Term<A::Type>>> for StaticAttributeQuery<A>
 where
     A: Attribute + Descriptor<AttributeDescriptor> + Clone,
     A::Type: Scalar,
-    Because: ExpressionCause,
 {
-    fn from(expr: StaticAttributeExpression<A, Entity, Term<A::Type>, Because>) -> Self {
-        let (of, is, _) = expr.into_parts();
+    fn from(expr: StaticAttributeExpression<A, Entity, Term<A::Type>>) -> Self {
+        let (of, is) = expr.into_parts();
         StaticAttributeQuery {
             of: Term::Constant(Value::from(of.clone())),
             is,
@@ -123,27 +120,23 @@ where
     }
 }
 
-impl<A, Because> From<StaticAttributeExpression<A, Term<Entity>, Term<A::Type>, Because>>
-    for StaticAttributeQuery<A>
+impl<A> From<StaticAttributeExpression<A, Term<Entity>, Term<A::Type>>> for StaticAttributeQuery<A>
 where
     A: Attribute + Descriptor<AttributeDescriptor> + Clone,
     A::Type: Scalar,
-    Because: ExpressionCause,
 {
-    fn from(expr: StaticAttributeExpression<A, Term<Entity>, Term<A::Type>, Because>) -> Self {
-        let (of, is, _) = expr.into_parts();
+    fn from(expr: StaticAttributeExpression<A, Term<Entity>, Term<A::Type>>) -> Self {
+        let (of, is) = expr.into_parts();
         StaticAttributeQuery { of, is }
     }
 }
 
-impl<A, Because> From<StaticAttributeExpression<A, Term<Entity>, A, Because>>
-    for StaticAttributeQuery<A>
+impl<A> From<StaticAttributeExpression<A, Term<Entity>, A>> for StaticAttributeQuery<A>
 where
     A: Attribute + Descriptor<AttributeDescriptor> + Clone,
-    Because: ExpressionCause,
 {
-    fn from(expr: StaticAttributeExpression<A, Term<Entity>, A, Because>) -> Self {
-        let (of, is, _) = expr.into_parts();
+    fn from(expr: StaticAttributeExpression<A, Term<Entity>, A>) -> Self {
+        let (of, is) = expr.into_parts();
         StaticAttributeQuery {
             of,
             is: Term::Constant(is.value().clone().into()),
@@ -232,7 +225,7 @@ mod tests {
 
         assert_eq!(results.len(), 1);
 
-        let (of, is, _cause) = results.into_iter().next().unwrap().into_parts();
+        let (of, is) = results.into_iter().next().unwrap().into_parts();
         assert_eq!(of, alice);
         assert_eq!(is.value(), &"Alice".to_string());
 
@@ -276,7 +269,7 @@ mod tests {
         let names: Vec<_> = results
             .into_iter()
             .map(|r| {
-                let (_of, is, _cause) = r.into_parts();
+                let (_of, is) = r.into_parts();
                 is.value().clone()
             })
             .collect();

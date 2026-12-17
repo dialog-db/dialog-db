@@ -14,7 +14,7 @@ use crate::rule::types::TypeEnv;
 use crate::selection::Match;
 use crate::selection::Selection;
 use crate::try_stream;
-use crate::{Environment, Parameters, Premise, Term};
+use crate::{Environment, Premise, Term};
 use auto_enums::auto_enum;
 use core::pin::Pin;
 use futures_util::StreamExt;
@@ -41,6 +41,11 @@ pub struct Header {
     pub binds: Environment,
     /// Variables already bound in the environment when this step runs.
     pub env: Environment,
+    /// Variables that a comparison with a constant, among the premises of the
+    /// same rule, filters. A concept can narrow its scans by the interval of
+    /// such a variable, since the comparison keeps the answer exact. `None`
+    /// when no comparison of the rule proved one, which is most rules.
+    pub proved: Option<Arc<Environment>>,
 }
 
 /// A finalized, ready-to-execute query step produced by the planner.
@@ -200,7 +205,7 @@ impl Plan {
         match self {
             Plan::Scan(_, query) => Application::evaluate(*query, selection, env),
             Plan::OptionalScan(_, query) => Application::evaluate(*query, selection, env),
-            Plan::Concept(_, query) => query.evaluate(selection, env),
+            Plan::Concept(header, query) => query.evaluate_proved(selection, env, header.proved),
             Plan::Formula(_, query) => query.evaluate(selection, env),
             Plan::Constraint(_, constraint) => constraint.evaluate(selection),
             Plan::Resolver(_, query) => query.evaluate(env, selection),
@@ -232,7 +237,9 @@ impl Plan {
             // an allocation.
             Plan::Scan(_, query) => query.evaluate(env, selection),
             Plan::OptionalScan(_, query) => Box::pin(Application::evaluate(*query, selection, env)),
-            Plan::Concept(_, query) => Box::pin(query.evaluate(selection, env)),
+            Plan::Concept(header, query) => {
+                Box::pin(query.evaluate_proved(selection, env, header.proved))
+            }
             Plan::Formula(_, query) => Box::pin(query.evaluate(selection, env)),
             Plan::Constraint(_, constraint) => Box::pin(constraint.evaluate(selection)),
             Plan::Resolver(_, query) => Box::pin(query.evaluate(env, selection)),
@@ -342,8 +349,10 @@ where
     let premise = inner.as_premise();
     let shared: Vec<String> = premise
         .parameters()
-        .iter()
-        .filter_map(|(_, term)| term.name().map(String::from))
+        // The variables inside a map or a list of terms too:
+        // a candidate binds those, never the whole.
+        .leaves()
+        .filter_map(|term| term.name().map(String::from))
         // A variable any candidate binds is part of the key; a candidate
         // that leaves it without a value (absent, from an optional
         // premise before the negation) has no key, and the candidates
@@ -456,20 +465,23 @@ fn apply_types_to_proposition(proposition: Proposition, types: &TypeEnv) -> Prop
             // boundary is the consuming premise's job: a narrowed
             // variable arriving Absent is filtered by whichever
             // scalar slot demanded it.)
-            let mut terms = Parameters::new();
-            for (param, term) in query.terms.iter() {
-                let projected = match term.name().and_then(|name| types.get(name)) {
-                    Some(kind) => {
-                        Term::typed_var(term.name().unwrap_or_default().to_string(), kind.clone())
-                    }
-                    None => term.clone(),
-                };
-                terms.insert(param.clone(), projected);
-            }
+            let terms =
+                query
+                    .terms
+                    .map_terms(|term| match term.name().and_then(|name| types.get(name)) {
+                        Some(kind) => Term::typed_var(
+                            term.name().unwrap_or_default().to_string(),
+                            kind.clone(),
+                        ),
+                        None => term.clone(),
+                    });
             Proposition::Concept(ConceptQuery {
                 terms,
                 predicate: query.predicate,
             })
+        }
+        Proposition::Constraint(Constraint::Equality(equality)) => {
+            Proposition::Constraint(Constraint::Equality(equality.typed(types)))
         }
         other => other,
     }
@@ -509,7 +521,7 @@ mod tests {
     use crate::optional::OptionalAttributeQuery;
     use crate::the;
     use crate::types::Any;
-    use crate::{AttributeDescriptor, Cardinality, ConceptDescriptor, Term};
+    use crate::{AttributeDescriptor, Cardinality, ConceptDescriptor, Parameters, Term};
 
     fn optional_nickname_premise(var: &str) -> Premise {
         OptionalAttributeQuery::new(

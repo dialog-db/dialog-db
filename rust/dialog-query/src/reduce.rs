@@ -36,12 +36,13 @@
 //!   checked arithmetic and errors loudly on overflow, including an
 //!   unsigned input beyond `i128::MAX`. The result is the narrowest
 //!   fitting variant: non-negative sums come back `UnsignedInt`,
-//!   negative sums `SignedInt`. Floats accumulate in `f64`. Mixing
-//!   the integer band with floats in one group is an error: the
-//!   numeric machinery (formula arithmetic, the range predicates in
-//!   `constraint/compare.rs`) is strictly no-promotion between
-//!   integers and floats for data, and a fold input is always data.
-//!   The empty (all-absent) group returns the identity
+//!   negative sums `SignedInt`. Floats accumulate in `f64`, and a
+//!   group mixing whole numbers with floats sums as floats, as formula
+//!   arithmetic computes a whole number and a float: its whole numbers
+//!   sum exactly first (and overflow as above), and their total is read
+//!   once as the float nearest it, so a total past `2^53` loses what a
+//!   float cannot hold. Floats sum in `total_cmp` order, so the order
+//!   rows reach the fold does not move the result. The empty (all-absent) group returns the identity
 //!   `UnsignedInt(0)`.
 //! - **`min`/`max`** use the range-predicate ordering: same-variant
 //!   comparison via [`Numeric::compare`] for numeric values —
@@ -86,6 +87,7 @@
 //! ```
 
 use std::cmp::Ordering;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fmt::Display;
@@ -93,15 +95,22 @@ use std::pin::pin;
 
 use futures_util::TryStreamExt;
 
+use crate::Standing;
 use crate::corpus::Type as ValueType;
-use crate::corpus::Value;
+use crate::corpus::{Composite, Value};
 use crate::error::{EvaluationError, TypeError};
 use crate::formula::number::Numeric;
 use crate::selection::{Binding, Match, Selection};
+use crate::selective::Selective;
 use crate::term::Term;
 use crate::try_stream;
 use crate::type_system::{Primitive, Type};
 use crate::types::Any;
+use dialog_corpus::Contender;
+use std::sync::Arc;
+
+mod running;
+pub use running::Running;
 
 /// The fold applied to a reduced field's inputs, one group at a time.
 ///
@@ -125,6 +134,25 @@ pub enum Aggregator {
     Max,
     /// `f64` mean of the present numeric values.
     Avg,
+    /// The newest present value: the one bound from the fact standing
+    /// greatest, as a cardinality-one read elects among a cell's
+    /// claims.
+    Last,
+    /// The present value listed first in the attribute's `as`. Never
+    /// spelled in a rule's `reduce`:
+    /// only a concept field picking `top`
+    /// folds with it, its listing carried on the entry
+    /// ([`ReduceEntry::listed`]).
+    #[serde(skip_deserializing)]
+    Top,
+    /// The set of distinct present values in the group, compared by
+    /// identity as [`Aggregator::CountDistinct`] compares them, as a
+    /// composite list in the order of those identities. One number held
+    /// as two types is listed once, as the narrowest of them.
+    /// The empty list over a group whose inputs are all absent. Never
+    /// spelled in a rule's `reduce`: only a folding query gives it.
+    #[serde(skip_deserializing)]
+    Distinct,
 }
 
 impl Display for Aggregator {
@@ -136,12 +164,44 @@ impl Display for Aggregator {
             Aggregator::Min => "min",
             Aggregator::Max => "max",
             Aggregator::Avg => "avg",
+            Aggregator::Last => "last",
+            Aggregator::Top => "top",
+            Aggregator::Distinct => "distinct",
         };
         write!(f, "{name}")
     }
 }
 
 impl Aggregator {
+    /// Whether this fold chooses its value by the standing of the facts
+    /// its inputs were bound from: `last` always, and `top` among the
+    /// values its listing leaves out, which any later input may be. A
+    /// group of such a fold gives the right value only when folded over
+    /// rows that carry their standing, as a fresh evaluation's do; a row
+    /// kept from a subscription's conclusion carries none, so such a
+    /// fold is not folded again from kept rows.
+    pub fn orders_by_standing(self) -> bool {
+        matches!(self, Aggregator::Last | Aggregator::Top)
+    }
+
+    /// Whether this fold gives a value over a group with no present
+    /// input: `count` and `count-distinct` give 0, `sum` 0 and
+    /// `distinct` the empty list. `min`, `max`, `avg`, `last` and `top`
+    /// have nothing to give, and are absent there.
+    pub fn has_identity(self) -> bool {
+        match self {
+            Aggregator::Count
+            | Aggregator::CountDistinct
+            | Aggregator::Sum
+            | Aggregator::Distinct => true,
+            Aggregator::Min
+            | Aggregator::Max
+            | Aggregator::Avg
+            | Aggregator::Last
+            | Aggregator::Top => false,
+        }
+    }
+
     /// The type this fold's inputs must inhabit when present.
     ///
     /// `sum`/`avg` consume the numeric band; `min`/`max` the
@@ -152,7 +212,11 @@ impl Aggregator {
     /// this requirement is non-empty.
     pub fn input_requirement(self) -> Type {
         let primitive = match self {
-            Aggregator::Count | Aggregator::CountDistinct => Primitive::ALL,
+            Aggregator::Count
+            | Aggregator::CountDistinct
+            | Aggregator::Last
+            | Aggregator::Top
+            | Aggregator::Distinct => Primitive::ALL,
             Aggregator::Sum | Aggregator::Avg => Primitive::NUMERIC,
             Aggregator::Min | Aggregator::Max => Primitive::COMPARABLE,
         };
@@ -191,20 +255,26 @@ impl Aggregator {
         let optional = input.is_optional();
         Some(match self {
             Aggregator::Count | Aggregator::CountDistinct => Type::from(ValueType::UnsignedInt),
+            // A list, never optional: the empty list is its identity.
+            Aggregator::Distinct => Type::from(ValueType::List),
             Aggregator::Sum => {
                 let integers = Primitive::singleton(ValueType::UnsignedInt)
                     .union(Primitive::singleton(ValueType::SignedInt));
                 let consumed = consumed.primitive_part();
                 let mut band = Primitive::EMPTY;
-                if consumed.intersect(integers).is_some() {
+                // A sum of naturals is a natural; once any input may be
+                // negative the sum may be.
+                if consumed.contains(ValueType::SignedInt) {
                     band = band.union(integers);
+                } else if consumed.contains(ValueType::UnsignedInt) {
+                    band = band.union(Primitive::singleton(ValueType::UnsignedInt));
                 }
                 if consumed.contains(ValueType::Float) {
                     band = band.union(Primitive::singleton(ValueType::Float));
                 }
                 Type::from(band)
             }
-            Aggregator::Min | Aggregator::Max => {
+            Aggregator::Min | Aggregator::Max | Aggregator::Last | Aggregator::Top => {
                 if optional {
                     consumed.optional()
                 } else {
@@ -234,6 +304,35 @@ pub struct ReduceSpec {
     pub apply: Aggregator,
     /// The term supplying the fold's input, one lookup per body row.
     pub of: Term<Any>,
+    /// The values the field's attribute lists, least first: what a
+    /// `top` ranks by, and a `max` or `min` when there are any. Set
+    /// only by a concept field picking `top`, `max` or `min`.
+    #[serde(skip)]
+    pub listed: Vec<Value>,
+}
+
+impl ReduceSpec {
+    /// `apply` folded over `of`.
+    pub fn new(apply: Aggregator, of: Term<Any>) -> Self {
+        ReduceSpec {
+            apply,
+            of,
+            listed: Vec::new(),
+        }
+    }
+
+    /// The fold a concept field declaring the selective aggregator
+    /// `aggregate` reads its claims
+    /// through: `of` the claims, ranked by `listed` under `top`.
+    pub fn selective(aggregate: Selective, of: Term<Any>, listed: Vec<Value>) -> Self {
+        let apply = match aggregate {
+            Selective::Last => Aggregator::Last,
+            Selective::Max => Aggregator::Max,
+            Selective::Min => Aggregator::Min,
+            Selective::Top => Aggregator::Top,
+        };
+        ReduceSpec { apply, of, listed }
+    }
 }
 
 impl From<&ReduceEntry> for ReduceSpec {
@@ -241,6 +340,7 @@ impl From<&ReduceEntry> for ReduceSpec {
         ReduceSpec {
             apply: entry.aggregator,
             of: entry.input.clone(),
+            listed: entry.listed.clone(),
         }
     }
 }
@@ -257,6 +357,11 @@ pub struct ReduceEntry {
     /// `Absent` binding is skipped; an unbound variable is an
     /// evaluation error.
     pub input: Term<Any>,
+    /// The values a `top` ranks by, and a `max` or `min` when there
+    /// are any, least first; empty for every fold a concept field's
+    /// pick over a listed attribute did not make.
+    #[serde(skip)]
+    pub listed: Vec<Value>,
 }
 
 impl ReduceEntry {
@@ -272,7 +377,19 @@ impl ReduceEntry {
             field: field.into(),
             aggregator,
             input,
+            listed: Vec::new(),
         }
+    }
+
+    /// Whether the fold is a selective aggregator, returning one of its
+    /// inputs (`min`, `max`, `last`), rather than a computing one, whose
+    /// value none of them is. A selected value stands as the fact it was
+    /// bound from does.
+    pub fn is_selective(&self) -> bool {
+        matches!(
+            self.aggregator,
+            Aggregator::Min | Aggregator::Max | Aggregator::Last | Aggregator::Top
+        )
     }
 
     /// Checked construction against the declared or inferred type of
@@ -303,19 +420,61 @@ impl ReduceEntry {
             field,
             aggregator,
             input,
+            listed: Vec::new(),
         })
+    }
+
+    /// [`ReduceEntry::try_new`] ranking by `listed`, the values a
+    /// concept field's attribute lists, least first. A `max` or `min`
+    /// over a listing ranks by it as `top` does, so it takes an input of
+    /// any type, comparable or not.
+    pub fn try_listed(
+        field: impl Into<String>,
+        aggregator: Aggregator,
+        input: Term<Any>,
+        listed: Vec<Value>,
+        input_type: &Type,
+    ) -> Result<Self, TypeError> {
+        let entry = Self {
+            field: field.into(),
+            aggregator,
+            input,
+            listed,
+        };
+        entry.output_type(input_type)?;
+        Ok(entry)
+    }
+
+    /// The fold whose type rules this entry follows: a `max` or `min`
+    /// over a listing ranks by the listing as `top` does, and takes and
+    /// gives what `top` does; any other entry its own fold's.
+    fn typed(&self) -> Aggregator {
+        match self.aggregator {
+            Aggregator::Min | Aggregator::Max if !self.listed.is_empty() => Aggregator::Top,
+            aggregator => aggregator,
+        }
+    }
+
+    /// Whether this entry chooses its value by the standing of the
+    /// facts its inputs were bound from (see
+    /// [`Aggregator::orders_by_standing`]): a `max` or `min` over a
+    /// listing does, as `top` does, among the values the listing leaves
+    /// out.
+    pub fn orders_by_standing(&self) -> bool {
+        self.typed().orders_by_standing()
     }
 
     /// The type this entry binds its output field to, given the
     /// input's type: [`Aggregator::output_type`] with the entry's
     /// field attached to the failure.
     pub fn output_type(&self, input_type: &Type) -> Result<Type, TypeError> {
-        self.aggregator
+        let typed = self.typed();
+        typed
             .output_type(input_type)
             .ok_or_else(|| TypeError::ReduceInput {
                 field: self.field.clone(),
                 aggregator: self.aggregator,
-                required: Box::new(self.aggregator.input_requirement()),
+                required: Box::new(typed.input_requirement()),
                 actual: Box::new(input_type.clone()),
             })
     }
@@ -335,11 +494,15 @@ pub struct Reduce {
     pub entries: Vec<ReduceEntry>,
 }
 
+/// A present input of a fold: the value, and the standing of the fact
+/// it was bound from, when a fact did.
+type Input = (Value, Option<Standing>);
+
 /// Buffered per-group state: the decoded key tuple and one column of
-/// present input values per reduce entry.
+/// present inputs per reduce entry.
 struct Group {
     key: Vec<Option<Value>>,
-    columns: Vec<Vec<Value>>,
+    columns: Vec<Vec<Input>>,
 }
 
 /// The groups a fold has read so far, by key bytes, each with its
@@ -371,15 +534,36 @@ impl Table {
                 Binding::Absent => key.push(None),
             }
         }
-        let key_bytes = encode(&key)?;
+        let key_bytes = group_key(&key);
         let entries = &self.entries;
-        let group = self.groups.entry(key_bytes).or_insert_with(|| Group {
-            key,
-            columns: vec![Vec::new(); entries.len()],
-        });
+        let group = match self.groups.entry(key_bytes) {
+            Entry::Vacant(vacant) => vacant.insert(Group {
+                key,
+                columns: vec![Vec::new(); entries.len()],
+            }),
+            // One number held as two types is one group, whose key reads
+            // as the narrowest of them, whatever order its rows arrive in.
+            Entry::Occupied(occupied) => {
+                let group = occupied.into_mut();
+                for (held, value) in group.key.iter_mut().zip(key) {
+                    if let (Some(held), Some(value)) = (held, value)
+                        && value.narrower(held)
+                    {
+                        *held = value;
+                    }
+                }
+                group
+            }
+        };
         for (column, entry) in group.columns.iter_mut().zip(entries) {
             match row.lookup(&entry.input)? {
-                Binding::Present(value) => column.push(value),
+                Binding::Present(value) => {
+                    let standing = entry
+                        .input
+                        .name()
+                        .and_then(|variable| row.standing_of(variable));
+                    column.push((value, standing));
+                }
                 Binding::Absent => {}
             }
         }
@@ -405,7 +589,14 @@ impl Table {
             for (entry, column) in entries.iter().zip(group.columns) {
                 let out: Term<Any> = Term::var(entry.field.as_str());
                 match fold_column(entry, column)? {
-                    Some(value) => row.bind(&out, value)?,
+                    Some((value, standing)) => {
+                        row.bind(&out, value)?;
+                        // A chosen value stands as the fact it was
+                        // bound from; a computed one cites none.
+                        if let Some(standing) = standing {
+                            row.cite_variable_standing(&Arc::from(entry.field.as_str()), standing);
+                        }
+                    }
                     None => row.bind_absent(&out)?,
                 }
             }
@@ -472,6 +663,26 @@ fn encode<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, EvaluationError> {
     })
 }
 
+/// The bytes a group is keyed by: each component's identity
+/// ([`Value::identity_key`]), so one number held as two types is one
+/// group, or a marker for an absent one. Each component is written with
+/// its length, so no two keys run together.
+pub fn group_key(key: &[Option<Value>]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for component in key {
+        match component {
+            Some(value) => {
+                let identity = value.identity_key();
+                bytes.push(1);
+                bytes.extend_from_slice(&(identity.len() as u64).to_be_bytes());
+                bytes.extend_from_slice(&identity);
+            }
+            None => bytes.push(0),
+        }
+    }
+    bytes
+}
+
 /// A fold failure scoped to its entry.
 fn fault(entry: &ReduceEntry, reason: impl Into<String>) -> EvaluationError {
     EvaluationError::Reduce {
@@ -481,26 +692,120 @@ fn fault(entry: &ReduceEntry, reason: impl Into<String>) -> EvaluationError {
     }
 }
 
-/// Fold one group's column of present values. `None` means the
+/// Fold one group's column of present inputs. `None` means the
 /// output field binds Absent (identity-less fold, no present input).
-fn fold_column(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>, EvaluationError> {
+/// A selective fold returns it with its standing;
+/// one that computes a value returns it with none.
+fn fold_column(entry: &ReduceEntry, inputs: Vec<Input>) -> Result<Option<Input>, EvaluationError> {
+    if entry.is_selective() {
+        return choose(entry, inputs);
+    }
+    let values: Vec<Value> = inputs.into_iter().map(|(value, _)| value).collect();
+    let folded = fold_values(entry, values)?;
+    Ok(folded.map(|value| (value, None)))
+}
+
+/// The input a selective fold returns: the least or the greatest value
+/// (`min`, `max`) or the newest (`last`). Every one falls back on the order a
+/// cardinality-one read elects a cell's claims by
+/// ([`Cardinality::newer`]): `last` is that order alone, and the others
+/// take the newest among the values they hold equal. Among equal
+/// values the one standing greatest is returned, so the choice carries
+/// the newest fact that holds it.
+fn choose(entry: &ReduceEntry, inputs: Vec<Input>) -> Result<Option<Input>, EvaluationError> {
+    if matches!(entry.aggregator, Aggregator::Min | Aggregator::Max) && entry.listed.is_empty() {
+        for pair in inputs.windows(2) {
+            if order(&pair[0].0, &pair[1].0).is_none() {
+                return Err(fault(
+                    entry,
+                    format!("cannot order {:?} against {:?}", pair[0].0, pair[1].0),
+                ));
+            }
+        }
+    }
+    let mut best: Option<Input> = None;
+    for candidate in inputs {
+        best = Some(match best {
+            None => candidate,
+            Some(incumbent) => {
+                let ahead = prefers(
+                    entry,
+                    (&candidate.0, candidate.1.as_ref()),
+                    (&incumbent.0, incumbent.1.as_ref()),
+                );
+                let behind = prefers(
+                    entry,
+                    (&incumbent.0, incumbent.1.as_ref()),
+                    (&candidate.0, candidate.1.as_ref()),
+                );
+                // Neither is preferred: values that compare equal and
+                // stand equal (`-0.0` and `0.0`). The smaller encoding
+                // is kept, so the choice is independent of row order.
+                if ahead || (!behind && encode(&candidate.0)? < encode(&incumbent.0)?) {
+                    candidate
+                } else {
+                    incumbent
+                }
+            }
+        });
+    }
+    Ok(best)
+}
+
+/// Whether a selective fold takes `candidate` over `incumbent`: as the
+/// aggregate of the same name elects (see [`Selective::prefers`]), by value
+/// and then by standing.
+fn prefers(entry: &ReduceEntry, candidate: Contender<'_>, incumbent: Contender<'_>) -> bool {
+    let aggregate = match entry.aggregator {
+        Aggregator::Max => Selective::Max,
+        Aggregator::Min => Selective::Min,
+        Aggregator::Top => Selective::Top,
+        _ => Selective::Last,
+    };
+    aggregate.prefers(&entry.listed, candidate, incumbent)
+}
+
+/// Fold one group's column of present values into a computed one.
+fn fold_values(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>, EvaluationError> {
     match entry.aggregator {
         Aggregator::Count => Ok(Some(Value::UnsignedInt(values.len() as u128))),
         Aggregator::CountDistinct => {
             let mut distinct = BTreeSet::new();
             for value in &values {
-                distinct.insert(encode(value)?);
+                distinct.insert(value.identity_key());
             }
             Ok(Some(Value::UnsignedInt(distinct.len() as u128)))
         }
+        Aggregator::Distinct => {
+            // Keyed by identity, as `count-distinct` is, so one number
+            // held as two types is listed once, as its narrowest type.
+            let mut distinct: BTreeMap<Vec<u8>, Value> = BTreeMap::new();
+            for value in values {
+                match distinct.entry(value.identity_key()) {
+                    Entry::Vacant(slot) => {
+                        slot.insert(value);
+                    }
+                    Entry::Occupied(mut held) => {
+                        if value.narrower(held.get()) {
+                            held.insert(value);
+                        }
+                    }
+                }
+            }
+            Composite::list(distinct.into_values())
+                .map(|list| Some(Value::Composite(list)))
+                .map_err(|error| fault(entry, error.to_string()))
+        }
         Aggregator::Sum => fold_sum(entry, values).map(Some),
-        Aggregator::Min => fold_extremum(entry, values, Ordering::Less),
-        Aggregator::Max => fold_extremum(entry, values, Ordering::Greater),
         Aggregator::Avg => fold_avg(entry, values),
+        Aggregator::Min | Aggregator::Max | Aggregator::Last | Aggregator::Top => {
+            unreachable!("a selective fold is folded by `choose`")
+        }
     }
 }
 
-/// Checked sum: integers in `i128`, floats in `f64`, never mixed.
+/// Checked sum: integers in `i128`, and floats, or whole numbers mixed
+/// with floats, in `f64`.
 /// Folds in sorted order so overflow behavior and float rounding are
 /// independent of row order.
 fn fold_sum(entry: &ReduceEntry, values: Vec<Value>) -> Result<Value, EvaluationError> {
@@ -519,30 +824,28 @@ fn fold_sum(entry: &ReduceEntry, values: Vec<Value>) -> Result<Value, Evaluation
             }
         }
     }
-    if !integers.is_empty() && !floats.is_empty() {
-        return Err(fault(
-            entry,
-            "mixed integer and float inputs in one group; \
-             the numeric machinery does not promote between them",
-        ));
+    integers.sort_unstable();
+    let mut total: i128 = 0;
+    for value in integers {
+        total = total
+            .checked_add(value)
+            .ok_or_else(|| fault(entry, "sum overflows the i128 accumulator"))?;
     }
     if floats.is_empty() {
-        integers.sort_unstable();
-        let mut total: i128 = 0;
-        for value in integers {
-            total = total
-                .checked_add(value)
-                .ok_or_else(|| fault(entry, "sum overflows the i128 accumulator"))?;
-        }
-        if total >= 0 {
-            Ok(Value::UnsignedInt(total as u128))
+        return Ok(if total >= 0 {
+            Value::UnsignedInt(total as u128)
         } else {
-            Ok(Value::SignedInt(total))
-        }
-    } else {
-        floats.sort_unstable_by(|a, b| a.total_cmp(b));
-        Ok(Value::Float(floats.into_iter().sum()))
+            Value::SignedInt(total)
+        });
     }
+    // Whole numbers and floats in one group sum as floats, as formula
+    // arithmetic computes them. The whole numbers sum exactly first, and
+    // their total is read as the float nearest it, once: `2^53 + 1` and
+    // `-(2^53)` are `1` before they meet a float. The floats sum in
+    // `total_cmp` order, so the rows' order does not move the rounding.
+    floats.push(total as f64);
+    floats.sort_unstable_by(|a, b| a.total_cmp(b));
+    Ok(Value::Float(floats.into_iter().sum()))
 }
 
 /// `f64` mean of the present numeric values; `None` (Absent) over an
@@ -585,40 +888,6 @@ fn order(a: &Value, b: &Value) -> Option<Ordering> {
             a.compare(b)
         }
     }
-}
-
-/// `min` (`target = Less`) / `max` (`target = Greater`): keep the
-/// value that stands in `target` relation to the current best. An
-/// incomparable pair errors. Compare-equal but byte-distinct values
-/// (`-0.0` vs `0.0`) resolve to the smaller dag-cbor encoding so the
-/// pick is independent of row order.
-fn fold_extremum(
-    entry: &ReduceEntry,
-    values: Vec<Value>,
-    target: Ordering,
-) -> Result<Option<Value>, EvaluationError> {
-    let mut values = values.into_iter();
-    let Some(mut best) = values.next() else {
-        return Ok(None);
-    };
-    for candidate in values {
-        match order(&candidate, &best) {
-            Some(Ordering::Equal) => {
-                if encode(&candidate)? < encode(&best)? {
-                    best = candidate;
-                }
-            }
-            Some(ordering) if ordering == target => best = candidate,
-            Some(_) => {}
-            None => {
-                return Err(fault(
-                    entry,
-                    format!("cannot order {candidate:?} against {best:?}"),
-                ));
-            }
-        }
-    }
-    Ok(Some(best))
 }
 
 #[cfg(test)]
@@ -667,6 +936,61 @@ mod tests {
 
     fn dept(name: &str) -> Value {
         Value::String(name.to_string())
+    }
+
+    /// One number held as two types is one distinct value, and one
+    /// group, whatever order its rows arrive in; the group's key reads
+    /// as the narrowest type, the natural.
+    #[dialog_common::test]
+    async fn it_counts_and_groups_one_number_of_two_types_as_one() {
+        for (first, second) in [
+            (Value::UnsignedInt(3), Value::Float(3.0)),
+            (Value::Float(3.0), Value::UnsignedInt(3)),
+        ] {
+            let distinct = Reduce::new(
+                vec!["dept".to_string()],
+                vec![ReduceEntry::new(
+                    "n",
+                    Aggregator::CountDistinct,
+                    Term::var("x"),
+                )],
+            );
+            let rows = distinct
+                .fold(selection(vec![
+                    row(&[("dept", Some(dept("eng"))), ("x", Some(first.clone()))]),
+                    row(&[("dept", Some(dept("eng"))), ("x", Some(second.clone()))]),
+                ]))
+                .await
+                .unwrap();
+            assert_eq!(
+                present(&rows[0], "n"),
+                Value::UnsignedInt(1),
+                "{first:?} first"
+            );
+
+            let grouped = Reduce::new(
+                vec!["g".to_string()],
+                vec![ReduceEntry::new("n", Aggregator::Count, Term::var("x"))],
+            );
+            let rows = grouped
+                .fold(selection(vec![
+                    row(&[("g", Some(first.clone())), ("x", Some(dept("a")))]),
+                    row(&[("g", Some(second.clone())), ("x", Some(dept("b")))]),
+                ]))
+                .await
+                .unwrap();
+            assert_eq!(rows.len(), 1, "{first:?} first: one group");
+            assert_eq!(
+                present(&rows[0], "g"),
+                Value::UnsignedInt(3),
+                "{first:?} first"
+            );
+            assert_eq!(
+                present(&rows[0], "n"),
+                Value::UnsignedInt(2),
+                "{first:?} first"
+            );
+        }
     }
 
     #[dialog_common::test]
@@ -881,23 +1205,65 @@ mod tests {
         );
     }
 
-    /// Integer and float inputs in one group do not promote — same
-    /// strictness as formula arithmetic and the range predicates.
+    /// Integer and float inputs in one group sum as floats, as formula
+    /// arithmetic computes a whole number and a float.
     #[dialog_common::test]
-    async fn it_errors_on_mixed_integer_and_float_sum() {
+    async fn it_sums_mixed_integer_and_float_inputs_as_a_float() {
+        let reduce = Reduce::new(
+            vec![],
+            vec![ReduceEntry::new("total", Aggregator::Sum, Term::var("x"))],
+        );
+        let rows = reduce
+            .fold(selection(vec![
+                row(&[("x", Some(Value::UnsignedInt(1)))]),
+                row(&[("x", Some(Value::Float(1.5)))]),
+                row(&[("x", Some(Value::SignedInt(-3)))]),
+            ]))
+            .await
+            .unwrap();
+        assert_eq!(present(&rows[0], "total"), Value::Float(-0.5));
+    }
+
+    /// The whole numbers of a mixed group sum exactly before their total
+    /// meets the floats: `2^53 + 1` and `-(2^53)` are `1`, and `1` plus
+    /// `0.5` is `1.5`. Read as floats one by one, `2^53 + 1` is `2^53`
+    /// and the sum is `0.5`.
+    #[dialog_common::test]
+    async fn it_sums_the_whole_numbers_of_a_mixed_group_exactly() {
+        let reduce = Reduce::new(
+            vec![],
+            vec![ReduceEntry::new("total", Aggregator::Sum, Term::var("x"))],
+        );
+        let rows = reduce
+            .fold(selection(vec![
+                row(&[("x", Some(Value::UnsignedInt((1 << 53) + 1)))]),
+                row(&[("x", Some(Value::SignedInt(-(1 << 53))))]),
+                row(&[("x", Some(Value::Float(0.5)))]),
+            ]))
+            .await
+            .unwrap();
+        assert_eq!(present(&rows[0], "total"), Value::Float(1.5));
+    }
+
+    /// A mixed group whose whole numbers overflow the exact total fails
+    /// as a group of whole numbers alone does, rather than summing them
+    /// as floats.
+    #[dialog_common::test]
+    async fn it_errors_on_a_mixed_group_whose_whole_numbers_overflow() {
         let reduce = Reduce::new(
             vec![],
             vec![ReduceEntry::new("total", Aggregator::Sum, Term::var("x"))],
         );
         let result = reduce
             .fold(selection(vec![
+                row(&[("x", Some(Value::UnsignedInt(i128::MAX as u128)))]),
                 row(&[("x", Some(Value::UnsignedInt(1)))]),
-                row(&[("x", Some(Value::Float(1.5)))]),
+                row(&[("x", Some(Value::Float(0.5)))]),
             ]))
             .await;
         assert!(
             matches!(result, Err(EvaluationError::Reduce { .. })),
-            "mixed int/float must error, got {result:?}"
+            "the whole numbers overflow the exact total, got {result:?}"
         );
     }
 
@@ -992,6 +1358,146 @@ mod tests {
         }
         assert_eq!(outputs[0], outputs[1]);
         assert_eq!(outputs[0], outputs[2]);
+    }
+
+    /// `distinct` folds a group to the set of its present values, a
+    /// composite list in the order of their bytes, each value once,
+    /// whatever order the rows came in; a group whose inputs are all
+    /// absent folds to the empty list.
+    #[dialog_common::test]
+    async fn it_folds_a_group_to_the_set_of_its_values() {
+        let base = [
+            row(&[("dept", Some(dept("eng"))), ("x", Some(dept("b")))]),
+            row(&[("dept", Some(dept("eng"))), ("x", Some(dept("a")))]),
+            row(&[("dept", Some(dept("eng"))), ("x", Some(dept("b")))]),
+            row(&[("dept", Some(dept("ops"))), ("x", None)]),
+        ];
+        let mut outputs = Vec::new();
+        for permutation in [[0, 1, 2, 3], [3, 2, 1, 0], [1, 3, 0, 2]] {
+            let rows = permutation
+                .into_iter()
+                .map(|index: usize| base[index].clone())
+                .collect();
+            let reduce = Reduce::new(
+                vec!["dept".to_string()],
+                vec![ReduceEntry::new(
+                    "values",
+                    Aggregator::Distinct,
+                    Term::var("x"),
+                )],
+            );
+            outputs.push(reduce.fold(selection(rows)).await.unwrap());
+        }
+        assert_eq!(outputs[0], outputs[1]);
+        assert_eq!(outputs[0], outputs[2]);
+        let eng = find(&outputs[0], "dept", &dept("eng"));
+        assert_eq!(
+            present(eng, "values"),
+            Value::Composite(Composite::list([dept("a"), dept("b")]).unwrap())
+        );
+        let ops = find(&outputs[0], "dept", &dept("ops"));
+        assert_eq!(
+            present(ops, "values"),
+            Value::Composite(Composite::list([]).unwrap())
+        );
+    }
+
+    /// `distinct` lists one number held as two types once, as its
+    /// narrowest type, as `count-distinct` counts it once, whatever order
+    /// the rows came in; numbers are listed in numeric order.
+    #[dialog_common::test]
+    async fn it_lists_one_number_held_as_two_types_once() {
+        let base = [
+            row(&[("dept", Some(dept("eng"))), ("x", Some(Value::Float(3.0)))]),
+            row(&[
+                ("dept", Some(dept("eng"))),
+                ("x", Some(Value::UnsignedInt(3))),
+            ]),
+            row(&[
+                ("dept", Some(dept("eng"))),
+                ("x", Some(Value::SignedInt(-1))),
+            ]),
+            row(&[("dept", Some(dept("eng"))), ("x", Some(Value::Float(-1.0)))]),
+            row(&[("dept", Some(dept("eng"))), ("x", Some(Value::Float(2.5)))]),
+        ];
+        for permutation in [[0, 1, 2, 3, 4], [4, 3, 2, 1, 0], [1, 3, 0, 4, 2]] {
+            let rows = permutation
+                .into_iter()
+                .map(|index: usize| base[index].clone())
+                .collect();
+            let reduce = Reduce::new(
+                vec!["dept".to_string()],
+                vec![
+                    ReduceEntry::new("values", Aggregator::Distinct, Term::var("x")),
+                    ReduceEntry::new("count", Aggregator::CountDistinct, Term::var("x")),
+                ],
+            );
+            let output = reduce.fold(selection(rows)).await.unwrap();
+            let eng = find(&output, "dept", &dept("eng"));
+            assert_eq!(
+                present(eng, "values"),
+                Value::Composite(
+                    Composite::list([
+                        Value::SignedInt(-1),
+                        Value::Float(2.5),
+                        Value::UnsignedInt(3),
+                    ])
+                    .unwrap()
+                )
+            );
+            assert_eq!(present(eng, "count"), Value::UnsignedInt(3));
+        }
+    }
+
+    /// A fold over a group whose inputs are all absent is present exactly
+    /// when its aggregator has an identity.
+    #[dialog_common::test]
+    async fn it_gives_a_value_over_no_inputs_exactly_where_it_has_an_identity() {
+        for aggregator in [
+            Aggregator::Count,
+            Aggregator::CountDistinct,
+            Aggregator::Sum,
+            Aggregator::Distinct,
+            Aggregator::Min,
+            Aggregator::Max,
+            Aggregator::Avg,
+        ] {
+            let reduce = Reduce::new(
+                vec!["dept".to_string()],
+                vec![ReduceEntry::new("out", aggregator, Term::var("x"))],
+            );
+            let rows = reduce
+                .fold(selection(vec![row(&[
+                    ("dept", Some(dept("ops"))),
+                    ("x", None),
+                ])]))
+                .await
+                .unwrap();
+            let folded = rows[0].lookup(&Term::<Any>::var("out")).unwrap();
+            assert_eq!(
+                matches!(folded, Binding::Present(_)),
+                aggregator.has_identity(),
+                "{aggregator}: {folded:?}"
+            );
+        }
+        assert!(!Aggregator::Last.has_identity());
+        assert!(!Aggregator::Top.has_identity());
+    }
+
+    /// `distinct` takes any present value and gives a list that is never
+    /// absent, and no rule's `reduce` spells it.
+    #[dialog_common::test]
+    fn it_types_distinct_as_a_list_no_rule_spells() {
+        assert_eq!(
+            Aggregator::Distinct.input_requirement(),
+            Type::from(Primitive::ALL)
+        );
+        assert_eq!(
+            Aggregator::Distinct.output_type(&Type::from(ValueType::String).optional()),
+            Some(Type::from(ValueType::List))
+        );
+        assert_eq!(Aggregator::Distinct.to_string(), "distinct");
+        assert!(serde_json::from_value::<Aggregator>(serde_json::json!("distinct")).is_err());
     }
 
     /// min/max order through the range-predicate machinery for
@@ -1204,18 +1710,26 @@ mod tests {
         }
     }
 
-    /// `sum` keeps the input's numeric band: either integer variant
-    /// admits the whole integer band (the accumulator narrows per
-    /// group), floats stay `Float`, and — identity 0 — the output is
-    /// required even over an optional input.
+    /// `sum` keeps the input's numeric band: naturals sum to a
+    /// natural, an input that may be negative admits the whole integer
+    /// band (the accumulator narrows per group), floats stay `Float`,
+    /// and — identity 0 — the output is required even over an optional
+    /// input.
     #[dialog_common::test]
     fn it_types_sum_output_by_numeric_band() {
         for input_type in [
             typed(ValueType::UnsignedInt),
-            typed(ValueType::SignedInt),
-            int_band(),
             typed(ValueType::UnsignedInt).optional(),
         ] {
+            let output = Aggregator::Sum.output_type(&input_type).unwrap();
+            assert_eq!(
+                output,
+                typed(ValueType::UnsignedInt),
+                "naturals sum to a natural"
+            );
+            assert!(!output.is_optional(), "sum has an identity");
+        }
+        for input_type in [typed(ValueType::SignedInt), int_band()] {
             let output = Aggregator::Sum.output_type(&input_type).unwrap();
             assert_eq!(output, int_band(), "integer input sums to the integer band");
             assert!(!output.is_optional(), "sum has an identity");
@@ -1300,7 +1814,7 @@ mod tests {
             .expect("min over optional String is well-typed");
         let total_type = total.output_type(&salary).unwrap();
         let first_type = first.output_type(&name).unwrap();
-        assert_eq!(total_type, int_band());
+        assert_eq!(total_type, typed(ValueType::UnsignedInt));
         assert_eq!(first_type, typed(ValueType::String).optional());
 
         let reduce = Reduce::new(vec!["dept".to_string()], vec![total, first]);

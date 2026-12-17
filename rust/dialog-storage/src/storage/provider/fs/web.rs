@@ -637,8 +637,9 @@ pub(super) async fn files(handle: &FileSystemHandle) -> Result<Vec<String>, File
 
 /// On the web, a plain `write` is already atomic: `createWritable().close()`
 /// stages the data and swaps it into place on close (and the sync-access path
-/// truncates+writes a single handle), so a reader never observes a partial
-/// file. No temp+rename is needed — that would just add a full read, a second
+/// truncates+writes a single handle), so a reader of a file already there
+/// never observes a partial one. A first write can be read empty: the file
+/// is created before its contents land. No temp+rename is needed — that would just add a full read, a second
 /// write, and a delete.
 pub(super) async fn write_atomic(
     handle: &FileSystemHandle,

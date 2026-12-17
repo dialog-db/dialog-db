@@ -10,7 +10,7 @@ mod instruction;
 pub use instruction::*;
 
 pub mod selector;
-pub use selector::{Selector, ValueBound};
+pub use selector::{AttributeBound, Selector, ValueBound};
 
 mod estimate;
 pub use estimate::Estimate;
@@ -26,8 +26,8 @@ pub use asset::*;
 
 mod update;
 pub use update::{
-    AssetChange, Change, ChangeStream, Changes, Contender, Pick, SortKey, Standing, Statement,
-    Update, sort_key,
+    AssetChange, Cardinality, Change, ChangeStream, Changes, Contender, SortKey, Standing,
+    Statement, Update, sort_key,
 };
 
 mod relation;
@@ -39,6 +39,9 @@ pub use symbol::*;
 mod value;
 pub use value::*;
 
+mod composite;
+pub use composite::*;
+
 mod view;
 pub use view::*;
 
@@ -47,9 +50,6 @@ pub use ordkey::*;
 
 mod ordvalue;
 pub use ordvalue::*;
-
-mod cause;
-pub use cause::*;
 
 mod r#match;
 pub use r#match::*;

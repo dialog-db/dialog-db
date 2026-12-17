@@ -79,6 +79,7 @@ use crate::error::EvaluationError;
 use crate::formula::cell::Cells;
 use crate::query::Application;
 use crate::selection::{Match, Selection};
+use crate::supplied::{ANALYZE, ANALYZE_CELLS, NotationAnalyzeQuery};
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
@@ -250,7 +251,7 @@ accessor! {
     retraction => "retraction": Boolean, "Whether the datum marks a retraction. Absent on a blob record.";
     origin => "origin": Bytes, "Origin half of the claim's version. Absent when the write was unversioned.";
     edition => "edition": UnsignedInt, "Edition half of the claim's version. Absent when the write was unversioned.";
-    cause => "cause": UnsignedInt, "Prior claim versions in the entry's cause. Absent on a blob record.";
+    reserved => "cause": UnsignedInt, "Bytes the entry's reserved slot holds, the slot that was the per-fact cause: 32 when a release filled it, 0 otherwise. Absent on a blob record.";
     collapsed => "collapsed": UnsignedInt, "Claim versions collapsed into this entry. Absent on a blob record.";
     supersedes => "supersedes": UnsignedInt, "Versions a covering record supersedes. Absent on a blob record.";
     spill => "spill": Entity, "The spilled value, as its `asset:` entity. Absent when the value is inline.";
@@ -302,11 +303,16 @@ pub enum ResolverQuery {
     /// Resolver `tree/value`.
     #[serde(rename = "tree/value")]
     TreeValue(TreeValueQuery),
+    /// Resolver `notation/analyze`: declared here, its implementation
+    /// supplied by the notation through the environment
+    /// ([`crate::supplied`]). No rule may hold it.
+    #[serde(rename = "notation/analyze")]
+    NotationAnalyze(NotationAnalyzeQuery),
 }
 
 /// One slot of a row a resolver yields: the term it binds, and its
 /// value, or `None` when the slot does not apply to the row.
-type Slot<'a> = (&'a Term<Any>, Option<Value>);
+pub(crate) type Slot<'a> = (&'a Term<Any>, Option<Value>);
 
 impl ResolverQuery {
     /// Returns the formal notation name (e.g. `"tree/node"`).
@@ -317,6 +323,7 @@ impl ResolverQuery {
             Self::TreeEntry(_) => "tree/entry",
             Self::TreeBlock(_) => "tree/block",
             Self::TreeValue(_) => "tree/value",
+            Self::NotationAnalyze(_) => ANALYZE,
         }
     }
 
@@ -328,6 +335,7 @@ impl ResolverQuery {
             Self::TreeEntry(_) => &TREE_ENTRY_CELLS,
             Self::TreeBlock(_) => &TREE_BLOCK_CELLS,
             Self::TreeValue(_) => &TREE_VALUE_CELLS,
+            Self::NotationAnalyze(_) => &ANALYZE_CELLS,
         }
     }
 
@@ -344,6 +352,7 @@ impl ResolverQuery {
             Self::TreeEntry(query) => &query.of,
             Self::TreeBlock(query) => &query.of,
             Self::TreeValue(query) => &query.of,
+            Self::NotationAnalyze(query) => query.forms(),
         }
     }
 
@@ -368,6 +377,7 @@ impl ResolverQuery {
             Self::TreeEntry(query) => query.parameters(),
             Self::TreeBlock(query) => query.parameters(),
             Self::TreeValue(query) => query.parameters(),
+            Self::NotationAnalyze(query) => query.terms().clone(),
         }
     }
 
@@ -381,6 +391,7 @@ impl ResolverQuery {
             Self::TreeEntry(query) => query.replace(terms),
             Self::TreeBlock(query) => query.replace(terms),
             Self::TreeValue(query) => query.replace(terms),
+            Self::NotationAnalyze(query) => query.replace(terms),
         }
         renamed
     }
@@ -410,8 +421,8 @@ impl ResolverQuery {
     /// Evaluate this resolver over the incoming selection.
     ///
     /// Per input row: take the hash its handle names, ask the
-    /// environment for the node ([`nodes::Read`], [`anywhere`] the scope
-    /// reads), and project one output row per result. A node the
+    /// environment for the node ([`nodes::Read`] of the wildcard subject,
+    /// as [`anywhere`] names its archive), and project one output row per result. A node the
     /// environment cannot reach, a segment asked for spans, an index
     /// with nothing buffered asked for entries, and a handle that names
     /// no node all yield zero rows.
@@ -425,6 +436,14 @@ impl ResolverQuery {
     {
         let resolver = self;
         try_stream! {
+            // A declared resolver whose implementation another crate
+            // supplies reads no node: it is asked of that implementation.
+            if let ResolverQuery::NotationAnalyze(query) = &resolver {
+                for await row in query.clone().evaluate(env, selection) {
+                    yield row?;
+                }
+                return;
+            }
             for await candidate in selection {
                 let mut base = candidate?;
                 // Every row this one extends into shares its bindings.
@@ -451,7 +470,7 @@ impl ResolverQuery {
                     }
                     _ => {
                         let read = nodes::Read::<CorpusNode>::new(
-                            anywhere().index(),
+                            Subject::any(),
                             Blake3Hash::from(reference),
                         );
                         let Some(node) = read
@@ -586,7 +605,7 @@ impl ResolverQuery {
                             &query.edition,
                             claim(versioned.then(|| Value::UnsignedInt(entry.edition.into()))),
                         ),
-                        (&query.cause, claim(unsigned(entry.cause))),
+                        (&query.reserved, claim(unsigned(entry.reserved))),
                         (&query.collapsed, claim(unsigned(entry.collapsed))),
                         (&query.supersedes, claim(unsigned(entry.supersedes))),
                         (&query.spill, spill),
@@ -616,6 +635,8 @@ impl ResolverQuery {
                 .unwrap_or_default(),
             // Read through the blob store in `evaluate`, not as a node.
             Self::TreeValue(_) => Vec::new(),
+            // Asked of its implementation in `evaluate`, never a node.
+            Self::NotationAnalyze(_) => Vec::new(),
         };
         rows(base, projected)
     }
@@ -651,14 +672,20 @@ fn placed(scheme: &str, node: &[u8; 32], at: u64) -> Result<Entity, DialogCorpus
 /// when a constant slot disagrees with its value or a variable it would
 /// bind is already bound otherwise — the membership-test semantics
 /// shared with formulas; any other bind failure is a genuine error.
-fn rows(base: &Match, projected: Vec<Vec<Slot<'_>>>) -> Result<Vec<Match>, EvaluationError> {
+pub(crate) fn rows(
+    base: &Match,
+    projected: Vec<Vec<Slot<'_>>>,
+) -> Result<Vec<Match>, EvaluationError> {
     let mut rows = Vec::with_capacity(projected.len());
     'row: for slots in projected {
         let mut row = base.clone();
         for (term, value) in slots {
             let bound = match (term, value) {
                 (Term::Constant(expected), Some(value)) => {
-                    if *expected != value {
+                    if *expected != value
+                        && (expected.data_type() == value.data_type()
+                            || !expected.same_number(&value))
+                    {
                         continue 'row;
                     }
                     Ok(())
@@ -726,6 +753,19 @@ mod tests {
 
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    /// A row whose constant slot is a number keeps the row when the value
+    /// is that number in another type, and drops it when it is another
+    /// number.
+    #[dialog_common::test]
+    fn it_keeps_a_row_whose_value_is_its_constant_by_number_value() -> anyhow::Result<()> {
+        let three = Term::<Any>::Constant(Value::UnsignedInt(3));
+        let kept = rows(&Match::new(), vec![vec![(&three, Some(Value::Float(3.0)))]])?;
+        assert_eq!(kept.len(), 1, "3.0 is 3");
+        let dropped = rows(&Match::new(), vec![vec![(&three, Some(Value::Float(3.5)))]])?;
+        assert_eq!(dropped.len(), 0, "3.5 is not 3");
+        Ok(())
+    }
 
     /// A spilled value's block is checked against the hash its handle
     /// names: a store answering with another block fails the premise

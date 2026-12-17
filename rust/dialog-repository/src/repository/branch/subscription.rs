@@ -70,11 +70,11 @@ use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_search_tree::nodes;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::ops::RangeInclusive;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::repository::fetch::Driven;
@@ -84,22 +84,26 @@ use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::{fetch_spilled, selector_range};
 use dialog_corpus::{
-    AttributeKey, Entity, EntityKey, Fact, Key, Selector, Speculation, State, ValueKey,
+    AttributeKey, Changes, Entity, EntityKey, Fact, Key, Selector, Speculation, State, Statement,
+    ValueKey,
 };
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::authority::Identify;
 use dialog_effects::memory::Resolve;
-use dialog_query::Conclusion;
-use dialog_query::concept::query::affected::{Elected, affected_entities, elected_attributes};
+use dialog_query::concept::query::affected::{
+    Elected, affected_by_body, affected_entities, elected_attributes, elected_attributes_of_body,
+};
 use dialog_query::concept::query::fixpoint::{Continuation, InMemoryAnswerTable};
 use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output as _, Restriction};
 use dialog_query::source::SelectRules;
-use dialog_search_tree::Change;
+use dialog_query::{Conclusion, QueryHash};
+use dialog_search_tree::{Change, KeyRanges};
 use dialog_storage::Blake3Hash;
 use futures_util::stream;
 use futures_util::{StreamExt as _, TryStreamExt as _};
+use serde::Serialize;
 
 use super::session::{Composite, QueryEnv, QueryLayer};
 use crate::repository::archive::erased;
@@ -121,13 +125,20 @@ const MAINTAIN_WINDOW: usize = 16;
 /// while the evaluation streams.
 #[derive(Clone, Debug, Default)]
 pub struct Demand {
-    /// Ranges read by fact scans: the query's data demand.
-    facts: Arc<Mutex<Ranges>>,
-    /// Ranges read by rule-discovery scans (`dialog.rule/*`). Kept
-    /// apart because a change here can install a rule, which can
+    /// Every range read: by fact scans (the query's data demand) and by
+    /// rule-discovery scans alike. Kept sorted and disjoint as ranges are
+    /// recorded, behind a shared handle a poll borrows
+    /// ([`Demand::snapshot`]): the scope of a poll's diff is the cover as
+    /// it stands, with nothing copied, merged or dropped, and each test
+    /// against it is one search.
+    all: Arc<Mutex<Arc<Ranges>>>,
+    /// Ranges read by rule-discovery scans (`dialog.rule/*`), again on
+    /// their own because a change here can install a rule, which can
     /// affect any row — it invalidates the whole result, not one
-    /// entity's slice.
-    rules: Arc<Mutex<Ranges>>,
+    /// entity's slice. A change is checked against these first; one
+    /// that misses them and lands in [`all`](Self::all) is a fact
+    /// change.
+    rules: Arc<Mutex<Arc<Ranges>>>,
     /// The format the recorded ranges are keyed under: the manifest of
     /// the tree the evaluation read. `None` until something is recorded.
     /// Keys checked against the cover are built under it.
@@ -150,6 +161,11 @@ pub struct Demand {
     /// `head` permanently and silently disable incremental
     /// maintenance for the subscription.
     metadata: Arc<Mutex<BTreeSet<Entity>>>,
+    /// The rows that the fact scans of this cover's subscription gave to its
+    /// evaluations so far, whichever cover recorded them, when the
+    /// subscription counts them ([`Subscription::counting`]). A
+    /// subscription that does not count wraps no scan.
+    rows: Option<Arc<AtomicUsize>>,
 }
 
 /// The overlay-injected attributes whose values change whenever the
@@ -165,10 +181,23 @@ const HEAD_ATTRIBUTES: [&str; 3] = [
 /// Whether a selector could read a head-bearing metadata attribute:
 /// an exact `the` match, a covering `the` prefix, or no attribute
 /// constraint over an entity slice that can hold the metadata
-/// entities (`metadata` — the anchored branch entities).
+/// entities (`metadata` — the anchored branch entities). A `the`
+/// range that leaves each such attribute out reads none of them.
 fn selects_head(selector: &Selector<Constrained>, metadata: &BTreeSet<Entity>) -> bool {
     if let Some(attribute) = selector.attribute() {
         return HEAD_ATTRIBUTES.contains(&attribute.as_str());
+    }
+    // An attribute range that holds no head-bearing attribute reads none.
+    let within = |attribute: &&str| {
+        selector
+            .attribute_lower()
+            .is_none_or(|bound| bound.admits(attribute.as_bytes(), true))
+            && selector
+                .attribute_upper()
+                .is_none_or(|bound| bound.admits(attribute.as_bytes(), false))
+    };
+    if !HEAD_ATTRIBUTES.iter().any(within) {
+        return false;
     }
     if let Some(prefix) = selector.attribute_prefix() {
         return HEAD_ATTRIBUTES
@@ -186,56 +215,67 @@ fn selects_head(selector: &Selector<Constrained>, metadata: &BTreeSet<Entity>) -
     }
 }
 
-/// Insert a range into a cover, merging overlaps: the cover stays a
-/// sorted list of disjoint intervals, so it cannot grow beyond the
-/// number of genuinely distinct demanded regions no matter how many
-/// (nested, repeated) selectors record into it.
-/// Disjoint, sorted ranges, keyed by start: the predecessor of a key
-/// is the one range that can contain it, so recording and checking a
-/// range cost a lookup each, however many an evaluation records.
-type Ranges = BTreeMap<Key, Key>;
+/// Disjoint, sorted ranges, merged as they are recorded, so a cover
+/// cannot grow beyond the number of genuinely distinct demanded regions
+/// no matter how many (nested, repeated) selectors record into it.
+/// Recording and checking a range cost a search each, however many an
+/// evaluation records, and a range the cover holds already changes
+/// nothing.
+type Ranges = KeyRanges<Key>;
 
-fn record_range(ranges: &Mutex<Ranges>, range: RangeInclusive<Key>) {
-    merge_range(&mut ranges.lock().expect("demand lock"), range);
+/// Record `range` into a cover. A poll's snapshot of the cover is
+/// dropped before anything records again, so the shared set is written
+/// in place; were one still held, the set would be copied first and the
+/// snapshot left as it was taken.
+fn record_range(ranges: &Mutex<Arc<Ranges>>, range: RangeInclusive<Key>) {
+    // A scan of bounds that cross, such as `>= 10` and `< 1`, reads no key,
+    // so no change of a key can change what it read.
+    if range.start() > range.end() {
+        return;
+    }
+    let mut ranges = ranges.lock().expect("demand lock");
+    if ranges.contains_range(&range) {
+        return;
+    }
+    Arc::make_mut(&mut ranges).insert(range);
 }
 
-/// Add `range` to `ranges`, merged with every range it overlaps.
-fn merge_range(ranges: &mut Ranges, range: RangeInclusive<Key>) {
-    let (mut start, mut end) = range.into_inner();
-    // The range starting at or before the new one may reach into it.
-    if let Some((existing_start, existing_end)) = ranges.range(..=start.clone()).next_back()
-        && *existing_end >= start
-    {
-        start = existing_start.clone();
-        end = end.max(existing_end.clone());
-        ranges.remove(&start);
-    }
-    // Every range starting inside the new one is absorbed.
-    let absorbed: Vec<Key> = ranges
-        .range(start.clone()..=end.clone())
-        .map(|(existing_start, _)| existing_start.clone())
-        .collect();
-    for existing_start in absorbed {
-        if let Some(existing_end) = ranges.remove(&existing_start) {
-            end = end.max(existing_end);
-        }
-    }
-    ranges.insert(start, end);
-}
-
-fn covers_key(ranges: &Mutex<Ranges>, key: &Key) -> bool {
-    ranges
-        .lock()
-        .expect("demand lock")
-        .range(..=key.clone())
-        .next_back()
-        .is_some_and(|(_, end)| end >= key)
+fn covers_key(ranges: &Mutex<Arc<Ranges>>, key: &Key) -> bool {
+    ranges.lock().expect("demand lock").contains(key.as_ref())
 }
 
 impl Demand {
     /// An empty cover.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A cover that counts the rows its reads give into `rows`, for a
+    /// test measuring what an evaluation outside a subscription reads.
+    #[cfg(test)]
+    pub(crate) fn counting_into(rows: Arc<AtomicUsize>) -> Self {
+        Self {
+            rows: Some(rows),
+            ..Self::default()
+        }
+    }
+
+    /// The count of rows this cover's reads add to, when its subscription
+    /// counts them.
+    pub(crate) fn counter(&self) -> Option<&Arc<AtomicUsize>> {
+        self.rows.as_ref()
+    }
+
+    /// The rows that a fact scan gave so far, when this cover counts them.
+    pub(crate) fn rows_read(&self) -> Option<usize> {
+        self.rows.as_ref().map(|rows| rows.load(Ordering::Relaxed))
+    }
+
+    /// Takes the count of rows from `earlier`, the cover that this one
+    /// replaces, so that the count goes on across evaluations.
+    fn counting_on(mut self, earlier: &Demand) -> Self {
+        self.rows = earlier.rows.clone();
+        self
     }
 
     /// Record a fact scan's demanded range. The range covers
@@ -254,7 +294,16 @@ impl Demand {
         manifest: &dialog_search_tree::Manifest,
     ) {
         self.keyed_under(manifest);
-        record_range(&self.facts, selector_range(selector, manifest));
+        // A tree with a band for each number type scans some selectors without
+        // their bounds, and the cover must hold what the scan reads.
+        let fitted;
+        let selector = if manifest.value_encoding == dialog_corpus::NUMBER_BAND {
+            selector
+        } else {
+            fitted = selector.clone().for_manifest(manifest);
+            &fitted
+        };
+        record_range(&self.all, selector_range(selector, manifest));
         let metadata = self.metadata.lock().expect("demand metadata lock");
         if selects_head(selector, &metadata) {
             self.head.store(true, Ordering::Relaxed);
@@ -281,7 +330,9 @@ impl Demand {
         manifest: &dialog_search_tree::Manifest,
     ) {
         self.keyed_under(manifest);
-        record_range(&self.rules, selector_range(selector, manifest));
+        let range = selector_range(selector, manifest);
+        record_range(&self.all, range.clone());
+        record_range(&self.rules, range);
     }
 
     /// Record rule-discovery ranges already built under `manifest`: what
@@ -292,9 +343,9 @@ impl Demand {
         ranges: &[RangeInclusive<Key>],
     ) {
         self.keyed_under(manifest);
-        let mut rules = self.rules.lock().expect("demand lock");
         for range in ranges {
-            merge_range(&mut rules, range.clone());
+            record_range(&self.all, range.clone());
+            record_range(&self.rules, range.clone());
         }
     }
 
@@ -321,54 +372,38 @@ impl Demand {
 
     /// Whether the key falls inside any recorded range.
     pub fn covers(&self, key: &Key) -> bool {
-        self.covers_facts(key) || self.covers_rules(key)
-    }
-
-    fn covers_facts(&self, key: &Key) -> bool {
-        covers_key(&self.facts, key)
+        covers_key(&self.all, key)
     }
 
     fn covers_rules(&self, key: &Key) -> bool {
         covers_key(&self.rules, key)
     }
 
-    /// A snapshot of every recorded range (facts and rules), sorted and
-    /// disjoint: the scope a cover-gated tree diff walks. A scope in that
-    /// shape is searched as it is, where one in any other would be sorted
-    /// first.
+    /// The cover as it stands, and its rule-discovery ranges, each sorted
+    /// and disjoint: the first is the scope a cover-gated tree diff walks.
+    /// Taking them shares the sets, copying no range, so a poll whose
+    /// evaluations recorded nothing new does no work in the size of its
+    /// cover to build its scope, or to drop it.
+    pub(crate) fn snapshot(&self) -> (Arc<Ranges>, Arc<Ranges>) {
+        (
+            self.all.lock().expect("demand lock").clone(),
+            self.rules.lock().expect("demand lock").clone(),
+        )
+    }
+
+    /// Every recorded range (facts and rules), sorted and disjoint.
+    #[cfg(test)]
     pub(crate) fn ranges(&self) -> Vec<RangeInclusive<Key>> {
-        let facts = self.facts.lock().expect("demand lock");
-        let rules = self.rules.lock().expect("demand lock");
-        // Both covers are sorted and disjoint: walk them side by side,
-        // taking the range that starts first and folding into the last
-        // range taken any range it reaches, so each key is cloned once,
-        // nothing is sorted and one list is allocated.
-        let mut ranges: Vec<RangeInclusive<Key>> = Vec::with_capacity(facts.len() + rules.len());
-        let (mut facts, mut rules) = (facts.iter().peekable(), rules.iter().peekable());
-        loop {
-            let next = match (facts.peek(), rules.peek()) {
-                (Some(fact), Some(rule)) if rule.0 < fact.0 => rules.next(),
-                (Some(_), _) => facts.next(),
-                (None, Some(_)) => rules.next(),
-                (None, None) => break,
-            };
-            let Some((start, end)) = next else { break };
-            match ranges.last_mut() {
-                Some(last) if start <= last.end() => {
-                    if end > last.end() {
-                        *last = last.start().clone()..=end.clone();
-                    }
-                }
-                _ => ranges.push(start.clone()..=end.clone()),
-            }
-        }
-        ranges
+        self.snapshot()
+            .0
+            .iter()
+            .map(|(start, end)| start.clone()..=end.clone())
+            .collect()
     }
 
     /// Number of distinct recorded ranges.
     pub fn len(&self) -> usize {
-        self.facts.lock().expect("demand lock").len()
-            + self.rules.lock().expect("demand lock").len()
+        self.all.lock().expect("demand lock").len()
     }
 
     /// Whether nothing was demanded.
@@ -383,21 +418,10 @@ impl Demand {
     }
 }
 
-/// The change to a subscription's result set between two polls.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Delta<T> {
-    /// Rows in the new result that were not in the previous one.
-    pub asserted: Vec<T>,
-    /// Rows of the previous result that are gone from the new one.
-    pub retracted: Vec<T>,
-}
-
-impl<T> Delta<T> {
-    /// Whether the result set did not change.
-    pub fn is_empty(&self) -> bool {
-        self.asserted.is_empty() && self.retracted.is_empty()
-    }
-}
+/// The change to a subscription's result set between two polls, kept
+/// in dialog-query so that what reads a subscription need not name this
+/// crate. Re-exported here, at the path it had.
+pub use dialog_query::query::Delta;
 
 /// A standing query over a branch. Created by
 /// [`Branch::subscribe`]; driven by [`poll`](Subscription::poll).
@@ -443,6 +467,12 @@ pub struct Subscription<Q: Application> {
     maintenances: usize,
     /// How many touched entities a maintained poll re-derives at once.
     window: usize,
+    /// What [`with`](Self::with) laid over every evaluation: read beside
+    /// the branch as a query layer's changes are, and written nowhere.
+    laid: Changes,
+    /// Whether something was laid after an evaluation: what is retained
+    /// was evaluated without it, so the next poll evaluates afresh.
+    relaid: bool,
 }
 
 impl Branch {
@@ -502,8 +532,73 @@ impl<Q: Application> Subscription<Q> {
             recomputes: 0,
             maintenances: 0,
             window: MAINTAIN_WINDOW,
+            laid: Changes::new(),
+            relaid: false,
         }
     }
+
+    /// This subscription with `statement` laid over every evaluation of
+    /// it, as [`QueryLayer::with`] lays one over a query. A deductive
+    /// rule laid so is resolved by each poll and derives through what it
+    /// reads: a change to a fact it reads arrives as a delta, as a change
+    /// to a fact the query reads does. It is not committed and not
+    /// written to the session overlay, so no other subscription or query
+    /// sees it. Chainable. Laid after a poll, it makes the next poll
+    /// evaluate afresh, not maintain what was kept without it, and
+    /// answer the change between the two: what the statement adds and
+    /// takes away. What is laid is part of the subscription's
+    /// [`identity`](Self::identity).
+    pub fn with<S: Statement>(mut self, statement: S) -> Self {
+        statement.assert(&mut self.laid);
+        if self.initialized {
+            self.relaid = true;
+            // The retained fixpoint was reached without what is laid.
+            self.fixpoint = Arc::new(Mutex::new(None));
+        }
+        self
+    }
+
+    /// What identifies this subscription: its query's [`QueryHash`]
+    /// with nothing laid, as the shared [`Stack::subscribe`] names it,
+    /// and with statements laid, [`QueryHash::laid`] of the writes they
+    /// make, each once and in one order, so the order they were laid in
+    /// does not name it apart. Two
+    /// subscriptions of one query with different statements laid answer
+    /// differently, and are named apart. `None` when the query, or what
+    /// is laid, has no encoding to hash.
+    pub fn identity(&self) -> Option<QueryHash>
+    where
+        Q: Serialize,
+    {
+        let query = QueryHash::of(&self.query)?;
+        if self.laid.is_empty() {
+            return Some(query);
+        }
+        let writes = laid_writes(&self.laid)?;
+        Some(query.laid(writes.iter().map(Vec::as_slice)))
+    }
+}
+
+/// Each write `laid` makes, in its canonical (DAG-CBOR) encoding, each
+/// once and sorted: what [`QueryHash::laid`] names a subscription by, so
+/// statements laid in any order, or one laid twice, name it alike. A
+/// batch keeps the claims of one entity's attribute in the order they
+/// were made, which is no part of what is laid. `None` when a write has
+/// no such encoding.
+pub(crate) fn laid_writes(laid: &Changes) -> Option<Vec<Vec<u8>>> {
+    let mut writes = Vec::new();
+    for (entity, relation, change) in laid.iter() {
+        writes.push(serde_ipld_dagcbor::to_vec(&(None::<&Entity>, entity, relation, change)).ok()?);
+    }
+    for (layer, entity, relation, change) in laid.iter_in() {
+        writes.push(serde_ipld_dagcbor::to_vec(&(Some(layer), entity, relation, change)).ok()?);
+    }
+    for asset in laid.assets() {
+        writes.push(serde_ipld_dagcbor::to_vec(&("asset", asset)).ok()?);
+    }
+    writes.sort_unstable();
+    writes.dedup();
+    Some(writes)
 }
 
 /// Classify what `instants` of a session overlay changed within
@@ -537,7 +632,9 @@ fn touched_by(demand: &Demand, instants: Vec<crate::Instant>) -> Touched {
                 if keys.iter().any(|key| demand.covers_rules(key)) {
                     return Touched::Rules;
                 }
-                if !keys.iter().any(|key| demand.covers_facts(key)) {
+                // A key outside the rule ranges is a fact change if it is
+                // in the cover at all.
+                if !keys.iter().any(|key| demand.covers(key)) {
                     continue;
                 }
                 if !seen.insert((
@@ -573,7 +670,7 @@ fn touched_by(demand: &Demand, instants: Vec<crate::Instant>) -> Touched {
 /// single-valued, every claim the cell holds now, read through `env`,
 /// is asserted, and every claim it held before, the same less the
 /// raw assertions plus the raw retractions, is retracted. A claim the
-/// move left in place lands on both sides, since which claim the pick
+/// move left in place lands on both sides, since which claim the read
 /// elects may have changed either way; re-derivation settles it. A
 /// cell of an attribute read as many-valued is left as the moves
 /// report it: every claim is read, so the moves are the change.
@@ -712,10 +809,14 @@ type EvaluationFuture<'a, T> =
 #[cfg(target_arch = "wasm32")]
 type EvaluationFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, EvaluationError>> + 'a>>;
 
-/// Where everything a subscription reads stands at one moment
-/// ([`Subscription::stamp`]).
+/// Where everything a subscription reads stands at one moment: the
+/// branch's head, its session overlay's sequence, and through a stack
+/// each memory layer's sequence and each durable layer's head. A poll
+/// reads what stands at its start, so polls that all begin while one
+/// stamp stands, with it still standing after the last, read one state
+/// (see [`LevelSubscription::stamp`]).
 #[derive(Clone, Debug, PartialEq)]
-struct Stamp {
+pub struct ReadStamp {
     revision: Option<Revision>,
     overlay: u64,
     memories: Vec<u64>,
@@ -743,6 +844,22 @@ where
         &self.demand
     }
 
+    /// This subscription, counting the rows that its evaluations read from
+    /// each fact scan, for [`rows_read`](Self::rows_read). A subscription
+    /// that does not count pays nothing for it.
+    pub fn counting(mut self) -> Self {
+        self.demand.rows = Some(Arc::new(AtomicUsize::new(0)));
+        self
+    }
+
+    /// The rows that the evaluations of this subscription read so far, from
+    /// each fact scan, when it counts them ([`counting`](Self::counting)).
+    /// A host can compare it across two polls, to measure what one
+    /// evaluation costs. `None` for a subscription that does not count.
+    pub fn rows_read(&self) -> Option<usize> {
+        self.demand.rows_read()
+    }
+
     /// Full evaluations performed so far (the first poll plus every
     /// fallback from incremental maintenance).
     pub fn recomputes(&self) -> usize {
@@ -762,6 +879,13 @@ where
     #[cfg(test)]
     fn kept_reads(&self) -> usize {
         self.results.reads.load(Ordering::Relaxed)
+    }
+
+    /// How many pairs of rows the comparisons of re-derived entities and
+    /// recomputes have told equal or not so far.
+    #[cfg(test)]
+    fn kept_comparisons(&self) -> usize {
+        self.results.compared.load(Ordering::Relaxed)
     }
 
     /// Re-derive at most `window` touched entities at once; 1 is the
@@ -819,7 +943,7 @@ where
         let sequence = self.branch.overlay().revision().sequence;
         let sequences = self.memory_sequences_now();
         let durables = self.durable_heads_now();
-        if self.initialized {
+        if self.initialized && !self.relaid {
             let head_moved = current != self.revision;
             let overlay_moved = sequence != self.overlay_sequence;
             let memories_moved = sequences != self.memory_sequences;
@@ -877,7 +1001,7 @@ where
             }
         }
 
-        let demand = Demand::new();
+        let demand = Demand::new().counting_on(&self.demand);
         let results = self.evaluate(env, &demand, &self.query).await?;
         self.recomputes += 1;
 
@@ -888,6 +1012,7 @@ where
         self.memory_sequences = sequences;
         self.durable_heads = durables;
         self.initialized = true;
+        self.relaid = false;
         Ok(Some(delta))
     }
 
@@ -897,8 +1022,8 @@ where
     /// A poll pins what it reads at what it finds at its start, so two
     /// polls that begin at one stamp, with the stamp unmoved after both,
     /// read one state.
-    fn stamp(&self) -> Stamp {
-        Stamp {
+    fn stamp(&self) -> ReadStamp {
+        ReadStamp {
             revision: self.branch.revision(),
             overlay: self.branch.overlay().revision().sequence,
             memories: self.memory_sequences_now(),
@@ -957,6 +1082,8 @@ where
             memories: self.memories(),
             names,
             channels: Vec::new(),
+            session: None,
+            unshared: Vec::new(),
         }
     }
 
@@ -983,6 +1110,8 @@ where
             memories,
             names,
             channels: Vec::new(),
+            session: None,
+            unshared: Vec::new(),
         })
     }
 
@@ -1053,10 +1182,14 @@ where
         if pinned == target {
             return Ok(Touched::Nothing);
         }
-        let scope = self.demand.ranges();
-        if scope.is_empty() {
+        // The cover as it stands, shared: the diff borrows its sets, so
+        // a poll builds, walks with and drops a scope of any size at the
+        // cost of a search per test against it.
+        let (all, rules) = self.demand.snapshot();
+        if all.is_empty() {
             return Ok(Touched::Nothing);
         }
+        let cover = [&*all];
 
         // Read exactly as a select does: a pull replicates tree nodes
         // along changed paths but never spilled value blocks, so the first
@@ -1065,21 +1198,21 @@ where
         // branch tracks. A remote that failed to load fails only a read
         // that misses, with the load failure as its cause.
         let archive = ArchiveScope::new(self.branch.subject());
-        let catalog = archive.index();
+        let subject = self.branch.subject();
         let store = erased(env);
         // Keep the raw backend to fetch spilled value blocks by reference.
         let raw_store = store;
         let storage = store;
         let index_at = |hash: Option<Blake3Hash>| match hash {
-            Some(hash) => Index::at(catalog.clone(), NodeHash::from(hash)),
+            Some(hash) => Index::at(subject.clone(), NodeHash::from(hash)),
             // An unborn side of the diff has no tree; the differential
             // runs against the empty index.
-            None => Index::empty_in(catalog.clone()),
+            None => Index::empty_in(subject.clone()),
         };
         let previous = index_at(pinned);
         let next = index_at(target);
 
-        let changes = previous.differentiate_within(&next, &scope, &storage, &storage);
+        let changes = previous.differentiate_covered(&next, &cover, &storage, &storage);
         let mut changes = Box::pin(changes);
         let mut subjects = BTreeSet::new();
         let mut asserted = Vec::new();
@@ -1096,7 +1229,7 @@ where
                 Change::Add(entry) => entry,
                 Change::Remove(entry) => entry,
             };
-            if self.demand.covers_rules(&entry.key) {
+            if rules.contains(entry.key.as_ref()) {
                 return Ok(Touched::Rules);
             }
             // An entry arriving with a datum became readable; an
@@ -1106,11 +1239,30 @@ where
             // at the same key.
             let arriving = matches!(&change, Change::Add(_));
             if let State::Added(datum) = &entry.value {
-                let spilled = fetch_spilled(&raw_store, &archive, &entry.key)
-                    .await
-                    .map_err(|error| EvaluationError::Store(format!("spilled fetch: {error:?}")))?;
-                let fact = Fact::from_key_datum_with_value(&entry.key, datum, spilled)
-                    .map_err(|error| EvaluationError::Store(format!("changed datum: {error:?}")))?;
+                let spilled = match fetch_spilled(&raw_store, &archive, &entry.key).await {
+                    Ok(spilled) => spilled,
+                    // A claim whose key does not parse, such as one of a
+                    // value type this release does not know, changes no
+                    // answer.
+                    Err(dialog_corpus::DialogCorpusError::CorruptEntry(reason)) => {
+                        dialog_corpus::pass_over(Some(entry.key.as_ref()), reason);
+                        continue;
+                    }
+                    Err(error) => {
+                        return Err(EvaluationError::Store(format!("spilled fetch: {error:?}")));
+                    }
+                };
+                let fact = match Fact::from_key_datum_with_value(&entry.key, datum, spilled) {
+                    Ok(fact) => fact,
+                    // A claim this replica cannot read yet changes no answer.
+                    Err(dialog_corpus::DialogCorpusError::CorruptEntry(reason)) => {
+                        dialog_corpus::pass_over(Some(entry.key.as_ref()), reason);
+                        continue;
+                    }
+                    Err(error) => {
+                        return Err(EvaluationError::Store(format!("changed datum: {error:?}")));
+                    }
+                };
                 // Dedup on the fact's identity (entity, attribute, value), all
                 // now reconstructed from the key.
                 if !seen.insert((
@@ -1212,7 +1364,7 @@ where
                     .perform(env)
                     .await
                     .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
-                let layer = QueryLayer::from(&self.branch);
+                let layer = QueryLayer::from(&self.branch).with(self.laid.clone());
                 let overlay = layer.overlay(&operator);
                 self.demand
                     .anchor_metadata(self.branch.metadata(&operator).branch.this);
@@ -1223,10 +1375,30 @@ where
                 let query_env: QueryEnv<'a> =
                     QueryEnv::over(self.composite(), overlay.clone(), env)
                         .with_demand(self.demand.clone());
-                let rules = Provider::<SelectRules>::execute(&query_env, concept.clone()).await?;
+                // A concept of one field that picks moves for an entity
+                // exactly when the relation it picks from does, so what
+                // a change touches is discovered over that relation, one
+                // rule nearer the facts, and the concept's own rules are
+                // not resolved. A relation its own cycle derives is left
+                // to the concept's selecting rule.
+                let picked = match concept.picked_relation() {
+                    Some(relation) => {
+                        let rules =
+                            Provider::<SelectRules>::execute(&query_env, relation.clone()).await?;
+                        rules.recursion().is_none().then_some((relation, rules))
+                    }
+                    None => None,
+                };
+                let (concept, rules) = match picked {
+                    Some(picked) => picked,
+                    None => (
+                        concept,
+                        Provider::<SelectRules>::execute(&query_env, concept.clone()).await?,
+                    ),
+                };
                 // The poll reports the rows that moved. What a rule
                 // reads of a single-valued attribute is the one claim
-                // its pick elects from the cell, so a row moving can
+                // the read elects from the cell, so a row moving can
                 // change what is read of the cell's other claims: a
                 // session value outvoting a committed one, a retracted
                 // winner uncovering the claim beneath it. For every
@@ -1272,6 +1444,41 @@ where
                     )
                 };
                 match affected_entities(concept, asserted, retracted, &query_env, || {
+                    before.get_or_init(view).as_ref()
+                })
+                .await?
+                {
+                    Some(entities) => entities,
+                    None => return Ok(None),
+                }
+            } else if let Some(body) = self.query.body() {
+                // A body asked with no rule (a premise query): its heads
+                // are found over its premises as a rule's are over the
+                // rule's, against the same two states, with the cells of
+                // what it reads as single-valued widened the same way.
+                let operator = Identify
+                    .perform(env)
+                    .await
+                    .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
+                let layer = QueryLayer::from(&self.branch).with(self.laid.clone());
+                let overlay = layer.overlay(&operator);
+                self.demand
+                    .anchor_metadata(self.branch.metadata(&operator).branch.this);
+                // Named env lifetime, as for a concept above.
+                let query_env: QueryEnv<'a> =
+                    QueryEnv::over(self.composite(), overlay.clone(), env)
+                        .with_demand(self.demand.clone());
+                let elected = elected_attributes_of_body(body, &query_env).await?;
+                let (asserted, retracted) =
+                    widened(&query_env, asserted, retracted, &elected).await?;
+                let before: OnceLock<Option<QueryEnv<'a>>> = OnceLock::new();
+                let view = || {
+                    Some(
+                        QueryEnv::over(self.before()?, overlay.clone(), env)
+                            .with_demand(self.demand.clone()),
+                    )
+                };
+                match affected_by_body(body, &asserted, &retracted, &query_env, || {
                     before.get_or_init(view).as_ref()
                 })
                 .await?
@@ -1375,7 +1582,7 @@ where
                 .perform(env)
                 .await
                 .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
-            let layer = QueryLayer::from(&self.branch);
+            let layer = QueryLayer::from(&self.branch).with(self.laid.clone());
             let overlay = layer.overlay(&operator);
             demand.anchor_metadata(self.branch.metadata(&operator).branch.this);
             // Named env lifetime: keeps the poll future Send-general
@@ -1440,7 +1647,7 @@ where
                 .perform(env)
                 .await
                 .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
-            let layer = QueryLayer::from(&self.branch);
+            let layer = QueryLayer::from(&self.branch).with(self.laid.clone());
             let overlay = layer.overlay(&operator);
             self.demand
                 .anchor_metadata(self.branch.metadata(&operator).branch.this);
@@ -1492,6 +1699,7 @@ mod tests {
     use dialog_query::attribute::{AttributeDescriptor, Keyed, The};
     use dialog_query::concept::descriptor::ConceptFieldDescriptor;
     use dialog_query::error::EvaluationError;
+    use dialog_query::query::{PremiseQuery, PremiseRow};
     use dialog_query::type_system::Type as Kind;
     use dialog_query::types::{Any, Type as ValueType};
     use dialog_query::{AttributeQuery, Claim, Term, the};
@@ -1644,9 +1852,7 @@ mod tests {
         )
     }
 
-    /// Project claims to comparable `(entity, name)` pairs; the
-    /// `cause` provenance hash is commit-dependent and irrelevant
-    /// to what the subscription observed.
+    /// Project claims to comparable `(entity, name)` pairs.
     fn names(claims: &[Claim]) -> Vec<(Entity, String)> {
         claims
             .iter()
@@ -2098,6 +2304,109 @@ mod tests {
         Ok(())
     }
 
+    /// A subscription whose query names an attribute and a value prefix
+    /// (`person/name` beginning with `Al`: a read of the attribute and a
+    /// `starts-with` on its value, which the planner pushes into the scan)
+    /// demands every key a matching value is stored under, so a later
+    /// write of such a value re-evaluates and emits it. The demanded
+    /// range's lower edge once put the attribute after the prefix's
+    /// unterminated fragment (`Al ‖ person/name`), which sorts above the
+    /// value key of `Alice` (`i` < `p`) and of `Al` itself: a write of
+    /// either fell outside the cover, and the poll skipped it. The read is
+    /// of cardinality many, whose scan is the prefix range; a read of
+    /// cardinality one elects each entity's winner over the whole
+    /// attribute, so its cover holds every write to it.
+    #[dialog_common::test]
+    async fn it_emits_a_value_matching_the_prefix_on_a_named_attribute() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+
+        let alzbeta = Entity::new()?;
+        branch
+            .transaction()
+            .assert(
+                the!("person/name")
+                    .of(alzbeta.clone())
+                    .is("Alzbeta".to_string()),
+            )
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+
+        let query = PremiseQuery::new(
+            vec![
+                AttributeQuery::new(
+                    Term::from(the!("person/name")),
+                    Term::<Entity>::var("this"),
+                    Term::<String>::var("name").into(),
+                    Term::blank(),
+                    Some(Cardinality::Many),
+                )
+                .into(),
+                Term::<Any>::var("name").starts_with("Al"),
+            ],
+            ["name"],
+        )?
+        .this("this")?;
+        let mut subscription = branch.subscribe(query);
+        subscription.poll(&operator).await?.expect("initial");
+        assert_eq!(
+            prefixed(subscription.results()),
+            vec![(alzbeta.clone(), "Alzbeta".to_string())],
+            "the one name beginning with Al"
+        );
+
+        // Both sort below `Al ‖ person/name` in the value-ordered index.
+        let alice = Entity::new()?;
+        let al = Entity::new()?;
+        branch
+            .transaction()
+            .assert(
+                the!("person/name")
+                    .of(alice.clone())
+                    .is("Alice".to_string()),
+            )
+            .assert(the!("person/name").of(al.clone()).is("Al".to_string()))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+
+        subscription
+            .poll(&operator)
+            .await?
+            .expect("a write of a matching value is inside the demand cover");
+        let mut expected = vec![
+            (al, "Al".to_string()),
+            (alice, "Alice".to_string()),
+            (alzbeta, "Alzbeta".to_string()),
+        ];
+        expected.sort();
+        assert_eq!(
+            prefixed(subscription.results()),
+            expected,
+            "both new names are in the result"
+        );
+        Ok(())
+    }
+
+    /// The `(this, name)` of each row of a premise query, sorted.
+    fn prefixed(rows: &[PremiseRow]) -> Vec<(Entity, String)> {
+        let mut pairs: Vec<(Entity, String)> = rows
+            .iter()
+            .map(|row| {
+                let Some(Value::String(name)) = row.get("name") else {
+                    panic!("expected a string name, got {:?}", row.get("name"))
+                };
+                (row.entity().cloned().expect("an entity"), name.clone())
+            })
+            .collect();
+        pairs.sort();
+        pairs
+    }
+
     /// A subscription over one half of a mixed domain demands only
     /// that half. Positions and symbols occupy disjoint first-byte
     /// classes, so the demand cover is the shape's contiguous
@@ -2461,6 +2770,59 @@ mod tests {
         let delta = subscription.poll(&operator).await?.expect("a retraction");
         assert_eq!(delta.retracted.len(), 1, "the removed member");
         assert_eq!(subscription.results().len(), 1, "one member remains");
+        Ok(())
+    }
+
+    /// A field picking `max` or `min` over an attribute that lists its
+    /// values, least first, reads the claim holding the last or the
+    /// first listed value present, and a subscription over it moves to
+    /// the next once that claim is retracted.
+    #[dialog_common::test]
+    async fn it_updates_a_listed_max_and_min_when_the_winner_is_retracted() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        for (pick, winner, next) in [("max", "high", "medium"), ("min", "low", "medium")] {
+            let branch = repo.branch(pick).open().perform(&operator).await?;
+            let task = Entity::new()?;
+            let mut transaction = branch.transaction();
+            for level in ["low", "medium", "high"] {
+                transaction = transaction
+                    .assert(the!("task/priority").of(task.clone()).is(level.to_string()));
+            }
+            transaction.commit().publish().perform(&operator).await?;
+
+            let mut subscription = branch.subscribe(concept_query(
+                serde_json::json!({ "with": { "priority": {
+                    "the": "task/priority",
+                    "as": ["low", "medium", "high"],
+                    "cardinality": "many",
+                    "pick": pick
+                } } }),
+                &["priority"],
+            ));
+            let priorities = |rows: &[dialog_query::ConceptConclusion]| {
+                rows.iter()
+                    .map(|row| row.get::<String>("priority"))
+                    .collect::<Result<Vec<_>, _>>()
+            };
+            let initial = subscription.poll(&operator).await?.expect("initial");
+            assert_eq!(priorities(&initial.asserted)?, vec![winner], "{pick}");
+
+            branch
+                .transaction()
+                .retract(
+                    the!("task/priority")
+                        .of(task.clone())
+                        .is(winner.to_string()),
+                )
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+            let delta = subscription.poll(&operator).await?.expect("a retraction");
+            assert_eq!(priorities(&delta.retracted)?, vec![winner], "{pick}");
+            assert_eq!(priorities(&delta.asserted)?, vec![next], "{pick}");
+        }
         Ok(())
     }
 
@@ -2971,16 +3333,19 @@ mod tests {
             let demand = super::Demand::new();
             let mut expected = super::Ranges::new();
             for (start, end) in facts {
-                super::record_range(&demand.facts, key(*start)..=key(*end));
-                super::merge_range(&mut expected, key(*start)..=key(*end));
+                super::record_range(&demand.all, key(*start)..=key(*end));
+                expected.insert(key(*start)..=key(*end));
             }
             for (start, end) in rules {
-                super::record_range(&demand.rules, key(*start)..=key(*end));
-                super::merge_range(&mut expected, key(*start)..=key(*end));
+                demand.record_rule_ranges(
+                    &dialog_search_tree::Manifest::default(),
+                    &[key(*start)..=key(*end)],
+                );
+                expected.insert(key(*start)..=key(*end));
             }
             let expected: Vec<_> = expected
-                .into_iter()
-                .map(|(start, end)| start..=end)
+                .iter()
+                .map(|(start, end)| start.clone()..=end.clone())
                 .collect();
             assert_eq!(
                 demand.ranges(),
@@ -3062,6 +3427,88 @@ mod tests {
                 .await?;
             assert_eq!(bindings(subscription.results()), bindings(&fresh));
         }
+        Ok(())
+    }
+
+    /// A poll walks its diff with the cover as it stands: it builds no
+    /// scope from it, so the ranges a poll compares against or builds from
+    /// do not grow with the cover. One rename under a cover of a hundred,
+    /// a thousand and ten thousand ranges (the people's own, and point
+    /// ranges for entities that hold nothing, as a rule keyed by entity
+    /// records them) costs within a small constant of the same work.
+    /// Before, every poll merged the cover into a list and the diff
+    /// checked the list's order twice: 1,550, 4,160 and 23,360 ranges
+    /// compared against or built from at the three sizes. A poll now
+    /// builds from none and compares against 1,413, 2,220 and 3,440, the
+    /// steps of its binary searches.
+    #[dialog_common::test]
+    async fn it_polls_a_large_cover_as_it_polls_a_small_one() -> anyhow::Result<()> {
+        use dialog_corpus::tree::selector_range;
+        use dialog_search_tree::helpers::{scope_builds, scope_probes};
+        const PEOPLE: usize = 8;
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let people = (0..PEOPLE)
+            .map(|index| format!("id:person-{index:04}").parse())
+            .collect::<Result<Vec<Entity>, _>>()?;
+        let mut seed = branch.transaction();
+        for (index, person) in people.iter().enumerate() {
+            seed = seed.assert(
+                the!("person/name")
+                    .of(person.clone())
+                    .is(format!("name-{index}")),
+            );
+        }
+        seed.commit().publish().perform(&operator).await?;
+
+        let padding = CorpusRelation::try_from("person/padding".to_string())?;
+        let mut work = Vec::new();
+        for cover in [100usize, 1_000, 10_000] {
+            let mut subscription = branch.subscribe(people_query());
+            subscription.poll(&operator).await?.expect("initial");
+            let manifest = subscription.demand().manifest().expect("recorded");
+            let mut index = 0;
+            while subscription.demand().len() < cover {
+                let entity: Entity = format!("id:pad-{index:06}").parse()?;
+                let selector = Selector::new().the(padding.clone()).of(entity);
+                super::record_range(
+                    &subscription.demand().all,
+                    selector_range(&selector, &manifest),
+                );
+                index += 1;
+            }
+
+            let person = &people[0];
+            branch
+                .transaction()
+                .assert(
+                    the!("person/name")
+                        .of(person.clone())
+                        .is(format!("renamed-{cover}")),
+                )
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+            let (probes, builds) = (scope_probes(), scope_builds());
+            let delta = subscription.poll(&operator).await?.expect("renamed");
+            let built = scope_builds() - builds;
+            work.push(scope_probes() - probes + built);
+            assert_eq!(built, 0, "a poll builds no scope from its cover of {cover}");
+            assert_eq!(delta.asserted.len(), 1);
+            assert_eq!(subscription.maintenances(), 1, "maintained");
+            assert!(subscription.demand().len() >= cover);
+        }
+        let [small, _, large] = work[..] else {
+            unreachable!("three covers")
+        };
+        assert!(
+            large <= 3 * small.max(1),
+            "a poll under a cover of 10,000 ranges must cost what one under 100 \
+             does: ranges compared against or built from per poll {work:?} \
+             at 100 / 1,000 / 10,000"
+        );
         Ok(())
     }
 
@@ -3211,11 +3658,11 @@ mod tests {
 
         /// An ancestor edge (`family/ancestor`) — the recursive
         /// conclusion. Every ancestor is one, so the relation is read
-        /// as a set: under the default `last` a reader outside the
-        /// recursion elects one ancestor.
+        /// as a set: under the default cardinality, one, a reader
+        /// outside the recursion elects one ancestor.
         #[derive(Attribute, Clone, PartialEq)]
         #[domain("family")]
-        #[pick(all)]
+        #[cardinality(many)]
         pub struct Ancestor(pub Entity);
 
         /// Direct parenthood.
@@ -3811,11 +4258,11 @@ mod tests {
         Ok(())
     }
 
-    /// A field listing several relations reads them as a ranked
-    /// choice over however many candidates: twenty contacts have a
-    /// phone, seven of them an email as well, and the handle is the
-    /// email where there is one and the phone otherwise. No rule says
-    /// so; the field does, and nothing is negated.
+    /// A choice between relations over however many candidates: twenty
+    /// contacts have a phone, seven of them an email as well, and the
+    /// handle is the email where there is one and the phone otherwise.
+    /// Two rules say so, the second reading the phone `unless` an email
+    /// is there.
     #[dialog_common::test]
     async fn it_ranks_many_candidates_by_relation() -> anyhow::Result<()> {
         use concepts::{Email, Phone};
@@ -3825,6 +4272,9 @@ mod tests {
         let branch = repo.branch("main").open().perform(&operator).await?;
 
         let mut transaction = branch.transaction();
+        for rule in handle_rules() {
+            transaction = with_rule(transaction, &rule);
+        }
         let mut expected: Vec<(Entity, String)> = Vec::new();
         for index in 0..20 {
             let contact: Entity = format!("id:contact-{index}").parse()?;
@@ -3855,12 +4305,47 @@ mod tests {
         Ok(())
     }
 
-    /// `contact/handle` as the notation would declare it: the email,
-    /// else the phone.
+    /// `contact/handle(c) := e :- comm/email(c) = e` and
+    /// `contact/handle(c) := p :- comm/phone(c) = p, unless
+    /// comm/email(c)`: the email, else the phone.
+    fn handle_rules() -> Vec<dialog_query::DeductiveRule> {
+        use dialog_query::rule::DeductiveRuleDescriptor;
+        let handle = serde_json::json!({ "with": {
+            "handle": { "the": "contact/handle", "as": "text:" }
+        }});
+        let read = |the: &str, binds: Option<&str>| {
+            let mut field = serde_json::json!({ "this": { "?": { "name": "this" } } });
+            if let Some(name) = binds {
+                field["value"] = serde_json::json!({ "?": { "name": name } });
+            }
+            serde_json::json!({
+                "assert": { "with": { "value": { "the": the, "as": "text:" } } },
+                "where": field
+            })
+        };
+        let rule = |json: serde_json::Value| -> dialog_query::DeductiveRule {
+            let descriptor: DeductiveRuleDescriptor =
+                serde_json::from_value(json).expect("descriptor parses");
+            descriptor.compile().expect("rule compiles")
+        };
+        vec![
+            rule(serde_json::json!({
+                "deduce": handle,
+                "when": [read("comm/email", Some("handle"))]
+            })),
+            rule(serde_json::json!({
+                "deduce": handle,
+                "when": [read("comm/phone", Some("handle"))],
+                "unless": [read("comm/email", None)]
+            })),
+        ]
+    }
+
+    /// `contact/handle`: the email, else the phone.
     fn handle_query() -> ConceptQuery {
         concept_query(
             serde_json::json!({ "with": {
-                "handle": { "the": ["comm/email", "comm/phone"], "as": "text:" }
+                "handle": { "the": "contact/handle", "as": "text:" }
             }}),
             &["handle"],
         )
@@ -3878,13 +4363,13 @@ mod tests {
             .collect()
     }
 
-    /// A ranked choice flips as its better relation fills in: Bob's
-    /// handle is his phone until his email arrives, and then it is
-    /// the email, the phone row retracted and the email row asserted
+    /// A choice between relations flips as its better relation fills
+    /// in: Bob's handle is his phone until his email arrives, and then
+    /// it is the email, the phone row retracted and the email row asserted
     /// in one delta. The flip is maintained for the touched entity,
     /// not recomputed.
     #[dialog_common::test]
-    async fn it_maintains_a_ranked_choice_flip() -> anyhow::Result<()> {
+    async fn it_maintains_a_choice_flip() -> anyhow::Result<()> {
         use concepts::{Email, Phone};
 
         let (operator, profile) = test_session_with_peer().await;
@@ -3892,8 +4377,11 @@ mod tests {
         let branch = repo.branch("main").open().perform(&operator).await?;
 
         let bob = Entity::new()?;
-        branch
-            .transaction()
+        let mut transaction = branch.transaction();
+        for rule in handle_rules() {
+            transaction = with_rule(transaction, &rule);
+        }
+        transaction
             .assert(Phone::of(bob.clone()).is("555-0100"))
             .commit()
             .publish()
@@ -4200,16 +4688,17 @@ mod tests {
     /// The relation `dept_salary_rule` derives into, read as the set.
     fn dept_salary() -> ConceptDescriptor {
         serde_json::from_value(serde_json::json!({ "with": {
-            "salary": { "the": "payroll/salary", "as": "natural:", "pick": "all:" }
+            "salary": { "the": "payroll/salary", "as": "natural:", "cardinality": "many" }
         }}))
         .expect("descriptor parses")
     }
 
-    /// `payroll/salary` read under `max`: a department's highest salary.
+    /// `payroll/salary` read under cardinality one: a department's
+    /// newest salary.
     fn dept_top() -> ConceptQuery {
         concept_query(
             serde_json::json!({ "with": {
-                "top": { "the": "payroll/salary", "as": "natural:", "pick": "max:" }
+                "top": { "the": "payroll/salary", "as": "natural:" }
             }}),
             &["top"],
         )
@@ -4247,9 +4736,10 @@ mod tests {
     /// wins retracts the group's old elected row and asserts the new
     /// one; a fact for a fresh group asserts a new row. The election is
     /// the subscription's read, not a rule's: the rule derives one
-    /// candidate per member, and `max` chooses among them. It is per
-    /// group, the row's entity, so the group is maintained like any
-    /// other head: its candidates re-derived and the pick taken again.
+    /// candidate per member, and the cardinality-one read takes the
+    /// newest. It is per group, the row's entity, so the group is
+    /// maintained like any other head: its candidates re-derived and the
+    /// election taken again.
     #[dialog_common::test]
     async fn it_updates_an_electing_subscription_on_asserts() -> anyhow::Result<()> {
         use concepts::{Dept, Salary, Staffed};
@@ -4281,7 +4771,7 @@ mod tests {
         assert!(initial.retracted.is_empty());
         assert_eq!(subscription.recomputes(), 1);
 
-        // A second, higher candidate: the old elected row is retracted
+        // A second, newer candidate: the old elected row is retracted
         // and the new one asserted in the same delta.
         branch
             .transaction()
@@ -4363,8 +4853,15 @@ mod tests {
                 dept: Dept(dept_a.clone()),
                 salary: Salary(100),
             })
-            .assert(bob_row.clone())
             .assert(carol_row.clone())
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        // Bob joins later, so his is the newest candidate of dept-a.
+        branch
+            .transaction()
+            .assert(bob_row.clone())
             .commit()
             .publish()
             .perform(&operator)
@@ -4485,13 +4982,14 @@ mod tests {
         Ok(())
     }
 
-    /// Optional elections across polls: a department's `top` bonus is
+    /// Optional elections across polls: a department's newest bonus is
     /// absent while no member has a bonus, present once the first
     /// arrives, and absent again when it is retracted. The member
     /// read, over a relation every member contributes to, keeps the
     /// department's row throughout.
     #[dialog_common::test]
-    async fn it_transitions_optional_max_between_present_and_absent() -> anyhow::Result<()> {
+    async fn it_transitions_an_optional_election_between_present_and_absent() -> anyhow::Result<()>
+    {
         use concepts::{Bonus, Dept};
 
         let (operator, profile) = test_session_with_peer().await;
@@ -4511,10 +5009,10 @@ mod tests {
             "bonus": { "the": "staff/bonus", "as": "natural:" }
         }}))?;
         let members: ConceptDescriptor = serde_json::from_value(serde_json::json!({ "with": {
-            "member": { "the": "payroll/member", "as": "entity:", "pick": "all:" }
+            "member": { "the": "payroll/member", "as": "entity:", "cardinality": "many" }
         }}))?;
         let bonuses: ConceptDescriptor = serde_json::from_value(serde_json::json!({ "with": {
-            "bonus": { "the": "payroll/bonus", "as": "natural:", "pick": "all:" }
+            "bonus": { "the": "payroll/bonus", "as": "natural:", "cardinality": "many" }
         }}))?;
         let member_rule = concept_rule(
             &members,
@@ -4540,9 +5038,9 @@ mod tests {
 
         let stats = concept_query(
             serde_json::json!({ "with": {
-                "member": { "the": "payroll/member", "as": "entity:", "pick": "all:" },
+                "member": { "the": "payroll/member", "as": "entity:", "cardinality": "many" },
                 "top": {
-                    "the": "payroll/bonus", "as": "natural:", "pick": "max:",
+                    "the": "payroll/bonus", "as": "natural:",
                     "optional": true
                 }
             }}),
@@ -4608,8 +5106,8 @@ mod tests {
     }
 
     /// Composition depth 2 under subscriptions: a deductive rule reads
-    /// a `max` attribute over a derived relation, so a consumer concept
-    /// projects the department's top salary, and a standing query over
+    /// a cardinality-one attribute over a derived relation, so a consumer
+    /// concept projects the department's newest salary, and a standing query over
     /// the consumer updates when the base facts change, through both
     /// the election and the projection.
     #[dialog_common::test]
@@ -4691,7 +5189,8 @@ mod tests {
     /// through change in both directions. A child department inherits
     /// its parent's salaries through a step rule reading the relation
     /// it derives into, so the component yields each department's
-    /// candidate set and the subscription's `max` chooses at the exit:
+    /// candidate set and the subscription's cardinality-one read chooses
+    /// the newest at the exit:
     /// a new winner replaces both departments' elected rows, and
     /// retracting it hands both back to the runner-up.
     #[dialog_common::test]
@@ -4948,7 +5447,7 @@ mod tests {
                 "person/name".parse().expect("attribute"),
                 here.clone(),
                 Value::String(value.into()),
-                dialog_corpus::Pick::Last,
+                dialog_corpus::Cardinality::One,
             );
             changes
         };
@@ -5206,7 +5705,7 @@ mod tests {
                 "sync/status".parse()?,
                 here.clone(),
                 Value::String(status.into()),
-                dialog_corpus::Pick::Last,
+                dialog_corpus::Cardinality::One,
             );
             branch.overlay().assert(changes)?;
             let site = Entity::new()?;
@@ -5286,7 +5785,7 @@ mod tests {
                 "person/name".parse().expect("attribute"),
                 of.clone(),
                 Value::String(is.into()),
-                dialog_corpus::Pick::Last,
+                dialog_corpus::Cardinality::One,
             );
             changes
         };
@@ -5460,7 +5959,6 @@ mod tests {
             the: "person/bio".parse()?,
             of: alice.clone(),
             is: Value::String("x".repeat(default.inline_n as usize + 1)),
-            cause: None,
         };
         let demand = super::Demand::new();
         demand.record(
@@ -5819,6 +6317,12 @@ mod tests {
 
 #[cfg(test)]
 mod invariants;
+#[cfg(test)]
+mod sequence_tests;
 
 mod fold;
-pub use fold::FoldSubscription;
+pub use fold::{
+    FoldInput, FoldSubscription, LevelBatch, LevelBroadcast, LevelChange, LevelCounts, LevelNode,
+    LevelRefused, LevelReplica, LevelRow, LevelSnapshot, LevelSubscription, Lifted, Lineage,
+    NestedFoldSubscription, RowKey, Standing,
+};

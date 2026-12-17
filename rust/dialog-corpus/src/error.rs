@@ -45,6 +45,10 @@ pub enum DialogCorpusError {
     #[error("Could not parse as URI: {0}")]
     InvalidUri(String),
 
+    /// Text in a label's shape that breaks a label's grammar.
+    #[error("Not a label: {0}")]
+    InvalidLabel(String),
+
     /// Raw bytes could not be interpreted as a typed value
     #[error("Could not convert bytes into value: {0}")]
     InvalidValue(String),
@@ -168,6 +172,7 @@ impl From<IdentityError> for DialogCorpusError {
     fn from(error: IdentityError) -> Self {
         match error {
             IdentityError::InvalidUri(reason) => Self::InvalidUri(reason),
+            IdentityError::InvalidLabel(reason) => Self::InvalidLabel(reason),
             IdentityError::InvalidEntity(reason) => Self::InvalidEntity(reason),
             IdentityError::CorruptEntry(reason) => Self::CorruptEntry(reason),
         }
@@ -183,7 +188,7 @@ mod tests {
 
     use dialog_capability::access::AuthorizeError;
     use dialog_effects::archive::ArchiveError;
-    use dialog_search_tree::helpers::test_catalog;
+    use dialog_search_tree::helpers::test_subject;
     use dialog_search_tree::nodes;
 
     use super::*;
@@ -220,7 +225,7 @@ mod tests {
         // A refusal the block layer makes while a node is read arrives as
         // the tree's error, and has to come out the same way.
         let read = nodes::Read::<CorpusNode>::new(
-            test_catalog(),
+            test_subject(),
             dialog_common::Blake3Hash::from([0u8; 32]),
         );
         let through_tree = read

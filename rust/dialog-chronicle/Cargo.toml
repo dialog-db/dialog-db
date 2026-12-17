@@ -48,12 +48,14 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage
 anyhow = { workspace = true }
 dialog-common = { workspace = true, features = ["helpers"] }
 dialog-peer = { workspace = true, features = ["helpers"] }
+dialog-query = { workspace = true }
 dialog-repository = { workspace = true }
 futures-util = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros"] }
 
 [lints.rust]
+unsafe_code = "deny"
 # This cfg is used by the dialog_common::test proc macro for wasm inner tests
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(dialog_test_wasm_integration)", "cfg(feature, values(\"web-integration-tests\", \"integration-tests\", \"helpers\"))"] }
 

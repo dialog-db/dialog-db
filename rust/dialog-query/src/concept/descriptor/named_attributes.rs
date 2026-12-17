@@ -1,13 +1,17 @@
 use crate::Cardinality;
+use crate::Term;
 use crate::attribute::AttributeDescriptor;
-use crate::attribute::The;
+use crate::attribute::{As, CardinalityName, OneOrMany, The};
 use crate::concept::descriptor::ConceptDescriptor;
-use crate::corpus::Type;
+use crate::corpus::{Entity, Type};
 use crate::error::TypeError;
 use crate::memo::Memo;
-use serde::de::Error as _;
-use serde::{Deserialize, Serialize};
+use crate::selective::{Ranking, Selective};
+use crate::type_system::Primitive;
+use serde::de::{Error as _, IgnoredAny};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// `skip_serializing_if` helper: a required field omits the
 /// `optional` key on the wire, so a required entry serializes
@@ -38,14 +42,13 @@ fn is_not_optional(optional: &bool) -> bool {
 /// A required field omits `optional`, so it is byte-identical to the
 /// pre-optionality encoding.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "FieldRead", into = "FieldWire")]
 pub struct ConceptFieldDescriptor {
-    #[serde(flatten)]
     descriptor: AttributeDescriptor,
     /// Whether this field is optional (set-widened) within the
     /// concept: a missing fact yields an `Absent` row instead of
     /// dropping the row. Required fields (the default) omit this on
     /// the wire.
-    #[serde(default, skip_serializing_if = "is_not_optional")]
     optional: bool,
     /// The concept the field's target entity must conform to — a
     /// *concept-typed* field. Only entity-valued attributes can
@@ -57,14 +60,193 @@ pub struct ConceptFieldDescriptor {
     /// Carried as the full target descriptor so rule lowering can
     /// conjoin the target's premises without a registry; identity
     /// hashing uses only the target's `concept:{hash}` URI.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     conforms: Option<Box<ConceptDescriptor>>,
+    /// The pick the field reads one of its relation's claims with, when
+    /// it declares one: `None` reads the newest claim under cardinality
+    /// one and every claim under many. Like optionality, it is how the
+    /// concept reads the attribute, not a property of the attribute.
+    aggregate: Option<Selective>,
     /// The attribute concept of this field (see
     /// [`ConceptDescriptor::of_attribute`]), built on first use. Every
     /// resolution of a concept asks for it, and for its identity, per
     /// field; clones share the memo, so the identity is hashed once.
-    #[serde(skip)]
     attribute: Memo<ConceptDescriptor>,
+}
+
+/// Why a field's `pick` in a spelling this release does not know, such
+/// as the entity an earlier release wrote (`top:`), is not read.
+pub const FIELD_PICK_REFUSED: &str = "a field's `pick` is `last`, `all`, `max`, `min` or \
+     `top`: `last` reads the newest claim of a cardinality-one attribute, `all` every claim \
+     of a cardinality-many one, and `max`, `min` and `top` one claim of a cardinality-many \
+     one, ranking the values `as` lists least first where it lists any: `top` reads the \
+     first listed, as `min` does";
+
+/// A field's `pick` as its wire form spells it.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum PickName {
+    Last,
+    All,
+    Max,
+    Min,
+    /// Deprecated, and gone in the next version: `min` over the same
+    /// list reads the same claim. Still read, and written back as read.
+    Top,
+}
+
+impl<'de> Deserialize<'de> for PickName {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Spelled {
+            Name(String),
+            Other(IgnoredAny),
+        }
+        match Spelled::deserialize(deserializer)? {
+            Spelled::Name(name) => match name.as_str() {
+                "last" => Ok(PickName::Last),
+                "all" => Ok(PickName::All),
+                "max" => Ok(PickName::Max),
+                "min" => Ok(PickName::Min),
+                "top" => Ok(PickName::Top),
+                _ => Err(D::Error::custom(FIELD_PICK_REFUSED)),
+            },
+            Spelled::Other(_) => Err(D::Error::custom(FIELD_PICK_REFUSED)),
+        }
+    }
+}
+
+impl PickName {
+    /// The cardinality a pick stands for where none is written: `last`
+    /// reads a cell that keeps its newest claim, every other pick one
+    /// that keeps them all.
+    fn cardinality(pick: Option<PickName>) -> Cardinality {
+        match pick {
+            None | Some(PickName::Last) => Cardinality::One,
+            Some(_) => Cardinality::Many,
+        }
+    }
+}
+
+/// The wire form of a [`ConceptFieldDescriptor`]: the attribute's own
+/// keys, flattened, beside `optional`, `conforms` and `pick`.
+///
+/// `pick` is `last`, `all`, `max`, `min` or `top`, and `cardinality` is
+/// derived from it unless it is written: `last` reads cardinality one
+/// and the others many. Written beside a pick, `cardinality` has to be
+/// one the pick can read: `many` beside `last` keeps every claim and
+/// reads the newest, and `one` beside any other pick is refused. On the
+/// way out a cardinality its pick implies is not written.
+#[derive(Serialize)]
+struct FieldWire {
+    #[serde(flatten)]
+    descriptor: AttributeDescriptor,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cardinality: Option<CardinalityName>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pick: Option<PickName>,
+    #[serde(skip_serializing_if = "is_not_optional")]
+    optional: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conforms: Option<Box<ConceptDescriptor>>,
+}
+
+/// A [`FieldWire`] as it is read: the attribute's keys beside the
+/// field's, in one map. They are read as one struct, not as an
+/// attribute flattened into the field, so a key neither knows is skipped
+/// where the decoder sees it, and a body in a format this release writes
+/// is refused for it. The attribute's own `cardinality` and `pick` are
+/// the field's.
+#[derive(Deserialize)]
+struct FieldRead {
+    the: OneOrMany<The>,
+    #[serde(default)]
+    description: String,
+    #[serde(rename = "as", default)]
+    content: Option<As>,
+    #[serde(default)]
+    select: Option<IgnoredAny>,
+    #[serde(rename = "in", default)]
+    layer: Option<Term<Entity>>,
+    #[serde(default)]
+    cardinality: Option<CardinalityName>,
+    #[serde(default)]
+    pick: Option<PickName>,
+    #[serde(default)]
+    optional: bool,
+    #[serde(default)]
+    conforms: Option<Box<ConceptDescriptor>>,
+}
+
+impl TryFrom<FieldRead> for ConceptFieldDescriptor {
+    type Error = String;
+
+    fn try_from(read: FieldRead) -> Result<Self, Self::Error> {
+        let wire = FieldWire {
+            descriptor: AttributeDescriptor::of_field(
+                read.the,
+                read.description,
+                read.content,
+                read.select,
+                read.layer,
+            )?,
+            cardinality: read.cardinality,
+            pick: read.pick,
+            optional: read.optional,
+            conforms: read.conforms,
+        };
+        let cardinality = wire
+            .cardinality
+            .map(Cardinality::from)
+            .unwrap_or_else(|| PickName::cardinality(wire.pick));
+        let aggregate = match wire.pick {
+            None => None,
+            Some(PickName::All) if cardinality == Cardinality::One => {
+                return Err(format!(
+                    "{} cannot be read with `pick: all` under `cardinality: one`: \
+                     its cell keeps one claim",
+                    wire.descriptor.the()
+                ));
+            }
+            Some(PickName::All) => None,
+            Some(PickName::Last) => Some(Selective::Last),
+            Some(PickName::Max) => Some(Selective::Max),
+            Some(PickName::Min) => Some(Selective::Min),
+            Some(PickName::Top) => Some(Selective::Top),
+        };
+        let field = Self {
+            descriptor: wire.descriptor.with_cardinality(cardinality),
+            optional: wire.optional,
+            conforms: wire.conforms,
+            aggregate: None,
+            attribute: Memo::default(),
+        };
+        match aggregate {
+            Some(pick) => field.picking(pick).map_err(|error| error.to_string()),
+            None => Ok(field),
+        }
+    }
+}
+
+impl From<ConceptFieldDescriptor> for FieldWire {
+    fn from(field: ConceptFieldDescriptor) -> Self {
+        let pick = field.aggregate.map(|pick| match pick {
+            Selective::Last => PickName::Last,
+            Selective::Max => PickName::Max,
+            Selective::Min => PickName::Min,
+            Selective::Top => PickName::Top,
+        });
+        let cardinality = field.descriptor.cardinality();
+        FieldWire {
+            cardinality: (cardinality != PickName::cardinality(pick)).then(|| cardinality.into()),
+            // The attribute writes its own cardinality when it is many,
+            // and the field has just said what there is to say of it.
+            descriptor: field.descriptor.with_cardinality(Cardinality::One),
+            pick,
+            optional: field.optional,
+            conforms: field.conforms,
+        }
+    }
 }
 
 impl ConceptFieldDescriptor {
@@ -78,6 +260,19 @@ impl ConceptFieldDescriptor {
                 .conforms
                 .as_ref()
                 .map(|target| Box::new(target.without_descriptions())),
+            aggregate: self.aggregate,
+            attribute: Memo::default(),
+        }
+    }
+
+    /// This field reading and writing in `layer`: what the canonical
+    /// spelling of a rule gives a field whose variable layer it renames.
+    pub(crate) fn in_layer(&self, layer: Term<Entity>) -> Self {
+        Self {
+            descriptor: self.descriptor.clone().in_layer(layer),
+            optional: self.optional,
+            conforms: self.conforms.clone(),
+            aggregate: self.aggregate,
             attribute: Memo::default(),
         }
     }
@@ -88,6 +283,7 @@ impl ConceptFieldDescriptor {
             descriptor,
             optional: false,
             conforms: None,
+            aggregate: None,
             attribute: Memo::default(),
         }
     }
@@ -99,6 +295,7 @@ impl ConceptFieldDescriptor {
             descriptor,
             optional: true,
             conforms: None,
+            aggregate: None,
             attribute: Memo::default(),
         }
     }
@@ -129,8 +326,78 @@ impl ConceptFieldDescriptor {
             descriptor,
             optional: false,
             conforms: Some(Box::new(target)),
+            aggregate: None,
             attribute: Memo::default(),
         })
+    }
+
+    /// This field reading its claim with `pick`. A ranking pick (`max`,
+    /// `min`, `top`) reads a cardinality-many attribute, whose cell
+    /// keeps every claim to rank; `top` ranks by the values the
+    /// attribute lists, reading the first; `max` and `min` rank by that
+    /// listing, least first, where there is one, and need a comparable
+    /// type where there is none; and a keyed collection, whose entries
+    /// are each their own claim, picks nothing. `last` over a
+    /// cardinality-one attribute is what the field reads anyway, so it
+    /// declares nothing.
+    pub fn picking(mut self, pick: Selective) -> Result<Self, TypeError> {
+        self.aggregate = Some(pick);
+        self.check_aggregate()?;
+        if pick == Selective::Last && self.cardinality() == Cardinality::One {
+            self.aggregate = None;
+        }
+        Ok(self)
+    }
+
+    /// The pick the field reads its claim with, if it declares one.
+    pub fn pick(&self) -> Option<Selective> {
+        self.aggregate
+    }
+
+    /// The aggregator and listed values a read of this field chooses its
+    /// claim by, when it declares an aggregator.
+    pub fn ranking(&self) -> Option<Ranking> {
+        self.aggregate
+            .map(|aggregate| Ranking::new(aggregate, self.descriptor.among().to_vec()))
+    }
+
+    /// Refuse an aggregator the field's attribute cannot be read under.
+    pub(crate) fn check_aggregate(&self) -> Result<(), TypeError> {
+        let Some(aggregate) = self.aggregate else {
+            return Ok(());
+        };
+        let refuse = |reason: &str| {
+            Err(TypeError::SelectiveAggregate {
+                the: self.the().to_string(),
+                aggregate,
+                reason: reason.to_string(),
+            })
+        };
+        if self.the().attribute().is_none() {
+            return refuse("a keyed collection's entries are each a claim of their own");
+        }
+        if aggregate != Selective::Last && self.cardinality() != Cardinality::Many {
+            return refuse(
+                "a ranked field reads a cardinality-many attribute: under one a write \
+                 succeeds the newest claim, so the cell keeps no other claim to rank",
+            );
+        }
+        if aggregate == Selective::Top && self.descriptor.among().is_empty() {
+            return refuse(
+                "`top` ranks by the values the attribute's `as` lists, and it lists none",
+            );
+        }
+        if aggregate.compares(self.descriptor.among())
+            && self
+                .content_type()
+                .is_some_and(|kind| !Primitive::COMPARABLE.contains(kind))
+        {
+            return refuse(
+                "`max` and `min` compare values where the attribute lists none, and its type \
+                 has no order",
+            );
+        }
+        Ok(())
     }
 
     /// The underlying attribute descriptor.
@@ -214,9 +481,14 @@ impl From<AttributeDescriptor> for ConceptFieldDescriptor {
 /// attribute would constrain nothing and match every entity.
 ///
 /// Serializes as a JSON map: `{ "field-name": { "the": "domain/name", ... } }`.
+///
+/// The map is shared: nothing changes it once it is built, and a query
+/// clones its concept's descriptor several times per evaluation (into
+/// its plan, its rule lookup, its renamed premises), so a clone is a
+/// count rather than a copy of every field name and attribute.
 #[repr(transparent)]
 #[derive(Debug, Clone, PartialEq)]
-pub struct NamedAttributes(BTreeMap<String, ConceptFieldDescriptor>);
+pub struct NamedAttributes(Arc<BTreeMap<String, ConceptFieldDescriptor>>);
 
 impl NamedAttributes {
     /// Returns an iterator over all fields as (name, field) pairs,
@@ -241,12 +513,7 @@ impl NamedAttributes {
             return Err(TypeError::EmptyConcept);
         }
         for field in map.values() {
-            if let Some(reason) = field.descriptor().pick_error() {
-                return Err(TypeError::UnfitPick {
-                    the: field.the().to_string(),
-                    reason,
-                });
-            }
+            field.check_aggregate()?;
             if field.is_optional() && field.the().attribute().is_none() {
                 return Err(TypeError::OptionalCollection {
                     domain: field.domain().to_string(),
@@ -267,7 +534,7 @@ impl NamedAttributes {
                 }
             }
         }
-        Ok(NamedAttributes(map))
+        Ok(NamedAttributes(Arc::new(map)))
     }
 }
 

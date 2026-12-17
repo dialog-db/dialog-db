@@ -1,7 +1,7 @@
 use crate::attribute::Relation;
 use crate::attribute::query::AttributeQuery;
 use crate::attribute::statement::AttributeStatement;
-use crate::corpus::{Cause, Entity, Value};
+use crate::corpus::{Entity, Value};
 use crate::negation::Negation;
 use crate::query::Output;
 use crate::schema::Cardinality;
@@ -9,7 +9,7 @@ use crate::statement::Statement;
 use crate::term::Term;
 use crate::types::{Scalar, Typed};
 use crate::{Claim, Premise, Proposition};
-use dialog_corpus::{Pick, Update};
+use dialog_corpus::Update;
 use std::ops::Not;
 
 /// Converts a value into a [`Term`], resolving the type unambiguously
@@ -61,9 +61,7 @@ impl<T, Of> DynamicAttributeExpressionBuilder<T, Of> {
             the: self.the,
             of: self.of,
             is: value,
-            cause: None,
             cardinality: None,
-            pick: None,
         }
     }
 }
@@ -86,26 +84,16 @@ pub struct DynamicAttributeExpression<T, Of, Is> {
     pub of: Of,
     /// The value, concrete or a [`Term`] variable.
     pub is: Is,
-    /// Provenance/cause for this expression.
-    pub cause: Option<Cause>,
-    /// Optional cardinality override. When `Some(Cardinality::One)` and
-    /// no pick is spelled, `assert` writes under `last`.
+    /// The attribute's cardinality: a query reads under it, and
+    /// `assert` writes under it, succeeding the newest claim under
+    /// `Some(Cardinality::One)` and adding one otherwise.
     pub cardinality: Option<Cardinality>,
-    /// The pick `assert` writes under: the one the attribute is read
-    /// under. `None` writes by the cardinality alone.
-    pub pick: Option<Pick>,
 }
 
 impl<T, Of, Is> DynamicAttributeExpression<T, Of, Is> {
     /// Set the cardinality for this expression.
     pub fn cardinality(mut self, cardinality: Cardinality) -> Self {
         self.cardinality = Some(cardinality);
-        self
-    }
-
-    /// Set the caus for this expression
-    pub fn cause(mut self, cause: Cause) -> Self {
-        self.cause = Some(cause);
         self
     }
 }
@@ -124,10 +112,7 @@ where
             expression.the.into(),
             expression.of.into(),
             value.into(),
-            match expression.cause {
-                Some(c) => Term::Constant(Value::from(c)),
-                None => Term::blank(),
-            },
+            Term::blank(),
             expression.cardinality,
         )
     }
@@ -155,19 +140,8 @@ impl<Is: Scalar> Statement for DynamicAttributeExpression<Relation, Entity, Is> 
     fn assert(self, update: &mut impl Update) {
         let the = self.the;
         let value: Value = self.is.into();
-        match (self.pick, self.cardinality) {
-            (Some(policy), _) => {
-                update.associate(the.into(), self.of, value, policy);
-            }
-            // A cardinality-one write with no pick spelled is a
-            // `last` write.
-            (None, Some(Cardinality::One)) => {
-                update.associate(the.into(), self.of, value, Pick::Last);
-            }
-            (None, _) => {
-                update.associate(the.into(), self.of, value, dialog_corpus::Pick::All);
-            }
-        }
+        let cardinality = self.cardinality.unwrap_or(Cardinality::Many);
+        update.associate(the.into(), self.of, value, cardinality);
     }
 
     fn retract(self, update: &mut impl Update) {
@@ -220,9 +194,7 @@ impl<Is: Scalar> From<DynamicAttributeExpression<Relation, Entity, Is>> for Attr
             the: expression.the,
             of: expression.of,
             is: expression.is.into(),
-            cause: expression.cause,
             cardinality: expression.cardinality,
-            pick: expression.pick,
         }
     }
 }

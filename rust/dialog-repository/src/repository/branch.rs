@@ -90,7 +90,7 @@ pub use replicate::*;
 mod reset;
 pub use reset::*;
 
-mod upgrade;
+pub(crate) mod upgrade;
 pub use upgrade::*;
 
 mod select;
@@ -124,12 +124,60 @@ pub use upstream::*;
 mod integration_tests;
 
 #[cfg(test)]
+mod dictionary_election_tests;
+#[cfg(test)]
+mod entity_column_tests;
+#[cfg(test)]
+mod head_type_tests;
+#[cfg(test)]
 mod isolation_tests;
+#[cfg(test)]
+mod keyed_probe_tests;
+#[cfg(test)]
+mod keys_tests;
+#[cfg(test)]
+mod log_tests;
+#[cfg(test)]
+mod optional_field_tests;
+#[cfg(test)]
+mod paging_tests;
+#[cfg(test)]
+mod pattern_rule_tests;
+#[cfg(test)]
+mod premise_maintenance_tests;
 #[cfg(all(
     test,
     any(feature = "integration-tests", feature = "web-integration-tests")
 ))]
 mod read_amplification;
+#[cfg(test)]
+mod report_tests;
+#[cfg(test)]
+mod rule_cause_layer_tests;
+#[cfg(test)]
+mod rule_field_identity_tests;
+#[cfg(test)]
+mod rule_layer_tests;
+#[cfg(test)]
+mod segment_tests;
+#[cfg(test)]
+mod session_retraction_tests;
+#[cfg(test)]
+mod storable_rule_tests;
+#[cfg(test)]
+mod stratum_succession_tests;
+#[cfg(test)]
+mod stray_entry_tests;
+#[cfg(test)]
+mod subscribe_rule_tests;
+#[cfg(test)]
+mod supplied_tests;
+#[cfg(test)]
+mod typed_read_tests;
+#[cfg(test)]
+mod undecodable_tests;
+#[cfg(test)]
+mod unparsed_key_tests;
 
 /// Type alias for the search tree index.
 pub type Index = dialog_corpus::Index;

@@ -328,6 +328,14 @@ impl Storage<VolatileSpace> {
     pub fn volatile_archive(&self, did: &Did) -> Option<Volatile> {
         self.loader.space(did).map(|space| space.archive)
     }
+
+    /// The blob provider of the space `did`, if it is mounted here: the
+    /// blobs only (see [`Volatile::retain_blobs`]). No credential is
+    /// handed over.
+    #[cfg(any(test, feature = "helpers"))]
+    pub fn volatile_blob(&self, did: &Did) -> Option<Volatile> {
+        self.loader.space(did).map(|space| space.blob)
+    }
 }
 
 #[cfg(test)]

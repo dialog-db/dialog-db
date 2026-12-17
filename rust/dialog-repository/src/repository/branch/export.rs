@@ -52,13 +52,12 @@ impl<E: Exporter> Export<'_, E> {
         let mut exporter = self.exporter;
 
         let archive = ArchiveScope::new(branch.subject());
-        let catalog = archive.index();
         let store = erased(env);
 
         let tree = match branch.revision() {
-            Some(revision) => Index::at(catalog, NodeHash::from(*revision.tree.hash())),
+            Some(revision) => Index::at(branch.subject(), NodeHash::from(*revision.tree.hash())),
             // No revision, no tree: the export streams nothing.
-            None => Index::empty_in(catalog),
+            None => Index::empty_in(branch.subject()),
         };
 
         let range = <EntityKey<Key> as KeyViewConstruct>::min().into_key()
@@ -73,8 +72,21 @@ impl<E: Exporter> Export<'_, E> {
 
         while let Some(entry) = stream.try_next().await? {
             if let State::Added(datum) = &entry.value {
-                let spilled = fetch_spilled(&raw_store, &archive, &entry.key).await?;
-                let fact = Fact::from_key_datum_with_value(&entry.key, datum, spilled)?;
+                let fact = fetch_spilled(&raw_store, &archive, &entry.key)
+                    .await
+                    .and_then(|spilled| {
+                        Fact::from_key_datum_with_value(&entry.key, datum, spilled)
+                    });
+                let fact = match fact {
+                    Ok(fact) => fact,
+                    // A claim this replica cannot read yet, its value or its
+                    // key, is not exported.
+                    Err(dialog_corpus::DialogCorpusError::CorruptEntry(reason)) => {
+                        dialog_corpus::pass_over(Some(entry.key.as_ref()), reason);
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
                 exporter.write(&fact).await?;
             }
         }

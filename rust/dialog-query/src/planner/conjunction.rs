@@ -1,10 +1,13 @@
 use super::Plan;
+use crate::attribute::The;
 use crate::attribute::query::DynamicAttributeQuery;
+use crate::attribute::query::all::pushes_interval;
 use crate::concept::query::ConceptQuery;
 use crate::merge_join::left_merge_join;
 use crate::optional::OptionalAttributeQuery;
 use crate::query::Application;
 use crate::selection::{Match, Selection};
+use crate::type_system::Type as Kind;
 use crate::types::Any;
 use crate::{Environment, EvaluationError, SortOrder, Term, multi_merge_join};
 use core::pin::Pin;
@@ -56,6 +59,55 @@ pub struct Conjunction {
 }
 
 impl Conjunction {
+    /// This plan with the kind of each named value narrowed on its scans:
+    /// `bounds` names a scan's value variable and the kind a caller proved
+    /// of it. A range reaches the scan through the kind, as in an attribute
+    /// premise. A scan whose kinds have no meet keeps its own, and the
+    /// comparison above still filters its rows.
+    ///
+    /// A bound can also name the attribute variable of a collection's scan,
+    /// with the kind that holds the range of its keys as a range of the
+    /// attribute (see `ConceptQuery::bounds`).
+    pub fn bounded(&self, bounds: &[(String, Kind)]) -> Self {
+        let mut bounded = self.clone();
+        for step in &mut bounded.steps {
+            let Plan::Scan(_, query) = step else {
+                continue;
+            };
+            // A bound that names a scan's attribute variable is the range of
+            // the keys of a collection, restated over the attribute. It
+            // reaches the scan through the kind of the attribute slot.
+            if let Some(name) = query.the().name()
+                && let Some((_, caller)) = bounds.iter().find(|(field, _)| field == name)
+            {
+                let narrowed = match query.the().kind() {
+                    Some(own) => own.intersect(caller),
+                    None => Some(caller.clone()),
+                };
+                if let Some(kind) = narrowed {
+                    **query = (**query).clone().with_subject_kinds(Some(kind), None);
+                }
+                continue;
+            }
+            let Some(name) = query.is().name() else {
+                continue;
+            };
+            let Some((_, caller)) = bounds.iter().find(|(field, _)| field == name) else {
+                continue;
+            };
+            let narrowed = match query.is().kind() {
+                Some(own) => own.intersect(caller),
+                None => Some(caller.clone()),
+            };
+            if let Some(kind) = narrowed
+                && pushes_interval(&Term::<Any>::typed_var(name.to_string(), kind.clone()))
+            {
+                **query = (**query).clone().with_type(kind).ranged();
+            }
+        }
+        bounded
+    }
+
     /// Evaluate this conjunction by executing all steps in order.
     /// Each step feeds its output as input to the next, building up bindings.
     ///
@@ -236,6 +288,21 @@ impl Conjunction {
             })
         });
         if !optional.is_empty() && pinned {
+            return false;
+        }
+
+        // A concept read has no range to estimate before it runs: a rule
+        // may derive its rows. One whose value the row pins is read by
+        // that value and admits the entities that hold it, where a merge
+        // would read every other input up to them in entity order. So the
+        // fold drives from it and looks the others up by entity, as a
+        // pinned scan does. Without an estimate this is decided by the
+        // pin alone, as an optional field's is above.
+        let relation_pinned = self.steps.iter().any(|step| match step {
+            Plan::Concept(_, query) => MergeInput::relation_pinned(query, base),
+            _ => false,
+        });
+        if relation_pinned {
             return false;
         }
 
@@ -550,6 +617,18 @@ impl MergeInput {
             .map(str::to_string)
     }
 
+    /// Whether `row` pins what an attribute concept read reads: its value,
+    /// or a collection's key, is a constant or a variable the row binds.
+    fn relation_pinned(query: &ConceptQuery, row: &Match) -> bool {
+        let Some((name, _)) = query.predicate.attribute_field() else {
+            return false;
+        };
+        [name.to_string(), The::key_operand(name)]
+            .iter()
+            .filter_map(|operand| query.terms.get(operand))
+            .any(|term| row.contains(term))
+    }
+
     /// What this input reads given a row's bindings, for a stored scan;
     /// a relation resolves nothing ahead of evaluation.
     fn resolved_selector(&self, row: &Match) -> Option<Selector<Constrained>> {
@@ -681,6 +760,54 @@ mod tests {
             "with the name value pinned the name scan is selective and should fold"
         );
 
+        Ok(())
+    }
+
+    /// Two attribute concept reads over one entity merge when nothing pins
+    /// them, and fold when the row pins the value of one: a concept read
+    /// has no range to estimate, so a pinned one must not count as
+    /// balanced against the other (#966).
+    #[dialog_common::test]
+    async fn it_folds_concept_reads_when_one_is_pinned() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let env = TestEnv::new(&branch, &operator, RuleRegistry::new());
+
+        let read = |the: &str, field: &str| -> anyhow::Result<Premise> {
+            let predicate: ConceptDescriptor = serde_json::from_value(serde_json::json!({
+                "with": { field: { "the": the } }
+            }))?;
+            let mut terms = Parameters::new();
+            terms.insert("this".into(), Term::var("this"));
+            terms.insert(field.into(), Term::var(field));
+            Ok(Premise::Assert(Proposition::Concept(ConceptQuery {
+                terms,
+                predicate,
+            })))
+        };
+        let plan = Planner::from(vec![
+            read("stock/title", "title")?,
+            read("stock/price", "price")?,
+        ])
+        .plan(&Environment::new())?;
+        assert!(
+            plan.steps
+                .iter()
+                .all(|step| matches!(step, Plan::Concept(..)))
+        );
+        assert_eq!(plan.merge_variable().as_deref(), Some("this"));
+
+        assert!(
+            plan.scans_balanced_for(&Match::new(), &env).await,
+            "nothing pinned: the reads merge on the entity"
+        );
+        let mut pinned = Match::new();
+        pinned.bind(&Term::<Any>::var("title"), Value::String("Milk".into()))?;
+        assert!(
+            !plan.scans_balanced_for(&pinned, &env).await,
+            "the title pinned: the fold drives from it"
+        );
         Ok(())
     }
 
@@ -1137,7 +1264,7 @@ mod tests {
     /// scheme instantiates per row), and a row whose inputs cannot
     /// share a single type is a non-match — no promotion, no error.
     #[dialog_common::test]
-    async fn it_sums_signed_integers_and_filters_mixed_rows() -> anyhow::Result<()> {
+    async fn it_sums_signed_integers_and_mixed_rows_as_floats() -> anyhow::Result<()> {
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
@@ -1149,8 +1276,7 @@ mod tests {
             .assert(the!("game/score").of(alice.clone()).is(-5i64))
             .assert(the!("game/bonus").of(alice.clone()).is(-3i64))
             .assert(the!("game/score").of(bob.clone()).is(2i64))
-            // Bob's bonus is a float: his row cannot instantiate the
-            // scheme to one type.
+            // Bob's bonus is a float: his row computes as floats.
             .assert(the!("game/bonus").of(bob.clone()).is(0.5f64))
             .commit()
             .publish()
@@ -1191,11 +1317,24 @@ mod tests {
 
         assert_eq!(
             results.len(),
-            1,
-            "Alice computes within one type; Bob's mixed row is a non-match"
+            2,
+            "Alice computes within one type; Bob's mixed row as floats"
         );
+        let total = |player: &Entity| -> anyhow::Result<Value> {
+            let row = results
+                .iter()
+                .find(|row| {
+                    row.lookup(&Term::var("player"))
+                        .ok()
+                        .and_then(|binding| binding.content().ok())
+                        == Some(Value::Entity(player.clone()))
+                })
+                .ok_or_else(|| anyhow::anyhow!("no row for {player:?}"))?;
+            Ok(row.lookup(&Term::var("total"))?.content()?)
+        };
+        assert_eq!(total(&bob)?, Value::Float(2.5), "2 + 0.5 as floats");
         assert_eq!(
-            results[0].lookup(&Term::var("total"))?.content()?,
+            total(&alice)?,
             Value::SignedInt(-8),
             "signed arithmetic, previously inexpressible, just works"
         );

@@ -16,9 +16,9 @@ use std::cmp::Ordering;
 
 use crate::{NUMBER_BAND, encode_key_value_owned};
 use crate::{
-    NameShape, Selector, Value, ValueDataType, decode_bytes_cow, decode_value,
+    NameShape, Selector, Value, ValueDataType, decode_bytes_cow, decode_value, escape_bytes,
     key::value_payload,
-    key::varkey::{KeyRef, ValuePayload, ValueRef},
+    key::varkey::{KeyRef, ValuePayload, ValueRef, parse_key_layout},
     model::selector::{Constrained, ValueBound},
 };
 use dialog_search_tree::Manifest;
@@ -64,6 +64,23 @@ fn truncated_order(stored: &[u8], probe: &[u8]) -> TruncatedOrder {
         // The stored bytes are a proper prefix of the probe.
         Ordering::Equal => TruncatedOrder::Undecided,
     }
+}
+
+/// Whether the key bytes of an index entry can match `selector`, as a scan of
+/// a tree checks each entry that its range holds. A range of the value index spans
+/// every attribute, since the value leads its key, so a store that reads such a range
+/// must check each entry too. An entry whose answer needs its whole value counts as a
+/// match, and so does a key that does not parse: the caller keeps the fact, and a
+/// comparison above it decides.
+pub fn selector_admits_key(
+    selector: &Selector<Constrained>,
+    key: &[u8],
+    manifest: &Manifest,
+) -> bool {
+    let Some(layout) = parse_key_layout(key) else {
+        return true;
+    };
+    match_selector_and_key_ref(selector, &layout.view(key), manifest) != SelectorMatch::Excluded
 }
 
 /// Checks whether an already-parsed [`KeyRef`] matches a selector's
@@ -132,6 +149,21 @@ pub fn match_selector_and_key_ref(
         }
     }
 
+    // Attribute bounds compare the key's raw attribute bytes, which is the
+    // order every index keys them in. The key range sets its edge at the
+    // bound itself, so this is what drops the attribute at an exclusive
+    // bound, and what filters a range where the attribute does not lead.
+    for (bound, lower) in [
+        (selector.attribute_lower(), true),
+        (selector.attribute_upper(), false),
+    ] {
+        if let Some(bound) = bound
+            && !bound.admits(key.attribute.as_ref(), lower)
+        {
+            return SelectorMatch::Excluded;
+        }
+    }
+
     if let Some(name) = selector.attribute_name() {
         let segment = key.attribute.as_ref();
         let name_half = match segment.iter().position(|&byte| byte == b'/') {
@@ -172,16 +204,21 @@ pub fn match_selector_and_key_ref(
 
     if let Some(prefix) = selector.value_prefix() {
         // A prefix predicate is a STRING predicate. An inline string decides
-        // directly against its order-preserving payload (raw UTF-8 for a
-        // NUL-free prefix); a spilled string decides from its in-key prefix
-        // unless the probe extends past it.
+        // directly against its order-preserving payload, which begins with
+        // the prefix's encoding exactly when the string begins with the
+        // prefix: the payload escapes each zero byte as `00 FF` and ends in
+        // a `00` terminator, so the raw bytes of a prefix holding a zero
+        // would match the string it extends (`A\0` against `A`'s `A 00`)
+        // and miss the strings that continue it. A spilled string decides
+        // from its in-key prefix unless the probe extends past it.
         if key.value_type != ValueDataType::String {
             return SelectorMatch::Excluded;
         }
         let bytes = prefix.as_bytes();
         match &key.value {
             ValueRef::Inline(payload) => {
-                if bytes.len() > payload.len() || &payload[..bytes.len()] != bytes {
+                let probe = escape_bytes(bytes);
+                if !payload.starts_with(&probe) {
                     return SelectorMatch::Excluded;
                 }
             }

@@ -12,18 +12,19 @@ Stores and replicates information as an immutable, append-only history of claims
 
 #### Claims
 
-A statement is a set of `{the, of, is}` associations. A concept conclusion is a statement that decomposes into the attribute statements it is comprised of, each corresponding to a single association. When statements are asserted, new associations are stored as claims with an added `cause` logical timestamp. When retracted, matching claims are evicted.
+A statement is a set of `{the, of, is}` associations. A concept conclusion is a statement that decomposes into the attribute statements it is comprised of, each corresponding to a single association. When statements are asserted, new associations are stored as claims, each stamped with the version of the revision that wrote it. When retracted, matching claims are evicted.
 
-A claim takes the form `{the, of, is, cause}`, corresponding to natural language: _the_ **role** _of_ **alice** _is_ **"cryptographer"**.
+A claim takes the form `{the, of, is}`, corresponding to natural language: _the_ **role** _of_ **alice** _is_ **"cryptographer"**.
 
 ```
-{ the: "employee/role", of: alice, is: "cryptographer", cause }
+{ the: "employee/role", of: alice, is: "cryptographer" }
 ```
 
 - **Entity** (`of`) - the subject of the claim
 - **Relation** (`the`) - categorizes the claim by the kind of association being established, in `domain/name` format (e.g. `employee/role`)
 - **Value** (`is`) - the value being linked through the relation (string, number, boolean, bytes, entity, etc.)
-- **Cause** - provenance describing who produced the claim and when, establishing causal order
+
+Who produced a claim, when, and which claims it succeeds is kept beside it, in the version it was written at and in the history of its cell (`dialog_corpus::history`), not in the claim.
 
 Claims are immutable and content-addressed. An entity's state is the set of all claims about it.
 
@@ -85,7 +86,7 @@ Provides modeling primitives for describing a domain: attributes, concepts, rule
 
 #### Attributes
 
-An attribute is a relation qualified by a value type and a pick. It extends the `domain/name` identifier with what kind of values the relation is read as and which of an entity's claims a read returns. A Rust-declared attribute is read under `last` unless it says `#[pick(..)]`.
+An attribute is a relation, a value type and a cardinality. It extends the `domain/name` identifier with what kind of values the relation is read as and how many claims an entity has for it. A Rust-declared attribute has cardinality one unless it says `#[cardinality(many)]`.
 
 An attribute is defined as a newtype wrapping a value type. The **domain** is derived from the enclosing module name (underscores become hyphens), and the **name** from the struct name (converted to kebab-case):
 
@@ -117,18 +118,18 @@ mod model {
 }
 ```
 
-By default an attribute is read under the `last` pick: an entity has one value for it, the newest. Use `#[pick(all)]` when an entity can have multiple values (`#[pick(max)]` and `#[pick(min)]` read the greatest and least):
+By default an attribute has cardinality one: an entity has one value for it, the newest. Use `#[cardinality(many)]` when an entity can have multiple values:
 
 ```rs
 mod employee {
     /// Skills associated with the employee
     #[derive(Attribute, Clone)]
-    #[pick(all)]
+    #[cardinality(many)]
     pub struct Skill(pub String);  // -> "employee/skill" (many)
 }
 ```
 
-> Note: the pick governs writes too. Under any pick but `all`, asserting a new value succeeds the claim a read under that pick returns; under `all`, claims accumulate.
+> Note: the cardinality governs writes too. Under one, asserting a new value succeeds the newest claim, the one a read returns; under many, claims accumulate. A ranked read (the greatest, the least, the first of a list) is a concept field over a cardinality-many attribute that picks `max`, `min` or `top`.
 
 `Attribute::of(...).is(...)` constructs a statement that can be asserted or retracted:
 

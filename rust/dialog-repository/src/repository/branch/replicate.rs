@@ -538,9 +538,8 @@ mod tests {
                     the: "user/name".parse()?,
                     of: format!("user:{name}").parse()?,
                     is: Value::String(name.into()),
-                    cause: None,
                 },
-                dialog_corpus::Pick::All,
+                dialog_corpus::Cardinality::Many,
             )]))
             .perform(env)
             .await?;

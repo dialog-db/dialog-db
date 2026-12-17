@@ -14,22 +14,17 @@ use super::adornment::Adornment;
 use super::fixpoint::Continuation;
 use super::plan_cache::PlanCache;
 use crate::DeductiveRule;
-use crate::attribute::query::AttributeQuery;
-use crate::attribute::{AttributeDescriptor, The};
-use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
-use crate::corpus::{CorpusRelation, Entity};
+use crate::attribute::The;
+use crate::concept::descriptor::ConceptDescriptor;
+use crate::corpus::CorpusRelation;
 use crate::environment::Environment;
 use crate::parameters::Parameters;
 use crate::planner::Header;
 use crate::planner::{Conjunction, Disjunction, Plan};
-use crate::premise::Premise;
 use crate::recall::Recall;
-use crate::rule::compile_internal;
 use crate::rule::deductive::Origin;
 use crate::selection::{Match, Standing};
 use crate::session::{ProgramAnalysis, Quarantine};
-use crate::term::Term;
-use crate::types::Any;
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
@@ -196,69 +191,6 @@ impl ConceptRules {
         self.continuation.as_ref()
     }
 
-    /// Install a deductive rule, deduplicating by identity
-    /// ([`DeductiveRule::same`]). Clears the plan cache when a genuinely
-    /// new rule is added.
-    /// The stored scans of the relations a ranked chain reads after
-    /// its first, each a rule concluding this bundle's concept: the
-    /// implicit rule scans the first relation, these the rest, and the
-    /// election ranks their candidates by relation.
-    pub fn chain_scans(field: &ConceptFieldDescriptor) -> Vec<DeductiveRule> {
-        let mut rules = Vec::new();
-        for relation in field.descriptor().relations().skip(1) {
-            let premise: Premise = AttributeQuery::new(
-                relation.term(ConceptDescriptor::VALUE),
-                Term::<Entity>::var("this"),
-                Term::<Any>::var(ConceptDescriptor::VALUE),
-                Term::blank(),
-                Some(field.descriptor().scan_cardinality()),
-            )
-            .into();
-            // The scan concludes the relation it reads, under no pick, as
-            // a head does: the rank of its rows is read off that.
-            let conclusion = ConceptDescriptor::of_attribute(&ConceptFieldDescriptor::required(
-                AttributeDescriptor::over(
-                    relation.clone(),
-                    "",
-                    field.cardinality(),
-                    field.descriptor().content_type(),
-                ),
-            ));
-            if let Ok(rule) = compile_internal::<DeductiveRule>(conclusion, vec![premise]) {
-                rules.push(rule);
-            }
-        }
-        rules
-    }
-
-    /// Where the rows of each conjunction of [`plan`](Self::plan) stand
-    /// among `field`'s relations, in the plan's order: the implicit
-    /// scan reads the first relation, and each installed rule the
-    /// relation it concludes. A rule concluding no listed relation
-    /// ranks first, which is where a single-relation field puts
-    /// everything.
-    pub fn ranks(&self, field: &ConceptFieldDescriptor) -> Vec<usize> {
-        let relations: Vec<&The> = field.descriptor().relations().collect();
-        let rank_of = |rule: &DeductiveRule| {
-            rule.conclusion()
-                .attribute_field()
-                .and_then(|(_, concluded)| {
-                    relations
-                        .iter()
-                        .position(|relation| *relation == concluded.descriptor().the())
-                })
-                .unwrap_or(0)
-        };
-        iter::once(0)
-            .chain(
-                self.installed
-                    .iter()
-                    .filter(|rule| rule.reduce().is_empty())
-                    .map(rank_of),
-            )
-            .collect()
-    }
-
     /// Install a rule deriving this concept, once: a rule already
     /// installed under the same identity is not installed twice.
     pub fn install(&mut self, rule: DeductiveRule) {
@@ -300,7 +232,7 @@ impl ConceptRules {
             .installed
             .iter()
             .map(|rule| {
-                rule.try_this()
+                rule.compiled_identity()
                     .is_none_or(|this| !quarantined.iter().any(|set_aside| set_aside.rule == this))
             })
             .collect();
@@ -341,9 +273,13 @@ impl ConceptRules {
     /// evaluation computes each reducing rule's folded rows once and
     /// joins caller bindings against them (the fixpoint-table shape),
     /// instead of piping caller bindings into the body.
+    ///
+    /// The selecting rule is one when a field that reads a derived
+    /// relation declares a selective aggregator: it folds the field's
+    /// claims with the aggregator.
     pub fn reducing(&self) -> impl Iterator<Item = &DeductiveRule> {
-        self.installed
-            .iter()
+        iter::once(&self.implicit)
+            .chain(self.installed.iter())
             .filter(|rule| !rule.reduce().is_empty())
     }
 
@@ -372,14 +308,45 @@ impl ConceptRules {
     /// adornment, so a repeated identical call on the *same*
     /// `ConceptRules` skips even the (cheap) re-assembly.
     pub fn plan(&self, terms: &Parameters, matched: &Match) -> Arc<Disjunction> {
-        let operands = self.implicit.conclusion().sorted_operands();
-        let adornment = Adornment::derive(&operands, terms, matched);
+        self.plan_within(terms, matched, None)
+    }
 
+    /// [`plan`](Self::plan), for a call that narrows the fields in `ranged`
+    /// by a range. Which fields those are is part of the key of the plan;
+    /// the bounds of the call are not, and the caller states them on the
+    /// plan with [`Disjunction::bounded`].
+    pub fn plan_ranged(
+        &self,
+        terms: &Parameters,
+        matched: &Match,
+        ranged: &Environment,
+    ) -> Arc<Disjunction> {
+        self.plan_within(terms, matched, Some(ranged))
+    }
+
+    /// [`plan`](Self::plan) with the fields in `ranged` narrowed, or none
+    /// when it is `None`: a call with no range builds no set of them.
+    fn plan_within(
+        &self,
+        terms: &Parameters,
+        matched: &Match,
+        ranged: Option<&Environment>,
+    ) -> Arc<Disjunction> {
+        let operands = self.implicit.conclusion().sorted_operands();
+        let derived = Adornment::derive(&operands, terms, matched);
+        let adornment = match ranged {
+            Some(ranged) => derived.ranged(&operands, ranged),
+            None => derived,
+        };
         if let Some(plan) = self.plans.read().unwrap().get(&adornment) {
             return plan.clone();
         }
 
         let scope = adornment.into_environment(&operands);
+        let plan_implicit = || match ranged {
+            Some(ranged) => self.implicit.plan_ranged(&scope, ranged),
+            None => self.implicit.plan(&scope),
+        };
         // The implicit rule has no content-addressed identity to key the
         // shared cache by, so its plans are kept on its concept's
         // descriptor, which every query shares. Installed rules -- with
@@ -389,13 +356,17 @@ impl ConceptRules {
         // rules never join the disjunction: their folded rows are
         // computed separately (see [`Self::reducing`]).
         let implicit = if self.selecting {
-            self.implicit.plan(&scope)
+            plan_implicit()
         } else {
             self.implicit
                 .conclusion()
-                .implicit_plan(adornment, || self.implicit.plan(&scope))
+                .implicit_plan(adornment, plan_implicit)
         };
-        let plan: Disjunction = iter::once(implicit)
+        // A selecting rule that folds an aggregating field is computed with
+        // the reducing rules, so it does not join the disjunction either.
+        let implicit = self.implicit.reduce().is_empty().then_some(implicit);
+        let plan: Disjunction = implicit
+            .into_iter()
             .chain(
                 self.installed
                     .iter()
@@ -444,6 +415,7 @@ impl ConceptRules {
             cost,
             binds: binds.clone(),
             env: scope.clone(),
+            proved: None,
         };
         let recall = Recall {
             rule: source.memo_key(),

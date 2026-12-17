@@ -21,6 +21,7 @@
 
 use super::induce::{induce, succession_in_own};
 use super::succession;
+use super::withdraw;
 use super::{
     Line, Transaction, TransactionCommit, carry_footprint, touches_rule_facts, touches_rules,
 };
@@ -35,6 +36,7 @@ use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
 use crate::repository::branch::session::{Composite, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
 use crate::repository::source::{Caches, Live, View};
+use crate::rules::error::refuse_invalid_rules;
 use crate::stack::durable::{Durables, Pinned};
 use crate::{
     Branch, Cell, Checkpoint, CommitError, PublishError, QueryLayer, RemoteSite, Revision,
@@ -182,7 +184,6 @@ fn overlay_retractions(changes: &Staged, overlay: &Ephemeral) -> Vec<Fact> {
                 the: the.clone(),
                 of: of.clone(),
                 is: value.clone(),
-                cause: None,
             });
         }
     }
@@ -278,7 +279,6 @@ impl TransactionBatch {
                     the: the.clone(),
                     of: of.clone(),
                     is: is.clone(),
-                    cause: None,
                 }),
                 Change::Retract(_) => None,
             })
@@ -1304,6 +1304,7 @@ where
         transients.merge(recorded.stimulus().into_layer(session_layer()));
         transients.merge(stack.received.clone());
     }
+    refuse_invalid_rules(&changes, &view.rule_cache())?;
     let mut changes = Box::pin(succession::settle(
         composite.clone(),
         shared_metadata(from_ref(&view), &operator),
@@ -1311,6 +1312,17 @@ where
         env,
     ))
     .await?;
+    // A rule the link retracts does not fire in it.
+    let retracted = withdraw::retracted_rules(&changes);
+    if !retracted.is_empty() {
+        Box::pin(withdraw::withdraw_retracted_rules(
+            &view.to_source(),
+            &retracted,
+            &mut changes,
+            env,
+        ))
+        .await?;
+    }
     // The link's own writes into layers are its first tick: the rounds
     // read each layer as that tick leaves it, and they are stimulus of
     // the first round, as the link's writes into the primary are.
@@ -1350,6 +1362,19 @@ where
         if !derived.is_empty() {
             ticks.push(derived);
         }
+    }
+    // A rule body a rule's firing retracted is withdrawn as one the
+    // link retracts itself, and the index facts are settled under every
+    // entity a body is retracted from, once every write is in.
+    let retracted = withdraw::retracted_rules(&changes);
+    if !retracted.is_empty() {
+        Box::pin(withdraw::settle_retracted_rules(
+            &view.to_source(),
+            &retracted,
+            &mut changes,
+            env,
+        ))
+        .await?;
     }
     let durables = match &stack {
         Some(stack) => {
@@ -2056,7 +2081,7 @@ mod tests {
                 the.clone(),
                 of.clone(),
                 Value::String(value.into()),
-                dialog_corpus::Pick::Last,
+                dialog_corpus::Cardinality::One,
             );
             changes
         };

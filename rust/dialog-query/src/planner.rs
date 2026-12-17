@@ -8,8 +8,14 @@ pub use disjunction::*;
 pub(crate) use feasibility::categorize;
 pub use plan::*;
 
+use crate::attribute::query::AttributeQuery;
+use crate::attribute::query::all::pushes_interval;
+use crate::constraint::Constraint;
 use crate::error::{Infeasible, TypeError};
+use crate::pattern;
+use crate::proposition::Proposition;
 use crate::rule::types::TypeEnv;
+use crate::schema::RANGE_SCAN_COST;
 use crate::{Environment, Premise};
 use core::mem;
 use std::sync::Arc;
@@ -28,6 +34,15 @@ pub struct Planner {
     /// Rule-level inferred types, when the caller already ran
     /// analysis. `None` means the planner infers them itself.
     types: Option<Arc<TypeEnv>>,
+    /// Variables a caller narrows by a range the plan does not hold: a
+    /// scan of one of them is costed as a scan of that range, and
+    /// evaluation states the bounds on it. `None` when there are none, so
+    /// a plan with no range builds no set.
+    ranged: Option<Environment>,
+    /// Variables that a comparison with a constant, among these premises,
+    /// filters. Set when the premises are narrowed, and `None` for a rule
+    /// that compares nothing with a constant.
+    proved: Option<Environment>,
 }
 
 impl Planner {
@@ -40,14 +55,30 @@ impl Planner {
         Planner {
             premises,
             types: Some(types),
+            ranged: None,
+            proved: None,
         }
     }
+
+    /// This planner, with `ranged` as the variables a caller narrows by a
+    /// range. See [`ranged`](Self::ranged).
+    pub fn with_ranged(mut self, ranged: Option<Environment>) -> Self {
+        self.ranged = ranged.filter(|ranged| !ranged.is_empty());
+        self
+    }
+
     /// Produce an ordered execution plan ([`Conjunction`]) for the given scope.
     ///
     /// Repeatedly selects the cheapest feasible premise until all
     /// premises have been ordered. Returns an error if some premise's
     /// prerequisites can never be satisfied by the others.
     pub fn plan(mut self, scope: &Environment) -> Result<Conjunction, TypeError> {
+        // A concept premise that holds a map or a list of
+        // terms is planned as the concept over the whole value and an
+        // equality between the whole and the pattern. A rule's body
+        // arrives lowered, and this is then a scan that finds nothing.
+        self.premises = pattern::lower(mem::take(&mut self.premises));
+
         // Narrow the premises to their rule-level inferred kinds once,
         // up front, before ordering. Inference is order-independent
         // (per-premise unification).
@@ -56,6 +87,9 @@ impl Planner {
         let env = scope.clone();
         let mut bound = scope.clone();
         let mut remaining: Vec<Premise> = mem::take(&mut self.premises);
+        // Shared by every step, and absent for a rule that compares nothing
+        // with a constant.
+        let shared = self.proved.take().map(Arc::new);
         let mut steps = vec![];
         let mut cost = 0;
 
@@ -69,7 +103,11 @@ impl Planner {
                 let Ok(binds) = premise.feasible(&bound) else {
                     continue;
                 };
-                let cost = premise.estimate(&bound).unwrap_or(usize::MAX);
+                let cost = self
+                    .ranged_cost(premise, &bound)
+                    .or_else(|| narrowed_cost(premise, &bound, shared.as_deref()))
+                    .or_else(|| premise.estimate(&bound))
+                    .unwrap_or(usize::MAX);
                 if best
                     .as_ref()
                     .is_none_or(|(best_cost, _, _)| cost < *best_cost)
@@ -94,6 +132,7 @@ impl Planner {
                     cost: step_cost,
                     binds,
                     env: step_env,
+                    proved: shared.clone(),
                 },
             ));
         }
@@ -111,6 +150,30 @@ impl Planner {
             binds,
             env,
         })
+    }
+
+    /// The cost of a scan whose value a caller narrows by a range, where
+    /// this is the scan that finds its entities. Once something binds the
+    /// entity, the scan is a lookup of one cell, as with no range.
+    fn ranged_cost(&self, premise: &Premise, bound: &Environment) -> Option<usize> {
+        let Premise::Assert(Proposition::Attribute(query)) = premise else {
+            return None;
+        };
+        (self.reads_range(query)
+            && (query.the().is_bound(bound) || query.the().is_ranged())
+            && !query.of().is_bound(bound)
+            && !query.is().is_bound(bound))
+        .then_some(RANGE_SCAN_COST)
+    }
+
+    /// Whether a scan's value is narrowed by a range: one that a caller states
+    /// at evaluation, or one that a comparison among these premises proved.
+    fn reads_range(&self, query: &AttributeQuery) -> bool {
+        query.is().name().is_some_and(|name| {
+            self.ranged
+                .as_ref()
+                .is_some_and(|ranged| ranged.contains(name))
+        }) || query.is_ranged()
     }
 
     /// Rewrite the planner's premises so each variable term carries
@@ -134,11 +197,30 @@ impl Planner {
                 }
             })?),
         };
+        // Types leave a comparison as it is, so the variables it proves are
+        // read off the premises before they are typed, and the intervals a
+        // scan states are read before types add to them.
+        let proved = proved_ranges(&self.premises).and_then(|mut proved| {
+            for name in stated_intervals(&self.premises).iter() {
+                proved.remove(name);
+            }
+            (!proved.is_empty()).then_some(proved)
+        });
         self.premises = self
             .premises
             .drain(..)
-            .map(|premise| plan::apply_types(premise, &types))
+            .map(|premise| match plan::apply_types(premise, &types) {
+                Premise::Assert(Proposition::Attribute(query))
+                    if proved
+                        .as_ref()
+                        .is_some_and(|proved| takes_proved_range(&query, proved)) =>
+                {
+                    Premise::Assert(Proposition::Attribute(Box::new(query.ranged())))
+                }
+                premise => premise,
+            })
             .collect();
+        self.proved = proved;
         Ok(())
     }
 
@@ -161,11 +243,88 @@ impl Planner {
     }
 }
 
+/// The cost of a concept read that a comparison with a constant narrows: one
+/// of its fields reads the range the comparison proved
+/// ([`ConceptQuery::narrowed_estimate`]). `None` for any other premise, and
+/// for a rule that proves no range, so such a rule plans as it did.
+fn narrowed_cost(
+    premise: &Premise,
+    bound: &Environment,
+    proved: Option<&Environment>,
+) -> Option<usize> {
+    let Premise::Assert(Proposition::Concept(query)) = premise else {
+        return None;
+    };
+    query.narrowed_estimate(bound, proved?)
+}
+
+/// The variables that a comparison with a constant filters, among `premises`,
+/// or `None` when no comparison does. A comparison under `unless` filters
+/// nothing of the sort, so it does not count.
+fn proved_ranges(premises: &[Premise]) -> Option<Environment> {
+    let mut proved: Option<Environment> = None;
+    for premise in premises {
+        let Premise::Assert(Proposition::Constraint(constraint)) = premise else {
+            continue;
+        };
+        let (of, with) = match constraint {
+            Constraint::LessThan(compare) => (&compare.of, &compare.with),
+            Constraint::AtMost(compare) => (&compare.of, &compare.with),
+            Constraint::GreaterThan(compare) => (&compare.of, &compare.with),
+            Constraint::AtLeast(compare) => (&compare.of, &compare.with),
+            _ => continue,
+        };
+        let variable = match (of.is_constant(), with.is_constant()) {
+            (false, true) => of.name(),
+            (true, false) => with.name(),
+            _ => None,
+        };
+        if let Some(name) = variable {
+            proved.get_or_insert_with(Environment::new).add(name);
+        }
+    }
+    proved
+}
+
+/// The variables whose scan states an interval of its own in its term. That interval
+/// meets a comparison's in inference, and it filters nothing by itself, so a range
+/// built from the two would hold fewer rows than the comparison keeps.
+fn stated_intervals(premises: &[Premise]) -> Environment {
+    let mut stated = Environment::new();
+    for premise in premises {
+        if let Premise::Assert(Proposition::Attribute(query)) = premise
+            && let Some(name) = query.is().name()
+            && query
+                .is()
+                .kind()
+                .and_then(|kind| {
+                    kind.refinement()
+                        .map(|refinement| refinement.interval.is_some())
+                })
+                .unwrap_or(false)
+        {
+            stated.add(name);
+        }
+    }
+    stated
+}
+
+/// Whether an attribute premise can read the range of a proved variable: its
+/// attribute is known, so the selector keeps a constraint if a tree cannot use
+/// the bound, and a range of the stored number holds each row the comparison keeps.
+fn takes_proved_range(query: &AttributeQuery, proved: &Environment) -> bool {
+    query.is().name().is_some_and(|name| proved.contains(name))
+        && (query.the().is_constant() || query.the().is_ranged())
+        && pushes_interval(query.is())
+}
+
 impl From<Vec<Premise>> for Planner {
     fn from(premises: Vec<Premise>) -> Self {
         Planner {
             premises,
             types: None,
+            ranged: None,
+            proved: None,
         }
     }
 }
@@ -410,6 +569,7 @@ mod plan_ordering {
     use crate::formula::Formula;
     use crate::formula::string::Length;
     use crate::optional::OptionalAttributeQuery;
+    use crate::rule::DeductiveRuleDescriptor;
     use crate::the;
     use crate::{
         AttributeDescriptor, Cardinality, ConceptDescriptor, Parameters, Proposition, Term, Type,
@@ -791,5 +951,220 @@ mod plan_ordering {
         // Deterministic across replans.
         let replanned = Planner::from(premises).plan(&scope).unwrap();
         assert_eq!(kinds(&plan), kinds(&replanned));
+    }
+
+    /// The premises of a window over messages, in the order given: a
+    /// concept of each message's key, a concept of its body, and two
+    /// comparisons of the key with constants. With nothing bound, the two
+    /// concept premises estimate the same unless one is narrowed.
+    fn window_premises(compare: bool) -> (Vec<Premise>, Arc<TypeEnv>) {
+        let mut when = vec![
+            serde_json::json!({
+                "assert": { "with": {
+                    "key": { "the": "test.window/at", "as": "integer:" }
+                }},
+                "where": { "this": { "?": { "name": "this" } }, "key": { "?": { "name": "key" } } }
+            }),
+            serde_json::json!({
+                "assert": { "with": {
+                    "body": { "the": "test.window/body", "as": "text:" }
+                }},
+                "where": { "this": { "?": { "name": "this" } }, "body": { "?": { "name": "body" } } }
+            }),
+        ];
+        if compare {
+            when.push(serde_json::json!({
+                "assert": ">=", "where": { "of": { "?": { "name": "key" } }, "with": 256 }
+            }));
+            when.push(serde_json::json!({
+                "assert": "<", "where": { "of": { "?": { "name": "key" } }, "with": 306 }
+            }));
+        }
+        let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": {
+                "key": { "the": "test.page/key", "as": "integer:" },
+                "body": { "the": "test.page/body", "as": "text:" }
+            }},
+            "when": when
+        }))
+        .expect("the window rule reads");
+        let rule = rule.compile().expect("the window rule compiles");
+        let premises = rule.analysis().premises().cloned().collect();
+        (premises, rule.analysis().types.clone())
+    }
+
+    /// The field each concept premise of a plan reads, in plan order.
+    fn concept_order(plan: &Conjunction) -> Vec<String> {
+        plan.steps
+            .iter()
+            .filter_map(|step| match step {
+                Plan::Concept(_, query) => query
+                    .predicate
+                    .with()
+                    .iter()
+                    .next()
+                    .map(|(name, _)| name.to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The two concept premises of `premises`, key first or body first,
+    /// followed by the rest as given.
+    fn ordered(premises: &[Premise], key_first: bool) -> Vec<Premise> {
+        let reads = |premise: &Premise, field: &str| matches!(premise, Premise::Assert(Proposition::Concept(query)) if query.predicate.with().iter().any(|(name, _)| name == field));
+        let key = premises
+            .iter()
+            .find(|p| reads(p, "key"))
+            .cloned()
+            .expect("a key concept");
+        let body = premises
+            .iter()
+            .find(|p| reads(p, "body"))
+            .cloned()
+            .expect("a body concept");
+        let rest = premises
+            .iter()
+            .filter(|p| !reads(p, "key") && !reads(p, "body"))
+            .cloned();
+        let mut ordered = if key_first {
+            vec![key, body]
+        } else {
+            vec![body, key]
+        };
+        ordered.extend(rest);
+        ordered
+    }
+
+    /// A concept whose field a comparison with a constant narrows is planned
+    /// before a concept of the same shape that nothing narrows, whichever
+    /// the rule lists first. Its scan reads the comparison's range, as
+    /// `ConceptQuery::bounds` admits it at evaluation, so it estimates as a
+    /// range scan and not as a scan of the whole attribute.
+    #[dialog_common::test]
+    fn it_plans_a_concept_narrowed_by_a_comparison_before_one_that_is_not() {
+        let (premises, types) = window_premises(true);
+        for key_first in [true, false] {
+            let plan = Planner::with_types(ordered(&premises, key_first), types.clone())
+                .plan(&Environment::new())
+                .unwrap();
+            assert_eq!(
+                concept_order(&plan),
+                vec!["key".to_string(), "body".to_string()],
+                "listed {}, the narrowed key concept is planned first",
+                if key_first { "key first" } else { "body first" }
+            );
+            assert_eq!(
+                kinds(&plan),
+                vec!["concept", "constraint", "constraint", "concept"],
+                "the comparisons run before the body is read"
+            );
+        }
+    }
+
+    /// The premises of a window over a keyed collection with its holder
+    /// free: the entries of every list's log, each joined to its message's
+    /// body, and, when `compare`, the key compared with two constants.
+    fn keyed_window_premises(compare: bool) -> (Vec<Premise>, Arc<TypeEnv>) {
+        let mut when = vec![
+            serde_json::json!({
+                "assert": { "with": { "log": {
+                    "the": { "domain": "test.window.log", "keyed": "dictionary" },
+                    "as": "entity:",
+                    "pick": "all"
+                }}},
+                "where": {
+                    "this": { "?": { "name": "list" } },
+                    "log": { "the": { "?": { "name": "key" } }, "is": { "?": { "name": "this" } } }
+                }
+            }),
+            serde_json::json!({
+                "assert": { "with": {
+                    "body": { "the": "test.window/body", "as": "text:" }
+                }},
+                "where": { "this": { "?": { "name": "this" } }, "body": { "?": { "name": "body" } } }
+            }),
+        ];
+        if compare {
+            when.push(serde_json::json!({
+                "assert": ">=", "where": { "of": { "?": { "name": "key" } }, "with": { "text:": "n00256" } }
+            }));
+            when.push(serde_json::json!({
+                "assert": "<", "where": { "of": { "?": { "name": "key" } }, "with": { "text:": "n00306" } }
+            }));
+        }
+        let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": {
+                "key": { "the": "test.page/key", "as": "text:" },
+                "body": { "the": "test.page/body", "as": "text:" }
+            }},
+            "when": when
+        }))
+        .expect("the keyed window rule reads");
+        let rule = rule.compile().expect("the keyed window rule compiles");
+        let premises = rule.analysis().premises().cloned().collect();
+        (premises, rule.analysis().types.clone())
+    }
+
+    /// The log and body premises of `premises`, log first or body first,
+    /// followed by the rest as given.
+    fn ordered_keyed(premises: &[Premise], log_first: bool) -> Vec<Premise> {
+        let reads = |premise: &Premise, field: &str| matches!(premise, Premise::Assert(Proposition::Concept(query)) if query.predicate.with().iter().any(|(name, _)| name == field));
+        let log = premises
+            .iter()
+            .find(|p| reads(p, "log"))
+            .cloned()
+            .expect("a log concept");
+        let body = premises
+            .iter()
+            .find(|p| reads(p, "body"))
+            .cloned()
+            .expect("a body concept");
+        let rest = premises
+            .iter()
+            .filter(|p| !reads(p, "log") && !reads(p, "body"))
+            .cloned();
+        let mut ordered = if log_first {
+            vec![log, body]
+        } else {
+            vec![body, log]
+        };
+        ordered.extend(rest);
+        ordered
+    }
+
+    /// A keyed collection whose key a comparison with a constant narrows is
+    /// planned before a concept of the same cost that nothing narrows,
+    /// whichever the rule lists first: its scan reads the range of the key,
+    /// as `ConceptQuery::key_bound` admits it at evaluation.
+    #[dialog_common::test]
+    fn it_plans_a_collection_narrowed_by_its_key_before_one_that_is_not() {
+        let (premises, types) = keyed_window_premises(true);
+        for log_first in [true, false] {
+            let plan = Planner::with_types(ordered_keyed(&premises, log_first), types.clone())
+                .plan(&Environment::new())
+                .unwrap();
+            assert_eq!(
+                concept_order(&plan),
+                vec!["log".to_string(), "body".to_string()],
+                "listed {}, the collection narrowed by its key is planned first",
+                if log_first { "log first" } else { "body first" }
+            );
+        }
+    }
+
+    /// With no comparison, the two concepts of the window estimate as they
+    /// did, so the tie goes to the premise listed first: the narrowed
+    /// estimate changes no plan of a rule that proves no range.
+    #[dialog_common::test]
+    fn it_plans_concepts_that_nothing_narrows_as_listed() {
+        let (premises, types) = window_premises(false);
+        for (key_first, expected) in [(true, ["key", "body"]), (false, ["body", "key"])] {
+            let plan = Planner::with_types(ordered(&premises, key_first), types.clone())
+                .plan(&Environment::new())
+                .unwrap();
+            assert_eq!(concept_order(&plan), expected.map(String::from).to_vec());
+            assert_eq!(plan.steps[0].cost(), 2_100, "an unnarrowed concept scan");
+        }
     }
 }

@@ -42,7 +42,19 @@ jobs:
     steps:
       - uses: cisagov/action-disable-apparmor@v1
       - uses: actions/checkout@v4
+      # The action downloads a binary with `curl -L -o` and runs it, so a
+      # failed download (an error page saved as the binary) fails the job
+      # before anything is measured. It is tried once more when it fails.
       - uses: wimpysworld/nothing-but-nix@687c797a730352432950c707ab493fcc951818d7 # v10; v11 and main put TMPDIR under /nix/tmp, which breaks the Nix installer
+        id: reclaim
+        continue-on-error: true
+        with:
+          root-safe-haven: '16384'
+      # Whatever the failed attempt left at the binary's path goes first.
+      - if: steps.reclaim.outcome == 'failure'
+        run: sudo rm -f /usr/bin/rmz
+      - uses: wimpysworld/nothing-but-nix@687c797a730352432950c707ab493fcc951818d7
+        if: steps.reclaim.outcome == 'failure'
         with:
           root-safe-haven: '16384'
       - uses: cachix/install-nix-action@v31
@@ -83,7 +95,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
+      # The action downloads a binary with `curl -L -o` and runs it, so a
+      # failed download (an error page saved as the binary) fails the job
+      # before anything is measured. It is tried once more when it fails.
       - uses: wimpysworld/nothing-but-nix@687c797a730352432950c707ab493fcc951818d7 # v10; v11 and main put TMPDIR under /nix/tmp, which breaks the Nix installer
+        id: reclaim
+        continue-on-error: true
+        with:
+          root-safe-haven: '16384'
+      # Whatever the failed attempt left at the binary's path goes first.
+      - if: steps.reclaim.outcome == 'failure'
+        run: sudo rm -f /usr/bin/rmz
+      - uses: wimpysworld/nothing-but-nix@687c797a730352432950c707ab493fcc951818d7
+        if: steps.reclaim.outcome == 'failure'
         with:
           root-safe-haven: '16384'
       - uses: cachix/install-nix-action@v31
@@ -164,7 +188,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
+      # The action downloads a binary with `curl -L -o` and runs it, so a
+      # failed download (an error page saved as the binary) fails the job
+      # before anything is measured. It is tried once more when it fails.
       - uses: wimpysworld/nothing-but-nix@687c797a730352432950c707ab493fcc951818d7 # v10; v11 and main put TMPDIR under /nix/tmp, which breaks the Nix installer
+        id: reclaim
+        continue-on-error: true
+        with:
+          root-safe-haven: '16384'
+      # Whatever the failed attempt left at the binary's path goes first.
+      - if: steps.reclaim.outcome == 'failure'
+        run: sudo rm -f /usr/bin/rmz
+      - uses: wimpysworld/nothing-but-nix@687c797a730352432950c707ab493fcc951818d7
+        if: steps.reclaim.outcome == 'failure'
         with:
           root-safe-haven: '16384'
       - uses: cachix/install-nix-action@v31
@@ -295,7 +331,19 @@ jobs:
       # SEE: https://github.com/actions/runner-images/issues/10015
       - uses: cisagov/action-disable-apparmor@v1
       - uses: actions/checkout@v4
+      # The action downloads a binary with `curl -L -o` and runs it, so a
+      # failed download (an error page saved as the binary) fails the job
+      # before anything is measured. It is tried once more when it fails.
       - uses: wimpysworld/nothing-but-nix@687c797a730352432950c707ab493fcc951818d7 # v10; v11 and main put TMPDIR under /nix/tmp, which breaks the Nix installer
+        id: reclaim
+        continue-on-error: true
+        with:
+          root-safe-haven: '16384'
+      # Whatever the failed attempt left at the binary's path goes first.
+      - if: steps.reclaim.outcome == 'failure'
+        run: sudo rm -f /usr/bin/rmz
+      - uses: wimpysworld/nothing-but-nix@687c797a730352432950c707ab493fcc951818d7
+        if: steps.reclaim.outcome == 'failure'
         with:
           root-safe-haven: '16384'
       - uses: cachix/install-nix-action@v31
