@@ -171,6 +171,8 @@ mod review_port_a_4_tests;
 #[cfg(test)]
 mod review_port_a_5_tests;
 #[cfg(test)]
+mod review_port_a_6_tests;
+#[cfg(test)]
 mod review_port_a_tests;
 #[cfg(test)]
 mod rule_cause_layer_tests;
