@@ -1029,3 +1029,20 @@ Decided: out of range concludes and writes nothing, as the guide's lens reads no
 ### 2026-12-17: data written between releases needs no compatibility work
 
 Asked about rules that an unreleased build stored, which keep concluding out-of-range values: "I don't care about anything between 0.5 and next one we'll release". Supervisor's reading, to confirm: compatibility is owed only to what a released version stored or synced.
+
+## 2026-12-17: an unspecified type is a type hole, not `any`
+
+The case: a relation declared with no value type holds 0.1 (`x:2`), and a float32 relation holds 0.1 (`y:1`). `(?p :a/any ?v) (?q :r/f32 ?v)` met only 0.5, but the same premises written in the other order, or on one subject, met 0.1 too.
+
+The maintainer:
+- "Also order of premises should not matter because order of execution does not match order author used."
+- "So if we were to write (?v = 0.1) I think answer is yes because number in both cases would need to be read as f32 and it should not matter if we read from constant or from storage"
+- "Well I think number literals should be inferred as numbers and the inference intersects it with usage narrow it down. If there is inconsistency that should be a compile error. So we don't really have any type we have type hole I think is actual frame and in notation you don't actually say `any` you just don't specify type"
+
+The supervisor's reading, to confirm:
+- A variable's type is the intersection of every use of it in the rule. A literal starts as "number", and a read of a relation with no declared type adds nothing.
+- An inconsistency is refused at the check.
+- Every read of the variable goes through the type that results, including reads of relations with no declared type. So the 0.1 above meets in every spelling.
+- dialog-query's planner already works this way (`TypeEnv::infer_for`, stamped on each scan by `narrow_attribute`). The one bare two-premise join that loses 0.1 is a defect in that path.
+- The notation check still counts an unspecified type as a type of its own when refusing mixed arithmetic (the 2026-12-16 narrowing). Under this framing that refusal is narrower than needed, but it is not unsafe.
+- Not settled by the framing: a stored 2.5 in a relation with no declared type, read by a variable an integer read narrows, is seen as 2 by the guide's lens. That is data, not a type inconsistency, and it stays with the open M1.2 question about rounding down.
