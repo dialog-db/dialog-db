@@ -1025,3 +1025,7 @@ of it. Milestone 1 keeps the stricter refusal (it accepts nothing lossy); the wi
 Asked: "I'd say it clips to upper bound if it's out of bound. Is that how arithmetics usually works in typed systems?" After the answer that typed languages stop or wrap by default and clip only when asked: "Sounds good and maybe we document it in docs and in the future add version pf sum that clips and once we have reports we report".
 
 Decided: out of range concludes and writes nothing, as the guide's lens reads nothing. Later: an explicit clipping sum, and a report of dropped results (dialog-db/dialog-db#1069).
+
+### 2026-12-17: data written between releases needs no compatibility work
+
+Asked about rules that an unreleased build stored, which keep concluding out-of-range values: "I don't care about anything between 0.5 and next one we'll release". Supervisor's reading, to confirm: compatibility is owed only to what a released version stored or synced.
