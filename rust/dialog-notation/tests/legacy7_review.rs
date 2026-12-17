@@ -70,7 +70,12 @@ fn refused_at_check(refused: &[Error]) -> bool {
 /// The subjects of `rows`, each once.
 fn subjects(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
-        .filter_map(|row| row.split_whitespace().nth(1).map(str::to_string))
+        .filter_map(|row| {
+            row.trim_start_matches('(')
+                .split_whitespace()
+                .next()
+                .map(str::to_string)
+        })
         .collect()
 }
 
@@ -471,7 +476,7 @@ async fn it_concludes_nothing_past_a_sized_types_range() -> Result<()> {
         (
             "(deduce (?p :c/n8 ?r) (?p :a/n8 ?x) (?r = (+ ?x : 100)))",
             "(select (?p :c/n8-any ?v))",
-            vec!["(xyz.c x:2 n8: 120)"],
+            vec!["(x:2 :c/n8-any 120)"],
         ),
         (
             "(deduce (?p :c/rec {:v ?r}) (?p :a/n8 ?x) ({:of ?x :times 2} math/product ?r))",
@@ -509,7 +514,13 @@ async fn it_concludes_nothing_past_a_sized_types_range() -> Result<()> {
                 let subjects = subjects(&found);
                 let expected_subjects: BTreeSet<String> = expected
                     .iter()
-                    .map(|row| row.split_whitespace().nth(1).unwrap_or(row).to_string())
+                    .map(|row| {
+                        row.trim_start_matches('(')
+                            .split_whitespace()
+                            .next()
+                            .unwrap_or(row)
+                            .to_string()
+                    })
                     .collect();
                 let rows_ok = expected
                     .iter()
@@ -543,7 +554,7 @@ async fn it_writes_nothing_past_a_sized_types_range() -> Result<()> {
     let found = rows(&mut notebook, "(select (?p :c/n8-any ?v))")
         .await
         .map_err(|error| anyhow::anyhow!(error))?;
-    assert_eq!(found, ["(xyz.c x:2 n8: 120)"], "{found:?}");
+    assert_eq!(found, ["(x:2 :c/n8-any 120)"], "{found:?}");
     Ok(())
 }
 

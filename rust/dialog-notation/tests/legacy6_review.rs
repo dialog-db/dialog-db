@@ -57,7 +57,12 @@ fn refused_at_check(refused: &[Error]) -> bool {
 /// The subjects of `rows`, each once.
 fn subjects(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
-        .filter_map(|row| row.split_whitespace().nth(1).map(str::to_string))
+        .filter_map(|row| {
+            row.trim_start_matches('(')
+                .split_whitespace()
+                .next()
+                .map(str::to_string)
+        })
         .collect()
 }
 
@@ -741,7 +746,7 @@ async fn it_sums_a_peers_any_read_through_its_natural_lens() -> Result<()> {
     found.sort();
     assert_eq!(
         found,
-        ["(xyz.dst x:1 any: 3)", "(xyz.dst x:2 any: 5)"],
+        ["(x:1 :dst/any 3)", "(x:2 :dst/any 5)"],
         "{derived:?}"
     );
     Ok(())

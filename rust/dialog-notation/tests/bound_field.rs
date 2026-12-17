@@ -376,8 +376,8 @@ async fn a_premised_assert_or_retract_equating_a_list_to_what_it_holds_is_refuse
         assert_eq!(
             rows,
             [
-                r#"(demo.app app:main cached: "other")"#,
-                r#"(demo.app app:sec cached: [:h1 "Second"])"#
+                r#"(app:main :app/cached "other")"#,
+                r#"(app:sec :app/cached [:h1 "Second"])"#
             ],
             "{document}"
         );

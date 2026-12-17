@@ -42,7 +42,12 @@ async fn notebook(steps: &[&str]) -> Result<Notebook> {
 fn subjects(rows: &[String]) -> Vec<String> {
     let mut subjects: Vec<String> = rows
         .iter()
-        .filter_map(|row| row.split_whitespace().nth(1).map(str::to_string))
+        .filter_map(|row| {
+            row.trim_start_matches('(')
+                .split_whitespace()
+                .next()
+                .map(str::to_string)
+        })
         .collect();
     subjects.sort();
     subjects
@@ -125,17 +130,17 @@ async fn it_keeps_a_number_reaching_a_float32_field_through_a_variable_as_its_ne
         (
             "(deduce (?p :dst/f32 ?k) (?p :app/title ?t) (?k = 0.1))",
             "0.1",
-            "f32: 0.10000000149011612)",
+            ":dst/f32 0.10000000149011612)",
         ),
         (
             "(assert (?p :dst/f32 ?k) (?p :app/title ?t) (?k = 0.1))",
             "0.1",
-            "f32: 0.10000000149011612)",
+            ":dst/f32 0.10000000149011612)",
         ),
         (
             "(deduce (?p :dst/f32 ?j) (?p :app/title ?t) (?k = 16777217) (?j = ?k))",
             "16777217",
-            "f32: 16777216.0)",
+            ":dst/f32 16777216.0)",
         ),
     ] {
         let mut notebook = notebook(&[rule, "(assert (x:1 :app/title \"a\"))"]).await?;
@@ -207,10 +212,7 @@ async fn it_reads_a_peers_unrounded_float_under_a_float32_claim_one_way() -> Res
     let (rows, _) = notebook.submit("(select (?p :dst/f32 ?v))").await?;
     assert_eq!(
         rows,
-        [
-            "(xyz.dst x:1 f32: 0.10000000149011612)",
-            "(xyz.dst x:3 f32: 0.5)"
-        ]
+        ["(x:1 :dst/f32 0.10000000149011612)", "(x:3 :dst/f32 0.5)"]
     );
     let mut wrong = Vec::new();
     for (read, answer) in [
@@ -282,7 +284,7 @@ async fn it_keeps_the_clause_of_a_concept_defined_again_where_its_rule_is_retrac
     let (rows, _) = notebook.submit("(select (?p :x/pair ?v))").await?;
     assert_eq!(
         rows,
-        [r#"(xyz.x p:1 pair: {:a [:w "t"] :b "t"})"#],
+        [r#"(p:1 :x/pair {:a [:w "t"] :b "t"})"#],
         "the rule stands"
     );
     let refused = notebook.submit(CIRCLE).await.expect_err("refused");

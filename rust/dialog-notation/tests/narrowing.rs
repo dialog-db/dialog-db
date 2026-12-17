@@ -139,7 +139,10 @@ async fn it_narrows_a_read_of_any_to_the_field_it_is_sent_into() -> Result<()> {
         let (rows, _) = notebook.submit("(select (?p :app/page ?h))").await?;
         let subjects: Vec<&str> = ["x:1", "x:2", "x:3", "x:4", "x:5", "x:6"]
             .into_iter()
-            .filter(|subject| rows.iter().any(|row| row.contains(&format!(" {subject} "))))
+            .filter(|subject| {
+                rows.iter()
+                    .any(|row| row.starts_with(&format!("({subject} ")))
+            })
             .collect();
         assert_eq!(subjects, drawn, "{send}: {rows:?}");
         for (subject, expected) in drawn.iter().zip(&posted) {
@@ -174,7 +177,7 @@ async fn it_narrows_a_read_of_any_to_the_field_it_is_sent_into() -> Result<()> {
         let seen: Vec<String> = stored
             .iter()
             .map(|row| {
-                let value = row.rsplit("v: ").next().unwrap_or_default();
+                let value = row.rsplit(":seen/v ").next().unwrap_or_default();
                 format!("v: {}", value.trim_end_matches(')'))
             })
             .collect();
@@ -195,25 +198,25 @@ async fn it_narrows_a_read_of_any_to_the_head_it_concludes() -> Result<()> {
         (
             "(assert (?p :board/txt ?v) (?p :got/v ?v))",
             "(select (?p :board/txt ?v))",
-            vec![r#"(demo.board x:1 txt: "hello")"#],
+            vec![r#"(x:1 :board/txt "hello")"#],
         ),
         (
             "(deduce (?p :board/ded ?v) (?p :got/v ?v))",
             "(select (?p :board/ded ?v))",
-            vec![r#"(demo.board x:1 ded: "hello")"#],
+            vec![r#"(x:1 :board/ded "hello")"#],
         ),
         (
             "(deduce (?p :board/num ?v) (?p :got/v ?v))",
             "(select (?p :board/num ?v))",
-            vec!["(demo.board x:2 num: 5)", "(demo.board x:4 num: 2)"],
+            vec!["(x:2 :board/num 5)", "(x:4 :board/num 2)"],
         ),
         (
             "(assert (?p :board/flt ?v) (?p :got/v ?v))",
             "(select (?p :board/flt ?v))",
             vec![
-                "(demo.board x:2 flt: 5.0)",
-                "(demo.board x:3 flt: -3.0)",
-                "(demo.board x:4 flt: 2.5)",
+                "(x:2 :board/flt 5.0)",
+                "(x:3 :board/flt -3.0)",
+                "(x:4 :board/flt 2.5)",
             ],
         ),
     ] {
@@ -289,12 +292,12 @@ async fn it_narrows_a_read_of_any_through_every_renaming() -> Result<()> {
         (
             "(deduce (?p :board/num ?w) (?p :got/v ?v) (?w = ?v))",
             "(select (?p :board/num ?v))",
-            vec!["(demo.board x:2 num: 5)", "(demo.board x:4 num: 2)"],
+            vec!["(x:2 :board/num 5)", "(x:4 :board/num 2)"],
         ),
         (
             "(assert (?p :board/txt ?w) (?p :got/v ?v) (?v = ?u) (?w = ?u))",
             "(select (?p :board/txt ?v))",
-            vec![r#"(demo.board x:1 txt: "hello")"#],
+            vec![r#"(x:1 :board/txt "hello")"#],
         ),
     ] {
         let refused = refusals(rule);
@@ -318,7 +321,7 @@ async fn it_narrows_a_read_of_any_through_every_renaming() -> Result<()> {
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     let (rows, _) = notebook.submit("(select (?p :app/page ?h))").await?;
     assert!(
-        matches!(rows.as_slice(), [row] if row.contains(" x:1 ")),
+        matches!(rows.as_slice(), [row] if row.starts_with("(x:1 ")),
         "only the text is drawn: {rows:?}"
     );
     let refused = refusals(

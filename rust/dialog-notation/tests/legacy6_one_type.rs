@@ -48,7 +48,12 @@ fn refusals(document: &str) -> Vec<Error> {
 /// The subjects of `rows`, each once.
 fn subjects(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
-        .filter_map(|row| row.split_whitespace().nth(1).map(str::to_string))
+        .filter_map(|row| {
+            row.trim_start_matches('(')
+                .split_whitespace()
+                .next()
+                .map(str::to_string)
+        })
         .collect()
 }
 
@@ -436,15 +441,14 @@ async fn it_concludes_and_writes_nothing_past_each_sized_integer_range() -> Resu
                 continue;
             }
             let (rows, _) = notebook.submit(read).await?;
-            let field = read
+            let claim = read
                 .split_whitespace()
                 .nth(2)
-                .and_then(|claim| claim.split('/').next())
                 .unwrap_or_default()
                 .trim_start_matches(':');
             let mut expected: Vec<String> = expected
                 .iter()
-                .map(|(of, is)| format!("(xyz.{field} {of} v: {is})"))
+                .map(|(of, is)| format!("({of} :{claim} {is})"))
                 .collect();
             expected.sort();
             if rows != expected {
@@ -578,10 +582,10 @@ async fn it_runs_a_sized_integer_head_an_earlier_build_stored() -> Result<()> {
 
     let (through_type, _) = notebook.submit("(select (?p :t/i8 ?v))").await?;
     let (through_any, _) = notebook.submit("(select (?p :t/any ?v))").await?;
-    assert_eq!(through_type, ["(xyz.t x:2 i8: 4)"], "{through_type:?}");
+    assert_eq!(through_type, ["(x:2 :t/i8 4)"], "{through_type:?}");
     assert_eq!(
         through_any,
-        ["(xyz.t x:1 i8: -129)", "(xyz.t x:2 i8: 4)"],
+        ["(x:1 :t/any -129)", "(x:2 :t/any 4)"],
         "the earlier rule concludes as it did: {through_any:?}"
     );
 
@@ -591,7 +595,7 @@ async fn it_runs_a_sized_integer_head_an_earlier_build_stored() -> Result<()> {
     let (through_any, _) = notebook.submit("(select (?p :t/any ?v))").await?;
     assert_eq!(
         through_any,
-        ["(xyz.t x:1 i8: -129)", "(xyz.t x:2 i8: 4)"],
+        ["(x:1 :t/any -129)", "(x:2 :t/any 4)"],
         "{through_any:?}"
     );
     Ok(())

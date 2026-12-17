@@ -64,7 +64,12 @@ async fn answered(
     };
     let mut subjects: Vec<String> = rows
         .iter()
-        .filter_map(|row| row.split_whitespace().nth(1).map(str::to_string))
+        .filter_map(|row| {
+            row.trim_start_matches('(')
+                .split_whitespace()
+                .next()
+                .map(str::to_string)
+        })
         .collect();
     subjects.sort();
     Ok(subjects)

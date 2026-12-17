@@ -250,27 +250,27 @@ async fn it_reads_a_number_written_out_through_its_relations_lens() -> Result<()
         (
             "(assert (x:1 :board/flt 4))",
             "(select (x:1 :board/flt ?v))",
-            "(demo.board x:1 flt: 4.0)",
+            "(x:1 :board/flt 4.0)",
         ),
         (
             "(assert (x:1 :board/int 5))",
             "(select (x:1 :board/int ?v))",
-            "(demo.board x:1 int: 5)",
+            "(x:1 :board/int 5)",
         ),
         (
             "(assert (x:1 :board/int 5.0))",
             "(select (x:1 :board/int ?v))",
-            "(demo.board x:1 int: 5)",
+            "(x:1 :board/int 5)",
         ),
         (
             "(assert (x:1 :board/num* 5.0))",
             "(select (x:1 :board/num* ?v))",
-            "(demo.board x:1 num: 5)",
+            "(x:1 :board/num* 5)",
         ),
         (
             "(assert (x:1 :board/n8 5.0))",
             "(select (x:1 :board/n8 ?v))",
-            "(demo.board x:1 n8: 5)",
+            "(x:1 :board/n8 5)",
         ),
     ] {
         let mut notebook = Notebook::open().await?;
@@ -294,7 +294,7 @@ async fn it_reads_a_number_written_out_through_its_relations_lens() -> Result<()
         assert!(said.is_empty(), "{send}: {said:?}");
         let (rows, _) = notebook.submit("(select (?i :got/v* ?v))").await?;
         assert!(
-            matches!(rows.as_slice(), [row] if row.ends_with("v: 5)")),
+            matches!(rows.as_slice(), [row] if row.ends_with(":got/v* 5)")),
             "{send}: {rows:?}"
         );
     }
@@ -440,20 +440,20 @@ async fn it_types_a_number_written_in_a_formula_by_where_it_flows() -> Result<()
 (deduce (?p :board/less ?r) (?p :board/int ?x) ({:of ?x :with -2.0} math/sum ?r))",
             "(assert (x:1 :board/int 3))",
             "(select (?p :board/less ?v))",
-            "(demo.board x:1 less: 1)",
+            "(x:1 :board/less 1)",
         ),
         (
             "(deduce (?p :board/flt ?r) (?p :board/n8 ?x) ({:of 2 :with 1} math/sum ?r))",
             "(assert (x:1 :board/n8 3))",
             "(select (?p :board/flt ?v))",
-            "(demo.board x:1 flt: 3.0)",
+            "(x:1 :board/flt 3.0)",
         ),
         (
             "(claim (:board/more float) :demo.board/more)
 (deduce (?p :board/more ?r) (?p :board/flt ?x) ({:of ?x :with 9007199254740993} math/sum ?r))",
             "(assert (x:1 :board/flt 0.0))",
             "(select (?p :board/more ?v))",
-            "(demo.board x:1 more: 9007199254740992.0)",
+            "(x:1 :board/more 9007199254740992.0)",
         ),
     ] {
         let refused = refusals(rule);

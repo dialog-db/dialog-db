@@ -81,7 +81,7 @@ async fn it_accepts_and_runs_a_sum_with_a_whole_float_literal_into_a_natural() -
     let refused = refusals(&send);
     assert!(refused.is_empty(), "send: {refused:?}");
     let rows = run(rule, "(assert (e:1 :src/n 3))", "(select (?p :dst/n ?v))").await?;
-    assert_eq!(rows, ["(xyz.dst e:1 n: 4)"]);
+    assert_eq!(rows, ["(e:1 :dst/n 4)"]);
     Ok(())
 }
 
@@ -95,7 +95,7 @@ async fn it_accepts_a_sum_of_literals_into_a_natural() -> Result<()> {
     let refused = refusals(rule);
     assert!(refused.is_empty(), "{refused:?}");
     let rows = run(rule, "(assert (e:1 :src/n 9))", "(select (?p :dst/n ?v))").await?;
-    assert_eq!(rows, ["(xyz.dst e:1 n: 3)"]);
+    assert_eq!(rows, ["(e:1 :dst/n 3)"]);
     Ok(())
 }
 
@@ -105,13 +105,13 @@ async fn it_accepts_a_sum_of_literals_into_a_natural() -> Result<()> {
 async fn it_types_a_literal_in_a_rule_head_by_where_it_flows() -> Result<()> {
     let refused = refusals("(deduce (?p :dst/i 2.5) (?p :src/n ?x))");
     assert!(
-        matches!(refused.as_slice(), [Error::Refused(why)] if why.contains("2.5 is no integer")),
+        matches!(refused.as_slice(), [Error::Refused(why)] if why.contains("`2.5` is no integer")),
         "2.5 into an integer head: {refused:?}"
     );
     let rule = "(deduce (?p :dst/n 5.0) (?p :src/n ?x))";
     assert!(refusals(rule).is_empty(), "{:?}", refusals(rule));
     let rows = run(rule, "(assert (e:1 :src/n 9))", "(select (?p :dst/n ?v))").await?;
-    assert_eq!(rows, ["(xyz.dst e:1 n: 5)"]);
+    assert_eq!(rows, ["(e:1 :dst/n 5)"]);
     Ok(())
 }
 
@@ -168,12 +168,12 @@ async fn it_takes_the_nearest_float_of_a_literal_within_the_types_range() -> Res
         (
             "(assert (x:1 :dst/f32 16777217))",
             "(select (?p :dst/f32 ?v))",
-            "(xyz.dst x:1 f32: 16777216.0)",
+            "(x:1 :dst/f32 16777216.0)",
         ),
         (
             "(assert (x:1 :dst/f32 0.1))",
             "(select (?p :dst/f32 ?v))",
-            "(xyz.dst x:1 f32: 0.10000000149011612)",
+            "(x:1 :dst/f32 0.10000000149011612)",
         ),
     ] {
         let mut notebook = Notebook::open_with(dialog_html::policies()).await?;
@@ -224,7 +224,7 @@ async fn it_narrows_a_read_of_any_through_an_alias() -> Result<()> {
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     let (rows, _) = notebook.submit("(select (?p :app/page ?h))").await?;
     assert!(
-        !rows.iter().any(|row| row.contains(" x:1 ")),
+        !rows.iter().any(|row| row.starts_with("(x:1 ")),
         "the text value is drawn with a natural send: {rows:?}"
     );
     Ok(())

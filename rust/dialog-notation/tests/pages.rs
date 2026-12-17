@@ -551,33 +551,31 @@ async fn it_reads_an_optional_member_through_the_concept_that_holds_it() -> Resu
         )
         .await?,
         [
-            format!(r#"(concept.todo {MILK} card: {{:title "Buy milk" :due "monday"}})"#),
-            format!(r#"(concept.todo {PLUMBER} card: {{:title "Call the plumber"}})"#),
+            format!(r#"({MILK} :todo/card {{:title "Buy milk" :due "monday"}})"#),
+            format!(r#"({PLUMBER} :todo/card {{:title "Call the plumber"}})"#),
         ]
     );
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/brief ?b))").await?,
         [
-            format!(r#"(concept.todo {MILK} brief: {{:title "Buy milk" :due "monday"}})"#),
-            format!(r#"(concept.todo {PLUMBER} brief: {{:title "Call the plumber"}})"#),
+            format!(r#"({MILK} :todo/brief {{:title "Buy milk" :due "monday"}})"#),
+            format!(r#"({PLUMBER} :todo/brief {{:title "Call the plumber"}})"#),
         ]
     );
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/card-page {:html ?v}))").await?,
         [
             format!(
-                r#"(app.todo {MILK} card-page: {{:html [:article [:h1 "Buy milk"] [:p "Due " "monday"]]}})"#
+                r#"({MILK} :todo/card-page {{:html [:article [:h1 "Buy milk"] [:p "Due " "monday"]]}})"#
             ),
-            format!(
-                r#"(app.todo {PLUMBER} card-page: {{:html [:article [:h1 "Call the plumber"]]}})"#
-            ),
+            format!(r#"({PLUMBER} :todo/card-page {{:html [:article [:h1 "Call the plumber"]]}})"#),
         ]
     );
     assert_eq!(
         rows(&mut notebook, "(select (?s :site/card-page {:html ?v}))").await?,
         [
-            r#"(app.site site:1 card-page: {:html [:article [:h1 "Buy milk"] [:p "Due " "monday"]]})"#,
-            r#"(app.site site:2 card-page: {:html [:article [:h1 "Call the plumber"]]})"#,
+            r#"(site:1 :site/card-page {:html [:article [:h1 "Buy milk"] [:p "Due " "monday"]]})"#,
+            r#"(site:2 :site/card-page {:html [:article [:h1 "Call the plumber"]]})"#,
         ]
     );
     Ok(())

@@ -1320,12 +1320,12 @@ async fn it_deduces_a_fact_with_no_subject_of_whatever_value_its_premises_bind()
         (
             "(deduce (:n/up ?u) (?e :n/text ?t) (?t text/upper-case ?u))",
             "(select (?e :n/up ?u))",
-            [r#"up: "A""#, r#"up: "B""#],
+            [r#":n/up "A""#, r#":n/up "B""#],
         ),
         (
             "(deduce (:n/copy ?t) (?e :n/text ?t))",
             "(select (?e :n/copy ?u))",
-            [r#"copy: "a""#, r#"copy: "b""#],
+            [r#":n/copy "a""#, r#":n/copy "b""#],
         ),
     ] {
         let (_, said) = notebook.submit(rule).await?;
@@ -1444,7 +1444,7 @@ async fn it_routes_a_received_command_into_a_named_channel_for_its_tick() -> Res
         unreachable!("seven reads");
     };
     assert!(
-        matches!(seen.as_slice(), [row] if row.ends_with(r#"seen: "ada")"#)),
+        matches!(seen.as_slice(), [row] if row.ends_with(r#":mail/seen* "ada")"#)),
         "{seen:?}"
     );
     assert!(defaulted.is_empty(), "{defaulted:?}");
@@ -1544,7 +1544,7 @@ async fn it_routes_an_assert_of_a_command_into_a_named_channel() -> Result<()> {
         unreachable!("two reads");
     };
     assert!(
-        matches!(relayed.as_slice(), [row] if row.ends_with(r#"relayed: "ada")"#)),
+        matches!(relayed.as_slice(), [row] if row.ends_with(r#":mail/relayed* "ada")"#)),
         "{relayed:?}"
     );
     assert!(defaulted.is_empty(), "{defaulted:?}");
@@ -1630,7 +1630,7 @@ async fn it_deduces_from_a_command_in_a_named_channel_during_its_tick() -> Resul
         unreachable!("two reads");
     };
     assert!(
-        matches!(kept.as_slice(), [row] if row.ends_with(r#"kept: "ada")"#)),
+        matches!(kept.as_slice(), [row] if row.ends_with(r#":mail/kept* "ada")"#)),
         "{kept:?}"
     );
     assert!(got.is_empty(), "{got:?}");
@@ -1658,11 +1658,11 @@ async fn it_asserts_several_heads_one_into_a_named_channel() -> Result<()> {
         unreachable!("two reads");
     };
     assert!(
-        matches!(relayed.as_slice(), [row] if row.ends_with(r#"relayed: "ada")"#)),
+        matches!(relayed.as_slice(), [row] if row.ends_with(r#":mail/relayed* "ada")"#)),
         "{relayed:?}"
     );
     assert!(
-        matches!(log.as_slice(), [row] if row.ends_with(r#"log: "ada")"#)),
+        matches!(log.as_slice(), [row] if row.ends_with(r#":mail/log* "ada")"#)),
         "{log:?}"
     );
     Ok(())

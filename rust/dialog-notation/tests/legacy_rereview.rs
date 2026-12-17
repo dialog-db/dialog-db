@@ -124,19 +124,19 @@ async fn a_literal_kept_in_a_float32_field_is_its_nearest_float32_however_read()
         .await?;
     let (rows, _) = notebook.submit("(select (?p :dst/f32 16777216))").await?;
     assert!(
-        rows.iter().any(|row| row.contains(" x:1 ")),
+        rows.iter().any(|row| row.starts_with("(x:1 ")),
         "x:1 reads 16777216.0 as ?v, and a read of 16777216 misses it: {rows:?}"
     );
     let (rows, _) = notebook.submit("(select (?p :dst/f32 16777217))").await?;
     assert!(
-        !rows.iter().any(|row| row.ends_with("f32: 16777217)")),
+        !rows.iter().any(|row| row.ends_with(":dst/f32 16777217)")),
         "a float32 fact reported as 16777217: {rows:?}"
     );
     let (rows, _) = notebook
         .submit("(select (?p :dst/f32 ?v) (?v <= 0.1))")
         .await?;
     assert!(
-        rows.iter().any(|row| row.contains(" x:2 ")),
+        rows.iter().any(|row| row.starts_with("(x:2 ")),
         "0.1 written in is not at most 0.1: {rows:?}"
     );
     Ok(())

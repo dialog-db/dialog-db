@@ -162,7 +162,7 @@ async fn it_divides_whole_numbers_by_the_floor_of_the_quotient() -> Result<()> {
     for (value, floor) in [(7, 3), (-7, -4)] {
         let mut notebook = notebook(&[rule, &format!("(assert (e:1 :src/i {value}))")]).await?;
         let (rows, _) = notebook.submit("(select (?p :dst/i ?v))").await?;
-        assert_eq!(rows, [format!("(xyz.dst e:1 i: {floor})")], "{value}");
+        assert_eq!(rows, [format!("(e:1 :dst/i {floor})")], "{value}");
     }
     Ok(())
 }
@@ -212,7 +212,7 @@ async fn it_answers_nothing_of_a_division_by_an_integer_zero() -> Result<()> {
     ])
     .await?;
     let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
-    assert_eq!(rows, ["(xyz.dst e:2 any: 1.5)"]);
+    assert_eq!(rows, ["(e:2 :dst/any 1.5)"]);
     Ok(())
 }
 

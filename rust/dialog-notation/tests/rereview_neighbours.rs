@@ -88,26 +88,32 @@ async fn notebook(steps: &[&str]) -> Result<Notebook> {
 /// written in, of its nearest `float32`, or of any number of which it is
 /// the nearest `float32`, and a comparison either way round.
 const READS: [(&str, &str); 9] = [
-    ("(select (?p :dst/f32 16777216))", "f32: 16777216)"),
-    ("(select (?p :dst/f32 16777217))", "f32: 16777216.0)"),
-    ("(select (?p :dst/f32 16777216.0))", "f32: 16777216.0)"),
-    ("(select (?p :dst/f32 0.1))", "f32: 0.10000000149011612)"),
+    ("(select (?p :dst/f32 16777216))", ":dst/f32 16777216)"),
+    ("(select (?p :dst/f32 16777217))", ":dst/f32 16777216.0)"),
+    ("(select (?p :dst/f32 16777216.0))", ":dst/f32 16777216.0)"),
+    (
+        "(select (?p :dst/f32 0.1))",
+        ":dst/f32 0.10000000149011612)",
+    ),
     (
         "(select (?p :dst/f32 ?v) (?v <= 0.1))",
-        "f32: 0.10000000149011612)",
+        ":dst/f32 0.10000000149011612)",
     ),
     (
         "(select (?p :dst/f32 ?v) (0.1 >= ?v))",
-        "f32: 0.10000000149011612)",
+        ":dst/f32 0.10000000149011612)",
     ),
     (
         "(select (?p :dst/f32 ?v) (?v = 0.1))",
-        "f32: 0.10000000149011612)",
+        ":dst/f32 0.10000000149011612)",
     ),
-    ("(select (?p :dst/f32 ?v) (?v > 0.1))", "f32: 16777216.0)"),
+    (
+        "(select (?p :dst/f32 ?v) (?v > 0.1))",
+        ":dst/f32 16777216.0)",
+    ),
     (
         "(select (?p :dst/f32 ?v) (?v >= 16777217))",
-        "f32: 16777216.0)",
+        ":dst/f32 16777216.0)",
     ),
 ];
 
@@ -145,7 +151,7 @@ async fn it_keeps_a_number_written_into_a_float32_field_as_its_nearest_float32_h
         let (rows, _) = notebook.submit("(select (?p :dst/f32 ?v))").await?;
         let mut values: Vec<&str> = rows
             .iter()
-            .filter_map(|row| row.rsplit_once("f32: ").map(|(_, value)| value))
+            .filter_map(|row| row.rsplit_once(":dst/f32 ").map(|(_, value)| value))
             .collect();
         values.sort();
         assert_eq!(
@@ -172,12 +178,12 @@ async fn it_posts_a_handlers_float32_literal_as_its_nearest_float32() -> Result<
     for (literal, kept, nearest) in [
         (
             "16777217",
-            "f32: 16777216.0)",
+            ":dst/f32 16777216.0)",
             "(select (?p :dst/f32 16777216))",
         ),
         (
             "0.1",
-            "f32: 0.10000000149011612)",
+            ":dst/f32 0.10000000149011612)",
             "(select (?p :dst/f32 ?v) (?v <= 0.1))",
         ),
     ] {
@@ -256,7 +262,7 @@ async fn it_compares_a_float32_read_with_a_numbers_nearest_float32_in_a_rule() -
     ] {
         let mut notebook = notebook(&[rule, data]).await?;
         let (rows, _) = notebook.submit("(select (?p :dst/n ?v))").await?;
-        assert_eq!(rows, ["(xyz.dst e:1 n: 1)"], "{rule}");
+        assert_eq!(rows, ["(e:1 :dst/n 1)"], "{rule}");
     }
     let mut notebook = notebook(&[
         "(assert (?p :dst/n ?x) (?p :src/f32 ?v) (?p :src/n ?x) (?v <= 0.1))",
@@ -264,7 +270,7 @@ async fn it_compares_a_float32_read_with_a_numbers_nearest_float32_in_a_rule() -
     ])
     .await?;
     let (rows, _) = notebook.submit("(select (?p :dst/n ?v))").await?;
-    assert_eq!(rows, ["(xyz.dst e:1 n: 1)"]);
+    assert_eq!(rows, ["(e:1 :dst/n 1)"]);
     Ok(())
 }
 
@@ -297,7 +303,7 @@ fn it_identifies_a_rule_by_the_float32_its_numbers_are() {
     ] {
         let errors = refusals(refused);
         assert!(
-            matches!(errors.as_slice(), [Error::Refused(why)] if why.contains("1e39 is no float32")),
+            matches!(errors.as_slice(), [Error::Refused(why)] if why.contains("`1e39` is no float32")),
             "{refused}: {errors:?}"
         );
     }
@@ -395,7 +401,7 @@ async fn it_adds_an_exact_literal_reaching_arithmetic_through_a_variable() -> Re
         assert!(refusals(&rule).is_empty(), "{rule}: {:?}", refusals(&rule));
         let mut notebook = notebook(&[&rule, "(assert (e:1 :src/n 3))"]).await?;
         let (rows, _) = notebook.submit("(select (?p :dst/n ?v))").await?;
-        assert_eq!(rows, [format!("(xyz.dst e:1 n: {sum})")], "{rule}");
+        assert_eq!(rows, [format!("(e:1 :dst/n {sum})")], "{rule}");
     }
     Ok(())
 }
@@ -547,7 +553,7 @@ async fn it_reads_a_retracted_concepts_relation_through_a_branch() -> Result<()>
         .submit("(assert (p:2 :x/pair {:a 5 :b 5}))")
         .await?;
     let (rows, _) = notebook.submit(CIRCLE).await?;
-    assert_eq!(rows, ["(xyz.x p:2 pair: {:a 5 :b 5})"]);
+    assert_eq!(rows, ["(p:2 :x/pair {:a 5 :b 5})"]);
     Ok(())
 }
 
@@ -607,13 +613,13 @@ async fn it_identifies_a_definition_tying_one_number_two_ways_as_one() -> Result
     ])
     .await?;
     let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
-    assert_eq!(rows, ["(xyz.dst e:1 any: 1.0)"]);
+    assert_eq!(rows, ["(e:1 :dst/any 1.0)"]);
     let mut notebook = self::notebook(&[
         &concept("(?h = 1.0) (?h = 1)"),
         "(assert (e:1 :app/title \"t\"))",
     ])
     .await?;
     let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
-    assert_eq!(rows, ["(xyz.dst e:1 any: 1)"]);
+    assert_eq!(rows, ["(e:1 :dst/any 1)"]);
     Ok(())
 }
