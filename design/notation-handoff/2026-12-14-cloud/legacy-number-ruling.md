@@ -263,4 +263,6 @@ A v0.5.0 replica fails a read whose scan crosses a set fact this release writes 
 
 ## 2026-12-17: an undeclared value type is a type hole
 
-The maintainer: "So we don't really have any type we have type hole I think is actual frame and in notation you don't actually say `any` you just don't specify type". For milestone 1, the engine already infers this way, and its two-premise join defect (H2) is fixed on #1062. The check side, which drops the 2026-12-16 narrowing for undeclared types, is milestone 1.2: dialog-db/dialog-db#1071. Journal: design/updates, 2026-12-17.
+The maintainer: "So we don't really have any type we have type hole I think is actual frame and in notation you don't actually say `any` you just don't specify type". For milestone 1, the engine already infers this way, and its two-premise join defect (H2) is fixed on #1062. The check side, which replaces the 2026-12-16 narrowing for undeclared types, is part of milestone 1 (dialog-db/dialog-db#1071), done by an agent the maintainer starts and reviewed by the supervisor. The maintainer: "I want to make fix for inference part of M1 ... I just don't think it is usable until this is fixed properly." Journal: design/updates, 2026-12-17.
+
+A v0.5.x patch that sets aside values it cannot read, instead of failing, is wanted later: dialog-db/dialog-db#1072 ("if we can release 5.1 or something that can ignore things it can't read from 0.6 that would be better, but we can do it later").
