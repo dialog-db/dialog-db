@@ -2,8 +2,8 @@
 //! fixed-point vectors and the resolved edits for a single space.
 use anyhow::{Context, Result, ensure};
 use dialog_capability::Provider;
+use dialog_capability::Subject;
 use dialog_common::{Blake3Hash, ConditionalSync};
-use dialog_effects::archive::prelude::CatalogScope;
 use dialog_search_tree::{Delta, PersistentNode, PersistentTree, nodes};
 use futures_util::{TryStreamExt, pin_mut};
 use serde::{Deserialize, Serialize};
@@ -74,15 +74,15 @@ pub struct Index {
 }
 
 impl Index {
-    pub fn new(catalog: CatalogScope) -> Self {
+    pub fn new(subject: Subject) -> Self {
         Self {
-            tree: PersistentTree::empty_in(catalog),
+            tree: PersistentTree::empty_in(subject),
         }
     }
 
-    pub fn open(catalog: CatalogScope, root: Blake3Hash) -> Self {
+    pub fn open(subject: Subject, root: Blake3Hash) -> Self {
         Self {
-            tree: PersistentTree::at(catalog, root),
+            tree: PersistentTree::at(subject, root),
         }
     }
 
@@ -219,7 +219,7 @@ impl Index {
         let mut delta = Delta::zero();
         let tree = edit.persist(&mut delta)?;
         let blocks = delta.flush().map(|(_, node)| node).collect();
-        nodes::Write::new(tree.catalog().clone(), blocks)
+        nodes::Write::new(tree.subject().clone(), blocks)
             .perform(env)
             .await?;
         Ok(Self { tree })

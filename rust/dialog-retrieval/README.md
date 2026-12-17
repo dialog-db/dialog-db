@@ -3,7 +3,7 @@
 This experiment stores a lexical index and a proximity map in one Dialog
 `PersistentTree`. The application supplies one resolved passage set per space.
 Keep the resulting root alongside the source revision. Reopen an earlier root
-with `Index::open` against the same catalog to query that snapshot. Retention
+with `Index::open` against the same subject to query that snapshot. Retention
 and replication of the tree blocks remain the caller's responsibility.
 
 ## Convergence contract

@@ -1,7 +1,6 @@
 //! Compare approximate retrieval with exhaustive search on caller-supplied vectors.
 use anyhow::{Context, Result, ensure};
 use dialog_capability::{Subject, did};
-use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_retrieval::{Id, Index, Passage, Probe, Profile};
 use dialog_storage::provider::Volatile;
 use serde::Deserialize;
@@ -23,13 +22,13 @@ async fn main() -> Result<()> {
         "supply passages and queries"
     );
     let env = Volatile::new();
-    let catalog = ArchiveScope::new(Subject::from(did!("key:zRecall"))).index();
+    let subject = Subject::from(did!("key:zRecall"));
     let batch = input
         .passages
         .into_iter()
         .map(|(id, p)| (id, Some(p)))
         .collect();
-    let index = Index::new(catalog)
+    let index = Index::new(subject)
         .apply(&env, input.profile, batch)
         .await?;
     let mut total = 0;

@@ -1,13 +1,12 @@
 use anyhow::Result;
 use dialog_capability::{Subject, did};
-use dialog_effects::archive::prelude::{ArchiveScope, CatalogScope};
 use dialog_retrieval::{Id, Index, Passage, Probe, Profile};
 use dialog_storage::provider::Volatile;
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::SliceRandom};
 use std::collections::BTreeMap;
 
-fn catalog() -> CatalogScope {
-    ArchiveScope::new(Subject::from(did!("key:zRetrieval"))).index()
+fn subject() -> Subject {
+    Subject::from(did!("key:zRetrieval"))
 }
 fn profile() -> Profile {
     Profile {
@@ -45,13 +44,13 @@ async fn independent_peers_converge_after_reordered_batches_edits_and_deletes() 
         let a = Volatile::new();
         let b = Volatile::new();
         let docs = corpus(seed, 32);
-        let clean = Index::new(catalog())
+        let clean = Index::new(subject())
             .apply(&a, profile(), docs.clone())
             .await?;
         let mut rng = StdRng::seed_from_u64(seed);
         let mut shuffled: Vec<_> = docs.clone().into_iter().collect();
         shuffled.shuffle(&mut rng);
-        let mut peer = Index::new(catalog())
+        let mut peer = Index::new(subject())
             .apply(&b, profile(), corpus(seed + 100, 35))
             .await?;
         let before = peer.root().clone();
@@ -65,7 +64,7 @@ async fn independent_peers_converge_after_reordered_batches_edits_and_deletes() 
             .await?;
         assert_eq!(clean.root(), peer.root(), "seed {seed}");
         assert_ne!(&before, peer.root());
-        let previous = Index::open(catalog(), before);
+        let previous = Index::open(subject(), before);
         assert!(previous.passage(&b, 34).await?.is_some());
         assert!(peer.passage(&b, 34).await?.is_none());
         let probe = Probe::Beam {
@@ -80,7 +79,7 @@ async fn independent_peers_converge_after_reordered_batches_edits_and_deletes() 
         let empty = peer
             .apply(&b, profile(), docs.keys().map(|&i| (i, None)).collect())
             .await?;
-        assert_eq!(empty.root(), Index::new(catalog()).root());
+        assert_eq!(empty.root(), Index::new(subject()).root());
     }
     Ok(())
 }
@@ -88,7 +87,7 @@ async fn independent_peers_converge_after_reordered_batches_edits_and_deletes() 
 #[tokio::test]
 async fn disjoint_branches_commute_and_replay_is_idempotent() -> Result<()> {
     let env = Volatile::new();
-    let base = Index::new(catalog())
+    let base = Index::new(subject())
         .apply(&env, profile(), corpus(1, 50))
         .await?;
     let (left, right): (Batch, Batch) = corpus(2, 80).into_iter().partition(|(id, _)| id % 2 == 0);
@@ -114,7 +113,7 @@ async fn phrase_positions_retractions_and_profile_guards() -> Result<()> {
         (1, passage("first local first", [1; 4])),
         (2, passage("first first local", [2; 4])),
     ]);
-    let index = Index::new(catalog()).apply(&env, profile(), docs).await?;
+    let index = Index::new(subject()).apply(&env, profile(), docs).await?;
     assert_eq!(index.lexical(&env, "LOCAL first", 2).await?[0].0, 1);
     assert_eq!(index.lexical(&env, "first first", 2).await?[0].0, 2);
     let edit = Batch::from([(1, None), (2, passage("café", [2; 4]))]);
@@ -140,7 +139,7 @@ async fn phrase_positions_retractions_and_profile_guards() -> Result<()> {
 #[tokio::test]
 async fn beam_recall_against_independent_exact_scan() -> Result<()> {
     let env = Volatile::new();
-    let index = Index::new(catalog())
+    let index = Index::new(subject())
         .apply(&env, profile(), corpus(77, 256))
         .await?;
     let mut rng = StdRng::seed_from_u64(441);
@@ -182,8 +181,8 @@ async fn beam_recall_against_independent_exact_scan() -> Result<()> {
 async fn each_incremental_root_matches_a_fresh_build() -> Result<()> {
     let local = Volatile::new();
     let remote = Volatile::new();
-    let mut incremental = Index::new(catalog());
-    let other = ArchiveScope::new(Subject::from(did!("key:zRemote"))).index();
+    let mut incremental = Index::new(subject());
+    let other = Subject::from(did!("key:zRemote"));
     let mut state = Batch::new();
     let mut rng = StdRng::seed_from_u64(736);
     let mut ids: Vec<_> = (0..48).collect();
@@ -226,7 +225,7 @@ async fn reranking_recovers_quantization_ties_and_handles_extremes() -> Result<(
         (1, passage("", [222; 4])),
         (Id::MAX, passage("", [i16::MIN; 4])),
     ]);
-    let index = Index::new(catalog()).apply(&env, profile(), docs).await?;
+    let index = Index::new(subject()).apply(&env, profile(), docs).await?;
     let wide = Probe::Beam {
         width: 10,
         candidates: 10,
@@ -254,7 +253,7 @@ async fn lexical_only_peers_reopen_and_converge_after_editing() -> Result<()> {
             vector: vec![],
         })
     };
-    let index = Index::new(catalog())
+    let index = Index::new(subject())
         .apply(
             &a,
             profile(),
@@ -264,14 +263,14 @@ async fn lexical_only_peers_reopen_and_converge_after_editing() -> Result<()> {
             ]),
         )
         .await?;
-    let updated = Index::open(catalog(), index.root().clone())
+    let updated = Index::open(subject(), index.root().clone())
         .apply(
             &a,
             profile(),
             BTreeMap::from([(1, text("search engine")), (2, None)]),
         )
         .await?;
-    let rebuilt = Index::new(catalog())
+    let rebuilt = Index::new(subject())
         .apply(&b, profile(), BTreeMap::from([(1, text("search engine"))]))
         .await?;
     assert_eq!(updated.root(), rebuilt.root());
@@ -288,7 +287,7 @@ async fn page_similarity_rewards_topic_overlap_and_skips_one_word_hits() -> Resu
         (2, passage("Storage for the home", [0; 4])),
         (3, passage("The home and more", [0; 4])),
     ]);
-    let index = Index::new(catalog()).apply(&db, profile(), docs).await?;
+    let index = Index::new(subject()).apply(&db, profile(), docs).await?;
     let keywords =
         dialog_retrieval::page_keywords("Immutable storage", "The replication and storage of data");
     let hits = index.similar(&db, &keywords, 5).await?;
