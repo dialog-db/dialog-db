@@ -530,9 +530,13 @@ async fn it_runs_a_sized_integer_head_an_earlier_build_stored() -> Result<()> {
                 }
                 removed
             }
-            serde_json::Value::Array(items) => items
-                .iter_mut()
-                .fold(false, |removed, item| untyped(item) || removed),
+            serde_json::Value::Array(items) => {
+                let mut removed = false;
+                for item in items.iter_mut() {
+                    removed |= untyped(item);
+                }
+                removed
+            }
             _ => false,
         }
     }
