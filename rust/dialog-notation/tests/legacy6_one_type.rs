@@ -483,3 +483,115 @@ fn it_refuses_arithmetic_of_a_variable_tied_to_another_number_type() {
     let read = "(select (?p :a/f ?x) (?p :r/f ?a) (?a = ?b) (?b = ?c) (?c = (+ ?x : 1)))";
     assert!(refusals(read).is_empty(), "{read}: {:?}", refusals(read));
 }
+
+/// A rule an earlier build stored with a head of a sized integer type,
+/// which declared no type then (`as`), as a peer's data arrives: it is
+/// found and runs, set aside by nothing, and concludes as it did, a
+/// value past the type's range among it, which a read through the
+/// field's type does not see and a read as `any` does. The same document
+/// stored by this build is a rule of its own, beside it, which concludes
+/// nothing past the range.
+#[dialog_common::test]
+async fn it_runs_a_sized_integer_head_an_earlier_build_stored() -> Result<()> {
+    use dialog_notation::Step;
+    use dialog_notation::phase;
+    const SIZED: &str = r#"
+(claim (:s/i8 integer8) :xyz.s/i8)
+(claim (:t/i8 integer8) :xyz.t/i8)
+(claim (:t/any any) :xyz.t/i8)"#;
+    let document = "(deduce (?p :t/i8 ?r) (?p :s/i8 ?x) (?r = (- ?x : 1)))";
+    let mut relations = phase::Relations::new();
+    let refused = phase::declare(&phase::read(SIZED)?, &mut relations);
+    anyhow::ensure!(refused.is_empty(), "{refused:?}");
+    let mut compiled = None;
+    for form in phase::read(document)? {
+        let Some(core) = phase::expand(&form).map_err(|(_, error)| error)? else {
+            continue;
+        };
+        let primitive = phase::resolve(&core, &relations)
+            .map_err(|(_, error)| error)?
+            .primitive;
+        for step in phase::compile(&primitive)?.steps {
+            if let Step::Deduce(rule) = step {
+                compiled = Some(*rule);
+            }
+        }
+    }
+    let compiled = compiled.ok_or_else(|| anyhow::anyhow!("no rule compiled"))?;
+    // What an earlier build stored: the same rule, its head declaring no
+    // type.
+    let mut json = serde_json::to_value(&compiled)?;
+    fn untyped(value: &mut serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::Object(map) => {
+                let mut removed = map.remove("as").is_some();
+                for (_, inner) in map.iter_mut() {
+                    removed |= untyped(inner);
+                }
+                removed
+            }
+            serde_json::Value::Array(items) => items
+                .iter_mut()
+                .fold(false, |removed, item| untyped(item) || removed),
+            _ => false,
+        }
+    }
+    let shown = json.to_string();
+    let head = json
+        .get_mut("deduce")
+        .ok_or_else(|| anyhow::anyhow!("no head in {shown}"))?;
+    anyhow::ensure!(untyped(head), "the head declares no type: {shown}");
+    let earlier: dialog_query::DeductiveRule = serde_json::from_value(json)?;
+    anyhow::ensure!(earlier.this() != compiled.this(), "the identity moves");
+
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook.submit(SIZED).await?;
+    assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+    let mut statements = Vec::new();
+    for (of, is) in [("x:1", -128i128), ("x:2", 5)] {
+        statements.push(dialog_query::AttributeStatement {
+            the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
+                "xyz.s/i8".to_string(),
+            )?),
+            of: of.parse::<dialog_query::Entity>()?,
+            is: Value::SignedInt(is),
+            cardinality: Some(dialog_query::Cardinality::One),
+        });
+    }
+    let rule = earlier.clone();
+    notebook
+        .branch
+        .transact(|mut transaction| {
+            let statements = statements.clone();
+            let rule = rule.clone();
+            async move {
+                for statement in statements {
+                    transaction = transaction.assert(statement);
+                }
+                Ok::<_, dialog_repository::CommitError>(transaction.assert(rule))
+            }
+        })
+        .perform(&notebook.operator)
+        .await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+
+    let (through_type, _) = notebook.submit("(select (?p :t/i8 ?v))").await?;
+    let (through_any, _) = notebook.submit("(select (?p :t/any ?v))").await?;
+    assert_eq!(through_type, ["(xyz.t x:2 i8: 4)"], "{through_type:?}");
+    assert_eq!(
+        through_any,
+        ["(xyz.t x:1 i8: -129)", "(xyz.t x:2 i8: 4)"],
+        "the earlier rule concludes as it did: {through_any:?}"
+    );
+
+    // This build's rule, stored beside it, concludes nothing past the
+    // range; the earlier one still does.
+    notebook.submit(document).await?;
+    let (through_any, _) = notebook.submit("(select (?p :t/any ?v))").await?;
+    assert_eq!(
+        through_any,
+        ["(xyz.t x:1 i8: -129)", "(xyz.t x:2 i8: 4)"],
+        "{through_any:?}"
+    );
+    Ok(())
+}
