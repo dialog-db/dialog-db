@@ -1019,3 +1019,9 @@ that loses nothing (`natural8` into `natural`, `float32` into `float`) happens w
 contradict only when joining them would lose a value; a narrower type flows into a wider one that holds every value
 of it. Milestone 1 keeps the stricter refusal (it accepts nothing lossy); the widening is built in milestone 1.2 with
 `/` and the conversions (#1064).
+
+### 2026-12-17: a result outside its number type produces nothing
+
+Asked: "I'd say it clips to upper bound if it's out of bound. Is that how arithmetics usually works in typed systems?" After the answer that typed languages stop or wrap by default and clip only when asked: "Sounds good and maybe we document it in docs and in the future add version pf sum that clips and once we have reports we report".
+
+Decided: out of range concludes and writes nothing, as the guide's lens reads nothing. Later: an explicit clipping sum, and a report of dropped results (dialog-db/dialog-db#1069).
