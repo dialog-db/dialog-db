@@ -110,12 +110,6 @@ fn it_refuses_a_send_of_a_number_of_another_kind_or_size() {
             "float",
         ),
         (
-            natural8,
-            "(?p :board/n8 ?x) ({:of ?x :times 1} math/product ?n)",
-            "natural8",
-            "natural",
-        ),
-        (
             natural,
             "(?p :board/int ?x) (?x math/floor ?n)",
             "natural",
@@ -139,6 +133,14 @@ fn it_refuses_a_send_of_a_number_of_another_kind_or_size() {
             "{send} {binds}: {refused:?}"
         );
     }
+    // A `natural8` product is a `natural8`, which a `natural8` field holds
+    // (the maintainer, 2026-12-17).
+    let product = sending(
+        natural8,
+        "(?p :board/n8 ?x) ({:of ?x :times 1} math/product ?n)",
+    );
+    let refused = refusals(&product);
+    assert!(refused.is_empty(), "{product}: {refused:?}");
 }
 
 /// A send of a number its field holds is accepted: a value of the field's
@@ -423,13 +425,16 @@ async fn it_types_a_number_written_in_a_formula_by_where_it_flows() -> Result<()
             "{send} {binds}: {refused:?}"
         );
     }
+    // A `natural8` product concluded into a natural relation is a mix of
+    // number types, refused at the check (the maintainer, 2026-12-17).
+    let mixed =
+        "(deduce (?p :board/num* ?r) (?p :board/n8 ?x) ({:of ?x :times 2.0} math/product ?r))";
+    let refused = refusals(mixed);
+    assert!(
+        matches!(refused.as_slice(), [Error::Unsupported(_)]),
+        "{mixed}: {refused:?}"
+    );
     for (rule, data, read, expected) in [
-        (
-            "(deduce (?p :board/num* ?r) (?p :board/n8 ?x) ({:of ?x :times 2.0} math/product ?r))",
-            "(assert (x:1 :board/n8 3))",
-            "(select (?p :board/num* ?v))",
-            "(demo.board x:1 num: 6)",
-        ),
         (
             "(claim (:board/less integer) :demo.board/less)
 (deduce (?p :board/less ?r) (?p :board/int ?x) ({:of ?x :with -2.0} math/sum ?r))",
