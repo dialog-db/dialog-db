@@ -57,6 +57,18 @@ impl Disjunction {
         }
     }
 
+    /// This disjunction with the stored read, its first alternative, read
+    /// through `lenses` ([`Conjunction::read_through`]). A rule's
+    /// alternative reads what it derives as it does.
+    pub fn read_through(&self, lenses: &[(String, Kind)]) -> Self {
+        match self {
+            Self::Empty => Self::Empty,
+            Self::Solo(first) => Self::Solo(first.read_through(lenses)),
+            Self::Duet(first, second) => Self::Duet(first.read_through(lenses), second.clone()),
+            Self::Or(rest, last) => Self::Or(Box::new(rest.read_through(lenses)), last.clone()),
+        }
+    }
+
     /// This disjunction with `bounds` stated on the scans of its first
     /// alternative, a concept's stored facts. A rule of the concept derives
     /// its rows another way, and the comparison above filters what it gives.

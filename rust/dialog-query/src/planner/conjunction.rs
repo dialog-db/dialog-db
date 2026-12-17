@@ -59,6 +59,34 @@ pub struct Conjunction {
 }
 
 impl Conjunction {
+    /// This plan with each named value read through a kind on its scans:
+    /// `lenses` names a scan's value variable and the kind the caller's
+    /// rule typed it as, narrower than the scan's own. The scan reads its
+    /// rows, and a value the caller binds, through that kind, as the
+    /// rule's attribute premises do (see `narrow_attribute`).
+    pub fn read_through(&self, lenses: &[(String, Kind)]) -> Self {
+        let mut read = self.clone();
+        for step in &mut read.steps {
+            let Plan::Scan(_, query) = step else {
+                continue;
+            };
+            let Some(name) = query.is().name() else {
+                continue;
+            };
+            let Some((_, lens)) = lenses.iter().find(|(field, _)| field == name) else {
+                continue;
+            };
+            let narrowed = match query.is().kind() {
+                Some(own) => own.intersect(lens),
+                None => Some(lens.clone()),
+            };
+            if let Some(kind) = narrowed {
+                **query = (**query).clone().with_type(kind);
+            }
+        }
+        read
+    }
+
     /// This plan with the kind of each named value narrowed on its scans:
     /// `bounds` names a scan's value variable and the kind a caller proved
     /// of it. A range reaches the scan through the kind, as in an attribute

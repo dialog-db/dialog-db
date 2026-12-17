@@ -91,7 +91,6 @@ async fn answer(notebook: &mut Notebook, read: &str) -> Result<BTreeSet<String>,
 /// row joins none. By another subject (the plain scan) and by the same
 /// subject (the elected read of a cardinality-one relation).
 #[dialog_common::test]
-#[ignore = "fails: H2"]
 async fn it_reads_each_row_of_a_float32_scan_with_its_own_pin() -> Result<()> {
     let mut wrong = Vec::new();
     // Rows of `:a/any`, text and numbers interleaved, in both orders of
@@ -142,6 +141,66 @@ async fn it_reads_each_row_of_a_float32_scan_with_its_own_pin() -> Result<()> {
                 )),
             }
         }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// H2. A variable an `any` read and a `float32` read share is typed
+/// `float32` by the rule, and every spelling of the join reads the `any`
+/// value through that type: by another subject in either order of the
+/// premises, by the same subject, and through `=` between two variables
+/// in either order. Each answers the `any` 0.1 that reads as the
+/// `float32` 0.1, and the 0.5. A read of the `any` relation alone reads
+/// each value as stored.
+#[dialog_common::test]
+async fn it_joins_an_any_read_with_a_float32_read_in_every_spelling() -> Result<()> {
+    let mut notebook = notebook(&[
+        ("xyz.a/any", "x:2", Value::Float(0.1)),
+        ("xyz.a/any", "x:4", Value::Float(0.5)),
+        ("xyz.a/any", "x:5", Value::String("t".into())),
+        ("xyz.r/f32", "y:1", Value::Float(0.1)),
+        ("xyz.r/f32", "y:2", Value::Float(0.5)),
+        ("xyz.one/f32", "x:2", Value::Float(0.1)),
+        ("xyz.one/f32", "x:4", Value::Float(0.5)),
+    ])
+    .await?;
+    let mut wrong = Vec::new();
+    for (read, expected) in [
+        (
+            "(select (?p :a/any ?v) (?q :r/f32 ?v))",
+            set(&["x:2", "x:4"]),
+        ),
+        (
+            "(select (?q :r/f32 ?v) (?p :a/any ?v))",
+            set(&["y:1", "y:2"]),
+        ),
+        (
+            "(select (?p :a/any ?v) (?p :one/f32 ?v))",
+            set(&["x:2", "x:4"]),
+        ),
+        (
+            "(select (?p :one/f32 ?v) (?p :a/any ?v))",
+            set(&["x:2", "x:4"]),
+        ),
+        (
+            "(select (?p :a/any ?v) (?q :r/f32 ?w) (?v = ?w))",
+            set(&["x:2", "x:4"]),
+        ),
+        (
+            "(select (?q :r/f32 ?w) (?p :a/any ?v) (?v = ?w))",
+            set(&["y:1", "y:2"]),
+        ),
+        ("(select (?p :a/any ?v))", set(&["x:2", "x:4", "x:5"])),
+    ] {
+        match answer(&mut notebook, read).await {
+            Ok(found) if found == expected => {}
+            other => wrong.push(format!("{read}: expected {expected:?}, {other:?}")),
+        }
+    }
+    let stored = notebook.submit("(select (?p :a/any ?v))").await?.0;
+    if !stored.iter().any(|row| row == "(x:2 :a/any 0.1)") {
+        wrong.push(format!("the `any` read alone reads as stored: {stored:?}"));
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())

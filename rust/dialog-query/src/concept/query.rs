@@ -923,6 +923,9 @@ impl ConceptQuery {
                 }
                 Arc::new(rules.plan_ranged(&seeds, &first, &ranged).bounded(&bounds))
             };
+            // Each untyped field is read through the type the caller's rule
+            // gives its variable ([`read_through`](Self::read_through)).
+            let plan = app.read_through(plan);
             let rows = stream::iter([Ok(first)]).chain(selection);
 
             if reduced.is_empty() {
@@ -1560,6 +1563,71 @@ impl ConceptQuery {
     /// that rounds or narrows a number takes none
     /// ([`pushes_interval`](crate::attribute::query::all::pushes_interval)).
     /// The comparison still filters each row, as it does for every field here.
+    /// `plan`, this concept's read, with each untyped field read through
+    /// the type the caller's rule gives its variable ([`lenses`](Self::lenses)),
+    /// or `plan` itself when no field takes one. A function of its own,
+    /// so that the evaluation's stream holds none of its locals.
+    fn read_through(&self, plan: Arc<Disjunction>) -> Arc<Disjunction> {
+        let lenses = self.lenses();
+        if lenses.is_empty() {
+            plan
+        } else {
+            Arc::new(plan.read_through(&lenses))
+        }
+    }
+
+    /// The type each required field of one stored relation that declares
+    /// no type of its own is read through: the sized number type the
+    /// caller's term carries (`float32`, `natural8`, ...), with its
+    /// primitive set. A rule types one
+    /// variable by every premise reading it (`TypeEnv`), and reads each of
+    /// its attribute premises through that type; an untyped field of a
+    /// concept premise is read the same way, so an `any` field joined
+    /// with a `float32` read reads its value as the `float32` it is,
+    /// whichever premise binds the variable first. A field of a type of
+    /// its own reads through that type alone.
+    /// What else the caller's kind carries (an interval, a prefix) is
+    /// [`bounds`](Self::bounds)'s to push, and an optional field stays as
+    /// it is: a lens there would turn a value it does not read into an
+    /// `Absent` row.
+    fn lenses(&self) -> Vec<(String, Kind)> {
+        let mut lenses = Vec::new();
+        for (name, field) in self.predicate.with().iter() {
+            // A field of a type of its own reads through it, whatever
+            // else the variable is read as.
+            if field.content_type().is_some()
+                || field.is_optional()
+                || matches!(field.the(), The::Collection { .. })
+            {
+                continue;
+            }
+            // Borrowed: a kind's refinement is copied only for a field
+            // that takes it.
+            let Some(Term::Variable {
+                name: Some(_),
+                descriptor: Any(Some(caller)),
+            }) = self.terms.get(name)
+            else {
+                continue;
+            };
+            // Only a sized number type reads a value as another the join
+            // would not meet: `natural`, `integer` and `float` read every
+            // number as the scan of the other premise reads it already.
+            let Some(refinement) = caller.refinement().filter(|r| !r.views.is_empty()) else {
+                continue;
+            };
+            let lens = Kind::Refined(
+                caller.primitive_part(),
+                crate::type_system::Refinement {
+                    views: refinement.views,
+                    ..Default::default()
+                },
+            );
+            lenses.push((name.to_string(), lens));
+        }
+        lenses
+    }
+
     fn bounds(&self, first: &Match, proved: &Environment) -> Vec<(String, Kind)> {
         let mut bounds = Vec::new();
         for (name, field) in self.predicate.with().iter() {
