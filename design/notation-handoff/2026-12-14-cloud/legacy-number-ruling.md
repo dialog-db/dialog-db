@@ -256,3 +256,11 @@ Asked whether rules that an earlier unreleased build stored with an untyped size
 
 - Nothing is built for it: no engine check and no quarantine. The test fbeaf9781 and the CHANGELOG note stay as they are.
 - The supervisor's reading, to confirm: compatibility work is owed only to what a released version (v0.5.0 today) stored or synced. Data that only builds between releases wrote needs no migration, fix or review finding.
+
+## 2026-12-17: v0.5.0 and sets (accepted)
+
+A v0.5.0 replica fails a read whose scan crosses a set fact this release writes (read from v0.5.0's source, not run). The maintainer: "Accept v0.5.0 break". The CHANGELOG states it under Compatibility and migration, and #1062 is marked breaking.
+
+## 2026-12-17: an undeclared value type is a type hole
+
+The maintainer: "So we don't really have any type we have type hole I think is actual frame and in notation you don't actually say `any` you just don't specify type". For milestone 1, the engine already infers this way, and its two-premise join defect (H2) is fixed on #1062. The check side, which drops the 2026-12-16 narrowing for undeclared types, is milestone 1.2: dialog-db/dialog-db#1071. Journal: design/updates, 2026-12-17.
