@@ -1190,19 +1190,24 @@ fn resolved(
 }
 
 /// `written`, the value a write gives a field of `kind`, said to be of
-/// the field's type where that is a sized float, `(float32 ?k)`: the
-/// rule's head then declares the type (`as`), and the engine keeps the
-/// value the head concludes or writes as the type's nearest, whatever
-/// bound it (`dialog_query`'s write view, at run time). A read, and a
-/// write into any other type, is as `annotate` left it.
+/// the field's type where that is a sized number type, `(float32 ?k)` or
+/// `(natural8 ?k)`: the rule's head then declares the type (`as`), and
+/// the engine keeps the value the head concludes or writes as the type
+/// reads it, whatever bound it (`dialog_query`'s write view, at run
+/// time): a sized float's nearest, and nothing past a sized natural's or
+/// integer's range, as the guide's Numbers section says writes go
+/// through the lens reads do. A read, and a write into any other type,
+/// is as `annotate` left it.
 fn declared(written: Syntax, kind: &Type, role: Role) -> Syntax {
-    let sized = kind.word().filter(|word| sized_float(word));
+    let sized = kind.word().filter(|word| sized_number(word));
     match (role, sized, &written) {
         (Role::Write | Role::Conclude, Some(word), Syntax::Variable(_)) => {
             super::apply(word, vec![written])
         }
+        // A number written out is checked to fit the field where it is
+        // written, so only a sized float's nearest value is said of it.
         (Role::Write | Role::Conclude, Some(word), Syntax::Constant(constant))
-            if constant.data_type().is_number() =>
+            if constant.data_type().is_number() && sized_float(word) =>
         {
             super::apply(word, vec![written])
         }
@@ -1330,6 +1335,15 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
 /// reading many numbers as one of its own.
 pub(crate) fn sized_float(word: &str) -> bool {
     matches!(crate::primitive::sized(word), ("float", Some(_)))
+}
+
+/// Whether `word` is a sized number type: a sized float, or a sized
+/// natural or integer, `natural8` to `integer128`.
+pub(crate) fn sized_number(word: &str) -> bool {
+    matches!(
+        crate::primitive::sized(word),
+        ("float" | "natural" | "integer", Some(_))
+    )
 }
 
 /// `value`, a number written out where a value of `kind` stands, as the

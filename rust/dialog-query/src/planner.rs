@@ -45,7 +45,7 @@ pub struct Planner {
     /// filters. Set when the premises are narrowed, and `None` for a rule
     /// that compares nothing with a constant.
     proved: Option<Environment>,
-    /// The variables the rule reads through a sized float, never absent,
+    /// The variables the rule reads through a sized number type, never absent,
     /// each with its type: what a formula under `unless` reads its outputs
     /// through ([`Header::viewed`]). Set when the premises are narrowed.
     floated: Vec<(String, Kind)>,
@@ -256,18 +256,18 @@ impl Planner {
             .as_ref()
             .unwrap_or(&*types)
             .iter()
-            .filter(|(_, kind)| kind.float_view().is_some() && !kind.is_optional())
+            .filter(|(_, kind)| kind.sized_view().is_some() && !kind.is_optional())
             .map(|(name, kind)| (name.clone(), kind.clone()))
             .collect();
         Ok(())
     }
 
     /// Of `premise`, a formula under `unless`, each output variable the
-    /// rule reads through a sized float, with its type
+    /// rule reads through a sized number type, with its type
     /// ([`Header::viewed`]); `None` for any other premise, or a formula
     /// with no such output.
     fn viewed(&self, premise: &Premise) -> Option<Arc<Vec<(String, Kind)>>> {
-        // A formula where it must hold derives what a sized float reads
+        // A formula where it must hold derives what a sized type reads
         // into a variable of its own ([`plan::viewed_outputs`]), which an
         // equality may bind first, to the row's value: the formula reads
         // what it makes through the type before it compares, whichever
@@ -435,9 +435,9 @@ fn takes_proved_range(query: &AttributeQuery, proved: &Environment) -> bool {
         && pushes_interval(query.is())
 }
 
-/// `types`, with each variable no sized float reads that an `==` where it
-/// must hold ties to one a sized float reads typed as that one is, `None`
-/// where there is none: a formula deriving such a variable reads what it
+/// `types`, with each variable no sized number type reads that an `==`
+/// where it must hold ties to one a sized number type reads typed as that
+/// one is, `None` where there is none: a formula deriving such a variable reads what it
 /// makes through the type ([`plan::viewed_outputs`]), as it does deriving
 /// the variable tied to it, so `?r` read as `float:32` and `(?r == ?q)`
 /// of a quotient `?q` compare the `float:32` nearest the quotient, as the
@@ -446,7 +446,7 @@ fn tied_to_floats(premises: &[Premise], types: &TypeEnv) -> Option<TypeEnv> {
     let floated = |name: &str| {
         types
             .get(name)
-            .filter(|kind| kind.float_view().is_some() && !kind.is_optional())
+            .filter(|kind| kind.sized_view().is_some() && !kind.is_optional())
     };
     let mut tied: Vec<(String, Kind)> = Vec::new();
     for premise in premises {

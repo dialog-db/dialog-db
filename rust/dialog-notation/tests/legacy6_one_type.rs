@@ -339,3 +339,121 @@ async fn it_speaks_of_the_unequal_that_asks_a_quotient() -> Result<()> {
     );
     Ok(())
 }
+
+/// What a rule concludes or writes into a field of a sized integer type
+/// is read through that type: of each type, `natural8` to `natural64` and
+/// `integer8` to `integer64`, the largest value plus one concludes
+/// nothing and writes nothing, and of the integers the least minus one
+/// neither, while a value in range is concluded and written as it is. A
+/// read of the relation as `any` sees no value past the range, neither
+/// the number past it nor one it would wrap or saturate to.
+#[dialog_common::test]
+async fn it_concludes_and_writes_nothing_past_each_sized_integer_range() -> Result<()> {
+    let mut wrong = Vec::new();
+    for (word, least, most) in [
+        ("natural8", 0i128, i128::from(u8::MAX)),
+        ("natural16", 0, i128::from(u16::MAX)),
+        ("natural32", 0, i128::from(u32::MAX)),
+        ("natural64", 0, i128::from(u64::MAX)),
+        ("integer8", i128::from(i8::MIN), i128::from(i8::MAX)),
+        ("integer16", i128::from(i16::MIN), i128::from(i16::MAX)),
+        ("integer32", i128::from(i32::MIN), i128::from(i32::MAX)),
+        ("integer64", i128::from(i64::MIN), i128::from(i64::MAX)),
+    ] {
+        let value = |number: i128| match word.starts_with("natural") {
+            true => Value::UnsignedInt(u128::try_from(number).unwrap_or_default()),
+            false => Value::SignedInt(number),
+        };
+        let mut notebook = Notebook::open().await?;
+        let claims = format!(
+            "(claim (:s/v {word}) :xyz.s/v)
+             (claim (:up/v {word}) :xyz.up/v)
+             (claim (:up/any any) :xyz.up/v)
+             (claim (:down/v {word}) :xyz.down/v)
+             (claim (:down/any any) :xyz.down/v)
+             (claim (:wrote/v {word}) :xyz.wrote/v)
+             (claim (:wrote/any any) :xyz.wrote/v)"
+        );
+        let (_, said) = notebook.submit(&claims).await?;
+        assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+        let facts = [
+            ("x:1", value(most)),
+            ("x:2", value(1)),
+            ("x:3", value(least)),
+        ];
+        let mut statements = Vec::new();
+        for (of, is) in &facts {
+            statements.push(dialog_query::AttributeStatement {
+                the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
+                    "xyz.s/v".to_string(),
+                )?),
+                of: of.parse::<dialog_query::Entity>()?,
+                is: is.clone(),
+                cardinality: Some(dialog_query::Cardinality::One),
+            });
+        }
+        notebook
+            .branch
+            .transact(|mut transaction| {
+                let statements = statements.clone();
+                async move {
+                    for statement in statements {
+                        transaction = transaction.assert(statement);
+                    }
+                    Ok::<_, dialog_repository::CommitError>(transaction)
+                }
+            })
+            .perform(&notebook.operator)
+            .await?;
+        notebook.branch.refresh(&notebook.operator).await?;
+        let integer = word.starts_with("integer");
+        let mut rules = vec![
+            (
+                "(deduce (?p :up/v ?r) (?p :s/v ?x) (?r = (+ ?x : 1)))".to_string(),
+                "(select (?p :up/any ?v))",
+                // `most + 1` is past the range; `1 + 1` and `least + 1`
+                // are in it.
+                vec![("x:2", 2), ("x:3", least + 1)],
+            ),
+            (
+                "(assert (?p :wrote/v ?r) (?p :s/v ?x) (?r = (+ ?x : 1)))".to_string(),
+                "(select (?p :wrote/any ?v))",
+                vec![("x:2", 2), ("x:3", least + 1)],
+            ),
+        ];
+        if integer {
+            rules.push((
+                "(deduce (?p :down/v ?r) (?p :s/v ?x) (?r = (- ?x : 1)))".to_string(),
+                "(select (?p :down/any ?v))",
+                // `least - 1` is past the range.
+                vec![("x:1", most - 1), ("x:2", 0)],
+            ));
+        }
+        for (rule, read, expected) in rules {
+            let refused = notebook.submit(&rule).await;
+            if let Err(error) = &refused {
+                wrong.push(format!("{word}: {rule}: {error:#}"));
+                continue;
+            }
+            let (rows, _) = notebook.submit(read).await?;
+            let field = read
+                .split_whitespace()
+                .nth(2)
+                .and_then(|claim| claim.split('/').next())
+                .unwrap_or_default()
+                .trim_start_matches(':');
+            let mut expected: Vec<String> = expected
+                .iter()
+                .map(|(of, is)| format!("(xyz.{field} {of} v: {is})"))
+                .collect();
+            expected.sort();
+            if rows != expected {
+                wrong.push(format!(
+                    "{word}: {rule}: {read}: {rows:?}, expected {expected:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}

@@ -52,7 +52,7 @@ pub struct Header {
     /// when no comparison of the rule proved one, which is most rules.
     pub proved: Option<Arc<Environment>>,
     /// Of a formula under `unless`, each output variable the rule reads
-    /// through a sized float ([`Kind::float_view`]), with its type: the
+    /// through a sized number type ([`Kind::sized_view`]), with its type: the
     /// formula reads the value it makes through the type before it
     /// compares it with the row's, as the same formula outside `unless`
     /// binds its value through an equality of the type
@@ -590,15 +590,16 @@ fn apply_types_to_proposition(proposition: Proposition, types: &TypeEnv) -> Prop
 }
 
 /// The suffix of the variable a formula derives a value into that the
-/// rule reads through a sized float ([`viewed_outputs`]).
+/// rule reads through a sized number type ([`viewed_outputs`]).
 pub(crate) const DERIVED: &str = "~derived";
 
-/// `formula`, and the variables the rule types as a sized float
-/// ([`Kind::float_view`]) that it derives read through the type: such an
+/// `formula`, and the variables the rule types as a sized number type
+/// ([`Kind::sized_view`]) that it derives read through the type: such an
 /// output is derived into a variable of its own, and an equality binds
 /// the rule's variable to it through the type, as a scan's value is
 /// bound, so a sum concluded into a `float:32` field is the `float:32`
-/// nearest it. A formula's own cells type its terms, so the type cannot
+/// nearest it, and one past a `natural:8` field's range concludes
+/// nothing. A formula's own cells type its terms, so the type cannot
 /// ride on the formula. A formula deriving no such variable is pushed
 /// into `into` as it is, at the cost, at planning alone, of a copy of
 /// its terms and one lookup of each output's kind.
@@ -613,7 +614,7 @@ pub(crate) fn viewed_outputs(formula: FormulaQuery, types: &TypeEnv, into: &mut 
         let Some(name) = term.name().filter(|_| output) else {
             continue;
         };
-        if let Some(kind) = types.get(name).filter(|kind| kind.float_view().is_some()) {
+        if let Some(kind) = types.get(name).filter(|kind| kind.sized_view().is_some()) {
             viewed.push((name.to_string(), format!("{name}{DERIVED}"), kind.clone()));
         }
     }

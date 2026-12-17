@@ -2068,14 +2068,28 @@ fn sized_float(word: &str) -> Option<dialog_query::type_system::Type> {
     Some(dialog_query::type_system::Type::from(corpus))
 }
 
+/// The engine's type of `word` where it is a sized number type, a sized
+/// float ([`sized_float`]) or a sized natural or integer, `natural8` to
+/// `integer128`: a type reading every number through the size. `None`
+/// for every other word.
+fn sized_number(word: &str) -> Option<dialog_query::type_system::Type> {
+    if !crate::phase::resolve::sized_number(word) {
+        return None;
+    }
+    let corpus: dialog_query::types::Type =
+        serde_json::from_value(json!(crate::primitive::type_uri(word))).ok()?;
+    Some(dialog_query::type_system::Type::from(corpus))
+}
+
 /// A variable named `name`, or a blank where there is none, of the type
 /// `word`: a member of a record pattern that takes only a value the type
-/// reads. Of a sized float type it reads through the size: a record
-/// built of it holds the variable's nearest value of the size, and a
-/// record taken apart binds it to the member's nearest value
+/// reads. Of a sized number type it reads through the size: a record
+/// built of it holds the variable's nearest value of a sized float, and
+/// none of a value past a sized natural's or integer's range, and a
+/// record taken apart binds it to the member's value read so
 /// (`dialog_query::Pattern`).
 fn typed_member(word: &str, name: Option<String>) -> Result<Variable<Any>, Error> {
-    if let Some(kind) = sized_float(word) {
+    if let Some(kind) = sized_number(word) {
         return Ok(match name {
             Some(name) => Variable::<Any>::typed_var(name, kind),
             None => Variable::<Any>::blank().with_kind(kind),

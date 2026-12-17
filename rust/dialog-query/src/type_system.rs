@@ -1036,6 +1036,19 @@ impl Type {
             || self.view(value.clone()).is_some()
     }
 
+    /// The sized number type this type reads its numbers through, a
+    /// sized float (see [`Self::float_view`]) or a sized natural or
+    /// integer, `natural:8` or `integer:16`, if it reads them through
+    /// one: a number it reads is that type's value of it, a number past
+    /// a sized integer's range none. An unrefined type reads through
+    /// none.
+    pub(crate) fn sized_view(&self) -> Option<ValueType> {
+        match self {
+            Type::Primitive(_) => None,
+            Type::Refined(_, refinement) => refinement.views.iter().find(|view| view.is_view()),
+        }
+    }
+
     /// The sized float type this type reads its numbers through,
     /// `float:32` or `float:64`, if it reads them through one: a number
     /// it reads is that float's value nearest it, so many stored numbers
