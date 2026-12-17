@@ -142,9 +142,10 @@ impl Bindings {
         // is not read through the lens of the held number's type (the
         // natural `5` would take `5.5` so), and a formula that must hold
         // and the same formula under `unless` ask one question of it.
-        if let Ok(Binding::Present(held)) = self.source.lookup(param)
+        // Only a number made is asked of: a lookup copies the held value.
+        if value.data_type().is_number()
+            && let Ok(Binding::Present(held)) = self.source.lookup(param)
             && held.data_type().is_number()
-            && value.data_type().is_number()
             && !held.same_number(value)
         {
             return Err(EvaluationError::Conflict {
