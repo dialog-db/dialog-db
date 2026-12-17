@@ -70,28 +70,28 @@ And the two non-negotiable principles (`.claude/rules/design-principles.md`, R1 
 ### 3. `!` and `:in` (layers and channels)
 
 ```clj
-; Unmarked read: all layers (including :channel)
-(?todo :todo/title ?title)
+; Unmarked: shorthand for :in :memory (both read and write)
+(?todo :todo/title ?title)                             ; = (?todo :todo/title ?title :in :memory)
+(assert (?todo :todo/title "Milk"))                    ; = (assert (?todo :todo/title "Milk" :in :memory))
 
-; Unmarked write: defaults to :memory
-(assert (?todo :todo/title "Milk"))
+; ! shorthand: shorthand for :in :channel (both read and write); :in is refused on a ! fact
+(assert (:todo/toggle! {:item ?todo}))                 ; = (assert (:todo/toggle {:item ?todo} :in :channel))
+(_ :todo/toggle! {:item ?todo})                        ; = (_ :todo/toggle {:item ?todo} :in :channel)
 
-; ! shorthand: reads from or asserts into :channel; :in is refused on a ! fact
-(assert (:todo/toggle! {:item ?todo}))
-(_ :todo/toggle! {:item ?todo})
-
-; Explicit :in: always inside the fact (any layer or named channel; no ! with :in)
+; Explicit :in: always inside the fact (any layer, named channel, or _ / ?layer for all layers)
+(?layer :layer/hidden true :in :session)
 (assert (?todo :todo/status :done :in :session))
 (assert (:mail/send {:to ?u} :in channel:outbox))
+(?todo :todo/title ?title :in _)                       ; elect across all layers (including :channel)
+(?todo :todo/title ?title :in ?layer)                  ; bind each layer's value
 ```
 
-- **`!` is shorthand for `:channel`, on both reads and writes, and refuses `:in`** — **DECIDED** (2026-12-14, `journal.md:755–760`; 2026-12-15, `journal.md:854–868`):
+- **`!` is shorthand for `:in :channel`, on both reads and writes, and refuses `:in`** — **DECIDED** (2026-12-14, `journal.md:755–760`; 2026-12-15, `journal.md:854–868`):
   > "I think maybe ! implying just assertion to :channel and on read from channel and removing ability to specify :in gets all the benefits without any of the tradeoffs so it could just be a shot form for querying and asserting into channel as opposed to memory"
   > "what we should not allow is `(assert (:todo/toggle! {:todo ?todo}) :in channel:outbox)` because `(assert (:todo/toggle! {:todo ?todo}))` is shortcut for `(assert (:todo/toggle {:todo ?todo}) :in :channel)`"
-- **Unmarked read covers all layers (including `:channel`); unmarked write defaults to `:memory`** — **DECIDED** (2026-12-15, `journal.md:854–858`; confirmed 2026-12-16, OQ2):
-  > "we actually may have to do that unmarked read should read from all layers and unmarked write maybe writes into :memory by default That said ! marked reads should imply reading from :channel and note accept :in"
-  > (2026-12-16, OQ2): *"I'm not sure I would exclude channels because it would be inconsistent with explicit select from channel, because if unconstrained read does not include channel how does read from channel then even works."*
-  *(Note: because channel rows live only for one round during induction and are never persisted, an unconstrained read in a `select` outside a tick sees nothing from `:channel`; during a tick, an unconstrained read sees `:channel` alongside other layers unless constrained with `:in`.)*
+- **Unmarked `(e :r ?v)` is shorthand for `(e :r ?v :in :memory)` on both reads and writes; `:in _` / `:in ?layer` reads across all layers (including `:channel`)** — **DECIDED** (2026-12-16, revising 2026-12-15 `journal.md:854–858` and returning to 2026-12-14 `journal.md:767–772`):
+  > "It almost feels like without :in it should just read from :memory and if you want to read from across layers you write :in ?layer because in majority of cases you want to read from specific layer not from across all of them"
+  > "Ok good so (e :r ?v) is shortcut for `(e :r ?v :in :memory)` then"
 - **`:in` sits inside the fact on `assert`/`retract` (consistent with premises and R40)** — **DECIDED** (2026-12-16, OQ1): *"Inside"*. Keywords *after* a form's head remain relations on the form's own entity (R40).
 - **Layer existence and rules layers (R25–R27)** — **DECIDED** (2026-12-13, `notation-requirements.md:367–400`): reading unknown `session:<name>` or `channel:<name>` reads empty; writing creates it and writes its layer record; `active:` does not exist; `memory:<name>` requires declaration; rules run from `session:` / `session:<name>` and memory layers only.
 - **Named channels (`channel:<name>`)** — **DECIDED** (2026-12-15, `journal.md:863–866`): addressed with `:in channel:<name>` without `!`. Note: `journal.md:752–753` ("A handler posts only `!`; rules do every write and all routing") is **READING (to confirm)** (maintainer said *"Seems like a bad idea, but maybe not"*, `journal.md:740–742`).
@@ -291,8 +291,8 @@ And the two non-negotiable principles (`.claude/rules/design-principles.md`, R1 
 4. **Runaway effect cycles (`MAX_ROUNDS`, Q14) vs `design-principles.md` (R1) — ACCEPTED EXCEPTION (2026-12-16, OQ10):**
    - Example: `(effect (?e :c/ping! ?n) ({:of ?n :with 1} math/sum ?m) (assert (?e :c/ping! ?m)))` installs cleanly and fails on round 16 when later triggered (`InductionDivergence`).
    - Kept as an explicit exception to R1 (`MAX_ROUNDS` constant for now, user-tweakable preference later); peer-synced runaways remain quarantined per R2.
-5. **Unmarked read covering `:channel` (2026-12-16, OQ2) — DESIGN INVARIANT TO KEEP IN MIND:**
-   - Unmarked reads see all layers including `:channel` (consistent with `(?t :r ?v :in ?l)`). During a commit tick, a `!` assertion on a retained claim will be visible to unconstrained reads in that tick unless the reader specifies `:in`.
+5. **Unmarked read = `:memory`, `:in _` / `:in ?layer` = all layers including `:channel` (2026-12-16, OQ2) — RESOLVED:**
+   - Because unmarked `(e :r ?v)` is shorthand for `(e :r ?v :in :memory)`, unmarked reads neither leak `:channel` rows nor silently scan `:session` / named memory layers. Cross-layer reads are explicit via `:in _` or `:in ?layer`, which uniformly cover all layers including `:channel`.
 6. **R41 lossless widening vs overflow on sized types (`natural8`, `integer8`) under R1 — IMPLEMENTATION REQUIREMENT:**
    - In `dialog-corpus`, all numbers share one stored number band (`ordvalue.rs`). Under R41 rule 5, overflow gives no row (never crashes). Every arithmetic formula over a sized type must enforce the target type's range at evaluation time so overflow yields no row rather than storing an out-of-range value or failing at commit.
 
@@ -303,10 +303,10 @@ And the two non-negotiable principles (`.claude/rules/design-principles.md`, R1 
 | Form / Feature | Milestone 1 (`feat/layered-todo-m1` + #1061–#1063) | Target notation | Rule of change | Stored data / Rule identity impact |
 |---|---|---|---|---|
 | **Command declaration** | `(command (:todo/add! {:title text}) :app.todo/add)` (macro → `claim` with `:in :channel`) | `(claim (:todo/add {:title text}) :app.todo/add)` | Drop `command` from prelude and `phase/claim.rs`; declare as `claim` with no `:in` and no `!` on declared name. | **Stored data:** none (commands are never stored). **Rule identities:** unchanged if `:app.todo/add` attribute name is kept. |
-| **Claim with `:in`** | `(claim (:layer/hidden boolean :in :session) :app.layer/hidden)` | `(claim (:layer/hidden boolean) :app.layer/hidden)` | Remove `:in` from claim head and map; move `:in :session` onto writes (and onto reads that want `:session` alone). | **Stored data:** none (claims are not stored today; facts stay in `session:`). **Rule identities:** **CHANGES** for rules whose unmarked reads previously inherited `claim.layer` (`:session`) and now read `Blank` (all retained layers). |
+| **Claim with `:in`** | `(claim (:layer/hidden boolean :in :session) :app.layer/hidden)` | `(claim (:layer/hidden boolean) :app.layer/hidden)` | Remove `:in` from claim head and map; move `:in :session` onto both writes and reads of session claims. | **Stored data:** none (claims are not stored today; facts stay in `session:`). **Rule identities:** unchanged once `:in :session` is written explicitly on reads and writes. |
 | **Channel send / read (`!`)** | `(:todo/add! {:title ?t})` / `(_ :todo/add! {:title ?t})` (`!` is a literal character of the command's name; channel comes from claim) | `(:todo/add! {:title ?t})` / `(_ :todo/add! {:title ?t})` (`!` is shorthand for `:in :channel` on claim `:todo/add`; `:in` refused with `!`) | Resolve strips trailing `!`, looks up `:todo/add`, sets layer to `:channel`, refuses `:in` on that fact. | **Stored data:** none (channel facts are transient). **Rule identities:** unchanged for rules already reading/writing `:channel` under the same attribute. |
 | **Named channel send** | `(command (:mail/send {…} :in channel:outbox) :app/send)` then `(:mail/send {…})` | `(claim (:mail/send {…}) :app/send)` then `(assert (:mail/send {…} :in channel:outbox))` | Drop `:in` from declaration; put `:in channel:outbox` on the write (no `!`). | **Stored data:** none. **Rule identities:** unchanged. |
-| **Unmarked read / write** | Unmarked write → `claim.layer` or `:memory`; unmarked read → `claim.layer` or `Blank` (all layers) | Unmarked write → `:memory`; unmarked read → all layers including `:channel` (OQ2) | Remove `claim.layer` branch in `phase/resolve.rs:744`. | **Stored data:** none. **Rule identities:** **CHANGES** only where `claim.layer` was previously set. |
+| **Unmarked read / write** | Unmarked write → `claim.layer` or `:memory`; unmarked read → `claim.layer` or `Blank` (all layers) | Unmarked read and write → `:memory`; cross-layer read → `:in _` or `:in ?layer` (all layers including `:channel`) | Replace `phase/resolve.rs:744` default with `:memory` for both `Role::Read` and `Role::Write`; `:in _` / `:in ?layer` remains `Blank` / variable. | **Stored data:** none. **Rule identities:** **CHANGES** for rules whose unmarked reads previously defaulted to `Blank` (all layers) and now default to `:memory` unless updated to `:in _`. |
 | **Premised write / Effect** | `(assert HEAD premise…)` / `(retract HEAD premise…)` / `assert*` / `retract*` | `(effect HEAD :name :app/x premise… (assert …) (retract …))` (macro over `induce`; premised `assert`/`retract` retired, OQ8) | Add `effect` macro to `phase/prelude.clj`; retire premised `assert`/`retract`; store `:name` and resolved trigger attribute (`dialog.rule/trigger`, OQ7) beside rule; add retraction by pattern `(retract (s :a _))` and dormancy (OQ7). | **Stored data:** **ADDITIVE BREAKING** (new `dialog.rule/name`, trigger fact, and stored claims/declarations for dormancy; compatible with v0.5.0 per R3). **Rule identities:** unchanged if metadata sits outside rule hash (`migration.md:94`); **CHANGES** if `assert`/`retract` rules are combined into one multi-head `effect`. |
 | **Effect revocation** | `(retract rule:<hash>)` | Query by head signature + `:name`, retract matched effect (spelling open, Q7) | Retraction by pattern over stored rule metadata. | **Stored data:** none beyond stored metadata above. **Rule identities:** unchanged. |
 | **Formulas (one spelling)** | Both relation form `({:of ?x :with 1} math/sum ?s)` AND operator/labelled forms `(+ ?x ?y)`, `(?r = (+ ?x : 1))`, `(dialog/position … is: ?at)`, `(id ?t …)` | Named-record relation form only: `({:of ?x :with 1} math/sum ?s)` (OQ3). Any operator/tuple shorthand is a prelude macro after M1. | Delete operator/labelled formula paths in `phase/view.rs`, `compile.rs`, `expand.rs`, `syntax.rs` (M1.2 criteria 4a–4c). | **Stored data:** none. **Rule identities:** **CHANGES** for rules rewritten from infix/operator forms (already moved in PR #1062 for arithmetic/`!=`). |
@@ -340,7 +340,7 @@ Every count below was measured directly on `origin/feat/layered-todo-m1` (`b5275
   - `git grep -n -E '\(claim .*:in ' origin/feat/layered-todo-m1 -- rust/dialog-notation/tests` → **41 hits in 7 files** (PR #1061: **58 hits in 11 files**; fixtures: 14 in 2 → **15 in 3**: `layered-todo.clj` 11, `paged-query.clj` 3, `notebook.clj` 1)
   - `git grep -n -E ':[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+!' origin/feat/layered-todo-m1 -- rust/dialog-notation/tests` → **240 hits in 16 files** (PR #1061: **448 hits in 25 files**; fixtures: 95 in 3 → 134 in 7)
   - `git grep -n -E 'marks_command|is_command|commanded|Claim::command' origin/feat/layered-todo-m1 -- rust/dialog-notation/src` → **4 hits in 2 files** (PR #1061/#1062: 0)
-- **Tests & fixtures to port:** 8 fixtures (`layered-todo.clj`, `chat.clj`, `grocery.clj`, `haiku-list.clj`, `haiku-todo.clj`, `notebook.clj`, `table.clj`, `todo.clj`) plus `paged-query.clj`; ~34 test files (after #1061). All writes to previously `:in :session` claims (e.g., `:layer/hidden`, `:sidebar/destination`, `:sidebar/dragging`, `:sidebar/over`, `:list/dragging` in `layered-todo.clj`) must move `:in :session` onto their writes.
+- **Tests & fixtures to port:** 8 fixtures (`layered-todo.clj`, `chat.clj`, `grocery.clj`, `haiku-list.clj`, `haiku-todo.clj`, `notebook.clj`, `table.clj`, `todo.clj`) plus `paged-query.clj`; ~34 test files (after #1061). All writes *and reads* of previously `:in :session` claims (e.g., `:layer/hidden`, `:sidebar/destination`, `:sidebar/dragging`, `:sidebar/over`, `:list/dragging` in `layered-todo.clj`) move `:in :session` onto the fact, and bare cross-layer election tests (e.g., `election.rs`) write `:in _`.
 - **Macros as data?** **No.** `!` channel resolution and refusing `:in` on `!` live in `phase/resolve.rs`; removing `:in` from `claim` lives in `phase/claim.rs`.
 
 #### C2. One spelling per formula + remove legacy pipeline (M1.2 criteria 4a–4c, L1–L19)
@@ -429,7 +429,7 @@ Every count below was measured directly on `origin/feat/layered-todo-m1` (`b5275
 | # | Question | Maintainer's answer (verbatim, 2026-12-16) | Decision |
 |---|---|---|---|
 | **OQ1** | Where `:in` sits on `assert`/`retract` | *"Inside"* | Always inside the fact: `(assert (?todo :todo/status :done :in :session))`. Keywords after a form's head stay relations on the form entity (R40). |
-| **OQ2** | Does an unmarked read exclude `:channel`? | *"I'm not sure I would exclude channels because it would be inconsistent with explicit select from channel, because if unconstrained read does not include channel how does read from channel then even works."* | Unmarked reads cover **all layers including `:channel`**. |
+| **OQ2** | Unmarked read default & `:channel` | *"It almost feels like without :in it should just read from :memory and if you want to read from across layers you write :in ?layer because in majority of cases you want to read from specific layer not from across all of them"* / *"Ok good so (e :r ?v) is shortcut for `(e :r ?v :in :memory)` then"* | Unmarked `(e :r ?v)` is shorthand for `(e :r ?v :in :memory)` on **both reads and writes**; `:in _` / `:in ?layer` reads across **all layers including `:channel`**. |
 | **OQ3** | Formula input shape (record vs tuple) | *"Yes it always meant to be a macro also `[?x ?y]` is single parameter or it meant to be"* | Named record is the single canonical spelling; any operator/tuple form is a prelude macro after M1 (with `[?x ?y]` as a single tuple parameter if used). |
 | **OQ4** | Scope of R41 lossless widening | *"Lossless widening is ok"* | All lossless widenings (including cross-kind into `float`/`float32` where exact) need no conversion. |
 | **OQ5** | Type as part of attribute identity (v0.6 break) | *"I thought types were part in the cal already somewhere like attribute definitions capture it as far as I recall. Either way 0.6 is breaking change so I want 0.6 to do what's best not compromise and require another breaking change."* | Take the clean v0.6 breaking change: type is part of the attribute (`AttributeDescriptor` already has `content_type` and `cardinality`), stored on the branch; remove `QuarantineReason::Unlike`. |
