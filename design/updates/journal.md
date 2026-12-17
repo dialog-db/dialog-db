@@ -1046,3 +1046,11 @@ The supervisor's reading, to confirm:
 - dialog-query's planner already works this way (`TypeEnv::infer_for`, stamped on each scan by `narrow_attribute`). The one bare two-premise join that loses 0.1 is a defect in that path.
 - The notation check still counts an unspecified type as a type of its own when refusing mixed arithmetic (the 2026-12-16 narrowing). Under this framing that refusal is narrower than needed, but it is not unsafe.
 - Not settled by the framing: a stored 2.5 in a relation with no declared type, read by a variable an integer read narrows, is seen as 2 by the guide's lens. That is data, not a type inconsistency, and it stays with the open M1.2 question about rounding down.
+
+## 2026-12-17: a v0.5.0 replica may fail on a set this release writes
+
+The case, from reading v0.5.0's source at tag v0.5.0 (not run): `varkey::value_payload_len` rejects value tags past `number:` (9), and a set is tag 25. The scan in `tree.rs` turns a key it cannot parse into `InvalidKey`; it does not skip it. So once this release writes a set, a v0.5.0 replica syncing the same branch fails any read whose scan crosses that fact. Reads that cross none answer as before. How v0.5.0's sync handles those blocks was not traced. Nothing in this release can change what v0.5.0 does.
+
+The supervisor recommended accepting it as a documented breaking change, since dialog is 0.x: the CHANGELOG says that v0.5.0 and this release should not share a branch once sets are written, and the change is marked breaking. Stopping sets from reaching old peers by negotiating versions in sync was the alternative, and is not milestone 1.
+
+The maintainer: "Accept v0.5.0 break"
