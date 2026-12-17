@@ -129,18 +129,20 @@ And the two non-negotiable principles (`.claude/rules/design-principles.md`, R1 
 - **Retraction by pattern `(retract (s :a _))`** — **READING (to confirm)** (`migration.md:51–55`). Not built in M1; replaces 9 drag-cleanup rules with 5 in `layered-todo.clj`.
 - **Termination of chained effects / self-writes** — **DECIDED** (2026-12-13, Q14, `journal.md:230–231`; 2026-12-16, OQ10): *"We already have limit on induction to oscillating cases or runaway loops"* (`MAX_ROUNDS = 16`), and *"I actually would like that to be preference not constant that user could tweak, but constant is ok for now."* Recorded as an explicit exception to R1; peer-synced runaways remain quarantined per R2.
 
-### 5. `unless` (and `!=`)
+### 5. `unless`
 
 ```clj
 (concept (?layer :layer/visibility {:visible ?visible})
   (?layer :layer/rank _)
-  (unless (?layer :layer/hidden true))
+  (unless (?layer :layer/hidden true :in :session))
   (?visible = true))
 
-(?layer != ?editing) ; expands to (unless (?layer = ?editing))
+; Inequality uses unless directly (`!=` is dropped)
+(unless (?layer = ?editing))
 ```
 
-- **Single-premise `unless` and `!=` as `:unless`** — **DECIDED** (in M1 `phase/prelude.clj:299–326`).
+- **Single-premise `unless`** — **DECIDED** (in M1 `phase/prelude.clj:299–305`).
+- **`!=` is dropped from the notation for now** — **DECIDED** (2026-12-16): *"We don't need `!=` lets leave it out from notation for now."* Write `(unless (?a = ?b))` instead. (Removes the two `:unequal` rules in `phase/prelude.clj:309–326`.)
 - **Division under `unless` with a bound divisor** — **DECIDED for M1** (2026-12-16, `legacy-number-ruling.md:129–133`): refused as `Unsupported` in M1.
 - **Multi-premise `unless` (and expressions under `unless`)** — **READING (to confirm)** (`journal.md:939–944`, `forms.md:35–38`): exact expansion is a helper rule laid for that read whose head carries outer bound variables and whose body is the negated premises, with `unless` negating the helper's one premise. After M1 (macros as data). Note: the maintainer's suggestion *"whenever pipelined expression are only captured to pass those could be lifted into premises"* (`2026-12-16-README.md:200–203`) is only sound for total single-valued formulas, not partial ones like division by zero.
 
@@ -149,11 +151,13 @@ And the two non-negotiable principles (`.claude/rules/design-principles.md`, R1 
 ```clj
 ({:of ?x :with ?y} math/sum ?z)
 ({:of ?x :by ?d} math/quotient ?q)
-({:member ?layer :after ?lo :before ?hi} dialog/position ?at)
-({:title ?title :at ?at} entity/from ?todo)
-({:text ?s} syntax/read {:at ?n :tree ?t})
+({:member ?layer :after ?lo :before ?hi} position/derive ?at) ; proposed rename from dialog/position
+({:title ?title :at ?at} entity/derive ?todo)                 ; proposed rename from entity/from
+({:source ?s} syntax/read {:at ?n :syntax ?t})                ; proposed field rename from :text/:tree
 (?done boolean/not ?undone)
 ```
+
+- **Proposed formula renames (2026-12-16, to confirm):** `dialog/position` → `position/derive`, `entity/from` → `entity/derive`, and `({:source ?s} syntax/read {:at ?n :syntax ?t})` (replacing `:text`/`:tree`).
 
 - **Formulas are relations from inputs to outputs; one spelling per formula** — **DECIDED** (2026-12-13 R13 `notation-requirements.md:216–219`; 2026-12-16 `journal.md:919–921`, `967–969`):
   > "Yeah I'll drop all the cute spelling that were added as second path that was never min intention and in fact is a violation of my expectations"
@@ -172,14 +176,13 @@ And the two non-negotiable principles (`.claude/rules/design-principles.md`, R1 
 
 ```clj
 (?a = ?b)
-(?a != ?b)
 (?a < ?b)
 (?a <= ?b)
 (?a > ?b)
 (?a >= ?b)
 ```
 
-- **Constraints are not formulas; infix relation spelling stays** — **DECIDED** (2026-12-16, `journal.md:975–977`):
+- **Constraints are not formulas; infix relation spelling stays (`!=` dropped, use `(unless (?a = ?b))`)** — **DECIDED** (2026-12-16, `journal.md:975–977`):
   > "constraints like = <= >= aren't the same for me, those are constraints not formulas"
 - **Prefix/labelled comparisons `(== ?a is: ?b)`, `(= ?a ?b)`, `(< ?a : ?b)` removed** — **DECIDED** (coordinator call B6, `track-legacy-spellings.md:24,37`, reinforced by 2026-12-16 one-spelling ruling).
 
@@ -194,11 +197,11 @@ And the two non-negotiable principles (`.claude/rules/design-principles.md`, R1 
 (deduce {:when #{...} :unless #{...} :assert #{...} :name :app/my-rule})
 (induce {:when #{...} :unless #{...} :assert #{...} :retract #{...} :name :app/my-effect})
 
-; Hand-written primitive facts (resolvers)
-(_ claim/one  {:the :app.todo/title :of ?t :is ?v :in ?l})
-(_ claim/many {:the :app.todo/tag   :of ?t :is ?v :in ?l})
-(_ claim/max  {:the :app.rank/at    :of ?t :is ?v})
-(_ claim/min  {:the :app.rank/at    :of ?t :is ?v})
+; Hand-written primitive facts (resolvers: layer is on the left, no :in in the map)
+(?l claim/one  {:the :app.todo/title :of ?t :is ?v})
+(?l claim/many {:the :app.todo/tag   :of ?t :is ?v})
+(_  claim/max  {:the :app.rank/at    :of ?t :is ?v})
+(_  claim/min  {:the :app.rank/at    :of ?t :is ?v})
 
 ; Rules about syntax (macros as data, concluding multiple (syntax T) instead of (all ...))
 (deduce {:when   #{(expand (my/form ?x)) (:keyword ?x)}
@@ -311,7 +314,7 @@ And the two non-negotiable principles (`.claude/rules/design-principles.md`, R1 
 | **Effect revocation** | `(retract rule:<hash>)` | Query by head signature + `:name`, retract matched effect (spelling open, Q7) | Retraction by pattern over stored rule metadata. | **Stored data:** none beyond stored metadata above. **Rule identities:** unchanged. |
 | **Formulas (one spelling)** | Both relation form `({:of ?x :with 1} math/sum ?s)` AND operator/labelled forms `(+ ?x ?y)`, `(?r = (+ ?x : 1))`, `(dialog/position … is: ?at)`, `(id ?t …)` | Named-record relation form only: `({:of ?x :with 1} math/sum ?s)` (OQ3). Any operator/tuple shorthand is a prelude macro after M1. | Delete operator/labelled formula paths in `phase/view.rs`, `compile.rs`, `expand.rs`, `syntax.rs` (M1.2 criteria 4a–4c). | **Stored data:** none. **Rule identities:** **CHANGES** for rules rewritten from infix/operator forms (already moved in PR #1062 for arithmetic/`!=`). |
 | **Number typing (R41)** | M1 (#1062): single declared type per formula; `/` takes any number → float; no conversions beyond `math/floor`/`round`/`truncate` | Roc + all lossless widenings (OQ4); `/` refuses `natural`/`integer`; explicit conversions (#1064) | Update `number_holds` / `arithmetic` / `formula_result` in `phase/claim.rs`, `phase/view.rs`, `compile.rs`; add conversion formulas (#1064). | **Stored data:** none (single number band in `dialog-corpus`). **Rule identities:** **CHANGES** for rules whose operand/result numeric coercion changes. |
-| **Constraints** | Infix `(?a = ?b)`, `(?a < ?b)`, `(?a != ?b)` plus legacy prefix `(== ?a is: ?b)`, `(< ?a : ?b)` | Infix only: `=`, `!=`, `<`, `<=`, `>`, `>=` | Drop prefix/labelled constraint spellings with legacy removal (M1.2). | **Stored data:** none. **Rule identities:** unchanged for infix rules. |
+| **Constraints** | Infix `(?a = ?b)`, `(?a < ?b)`, `(?a != ?b)` plus legacy prefix `(== ?a is: ?b)`, `(< ?a : ?b)` | Infix only: `=`, `<`, `<=`, `>`, `>=` (`!=` dropped; use `(unless (?a = ?b))`) | Drop `:unequal` from `phase/prelude.clj` and prefix/labelled constraint spellings with legacy removal (M1.2). | **Stored data:** none. **Rule identities:** unchanged (`!=` already expanded to `(unless (?a = ?b))`). |
 | **`unless`** | Single premise `(unless P)`; division under `unless` refused (`Unsupported`) | Same in M1.2; multi-premise `unless` via helper-rule macro after M1 | No change in M1.2; helper-rule expansion in Macros as data. | **Stored data:** none. **Rule identities:** new helper rule identity for multi-premise `unless` (post-M1). |
 | **Views (`view/html`)** | Rust built-in macro (`phase/view.rs`); accepts direct markup head `(?p :todo/page [:main …])` or bound var `(?p :todo/page ?h)` + `(?h = […])` | Direct markup head (R17); `view/html` defined as stored data macro (R35, post-M1) | Port fixtures/tests to direct markup head; replace Rust `phase/view.rs` with stored macros after M1. | **Stored data:** **ADDITIVE** (stored syntax rules after M1). **Rule identities:** unchanged if expanded `concept` matches. |
 | **Attribute = identifier + type; DB resolution** | `Relations::fitting` resolves by value fit in analyzer memory; `QuarantineReason::Unlike` quarantines conflicting rule types | Claims stored on DB; compiler resolves from DB, refuses ambiguity listing choices, inlines unambiguously; type is part of attribute; `Unlike` removed | Store claims on branch; replace `Relations::fitting`; remove `QuarantineReason::Unlike` (`dialog-query`, `dialog-repository`); encode type in attribute identity. | **Stored data:** **BREAKING** (stored-format change if `dialog-corpus` attribute keys include type — breaks v0.5.0 compatibility; see Conflicts §12 #2 and OQ5). **Rule identities:** **BREAKING** (every rule referencing typed attributes changes identity). |
