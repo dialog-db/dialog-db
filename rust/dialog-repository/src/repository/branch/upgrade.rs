@@ -150,7 +150,7 @@
 //!
 //! [`DeductiveRule::stored_as`]: dialog_query::rule::DeductiveRule::stored_as
 
-use crate::rules::error::{Hydrated, judge, unknown_layer};
+use crate::rules::error::{Hydrated, RuleError, judge, stored as stored_body, unknown_layer};
 use crate::rules::layer_names::{
     Head, Naming, each_layer_name, each_layer_named, each_ordering, holds, named_mut,
 };
@@ -158,7 +158,9 @@ use crate::rules::transient_attr;
 use crate::{Branch, CommitError, RemoteSite, Revision, Transient};
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
+use dialog_corpus::Instruction;
 use dialog_corpus::tree::CorpusNode;
+use dialog_corpus::tree::is_reserved;
 use dialog_corpus::{Changes, Entity, Relation as CorpusRelation, Selector, Statement as _, Value};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import, Put};
@@ -176,6 +178,7 @@ use dialog_query::rule::{DeductiveRule, InductiveRule};
 use dialog_query::{AttributeStatement, Cardinality, ConceptDescriptor};
 use dialog_search_tree::nodes;
 use futures_util::TryStreamExt as _;
+use futures_util::stream;
 use serde_json::Value as Json;
 
 use crate::CHANNEL;
@@ -215,6 +218,19 @@ pub struct RulesUpgraded {
     /// part of its identity, so the renamed rule is another rule, and
     /// each is also listed in [`reinstalled`](Self::reinstalled).
     pub renamed: Vec<Entity>,
+    /// The identities of the rules the upgrade wrote that are no rule
+    /// here, a deduced fact being in no layer: an earlier release's
+    /// deduction into `control:`, which concludes into the channel once
+    /// renamed, or into another layer (`memory:`, `session:`, one a
+    /// variable binds), and one concluding a relation Dialog-DB keeps or
+    /// only the notation lays. Each is written under its identity, as
+    /// machinery, and the branch sets it aside and reports it under
+    /// `dialog.rule/invalid` and `dialog.rule/error`
+    /// (`channel-conclusion`, `placed`, `reserved`); it is also listed in
+    /// [`reinstalled`](Self::reinstalled) or
+    /// [`rewritten`](Self::rewritten), and in [`renamed`](Self::renamed)
+    /// where it was.
+    pub set_aside: Vec<Entity>,
     /// Rule entities whose body names, in a head, a premise or a
     /// premise's term, a layer under no layer scheme (`memory:`,
     /// `session:`, `channel:`) other than `control:`, which is renamed
@@ -552,11 +568,16 @@ impl UpgradeRules<'_> {
 
         let mut upgraded = RulesUpgraded::default();
         let mut transaction = branch.transaction();
+        // What the upgrade withdraws past the gate, as machinery.
+        let mut withdrawn: Vec<Instruction> = Vec::new();
         let mut conclusions: Vec<ConceptDescriptor> = Vec::new();
         let mut decoded = Vec::with_capacity(sources.len());
         // The entities that keep a body the upgrade leaves as it is: one
         // it cannot read, or whose rule it would not install.
         let mut left: Vec<Entity> = Vec::new();
+        // The rules that conclude into a layer, which the upgrade writes
+        // as machinery for the branch to set aside.
+        let mut placed: Vec<Entity> = Vec::new();
         for view in sources {
             let stored = view.to_owned()?;
             let Value::Bytes(bytes) = &stored.is else {
@@ -613,7 +634,32 @@ impl UpgradeRules<'_> {
             // A rule whose body, as this release writes it, a commit
             // would refuse is not installed: one body must not fail the
             // upgrade of every other rule on the branch.
-            if judge(&rule.identity(), &rule.encode()).is_err() {
+            //
+            // One that concludes into a layer, an earlier release's
+            // deduction into `control:` (now the channel) or into another
+            // layer, is no rule here (a deduced fact is in no layer), nor
+            // is one concluding a relation Dialog-DB keeps or only the
+            // notation lays (`Reserved`). It
+            // is moved or rewritten all the same, and written as
+            // machinery, past the commit's check, as a peer's would
+            // arrive: the branch then sets it aside and reports it,
+            // `dialog.rule/invalid`, and every other rule answers as
+            // before ([`RulesUpgraded::set_aside`]).
+            // What the upgrade writes is stored: judged as a commit judges
+            // it ([`stored`](crate::rules::error::stored)), so a body the commit installing it would
+            // refuse is set aside here, never left to fail every other
+            // rule's upgrade.
+            let judged = stored_body(judge(&rule.identity(), &rule.encode()));
+            if matches!(
+                judged,
+                Err(RuleError::ChannelConclusion { .. }
+                    | RuleError::Placed { .. }
+                    | RuleError::Reserved { .. })
+            ) {
+                if !placed.contains(&rule.identity()) {
+                    placed.push(rule.identity());
+                }
+            } else if judged.is_err() {
                 if !upgraded.undecodable.contains(&stored.of) {
                     upgraded.undecodable.push(stored.of.clone());
                 }
@@ -717,6 +763,15 @@ impl UpgradeRules<'_> {
                     if !fact.the.as_str().starts_with("dialog.rule/") {
                         continue;
                     }
+                    // A fact under `dialog.rule/` that is no rule's
+                    // storage, `dialog.rule/x`, which v0.5.0 let an
+                    // application write and a peer can, is no
+                    // application's to retract: the upgrade withdraws it
+                    // as machinery, past the gate.
+                    if is_reserved(fact.the.as_str()) {
+                        withdrawn.push(Instruction::Retract(fact));
+                        continue;
+                    }
                     transaction = transaction.retract(statement(fact.the, fact.of, fact.is));
                 }
             }
@@ -724,6 +779,18 @@ impl UpgradeRules<'_> {
             upgraded.reinstalled.push((stored.of.clone(), identity));
         }
         for rule in &installs {
+            if placed.contains(&rule.identity()) {
+                if !upgraded.set_aside.contains(&rule.identity()) {
+                    upgraded.set_aside.push(rule.identity());
+                }
+                let mut body = Changes::new();
+                match rule {
+                    Decoded::Deductive(rule) => rule.assert(&mut body),
+                    Decoded::Inductive(rule) => rule.assert(&mut body),
+                }
+                withdrawn.extend(body.into_instructions());
+                continue;
+            }
             transaction = match rule {
                 Decoded::Deductive(rule) => transaction.assert(rule),
                 Decoded::Inductive(rule) => transaction.assert(rule),
@@ -762,6 +829,15 @@ impl UpgradeRules<'_> {
         // Built from what this upgrade read: a lost race fails, for the
         // caller to upgrade again over the new head.
         upgraded.revision = Some(transaction.commit().publish().once(env).await?);
+        if !withdrawn.is_empty() {
+            upgraded.revision = Some(
+                branch
+                    .commit(stream::iter(withdrawn))
+                    .machinery()
+                    .perform(env)
+                    .await?,
+            );
+        }
         Ok(upgraded)
     }
 }

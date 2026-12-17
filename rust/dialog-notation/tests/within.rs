@@ -72,9 +72,9 @@ async fn it_collects_entries_as_a_concept_answering_them_does() -> Result<()> {
     assert_eq!(
         outline(ANSWERED).await?,
         vec![
-            r#"(concept.nb nb:1 outline: {:title "Field notes" :blocks #{{:block block:a :key "N1"} {:block block:b :key "N2"}}})"#,
-            r#"(concept.nb nb:2 outline: {:title "Shared" :blocks #{{:block block:a :key "N1"} {:block block:a :key "N2"}}})"#,
-            r#"(concept.nb nb:3 outline: {:title "Untitled" :blocks #{}})"#,
+            r#"(nb:1 :nb/outline {:title "Field notes" :blocks #{{:block block:a :key "N1"} {:block block:b :key "N2"}}})"#,
+            r#"(nb:2 :nb/outline {:title "Shared" :blocks #{{:block block:a :key "N1"} {:block block:a :key "N2"}}})"#,
+            r#"(nb:3 :nb/outline {:title "Untitled" :blocks #{}})"#,
         ]
     );
     Ok(())
@@ -92,9 +92,9 @@ async fn it_collects_a_reads_variable_as_a_set() -> Result<()> {
         )
         .await?,
         vec![
-            r#"(concept.nb nb:1 outline: {:title "Field notes" :blocks #{block:a block:b}})"#,
-            r#"(concept.nb nb:2 outline: {:title "Shared" :blocks #{block:a}})"#,
-            r#"(concept.nb nb:3 outline: {:title "Untitled" :blocks #{}})"#,
+            r#"(nb:1 :nb/outline {:title "Field notes" :blocks #{block:a block:b}})"#,
+            r#"(nb:2 :nb/outline {:title "Shared" :blocks #{block:a}})"#,
+            r#"(nb:3 :nb/outline {:title "Untitled" :blocks #{}})"#,
         ]
     );
     Ok(())
@@ -162,9 +162,9 @@ async fn it_asks_dialog_db_to_fold_a_read_named_by_distinct() -> Result<()> {
     assert_eq!(
         outline(FOLDED).await?,
         vec![
-            r#"(concept.nb nb:1 outline: {:blocks #{block:a block:b} :title "Field notes"})"#,
-            r#"(concept.nb nb:2 outline: {:blocks #{block:a} :title "Shared"})"#,
-            r#"(concept.nb nb:3 outline: {:blocks #{} :title "Untitled"})"#,
+            r#"(nb:1 :nb/outline {:blocks #{block:a block:b} :title "Field notes"})"#,
+            r#"(nb:2 :nb/outline {:blocks #{block:a} :title "Shared"})"#,
+            r#"(nb:3 :nb/outline {:blocks #{} :title "Untitled"})"#,
         ]
     );
     Ok(())

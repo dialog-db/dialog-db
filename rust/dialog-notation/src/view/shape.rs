@@ -1326,6 +1326,11 @@ pub struct Subscription {
     /// What the select asks of the value: a variable for the whole, or
     /// a pattern its fields are matched by.
     pub value: Syntax,
+    /// The relation the select was written with, `board/card` of
+    /// `(select (?b :board/card ?v))`: a row is said as the fact an
+    /// author could write back. `None` for a select of the older
+    /// spelling.
+    pub said: Option<String>,
 }
 
 /// The read `(domain subject name: term)` as the analyzer writes one: its
@@ -1567,6 +1572,7 @@ impl Subscription {
             shaped: shaped.clone(),
             subject: subject.clone(),
             value: value.clone(),
+            said: None,
         })
     }
 
@@ -1613,11 +1619,24 @@ impl Subscription {
                 if !bind(&self.value, &value, &mut bound) {
                     return None;
                 }
+                let filled = answered(&self.value, &bound);
+                if let Some(relation) = &self.said {
+                    let relation = crate::syntax::entity(&format!("{relation}:"))
+                        .map(Syntax::Constant)
+                        .unwrap_or_else(|_| Syntax::Reference(relation.clone()));
+                    return Some(Syntax::Application(
+                        Box::new(subject),
+                        Parameters {
+                            items: vec![relation, filled],
+                            ..Parameters::default()
+                        },
+                    ));
+                }
                 Some(Syntax::Application(
                     Box::new(Syntax::Reference(domain.to_string())),
                     Parameters {
                         items: vec![subject],
-                        terms: BTreeMap::from([(name.to_string(), answered(&self.value, &bound))]),
+                        terms: BTreeMap::from([(name.to_string(), filled)]),
                     },
                 ))
             })

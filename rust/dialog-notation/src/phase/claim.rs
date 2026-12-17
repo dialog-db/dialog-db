@@ -329,7 +329,7 @@ impl Type {
                     (Type::Word(word), Value::Bytes(_)) => word == "bytes",
                     _ => false,
                 };
-                (!fits).then(|| format!("{value} is no {}", kind.form()))
+                (!fits).then(|| format!("`{value}` is no {}", kind.form()))
             }
             _ => None,
         }
@@ -447,6 +447,17 @@ fn nearest_float(float: f64, bits: Option<u32>) -> Option<Value> {
         _ => float,
     };
     nearest.is_finite().then_some(Value::Float(nearest))
+}
+
+/// Validate a stored attribute using the engine's relation grammar and the
+/// notation's dotted-domain spelling.
+pub(crate) fn validate_attribute(attribute: &str) -> Result<(), Error> {
+    dialog_query::Relation::validate(attribute)
+        .map_err(|reason| Error::InvalidRelation(reason.to_string()))?;
+    if let Some(reason) = crate::syntax::unkept(attribute) {
+        return Err(Error::InvalidRelation(reason));
+    }
+    Ok(())
 }
 
 /// Whether `attribute` is one a claim may keep its facts under:
@@ -778,6 +789,18 @@ impl Claim {
                         // its claim names the domain; any other claim names
                         // the attribute its facts are kept under.
                         let collection = matches!(value, Type::Keyed { .. });
+                        if let Some(label) = said.as_label() {
+                            if collection && !label.contains('/') && label.contains('.') {
+                                label.parse::<dialog_corpus::Symbol>().map_err(|reason| {
+                                    (path(at), Error::InvalidRelation(reason.to_string()))
+                                })?;
+                                if let Some(reason) = crate::syntax::unkept(label) {
+                                    return Err((path(at), Error::InvalidRelation(reason)));
+                                }
+                            } else if !collection && label.contains('/') {
+                                validate_attribute(label).map_err(|error| (path(at), error))?;
+                            }
+                        }
                         match said.as_label() {
                             Some(attribute) if collection && attribute_shape(attribute) => {
                                 return Err((
@@ -1142,6 +1165,16 @@ impl Relations {
         })
     }
 
+    /// The claims that keep their facts under `attribute`, every short
+    /// name's.
+    pub(crate) fn kept_under(&self, attribute: &str) -> Vec<&Claim> {
+        self.claims
+            .values()
+            .flatten()
+            .filter(|claim| claim.the == attribute)
+            .collect()
+    }
+
     /// Answer a select reporting the fold of Dialog-DB's domain `fold`
     /// as the relation folded, `domain` and `name`.
     pub(crate) fn answer_fold(&mut self, fold: String, domain: String, name: String) {
@@ -1229,11 +1262,18 @@ impl Relations {
     /// why; one of several, by naming them all. A use that fits more
     /// than one is refused, naming those it fits. The refusal says which
     /// part it is about: `Some(2)` the value, `None` the relation.
+    ///
+    /// A retraction, `retracts`, of a value the one claim of `name` does
+    /// not type is that claim's: what is stored is taken back whatever the
+    /// claim says of it now, since it may be what was written before the
+    /// claim said otherwise, or what a peer wrote (data never breaks a
+    /// working system).
     pub fn fitting(
         &self,
         name: &str,
         subject: &Syntax,
         value: &Syntax,
+        retracts: bool,
     ) -> Result<&Claim, (Option<usize>, Error)> {
         let claims: Vec<&Claim> = self.claims(name).iter().collect();
         if claims.is_empty() {
@@ -1248,6 +1288,7 @@ impl Relations {
             .collect();
         match (fits.as_slice(), claims.as_slice()) {
             ([one], _) => Ok(one),
+            ([], [only]) if retracts => Ok(only),
             ([], [only]) => {
                 let why = misfit(only).unwrap_or_default();
                 Err((Some(2), Error::Refused(format!("{written} {why}"))))

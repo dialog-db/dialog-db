@@ -36,7 +36,7 @@ use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
 use crate::repository::source::{Caches, Live, View};
-use crate::rules::error::{Held, refuse_invalid_rules, set_aside_report};
+use crate::rules::error::{Held, refuse_invalid_rules, refuse_laid_facts, set_aside_report};
 use crate::stack::durable::{
     Durables, Left, Local, Pinned, Pointed, Stood, Unread, cell, corrupt, elected, judge,
     merge_claims, point, read_failure,
@@ -1518,6 +1518,9 @@ where
     // Every rule body the link writes is checked before its shares are
     // routed: one written into a layer as well as one into the primary.
     refuse_invalid_rules(&changes, &view.rule_cache())?;
+    // A fact under a relation only the notation lays is written into no
+    // layer.
+    refuse_laid_facts(&changes)?;
     let mut changes = changes;
     let mut transients = transients;
     let shares = changes.take_shares();

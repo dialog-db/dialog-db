@@ -17,7 +17,7 @@ const BOARDS: &str = r#"
 (claim (:list/name text) :app.list/name)
 (claim (:board/view any) :app.board/view)
 (claim (:board/busy boolean) :app.board/busy)
-(rule (?b :board/view {:name ?bn :lists [... #{{:name ?ln}}]})
+(deduce (?b :board/view {:name ?bn :lists [... #{{:name ?ln}}]})
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln))
 "#;
@@ -81,8 +81,8 @@ async fn it_answers_a_select_of_every_subject_by_folding_its_subscription() -> R
     assert_eq!(
         said,
         [
-            r#"(app.board b:1 view: {:name "Home" :lists [{:name "To do"} {:name "Done"}]})"#,
-            r#"(app.board b:2 view: {:name "Work" :lists []})"#,
+            r#"(b:1 :board/view {:name "Home" :lists [{:name "To do"} {:name "Done"}]})"#,
+            r#"(b:2 :board/view {:name "Work" :lists []})"#,
         ]
     );
     Ok(())
@@ -102,7 +102,7 @@ async fn it_answers_a_select_of_a_pattern_with_the_values_it_matches() -> Result
         &env,
     )
     .await?;
-    assert_eq!(said, [r#"(app.board b:2 view: {:name "Work" :lists []})"#]);
+    assert_eq!(said, [r#"(b:2 :board/view {:name "Work" :lists []})"#]);
     let said = rows(
         &mut analyzer,
         &stack,
@@ -110,7 +110,7 @@ async fn it_answers_a_select_of_a_pattern_with_the_values_it_matches() -> Result
         &env,
     )
     .await?;
-    assert_eq!(said, [r#"(app.board b:1 view: {:name "Home"})"#]);
+    assert_eq!(said, [r#"(b:1 :board/view {:name "Home"})"#]);
     Ok(())
 }
 
@@ -122,7 +122,7 @@ async fn it_refuses_a_rule_that_reads_a_shaped_value_for_a_filter() -> Result<()
     checked(&mut analyzer, BOARDS)?;
     let refused = check(
         &mut analyzer,
-        "(rule (?b :board/busy true) (?b :board/view {:lists ?l}) (?l != []))",
+        "(deduce (?b :board/busy true) (?b :board/view {:lists ?l}) (?l != []))",
     );
     let refusal = refused
         .refusals()
@@ -141,7 +141,7 @@ async fn it_refuses_a_rule_that_reads_a_shaped_value_for_a_filter() -> Result<()
 
 /// `BOARDS` with `before` written before the shaped rule.
 fn boards_with(before: &str) -> String {
-    let at = BOARDS.find("(rule").expect("the shaped rule");
+    let at = BOARDS.find("(deduce").expect("the shaped rule");
     format!("{}{before}\n{}", &BOARDS[..at], &BOARDS[at..])
 }
 
@@ -172,7 +172,7 @@ fn it_reads_a_shape_whatever_its_place_in_the_document() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
     let refused = check(
         &mut analyzer,
-        &boards_with("(rule (?b :board/busy true) (?b :board/view {:lists ?l}) (?l != []))"),
+        &boards_with("(deduce (?b :board/busy true) (?b :board/view {:lists ?l}) (?l != []))"),
     );
     let refusal = refused
         .refusals()
@@ -196,11 +196,11 @@ fn it_reads_a_shape_whatever_its_place_in_the_document() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_shape_of_a_relation_a_kept_rule_reads_as_stored() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
-    let at = BOARDS.find("(rule").expect("the shaped rule");
+    let at = BOARDS.find("(deduce").expect("the shaped rule");
     let claims = &BOARDS[..at];
     checked(
         &mut analyzer,
-        &format!("{claims}\n(rule (?b :board/busy true) (?b :board/view ?v))"),
+        &format!("{claims}\n(deduce (?b :board/busy true) (?b :board/view ?v))"),
     )?;
     let refused = check(&mut analyzer, &BOARDS[at..]);
     let refusal = refused
@@ -245,7 +245,7 @@ fn it_tells_a_repeat_apart_by_its_entity() -> Result<()> {
     checked(&mut analyzer, TODOS)?;
     let titles = checked(
         &mut analyzer,
-        "(rule (?b :board/titles {:titles [... #{{:title ?title}}]})
+        "(deduce (?b :board/titles {:titles [... #{{:title ?title}}]})
            (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))",
     )?;
     assert!(
@@ -276,7 +276,7 @@ fn it_refuses_a_repeat_that_is_no_spread() -> Result<()> {
         let refused = check(
             &mut analyzer,
             &format!(
-                "(rule (?b :board/titles {{:titles {repeat}}})
+                "(deduce (?b :board/titles {{:titles {repeat}}})
                    (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))"
             ),
         );
@@ -306,7 +306,7 @@ fn it_refuses_a_keyed_spread_whose_key_is_no_entrys() -> Result<()> {
         let refused = check(
             &mut analyzer,
             &format!(
-                "(rule (?b :board/titles {{:titles [... {{?{key} {{:title ?title}}}}]}})
+                "(deduce (?b :board/titles {{:titles [... {{?{key} {{:title ?title}}}}]}})
                    (?b :board/name ?name) (?t :todo/board ?b) (?t :todo/title ?title))"
             ),
         );
@@ -333,7 +333,7 @@ fn it_accepts_a_keyed_spread_by_a_value_the_rows_entity_holds() -> Result<()> {
     checked(&mut analyzer, TODOS)?;
     let accepted = checked(
         &mut analyzer,
-        "(rule (?b :board/titles {:titles [... {?title {:title ?title}}]})
+        "(deduce (?b :board/titles {:titles [... {?title {:title ?title}}]})
            (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))",
     )?;
     assert!(!accepted.steps().is_empty(), "the rule is installed");
@@ -347,7 +347,7 @@ fn it_says_nothing_of_a_repeat_over_values_alone() -> Result<()> {
     checked(&mut analyzer, TODOS)?;
     let values = checked(
         &mut analyzer,
-        "(rule (?b :board/tags {:tags [... #{?tag}]}) (?b :board/name _) (?b :board/tag ?tag))",
+        "(deduce (?b :board/tags {:tags [... #{?tag}]}) (?b :board/name _) (?b :board/tag ?tag))",
     )?;
     assert!(
         values.diagnostics().is_empty(),

@@ -60,7 +60,7 @@ pub const LIST: &str = r#"
   (_ :list/move! {:list ?l :item ?t})
   (?l :list/item* {?was ?t}))
 
-(rule (?l :list/view {:name ?n :items [... {?at {:title ?title}}]})
+(deduce (?l :list/view {:name ?n :items [... {?at {:title ?title}}]})
   (?l :list/name ?n)
   (?l :list/item* {?at ?t})
   (?t :todo/title ?title))
@@ -108,10 +108,10 @@ async fn position(notebook: &mut Notebook, item: &str) -> Result<String> {
     let [row] = rows.as_slice() else {
         anyhow::bail!("{item} stands at one position: {rows:?}");
     };
-    row.split_whitespace()
-        .nth(2)
-        .and_then(|at| at.strip_suffix(':'))
-        .map(str::to_string)
+    // `(list:1 :list/item* {"N1" todo:a})`: the position is the key.
+    row.split_once("{\"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(at, _)| at.to_string())
         .with_context(|| format!("a position in {row}"))
 }
 
@@ -161,7 +161,7 @@ async fn it_writes_and_reads_members_at_positions() -> Result<()> {
         .submit(&format!(r#"(select (list:1 :list/item* {{"{b}" ?t}}))"#))
         .await?;
     assert_eq!(at_b.len(), 1, "{at_b:?}");
-    assert!(at_b[0].ends_with("todo:b)"), "{at_b:?}");
+    assert!(at_b[0].ends_with("todo:b})"), "{at_b:?}");
     let (every, _) = notebook
         .submit("(select (?l :list/item* {?at ?t}))")
         .await?;

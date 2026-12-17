@@ -1228,8 +1228,10 @@ impl<'a> Dispatch<'a> {
         };
         // Judged once and remembered either way: forged bytes stored
         // under a mismatching entity, and bytes that are no rule here,
-        // are inert.
-        Ok(match self.view.rule_cache().judged(entity, &bytes) {
+        // are inert, one concluding a relation only the notation lays
+        // among them, as where a read resolves a stored rule
+        // ([`RuleCache::stored`](crate::RuleCache::stored)).
+        Ok(match self.view.rule_cache().stored(entity, &bytes) {
             Ok(Hydrated::Deductive(body)) => Some(body),
             _ => None,
         })
@@ -4369,6 +4371,106 @@ mod tests {
                 .await?
                 .is_empty(),
             "a forged rule fact must never fire"
+        );
+        Ok(())
+    }
+
+    /// Under `dialog.rule/` an application writes only what a rule is
+    /// stored as: a commit here writing a name of its own,
+    /// `dialog.rule/x`, or a report a branch answers of the rules it
+    /// holds, `dialog.rule/invalid`, is refused with `ReservedRelation`,
+    /// and nothing of it is written. Before, the whole of `dialog.rule/`
+    /// was carved out and `dialog.rule/x` landed.
+    #[dialog_common::test]
+    async fn it_refuses_a_write_under_dialog_rule_that_is_no_rules_storage() -> Result<()> {
+        use dialog_corpus::DialogCorpusError;
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        for the in [
+            dialog_query::the!("dialog.rule/x"),
+            dialog_query::the!("dialog.rule/invalid"),
+        ] {
+            let before = branch.revision();
+            let refused = branch
+                .transaction()
+                .assert(the.clone().of("x:1".parse::<Entity>()?).is("v".to_string()))
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await;
+            assert!(
+                matches!(
+                    &refused,
+                    Err(CommitError::Fact(DialogCorpusError::ReservedRelation(_)))
+                ),
+                "{the}: {refused:?}"
+            );
+            assert_eq!(branch.revision(), before, "{the}: nothing is written");
+        }
+        Ok(())
+    }
+
+    /// A peer's `dialog.rule/x`, written beside a rule this replica holds
+    /// and of an entity of its own, arrives already written, past the
+    /// check a local commit makes: it is a fact like any other, read back
+    /// as such, and it breaks no rule. The branch opens, the rule it holds
+    /// still fires on a later commit, and an unrelated read answers as
+    /// before.
+    #[dialog_common::test]
+    async fn it_keeps_rules_working_beside_a_peers_dialog_rule_x() -> Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        branch
+            .transaction()
+            .assert(tagger())
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        let rule = tagger().this();
+
+        use dialog_corpus::Statement as _;
+        let mut changes = Changes::new();
+        for of in [rule.clone(), "x:1".parse::<Entity>()?] {
+            dialog_query::the!("dialog.rule/x")
+                .of(of)
+                .is("from a peer".to_string())
+                .assert(&mut changes);
+        }
+        arrive(&branch, &operator, changes).await?;
+        branch.refresh(&operator).await?;
+        let reopened = repo.branch("main").open().perform(&operator).await?;
+
+        let doc: Entity = "doc:1".parse()?;
+        reopened
+            .transaction()
+            .assert(
+                dialog_query::the!("doc/title")
+                    .of(doc.clone())
+                    .is("hello".to_string()),
+            )
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        reopened.refresh(&operator).await?;
+        assert_eq!(
+            values(&reopened, &operator, "derived/tag", &doc).await?,
+            vec![Value::String("hello".to_string())],
+            "the rule still fires"
+        );
+        assert_eq!(
+            values(&reopened, &operator, "doc/title", &doc).await?,
+            vec![Value::String("hello".to_string())],
+            "an unrelated read answers as before"
+        );
+        assert_eq!(
+            values(&reopened, &operator, "dialog.rule/x", &rule).await?,
+            vec![Value::String("from a peer".to_string())],
+            "the peer's fact is held and read as one"
         );
         Ok(())
     }

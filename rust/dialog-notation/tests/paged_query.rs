@@ -115,7 +115,7 @@ async fn it_pages_two_lists_by_one_query() -> Result<()> {
     assert_eq!(
         page(&mut notebook, "window:1").await?,
         concat!(
-            r#"(xyz.list window:1 page: {:html [:ol {:data-list list:todos} "#,
+            r#"(window:1 :list/page {:html [:ol {:data-list list:todos} "#,
             r#"[:list-row {:subject todo:b :data-key "b" :data-view "todo/row"}] "#,
             r#"[:list-row {:subject todo:c :data-key "c" :data-view "todo/row"}]]})"#
         )
@@ -123,7 +123,7 @@ async fn it_pages_two_lists_by_one_query() -> Result<()> {
     assert_eq!(
         page(&mut notebook, "window:2").await?,
         concat!(
-            r#"(xyz.list window:2 page: {:html [:ol {:data-list list:messages} "#,
+            r#"(window:2 :list/page {:html [:ol {:data-list list:messages} "#,
             r#"[:list-row {:subject message:2 :data-key "0020" :data-view "message/row"}] "#,
             r#"[:list-row {:subject message:3 :data-key "0030" :data-view "message/row"}]]})"#
         )
@@ -156,10 +156,10 @@ async fn it_draws_each_row_by_the_view_its_list_names() -> Result<()> {
     assert_eq!(
         drawn,
         [
-            r#"(xyz.todo todo:b row: {:html [:li "b"]})"#,
-            r#"(xyz.todo todo:c row: {:html [:li "c"]})"#,
-            r#"(xyz.message message:2 row: {:html [:p [:time "0020"] " " "two"]})"#,
-            r#"(xyz.message message:3 row: {:html [:p [:time "0030"] " " "three"]})"#,
+            r#"(todo:b :todo/row {:html [:li "b"]})"#,
+            r#"(todo:c :todo/row {:html [:li "c"]})"#,
+            r#"(message:2 :message/row {:html [:p [:time "0020"] " " "two"]})"#,
+            r#"(message:3 :message/row {:html [:p [:time "0030"] " " "three"]})"#,
         ]
     );
     Ok(())
@@ -357,7 +357,7 @@ async fn it_pages_a_list_keyed_under_the_list() -> Result<()> {
     assert_eq!(
         page(&mut notebook, "window:1").await?,
         format!(
-            r#"(xyz.list window:1 page: {{:html [:ol {{:data-list list:todos}} [:list-row {{:subject todo:b :data-key {} :data-view "todo/row"}}] [:list-row {{:subject todo:c :data-key {} :data-view "todo/row"}}]]}})"#,
+            r#"(window:1 :list/page {{:html [:ol {{:data-list list:todos}} [:list-row {{:subject todo:b :data-key {} :data-view "todo/row"}}] [:list-row {{:subject todo:c :data-key {} :data-view "todo/row"}}]]}})"#,
             key("b"),
             key("c"),
         )
@@ -365,7 +365,7 @@ async fn it_pages_a_list_keyed_under_the_list() -> Result<()> {
     assert_eq!(
         page(&mut notebook, "window:3").await?,
         format!(
-            r#"(xyz.list window:3 page: {{:html [:ol {{:data-list list:starred}} [:list-row {{:subject todo:c :data-key {} :data-view "todo/star"}}]]}})"#,
+            r#"(window:3 :list/page {{:html [:ol {{:data-list list:starred}} [:list-row {{:subject todo:c :data-key {} :data-view "todo/star"}}]]}})"#,
             key("c"),
         )
     );

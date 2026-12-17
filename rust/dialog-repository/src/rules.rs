@@ -1038,6 +1038,21 @@ impl RuleCache {
         judged
     }
 
+    /// What the body `bytes` stored on a branch under `rule` is
+    /// ([`error::stored_as`]): [`judged`](Self::judged), and no rule where
+    /// it concludes a relation only the notation lays.
+    pub(crate) fn stored(
+        &self,
+        rule: &Entity,
+        bytes: &[u8],
+    ) -> Result<error::Hydrated, error::RuleError> {
+        // What a body concludes of the laid relations is not remembered:
+        // telling it compares each concluded relation's domain with the
+        // namespace and allocates nothing unless one is laid
+        // ([`error::laid`]), which costs less than a cache reserves.
+        error::stored(self.judged(rule, bytes))
+    }
+
     /// Whether `rule` stored as `bytes` was judged no rule before, and
     /// remembered.
     #[cfg(test)]

@@ -122,6 +122,11 @@ pub(crate) fn left_out_of(entries: Vec<Entry>) -> Vec<LeftOut> {
             } => LeftOut::Rule {
                 rule,
                 concludes,
+                laid: matches!(
+                    &reason,
+                    dialog_repository::RuleError::Reserved { attribute }
+                        if dialog_query::notation::is_laid_only(attribute)
+                ),
                 reason: reason.to_string(),
             },
             other => LeftOut::Other(format!("{other:?}")),

@@ -30,9 +30,10 @@
 ; a pattern is. One that gives nothing leaves the rule unapplied; one
 ; that refuses refuses the form (`expand/formula.rs`).
 ;
-; Each rule applies to a whole form, and, where a form stands for
-; several, `(all form…)`, to each of them. The first rule written here
-; that applies is the step; a document's rules come after these.
+; Each rule applies to a whole form, and, where a rule concluded
+; several forms, several `(syntax …)` in its `:assert`, to each of them.
+; The first rule written here that applies is the step; a document's
+; rules come after these.
 
 ; A command: a claim of a relation whose facts are kept in the channel,
 ; its layer written in its head, `(claim (:todo/create {:title text}
@@ -170,17 +171,16 @@
                    (:keyword ?relation)
                    ({:relation ?relation :record ?value} syntax/max-field
                     [?rank ?record ?ranks ?records])}
-         :assert #{(syntax (all
-                    (deduce* [(_ claim/many {:the ?ranks :of ?subject :is ?rank})
-                              (_ claim/many {:the ?records :of ?slot :is ?record})]
-                      ... ?premise
-                      ({:subject ?subject :rank ?rank} entity/from ?slot))
-                    (concept (?subject ?relation ?record)
-                      ... {?key ?attribute}
-                      (_ claim/max {:the ?ranks :of ?subject :is ?rank})
-                      ({:subject ?subject :rank ?rank} entity/from ?slot)
-                      (_ claim/one {:the ?records :of ?slot :is ?winner})
-                      (?winner = ?record))))}
+         :assert #{(syntax (deduce* [(_ claim/many {:the ?ranks :of ?subject :is ?rank})
+                                     (_ claim/many {:the ?records :of ?slot :is ?record})]
+                             ... ?premise
+                             ({:subject ?subject :rank ?rank} entity/from ?slot)))
+                   (syntax (concept (?subject ?relation ?record)
+                             ... {?key ?attribute}
+                             (_ claim/max {:the ?ranks :of ?subject :is ?rank})
+                             ({:subject ?subject :rank ?rank} entity/from ?slot)
+                             (_ claim/one {:the ?records :of ?slot :is ?winner})
+                             (?winner = ?record)))}
          :name :max-field})
 
 ; As above, a field written `(min ?rank)`: the concept reads the least
@@ -190,28 +190,27 @@
                    (:keyword ?relation)
                    ({:relation ?relation :record ?value} syntax/min-field
                     [?rank ?record ?ranks ?records])}
-         :assert #{(syntax (all
-                    (deduce* [(_ claim/many {:the ?ranks :of ?subject :is ?rank})
-                              (_ claim/many {:the ?records :of ?slot :is ?record})]
-                      ... ?premise
-                      ({:subject ?subject :rank ?rank} entity/from ?slot))
-                    (concept (?subject ?relation ?record)
-                      ... {?key ?attribute}
-                      (_ claim/min {:the ?ranks :of ?subject :is ?rank})
-                      ({:subject ?subject :rank ?rank} entity/from ?slot)
-                      (_ claim/one {:the ?records :of ?slot :is ?winner})
-                      (?winner = ?record))))}
+         :assert #{(syntax (deduce* [(_ claim/many {:the ?ranks :of ?subject :is ?rank})
+                                     (_ claim/many {:the ?records :of ?slot :is ?record})]
+                             ... ?premise
+                             ({:subject ?subject :rank ?rank} entity/from ?slot)))
+                   (syntax (concept (?subject ?relation ?record)
+                             ... {?key ?attribute}
+                             (_ claim/min {:the ?ranks :of ?subject :is ?rank})
+                             ({:subject ?subject :rank ?rank} entity/from ?slot)
+                             (_ claim/one {:the ?records :of ?slot :is ?winner})
+                             (?winner = ?record)))}
          :name :min-field})
 
 (deduce {:when   #{(expand (concept (?subject ?relation ?value)
                              ... {?key ?attribute} ... ?premise))
                    (:relation ?relation)}
-         :assert #{(syntax (all (claim (?relation ?value)
-                                  {:the ?relation :cardinality :one})
-                                (deduce {:when   #{... ?premise}
-                                         :assert #{(?subject ?relation ?value)}
-                                         :name   ?relation
-                                         ... {?key ?attribute}})))}
+         :assert #{(syntax (claim (?relation ?value)
+                             {:the ?relation :cardinality :one}))
+                   (syntax (deduce {:when   #{... ?premise}
+                                    :assert #{(?subject ?relation ?value)}
+                                    :name   ?relation
+                                    ... {?key ?attribute}}))}
          :name   :concept})
 
 ; A short name, `:grocery/item`, derives into the claim of that name

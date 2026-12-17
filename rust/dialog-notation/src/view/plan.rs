@@ -44,7 +44,7 @@ pub struct Layer {
 }
 
 /// The relation a layer's rows are reported in.
-const LAYER: &str = crate::syntax::namespaced!("view.layer");
+const LAYER: &str = dialog_query::notation::VIEW_LAYER;
 
 /// The field a layer's row is reported under, as one record.
 const ROW_FIELD: &str = "row";

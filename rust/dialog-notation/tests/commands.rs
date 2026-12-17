@@ -406,7 +406,7 @@ async fn it_reads_a_send_where_a_rule_reads_as_any_invocation() -> Result<()> {
         .await?;
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/tag* ?x))").await?,
-        [format!(r#"(app.todo {milk} tag: "done")"#)]
+        [format!(r#"({milk} :todo/tag* "done")"#)]
     );
     Ok(())
 }
@@ -485,8 +485,9 @@ async fn it_receives_one_invocation_from_data_a_rule_and_a_handler() -> Result<(
         panic!("{heard:?}");
     };
     let invocation = receipt
+        .trim_start_matches('(')
         .split_whitespace()
-        .nth(1)
+        .next()
         .expect("an entity")
         .to_string();
 
@@ -503,7 +504,7 @@ async fn it_receives_one_invocation_from_data_a_rule_and_a_handler() -> Result<(
     // The engine derives the same entity from the relation and payload.
     assert_eq!(
         rows(&mut notebook, "(select (?x :demo/expected ?e))").await?,
-        [format!("(concept.demo x:1 expected: {invocation})")]
+        [format!("(x:1 :demo/expected {invocation})")]
     );
     // From a handler: the button drawn on a page, clicked, posts the
     // command of the same payload, which sent is the same invocation.
@@ -558,13 +559,11 @@ async fn it_writes_a_second_fact_of_the_invocation_it_derives() -> Result<()> {
         .expect("an entity");
     assert_eq!(
         rows(&mut notebook, "(select (?task :demo/heard* ?n))").await?,
-        [format!(r#"(demo.test {invocation} heard: "b")"#)]
+        [format!(r#"({invocation} :demo/heard* "b")"#)]
     );
     assert_eq!(
         rows(&mut notebook, "(select (?task :demo/note* ?n))").await?,
-        [format!(
-            r#"(demo.test {invocation} note: "sent by a rule")"#
-        )]
+        [format!(r#"({invocation} :demo/note* "sent by a rule")"#)]
     );
     Ok(())
 }
@@ -682,8 +681,12 @@ async fn derived(notebook: &mut Notebook, payload: &str) -> Result<(String, Stri
     let [row] = found.as_slice() else {
         anyhow::bail!("{payload}: {found:?}");
     };
-    let parts: Vec<&str> = row.trim_end_matches(')').split_whitespace().collect();
-    Ok((parts[3].to_string(), parts[1].to_string()))
+    let parts: Vec<&str> = row
+        .trim_start_matches('(')
+        .trim_end_matches(')')
+        .split_whitespace()
+        .collect();
+    Ok((parts[2].to_string(), parts[0].to_string()))
 }
 
 /// The todo list end to end: its data asserted, two `:todo/create` with
@@ -701,7 +704,7 @@ async fn it_runs_the_todo_list_each_todo_under_its_own_invocation() -> Result<()
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(
         rows(&mut notebook, "(select (?l :list/name ?n))").await?,
-        [r#"(app.list list:home name: "Home")"#]
+        [r#"(list:home :list/name "Home")"#]
     );
     assert!(
         rows(&mut notebook, "(select (?t :todo/title ?x))")
@@ -733,8 +736,8 @@ async fn it_runs_the_todo_list_each_todo_under_its_own_invocation() -> Result<()
     let mut made = rows(&mut notebook, "(select (?t :todo/made-under* ?task))").await?;
     made.sort();
     let mut expected = vec![
-        format!("(app.todo {milk} made-under: {milk_task})"),
-        format!("(app.todo {plumber} made-under: {plumber_task})"),
+        format!("({milk} :todo/made-under* {milk_task})"),
+        format!("({plumber} :todo/made-under* {plumber_task})"),
     ];
     expected.sort();
     assert_eq!(made, expected);
@@ -743,16 +746,16 @@ async fn it_runs_the_todo_list_each_todo_under_its_own_invocation() -> Result<()
     let mut titles = rows(&mut notebook, "(select (?t :todo/title ?x))").await?;
     titles.sort();
     let mut expected = vec![
-        format!(r#"(app.todo {milk} title: "Buy milk")"#),
-        format!(r#"(app.todo {plumber} title: "Call the plumber")"#),
+        format!(r#"({milk} :todo/title "Buy milk")"#),
+        format!(r#"({plumber} :todo/title "Call the plumber")"#),
     ];
     expected.sort();
     assert_eq!(titles, expected);
     assert_eq!(
         rows(&mut notebook, "(select (?l :list/item {?p ?t}))").await?,
         [
-            format!("(app.list.item list:home a: {milk})"),
-            format!("(app.list.item list:home b: {plumber})"),
+            format!(r#"(list:home :list/item {{"a" {milk}}})"#),
+            format!(r#"(list:home :list/item {{"b" {plumber}}})"#),
         ]
     );
 
@@ -763,8 +766,8 @@ async fn it_runs_the_todo_list_each_todo_under_its_own_invocation() -> Result<()
     let mut statuses = rows(&mut notebook, "(select (?t :todo/status ?s))").await?;
     statuses.sort();
     let mut expected = vec![
-        format!("(app.todo {milk} status: :done)"),
-        format!("(app.todo {plumber} status: :todo)"),
+        format!("({milk} :todo/status :done)"),
+        format!("({plumber} :todo/status :todo)"),
     ];
     expected.sort();
     assert_eq!(statuses, expected);
@@ -777,8 +780,8 @@ async fn it_runs_the_todo_list_each_todo_under_its_own_invocation() -> Result<()
     let mut titles = rows(&mut notebook, "(select (?t :todo/title ?x))").await?;
     titles.sort();
     let mut expected = vec![
-        format!(r#"(app.todo {milk} title: "Buy milk")"#),
-        format!(r#"(app.todo {plumber} title: "Call Mario")"#),
+        format!(r#"({milk} :todo/title "Buy milk")"#),
+        format!(r#"({plumber} :todo/title "Call Mario")"#),
     ];
     expected.sort();
     assert_eq!(titles, expected);
@@ -799,7 +802,7 @@ async fn it_runs_the_todo_list_each_todo_under_its_own_invocation() -> Result<()
     .await?;
     let titled = |rows: &[String], title: &str| {
         rows.iter()
-            .filter(|row| row.ends_with(&format!(r#"title: "{title}")"#)))
+            .filter(|row| row.ends_with(&format!(r#":todo/title "{title}")"#)))
             .count()
     };
     assert_eq!(
@@ -835,7 +838,7 @@ async fn it_runs_the_todo_list_each_todo_under_its_own_invocation() -> Result<()
             &format!("(select ({water} :todo/made-under* ?task))")
         )
         .await?,
-        [format!("(app.todo {water} made-under: {water_task})")]
+        [format!("({water} :todo/made-under* {water_task})")]
     );
     // The cat's todo is made under the invocation its payload derives.
     derived(
@@ -871,7 +874,7 @@ async fn it_runs_a_command_claimed_after_everything_else() -> Result<()> {
         .await?;
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/tag* ?x))").await?,
-        [format!(r#"(app.todo {milk} tag: "urgent")"#)]
+        [format!(r#"({milk} :todo/tag* "urgent")"#)]
     );
     Ok(())
 }
@@ -896,8 +899,8 @@ async fn it_toggles_one_grocery_item_of_two() -> Result<()> {
         )
         .await?,
         [
-            r#"(demo.grocery item:1 item: {:done true :name "milk"})"#,
-            r#"(demo.grocery item:2 item: {:done false :name "eggs"})"#,
+            r#"(item:1 :grocery/item {:done true :name "milk"})"#,
+            r#"(item:2 :grocery/item {:done false :name "eggs"})"#,
         ]
     );
     notebook.submit("(:grocery/toggle {:item item:1})").await?;
@@ -908,8 +911,8 @@ async fn it_toggles_one_grocery_item_of_two() -> Result<()> {
         )
         .await?,
         [
-            r#"(demo.grocery item:1 item: {:done false :name "milk"})"#,
-            r#"(demo.grocery item:2 item: {:done false :name "eggs"})"#,
+            r#"(item:1 :grocery/item {:done false :name "milk"})"#,
+            r#"(item:2 :grocery/item {:done false :name "eggs"})"#,
         ]
     );
     Ok(())
@@ -977,7 +980,7 @@ async fn it_derives_an_invocation_from_a_payload_whatever_its_members_are_named(
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(
         rows(&mut notebook, "(select (?n :note/heard* ?x))").await?,
-        [r#"(demo.note note:1 heard: "d")"#]
+        [r#"(note:1 :note/heard* "d")"#]
     );
     Ok(())
 }
@@ -1027,8 +1030,8 @@ async fn it_sends_a_payload_bound_whole() -> Result<()> {
     assert_eq!(
         rows(&mut notebook, "(select (?i :grocery/done ?d))").await?,
         [
-            "(demo.grocery item:1 done: true)",
-            "(demo.grocery item:2 done: false)",
+            "(item:1 :grocery/done true)",
+            "(item:2 :grocery/done false)",
         ]
     );
     // The invocation is the one the send written member by member is: a
@@ -1047,7 +1050,10 @@ async fn it_sends_a_payload_bound_whole() -> Result<()> {
     let whole = rows(&mut notebook, "(select (?r :grocery/whole* ?e))").await?;
     let written = rows(&mut notebook, "(select (?r :grocery/written* ?e))").await?;
     assert_eq!(whole.len(), 1, "{whole:?}");
-    assert_eq!(whole[0].replace("whole:", "written:"), written[0]);
+    assert_eq!(
+        whole[0].replace(":grocery/whole*", ":grocery/written*"),
+        written[0]
+    );
     Ok(())
 }
 
@@ -1135,9 +1141,9 @@ async fn it_sends_a_member_that_may_be_missing() -> Result<()> {
     let mut scheduled = rows(&mut notebook, "(select (?t :todo/scheduled* ?task))").await?;
     scheduled.sort();
     let mut expected = vec![
-        format!("(app.todo {milk} scheduled: {})", said_of(&dated, milk)),
+        format!("({milk} :todo/scheduled* {})", said_of(&dated, milk)),
         format!(
-            "(app.todo {plumber} scheduled: {})",
+            "({plumber} :todo/scheduled* {})",
             said_of(&undated, plumber)
         ),
     ];
@@ -1168,12 +1174,17 @@ async fn it_receives_each_send_of_a_turn_under_its_own_invocation() -> Result<()
     heard.sort_by_key(|row| row.rsplit(' ').next().map(str::to_string));
     let invocations: std::collections::BTreeSet<String> = heard
         .iter()
-        .filter_map(|row| row.split_whitespace().nth(1).map(str::to_string))
+        .filter_map(|row| {
+            row.trim_start_matches('(')
+                .split_whitespace()
+                .next()
+                .map(str::to_string)
+        })
         .collect();
     assert_eq!(heard.len(), 2, "{heard:?}");
     assert_eq!(invocations.len(), 2, "two invocations: {heard:?}");
     assert!(
-        heard[0].ends_with(r#"heard: "a")"#) && heard[1].ends_with(r#"heard: "b")"#),
+        heard[0].ends_with(r#":demo/heard* "a")"#) && heard[1].ends_with(r#":demo/heard* "b")"#),
         "{heard:?}"
     );
 
@@ -1188,7 +1199,7 @@ async fn it_receives_each_send_of_a_turn_under_its_own_invocation() -> Result<()
         .await?;
     assert_eq!(
         rows(&mut notebook, "(select (task:1 :demo/heard* ?n))").await?,
-        [r#"(demo.test task:1 heard: "y")"#]
+        [r#"(task:1 :demo/heard* "y")"#]
     );
     Ok(())
 }
@@ -1258,8 +1269,11 @@ async fn it_writes_and_reads_any_claim_with_no_subject() -> Result<()> {
     let [row] = derived.as_slice() else {
         panic!("{derived:?}");
     };
-    let mut parts = row.trim_end_matches(')').split_whitespace();
-    let (subject, invocation) = (parts.nth(1), parts.last());
+    let mut parts = row
+        .trim_start_matches('(')
+        .trim_end_matches(')')
+        .split_whitespace();
+    let (subject, invocation) = (parts.next(), parts.last());
     assert_eq!(subject, invocation, "the subject is the one derived: {row}");
     assert_eq!(
         rows(
@@ -1278,10 +1292,7 @@ async fn it_writes_and_reads_any_claim_with_no_subject() -> Result<()> {
     seen.sort();
     assert_eq!(
         seen,
-        [
-            r#"(demo.note s:1 seen: "a")"#,
-            r#"(demo.note s:1 seen: "b")"#
-        ]
+        [r#"(s:1 :note/seen* "a")"#, r#"(s:1 :note/seen* "b")"#]
     );
     Ok(())
 }

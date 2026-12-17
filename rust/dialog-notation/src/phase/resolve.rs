@@ -159,8 +159,12 @@ pub struct Resolved {
 pub(crate) enum Role {
     /// Read, in `:when` or `:unless`.
     Read,
-    /// Asserted or retracted by an `induce`.
+    /// Asserted by an `induce`.
     Write,
+    /// Retracted by an `induce`: a value is taken back whatever type the
+    /// claim gives it, since what is stored may be what a peer, a release
+    /// or a rule wrote before the claim said otherwise.
+    Retract,
     /// Concluded by a `deduce`.
     Conclude,
 }
@@ -281,19 +285,25 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
             .unwrap_or_default();
         return Err((at, error));
     }
+    if let Some(refused) = unlisted(&core.assert, &primitive.when, relations) {
+        return Err(refused);
+    }
     for (set, members, into) in [
         ("assert", &core.assert, &mut primitive.assert),
         ("retract", &core.retract, &mut primitive.retract),
     ] {
         for (at, member) in members.iter().enumerate() {
             if let Some(fact) = primitive_fact(member)? {
-                if role == Role::Write && fact.layer == Syntax::Blank {
+                if matches!(role, Role::Write | Role::Retract) && fact.layer == Syntax::Blank {
                     return Err((
                         member.written(&[Segment::Operator]),
                         Error::Unplaced(member.form.to_string()),
                     ));
                 }
                 placed(&fact, member)?;
+                if set == "assert" {
+                    conclusion_layer(&fact, member, core.kind)?;
+                }
                 into.push(fact);
                 continue;
             }
@@ -306,14 +316,41 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
                     )),
                 ));
             }
+            let role = match (role, set) {
+                (Role::Write, "retract") => Role::Retract,
+                (role, _) => role,
+            };
             let (fact, mut used) = fact(member, relations, role)?;
             placed(&fact, member)?;
+            if set == "assert" {
+                conclusion_layer(&fact, member, core.kind)?;
+            }
             used.produced = (set.into(), at);
             uses.push(used);
             into.push(fact);
         }
     }
     Ok(Resolved { primitive, uses })
+}
+
+/// A deduced fact is in no layer (the maintainer: "inductive rules may;
+/// a UI handler may not; a concept may not, since a deduced fact is in no
+/// layer"): a deduction that says where its conclusion goes, by `:in` or
+/// by the layer of the claim it concludes, is refused. Into a channel it
+/// is [`Error::Concluded`], since a channel fact lasts one invocation and
+/// a deduction holds while its premises hold; into any other layer, named
+/// or a variable, [`Error::Placed`].
+fn conclusion_layer(fact: &Fact, member: &Member, kind: Kind) -> Result<(), Refusal> {
+    if kind != Kind::Deduce || fact.layer == Syntax::Blank {
+        return Ok(());
+    }
+    let channel = matches!(&fact.layer, Syntax::Constant(Value::Entity(layer)) if layer.as_str().starts_with("channel:"))
+        || fact.layer.as_label() == Some(crate::primitive::CHANNEL);
+    let error = match channel {
+        true => Error::Concluded(member.form.to_string()),
+        false => Error::Placed(member.form.to_string(), fact.layer.to_string()),
+    };
+    Err((member.written(&[]), error))
 }
 
 /// The first write of `asserted` (or retracted) whose value, or a
@@ -339,7 +376,7 @@ fn mistyped(asserted: &[Member], when: &[Member], relations: &Relations) -> Opti
         };
         let Some(claim) = relation
             .as_label()
-            .and_then(|name| relations.fitting(name, subject, &value).ok())
+            .and_then(|name| relations.fitting(name, subject, &value, false).ok())
         else {
             continue;
         };
@@ -461,7 +498,7 @@ fn demands(core: &Core, relations: &Relations) -> Demands {
         let subject = subject.cloned().unwrap_or(Syntax::Blank);
         let Some(claim) = relation
             .as_label()
-            .and_then(|name| relations.fitting(name, &subject, &value).ok())
+            .and_then(|name| relations.fitting(name, &subject, &value, false).ok())
         else {
             continue;
         };
@@ -688,6 +725,164 @@ fn narrowed_premise(
     Ok((Premise::Fact(Box::new(fact)), Some(used)))
 }
 
+/// The first write of `asserted` whose value, or a member of its record,
+/// is a variable its claim types with a listing, `[:low :mid :high]`, and
+/// which the premises `when` do not bind to a listed case
+/// ([`Error::Unlisted`]): a case the listing does not list, `:huge`,
+/// would be stored under the listed type, which no write of a constant
+/// may do. A variable is bound to a listed case by a fact read through a
+/// listing within the claim's, or by an equality with a listed case or
+/// with a variable so bound; one bound otherwise, by a read of a wider
+/// type (an `entity` field of a command), an equality with such a
+/// variable, or a formula's or a resolver's output, is refused. It
+/// holds of an `induce`'s writes and of what a `deduce` concludes alike.
+fn unlisted(asserted: &[Member], when: &[Premise], relations: &Relations) -> Option<Refusal> {
+    // Each variable a value of `kind` holds in `value`, with that kind.
+    fn kinds<'a>(value: &'a Syntax, kind: &'a Type, found: &mut Vec<(String, &'a Type)>) {
+        let value = option(value).unwrap_or(value);
+        let value = typed(value).map_or(value, |(_, inner)| inner);
+        match (value, kind) {
+            (Syntax::Variable(name), kind) => found.push((name.clone(), kind)),
+            (Syntax::Map(entries), Type::Record(members)) => {
+                for (key, member_value) in entries {
+                    if let Some((_, field)) =
+                        member(key).and_then(|name| members.iter().find(|(known, _)| known == name))
+                    {
+                        kinds(member_value, &field.kind, found);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // What binds a variable.
+    #[derive(Clone, PartialEq)]
+    enum Bound {
+        // A fact read of this type.
+        Read(Type),
+        // A constant an equality gives.
+        Constant(Syntax),
+        // The output of the formula or resolver named.
+        Output(String),
+    }
+    let mut bound: Vec<(String, Bound)> = Vec::new();
+    let add = |bound: &mut Vec<(String, Bound)>, name: &str, by: Bound| {
+        if !bound.iter().any(|(held, was)| held == name && *was == by) {
+            bound.push((name.to_string(), by));
+        }
+    };
+    for premise in when {
+        match premise {
+            Premise::Fact(fact) => {
+                let super::primitive::The::Attribute(attribute) = &fact.the else {
+                    continue;
+                };
+                for claim in relations.kept_under(attribute) {
+                    let mut found = Vec::new();
+                    kinds(&fact.is, &claim.value, &mut found);
+                    for (name, kind) in found {
+                        add(&mut bound, &name, Bound::Read(kind.clone()));
+                    }
+                }
+            }
+            Premise::Formula { name, output, .. } | Premise::Resolver { name, output, .. } => {
+                let mut found = Vec::new();
+                output.variables(&mut found);
+                for variable in found {
+                    add(&mut bound, &variable, Bound::Output(name.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
+    // An equality binds each side as the other is bound, until nothing
+    // more is.
+    loop {
+        let before = bound.len();
+        for premise in when {
+            let Premise::Constraint { left, name, right } = premise else {
+                continue;
+            };
+            if name != "=" {
+                continue;
+            }
+            for (one, other) in [(left, right), (right, left)] {
+                let Syntax::Variable(variable) = one else {
+                    continue;
+                };
+                match other {
+                    Syntax::Variable(from) => {
+                        let from: Vec<Bound> = bound
+                            .iter()
+                            .filter(|(held, _)| held == from)
+                            .map(|(_, by)| by.clone())
+                            .collect();
+                        for by in from {
+                            add(&mut bound, variable, by);
+                        }
+                    }
+                    Syntax::Constant(_) => {
+                        add(&mut bound, variable, Bound::Constant(other.clone()))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if bound.len() == before {
+            break;
+        }
+    }
+    for member in asserted {
+        let Some((Some(subject), relation, value)) = fact_parts(&member.form) else {
+            continue;
+        };
+        let Some(claim) = relation
+            .as_label()
+            .and_then(|name| relations.fitting(name, subject, &value, false).ok())
+        else {
+            continue;
+        };
+        let mut written = Vec::new();
+        kinds(&value, &claim.value, &mut written);
+        for (variable, kind) in written {
+            let Type::Enum(listing) = kind else {
+                continue;
+            };
+            let bindings: Vec<&Bound> = bound
+                .iter()
+                .filter(|(name, _)| *name == variable)
+                .map(|(_, by)| by)
+                .collect();
+            let listed = |by: &&Bound| match by {
+                Bound::Read(Type::Enum(cases)) => cases.iter().all(|case| listing.contains(case)),
+                Bound::Constant(constant) => constant
+                    .as_label()
+                    .is_some_and(|case| listing.iter().any(|listed| listed == case)),
+                _ => false,
+            };
+            if bindings.is_empty() || bindings.iter().any(listed) {
+                continue;
+            }
+            let said = match bindings[0] {
+                Bound::Read(kind) => kind.form().to_string(),
+                Bound::Constant(constant) => constant.to_string(),
+                Bound::Output(name) if name == "entity/from" => "entity".to_string(),
+                Bound::Output(name) => format!("the output of `{name}`"),
+            };
+            return Some((
+                member.written(&[]),
+                Error::Unlisted(Box::new(crate::Unlisted {
+                    write: member.form.to_string(),
+                    variable: format!("?{variable}"),
+                    listing: kind.form().to_string(),
+                    bound: said,
+                })),
+            ));
+        }
+    }
+    None
+}
+
 /// `premise`, a premise of `:when` resolved, with each fact its value
 /// holds resolved: a handler in markup, `(?view = [:input {:onchange
 /// (?invocation :grocery/toggle {:item ?item})}])`, is a fact to
@@ -891,7 +1086,7 @@ fn derivation(
     }
     let payload = &entries[payload_at].1;
     let claim = relations
-        .fitting(short, output, payload)
+        .fitting(short, output, payload, false)
         .map_err(|(_, error)| (member.written(&[]), error))?;
     let used = Use {
         name: keyword(short),
@@ -1042,7 +1237,7 @@ fn resolved(
         ));
     };
     let claim = relations
-        .fitting(name, subject, value)
+        .fitting(name, subject, value, role == Role::Retract)
         .map_err(|(part, error)| {
             let inside = match part {
                 Some(_) => value_at.clone(),
@@ -1083,7 +1278,7 @@ fn resolved(
     } else {
         match (&claim.layer, role) {
             (Some(layer), _) => keyword(layer),
-            (None, Role::Write) => keyword(crate::primitive::MEMORY),
+            (None, Role::Write | Role::Retract) => keyword(crate::primitive::MEMORY),
             (None, _) => Syntax::Blank,
         }
     };
@@ -1518,7 +1713,7 @@ pub(crate) fn tied_across_number_types(
         };
         let Some(claim) = relation
             .as_label()
-            .and_then(|name| relations.fitting(name, subject, &value).ok())
+            .and_then(|name| relations.fitting(name, subject, &value, false).ok())
         else {
             continue;
         };
@@ -1661,7 +1856,7 @@ fn claimed(written: &[Member], relations: &Relations) -> Vec<(String, Type, bool
         };
         let Some(claim) = relation
             .as_label()
-            .and_then(|name| relations.fitting(name, subject, &value).ok())
+            .and_then(|name| relations.fitting(name, subject, &value, false).ok())
         else {
             continue;
         };

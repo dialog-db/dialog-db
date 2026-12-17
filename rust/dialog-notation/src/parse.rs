@@ -114,6 +114,45 @@ mod tests {
     }
 
     #[dialog_common::test]
+    fn it_round_trips_the_fixture_documents() -> Result<(), Error> {
+        for document in [
+            include_str!("../tests/fixtures/chat.clj"),
+            include_str!("../tests/fixtures/chat-list.clj"),
+            include_str!("../tests/fixtures/core.clj"),
+            include_str!("../tests/fixtures/core-form.clj"),
+            include_str!("../tests/fixtures/core-form-keys.clj"),
+            include_str!("../tests/fixtures/grocery.clj"),
+            include_str!("../tests/fixtures/haiku-list.clj"),
+            include_str!("../tests/fixtures/haiku-todo.clj"),
+            include_str!("../tests/fixtures/layered-todo.clj"),
+            include_str!("../tests/fixtures/notebook.clj"),
+            include_str!("../tests/fixtures/notebook-views.clj"),
+            include_str!("../tests/fixtures/paged-query.clj"),
+            include_str!("../tests/fixtures/paged-query-lists.clj"),
+            include_str!("../tests/fixtures/table.clj"),
+            include_str!("../tests/fixtures/table-views.clj"),
+        ] {
+            back(document)?;
+        }
+        Ok(())
+    }
+
+    #[dialog_common::test]
+    fn it_keeps_a_record_argument_and_its_comments() -> Result<(), Error> {
+        back(
+            "(:note/save
+  ; payload
+  {:name ; title
+   \"Milk\"
+   :of item:1
+   ; end of payload
+  } ; the record
+)
+(:note/save {:name \"Eggs\"})",
+        )
+    }
+
+    #[dialog_common::test]
     fn it_prints_labels_in_the_order_written_and_of_where_it_was_written() -> Result<(), Error> {
         back("(todo text: ?x of: ?t state: :open)")?;
         back("(todo ?t state: :open text: ?x)")?;

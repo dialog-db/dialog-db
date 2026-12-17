@@ -71,11 +71,11 @@ async fn it_lays_out_a_chain_of_views_for_the_thing_asked() -> Result<()> {
     .await?;
     assert_eq!(
         report(&mut notebook, "(select (thing:a :thing/page {:html ?p}))").await?,
-        vec![r#"(xyz.thing thing:a page: {:html [:div "small" [:section 3 [:li "small"]]]})"#]
+        vec![r#"(thing:a :thing/page {:html [:div "small" [:section 3 [:li "small"]]]})"#]
     );
     assert_eq!(
         report(&mut notebook, "(select (thing:b :thing/page {:html ?p}))").await?,
-        vec![r#"(xyz.thing thing:b page: {:html [:div "large" [:section 30 [:li "large"]]]})"#]
+        vec![r#"(thing:b :thing/page {:html [:div "large" [:section 30 [:li "large"]]]})"#]
     );
     Ok(())
 }

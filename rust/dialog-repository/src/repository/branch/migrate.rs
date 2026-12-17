@@ -256,7 +256,7 @@ impl Migrate<'_> {
             + 'static,
     {
         let storage = Box::pin(self.branch.migrate_storage().perform(env)).await?;
-        let rules = self.branch.upgrade_rules().perform(env).await?;
+        let rules = Box::pin(self.branch.upgrade_rules().perform(env)).await?;
         Ok(Migrated { storage, rules })
     }
 }

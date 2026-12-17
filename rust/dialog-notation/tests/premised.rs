@@ -39,21 +39,21 @@ const LISTS: &str = include_str!("fixtures/paged-query-lists.clj");
 /// A notebook with blocks, a site on its index route and one on its
 /// page, beside the scratch notebook the sketch seeds.
 const NOTEBOOK_ROWS: &str = r#"
-    (assert (notebook/named notebook:1 title: "Plan"))
-    (assert (notebook/blocks notebook:1 key: "N5" block: block:b))
-    (assert (notebook/blocks notebook:1 key: "N1" block: block:a))
-    (assert (notebook/block block:b notebook: notebook:1 source: "Second"))
-    (assert (notebook/block block:a notebook: notebook:1 source: "First"))
-    (assert (notebook/index-route site:1 repo: "home" branch: "main"))
-    (assert (notebook/route site:2 entity: notebook:1 repo: "home" branch: "main"))"#;
+    (assert (notebook:1 :notebook/title "Plan"))
+    (assert (notebook:1 :notebook/at* {"N5" block:b}))
+    (assert (notebook:1 :notebook/at* {"N1" block:a}))
+    (assert (block:b :block/notebook notebook:1 :block/source "Second"))
+    (assert (block:a :block/notebook notebook:1 :block/source "First"))
+    (assert (site:1 :site/repo "home" :site/branch "main"))
+    (assert (site:2 :site/entity notebook:1 :site/repo "home" :site/branch "main"))"#;
 
 /// What changes after [`NOTEBOOK_ROWS`]: a block added at a key between
 /// two, another notebook with no block, and a block retracted.
 const NOTEBOOK_CHANGES: &str = r#"
-    (assert (notebook/blocks notebook:1 key: "N3" block: block:c))
-    (assert (notebook/block block:c notebook: notebook:1 source: "Third"))
-    (assert (notebook/named notebook:2 title: "Empty"))
-    (retract (notebook/block block:b notebook: notebook:1 source: "Second"))"#;
+    (assert (notebook:1 :notebook/at* {"N3" block:c}))
+    (assert (block:c :block/notebook notebook:1 :block/source "Third"))
+    (assert (notebook:2 :notebook/title "Empty"))
+    (retract (block:b :block/notebook notebook:1 :block/source "Second"))"#;
 
 /// Two lists of members, each paged by a window that compares the
 /// members' keys, through a rule that derives the lists.
@@ -78,18 +78,18 @@ const PAGED_CHANGES: &str = r#"
 
 /// A workbook with a sheet and a cell, beside the sketch's seeds.
 const TABLE_ROWS: &str = r#"
-    (assert (table table:1 name: "Book"))
-    (assert (table/sheet sheet:1 table: table:1 name: "One" order: "a"))
-    (assert (table/cell cell:1 sheet: sheet:1 at: "A1" content: "3"))"#;
+    (assert (table:1 :table/name "Book"))
+    (assert (sheet:1 :sheet/table table:1 :sheet/name "One" :sheet/order "a"))
+    (assert (cell:1 :cell/sheet sheet:1 :cell/at "A1" :cell/content "3"))"#;
 
 /// What changes after [`TABLE_ROWS`]: a sheet, a cell, a column and a
 /// row added, and the first cell retracted.
 const TABLE_CHANGES: &str = r#"
-    (assert (table/sheet sheet:2 table: table:1 name: "Two" order: "b"))
-    (assert (table/cell cell:2 sheet: sheet:2 at: "B2" content: "=A1*2"))
-    (assert (table/column column:1 sheet: sheet:1 at: "A" width: "80"))
-    (assert (table/row row:1 sheet: sheet:1 at: "1" height: "20"))
-    (retract (table/cell cell:1 sheet: sheet:1 at: "A1" content: "3"))"#;
+    (assert (sheet:2 :sheet/table table:1 :sheet/name "Two" :sheet/order "b"))
+    (assert (cell:2 :cell/sheet sheet:2 :cell/at "B2" :cell/content "=A1*2"))
+    (assert (column:1 :column/sheet sheet:1 :column/at "A" :column/width "80"))
+    (assert (row:1 :row/sheet sheet:1 :row/at "1" :row/height "20"))
+    (retract (cell:1 :cell/sheet sheet:1 :cell/at "A1" :cell/content "3"))"#;
 
 /// The relation of each `(view/html …)` of `text`: `:notebook/ui` of `(view
 /// (?n :notebook/ui {:html ?ui}) …)`.

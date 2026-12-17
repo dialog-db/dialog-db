@@ -11,7 +11,7 @@ use crate::syntax::Syntax;
 
 /// The relation the retired query's conditions were reported in: a name
 /// of the notation's own, which no document may declare.
-pub const ROW: &str = crate::syntax::namespaced!("query.row");
+pub const ROW: &str = dialog_query::notation::ROW;
 
 /// The field a query's row of a part read through several definitions
 /// names the part by, so that each definition derives one relation.

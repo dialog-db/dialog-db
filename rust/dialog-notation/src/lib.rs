@@ -188,8 +188,8 @@
 //! assert_eq!(
 //!     answers,
 //!     [
-//!         r#"(xyz.list list:a titles: {:all #{"other" "same"} :n 2})"#,
-//!         "(xyz.list list:a size: {:items 3})",
+//!         r#"(list:a :list/titles {:all #{"other" "same"} :n 2})"#,
+//!         "(list:a :list/size {:items 3})",
 //!     ]
 //! );
 //! # Ok(())
@@ -243,7 +243,7 @@ pub use apply::{
 };
 pub use check::{Checked, check, check_forms, check_trees};
 pub use compile::{Premised, Query, Step, Write, compile};
-pub use declare::{Concept, Declaration, Key, Line};
+pub use declare::{Concept, Declaration, DeclarationSource, DeclaredClaim, Key, Line};
 pub use diagnostic::{Diagnostic, LeftOut, Severity};
 pub use form::{Form, Part, read};
 pub use parse::{Parsed, parse, parse_document, parse_written};
@@ -326,6 +326,8 @@ impl Error {
             Error::Unfitting(a, claims) => Error::Unfitting(a, claims),
             // The fact is shown as written.
             Error::Forged(a) => Error::Forged(a),
+            Error::Concluded(a) => Error::Concluded(a),
+            Error::Placed(a, b) => Error::Placed(a, b),
             Error::Subjectless(a) => Error::Subjectless(a),
             Error::Refused(a) => Error::Refused(say(&a)),
             Error::Unplaced(a) => Error::Unplaced(say(&a)),
@@ -389,6 +391,13 @@ impl Error {
             Error::Layered(a, b, c) => Error::Layered(a, b, c),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Unlike(a, b, c) => Error::Unlike(a, b, c),
+            // The attribute and Dialog-DB's reason are shown as written.
+            Error::DialogOwned(a) => Error::DialogOwned(a),
+            Error::InvalidRelation(a) => Error::InvalidRelation(a),
+            Error::Unlisted(unlisted) => Error::Unlisted(Box::new(Unlisted {
+                write: say(&unlisted.write),
+                ..*unlisted
+            })),
         }
     }
 }
@@ -404,6 +413,32 @@ pub struct Mistyped {
     /// The type the claim gives the value, `text`.
     pub declared: String,
     /// The type the premises read the variable as, `integer`.
+    pub bound: String,
+}
+
+impl Mistyped {
+    /// The claim's type with its article, `an entity`, `a text`.
+    fn a_declared(&self) -> String {
+        let vowel = self
+            .declared
+            .chars()
+            .next()
+            .is_some_and(|first| "aeiou".contains(first));
+        format!("{} {}", if vowel { "an" } else { "a" }, self.declared)
+    }
+}
+
+/// A write of a listed type from a variable its premises read as a
+/// wider type ([`Error::Unlisted`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unlisted {
+    /// The write, as written.
+    pub write: String,
+    /// The variable written, `?l`.
+    pub variable: String,
+    /// The listing the claim gives the value, `[:low :mid :high]`.
+    pub listing: String,
+    /// The type the premises read the variable as, `entity`.
     pub bound: String,
 }
 
@@ -423,6 +458,25 @@ pub struct Endless {
 /// `:grocery/done`: of the short name, and where it is written in full,
 /// `:demo.grocery/done`, of the short name with the attribute in `:the`,
 /// since a claim names a short relation.
+/// What [`Error::DialogOwned`] says of `attribute`: a rule's body is
+/// written with `deduce` or `induce`, any other attribute in the
+/// author's own domain.
+fn dialog_owned(attribute: &str) -> String {
+    if attribute == compile::RULE_BODY {
+        return format!(
+            "`{attribute}` is Dialog-DB's own: it holds the body of a rule installed \
+             through Dialog-DB, and a document writes no rule as a fact; write the rule with \
+             `deduce` (or `induce`), and read `{attribute}` if you need it"
+        );
+    }
+    format!(
+        "`{attribute}` is Dialog-DB's own: an attribute under `dialog.` is the database's to \
+         write, but for the facts it stores of rules, concepts, layers, commands, providers \
+         and a page's parameters and a branch's revision and tree; read it, and write your \
+         own domain, `xyz.…`"
+    )
+}
+
 fn declaration(relation: &str) -> String {
     let name = relation.strip_prefix(':').unwrap_or(relation);
     match name.split_once('/') {
@@ -432,17 +486,6 @@ fn declaration(relation: &str) -> String {
         ),
         _ => format!("(claim ({relation} text) :domain.name/name)"),
     }
-}
-
-/// `kind`, a type as [`Error::Mistyped`] says it, with its article: `an
-/// integer`, `a natural`.
-fn an(kind: &str) -> String {
-    let article = if kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
-        "an"
-    } else {
-        "a"
-    };
-    format!("{article} {kind}")
 }
 
 /// Why a document was not read, expanded or compiled.
@@ -475,6 +518,20 @@ pub enum Error {
          `:channel` through `claim/one`"
     )]
     Forged(String),
+    /// A deduction would hold a channel fact for as long as its premises hold.
+    #[error(
+        "{0} concludes a channel fact: a deduction holds while its premises hold, and a channel fact lasts one invocation"
+    )]
+    Concluded(String),
+    /// A deduction says where its conclusion goes, the fact as written
+    /// and the layer: a deduced fact is in no layer, so only an inductive
+    /// rule says where what it writes goes.
+    #[error(
+        "{0} says its conclusion goes into {1}: a deduction concludes a fact that holds while \
+         its premises hold and is in no layer; write `(assert …)` where a write goes into a \
+         layer"
+    )]
+    Placed(String, String),
     /// A fact written with no entity, the fact given as written: a send
     /// where a rule retracts. A send writes; a rule reads a fact as a
     /// fact of its subject, and may leave the subject out.
@@ -548,6 +605,34 @@ pub enum Error {
     /// A document writes a name the build writes itself, the one given.
     #[error("{0} is a name the notation writes itself, and a document cannot")]
     Reserved(String),
+    /// A write whose value is a variable its claim types with a listing,
+    /// which its premises read only as a wider type: a case the listing
+    /// does not list would be stored under the listed type. The write,
+    /// the variable, the listing and the type the premises read.
+    #[error(
+        "{} writes {}, which its premises read as {}, where its claim takes {}: a value of {} \
+         need not be a case of {}, and one that is not would be stored under it; read {} \
+         through a claim of the listing, `{}`",
+        .0.write, .0.variable, .0.bound, .0.listing, .0.bound, .0.listing, .0.variable,
+        .0.listing
+    )]
+    Unlisted(Box<Unlisted>),
+    /// A claim keeping its facts under a name Dialog-DB cannot keep as a
+    /// relation, with Dialog-DB's own reason, as its validation of a
+    /// relation gives it: `invalid relation "Xyz.t/name": domain must
+    /// start with a lowercase letter`.
+    #[error("{0}")]
+    InvalidRelation(String),
+    /// A write of an attribute under `dialog.` that Dialog-DB keeps for
+    /// itself and refuses to commit, the attribute given: asserted or
+    /// retracted, at the top level or in an `induce`'s head. Which ones
+    /// is the engine's own predicate, `dialog_corpus::tree::is_reserved`,
+    /// and a rule's body, `dialog.rule/source`, which a document writes
+    /// with `deduce` or `induce` and never as a fact, so what the check
+    /// accepts the commit takes. A claim over one, and a read of it, are
+    /// taken.
+    #[error("{}", dialog_owned(.0))]
+    DialogOwned(String),
     /// Two sites would derive into one relation, the one named, each
     /// said as its form where it is known. What is shown names the sites,
     /// not the relation, which is the notation's own.
@@ -583,7 +668,7 @@ pub enum Error {
     #[error("{form} expands to itself again, through {through}", form = .0, through = .1.join(", then "))]
     Cycle(String, Vec<String>),
     /// A form is still expanding past a bound the expander keeps.
-    #[error("{} is still expanding past {}, through {}", .0.form, .0.past, .0.through.join(", then "))]
+    #[error("{} exceeds {}, through {}", .0.form, .0.past, .0.through.join(", then "))]
     Endless(Box<Endless>),
     /// A claim whose `:cardinality`, the one given, says the opposite
     /// of its name: a name ending in `*` holds many values a subject,
@@ -607,8 +692,8 @@ pub enum Error {
     #[error(
         "{} writes {}, which its premises read as {}, where its claim takes {}: a value read so \
          is not {}; bind {} from {}, or declare the claim's type",
-        .0.write, .0.variable, .0.bound, .0.declared, an(&.0.declared), .0.variable,
-        an(&.0.declared)
+        .0.write, .0.variable, .0.bound, .0.declared, .0.a_declared(), .0.variable,
+        .0.a_declared()
     )]
     Mistyped(Box<Mistyped>),
     /// A handler that fills a command's field with what the page reads

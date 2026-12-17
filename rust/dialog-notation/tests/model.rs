@@ -370,6 +370,7 @@ async fn hold(alphabet: &[Op], length: usize) -> Result<()> {
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// Every sequence of a few writes, at the top level and through the
 /// commands' rules.
 #[dialog_common::test]
@@ -378,6 +379,7 @@ async fn it_leaves_what_the_model_of_writes_and_commands_leaves() -> Result<()> 
     hold(&alphabet, LENGTH_WITH_COMMANDS).await
 }
 
+// legacy-only: goes with the older pipeline
 /// Every sequence of a few more writes at the top level.
 #[dialog_common::test]
 async fn it_leaves_what_the_model_of_writes_leaves() -> Result<()> {

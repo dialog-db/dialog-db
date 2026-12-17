@@ -1648,6 +1648,12 @@ fn in_format_3(rule: &Decoded) -> Result<Vec<u8>> {
 /// body alone under its entity and nothing under the old one. The renamed rules read and write the loopback:
 /// a ping invoked through a stack fires each, and a transaction's query
 /// derives from it. A second run commits nothing.
+///
+/// `marked`, a deduction concluding into `control:`, concludes into the
+/// channel once renamed, which a deduction may not (a deduced fact is in
+/// no layer, the maintainer's decision): it is renamed all the same, set
+/// aside and reported under `dialog.rule/invalid` and `dialog.rule/error`
+/// (`RulesUpgraded::set_aside`), and every other rule answers as before.
 async fn control_rename_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1766,6 +1772,43 @@ async fn control_rename_scenario<S: PeerSpace>(
                 vec![Value::Bytes(new.encode())],
                 "format 3 {format_3}: {} holds the renamed body alone",
                 new.this()
+            );
+        }
+
+        // `marked`, a deduction into `control:`, concludes into the
+        // channel once renamed, and a deduced fact is in no layer: it is
+        // renamed and set aside, reported where a query reads it, and
+        // every other rule answers as before (below).
+        let marked = channel[4].this();
+        assert_eq!(
+            upgraded.set_aside,
+            vec![marked.clone()],
+            "format 3 {format_3}: {upgraded:?}"
+        );
+        for attribute in ["dialog.rule/invalid", "dialog.rule/error"] {
+            let mut terms = Parameters::new();
+            terms.insert("this".into(), Term::var("this"));
+            terms.insert("text".into(), Term::var("text"));
+            let reported: Vec<(Entity, Value)> = branch
+                .query()
+                .select(ConceptQuery {
+                    predicate: serde_json::from_value(serde_json::json!({ "with": {
+                        "text": { "the": attribute, "as": "text:" }
+                    }}))?,
+                    terms,
+                })
+                .perform(operator)
+                .try_vec()
+                .await?
+                .iter()
+                .filter_map(|row| {
+                    Some((row.entity().clone(), row.source().value_of("text")?.clone()))
+                })
+                .collect();
+            assert!(
+                matches!(reported.as_slice(), [(rule, Value::String(reason))]
+                    if *rule == marked && reason.contains("channel:, a channel")),
+                "format 3 {format_3}: {attribute} reports the set-aside rule alone: {reported:?}"
             );
         }
 

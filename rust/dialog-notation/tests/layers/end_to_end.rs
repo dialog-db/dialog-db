@@ -482,7 +482,7 @@ const IN_A_SELECT: &str = "(select (?n :note/in-a ?t))";
 
 /// The answer [`IN_A`] gives of a note.
 fn in_a_row(of: &str, text: &str) -> String {
-    format!(r#"(concept.note {of} in-a: "{text}")"#)
+    format!(r#"({of} :note/in-a "{text}")"#)
 }
 
 /// A select of a concept of a session layer kept standing on the stack:
@@ -615,12 +615,12 @@ async fn follows_the_layer_a_row_names_live<E: Writer>(
     let mut standing = layered.kept(PICKED_SELECT)?;
     assert_eq!(
         said(standing.poll(operator).await?),
-        Some(vec![r#"(concept.note n:1 picks: "in a")"#.to_string()])
+        Some(vec![r#"(n:1 :note/picks* "in a")"#.to_string()])
     );
     layered.write(&pick("session:b")).await?;
     assert_eq!(
         said(standing.poll(operator).await?),
-        Some(vec![r#"(concept.note n:2 picks: "in b")"#.to_string()]),
+        Some(vec![r#"(n:2 :note/picks* "in b")"#.to_string()]),
         "the row pointed at session:b, the selection reads session:b"
     );
     Ok(())

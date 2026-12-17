@@ -53,7 +53,7 @@ use crate::repository::ephemeral::Window;
 use crate::repository::fetch::Driven;
 use crate::repository::source::{Live, Source, View};
 use crate::repository::{CellSettlement, ReadObservation};
-use crate::rules::error::{Hydrated, RuleError, judge};
+use crate::rules::error::{Hydrated, Laid, RuleError, judge, laid, stored_as};
 #[cfg(test)]
 use crate::rules::is_rule_attribute;
 use crate::rules::{
@@ -68,6 +68,9 @@ use crate::schema::{
 use crate::stack::durable::{Durables, Pinned};
 use crate::stack::layout::Layout;
 use crate::{Branch, Ephemeral, RemoteSite, Snapshot, Staged};
+use dialog_query::notation::{NAMESPACE, is_laid_only};
+use std::future::ready;
+use std::str::from_utf8;
 
 /// A composable query over one or more lines (branches, snapshots)
 /// plus an in-memory overlay.
@@ -1748,6 +1751,19 @@ impl<'a> QueryEnv<'a> {
                 let rows = Box::pin(self.select_error(input)).await?;
                 return Ok(A::rows(in_order(rows, order).await?));
             }
+            // A relation only the notation's laid rules conclude answers
+            // what those rules derive and no stored fact, in any layer: a
+            // fact a peer wrote under a select's report changes nothing it
+            // answers. A commit writes none ([`refuse_laid_facts`]).
+            //
+            // [`refuse_laid_facts`]: crate::rules::error::refuse_laid_facts
+            if input
+                .attribute()
+                .is_some_and(|attribute| is_laid_only(attribute.as_str()))
+            {
+                let rows: FactStream<'a> = Box::pin(stream::empty());
+                return Ok(A::rows(in_order(rows, order).await?));
+            }
             let format = self.format().await?;
             let manifest = format.manifest.clone();
             self.record_demand(&input, &manifest);
@@ -2007,7 +2023,7 @@ impl<'a> QueryEnv<'a> {
 
             // Most reads meet the lines alone, and take their streams as
             // they are.
-            let streams: Vec<FactStream<'a>> =
+            let mut streams: Vec<FactStream<'a>> =
                 if sessions.is_empty() && staged.is_empty() && changes.is_empty() {
                     lines
                 } else {
@@ -2018,6 +2034,19 @@ impl<'a> QueryEnv<'a> {
                         .chain(changes)
                         .collect()
                 };
+            // A read naming no relation (its relation unbound, a prefix
+            // of one, a name or a range) answers no stored fact under a
+            // relation only the notation lays, as a read naming one does
+            // not: each row's relation is compared with the namespace,
+            // borrowed from the row, and the rare one under it is told.
+            if unnamed_may_reach_laid(&input) {
+                streams = streams
+                    .into_iter()
+                    .map(|rows| -> FactStream<'a> {
+                        Box::pin(rows.try_filter(|row| ready(!laid_row(row))))
+                    })
+                    .collect();
+            }
             if !A::NAMED {
                 return Ok(A::rows(merge_grouped(
                     streams,
@@ -2039,6 +2068,48 @@ impl<'a> QueryEnv<'a> {
             }))
         }
     }
+}
+
+/// Whether `input` names no relation, and may answer one only the
+/// notation lays, every one of which begins `dialog.n`: its relation
+/// unbound, or bound by a prefix, a range or a name its bounds let reach
+/// that namespace. A read that names its relation pays nothing here, and
+/// so does one whose prefix lies elsewhere (`xyz.`) or whose range lies
+/// wholly below or above the namespace. The rest, an entity's or a
+/// value's every fact among them, pay twice: once per read, a boxed
+/// filter over each of its streams (one allocation each; measured at
+/// about a thousand instructions on a read of one entity's two facts), and
+/// once per row, the comparison [`laid_row`] makes. A name alone does not
+/// keep a read out of the namespace: the notation's relations are named
+/// as the author's are.
+fn unnamed_may_reach_laid(input: &Selector<Constrained>) -> bool {
+    let namespace = NAMESPACE.as_bytes();
+    // An upper bound that does not admit the namespace itself admits
+    // nothing in it; a lower bound above every name that begins with it
+    // admits nothing in it either.
+    let below = input
+        .attribute_upper()
+        .is_some_and(|upper| !upper.admits(namespace, false));
+    let above = input.attribute_lower().is_some_and(|lower| {
+        let bound = lower.attribute.as_bytes();
+        bound > namespace && !bound.starts_with(namespace)
+    });
+    input.attribute().is_none()
+        && !below
+        && !above
+        && input
+            .attribute_prefix()
+            .is_none_or(|prefix| prefix.starts_with(NAMESPACE) || NAMESPACE.starts_with(prefix))
+}
+
+/// Whether `row` is a stored fact under a relation only the notation lays
+/// ([`is_laid_only`]): its relation's bytes, borrowed from the row, are
+/// compared with the namespace first, so a row under any other relation
+/// costs one comparison.
+fn laid_row(row: &FactView) -> bool {
+    row.the_bytes().is_ok_and(|the| {
+        the.starts_with(NAMESPACE.as_bytes()) && from_utf8(&the).is_ok_and(is_laid_only)
+    })
 }
 
 /// A write `fact` pending at `edition`, read from `layer` when that is
@@ -2371,7 +2442,7 @@ impl<'a> QueryEnv<'a> {
             let sources = source_selector(&rule_entity);
             self.read_rules(&sources, manifest);
             if let Some(bytes) = source_bytes(layer.scan(&sources))
-                && let Some(found) = self.pending_body(rule_entity, &bytes)
+                && let Some(found) = self.stored_body(rule_entity, &bytes)
             {
                 rules.push(found.map(|rule| (rule, Installed::Pending)));
             }
@@ -2395,6 +2466,44 @@ impl<'a> QueryEnv<'a> {
             Ok(Hydrated::Deductive(rule)) => Some(Ok(rule)),
             Ok(Hydrated::Inductive(_)) => None,
             Err(error) => Some(Err((rule_entity, error))),
+        }
+    }
+
+    /// [`pending_body`](Self::pending_body) of a body stored on a line or
+    /// a staged layer, where a rule concluding a relation only the
+    /// notation lays is no rule ([`stored`]): set aside, and reported.
+    ///
+    /// Such a rule is left out of every read that reaches it, and each
+    /// says so (`Entry::RuleSkipped`, `RuleError::Reserved`), a read of
+    /// the laid relation itself included: a read leaving out a rule that
+    /// concludes something it asks for says so, whatever else the rule
+    /// concludes.
+    fn stored_body(&self, rule_entity: Entity, bytes: &[u8]) -> Option<Found> {
+        match self.judged(&rule_entity, bytes) {
+            Ok(Hydrated::Deductive(rule)) => match laid(&rule) {
+                Laid::Not => Some(Ok(rule)),
+                Laid::Only(attribute) | Laid::Beside(attribute) => {
+                    Some(Err((rule_entity, RuleError::Reserved { attribute })))
+                }
+            },
+            Ok(Hydrated::Inductive(_)) => None,
+            Err(error) => Some(Err((rule_entity, error))),
+        }
+    }
+
+    /// What the body `bytes` held under `entity` is: [`judged`](Self::judged),
+    /// and, where `held` says it is stored on a line or a staged layer, no
+    /// rule where it concludes a relation only the notation lays.
+    fn stored_judged(
+        &self,
+        entity: &Entity,
+        bytes: &[u8],
+        held: bool,
+    ) -> Result<Hydrated, RuleError> {
+        let judged = self.judged(entity, bytes);
+        match held {
+            true => stored_as(judged, laid),
+            false => judged,
         }
     }
 
@@ -2493,7 +2602,7 @@ impl<'a> QueryEnv<'a> {
                     return Ok::<_, EvaluationError>(None);
                 };
                 Ok(self
-                    .pending_body(rule_entity, &bytes)
+                    .stored_body(rule_entity, &bytes)
                     .map(|found| found.map(|body| (body, installed))))
             },
         ))
@@ -2857,17 +2966,18 @@ impl<'a> QueryEnv<'a> {
         input: Selector<Constrained>,
     ) -> Result<FactStream<'a>, DialogCorpusError> {
         let bodies = self
-            .rule_bodies()
+            .rule_bodies_held()
             .await
             .map_err(|error| DialogCorpusError::Storage(format!("invalid rules: {error}")))?;
         let mut seen: HashSet<Entity> = HashSet::new();
         let mut rows: Vec<Fact> = bodies
             .into_iter()
-            .filter(|(entity, _)| seen.insert(entity.clone()))
-            .filter_map(|(entity, bytes)| {
+            .filter(|(entity, _, _)| seen.insert(entity.clone()))
+            .filter_map(|(entity, bytes, held)| {
+                let judged = self.stored_judged(&entity, &bytes, held);
                 Some(Fact {
                     the: INVALID.clone(),
-                    is: Value::String(self.judged(&entity, &bytes).err()?.invalid_reason()?),
+                    is: Value::String(judged.err()?.invalid_reason()?),
                     of: entity,
                 })
             })
@@ -2918,14 +3028,15 @@ impl<'a> QueryEnv<'a> {
     /// (judged once and remembered, see [`judged`](Self::judged)), and
     /// each rule the program analysis sets aside for closing a cycle.
     pub(crate) async fn rule_errors(&self) -> Result<Vec<(Entity, RuleError)>, EvaluationError> {
-        let bodies = self.rule_bodies().await?;
+        let bodies = self.rule_bodies_held().await?;
         let mut seen: HashSet<Entity> = HashSet::new();
         let mut errors: Vec<(Entity, RuleError)> = Vec::new();
-        for (entity, bytes) in bodies {
+        for (entity, bytes, held) in bodies {
             if !seen.insert(entity.clone()) {
                 continue;
             }
-            match self.judged(&entity, &bytes) {
+            let judged = self.stored_judged(&entity, &bytes, held);
+            match judged {
                 Err(error) => errors.push((entity, error)),
                 Ok(Hydrated::Deductive(rule)) => {
                     if let Some(relation) = self.unmet_boxed(rule.needs()).await? {
@@ -3017,16 +3128,17 @@ impl<'a> QueryEnv<'a> {
     /// per-query changes. A body under an entity it does not hash to is
     /// inert, as at resolution.
     async fn every_rule(&self) -> Result<Vec<DeductiveRule>, EvaluationError> {
-        let bodies = self.rule_bodies().await?;
+        let bodies = self.rule_bodies_held().await?;
         let mut rules: Vec<DeductiveRule> = Vec::new();
         let mut seen: HashSet<Entity> = HashSet::new();
-        for (entity, bytes) in bodies {
+        for (entity, bytes, held) in bodies {
             if !seen.insert(entity.clone()) {
                 continue;
             }
             // Inductive rules share the attribute and are no deductive
             // rule; a body that is no rule is inert.
-            if let Ok(Hydrated::Deductive(rule)) = self.judged(&entity, &bytes) {
+            let judged = self.stored_judged(&entity, &bytes, held);
+            if let Ok(Hydrated::Deductive(rule)) = judged {
                 rules.push(rule);
             }
         }
@@ -3038,15 +3150,18 @@ impl<'a> QueryEnv<'a> {
     /// the session layers, the staged layers but a channel's, and the
     /// per-query changes. An entity a later
     /// layer also holds appears once per layer, the line's first.
-    async fn rule_bodies(&self) -> Result<Vec<(Entity, Vec<u8>)>, EvaluationError> {
+    /// Each is told by whether it is stored: on a line or a staged layer,
+    /// where a rule concluding a relation only the notation lays is no
+    /// rule ([`stored`]), and not laid on an overlay.
+    async fn rule_bodies_held(&self) -> Result<Vec<(Entity, Vec<u8>, bool)>, EvaluationError> {
         let attribute = source_attr();
         let selector = Selector::new().the(attribute.clone());
         let manifest = &self.format().await?.manifest;
-        let mut bodies: Vec<(Entity, Vec<u8>)> = Vec::new();
-        let mut take = |facts: Vec<Fact>| {
+        let mut bodies: Vec<(Entity, Vec<u8>, bool)> = Vec::new();
+        let mut take = |facts: Vec<Fact>, held: bool| {
             for fact in facts {
                 if let Value::Bytes(bytes) = fact.is {
-                    bodies.push((fact.of, bytes));
+                    bodies.push((fact.of, bytes, held));
                 }
             }
         };
@@ -3055,19 +3170,20 @@ impl<'a> QueryEnv<'a> {
                 self.select_tree(source, selector.clone())
                     .await
                     .map_err(|e| EvaluationError::Store(format!("rule source scan: {e:?}")))?,
+                true,
             );
             self.read_rules(&selector, manifest);
-            take(self.line_overlay(index).scan(&selector));
+            take(self.line_overlay(index).scan(&selector), false);
         }
         // The session layers, which rules run from as they do from the
         // lines ([`resolve_rules`](Self::resolve_rules)).
         for (_, memory) in self.memories() {
-            take(memory.scan(&selector));
+            take(memory.scan(&selector), false);
         }
         for layer in self.rule_layers() {
-            take(layer.scan(&selector));
+            take(layer.scan(&selector), true);
         }
-        take(self.overlay.scan(&selector));
+        take(self.overlay.scan(&selector), false);
         Ok(bodies)
     }
 }
@@ -3193,7 +3309,25 @@ impl<'a> QueryEnv<'a> {
         for (_, memory) in self.memories() {
             rules.extend(self.overlay_rules(memory, index, key, manifest)?);
         }
-        rules.extend(self.overlay_rules(&self.overlay, index, key, manifest)?);
+        // A rule the caller laid over this query is the caller's: one the
+        // store would refuse at a commit is refused here, where the
+        // caller can act, never set aside as a peer's is.
+        for laid in self.overlay_rules(&self.overlay, index, key, manifest)? {
+            if let Err((rule, reason)) = &laid
+                && matches!(
+                    reason,
+                    RuleError::ChannelConclusion { .. }
+                        | RuleError::Placed { .. }
+                        | RuleError::Reserved { .. }
+                )
+            {
+                return Err(EvaluationError::RefusedRule {
+                    rule: rule.to_string(),
+                    reason: reason.to_string(),
+                });
+            }
+            rules.push(laid);
+        }
         for layer in self.rule_layers() {
             rules.extend(self.staged_rules(layer, index, key, manifest));
         }
@@ -6840,6 +6974,49 @@ mod transient_pattern_tests {
             rows[0].source().value_of("heading"),
             Some(&text("Buy milk"))
         );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod laid_reach_tests {
+    use super::*;
+
+    /// A read naming no relation pays the per-row laid-only check only
+    /// where its prefix or its range may reach `dialog.n`: an entity-only
+    /// read and one whose range or prefix covers the namespace do; one
+    /// whose prefix lies elsewhere, or whose range lies wholly below or
+    /// above it, does not, and a read naming its relation never does.
+    #[test]
+    fn it_checks_rows_only_where_a_read_may_reach_a_laid_relation() -> anyhow::Result<()> {
+        let entity: Entity = "doc:1".parse()?;
+        let reaches = |selector: Selector<Constrained>| unnamed_may_reach_laid(&selector);
+        assert!(reaches(Selector::new().of(entity.clone())));
+        assert!(reaches(Selector::new().the_starting_with("dialog.")));
+        assert!(reaches(
+            Selector::new().the_starting_with("dialog.n.report")
+        ));
+        assert!(reaches(
+            Selector::new()
+                .the_at_least("dialog.a")
+                .the_at_most("dialog.z")
+        ));
+        assert!(reaches(Selector::new().the_at_least("dialog.n.c")));
+        assert!(!reaches(Selector::new().the_starting_with("xyz.")));
+        assert!(!reaches(Selector::new().the_at_most("dialog.m")));
+        assert!(!reaches(Selector::new().the_less_than("dialog.n")));
+        assert!(!reaches(
+            Selector::new()
+                .the_greater_than("dialog.o")
+                .of(entity.clone())
+        ));
+        assert!(!reaches(
+            Selector::new().the_at_least("xyz.a").the_at_most("xyz.z")
+        ));
+        assert!(!reaches(Selector::new().the("xyz.t/name".parse()?)));
+        assert!(!reaches(
+            Selector::new().the("dialog.n.report.q1/c0".parse()?)
+        ));
         Ok(())
     }
 }

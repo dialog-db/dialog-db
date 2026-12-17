@@ -30,6 +30,8 @@ pub(crate) struct Phased {
     /// The trees that declare and give no rule: claims, and rules about
     /// syntax in the agreed spelling.
     pub claims: BTreeSet<usize>,
+    /// Author-declared claims, paired with the index of the pre-expansion form.
+    pub declared: Vec<(usize, Claim)>,
     /// The trees given to the analyzer as it asks them: a refusal of
     /// what they became is said at the tree.
     pub rewritten: BTreeSet<usize>,
@@ -218,7 +220,7 @@ pub fn declare(trees: &[Syntax], relations: &mut Relations) -> Vec<(usize, Refus
     refused.extend(defined);
     let (trees, held) = hold(&trees, |tree| agreed(tree, &rules));
     refused.extend(held);
-    refused.extend(declare_with(&trees, relations, &rules));
+    refused.extend(declare_with(&trees, relations, &rules, &mut Vec::new()));
     refused
 }
 
@@ -341,16 +343,24 @@ fn stray(traced: &Traced, rules: &Rules) -> Option<crate::Error> {
         .find_map(|(form, _)| super::expand::stray_handler(form))
 }
 
-/// The claim `tree` is, or expands to by `rules`: a `command` is one
-/// ([`super::expand::PRELUDE`]). `None` for what declares no claim, or
-/// is refused as it expands, which is said where it is expanded.
-fn claim(tree: &Syntax, rules: &Rules) -> Option<Syntax> {
+/// The claims a declaration expands to. A concept also expands to a rule,
+/// so its inferred relation is handled separately by `infer`.
+fn claims(tree: &Syntax, rules: &Rules) -> Vec<Syntax> {
     if tree.applies() == Some("claim") {
-        return Some(tree.clone());
+        return vec![tree.clone()];
     }
-    let steps = rules.steps(tree).ok()?;
-    let last = steps.last()?.form.clone();
-    (last.applies() == Some("claim")).then_some(last)
+    let Ok(steps) = rules.steps(tree) else {
+        return Vec::new();
+    };
+    let Some(last) = steps.last() else {
+        return Vec::new();
+    };
+    let forms = forms_of(&last.form);
+    if forms.iter().all(|form| form.applies() == Some("claim")) {
+        forms
+    } else {
+        Vec::new()
+    }
 }
 
 /// [`declare`], expanding by `rules`.
@@ -358,24 +368,27 @@ fn declare_with(
     trees: &[Syntax],
     relations: &mut Relations,
     rules: &Rules,
+    declared: &mut Vec<(usize, Claim)>,
 ) -> Vec<(usize, Refusal)> {
     let mut refused = Vec::new();
     for (at, tree) in trees.iter().enumerate() {
-        let Some(tree) = claim(tree, rules) else {
-            continue;
-        };
-        match Claim::read(&tree) {
-            Ok(claim) => match relations.uncardinal(&claim) {
-                Some(known) => refused.push((
-                    at,
-                    (
-                        Vec::new(),
-                        Error::Uncardinal(claim.form.to_string(), known.form.to_string()),
-                    ),
-                )),
-                None => relations.declare(claim),
-            },
-            Err(refusal) => refused.push((at, refusal)),
+        for tree in claims(tree, rules) {
+            match Claim::read(&tree) {
+                Ok(claim) => match relations.uncardinal(&claim) {
+                    Some(known) => refused.push((
+                        at,
+                        (
+                            Vec::new(),
+                            Error::Uncardinal(claim.form.to_string(), known.form.to_string()),
+                        ),
+                    )),
+                    None => {
+                        declared.push((at, claim.clone()));
+                        relations.declare(claim);
+                    }
+                },
+                Err(refusal) => refused.push((at, refusal)),
+            }
         }
     }
     // What each concept or view declares: the claim it expands to, typed by
@@ -554,6 +567,7 @@ fn declare_concept(
                 },
             );
             claim.read_as = read_as;
+            super::claim::validate_attribute(&claim.the)?;
             Ok(Some(claim))
         }
         None if !relations.has_concept(name, &Type::Record(members.clone())) => {
@@ -795,10 +809,10 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     };
     if folding {
         for tree in &trees {
-            if let Some(claim) = claim(tree, rules)
-                && let Ok(claim) = Claim::read(&claim)
-            {
-                declared.declare(claim);
+            for claim in claims(tree, rules) {
+                if let Ok(claim) = Claim::read(&claim) {
+                    declared.declare(claim);
+                }
             }
         }
     }
@@ -955,10 +969,10 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             let known = claimed.get_or_insert_with(|| {
                 let mut known = relations.clone();
                 for tree in written {
-                    if let Some(claim) = claim(tree, rules)
-                        && let Ok(claim) = Claim::read(&claim)
-                    {
-                        known.declare(claim);
+                    for claim in claims(tree, rules) {
+                        if let Ok(claim) = Claim::read(&claim) {
+                            known.declare(claim);
+                        }
                     }
                 }
                 known
@@ -1035,18 +1049,16 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             }
         }
     }
-    for (at, tree) in trees.iter().enumerate() {
-        if claim(tree, rules).is_some() {
-            phased.claims.insert(at);
-        }
-    }
     phased.claims.extend(defined);
     for (at, refusal) in refused {
         phased.refuse(at, &written[at], refusal);
     }
-    for (at, refusal) in declare_with(&trees, relations, rules) {
+    for (at, refusal) in declare_with(&trees, relations, rules, &mut phased.declared) {
         phased.refuse(at, &written[at], refusal);
     }
+    phased
+        .claims
+        .extend(phased.declared.iter().map(|(at, _)| *at));
     // What each display macro checks once the claims are declared: the
     // commands its handlers post.
     for at in kept {

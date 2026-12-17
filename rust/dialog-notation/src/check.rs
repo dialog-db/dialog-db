@@ -144,6 +144,22 @@ impl Checked {
     ) -> BTreeSet<usize> {
         let mut declared: Vec<(usize, Declaration)> = Vec::new();
         let mut failed = BTreeSet::new();
+        for (at, claim) in analyzer.document_claims() {
+            if refused.contains(at) {
+                continue;
+            }
+            match declare::DeclaredClaim::new(claim, *at, &self.written) {
+                Ok(claim) => declared.push((*at, Declaration::Claim(claim))),
+                Err(error) => {
+                    failed.insert(*at);
+                    self.diagnostics.push(Diagnostic::refused(
+                        Some(trees[*at].clone()),
+                        vec![Segment::Item(*at)],
+                        error,
+                    ));
+                }
+            }
+        }
         for (at, tree) in trees.iter().enumerate() {
             if tree.applies() != Some("concept") || refused.contains(&at) {
                 continue;
@@ -268,6 +284,7 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
     for diagnostic in &mut checked.diagnostics {
         diagnostic.span = diagnostic.place(&checked.written);
         spell(diagnostic, &names(&analysis.analyzed));
+        as_written(diagnostic, &trees, &checked.written);
     }
     if checked.refusals().next().is_none() {
         // In the document's order, as the branch applies it: a clause
@@ -294,7 +311,9 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
         for (origin, tree, rules) in pending {
             trial.keep_stored(origin, &tree, rules);
         }
+        unread(&mut checked, &trees, &trial, &BTreeSet::new());
         checked.analyzed = analyzed;
+        said(&mut steps, &forms, &trees);
         checked.steps = steps;
         checked.step_forms = forms;
         checked.repeats = analysis.repeats.clone();
@@ -390,6 +409,89 @@ fn installed(steps: &[Step]) -> Vec<dialog_corpus::Entity> {
             _ => None,
         })
         .collect()
+}
+
+/// A warning on each send the document makes of a command no rule kept
+/// through `analyzer` reads and the host does not serve
+/// ([`Analyzer::serving`]), this document's rules included and one it
+/// retracts left out: it is issued all the same, and said so at the form
+/// that sends it, [`Diagnostic::unread`]. A send of a form in `refused`
+/// is not made. Applied to a branch, a rule the branch holds that this
+/// analyzer never saw reads it as well (`crate::apply`).
+fn unread(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer, refused: &BTreeSet<usize>) {
+    for (at, attribute) in analyzer.sent() {
+        if refused.contains(at) || analyzer.kept_reading(attribute) || analyzer.serves(attribute) {
+            continue;
+        }
+        let mut diagnostic = Diagnostic::unread(
+            trees.get(*at).cloned(),
+            vec![Segment::Item(*at)],
+            attribute.clone(),
+        );
+        diagnostic.span = diagnostic.place(&checked.written);
+        if !checked.diagnostics.contains(&diagnostic) {
+            checked.diagnostics.push(diagnostic);
+        }
+    }
+}
+
+/// Each query of a `select` whose report is a fact, `(select (?t
+/// :todo/item {…}) …)`, said as that fact: its rows are the facts an
+/// author could write back (A5). A select of the older spelling reports
+/// no fact and is said as before.
+fn said(steps: &mut [Step], forms: &[usize], trees: &[Syntax]) {
+    for (step, at) in steps.iter_mut().zip(forms) {
+        let Some(tree) = trees.get(*at) else {
+            continue;
+        };
+        if tree.applies() != Some("select") {
+            continue;
+        }
+        let Some(first) = tree.operand().and_then(|operand| operand.items.first()) else {
+            continue;
+        };
+        let relations = written_relations(first);
+        match step {
+            Step::Query(query) => query.said = relations,
+            // A subscription reports one relation, the shape it keeps.
+            Step::Subscribed(subscription) => {
+                if let [(relation, _)] = relations.as_slice() {
+                    subscription.said = Some(relation.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Each relation `fact` was written with and the value written for it,
+/// in the order written: `todo/name` and `?n`, `todo/done` and `false`
+/// of `(?t :todo/name ?n :todo/done false)`. Empty for a form that is no
+/// fact.
+fn written_relations(fact: &Syntax) -> Vec<(String, Syntax)> {
+    if !crate::phase::is_fact(fact) {
+        return Vec::new();
+    }
+    if let Some((_, relation, value)) = crate::phase::fact_parts(fact) {
+        return relation
+            .as_label()
+            .map(|relation| vec![(relation.to_string(), value)])
+            .unwrap_or_default();
+    }
+    let Some(operand) = fact.operand() else {
+        return Vec::new();
+    };
+    let mut relations = Vec::new();
+    for pair in operand.items.chunks(2) {
+        let [relation, value] = pair else {
+            return Vec::new();
+        };
+        let Some(relation) = relation.as_label() else {
+            return Vec::new();
+        };
+        relations.push((relation.to_string(), value.clone()));
+    }
+    relations
 }
 
 /// What the steps a form at `origin` of `trees` compiled to say of it
@@ -689,6 +791,7 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
         &mut checked.step_forms,
         analyzer.folded(),
     );
+    said(&mut checked.steps, &checked.step_forms, &trees);
     checked.repeats = analysis
         .repeats
         .iter()
@@ -699,13 +802,37 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
     for diagnostic in &mut checked.diagnostics {
         diagnostic.span = diagnostic.place(&checked.written);
         spell(diagnostic, &names(&analysis.analyzed));
+        as_written(diagnostic, &trees, &checked.written);
     }
+    unread(&mut checked, &trees, analyzer, &refused);
     checked
 }
 
 /// `diagnostic` as a person reads it: a derived attribute it names is
 /// written as the name it is written by, `names` holding Dialog-DB's
 /// name for each the document's trees wrote, never the hash of it.
+/// `diagnostic` with the write an [`Error::Unlisted`] is about said as
+/// its author wrote it, `(:k/set! {:subject ?t :to ?l})`, not as the fact
+/// a rule about syntax made of it, `(?invocation :k/set! …)`.
+fn as_written(diagnostic: &mut Diagnostic, trees: &[Syntax], written: &Written) {
+    let Some(Error::Unlisted(unlisted)) = &mut diagnostic.refusal else {
+        return;
+    };
+    let Some((Segment::Item(at), inside)) = diagnostic.path.split_first() else {
+        return;
+    };
+    let Some(node) = trees
+        .get(*at)
+        .and_then(|tree| crate::phase::node_at(tree, inside))
+    else {
+        return;
+    };
+    if let Some(said) = crate::print::print_at(node, &diagnostic.path, written) {
+        unlisted.write = said;
+        diagnostic.message = Error::Unlisted(unlisted.clone()).to_string();
+    }
+}
+
 fn spell(diagnostic: &mut Diagnostic, names: &BTreeMap<String, String>) {
     // A reserved name is said as the document wrote it.
     if matches!(diagnostic.refusal, Some(Error::Reserved(_))) {
@@ -1056,10 +1183,23 @@ mod tests {
         }
         each.sort();
         said.extend(each);
+        // A declaration says where it is written, which moves with the
+        // order: what it declares is the same whatever the order.
         let mut declared: Vec<String> = forms
             .declarations
             .iter()
-            .map(|declaration| format!("{declaration:?}"))
+            .map(|declaration| {
+                let mut declaration = declaration.clone();
+                let unplaced = crate::DeclarationSource {
+                    index: 0,
+                    span: None,
+                };
+                match &mut declaration {
+                    Declaration::Concept(concept) => concept.source = unplaced,
+                    Declaration::Claim(claim) => claim.source = unplaced,
+                }
+                format!("{declaration:?}")
+            })
             .collect();
         declared.sort();
         Ok((said, declared))
@@ -1072,6 +1212,8 @@ mod tests {
             Error::Undeclared(_) => "undeclared",
             Error::Unfitting(..) => "unfitting",
             Error::Forged(_) => "forged",
+            Error::Concluded(_) => "concluded",
+            Error::Placed(..) => "placed",
             Error::Subjectless(_) => "subjectless",
             Error::Ambiguous(..) => "ambiguous",
             Error::Refused(_) => "refused",
@@ -1110,6 +1252,9 @@ mod tests {
             Error::Handler(..) => "handler",
             Error::Unbuilt(..) => "unbuilt",
             Error::Inert(_) => "inert",
+            Error::DialogOwned(_) => "dialog-owned",
+            Error::InvalidRelation(_) => "invalid-relation",
+            Error::Unlisted(_) => "unlisted",
             Error::Builtin(..) => "builtin",
             Error::BoundTwice(..) => "bound-twice",
             Error::Unsubstituted(..) => "unsubstituted",

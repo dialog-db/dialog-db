@@ -227,7 +227,7 @@ async fn row(notebook: &mut Notebook, item: &str) -> Result<String> {
         .0;
     found
         .into_iter()
-        .find(|row| row.starts_with(&format!("(demo.grocery {item} ")))
+        .find(|row| row.starts_with(&format!("({item} ")))
         .ok_or_else(|| anyhow::anyhow!("no row of {item}"))
 }
 
@@ -253,8 +253,8 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
                (item:2 :grocery/name "eggs" :grocery/done true)"#,
         )
         .await?;
-    let milk = r#"(demo.grocery item:1 row: {:html [:li [:input {:type "checkbox" :checked false :onchange (:grocery/toggle {:item item:1})}] "milk"]})"#;
-    let eggs = r#"(demo.grocery item:2 row: {:html [:li [:input {:type "checkbox" :checked true :onchange (:grocery/toggle {:item item:2})}] "eggs"]})"#;
+    let milk = r#"(item:1 :grocery/row {:html [:li [:input {:type "checkbox" :checked false :onchange (:grocery/toggle {:item item:1})}] "milk"]})"#;
+    let eggs = r#"(item:2 :grocery/row {:html [:li [:input {:type "checkbox" :checked true :onchange (:grocery/toggle {:item item:2})}] "eggs"]})"#;
     // The row read back is the tree the authored text reads to.
     assert_eq!(
         dialog_notation::parse(&row(&mut notebook, "item:1").await?)?,
@@ -333,10 +333,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(
         notebook.submit("(select (?i :grocery/done ?d))").await?.0,
-        [
-            "(demo.grocery item:1 done: true)",
-            "(demo.grocery item:2 done: true)"
-        ]
+        ["(item:1 :grocery/done true)", "(item:2 :grocery/done true)"]
     );
     assert_eq!(
         dialog_notation::parse(&row(&mut notebook, "item:1").await?)?,
@@ -412,8 +409,8 @@ async fn it_refuses_a_handler_edited_to_another_layer_selector_or_attribute() ->
         .expect("one handler");
     phase::handler::send(&handler)?;
     for (from, to, said) in [
-        (":in :channel", ":in :memory", "(:memory claim/one"),
-        (":claim :one", ":claim :many", "(:channel claim/many"),
+        (":in :channel", ":in :memory", ":in :memory"),
+        (":claim :one", ":claim :many", ":claim :many"),
         (
             ":the :demo.grocery/toggle",
             ":the :demo.grocery/done",
@@ -426,14 +423,16 @@ async fn it_refuses_a_handler_edited_to_another_layer_selector_or_attribute() ->
             .try_into()
             .expect("one handler");
         let refused = phase::handler::send(&handler);
+        // Said as the record written, never the primitive write.
         assert!(
-            matches!(&refused, Err(Error::Forged(fact)) if fact.contains(said)),
+            matches!(&refused, Err(Error::Forged(fact))
+                if fact.contains(said) && !fact.contains("claim/")),
             "{to}: {refused:?}"
         );
     }
     assert_eq!(
         notebook.submit("(select (?i :grocery/done ?d))").await?.0,
-        ["(demo.grocery item:1 done: false)"]
+        ["(item:1 :grocery/done false)"]
     );
     Ok(())
 }
@@ -629,8 +628,8 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
             .await?
             .0,
         [
-            r#"(demo.grocery item:1 card: {:html [:li "milk" [:small "oat"]]})"#,
-            r#"(demo.grocery item:2 card: {:html [:li "eggs"]})"#
+            r#"(item:1 :grocery/card {:html [:li "milk" [:small "oat"]]})"#,
+            r#"(item:2 :grocery/card {:html [:li "eggs"]})"#
         ]
     );
     // The element that mentions the absent note is not drawn, on a page

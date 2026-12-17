@@ -62,6 +62,22 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
         let mut blanks = 0;
         *value = unblanked(value, &mut blanks);
     }
+    // A fact of several relations is reported as each relation and the
+    // value it matched (A5): every part of a pattern the fact writes is
+    // named, so that the row can say the whole value it matched, and
+    // the row is the notation's own, a field a relation.
+    let row = match operand.items.first() {
+        Some(first) if !reports_a_group(&operand.items) => {
+            asking.row(first, &super::joined(&Path::new(), [Segment::Item(0)]))?
+        }
+        _ => None,
+    };
+    if let Some(row) = &row {
+        operand.items[0] = row.named.clone();
+        for (at, taken) in row.taken.iter().enumerate() {
+            operand.items.insert(1 + at, taken.clone());
+        }
+    }
     // Arithmetic whose operands are no one kind of number is refused at
     // the formula, as in a rule (`super::resolve::resolve`).
     if let Some((formula, error)) = super::view::arithmetic_misfit(&operand.items, &[], relations) {
@@ -107,12 +123,14 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
     }
     let mut read = asking.premises(&operand.items, 0, &Path::new())?;
     // A select reports its first part. A fact of several relations asked
-    // on its own reports its first relation and reads them all. A fact
+    // on its own reports each relation and reads them all. A fact
     // reported beside other premises is read too, as every other fact of
     // a select is: `(select (?b :board/name ?n) (?b :board/score* ?x))`
     // reads both and reports the name, and writing the report again as a
     // premise reads it once more, which answers the same.
-    if (operand.items.len() == 1 || operand.items.first().is_some_and(is_fact))
+    if let Some(row) = row {
+        read.insert(0, row.report);
+    } else if (operand.items.len() == 1 || operand.items.first().is_some_and(is_fact))
         && !reports_a_group(&operand.items)
         && read.len() > 1
         && let Some(first) = read.first().cloned()
@@ -141,6 +159,60 @@ fn unblanked(tree: &Syntax, blanks: &mut usize) -> Syntax {
                 })
                 .collect(),
         ),
+        other => other.clone(),
+    }
+}
+
+/// The field a row of several relations says the relation at `at` of
+/// the fact under: `r0`, `r1`, in the order the fact writes them.
+pub(crate) fn row_field(at: usize) -> String {
+    format!("r{at}")
+}
+
+/// `value`, a pattern a fact's relation is matched by, with each part
+/// it does not name named, at any depth: a blank, the members of a map it
+/// does not name (a map in a fact is open, a record or a dictionary) and
+/// the items of a list after `...`. `fresh` names each. Taken apart from
+/// the whole value by an equality, which is closed, it matches what the
+/// fact would. A set and a constant are left as they are.
+fn named_pattern(value: &Syntax, fresh: &mut dyn FnMut() -> Syntax) -> Syntax {
+    let dots =
+        |part: &Syntax| matches!(part, Syntax::Reference(symbol) if symbol == crate::pattern::REST);
+    match value {
+        Syntax::Blank => fresh(),
+        // A map in a fact is open, a record or a dictionary alike, at any
+        // depth: the members it does not name are taken by `...`.
+        Syntax::Map(entries) if !crate::select::is_set(value) => {
+            let mut named: Vec<(Syntax, Syntax)> = entries
+                .iter()
+                .filter(|(key, _)| !dots(key))
+                .map(|(key, member)| (key.clone(), named_pattern(member, fresh)))
+                .collect();
+            let rest = match entries.iter().find(|(key, _)| dots(key)) {
+                Some((_, Syntax::Variable(rest))) => Syntax::Variable(rest.clone()),
+                _ => fresh(),
+            };
+            named.push((Syntax::Reference(crate::pattern::REST.into()), rest));
+            Syntax::Map(named)
+        }
+        Syntax::Tuple(items) => {
+            let mut named = Vec::with_capacity(items.len() + 1);
+            let mut at = 0;
+            while at < items.len() {
+                let item = &items[at];
+                if dots(item) {
+                    named.push(item.clone());
+                    match items.get(at + 1) {
+                        Some(Syntax::Variable(run)) => named.push(Syntax::Variable(run.clone())),
+                        _ => named.push(fresh()),
+                    }
+                    break;
+                }
+                named.push(named_pattern(item, fresh));
+                at += 1;
+            }
+            Syntax::Tuple(named)
+        }
         other => other.clone(),
     }
 }
@@ -255,6 +327,21 @@ fn beside<'a>(other: &'a mut Syntax, read: &Syntax) -> Option<&'a mut BTreeMap<S
     together.then_some(&mut operand.terms)
 }
 
+/// A select's first part, a fact of several relations, as its row
+/// reports it.
+struct Row {
+    /// The fact, each relation written with a pattern or `_` read whole
+    /// into a variable of its own.
+    named: Syntax,
+    /// The row, of the notation's own relation, a field for each relation
+    /// ([`row_field`]) holding what the relation matched.
+    report: Syntax,
+    /// For each relation written with a pattern, the pattern taken apart
+    /// from the value read whole, every part of it named
+    /// ([`named_pattern`]): `(?w = {:a 1 ... ?r})`.
+    taken: Vec<Syntax>,
+}
+
 struct Asking<'a> {
     relations: &'a Relations,
     /// The keys of its reads of an entry at any key, each its own
@@ -313,6 +400,127 @@ impl Asking<'_> {
             }
         }
         Ok(together(read))
+    }
+
+    /// Where `first`, a select's first part, is a fact of several
+    /// relations, the [`Row`] reporting it. `None` for any other part,
+    /// and for a fact one of whose relations gathers or folds, which is
+    /// reported by its first relation.
+    fn row(&self, first: &Syntax, at: &Path) -> Result<Option<Row>, Refusal> {
+        let Some(relations) = super::read::several(first) else {
+            return Ok(None);
+        };
+        let Syntax::Application(subject, _) = first else {
+            return Ok(None);
+        };
+        let mut count = 0;
+        let mut fresh = || {
+            count += 1;
+            Syntax::Variable(crate::syntax::tagged("matched", &count.to_string()))
+        };
+        let subject = match &**subject {
+            Syntax::Blank => fresh(),
+            other => other.clone(),
+        };
+        let mut items = Vec::with_capacity(relations.len() * 2);
+        let mut fields = BTreeMap::new();
+        let mut taken = Vec::new();
+        for (index, relation) in relations.iter().enumerate() {
+            let Some(operand) = relation.operand() else {
+                return Ok(None);
+            };
+            let [name, value] = operand.items.as_slice() else {
+                return Ok(None);
+            };
+            let member = |value: Syntax| Member {
+                form: Syntax::Application(
+                    Box::new(subject.clone()),
+                    Parameters {
+                        items: vec![name.clone(), value],
+                        terms: BTreeMap::new(),
+                    },
+                ),
+                at: at.clone(),
+                pair: Some(index),
+                made: false,
+            };
+            // A keyed entry's map is its key and value, no record. A
+            // pattern is taken apart as the claim reads it, a member that
+            // may be missing by the type the claim gives it.
+            let resolved = super::resolve::body(&member(value.clone()), self.relations)?;
+            let entry = matches!(resolved.the, super::primitive::The::Entry { .. });
+            // A relation written with a pattern is read whole, into a
+            // variable of its own, and the pattern taken apart from that
+            // value, every part of it named: the row says the value the
+            // pattern matched.
+            let mut take = |value: &Syntax, resolved: Option<&Syntax>| match value {
+                Syntax::Blank => fresh(),
+                Syntax::Map(_) | Syntax::Tuple(_) => {
+                    let whole = fresh();
+                    let written = match resolved {
+                        Some(resolved @ (Syntax::Map(_) | Syntax::Tuple(_))) => resolved,
+                        _ => value,
+                    };
+                    let pattern = named_pattern(written, &mut fresh);
+                    taken.push(Syntax::Application(
+                        Box::new(whole.clone()),
+                        Parameters {
+                            items: vec![Syntax::Reference("=".into()), pattern],
+                            terms: BTreeMap::new(),
+                        },
+                    ));
+                    whole
+                }
+                other => other.clone(),
+            };
+            let value = match (entry, value) {
+                // A keyed entry's map is its key and its value: the value
+                // is said as any relation's is, a blank or a pattern in it
+                // taken whole; the key as written.
+                (true, Syntax::Map(entries)) => {
+                    let one = entries.len() == 1;
+                    Syntax::Map(
+                        entries
+                            .iter()
+                            .map(|(key, held)| {
+                                let resolved = one.then_some(&resolved.is);
+                                (key.clone(), take(held, resolved))
+                            })
+                            .collect(),
+                    )
+                }
+                (true, other) => other.clone(),
+                (false, value) => take(value, Some(&resolved.is)),
+            };
+            let fact = super::resolve::body(&member(value.clone()), self.relations)?;
+            let reported = super::compile::engine_reported(&fact)
+                .map_err(|error| (member(value.clone()).written(&[]), error))?;
+            let Some(reported) = reported else {
+                return Ok(None);
+            };
+            fields.insert(row_field(index), reported);
+            items.push(name.clone());
+            items.push(value);
+        }
+        let named = Syntax::Application(
+            Box::new(subject.clone()),
+            Parameters {
+                items,
+                terms: BTreeMap::new(),
+            },
+        );
+        let report = Syntax::Application(
+            Box::new(Syntax::Reference(crate::select::ROW.into())),
+            Parameters {
+                items: vec![subject],
+                terms: fields,
+            },
+        );
+        Ok(Some(Row {
+            named,
+            report,
+            taken,
+        }))
     }
 
     /// A fact of one relation read, as the analyzer reads it.
