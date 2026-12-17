@@ -392,13 +392,16 @@ pub(crate) fn laid(rule: &DeductiveRule) -> Laid {
     let mut first = None;
     let mut only = true;
     for field in rule.concluded() {
-        let attribute = match field.the() {
-            The::Relation(relation) => relation.to_string(),
-            The::Collection { domain, .. } => format!("{domain}/_"),
+        // Whether a relation is laid is told by its domain alone, so no
+        // name is built but the rare laid one's.
+        let the = field.the();
+        let domain = match the {
+            The::Relation(relation) => relation.domain(),
+            The::Collection { domain, .. } => domain.as_str(),
         };
-        match is_laid_only(&attribute) {
+        match is_laid_only(domain) {
             true => {
-                first.get_or_insert(attribute);
+                first.get_or_insert_with(|| attribute_of(the));
             }
             false => only = false,
         }
@@ -407,6 +410,15 @@ pub(crate) fn laid(rule: &DeductiveRule) -> Laid {
         (None, _) => Laid::Not,
         (Some(attribute), true) => Laid::Only(attribute),
         (Some(attribute), false) => Laid::Beside(attribute),
+    }
+}
+
+/// The attribute `the` names, as [`RuleError::Reserved`] says it: a
+/// collection's entries as `domain/_`.
+fn attribute_of(the: &The) -> String {
+    match the {
+        The::Relation(relation) => relation.to_string(),
+        The::Collection { domain, .. } => format!("{domain}/_"),
     }
 }
 
@@ -428,8 +440,9 @@ pub(crate) fn stored_as(
     }
 }
 
-/// [`stored_as`], classifying the rule as it goes: where no cache
-/// remembers the classification, as the upgrade judges a body once.
+/// [`stored_as`], classifying the rule as it goes ([`laid`], which
+/// allocates nothing for a rule concluding no laid relation, so no cache
+/// remembers it).
 pub(crate) fn stored(judged: Result<Hydrated, RuleError>) -> Result<Hydrated, RuleError> {
     stored_as(judged, laid)
 }

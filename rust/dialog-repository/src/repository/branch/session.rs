@@ -2480,7 +2480,7 @@ impl<'a> QueryEnv<'a> {
     /// concludes.
     fn stored_body(&self, rule_entity: Entity, bytes: &[u8]) -> Option<Found> {
         match self.judged(&rule_entity, bytes) {
-            Ok(Hydrated::Deductive(rule)) => match self.laid(&rule_entity, bytes, &rule) {
+            Ok(Hydrated::Deductive(rule)) => match laid(&rule) {
                 Laid::Not => Some(Ok(rule)),
                 Laid::Only(attribute) | Laid::Beside(attribute) => {
                     Some(Err((rule_entity, RuleError::Reserved { attribute })))
@@ -2488,15 +2488,6 @@ impl<'a> QueryEnv<'a> {
             },
             Ok(Hydrated::Inductive(_)) => None,
             Err(error) => Some(Err((rule_entity, error))),
-        }
-    }
-
-    /// What `rule` stored as `bytes` concludes of the notation's laid
-    /// relations, through the first line's rule cache.
-    fn laid(&self, entity: &Entity, bytes: &[u8], rule: &DeductiveRule) -> Laid {
-        match self.sources.first() {
-            Some(source) => source.as_view().rule_cache().laid(entity, bytes, rule),
-            None => laid(rule),
         }
     }
 
@@ -2511,7 +2502,7 @@ impl<'a> QueryEnv<'a> {
     ) -> Result<Hydrated, RuleError> {
         let judged = self.judged(entity, bytes);
         match held {
-            true => stored_as(judged, |rule| self.laid(entity, bytes, rule)),
+            true => stored_as(judged, laid),
             false => judged,
         }
     }
