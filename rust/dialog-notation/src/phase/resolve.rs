@@ -258,6 +258,11 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
             .unwrap_or_default();
         return Err((at, error));
     }
+    // A listed type says which cases it lists, so a write of what it
+    // does not list is refused so, before a write of another type.
+    if let Some(refused) = unlisted(&core.assert, &primitive.when, relations) {
+        return Err(refused);
+    }
     for written in [&core.assert, &core.retract] {
         if let Some(refused) = mistyped(written, &core.when, relations) {
             return Err(refused);
@@ -284,9 +289,6 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
             .map(|member| member.written(&[]))
             .unwrap_or_default();
         return Err((at, error));
-    }
-    if let Some(refused) = unlisted(&core.assert, &primitive.when, relations) {
-        return Err(refused);
     }
     for (set, members, into) in [
         ("assert", &core.assert, &mut primitive.assert),

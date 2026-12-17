@@ -426,6 +426,22 @@ impl Mistyped {
             .is_some_and(|first| "aeiou".contains(first));
         format!("{} {}", if vowel { "an" } else { "a" }, self.declared)
     }
+
+    /// Why the value does not fit: of two kinds, no value of one is of
+    /// the other, so the rule would conclude nothing; of two number
+    /// types, which share values (`5` is a natural and an integer), a
+    /// value read so is not of the claim's type, though some are.
+    fn why(&self) -> String {
+        let number = |word: &str| crate::phase::claim::number(word);
+        match number(&self.bound) && number(&self.declared) {
+            true => format!("a value read so is not {}", self.a_declared()),
+            false => format!(
+                "no {} is {}, so the rule would conclude nothing",
+                self.bound,
+                self.a_declared()
+            ),
+        }
+    }
 }
 
 /// A write of a listed type from a variable its premises read as a
@@ -690,10 +706,9 @@ pub enum Error {
     /// claim gives it: the write as written, the variable, the claim's
     /// type and the type the premises read.
     #[error(
-        "{} writes {}, which its premises read as {}, where its claim takes {}: a value read so \
-         is not {}; bind {} from {}, or declare the claim's type",
-        .0.write, .0.variable, .0.bound, .0.declared, .0.a_declared(), .0.variable,
-        .0.a_declared()
+        "{} writes {}, which its premises read as {}, where its claim takes {}: {}; bind {} from \
+         {}, or declare the claim's type",
+        .0.write, .0.variable, .0.bound, .0.declared, .0.why(), .0.variable, .0.a_declared()
     )]
     Mistyped(Box<Mistyped>),
     /// A handler that fills a command's field with what the page reads
