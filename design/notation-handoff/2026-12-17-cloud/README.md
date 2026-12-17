@@ -51,16 +51,7 @@ True at 06:30 UTC on 2026-12-17. Fetch first: `git fetch origin '+refs/heads/*:r
 
 ## Waiting on the maintainer
 
-- **Rules stored by unreleased builds** (asked 2026-12-17, no answer yet). A rule an earlier unreleased
-  build compiled with a sized integer head has no head type. It still runs and still concludes
-  out-of-range values: integer8 −128 − 1 gives −129, which `any` readers see. Storing the document again
-  adds the new rule beside it, and `Branch::upgrade_rules` can't add the type. Pinned by
-  `it_runs_a_sized_integer_head_an_earlier_build_stored` (fbeaf9781) and noted in the CHANGELOG.
-  - Only unreleased builds wrote such rules: v0.5.0 has no notation, and tonk doesn't use it.
-  - Recommendation: accept and document (the CHANGELOG note already does). Moving it to M1.2 is the
-    alternative.
-  - Fixing it in M1 would mean the engine applies the head relation's type at every conclusion, or
-    quarantines such rules.
+- Rules stored by unreleased builds: decided 2026-12-17, nothing to do ("I don't care about anything between 0.5 and next one we'll release"). Compatibility is owed only to released data. See the ruling file.
 - 68 to 75 "stale baseline" rows (improvements) on both PRs: re-recording is the maintainer's.
 
 ## Decided on 2026-12-17 (recorded in the ruling file and the journal)

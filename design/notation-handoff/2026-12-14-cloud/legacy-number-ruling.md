@@ -249,3 +249,10 @@ The maintainer, asked whether an out-of-range result should produce nothing or c
 - An explicit clipping sum, and reporting of dropped results once reports exist, are after milestone 1: dialog-db/dialog-db#1069.
 - G4 is withdrawn: a probe artefact (rules accumulated in one notebook), amended by the reviewer in a8509a63c.
 - G6: the check merges the reads of `=`-tied variables before "one number type" (option (a)); the supervisor's application of the narrowing, not a new rule.
+
+## Data from unreleased builds (decided 2026-12-17)
+
+Asked whether rules that an earlier unreleased build stored with an untyped sized integer head (they still conclude out-of-range values that `any` readers see) need a fix, the maintainer said: "I don't care about anything between 0.5 and next one we'll release".
+
+- Nothing is built for it: no engine check and no quarantine. The test fbeaf9781 and the CHANGELOG note stay as they are.
+- The supervisor's reading, to confirm: compatibility work is owed only to what a released version (v0.5.0 today) stored or synced. Data that only builds between releases wrote needs no migration, fix or review finding.
