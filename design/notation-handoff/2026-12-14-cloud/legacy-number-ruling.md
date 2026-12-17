@@ -222,3 +222,11 @@ crashes: no row, documented.
 The maintainer: "Approve both rows". In `numbers.rs`:
 - `it_refuses_a_send_of_a_number_of_another_kind_or_size`: a natural8 product sent into a natural8 field is now accepted. It is one type; this was re-review 6's F4.
 - `it_types_a_number_written_in_a_formula_by_where_it_flows`: a natural8 product concluded into a natural relation is now refused as `Unsupported`, being two types in M1. Lossless widening, which would accept it, is M1.2.
+
+## 2026-12-17: reads follow the guide (F5 closed as not a defect)
+
+The maintainer: "read follow https://dialog.foundation/guide/facts.html#numbers and they should". The guide (`guide/src/facts.md`, Numbers) says a type is a lens over one universal number: in range, the number is viewed at the type's precision, with a fraction always rounded down; out of range, it "is simply not there"; `float` reads the nearest 64-bit float, and sized types are fitted to a width.
+
+So a typed read floors fractions and float32 reads the nearest value, both by specification. A peer's rule that reads a relation through another lens is another attribute over that relation, and it answers what that lens observes. It is not mixed-type data to set aside. Re-review 6's F5 and its two probes assumed otherwise; the probes are rewritten to pin the guide's behaviour, and the CHANGELOG line "keeps running" stays. The supervisor's options A and B (making typed reads exact) would have contradicted the guide and are withdrawn.
+
+Not yet squared, for M1.2: the 2026-12-16 rule that lossy conversion must be explicit applies to arithmetic and conversions at the check. A lens read that floors is the guide's documented observation, not a conversion in a formula. Whether those two should be reconciled is an open question.
