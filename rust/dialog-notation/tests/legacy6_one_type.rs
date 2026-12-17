@@ -486,11 +486,8 @@ fn it_refuses_arithmetic_of_a_variable_tied_to_another_number_type() {
 
 /// A rule an earlier build stored with a head of a sized integer type,
 /// which declared no type then (`as`), as a peer's data arrives: it is
-/// found and runs, set aside by nothing, and concludes as it did, a
-/// value past the type's range among it, which a read through the
-/// field's type does not see and a read as `any` does. The same document
-/// stored by this build is a rule of its own, beside it, which concludes
-/// nothing past the range.
+/// found and runs, and its `-128 - 1` is `-129`, which a read as `any`
+/// sees and a read as `integer8` does not.
 #[dialog_common::test]
 async fn it_runs_a_sized_integer_head_an_earlier_build_stored() -> Result<()> {
     use dialog_notation::Step;
