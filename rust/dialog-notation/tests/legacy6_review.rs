@@ -570,14 +570,16 @@ async fn it_concludes_a_sum_into_another_number_type_only_exactly() -> Result<()
     Ok(())
 }
 
-/// C3. A peer's stored rule holding arithmetic of two number types (a
-/// natural operand summed into a `float32` read), written through the
-/// peer's path (the rule as stored, not the checked notation), does not
-/// keep the replica from reading unrelated facts, and is set aside and
-/// reported as `dialog.rule/quarantined`, not run.
+/// C3. A peer's stored rule that reads a natural relation through a
+/// `float32` lens, its arithmetic of one type, written through the peer's
+/// path (the rule as stored, not the checked notation), reads each number
+/// through its own lens, as the guide's Numbers section says (guide/src/
+/// facts.md, "### Numbers": a number is viewed through each type's lens):
+/// the natural `3` is the `float32` `3.0`, so the rule answers `5.0` for
+/// x:1 and nothing for x:2. It is not set aside, and unrelated reads
+/// answer as before (the maintainer, 2026-12-17: reads follow the guide).
 #[dialog_common::test]
-#[ignore = "fails: F5"]
-async fn it_sets_aside_a_peers_rule_of_mixed_number_types() -> Result<()> {
+async fn it_reads_a_peers_rule_through_its_own_lenses() -> Result<()> {
     use dialog_notation::Step;
     use dialog_notation::phase;
     // The rule of one type as this build compiles it, its operand's
@@ -660,9 +662,12 @@ async fn it_sets_aside_a_peers_rule_of_mixed_number_types() -> Result<()> {
         .filter_map(|row| row.get::<dialog_query::Entity>("this").ok())
         .collect();
     assert!(
-        set_aside.contains(&mixed.this()),
-        "the peer's mixed rule is not set aside; it answers {derived:?}; quarantined: {set_aside:?}"
+        !set_aside.contains(&mixed.this()),
+        "the peer's rule is set aside: {set_aside:?}"
     );
+    let derived = derived.map_err(|error| anyhow::anyhow!(error))?;
+    assert_eq!(subjects(&derived), set(&["x:1"]), "{derived:?}");
+    assert!(derived[0].contains("5.0"), "{derived:?}");
     Ok(())
 }
 
@@ -701,13 +706,14 @@ fn stored_as_a_peer(single: &str, swaps: &[(&str, &str)]) -> Result<dialog_query
     Ok(serde_json::from_str(&json)?)
 }
 
-/// C3. A peer's stored rule summing a natural read and an `any` read
-/// holding `0.5` answers no wrong sum: it is set aside (the check
-/// refuses it), or it answers the exact `3.5`, never the `3` of `0.5`
-/// read as a natural.
+/// C3. A peer's stored rule summing two reads through a natural lens,
+/// one of them over a relation the replica claims as `any`, sees each
+/// number as the guide's Numbers section says (guide/src/facts.md, "###
+/// Numbers": "A fraction is always rounded down"): the `0.5` read through
+/// natural is `0`, so x:1 answers `3 + 0 = 3`, and x:2 `3 + 2 = 5` (the
+/// maintainer, 2026-12-17: reads follow the guide).
 #[dialog_common::test]
-#[ignore = "fails: F5"]
-async fn it_answers_no_wrong_sum_of_a_peers_rule_of_an_any_read() -> Result<()> {
+async fn it_sums_a_peers_any_read_through_its_natural_lens() -> Result<()> {
     let mixed = stored_as_a_peer(
         "(deduce (?p :dst/any ?r) (?p :a/n ?x) (?p :r/n ?y) ({:of ?x :with ?y} math/sum ?r))",
         &[("xyz.r/n", "xyz.a/any")],
@@ -731,11 +737,13 @@ async fn it_answers_no_wrong_sum_of_a_peers_rule_of_an_any_read() -> Result<()> 
     let derived = rows(&mut notebook, "(select (?p :dst/any ?v))")
         .await
         .map_err(|error| anyhow::anyhow!(error))?;
-    let wrong: Vec<_> = derived
-        .iter()
-        .filter(|row| row.contains("x:1") && !row.contains("3.5"))
-        .collect();
-    assert!(wrong.is_empty(), "{derived:?}");
+    let mut found = derived.clone();
+    found.sort();
+    assert_eq!(
+        found,
+        ["(xyz.dst x:1 any: 3)", "(xyz.dst x:2 any: 5)"],
+        "{derived:?}"
+    );
     Ok(())
 }
 
