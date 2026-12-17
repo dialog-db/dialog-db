@@ -876,10 +876,10 @@ impl AttributeQueryOnly {
                     // A value pinned under a sized float is bound already:
                     // the resolved scan elects and checks each winner, and
                     // binds no value over it.
-                    let electing = match resolved.pins_value() {
-                        true => resolved.clone(),
-                        false => selector.clone(),
-                    };
+                    // Boxed, and only where it pins, so the stream holds
+                    // no third query inline across its awaits.
+                    let pinned: Option<Box<AttributeQueryAll>> =
+                        resolved.pins_value().then(|| Box::new(resolved.clone()));
                     // Secondary lookup path (Box::pin to avoid stack overflow).
                     let candidates = Box::pin(resolved.evaluate(env, base.clone().seed()));
                     // Pipeline the challenges as the probes are: each
@@ -908,7 +908,10 @@ impl AttributeQueryOnly {
                             }
                             let verified = Box::pin(challenge_range(
                                 env,
-                                electing.clone(),
+                                match &pinned {
+                                    Some(pinned) => (**pinned).clone(),
+                                    None => selector.clone(),
+                                },
                                 ranking.clone(),
                                 base.clone(),
                                 candidate,
