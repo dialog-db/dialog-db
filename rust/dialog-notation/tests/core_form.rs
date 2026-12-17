@@ -1,13 +1,14 @@
 //! The core form, `(do {:effect #{…} :when #{…} …})`, and the forms over
-//! it, `assert*`, `retract*`, `derive` and `derive*`, defined by rules
-//! about syntax alone over the primitive `rule` (`fixtures/core-form.clj`),
-//! and the same in the other shape, a key for each kind of effect,
-//! `(do {:assert #{…} :retract #{…} :deduce #{…} :when #{…}})`
-//! (`fixtures/core-form-keys.clj`).
+//! it, `assert-each`, `retract-each`, `derive` and `derive-each`, defined
+//! by rules about syntax alone over the notation's core forms, `induce`
+//! and `deduce` (`fixtures/core-form.clj`), and the same in the other
+//! shape, a key for each kind of effect, `(do {:assert #{…} :retract #{…}
+//! :deduce #{…} :when #{…}})` (`fixtures/core-form-keys.clj`).
 //!
-//! The word for a deduction here is `derive`: `deduce` and `induce` are
-//! the notation's own core forms (decided 2026-12-06), and a document
-//! may not define a word of either name.
+//! The words are a document's own: `deduce`, `induce`, `assert*`,
+//! `retract*` and `deduce*` are the notation's (its prelude's rules about
+//! syntax come first), so a document's word for a deduction here is
+//! `derive`, and for several facts `…-each`.
 
 #![allow(deprecated)]
 
@@ -27,18 +28,16 @@ const EFFECTS: &str = include_str!("fixtures/core-form.clj");
 /// The core form with a key for each kind of effect.
 const KEYS: &str = include_str!("fixtures/core-form-keys.clj");
 
-/// Items, their tags, and the commands that add one and retag one.
+/// Items, their tags, what is derived of them, and the commands that add
+/// one and retag one.
 const ITEMS: &str = r#"
-(concept (item ?i name: ?n)
-  (xyz.item/name of: ?i is: ?n as: :text cardinality: :one))
-(concept (item/tag ?i tag: ?g)
-  (xyz.item/tag of: ?i is: ?g as: :text cardinality: :many))
-(concept (item/add name: ?n)
-  (xyz.item.add/name of: ?c is: ?n as: :text in: :channel cardinality: :one))
-(concept (item/retag item: ?i from: ?a to: ?b)
-  (xyz.item.retag/item of: ?c is: ?i as: :entity in: :channel cardinality: :one)
-  (xyz.item.retag/from of: ?c is: ?a as: :text in: :channel cardinality: :one)
-  (xyz.item.retag/to of: ?c is: ?b as: :text in: :channel cardinality: :one))
+(claim (:item/name text) :xyz.item/name)
+(claim (:item/tag* text) :xyz.item/tag)
+(claim (:item/fresh text) :xyz.item/fresh)
+(claim (:item/named text) :xyz.item/named)
+(claim (:item/known text) :xyz.item/known)
+(command (:item/add {:name text}) :xyz.item/add)
+(command (:item/retag {:item entity :from text :to text}) :xyz.item/retag)
 "#;
 
 /// The rules of the example, written with the forms over `do`: adding
@@ -49,28 +48,30 @@ const ITEMS: &str = r#"
 fn rules(retag: &str) -> String {
     format!(
         r#"
-(assert* #{{(item ?i name: ?n) (item/tag ?i tag: "new")}} :name :add :doc "an item, tagged new"
-  (item/add name: ?n)
-  (id ?i name: ?n))
-(derive (item/fresh ?i name: ?n)
-  (item ?i name: ?n)
-  (item/tag ?i tag: "new"))
-(derive* #{{(item/named ?i name: ?n) (item/known ?i name: ?n)}}
-  (item ?i name: ?n))
+(assert-each #{{(?i :item/name ?n) (?i :item/tag* "new")}} :name :add :doc "an item, tagged new"
+  (_ :item/add {{:name ?n}})
+  ({{:name ?n}} entity/from ?i))
+(derive (?i :item/fresh ?n)
+  (?i :item/name ?n)
+  (?i :item/tag* "new"))
+(derive-each #{{(?i :item/named ?n) (?i :item/known ?n)}}
+  (?i :item/name ?n))
 {retag}
 "#
     )
 }
 
 /// Retagging, in the shape of `fixtures/core-form.clj`.
-const RETAG_EFFECTS: &str = r#"(do {:effect #{(assert (item/tag ?i tag: ?b)) (retract (item/tag ?i tag: ?a))}
-     :when #{(item/retag item: ?i from: ?a to: ?b)}})"#;
+const RETAG_EFFECTS: &str = r#"(do {:effect #{(assert (?i :item/tag* ?b)) (retract (?i :item/tag* ?a))}
+     :when #{(_ :item/retag {:item ?i :from ?a :to ?b})}})"#;
 
 /// Retagging, in the shape of `fixtures/core-form-keys.clj`.
-const RETAG_KEYS: &str = r#"(do {:assert #{(item/tag ?i tag: ?b)} :retract #{(item/tag ?i tag: ?a)}
-     :when #{(item/retag item: ?i from: ?a to: ?b)}})"#;
+const RETAG_KEYS: &str = r#"(do {:assert #{(?i :item/tag* ?b)} :retract #{(?i :item/tag* ?a)}
+     :when #{(_ :item/retag {:item ?i :from ?a :to ?b})}})"#;
 
-/// The primitive rules `text` expands to, as text, after `ITEMS`.
+/// The primitive core forms `text` comes to, as text, after `ITEMS`:
+/// each `induce` and `deduce` of the items, every fact written
+/// `(layer claim/one {:the … :of … :is …})`.
 fn expanded(shape: &str, text: &str) -> Result<Vec<String>> {
     let mut analyzer = Analyzer::new()?;
     let checked = check(&mut analyzer, &format!("{ITEMS}\n{shape}\n{text}"));
@@ -83,95 +84,184 @@ fn expanded(shape: &str, text: &str) -> Result<Vec<String>> {
         .analyzed()
         .iter()
         .map(ToString::to_string)
-        .filter(|rule| rule.contains("xyz.item") && !rule.starts_with("(rule (syntax"))
+        .filter(|form| form.contains(":xyz.item"))
         .collect())
 }
 
 /// How many rules about syntax a fixture holds.
 fn definitions(fixture: &str) -> usize {
-    fixture.matches("(rule (syntax").count()
+    fixture.matches("(expand ").count()
 }
 
-/// Each effect of a `do` is a rule of its own over the same premises,
-/// whichever shape it is written in, and each form over it is the `do`
-/// it stands for: `assert*` a rule for each fact, the keyword pairs
-/// after its effects left out of the rules, `derive` a derived rule,
-/// `derive*` one for each fact, and a `do` that asserts one fact and
-/// retracts another two rules.
+/// How many times `part` stands in `forms`.
+fn counted(forms: &[String], part: &str) -> usize {
+    forms.iter().map(|form| form.matches(part).count()).sum()
+}
+
+/// What a `do` asserts and retracts is one `induce`, and what it deduces
+/// one `deduce`, over the same premises, whichever shape it is written
+/// in, and each form over it is the `do` it stands for: `assert-each` an
+/// `induce` of every fact, the keyword pairs after its effects left out,
+/// `derive` a `deduce`, `derive-each` one `deduce` of every fact, and a
+/// `do` that asserts one fact and retracts another one `induce` of both.
 #[dialog_common::test]
-fn it_expands_the_core_form_and_the_forms_over_it_to_a_rule_for_each_effect() -> Result<()> {
+fn it_expands_the_core_form_and_the_forms_over_it_to_a_core_form_for_each_kind() -> Result<()> {
     for (shape, retag) in [(EFFECTS, RETAG_EFFECTS), (KEYS, RETAG_KEYS)] {
-        let rules = expanded(shape, &rules(retag))?;
-        let heads: Vec<&str> = rules
+        let forms = expanded(shape, &rules(retag))?;
+        let kinds: Vec<&str> = forms
             .iter()
-            .filter_map(|rule| rule.strip_prefix("(rule "))
-            .map(|rule| rule.split(" (").next().unwrap_or_default())
+            .map(|form| form.split([' ', '{']).next().unwrap_or_default())
             .collect();
-        assert_eq!(rules.len(), 7, "{rules:#?}");
         assert_eq!(
-            rules
-                .iter()
-                .filter(|rule| rule.starts_with("(rule (assert (xyz.item"))
-                .count(),
-            3,
-            "{rules:#?}"
+            kinds,
+            ["(induce", "(deduce", "(deduce", "(induce"],
+            "{forms:#?}"
+        );
+        // `assert-each`: one `induce` writing both facts when an item
+        // is added.
+        assert_eq!(counted(&forms[..1], "(:memory claim/"), 2, "{forms:#?}");
+        assert!(
+            forms[0].contains("{:the :xyz.item/name :of ?i :is ?n}")
+                && forms[0].contains(r#"{:the :xyz.item/tag :of ?i :is "new"}"#),
+            "{forms:#?}"
+        );
+        // `derive`: one `deduce` of one fact; `derive-each`: one of two.
+        assert_eq!(
+            counted(&forms[1..2], ":the :xyz.item/fresh"),
+            1,
+            "{forms:#?}"
         );
         assert_eq!(
-            rules
-                .iter()
-                .filter(|rule| rule.starts_with("(rule (retract (xyz.item ?i tag:"))
-                .count(),
+            counted(&forms[2..3], ":the :xyz.item/named"),
             1,
-            "{rules:#?}"
+            "{forms:#?}"
+        );
+        assert_eq!(
+            counted(&forms[2..3], ":the :xyz.item/known"),
+            1,
+            "{forms:#?}"
+        );
+        // The `do` retagging: one `induce`, asserting one tag and
+        // retracting the other.
+        assert!(
+            forms[3].contains(":assert #{(:memory claim/many {:the :xyz.item/tag :of ?i :is ?b})}")
+                && forms[3].contains(
+                    ":retract #{(:memory claim/many {:the :xyz.item/tag :of ?i :is ?a})}"
+                ),
+            "{forms:#?}"
         );
         assert!(
-            rules
+            forms
                 .iter()
-                .all(|rule| !rule.contains(":add") && !rule.contains("tagged new")),
-            "{rules:#?}"
+                .all(|form| !form.contains(":add") && !form.contains("tagged new")),
+            "{forms:#?}"
         );
-        assert_eq!(heads.len(), 7, "{heads:?}");
+    }
+    Ok(())
+}
+
+/// A mixed do installs both rules. Its deduction follows the premise
+/// after the write has landed, and disappears when the premise goes away.
+#[dialog_common::test]
+async fn it_writes_and_deduces_from_one_do() -> Result<()> {
+    for (shape, asserting, retracting) in [
+        (
+            EFFECTS,
+            "(do {:effect #{(assert (?i :item/tag* ?n)) (derive (?i :item/named ?n))} :when #{(?i :item/name ?n)}})",
+            "(do {:effect #{(retract (?i :item/tag* ?n)) (derive (?i :item/known ?n))} :when #{(?i :item/fresh ?n)}})",
+        ),
+        (
+            KEYS,
+            "(do {:assert #{(?i :item/tag* ?n)} :deduce #{(?i :item/named ?n)} :when #{(?i :item/name ?n)}})",
+            "(do {:retract #{(?i :item/tag* ?n)} :deduce #{(?i :item/known ?n)} :when #{(?i :item/fresh ?n)}})",
+        ),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook
+            .submit(&format!("{ITEMS}\n{shape}\n{asserting}\n{retracting}"))
+            .await?;
+        notebook
+            .submit(r#"(assert (item:1 :item/name "Milk"))"#)
+            .await?;
+        for relation in ["tag*", "named"] {
+            let question = format!(r#"(select (item:1 :item/{relation} "Milk"))"#);
+            assert_eq!(notebook.submit(&question).await?.0.len(), 1, "{question}");
+        }
+        notebook
+            .submit(r#"(assert (item:1 :item/fresh "Milk"))"#)
+            .await?;
+        assert!(
+            notebook
+                .submit("(select (item:1 :item/tag* ?t))")
+                .await?
+                .0
+                .is_empty()
+        );
+        assert_eq!(
+            notebook
+                .submit(r#"(select (item:1 :item/known "Milk"))"#)
+                .await?
+                .0
+                .len(),
+            1
+        );
+        notebook
+            .submit(r#"(retract (item:1 :item/fresh "Milk"))"#)
+            .await?;
+        assert!(
+            notebook
+                .submit("(select (item:1 :item/known ?v))")
+                .await?
+                .0
+                .is_empty()
+        );
     }
     Ok(())
 }
 
 /// A form over `do` that writes keyword pairs after its effects hands
 /// them to the `do` as keys, whatever the keywords: a `do` that keeps
-/// them, here as a struct it asserts, is given `:name` and `:doc`.
+/// them, here as a record it asserts, is given `:name` and `:doc`.
 #[dialog_common::test]
 fn it_hands_the_keyword_pairs_after_the_effects_to_the_do_as_keys() -> Result<()> {
-    let lets_be = "(rule (syntax (rule (effects #{... ?effect}) ... ?premise))
-  (expand (do {:effect #{... ?effect} :when #{... ?premise} ... _})))";
-    assert!(EFFECTS.contains(lets_be));
-    let keeps = EFFECTS.replace(
+    let lets_be = "(deduce {:when   #{(expand (do {:assert #{... ?assert} :retract #{... ?retract}
+                                :when #{... ?premise} ... _}))}
+         :assert #{(syntax (induce {:when    #{... ?premise}
+                                    :assert  #{... ?assert}
+                                    :retract #{... ?retract}}))}
+         :name   :do/write})";
+    assert!(KEYS.contains(lets_be));
+    let keeps = KEYS.replace(
         lets_be,
-        "(rule (syntax (rule (assert (xyz.item.made x:1 keys: {... ?keys}))))
-  (expand (do {:effect ?effect :when ?premise ... ?keys})))",
+        "(deduce {:when   #{(expand (do {:assert #{... ?assert} :when #{... ?premise} ... ?keys}))}
+         :assert #{(syntax (induce {:assert #{(x:1 :item/made {... ?keys})}}))}
+         :name   :do/write})",
     );
     let rules = expanded(
-        &keeps,
-        r#"(assert* #{(item ?i name: ?n)} :name :add :doc "an item" (item/add name: ?n) (id ?i name: ?n))"#,
+        &format!("(claim (:item/made {{:doc text :name entity}}) :xyz.item/made)\n{keeps}"),
+        r#"(assert-each #{(?i :item/name ?n)} :name :add :doc "an item" (_ :item/add {:name ?n}) ({:name ?n} entity/from ?i))"#,
     )?;
     assert_eq!(
         rules,
-        vec![r#"(rule (assert (xyz.item.made x:1 keys: {:doc "an item" :name :add})))"#],
+        vec![
+            r#"(induce {:assert #{(:memory claim/one {:the :xyz.item/made :of x:1 :is {:doc "an item" :name :add}})}})"#
+        ],
     );
     Ok(())
 }
 
-/// The two shapes take as many rules about syntax as each other, but
-/// one: the shape with a key for each kind of effect needs no rule to
-/// make a deduction its fact.
+/// The shape with its effects in one set takes the other shape's rules
+/// and three more, one for each kind of effect it takes into its set.
 #[dialog_common::test]
 fn it_counts_the_rules_each_shape_takes() {
-    assert_eq!(definitions(EFFECTS), 10);
-    assert_eq!(definitions(KEYS), 9);
+    assert_eq!(definitions(KEYS), 8);
+    assert_eq!(definitions(EFFECTS), 11);
 }
 
 /// The example run on a branch: adding an item names it and tags it new
-/// through `assert*`, `derive` and `derive*` derive what they say, and
-/// retagging it, a `do` that asserts the new tag and retracts the old,
-/// lands both in the one commit the command's document makes.
+/// through `assert-each`, `derive` and `derive-each` derive what they
+/// say, and retagging it, a `do` that asserts the new tag and retracts
+/// the old, lands both in the one commit the command's document makes.
 #[dialog_common::test]
 async fn it_runs_the_core_form_on_a_branch() -> Result<()> {
     for (shape, retag) in [(EFFECTS, RETAG_EFFECTS), (KEYS, RETAG_KEYS)] {
@@ -180,22 +270,21 @@ async fn it_runs_the_core_form_on_a_branch() -> Result<()> {
             .submit(&format!("{ITEMS}\n{shape}\n{}", rules(retag)))
             .await?;
         assert!(said.is_empty(), "{said:?}");
-        notebook
-            .submit(r#"(assert (item/add name: "Milk"))"#)
-            .await?;
-        let (named, _) = notebook.submit("(select (item ?i name: ?n))").await?;
+        notebook.submit(r#"(:item/add {:name "Milk"})"#).await?;
+        let (named, _) = notebook.submit("(select (?i :item/name ?n))").await?;
         assert_eq!(named.len(), 1, "{named:?}");
-        assert!(named[0].ends_with(r#"name: "Milk")"#), "{named:?}");
+        assert!(named[0].ends_with(r#":item/name "Milk")"#), "{named:?}");
         let entity = named[0]
+            .trim_start_matches('(')
             .split_whitespace()
-            .nth(1)
+            .next()
             .unwrap_or_default()
             .to_string();
         for (question, answer) in [
-            ("(select (item/tag ?i tag: ?g))", r#"tag: "new")"#),
-            ("(select (item/fresh ?i name: ?n))", r#"name: "Milk")"#),
-            ("(select (item/named ?i name: ?n))", r#"name: "Milk")"#),
-            ("(select (item/known ?i name: ?n))", r#"name: "Milk")"#),
+            ("(select (?i :item/tag* ?g))", r#" :item/tag* "new")"#),
+            ("(select (?i :item/fresh ?n))", r#" :item/fresh "Milk")"#),
+            ("(select (?i :item/named ?n))", r#" :item/named "Milk")"#),
+            ("(select (?i :item/known ?n))", r#" :item/known "Milk")"#),
         ] {
             let (rows, _) = notebook.submit(question).await?;
             assert_eq!(rows.len(), 1, "{question}: {rows:?}");
@@ -211,19 +300,19 @@ async fn it_runs_the_core_form_on_a_branch() -> Result<()> {
         let before = edition(&notebook);
         notebook
             .submit(&format!(
-                r#"(assert (item/retag item: {entity} from: "new" to: "old"))"#
+                r#"(:item/retag {{:item {entity} :from "new" :to "old"}})"#
             ))
             .await?;
         let after = edition(&notebook);
-        let (tags, _) = notebook.submit("(select (item/tag ?i tag: ?g))").await?;
+        let (tags, _) = notebook.submit("(select (?i :item/tag* ?g))").await?;
         assert_eq!(tags.len(), 1, "{tags:?}");
-        assert!(tags[0].ends_with(r#"tag: "old")"#), "{tags:?}");
+        assert!(tags[0].ends_with(r#" :item/tag* "old")"#), "{tags:?}");
         assert_eq!(
             after,
             before.map(|edition| edition + 1),
             "the assertion and the retraction are one commit"
         );
-        let (fresh, _) = notebook.submit("(select (item/fresh ?i name: ?n))").await?;
+        let (fresh, _) = notebook.submit("(select (?i :item/fresh ?n))").await?;
         assert!(fresh.is_empty(), "{fresh:?}");
     }
     Ok(())

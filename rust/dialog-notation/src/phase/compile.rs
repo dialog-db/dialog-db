@@ -111,6 +111,7 @@ pub(crate) fn compile_with(
         )));
     }
     singular(definition, functional)?;
+    dialog_owned(definition)?;
     let steps = rules(&sent(definition)?, description.as_deref())?;
     Ok(Compiled {
         steps,
@@ -224,6 +225,44 @@ fn one_layer(
             && !produced_without(at).contains(&layer)
         {
             return Err(Error::EveryLayer(relation, layer));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse a write, asserted or retracted by an `induce` or at the top
+/// level, of an attribute Dialog-DB keeps for itself
+/// ([`Error::DialogOwned`]), as the engine's own predicate says, and a
+/// rule's body (`dialog.rule/source`), which a document writes with
+/// `deduce` or `induce` alone: what the check accepts, the commit takes. An entry keyed by a variable writes
+/// any attribute of its domain, and is refused where the domain holds
+/// any the engine keeps. A deduction's head is held to the same: what it
+/// concludes every reader of the relation sees, so one concluding
+/// `dialog.rule/invalid` would forge the reports a branch answers of its
+/// rules. In every layer, a session layer's included, where a branch keeps
+/// what it set aside (`dialog.rule/set-aside`).
+fn dialog_owned(definition: &Definition) -> Result<(), Error> {
+    for fact in definition.assert.iter().chain(&definition.retract) {
+        let attribute = match &fact.the {
+            The::Attribute(attribute) => attribute.clone(),
+            The::Entry {
+                domain,
+                key: Syntax::Constant(Value::String(name)),
+                ..
+            } => format!("{domain}/{name}"),
+            // No stored name begins with `_`: it stands for a name the
+            // engine keeps no carve-out for.
+            The::Entry { domain, .. } => format!("{domain}/_"),
+            The::Variable(_) => continue,
+        };
+        // What the notation derives under its own namespace, a field a
+        // concept elects, is its own rule's conclusion, and stored by none.
+        let notation = definition.kind == Kind::Deduce
+            && attribute
+                .strip_prefix(dialog_query::notation::NAMESPACE)
+                .is_some_and(|rest| rest.starts_with('.'));
+        if crate::compile::writes_into_dialog(&attribute) && !notation {
+            return Err(Error::DialogOwned(attribute));
         }
     }
     Ok(())
@@ -817,6 +856,57 @@ pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
             terms: BTreeMap::from([(label, held)]),
         },
     ))
+}
+
+/// What a row says of `fact`'s value, as a report's field holds it: the
+/// value as [`engine_read`] reads it, with what only the read asks
+/// (its cardinality, an elector, its layer, whether it was deduced, its
+/// type) taken off, and whether it may be missing and the key of an
+/// entry kept. `None` for a value gathered or folded, which a row of
+/// several relations does not say.
+pub(crate) fn engine_reported(fact: &Fact) -> Result<Option<Syntax>, Error> {
+    let read = engine_read(fact)?;
+    let Some(held) = read
+        .operand()
+        .and_then(|operand| operand.terms.values().next())
+    else {
+        return Ok(None);
+    };
+    Ok(reported(held))
+}
+
+/// `held`, a read's term, as a row says it ([`engine_reported`]).
+fn reported(held: &Syntax) -> Option<Syntax> {
+    let Syntax::Application(operator, operand) = held else {
+        return Some(held.clone());
+    };
+    let word = match &**operator {
+        Syntax::Constant(_) => operator.as_label(),
+        _ => None,
+    };
+    let inner = || operand.items.first().and_then(reported);
+    match word {
+        Some("one" | "many" | "max" | "min") => inner(),
+        Some(word) if word == primitive::IN || word == primitive::DEDUCED => inner(),
+        Some(word) if word == primitive::CHANNEL => inner(),
+        Some(word) if word == primitive::OPTIONAL => {
+            let inner = inner()?;
+            wrap(primitive::OPTIONAL, inner).ok()
+        }
+        Some("entry") => {
+            let inner = inner()?;
+            Some(Syntax::Application(
+                operator.clone(),
+                Parameters {
+                    items: vec![inner],
+                    terms: operand.terms.clone(),
+                },
+            ))
+        }
+        Some(word) if crate::phase::is_type_word(word) => inner(),
+        _ if super::wrapped(held, "distinct").is_some() => None,
+        _ => Some(held.clone()),
+    }
 }
 
 /// A formula, a constraint or a type as the engine reads one:

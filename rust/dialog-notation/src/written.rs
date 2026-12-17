@@ -48,6 +48,27 @@ pub struct Span {
     pub end: Point,
 }
 
+impl Span {
+    /// The exact text of this span in the document it was read from.
+    pub fn text(self, source: &str) -> Option<&str> {
+        fn offset(source: &str, point: Point) -> Option<usize> {
+            let mut lines = source.split('\n');
+            let mut start = 0;
+            for _ in 0..point.line {
+                start += lines.next()?.len() + 1;
+            }
+            let line = lines.next()?;
+            let end = line
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain([line.len()])
+                .nth(point.column as usize)?;
+            Some(start + end)
+        }
+        source.get(offset(source, self.start)?..offset(source, self.end)?)
+    }
+}
+
 /// A comment: `; text`, to the end of its line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Comment {
@@ -127,6 +148,19 @@ pub enum Slot {
     },
 }
 
+/// The braces and comments of a record used as a call's argument.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordArgument {
+    /// The opening and closing braces.
+    pub span: Span,
+    /// Comments before the opening brace.
+    pub comments: Vec<Comment>,
+    /// Comments before the closing brace.
+    pub closing: Vec<Comment>,
+    /// A comment after the closing brace.
+    pub after: Option<Comment>,
+}
+
 /// What a tree left out of one node.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Note {
@@ -145,10 +179,8 @@ pub struct Note {
     /// The comments inside the node that no part is below: before its
     /// closing bracket, or before a `...`.
     pub closing: Vec<Comment>,
-    /// The node was written another way than it reads, a call as one
-    /// struct: where its parts are says where a refusal is, and a printer
-    /// lays it out anew, as the call.
-    pub restated: bool,
+    /// The layout of the record when one record supplied the arguments.
+    pub record: Option<Box<RecordArgument>>,
 }
 
 /// What the trees of a document left out of the text they were parsed

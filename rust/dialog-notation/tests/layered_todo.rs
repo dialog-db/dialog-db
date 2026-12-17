@@ -649,11 +649,11 @@ impl<'a, E: Writer> Session<'a, E> {
         let held = self.rows("(select (?layer :layer/position ?at))").await?;
         let mut ranked = Vec::new();
         for row in held {
-            // `(app.layer memory:review position: "N1")`
+            // `(memory:review :layer/position "N1")`
             let (layer, at) = row
-                .strip_prefix("(app.layer ")
+                .strip_prefix('(')
                 .and_then(|row| row.strip_suffix("\")"))
-                .and_then(|row| row.split_once(" position: \""))
+                .and_then(|row| row.split_once(" :layer/position \""))
                 .with_context(|| format!("a layer and its position in {row}"))?;
             ranked.push((at.to_string(), layer.to_string()));
         }

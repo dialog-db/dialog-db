@@ -19,7 +19,6 @@ pub fn print(trees: &[Syntax], written: &Written) -> String {
         here: Point::default(),
         tight: true,
         commented: false,
-        anew: 0,
     };
     let mut path = Path::new();
     for (at, tree) in trees.iter().enumerate() {
@@ -34,6 +33,45 @@ pub fn print(trees: &[Syntax], written: &Written) -> String {
     printer.text
 }
 
+/// The node `tree` at `path` of the trees `written` was parsed with, as
+/// its author wrote it, on its own: what a message says of a part of a
+/// form. `None` where nothing in the text is at `path`.
+pub(crate) fn print_at(tree: &Syntax, path: &[Segment], written: &Written) -> Option<String> {
+    let start = written.note(path)?.span.start;
+    let shift = |point: Point| Point {
+        line: point.line.saturating_sub(start.line),
+        column: if point.line == start.line {
+            point.column.saturating_sub(start.column)
+        } else {
+            point.column
+        },
+    };
+    let mut notes = std::collections::BTreeMap::new();
+    for (at, note) in &written.notes {
+        let Some(inside) = at.strip_prefix(path) else {
+            continue;
+        };
+        let mut note = note.clone();
+        note.span.start = shift(note.span.start);
+        note.span.end = shift(note.span.end);
+        // What is said of it is the form alone: its comments are not.
+        note.comments.clear();
+        note.after = None;
+        note.closing.clear();
+        let mut key = vec![Segment::Item(0)];
+        key.extend(inside.iter().cloned());
+        notes.insert(key, note);
+    }
+    let end = shift(written.note(path)?.span.end);
+    let alone = Written {
+        notes,
+        trailing: Vec::new(),
+        end,
+        refused: None,
+    };
+    Some(print(std::slice::from_ref(tree), &alone).trim().to_string())
+}
+
 struct Printer<'a> {
     written: &'a Written,
     text: String,
@@ -45,15 +83,12 @@ struct Printer<'a> {
     /// Whether the last token was a comment, which runs to the end of
     /// its line.
     commented: bool,
-    /// How many nodes written another way than they read the printer is
-    /// inside: where their parts were written is no place to write them.
-    anew: usize,
 }
 
 impl Printer<'_> {
     /// Move to `to` when it is ahead, and say whether it was.
     fn reach(&mut self, to: Point) -> bool {
-        if self.anew > 0 || to < self.here || (self.commented && to.line == self.here.line) {
+        if to < self.here || (self.commented && to.line == self.here.line) {
             return false;
         }
         while self.here.line < to.line {
@@ -120,13 +155,6 @@ impl Printer<'_> {
     /// place of its label: the ones before it are written with the
     /// parameter name.
     fn part(&mut self, tree: &Syntax, path: &mut Path, key: bool, label: Option<Point>) {
-        let restated = self.written.note(path).is_some_and(|note| note.restated);
-        self.anew += usize::from(restated);
-        self.laid(tree, path, key, label);
-        self.anew -= usize::from(restated);
-    }
-
-    fn laid(&mut self, tree: &Syntax, path: &mut Path, key: bool, label: Option<Point>) {
         let note = self.written.note(path);
         let span = note.map(|note| note.span);
         let closing = note.map_or(&[][..], |note| &note.closing);
@@ -158,10 +186,16 @@ impl Printer<'_> {
                 path.pop();
                 // The parts in the order written, and then any the
                 // mapping does not know, the way a printer orders them.
-                // A call written as a struct is written in the call's own
-                // order, the entity first.
+                let record = note
+                    .and_then(|note| note.record.as_deref())
+                    .filter(|_| operand.items.len() <= 1);
+                if let Some(record) = record {
+                    for comment in &record.comments {
+                        self.comment(comment);
+                    }
+                    self.token(Some(record.span.start), "{");
+                }
                 let mut slots: Vec<Slot> = note
-                    .filter(|note| !note.restated)
                     .map(|note| note.order.clone())
                     .unwrap_or_default()
                     .into_iter()
@@ -201,7 +235,7 @@ impl Printer<'_> {
                             let starts = of.or(self.written.span(path).map(|span| span.start));
                             self.closing(closing, &mut next, starts);
                             if let Some(of) = of {
-                                self.labelled("of", Some(*of), path);
+                                self.labelled("of", Some(*of), path, record.is_some());
                             }
                             self.part(&operand.items[*at], path, false, *of);
                             path.pop();
@@ -209,10 +243,19 @@ impl Printer<'_> {
                         Slot::Term { name: label, at } => {
                             path.push(Segment::Term(label.clone()));
                             self.closing(closing, &mut next, known(*at));
-                            self.labelled(label, known(*at), path);
+                            self.labelled(label, known(*at), path, record.is_some());
                             self.part(&operand.terms[label], path, false, known(*at));
                             path.pop();
                         }
+                    }
+                }
+                if let Some(record) = record {
+                    for comment in &record.closing {
+                        self.comment(comment);
+                    }
+                    self.token(Some(record.span.end.back(1)), "}");
+                    if let Some(comment) = &record.after {
+                        self.comment(comment);
                     }
                 }
                 self.closing(closing, &mut next, None);
@@ -276,12 +319,17 @@ impl Printer<'_> {
 
     /// A parameter name, after the comments of the part under it that stand
     /// above the parameter name. The part writes the rest of them.
-    fn labelled(&mut self, label: &str, at: Option<Point>, path: &Path) {
+    fn labelled(&mut self, label: &str, at: Option<Point>, path: &Path, record: bool) {
         if let (Some(at), Some(note)) = (at, self.written.note(path)) {
             for comment in note.comments.iter().filter(|comment| comment.at < at) {
                 self.comment(comment);
             }
         }
-        self.token(at, &format!("{label}:"));
+        let key = if record {
+            format!(":{label}")
+        } else {
+            format!("{label}:")
+        };
+        self.token(at, &key);
     }
 }

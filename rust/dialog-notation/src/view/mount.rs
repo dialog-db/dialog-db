@@ -949,7 +949,7 @@ impl Mount {
             true => Some(Value::UnsignedInt(values.len() as u128)),
             // A value no list can hold, a NaN, has no set: the hole is
             // absent, as one no row binds.
-            false => dialog_corpus::Composite::list(values.into_values())
+            false => dialog_corpus::Composite::set(values.into_values())
                 .ok()
                 .map(Value::Composite),
         }

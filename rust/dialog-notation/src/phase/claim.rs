@@ -29,11 +29,13 @@
 //! ([`Relations::concept`]).
 //!
 //! A command is a claim like any other: `(command (:todo/create {…})
-//! :app.todo/create)` expands to `(claim (:todo/create {…}) {:the
-//! :app.todo/create :cardinality :many :in :channel})` (`prelude.clj`),
-//! many invocations with no star. A premise may read a command with no
-//! subject, `(:todo/create {…})` for `(_ :todo/create {…})`
-//! ([`Claim::command`]). How a send's entity is derived is [`invocation`].
+//! :app.todo/create)` expands to `(claim (:todo/create {…} :in :channel)
+//! :app.todo/create)` (`prelude.clj`), one value a subject as any claim
+//! with no star, each send the fact of its own invocation. A fact of any
+//! claim may be written with no subject, `(:todo/create {…})`, the fact
+//! of the entity its relation and value derive ([`invocation`]), and a
+//! premise may read one so, `(:todo/create {…})` for `(_ :todo/create
+//! {…})`. What a page's handler may post is a claim kept in the channel.
 //!
 //! A claim is identified by its name and its signature, the value's
 //! type, not by its name alone (the maintainer,
@@ -321,7 +323,7 @@ impl Type {
                     (Type::Word(word), Value::Bytes(_)) => word == "bytes",
                     _ => false,
                 };
-                (!fits).then(|| format!("{value} is no {}", kind.form()))
+                (!fits).then(|| format!("`{value}` is no {}", kind.form()))
             }
             _ => None,
         }
@@ -337,6 +339,17 @@ fn number(word: &str) -> bool {
         crate::primitive::sized(word).0,
         "natural" | "integer" | "float"
     )
+}
+
+/// Validate a stored attribute using the engine's relation grammar and the
+/// notation's dotted-domain spelling.
+pub(crate) fn validate_attribute(attribute: &str) -> Result<(), Error> {
+    dialog_query::Relation::validate(attribute)
+        .map_err(|reason| Error::InvalidRelation(reason.to_string()))?;
+    if let Some(reason) = crate::syntax::unkept(attribute) {
+        return Err(Error::InvalidRelation(reason));
+    }
+    Ok(())
 }
 
 /// Whether `attribute` is one a claim may keep its facts under:
@@ -397,10 +410,6 @@ pub struct Claim {
     pub form: Syntax,
     /// Whether a `concept` declared it.
     pub concept: bool,
-    /// Whether a `command` declared it: a premise may read it with no
-    /// subject, `(:todo/toggle! {:item ?todo})`, as `(_ :todo/toggle!
-    /// {:item ?todo})`.
-    pub command: bool,
 }
 
 impl Claim {
@@ -446,17 +455,7 @@ impl Claim {
     /// boolean)`, is refused: a claim names a short relation, and keeps
     /// its facts under the attribute `:the` says.
     pub fn read(tree: &Syntax) -> Result<Claim, Refusal> {
-        Claim::read_as(tree, false)
-    }
-
-    /// [`Claim::read`], of a claim an expansion wrote where `expanded`
-    /// says so. A claim an expansion writes many with no star is a
-    /// command's, the mark the prelude's `command` writes, whatever rule
-    /// wrote it: each invocation a fact, and not refused for it
-    /// ([`Claim::unstarred_many`]). Written by a document, it is refused.
-    pub(crate) fn read_as(tree: &Syntax, expanded: bool) -> Result<Claim, Refusal> {
-        let (mut claim, name_at) = Claim::declared(tree)?;
-        claim.command = expanded && claim.marks_command();
+        let (claim, name_at) = Claim::declared(tree)?;
         if let Some((domain, name)) = claim
             .name
             .split_once('/')
@@ -498,10 +497,9 @@ impl Claim {
     /// A name that ends in `*` holds many values a subject, and any other
     /// one ([`Claim::starred`]); `:cardinality` need not be said, and a
     /// name ending in `*` that says `:one` is refused
-    /// ([`Error::Cardinality`]). A name with no star that says `:many`
-    /// is a command's, whose claim the notation writes; a claim a
-    /// document writes so, of a record or a scalar, is refused where the
-    /// document is declared ([`Claim::unstarred_many`]).
+    /// ([`Error::Cardinality`]). A name with no star that says `:many`,
+    /// of a record or a scalar, is refused where the document is
+    /// declared ([`Claim::unstarred_many`]), a command's as any other.
     fn declared(tree: &Syntax) -> Result<(Claim, Path), Refusal> {
         let refused = |path: Path, message: String| (path, Error::Refused(message));
         let shape = || {
@@ -673,6 +671,18 @@ impl Claim {
                         // its claim names the domain; any other claim names
                         // the attribute its facts are kept under.
                         let collection = matches!(value, Type::Keyed { .. });
+                        if let Some(label) = said.as_label() {
+                            if collection && !label.contains('/') && label.contains('.') {
+                                label.parse::<dialog_corpus::Symbol>().map_err(|reason| {
+                                    (path(at), Error::InvalidRelation(reason.to_string()))
+                                })?;
+                                if let Some(reason) = crate::syntax::unkept(label) {
+                                    return Err((path(at), Error::InvalidRelation(reason)));
+                                }
+                            } else if !collection && label.contains('/') {
+                                validate_attribute(label).map_err(|error| (path(at), error))?;
+                            }
+                        }
                         match said.as_label() {
                             Some(attribute) if collection && attribute_shape(attribute) => {
                                 return Err((
@@ -818,7 +828,6 @@ impl Claim {
             layer,
             form: tree.clone(),
             concept: false,
-            command: false,
         };
         Ok((claim, name_at))
     }
@@ -828,22 +837,18 @@ impl Claim {
         self.name.ends_with('*')
     }
 
-    /// Whether the claim is written as an expansion writes a command's,
-    /// many with no star: the mark of a command, which a document may not
-    /// write itself ([`Claim::unstarred_many`]).
-    pub(crate) fn marks_command(&self) -> bool {
-        !self.starred() && self.cardinality == Cardinality::Many
+    /// Whether it is kept in the channel: a command's, which a page's
+    /// handler may post.
+    pub fn in_channel(&self) -> bool {
+        self.layer.as_deref() == Some(crate::primitive::CHANNEL)
     }
 
     /// The refusal of a claim whose name has no star and which says
     /// `:cardinality :many`: a relation of many values a subject is named
-    /// with a `*`, a claim of a record as much as one of a scalar. A
-    /// command's claim alone is not asked this, and only as the
-    /// notation's expansion of `command` writes it: many with no star,
-    /// each invocation a fact. A document writing that claim out in full,
-    /// `:in :channel` or not, is refused like any other.
+    /// with a `*`, a claim of a record as much as one of a scalar, in the
+    /// channel or not.
     pub fn unstarred_many(&self) -> Option<Error> {
-        (!self.starred() && !self.command && self.cardinality == Cardinality::Many).then(|| {
+        (!self.starred() && self.cardinality == Cardinality::Many).then(|| {
             Error::Cardinality(
                 self.form.to_string(),
                 ":many".into(),
@@ -895,7 +900,6 @@ impl Claim {
             layer: None,
             form,
             concept: true,
-            command: false,
         }
     }
 }
@@ -943,6 +947,10 @@ fn head(name: &str, value: &Type) -> Syntax {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Relations {
     claims: BTreeMap<String, Vec<Claim>>,
+    /// The relation each fold a premise reads in an aggregator's place is
+    /// answered as, by Dialog-DB's domain of the fold
+    /// ([`crate::phase::fold`]): the domain and the name folded.
+    folded: BTreeMap<String, (String, String)>,
 }
 
 impl Relations {
@@ -1011,18 +1019,36 @@ impl Relations {
     }
 
     /// The claim already declared over `claim`'s attribute with the other
-    /// cardinality, where `claim` is one a document writes: a command's
-    /// claim, and the one a concept infers, are the notation's own.
+    /// cardinality, where `claim` is one a document writes: the one a
+    /// concept infers is the notation's own.
     pub(crate) fn uncardinal(&self, claim: &Claim) -> Option<&Claim> {
-        if claim.command || claim.concept {
+        if claim.concept {
             return None;
         }
         self.claims.values().flatten().find(|known| {
-            !known.command
-                && !known.concept
-                && known.the == claim.the
-                && known.cardinality != claim.cardinality
+            !known.concept && known.the == claim.the && known.cardinality != claim.cardinality
         })
+    }
+
+    /// The claims that keep their facts under `attribute`, every short
+    /// name's.
+    pub(crate) fn kept_under(&self, attribute: &str) -> Vec<&Claim> {
+        self.claims
+            .values()
+            .flatten()
+            .filter(|claim| claim.the == attribute)
+            .collect()
+    }
+
+    /// Answer a select reporting the fold of Dialog-DB's domain `fold`
+    /// as the relation folded, `domain` and `name`.
+    pub(crate) fn answer_fold(&mut self, fold: String, domain: String, name: String) {
+        self.folded.insert(fold, (domain, name));
+    }
+
+    /// What each fold is answered as ([`answer_fold`](Self::answer_fold)).
+    pub(crate) fn folded(&self) -> &BTreeMap<String, (String, String)> {
+        &self.folded
     }
 
     /// The claims of the short name `name`, every signature.
@@ -1058,11 +1084,18 @@ impl Relations {
     /// why; one of several, by naming them all. A use that fits more
     /// than one is refused, naming those it fits. The refusal says which
     /// part it is about: `Some(2)` the value, `None` the relation.
+    ///
+    /// A retraction, `retracts`, of a value the one claim of `name` does
+    /// not type is that claim's: what is stored is taken back whatever the
+    /// claim says of it now, since it may be what was written before the
+    /// claim said otherwise, or what a peer wrote (data never breaks a
+    /// working system).
     pub fn fitting(
         &self,
         name: &str,
         subject: &Syntax,
         value: &Syntax,
+        retracts: bool,
     ) -> Result<&Claim, (Option<usize>, Error)> {
         let claims: Vec<&Claim> = self.claims(name).iter().collect();
         if claims.is_empty() {
@@ -1077,6 +1110,7 @@ impl Relations {
             .collect();
         match (fits.as_slice(), claims.as_slice()) {
             ([one], _) => Ok(one),
+            ([], [only]) if retracts => Ok(only),
             ([], [only]) => {
                 let why = misfit(only).unwrap_or_default();
                 Err((Some(2), Error::Refused(format!("{written} {why}"))))
@@ -1160,12 +1194,36 @@ impl Relations {
     /// Whether a claim of `name` has `value` for its value, of any
     /// entity: the claim a concept with no `:the` of its own derives
     /// into.
+    /// A member the claim types `any` holds what the body types it as,
+    /// whatever that is: a count a fold binds, `natural`, where no other
+    /// premise binds its subject, as much as the value a group's fold
+    /// gives, typed `any`.
     pub fn has_concept(&self, name: &str, value: &Type) -> bool {
-        self.claims(name).iter().any(|claim| &claim.value == value)
+        fn fits(declared: &Type, typed: &Type) -> bool {
+            match (declared, typed) {
+                (Type::Any, _) => true,
+                (Type::Record(declared), Type::Record(typed)) => {
+                    declared.len() == typed.len()
+                        && declared
+                            .iter()
+                            .zip(typed)
+                            .all(|((name, field), (known, by))| {
+                                name == known
+                                    && field.optional == by.optional
+                                    && fits(&field.kind, &by.kind)
+                            })
+                }
+                (declared, typed) => declared == typed,
+            }
+        }
+        self.claims(name)
+            .iter()
+            .any(|claim| fits(&claim.value, value))
     }
 }
 
-/// What the entity of a send, a command's fact, is derived from, and by
+/// What the entity of a send, a fact of any claim written with no
+/// subject, a command's among them, is derived from, and by
 /// what: the record of its attribute, `:relation`, and its whole value,
 /// `:payload`, given to `entity/from` (the same derivation a rule asks
 /// for by `({:todo ?task} entity/from ?todo)`).

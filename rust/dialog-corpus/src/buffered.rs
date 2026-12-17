@@ -1487,4 +1487,82 @@ mod tests {
         }
         Ok(())
     }
+
+    /// Application instructions may write the attributes a rule is stored
+    /// as, its body and its indexes, and nothing else under
+    /// `dialog.rule/`: not a name of their own, `dialog.rule/x`, nor the
+    /// reports a branch answers of the rules it holds, which are not an
+    /// application's to forge. Nothing of a refused batch is written.
+    #[dialog_common::test]
+    async fn it_admits_only_a_rules_storage_under_dialog_rule_from_an_application() -> Result<()> {
+        use crate::tree::is_reserved;
+        let store = store();
+        let fact = |the: &str| -> Result<crate::Fact> {
+            Ok(crate::Fact {
+                the: the.parse()?,
+                of: "rule:1".parse()?,
+                is: crate::Value::String("v".into()),
+            })
+        };
+        let block_count = || {
+            let mut count = 0;
+            store.volatile().retain_blocks(
+                store.catalog().subject(),
+                store.catalog().catalog_name(),
+                |_| {
+                    count += 1;
+                    true
+                },
+            );
+            count
+        };
+        let apply = |the: &'static str| {
+            let store = store.clone();
+            async move {
+                BufferedBatch::apply(
+                    &Corpus::empty_in(test_subject()),
+                    &store,
+                    Some(asset_version()),
+                    stream::iter(vec![
+                        assert_of("user:alice", "Alice"),
+                        Instruction::Assert(fact(the)?, crate::Cardinality::Many),
+                    ]),
+                    WriteScope::Application,
+                )
+                .await
+                .map_err(anyhow::Error::from)
+            }
+        };
+        for the in [
+            "dialog.rule/source",
+            "dialog.rule/conclusion",
+            "dialog.rule/derives",
+            "dialog.rule/reads",
+            "dialog.rule/induces",
+            "dialog.rule/on",
+        ] {
+            assert!(!is_reserved(the), "{the}");
+            assert!(apply(the).await?.changed(), "{the} is admitted");
+        }
+        for the in [
+            "dialog.rule/x",
+            "dialog.rule/invalid",
+            "dialog.rule/quarantined",
+            "dialog.rule/error",
+            "dialog.rule/set-aside",
+            "dialog.rulex/source",
+        ] {
+            assert!(is_reserved(the), "{the}");
+            let before = block_count();
+            let refused = apply(the)
+                .await
+                .map_err(|error| error.downcast::<DialogCorpusError>());
+            assert!(
+                matches!(refused, Err(Ok(DialogCorpusError::ReservedRelation(_)))),
+                "{the} is refused"
+            );
+            assert_eq!(block_count(), before, "{the} wrote blocks before refusing");
+        }
+        Ok(())
+    }
 }

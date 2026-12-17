@@ -113,6 +113,12 @@ pub struct Identity {
     /// The reduce clause re-keyed and renamed, in canonical field
     /// order.
     pub reduce: Vec<(String, ReduceSpec)>,
+    /// The relations the rule reads that only a rule derives, sorted and
+    /// each once: while no rule a branch holds derives one of them, the
+    /// rule is set aside there (see
+    /// [`DeductiveRule::needing`](crate::DeductiveRule::needing)). Empty
+    /// for nearly every rule.
+    pub needs: Vec<String>,
 }
 
 /// One place a variable may occur: a premise, a reduce entry or a
@@ -811,6 +817,7 @@ fn spell_writes(
             writes: Some(Writes { assert, retract }),
             premises,
             reduce: Vec::new(),
+            needs: Vec::new(),
         },
     ))
 }
@@ -1636,6 +1643,7 @@ fn spell(rule: &Rule<'_>, names: &Rename) -> Result<(Vec<u8>, Identity), TypeErr
             conclusion: Some(conclusion),
             premises: keyed.into_iter().map(|(_, premise)| premise).collect(),
             reduce,
+            needs: Vec::new(),
         },
     ))
 }

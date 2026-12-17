@@ -1646,37 +1646,56 @@ pub fn selector_range(
     }
 }
 
-/// Whether an [`Application`](WriteScope::Application) write of the
-/// attribute `the` is refused, [`DialogCorpusError::ReservedRelation`]:
-/// it is under the `dialog.` namespace, reserved for machinery (revision
-/// records, see `history::RevisionRecord`, and delegation records),
-/// written through [`CorpusExt::record`] or a
-/// [`Machinery`](WriteScope::Machinery) stream, so such facts cannot be
-/// corrupted through the ordinary write path. What a commit refuses for
-/// it, a rule's head is refused or set aside for, by this same test.
+/// The attributes a rule is stored as: the body and the indexes its
+/// resolution and dispatch probe (`dialog_query::rule::statement`). What
+/// an application may write under `dialog.rule/`, and nothing else is:
+/// `dialog.rule/invalid`, `dialog.rule/quarantined` and
+/// `dialog.rule/error` are answered from the rules a branch holds and
+/// never stored, and `dialog.rule/set-aside` is the report a commit
+/// lands in a session store.
+const RULE_STORAGE: [&str; 6] = [
+    "dialog.rule/source",
+    "dialog.rule/conclusion",
+    "dialog.rule/derives",
+    "dialog.rule/reads",
+    "dialog.rule/induces",
+    "dialog.rule/on",
+];
+
+/// Whether `the` is an attribute an application may not write: one under
+/// `dialog.`, the namespace reserved for machinery (revision records,
+/// see `history::RevisionRecord`, and delegation records), written through
+/// [`CorpusExt::record`] or a [`WriteScope::Machinery`] stream. An
+/// [`Application`](WriteScope::Application) write of one is refused with
+/// [`DialogCorpusError::ReservedRelation`], so such facts cannot be
+/// corrupted through the ordinary write path. A checker that refuses a
+/// write before it reaches a commit asks this, so the two cannot part,
+/// and a rule's head is refused or set aside for what a commit refuses,
+/// by this same test.
 ///
-/// Three prefixes are carved out of the application gate: `dialog.rule/*`
-/// (rule storage), `dialog.concept/*` (concept markers) and
-/// `dialog.layer/*` (the layers a schema declares), whose integrity is
-/// semantic rather than positional: rules are content-addressed, so a
-/// forged rule fact fails the hydration check upstream and is inert, and a
-/// marker or a declaration only ever selects a behaviour for facts the
-/// writer could have written anyway. `dialog.branch/revision` and
-/// `dialog.branch/tree`, the pointer a primary holds to the revision a
-/// durable layer stands at, and its tree, are not: a stack writes them
-/// as machinery, and nothing an application or a rule writes may move a
-/// layer. Carved out too are `dialog.command/*`, the rows a stack writes of a
-/// command's life (invoked, answered, failed, unhandled, progress), and
-/// `dialog.provider/*`, the commands a stack's providers serve: they
-/// record what this process did and can do, and a rule copies them where
-/// they should stay, so they claim nothing the writer could not have
-/// claimed anyway. So is `dialog.site.param/*`, what the parts of a page's
-/// path captured, which the page's own reader writes for the tab it shows
-/// and a page's query reads (`(?site :site/param {:todo ?todo})`): it says
-/// which page is shown, and claims nothing else.
+/// Carved out of it, whose integrity is semantic rather than positional:
+///
+/// - the attributes a rule is stored as ([`RULE_STORAGE`]): rules are
+///   content-addressed, so a forged rule fact fails the hydration check
+///   upstream and is inert. Any other attribute under `dialog.rule/` is
+///   reserved: the reports a branch answers of the rules it holds are
+///   not an application's to forge;
+/// - `dialog.concept/*` (concept markers) and `dialog.layer/*` (the layers
+///   a schema declares): a marker or a declaration only ever selects a
+///   behaviour for facts the writer could have written anyway;
+/// - `dialog.command/*`, the rows a stack writes of a command's life
+///   (invoked, answered, failed, unhandled, progress), and
+///   `dialog.provider/*`, the commands a stack's providers serve: they
+///   record what this process did and can do, and a rule copies them
+///   where they should stay, so they claim nothing the writer could not
+///   have claimed anyway;
+/// - `dialog.site.param/*`, what the parts of a page's path captured,
+///   which the page's own reader writes for the tab it shows and a page's
+///   query reads (`(?site :site/param {:todo ?todo})`): it says which page
+///   is shown, and claims nothing else.
 pub fn is_reserved(the: &str) -> bool {
     the.starts_with("dialog.")
-        && !the.starts_with("dialog.rule/")
+        && !RULE_STORAGE.contains(&the)
         && !the.starts_with("dialog.concept/")
         && !the.starts_with("dialog.layer/")
         && !the.starts_with("dialog.command/")
@@ -1835,7 +1854,7 @@ where
     tokio::pin!(instructions);
     while let Some(instruction) = instructions.next().await {
         // The `dialog.` namespace is reserved for machinery: see
-        // [`is_reserved`] for what is, and why.
+        // [`is_reserved`] for what of it an application may write.
         if scope == WriteScope::Application {
             let (Instruction::Assert(fact, _) | Instruction::Retract(fact)) = &instruction;
             if is_reserved(fact.the.as_str()) {

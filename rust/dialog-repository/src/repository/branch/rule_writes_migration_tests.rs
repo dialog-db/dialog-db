@@ -713,6 +713,57 @@ async fn layered_behaviour<S: PeerSpace>(
     Ok((names, done))
 }
 
+/// Whether `rule` is a deduction whose head names a layer, which a
+/// commit refuses ([`crate::RuleError::Placed`]).
+fn is_placed(rule: &Rule) -> bool {
+    matches!(rule, Rule::Deductive(rule) if rule
+        .concluded()
+        .into_iter()
+        .any(|field| field.descriptor().layer().is_some()))
+}
+
+/// `rule` on `branch`: installed by a commit, or, a deduction into a
+/// layer, which a commit refuses, arrived as a peer's would.
+async fn put<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>, rule: &Rule) -> Result<()> {
+    if is_placed(rule) {
+        let mut changes = Changes::new();
+        match rule {
+            Rule::Deductive(rule) => rule.assert(&mut changes),
+            Rule::Inductive(rule) => rule.assert(&mut changes),
+        }
+        arrive(branch, session, changes).await?;
+        return branch.refresh(session).await.map_err(anyhow::Error::from);
+    }
+    let transaction = match rule {
+        Rule::Deductive(rule) => branch.transaction().assert(rule),
+        Rule::Inductive(rule) => branch.transaction().assert(rule),
+    };
+    transaction.commit().publish().perform(session).await?;
+    Ok(())
+}
+
+/// The rule entities `branch` reports under `dialog.rule/invalid`.
+async fn invalid_rules<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+) -> Result<Vec<Entity>> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("reason".into(), Term::var("reason"));
+    let rows = branch
+        .query()
+        .select(ConceptQuery {
+            predicate: serde_json::from_value(json!({ "with": {
+                "reason": { "the": "dialog.rule/invalid", "as": "text:" }
+            }}))?,
+            terms,
+        })
+        .perform(session)
+        .try_vec()
+        .await?;
+    Ok(rows.iter().map(|row| row.entity().clone()).collect())
+}
+
 async fn constant_layers_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -746,13 +797,7 @@ async fn constant_layers_scenario<S: PeerSpace>(
             Some(4),
             "the earlier body is format 4"
         );
-        scratch
-            .transaction()
-            .assert(rule)
-            .commit()
-            .publish()
-            .perform(session)
-            .await?;
+        put(&scratch, session, rule).await?;
         for fact in rule_facts(&scratch, session, &this).await? {
             let is = if fact.the == source_attr() {
                 Value::Bytes(unhex(bytes))
@@ -787,6 +832,19 @@ async fn constant_layers_scenario<S: PeerSpace>(
     assert!(upgraded.rewritten.is_empty(), "{upgraded:?}");
     assert!(upgraded.undecodable.is_empty(), "{upgraded:?}");
     assert!(upgraded.unmapped.is_empty(), "{upgraded:?}");
+    // The two deductions into `memory:` are no rule here, a deduced fact
+    // being in no layer (the maintainer's decision of 2026-12-14): moved
+    // all the same, and set aside.
+    let mut placed: Vec<Entity> = rules
+        .iter()
+        .filter(|rule| is_placed(rule))
+        .map(|rule| identity(rule).0)
+        .collect();
+    placed.sort();
+    assert_eq!(placed.len(), 2, "the pins hold two deductions into memory:");
+    let mut set_aside = upgraded.set_aside.clone();
+    set_aside.sort();
+    assert_eq!(set_aside, placed, "{upgraded:?}");
 
     let branch = repo.branch("main").load().perform(session).await?;
     let mut now = now;
@@ -813,18 +871,19 @@ async fn constant_layers_scenario<S: PeerSpace>(
         );
     }
 
+    // The branch reports the two it sets aside, and no other.
+    let mut reported: Vec<Entity> = invalid_rules(&branch, session).await?;
+    reported.sort();
+    assert_eq!(reported, placed, "the set-aside rules are reported");
+
     // Nothing is derived twice: the upgraded branch derives and toggles
-    // exactly what a branch the seven rules were installed on does.
+    // exactly what a branch the seven rules arrived on does, the five
+    // that are rules installed by its own commit and the two deductions
+    // into `memory:` as a peer's arrive, set aside.
     let fresh = test_repo(session, peer).await;
     let fresh = fresh.branch("main").open().perform(session).await?;
     for rule in &rules {
-        fresh
-            .transaction()
-            .assert(rule)
-            .commit()
-            .publish()
-            .perform(session)
-            .await?;
+        put(&fresh, session, rule).await?;
     }
     let person = Entity::new()?;
     let item = Entity::new()?;

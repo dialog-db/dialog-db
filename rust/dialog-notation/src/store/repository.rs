@@ -115,6 +115,11 @@ fn rows_of<T>(rows: Vec<T>, report: &Report) -> Rows<T> {
             } => LeftOut::Rule {
                 rule,
                 concludes,
+                laid: matches!(
+                    &reason,
+                    dialog_repository::RuleError::Reserved { attribute }
+                        if dialog_query::notation::is_laid_only(attribute)
+                ),
                 reason: reason.to_string(),
             },
             other => LeftOut::Other(format!("{other:?}")),

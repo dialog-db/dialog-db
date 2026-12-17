@@ -81,8 +81,8 @@ async fn it_answers_a_row_for_each_way_its_conditions_hold() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (?t :todo/tagged* ?pair))").await?,
         vec![
-            r#"(concept.todo todo:1 tagged: {:tag "errand" :title "Buy milk"})"#,
-            r#"(concept.todo todo:1 tagged: {:tag "home" :title "Buy milk"})"#,
+            r#"(todo:1 :todo/tagged* {:tag "errand" :title "Buy milk"})"#,
+            r#"(todo:1 :todo/tagged* {:tag "home" :title "Buy milk"})"#,
         ]
     );
     Ok(())
@@ -97,23 +97,22 @@ async fn it_collects_the_whole_of_a_field_as_a_set() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (?t :todo/card ?card))").await?,
         vec![
-            r#"(concept.todo todo:1 card: {:title "Buy milk" :tags #{"errand" "home"}})"#,
-            r#"(concept.todo todo:2 card: {:title "Call mum" :tags #{}})"#,
+            r#"(todo:1 :todo/card {:title "Buy milk" :tags #{"errand" "home"}})"#,
+            r#"(todo:2 :todo/card {:title "Call mum" :tags #{}})"#,
         ]
     );
     // The subject given narrows the read to it.
     assert_eq!(
         report(&mut notebook, "(select (todo:2 :todo/card ?card))").await?,
-        vec![r#"(concept.todo todo:2 card: {:title "Call mum" :tags #{}})"#]
+        vec![r#"(todo:2 :todo/card {:title "Call mum" :tags #{}})"#]
     );
     Ok(())
 }
 
-/// A set of constants is stored as the list of its members in order,
-/// and is found whatever order it is written in. A set with a variable
-/// among its members is refused where it would be matched or written:
-/// a stored set is a list, matched member by member, and the pattern
-/// would match one order of what is stored and miss every other.
+/// A set of constants is stored as a set, and is found and answered as
+/// one whatever order it is written in. A set with a variable among its
+/// members is refused where it would be matched or written: a set has
+/// no order to match its members in one by one.
 #[dialog_common::test]
 async fn it_refuses_a_set_whose_members_are_not_constants() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -122,7 +121,7 @@ async fn it_refuses_a_set_whose_members_are_not_constants() -> Result<()> {
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (xyz.s/v of: ?e is: #{1 5}))").await?,
-        vec!["(xyz.s s:1 v: [1 5])"]
+        vec!["(xyz.s s:1 v: #{1 5})"]
     );
     for text in [
         "(select (xyz.s/v of: ?e is: #{?a 5}))",
@@ -212,12 +211,14 @@ impl Watched {
 }
 
 /// The value each answer of `rows` holds, sorted: what follows its
-/// relation's field name.
+/// relation.
 fn values(rows: &[String]) -> Vec<String> {
     let mut values: Vec<String> = rows
         .iter()
         .filter_map(|row| {
-            let (_, value) = row.split_once(": ")?;
+            // `(subject :domain/name value)`: the value is the rest after
+            // the subject and the relation.
+            let value = row.splitn(3, ' ').nth(2)?;
             value.strip_suffix(')').map(str::to_string)
         })
         .collect();
@@ -295,7 +296,7 @@ async fn it_keeps_a_selection_standing_through_the_driver() -> Result<()> {
     assert!(
         report(&mut notebook, asked)
             .await?
-            .contains(&r#"(concept.todo todo:2 card: {:title "Call mum" :tags #{}})"#.to_string())
+            .contains(&r#"(todo:2 :todo/card {:title "Call mum" :tags #{}})"#.to_string())
     );
     Ok(())
 }
@@ -315,8 +316,8 @@ async fn it_counts_what_was_collected() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (?t :todo/counted ?card))").await?,
         vec![
-            r#"(concept.todo todo:1 counted: {:title "Buy milk" :tags 2})"#,
-            r#"(concept.todo todo:2 counted: {:title "Call mum" :tags 0})"#,
+            r#"(todo:1 :todo/counted {:title "Buy milk" :tags 2})"#,
+            r#"(todo:2 :todo/counted {:title "Call mum" :tags 0})"#,
         ]
     );
     let summed = refused(
@@ -396,8 +397,8 @@ async fn it_folds_a_collected_read_through_several_definitions() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (?t :item/card ?card))").await?,
         vec![
-            r#"(concept.item item:1 card: {:title "One" :tags #{"a" "b"}})"#,
-            r#"(concept.item item:2 card: {:title "Two" :tags #{}})"#,
+            r#"(item:1 :item/card {:title "One" :tags #{"a" "b"}})"#,
+            r#"(item:2 :item/card {:title "Two" :tags #{}})"#,
         ]
     );
     Ok(())
@@ -433,8 +434,8 @@ async fn it_collects_in_the_entity_position() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (?l :list/open ?open))").await?,
         vec![
-            "(concept.list list:home open: {:open #{task:1 task:3}})",
-            "(concept.list list:work open: {:open #{}})",
+            "(list:home :list/open {:open #{task:1 task:3}})",
+            "(list:work :list/open {:open #{}})",
         ]
     );
     Ok(())
@@ -478,8 +479,8 @@ async fn it_gathers_a_term_its_gathered_premise_binds_alone() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (?t :todo/loose ?v))").await?,
         vec![
-            r#"(concept.todo todo:1 loose: {:title "Buy milk" :tags #{"errand" "home"}})"#,
-            r#"(concept.todo todo:2 loose: {:title "Call mum" :tags #{"errand" "home"}})"#,
+            r#"(todo:1 :todo/loose {:title "Buy milk" :tags #{"errand" "home"}})"#,
+            r#"(todo:2 :todo/loose {:title "Call mum" :tags #{"errand" "home"}})"#,
         ]
     );
     Ok(())
@@ -621,23 +622,22 @@ async fn it_reads_and_writes_a_collection_an_entry_at_a_time() -> Result<()> {
     Ok(())
 }
 
-/// A set, `#{1 2}`, is stored in a record as a list: its members in
-/// the order of their values, each once. What is stored reads back as
-/// that list.
+/// A set, `#{1 2}`, is stored in a record as a set: its members each
+/// once. What is stored reads back as that set.
 #[dialog_common::test]
-async fn it_stores_a_set_in_a_record_as_a_list() -> Result<()> {
+async fn it_stores_a_set_in_a_record_as_a_set() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(r#"(assert (xyz.thing thing:1 about: {:tags #{"home" "errand" "home"}}))"#)
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (xyz.thing ?x about: ?about))").await?,
-        vec![r#"(xyz.thing thing:1 about: {:tags ["errand" "home"]})"#]
+        vec![r#"(xyz.thing thing:1 about: {:tags #{"errand" "home"}})"#]
     );
     Ok(())
 }
 
-/// The empty set, `#{}`, is stored as the empty list, and a pattern
+/// The empty set, `#{}`, is stored as the empty set, and a pattern
 /// `#{}` finds it and nothing else.
 #[dialog_common::test]
 async fn it_stores_and_finds_the_empty_set() -> Result<()> {
@@ -651,11 +651,11 @@ async fn it_stores_and_finds_the_empty_set() -> Result<()> {
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (xyz.thing ?x about: ?about))").await?,
-        vec![r#"(xyz.thing thing:1 about: {:tags []})"#]
+        vec![r#"(xyz.thing thing:1 about: {:tags #{}})"#]
     );
     assert_eq!(
         report(&mut notebook, "(select (xyz.s/v of: ?e is: #{}))").await?,
-        vec!["(xyz.s s:1 v: [])"]
+        vec!["(xyz.s s:1 v: #{})"]
     );
     Ok(())
 }
@@ -678,11 +678,11 @@ async fn it_pins_that_a_collection_is_a_set() -> Result<()> {
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (?m :memo/texts ?all))").await?,
-        vec![r#"(concept.memo memo:all texts: {:all #{"other" "same"}})"#]
+        vec![r#"(memo:all :memo/texts {:all #{"other" "same"}})"#]
     );
     assert_eq!(
         report(&mut notebook, "(select (?m :memo/size ?size))").await?,
-        vec!["(concept.memo memo:all size: {:texts 2})"]
+        vec!["(memo:all :memo/size {:texts 2})"]
     );
     Ok(())
 }
@@ -748,7 +748,7 @@ async fn it_refuses_collect_as_the_word_before_distinct() -> Result<()> {
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (?i :todo/titles ?all))").await?,
-        vec![r#"(concept.todo todo:all titles: {:all #{"Buy milk" "Call mum"}})"#]
+        vec![r#"(todo:all :todo/titles {:all #{"Buy milk" "Call mum"}})"#]
     );
     Ok(())
 }
@@ -802,7 +802,31 @@ async fn it_refuses_the_retired_repeat_in_a_concept_naming_a_spread() -> Result<
     let page = report(&mut notebook, "(select (l:1 :list/page {:html ?h}))").await?;
     assert_eq!(
         page,
-        [r#"(app.list l:1 page: {:html [:ul [:li "A"] [:li "B"]]})"#]
+        [r#"(l:1 :list/page {:html [:ul [:li "A"] [:li "B"]]})"#]
     );
+    Ok(())
+}
+
+/// A read whose term folds, `(?t :todo/tag* (distinct ?g))`, is folded
+/// by Dialog-DB with a rule laid over the select alone: one fold for the
+/// tags, asked for every to-do or for one, and the to-do with no tag
+/// answers `#{}`.
+#[dialog_common::test]
+async fn it_asks_dialog_db_to_fold_a_collected_read() -> Result<()> {
+    let mut notebook = todos().await?;
+    for (select, answered) in [
+        (
+            "(select (?t :todo/title ?title) (?t :todo/tag* (distinct ?g)) (?g = #{\"home\" \"errand\"}))",
+            vec![r#"(todo:1 :todo/title "Buy milk")"#],
+        ),
+        (
+            "(select (todo:2 :todo/title ?title) (todo:2 :todo/tag* (distinct ?g)) (?g = #{}))",
+            vec![r#"(todo:2 :todo/title "Call mum")"#],
+        ),
+    ] {
+        let query = notebook.select(select)?;
+        assert_eq!(query.laid.len(), 1, "{select}: one fold");
+        assert_eq!(report(&mut notebook, select).await?, answered, "{select}");
+    }
     Ok(())
 }

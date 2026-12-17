@@ -17,11 +17,40 @@ async fn report(notebook: &mut Notebook, text: &str) -> Result<Vec<String>> {
     Ok(notebook.submit(text).await?.0)
 }
 
-/// A line is a write's head, at the top level, among a write's premises and in a
-/// rule's head, and its cardinality decides whether the write succeeds
+/// A claim's relation is written by a fact at the top level and in a
+/// write's head, and its cardinality decides whether the write succeeds
 /// the newest claim.
 #[dialog_common::test]
 async fn it_writes_a_domain_through_a_line_in_every_write() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(claim (:n/v integer) :xyz.n/v)
+             (claim (:n/w integer) :xyz.n/w)
+             (assert (x:1 :n/v 3))
+             (assert (x:1 :n/v 4))",
+        )
+        .await?;
+    let read = "(select (?x :n/v ?v))";
+    assert_eq!(report(&mut notebook, read).await?, vec!["(x:1 :n/v 4)"]);
+    notebook
+        .submit(
+            "(assert (?x :n/w ?v) (?x :n/v ?v))
+             (assert (x:1 :n/v 6))",
+        )
+        .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (?x :n/w ?v))").await?,
+        vec!["(x:1 :n/w 6)"]
+    );
+    Ok(())
+}
+
+// legacy-only: goes with the older pipeline
+/// A write with premises at the top level runs once, from the state
+/// its line reads (`once:`), and succeeds the newest claim.
+#[dialog_common::test]
+async fn it_writes_once_from_what_a_line_reads() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
@@ -38,24 +67,10 @@ async fn it_writes_a_domain_through_a_line_in_every_write() -> Result<()> {
         )
         .await?;
     assert_eq!(report(&mut notebook, read).await?, vec!["(xyz.n x:1 v: 5)"]);
-    notebook
-        .submit(
-            "(rule (assert (xyz.n/w of: ?x is: ?v as: :integer cardinality: :one))
-               (xyz.n/v of: ?x is: ?v as: :integer cardinality: :one))
-             (assert (xyz.n/v of: x:1 is: 6 as: :integer cardinality: :one))",
-        )
-        .await?;
-    assert_eq!(
-        report(
-            &mut notebook,
-            "(select (xyz.n/w of: ?x is: ?v as: :integer cardinality: :one))"
-        )
-        .await?,
-        vec!["(xyz.n x:1 w: 6)"]
-    );
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// A select's head on a domain is a line, typed as the premise is.
 #[dialog_common::test]
 async fn it_selects_into_a_line() -> Result<()> {
@@ -75,10 +90,31 @@ async fn it_selects_into_a_line() -> Result<()> {
     Ok(())
 }
 
-/// A rule's head deriving a domain is a line, its type the concluded
-/// relation's.
+/// A deduction's head derives a claim's relation, read as the claim
+/// types it.
 #[dialog_common::test]
 async fn it_derives_a_domain_through_a_line() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(claim (:n/v integer) :xyz.n/v)
+             (claim (:out/v integer) :xyz.out/v)
+             (deduce (?t :out/v ?v) (?t :n/v ?v))
+             (assert (x:1 :n/v 3))",
+        )
+        .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (?t :out/v ?v))").await?,
+        vec!["(x:1 :out/v 3)"]
+    );
+    Ok(())
+}
+
+// legacy-only: goes with the older pipeline
+/// A select's line on a derived relation types its read: a select
+/// typed otherwise than the rule's head reads nothing.
+#[dialog_common::test]
+async fn it_reads_a_derived_line_typed_otherwise_as_nothing() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
@@ -106,6 +142,7 @@ async fn it_derives_a_domain_through_a_line() -> Result<()> {
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// `as:` types a derived attribute's named fields by name, a map of
 /// parameter name to type, where a label types the value under `is:`.
 #[dialog_common::test]
@@ -146,35 +183,35 @@ async fn it_types_a_derived_attributes_labelled_fields() -> Result<()> {
     Ok(())
 }
 
-/// An elector on a derived attribute's value is written as on a line,
-/// `is: (max ?n)`.
+/// An elector on a deduced relation's value is written in the read's
+/// term, `(max ?n)` and `(min ?n)`.
 #[dialog_common::test]
 async fn it_elects_a_derived_attributes_value_as_a_line_does() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            "(concept (list ?l name: ?n)
-               (xyz.list/name of: ?l is: ?n as: :text cardinality: :one))
-             (rule (list/size ?l ?n)
-               (xyz.item/list of: ?i is: ?l cardinality: :one)
-               (xyz.item/size of: ?i is: ?n cardinality: :one))
-             (assert (xyz.item/list of: item:a is: list:home cardinality: :one))
-             (assert (xyz.item/size of: item:a is: 3 cardinality: :one))
-             (assert (xyz.item/list of: item:b is: list:home cardinality: :one))
-             (assert (xyz.item/size of: item:b is: 7 cardinality: :one))",
+            "(claim (:item/list entity) :xyz.item/list)
+             (claim (:item/size integer) :xyz.item/size)
+             (claim (:list/size* integer) :xyz.list/size)
+             (deduce (?l :list/size* ?n)
+               (?i :item/list ?l)
+               (?i :item/size ?n))
+             (assert (item:a :item/list list:home :item/size 3))
+             (assert (item:b :item/list list:home :item/size 7))",
         )
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (list/size of: ?l is: (max ?n)))").await?,
-        vec!["(list/size list:home is: 7)"]
+        report(&mut notebook, "(select (?l :list/size* (max ?n)))").await?,
+        vec!["(list:home :list/size* 7)"]
     );
     assert_eq!(
-        report(&mut notebook, "(select (list/size ?l is: (min ?n)))").await?,
-        vec!["(list/size list:home is: 3)"]
+        report(&mut notebook, "(select (?l :list/size* (min ?n)))").await?,
+        vec!["(list:home :list/size* 3)"]
     );
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// A document writes no wrapper: a value wrapped in a type, a pick, a
 /// cardinality or a layer is primitive, which the walker writes for a
 /// line. Wherever a document writes one, in a write, a write's premises, a rule's
@@ -288,10 +325,43 @@ fn it_refuses_a_wrapper_a_document_writes_naming_the_line() -> Result<()> {
     Ok(())
 }
 
+/// A deduced relation of a listed type, `[:open :done]`, holds every
+/// case its deduction concludes.
+#[dialog_common::test]
+async fn it_lists_a_derived_attributes_cases_as_a_line_does() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(claim (:item/list entity) :xyz.item/list)
+             (claim (:item/state [:open :done]) :xyz.item/state)
+             (claim (:list/state* [:open :done]) :xyz.list/state)
+             (deduce (?l :list/state* ?s)
+               (?i :item/list ?l)
+               (?i :item/state ?s))
+             (assert (item:a :item/list list:home :item/state :open))
+             (assert (item:b :item/list list:home :item/state :done))",
+        )
+        .await?;
+    let mut every = report(&mut notebook, "(select (?l :list/state* ?s))").await?;
+    every.sort();
+    assert_eq!(
+        every,
+        vec![
+            "(list:home :list/state* :done)",
+            "(list:home :list/state* :open)"
+        ]
+    );
+    Ok(())
+}
+
+// legacy-only: goes with the older pipeline
+// Finding (PORT-B): in the agreed spelling, `(max ?s)` over a claim of
+// the listed type `[:open :done]` elects `:open`, by Dialog's scalar
+// order, not `:done`, the case listed last, as `as: [:open :done]` does.
 /// `as:` on a derived attribute takes a listed type's cases as a line's
 /// does, `as: [:open :done]`, and an elector ranks by the listing.
 #[dialog_common::test]
-async fn it_lists_a_derived_attributes_cases_as_a_line_does() -> Result<()> {
+async fn it_elects_a_derived_attributes_cases_by_their_listing() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
@@ -338,6 +408,7 @@ async fn it_lists_a_derived_attributes_cases_as_a_line_does() -> Result<()> {
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// The walker still writes every wrapper for a line, and the primitive forms still
 /// reads each: a type, a cardinality, an elector, a listed type's cases
 /// and a layer each come out of a line wrapped and compile. A primitive tree

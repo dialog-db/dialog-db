@@ -57,7 +57,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
             "a notation formula in a shape's premises (was `Error::Unsupported` at watch): \
              a rule's premise asks only the engine's formulas, so the check refuses it \
              before a shape is laid out",
-            r#"(rule (?p :app/page {:html [:p ?a]})
+            r#"(deduce (?p :app/page {:html [:p ?a]})
                  (?p :app/source ?s)
                  ({:text ?s} syntax/read ?a))"#,
             Then::Refused(
@@ -66,20 +66,17 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         ),
         (
             "a shown variable no premise binds (was `Error::Refused` at watch)",
-            r#"(rule (?p :app/page {:html [:p ?x]}) (?p :app/title _))"#,
+            r#"(deduce (?p :app/page {:html [:p ?x]}) (?p :app/title _))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Unbound(_)))),
         ),
         (
             "a root that reads nothing (was `LowerError::Empty`)",
             r#"(view/html (app:main :app/page [:h1 "Hi"]))"#,
-            Then::Runs(
-                r#"(demo.app app:main page: {:html [:h1 "Hi"]})"#,
-                "<h1>Hi</h1>",
-            ),
+            Then::Runs(r#"(app:main :app/page {:html [:h1 "Hi"]})"#, "<h1>Hi</h1>"),
         ),
         (
             "a root that shows a starred value (was `LowerError::Undetermined` at poll)",
-            r#"(rule (?p :app/page {:html [:p ?t]}) (?p :app/tag* ?t))"#,
+            r#"(deduce (?p :app/page {:html [:p ?t]}) (?p :app/tag* ?t))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Undetermined(_)))),
         ),
         (
@@ -96,33 +93,33 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         (
             "a spread of text placed in markup (was `PlaceError::Unplaced` when drawn): a page \
              draws a row as an element",
-            r#"(rule (?p :app/page {:html [:ul ... #{?t}]}) (?p :app/title _) (?p :app/tag* ?t))"#,
+            r#"(deduce (?p :app/page {:html [:ul ... #{?t}]}) (?p :app/title _) (?p :app/tag* ?t))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Unelemented(_)))),
         ),
         (
             "the whole of a read put in markup (was `PlaceError::Unplaced` when drawn)",
             r#"(concept (?p :app/tags {:all [... #{?t}]}) (?p :app/title _) (?p :app/tag* ?t))
-               (rule (?p :app/page {:html [:ul ?all]}) (?p :app/tags {:all ?all}))"#,
+               (deduce (?p :app/page {:html [:ul ?all]}) (?p :app/tags {:all ?all}))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Unplaced { .. }))),
         ),
         (
             "election table: a root showing a starred record's value",
-            r#"(rule (?p :app/page {:html [:p ?l]}) (?p :app/label* {:name ?l}))"#,
+            r#"(deduce (?p :app/page {:html [:p ?l]}) (?p :app/label* {:name ?l}))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Undetermined(_)))),
         ),
         (
             "election table: a root showing a read `:in` a free layer",
-            r#"(rule (?p :app/page {:html [:p ?t]}) (?p :app/title ?t :in ?layer))"#,
+            r#"(deduce (?p :app/page {:html [:p ?t]}) (?p :app/title ?t :in ?layer))"#,
             Then::Refused(|error| matches!(error, Error::EveryLayer(..))),
         ),
         (
             "election table: a root showing a read of a blank subject",
-            r#"(rule (?p :app/page {:html [:p ?n ?t]}) (?p :app/source ?n) (_ :app/title ?t))"#,
+            r#"(deduce (?p :app/page {:html [:p ?n ?t]}) (?p :app/source ?n) (_ :app/title ?t))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Undetermined(_)))),
         ),
         (
             "election table: a root showing a formula over a starred value",
-            r#"(rule (?p :app/page {:html [:p ?s]})
+            r#"(deduce (?p :app/page {:html [:p ?s]})
                  (?p :app/title _)
                  (?p :app/tag* ?x)
                  (?x text/length ?s))"#,
@@ -138,7 +135,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         ),
         (
             "election table: `:in (max ?layer)` (not built)",
-            r#"(rule (?p :app/page {:html [:p ?t]}) (?p :app/title ?t :in (max ?layer)))"#,
+            r#"(deduce (?p :app/page {:html [:p ?t]}) (?p :app/title ?t :in (max ?layer)))"#,
             Then::Refused(
                 |error| matches!(error, Error::Unbuilt(_, what) if what.contains("layer")),
             ),
@@ -169,7 +166,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
             "a root whose holes its subject determines runs",
             r#"(view/html (app:main :app/page [:h1 ?t]) (app:main :app/title ?t))"#,
             Then::Runs(
-                r#"(demo.app app:main page: {:html [:h1 "Home"]})"#,
+                r#"(app:main :app/page {:html [:h1 "Home"]})"#,
                 "<h1>Home</h1>",
             ),
         ),
@@ -256,7 +253,7 @@ fn it_reads_a_views_markup_under_a_renderer_or_refuses_it() -> Result<()> {
 fn it_refuses_a_repeat_whose_row_is_a_repeat_before_laying_it_out() -> Result<()> {
     let page = |markup: &str| {
         format!(
-            "{CLAIMS}\n(rule (?p :app/page {{:html {markup}}}) (?p :app/title _) \
+            "{CLAIMS}\n(deduce (?p :app/page {{:html {markup}}}) (?p :app/title _) \
              (?p :app/label* {{:name ?l}}) (?p :app/tag* ?t))"
         )
     };
@@ -294,7 +291,7 @@ async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()
     notebook.submit(TYPES).await?;
     for rule in [
         "(assert (?m :message/t ?n) (?m :message/n ?n))",
-        "(rule (?m :message/t ?n) (?m :message/n ?n))",
+        "(deduce (?m :message/t ?n) (?m :message/n ?n))",
         "(assert (?m :message/at* {?n ?k}) (?m :message/n ?n) (?m :message/k ?k))",
     ] {
         let (refusal, _) = checked(&format!("{TYPES}\n{rule}"))?;
@@ -305,7 +302,7 @@ async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()
             "{rule}: {refusal:?}"
         );
         let refused = notebook
-            .submit(&format!("(m:9 :message/k \"kept?\")\n{rule}"))
+            .submit(&format!("(assert (m:9 :message/k \"kept?\"))\n{rule}"))
             .await;
         assert!(
             matches!(
@@ -318,14 +315,10 @@ async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()
         );
     }
     notebook
-        .submit("(m:1 :message/n 7)\n(m:1 :message/k \"seven\")")
+        .submit("(assert (m:1 :message/n 7))\n(assert (m:1 :message/k \"seven\"))")
         .await?;
     let (rows, _) = notebook.submit("(select (?m :message/k ?k))").await?;
-    assert_eq!(
-        rows,
-        vec![r#"(app.message m:1 k: "seven")"#],
-        "nothing written"
-    );
+    assert_eq!(rows, vec![r#"(m:1 :message/k "seven")"#], "nothing written");
     let (rows, _) = notebook
         .submit("(select (?m :message/t ?t))\n(select (?m :message/at* {?key ?value}))")
         .await?;
@@ -341,7 +334,7 @@ async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()
         .await?;
     assert_eq!(
         rows,
-        vec!["(app.message m:1 any: 7)", "(app.message m:1 score: 7.0)"],
+        vec!["(m:1 :message/any 7)", "(m:1 :message/score 7.0)"],
         "any and a number of another kind run"
     );
     Ok(())
@@ -371,20 +364,22 @@ async fn it_runs_a_write_between_numbers_of_any_size() -> Result<()> {
         notebook
             .submit(&format!(
                 "(claim (:a/n {from}) :x.a/n)\n(claim (:b/n {to}) :x.b/n)\n\
-                 (claim (:c/t text) :x.c/t)\n(rule (?x :b/n ?n) (?x :a/n ?n))"
+                 (claim (:c/t text) :x.c/t)\n(deduce (?x :b/n ?n) (?x :a/n ?n))"
             ))
             .await?;
         notebook
-            .submit(&format!("(e:1 :a/n {value})\n(e:1 :c/t \"beside\")"))
+            .submit(&format!(
+                "(assert (e:1 :a/n {value}))\n(assert (e:1 :c/t \"beside\"))"
+            ))
             .await?;
         let (rows, _) = notebook
             .submit("(select (?x :b/n ?n))\n(select (?x :c/t ?t))")
             .await?;
         let mut expected: Vec<String> = shown
-            .map(|shown| format!("(x.b e:1 n: {shown})"))
+            .map(|shown| format!("(e:1 :b/n {shown})"))
             .into_iter()
             .collect();
-        expected.push(r#"(x.c e:1 t: "beside")"#.into());
+        expected.push(r#"(e:1 :c/t "beside")"#.into());
         assert_eq!(rows, expected, "{from} into {to}, {value}");
     }
     let (refusal, _) = checked(

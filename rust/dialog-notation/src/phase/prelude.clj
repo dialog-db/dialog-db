@@ -30,21 +30,26 @@
 ; a pattern is. One that gives nothing leaves the rule unapplied; one
 ; that refuses refuses the form (`expand/formula.rs`).
 ;
-; Each rule applies to a whole form, and, where a form stands for
-; several, `(all form…)`, to each of them. The first rule written here
-; that applies is the step; a document's rules come after these.
+; Each rule applies to a whole form, and, where a rule concluded
+; several forms, several `(syntax …)` in its `:assert`, to each of them.
+; The first rule written here that applies is the step; a document's
+; rules come after these.
 
 ; A command: a claim of a relation whose facts are kept in the channel,
-; many of them, each of the invocation a send derives. What
-; follows the head is the claim's attributes, then the map that says its
-; attribute. Its payload is a record: the reader reads a record of
-; field names applied, `(:name {:title text})`, as the call of its
-; fields, which `{... ?fields}` takes and gives back as the record.
+; its layer written in its head, `(claim (:todo/create {:title text}
+; :in :channel) :app.todo/create)`. It holds one value a subject as any
+; claim with no star does: each send is the fact of the invocation its
+; relation and payload derive, so two sends of other payloads are two
+; invocations. What follows the head is the claim's attributes, then
+; the map that says its attribute. Its payload is a record: the reader
+; reads a record of field names applied, `(:name {:title text})`, as the
+; call of its fields, which `{... ?fields}` takes and gives back as the
+; record.
 (deduce {:when   #{(expand (command (?relation {... ?fields}) ... {?key ?attribute} {:the ?the}))
                    (:keyword ?relation)}
-         :assert #{(syntax (claim (?relation {... ?fields})
+         :assert #{(syntax (claim (?relation {... ?fields} :in :channel)
                              ... {?key ?attribute}
-                             {:the ?the :cardinality :many :in :channel}))}
+                             {:the ?the}))}
          :name   :command})
 ; Its attribute may follow the head bare, `(command (:todo/create
 ; {:title text}) :app.todo/create)`, and its layer end the head, `(command
@@ -52,15 +57,15 @@
 ; of the channel.
 (deduce {:when   #{(expand (command (?relation {... ?fields}) ... {?key ?attribute} ?the))
                    (:keyword ?relation) (:keyword ?the)}
-         :assert #{(syntax (claim (?relation {... ?fields})
+         :assert #{(syntax (claim (?relation {... ?fields} :in :channel)
                              ... {?key ?attribute}
-                             {:the ?the :cardinality :many :in :channel}))}
+                             {:the ?the}))}
          :name   :command})
 (deduce {:when   #{(expand (command (?relation ?payload :in ?layer) ... {?key ?attribute} ?the))
                    (:keyword ?relation) (:map ?payload) (:keyword ?layer) (:keyword ?the)}
-         :assert #{(syntax (claim (?relation ?payload)
+         :assert #{(syntax (claim (?relation ?payload :in ?layer)
                              ... {?key ?attribute}
-                             {:the ?the :cardinality :many :in ?layer}))}
+                             {:the ?the}))}
          :name   :command})
 (deduce {:when   #{(expand (command ?head ... _))}
          :assert #{(refusal ?head "is no command: a command is declared `(command (:todo/create {:title text}) :app.todo/create)`, its name, its payload's type and its attribute")}
@@ -166,17 +171,16 @@
                    (:keyword ?relation)
                    ({:relation ?relation :record ?value} syntax/max-field
                     [?rank ?record ?ranks ?records])}
-         :assert #{(syntax (all
-                    (deduce* [(_ claim/many {:the ?ranks :of ?subject :is ?rank})
-                              (_ claim/many {:the ?records :of ?slot :is ?record})]
-                      ... ?premise
-                      ({:subject ?subject :rank ?rank} entity/from ?slot))
-                    (concept (?subject ?relation ?record)
-                      ... {?key ?attribute}
-                      (_ claim/max {:the ?ranks :of ?subject :is ?rank})
-                      ({:subject ?subject :rank ?rank} entity/from ?slot)
-                      (_ claim/one {:the ?records :of ?slot :is ?winner})
-                      (?winner = ?record))))}
+         :assert #{(syntax (deduce* [(_ claim/many {:the ?ranks :of ?subject :is ?rank})
+                                     (_ claim/many {:the ?records :of ?slot :is ?record})]
+                             ... ?premise
+                             ({:subject ?subject :rank ?rank} entity/from ?slot)))
+                   (syntax (concept (?subject ?relation ?record)
+                             ... {?key ?attribute}
+                             (_ claim/max {:the ?ranks :of ?subject :is ?rank})
+                             ({:subject ?subject :rank ?rank} entity/from ?slot)
+                             (_ claim/one {:the ?records :of ?slot :is ?winner})
+                             (?winner = ?record)))}
          :name :max-field})
 
 ; As above, a field written `(min ?rank)`: the concept reads the least
@@ -186,28 +190,27 @@
                    (:keyword ?relation)
                    ({:relation ?relation :record ?value} syntax/min-field
                     [?rank ?record ?ranks ?records])}
-         :assert #{(syntax (all
-                    (deduce* [(_ claim/many {:the ?ranks :of ?subject :is ?rank})
-                              (_ claim/many {:the ?records :of ?slot :is ?record})]
-                      ... ?premise
-                      ({:subject ?subject :rank ?rank} entity/from ?slot))
-                    (concept (?subject ?relation ?record)
-                      ... {?key ?attribute}
-                      (_ claim/min {:the ?ranks :of ?subject :is ?rank})
-                      ({:subject ?subject :rank ?rank} entity/from ?slot)
-                      (_ claim/one {:the ?records :of ?slot :is ?winner})
-                      (?winner = ?record))))}
+         :assert #{(syntax (deduce* [(_ claim/many {:the ?ranks :of ?subject :is ?rank})
+                                     (_ claim/many {:the ?records :of ?slot :is ?record})]
+                             ... ?premise
+                             ({:subject ?subject :rank ?rank} entity/from ?slot)))
+                   (syntax (concept (?subject ?relation ?record)
+                             ... {?key ?attribute}
+                             (_ claim/min {:the ?ranks :of ?subject :is ?rank})
+                             ({:subject ?subject :rank ?rank} entity/from ?slot)
+                             (_ claim/one {:the ?records :of ?slot :is ?winner})
+                             (?winner = ?record)))}
          :name :min-field})
 
 (deduce {:when   #{(expand (concept (?subject ?relation ?value)
                              ... {?key ?attribute} ... ?premise))
                    (:relation ?relation)}
-         :assert #{(syntax (all (claim (?relation ?value)
-                                  {:the ?relation :cardinality :one})
-                                (deduce {:when   #{... ?premise}
-                                         :assert #{(?subject ?relation ?value)}
-                                         :name   ?relation
-                                         ... {?key ?attribute}})))}
+         :assert #{(syntax (claim (?relation ?value)
+                             {:the ?relation :cardinality :one}))
+                   (syntax (deduce {:when   #{... ?premise}
+                                    :assert #{(?subject ?relation ?value)}
+                                    :name   ?relation
+                                    ... {?key ?attribute}}))}
          :name   :concept})
 
 ; A short name, `:grocery/item`, derives into the claim of that name
@@ -270,9 +273,10 @@
 ; A send held in markup, a handler, is written so where the form is
 ; expanded (`expand.rs`, "Not a rule about syntax"). A rule that wants
 ; the invocation writes the derivation and the fact itself. The payload
-; is a record, read as the call of its fields, `{... ?fields}`, or a
-; variable bound to one; a fact of any other value written with no
-; entity is no send, and is refused where it is resolved.
+; is a record, read as the call of its fields, `{... ?fields}`, a
+; variable bound to one, or any other value: a fact of any claim
+; written with no entity is the fact of the entity its relation and
+; value derive.
 (deduce {:when   #{(expand (?core {:assert #{(?relation {... ?fields}) ... ?head}
                                    :when   #{... ?premise}
                                    ... ?keys}))
@@ -291,6 +295,16 @@
                                              ({:relation ?relation :payload ?payload}
                                               entity/from ?invocation)}
                                    :assert #{... ?head (?invocation ?relation ?payload)}
+                                   ... ?keys}))}
+         :name   :send})
+(deduce {:when   #{(expand (?core {:assert #{(?relation ?value) ... ?head}
+                                   :when   #{... ?premise}
+                                   ... ?keys}))
+                   (:keyword ?relation)}
+         :assert #{(syntax (?core {:when   #{... ?premise
+                                             ({:relation ?relation :payload ?value}
+                                              entity/from ?invocation)}
+                                   :assert #{... ?head (?invocation ?relation ?value)}
                                    ... ?keys}))}
          :name   :send})
 

@@ -787,7 +787,7 @@ async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
                 &mut analyzer,
                 &branch,
                 &operator,
-                "(select (dialog.rule/source of: ?r is: ?v))"
+                "(claim (:rule/source any) :dialog.rule/source) (select (?r :rule/source ?v))"
             )
             .await?
             .0,
@@ -874,7 +874,7 @@ async fn it_refuses_a_spread_in_markup_whose_row_is_no_element() -> Result<()> {
                 &mut analyzer,
                 &branch,
                 &operator,
-                "(select (dialog.rule/source of: ?r is: ?v))"
+                "(claim (:rule/source any) :dialog.rule/source) (select (?r :rule/source ?v))"
             )
             .await?
             .0,
@@ -935,7 +935,7 @@ const BOARD_LISTS: &str = r#"
 (claim (:list/name text) :app.list/name)
 (claim (:board/lists any) :app.board/lists)
 (claim (:board/page any) :app.board/page)
-(rule (?b :board/lists {:lists [... #{{:name ?ln}}]})
+(deduce (?b :board/lists {:lists [... #{{:name ?ln}}]})
   (?b :board/open true) (?l :list/board ?b) (?l :list/name ?ln))
 "#;
 
@@ -953,14 +953,14 @@ const BOARD_LISTS: &str = r#"
 /// first and is warned of, and the same rule again is no other rule.
 #[dialog_common::test]
 async fn it_refuses_a_shaped_read_it_cannot_keep_and_writes_nothing() -> Result<()> {
-    let filtered = "(rule (?b :board/page {:title ?bn :lists [... #{{:name ?ln}}]})
+    let filtered = "(deduce (?b :board/page {:title ?bn :lists [... #{{:name ?ln}}]})
                       (?b :board/name ?bn) (?l :list/board ?b) (?l :list/name ?ln)
                       (?b :board/lists ?any))";
-    let own = "(rule (?b :board/page {:title ?bn :seen [... #{{:title ?t}}]})
+    let own = "(deduce (?b :board/page {:title ?bn :seen [... #{{:title ?t}}]})
                  (?b :board/name ?bn) (?b :board/page {:title ?t}))";
-    let page = "(rule (?b :board/page {:lists [... #{{:name ?ln}}]})
+    let page = "(deduce (?b :board/page {:lists [... #{{:name ?ln}}]})
                   (?b :board/name _) (?l :list/board ?b) (?l :list/name ?ln))";
-    let other = "(rule (?b :board/page {:names [... #{?ln}]})
+    let other = "(deduce (?b :board/page {:names [... #{?ln}]})
                    (?b :board/name _) (?l :list/board ?b) (?l :list/name ?ln))";
     let refused_as = |text: &str, refused: &[Error]| match text {
         _ if text == filtered => matches!(refused,
@@ -1001,7 +1001,7 @@ async fn it_refuses_a_shaped_read_it_cannot_keep_and_writes_nothing() -> Result<
                 &mut analyzer,
                 &branch,
                 &operator,
-                "(select (dialog.rule/source of: ?r is: ?v))"
+                "(claim (:rule/source any) :dialog.rule/source) (select (?r :rule/source ?v))"
             )
             .await?
             .0,

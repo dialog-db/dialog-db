@@ -10,7 +10,7 @@
 //!
 //! | written | expands to | rule |
 //! |---|---|---|
-//! | `(command (:todo/create {field type…}) {:the attribute})`, or the attribute bare, `(command (:todo/create {…}) attribute)`, or the layer ending the head, `(command (:todo/create {…} :in layer) attribute)` | `(claim (:todo/create {…}) {:the attribute :cardinality :many :in :channel})`, the layer the head says in place of `:channel` | `command` |
+//! | `(command (:todo/create {field type…}) {:the attribute})`, or the attribute bare, `(command (:todo/create {…}) attribute)`, or the layer ending the head, `(command (:todo/create {…} :in layer) attribute)` | `(claim (:todo/create {…} :in :channel) {:the attribute})`, the layer the head says in place of `:channel` | `command` |
 //! | a fact on its own, `(item:1 :grocery/done false)` | `(assert fact)` | `fact` |
 //! | `(assert head attribute… premise…)` | `(induce {:when #{premise…} :assert #{head} attribute…})` | `assert` |
 //! | `(retract head attribute… premise…)` | `(induce {:when #{premise…} :retract #{head} …})` | `retract` |
@@ -22,7 +22,7 @@
 //! | `(concept head attribute… premise…)` | `(deduce {… :name relation})`, and the claim of a relation written in full | `concept` |
 //! | `(view/html head attribute… premise…)` | `(concept head attribute… premise…)`, its markup in its head and each handler in it the event a page posts, checked as a page reads them: a built-in macro, not a rule about syntax ([`builtin`], `phase/view.rs`) | `view/html` |
 //! | `(rule fact premise…)`, `(rule (assert fact) …)`, `(rule (retract fact) …)` | `(deduce …)`, `(induce …)` | `rule` |
-//! | a send, `(:todo/create {…})`, among the heads | the fact of its invocation, `(?invocation :todo/create {…})`, and `({:relation :todo/create :payload {…}} entity/from ?invocation)` among the premises | `send` |
+//! | a send, a fact of any claim written with no subject, `(:todo/create {…})` or `(:note/text "x")`, among the heads | the fact of its invocation, `(?invocation :todo/create {…})`, and `({:relation :todo/create :payload {…}} entity/from ?invocation)` among the premises | `send` |
 //! | `(unless premise…)` among the premises | the premises in `:unless` | `unless` |
 //! | `(?a != ?b)` among the premises | `(?a = ?b)` in `:unless`: the engine has no "not equal" | `unequal` |
 //!
@@ -172,9 +172,15 @@ impl Bound {
     fn past(&self, made: &Syntax) -> Option<String> {
         let (depth, parts) = made.extent();
         if depth > crate::expand::DEEPEST {
-            Some(format!("{} deep", crate::expand::DEEPEST))
+            Some(format!(
+                "the nesting limit of {} levels, with a result {depth} levels deep",
+                crate::expand::DEEPEST
+            ))
         } else if parts > self.parts {
-            Some(format!("{} parts", self.parts))
+            Some(format!(
+                "the limit of {} syntax nodes for this input, with an expansion of {parts} parts",
+                self.parts
+            ))
         } else {
             None
         }
@@ -201,8 +207,11 @@ impl Bound {
 /// What a rule about syntax concludes.
 #[derive(Clone, Debug)]
 enum Answer {
-    /// `(syntax template)`: the form becomes the template, filled.
-    Syntax(Syntax),
+    /// `(syntax template)…`: the form becomes the templates, filled, in
+    /// the order the rule's `:assert` writes them; one form, or several
+    /// where it concludes several, as a `concept` its claim and its
+    /// `deduce`.
+    Syntax(Vec<Syntax>),
     /// `(refusal ?part "why")`: the form is refused, at the part.
     Refusal(Syntax, String),
 }
@@ -251,38 +260,54 @@ impl Rule {
             )
         };
         let refuse = |at: &Member, why: String| Err(refusal(at, why));
-        let answer = match core.assert.as_slice() {
-            [conclusion] => match (
-                conclusion.form.applies(),
-                conclusion
-                    .form
-                    .operand()
-                    .map(|operand| operand.items.as_slice()),
-            ) {
-                (Some("syntax"), Some([template])) => Answer::Syntax(template.clone()),
-                (
-                    Some("refusal"),
-                    Some([part, Syntax::Constant(dialog_corpus::Value::String(why))]),
-                ) => Answer::Refusal(part.clone(), why.clone()),
+        let concluded = |conclusion: &Member| match (
+            conclusion.form.applies(),
+            conclusion
+                .form
+                .operand()
+                .map(|operand| operand.items.as_slice()),
+        ) {
+            (Some("syntax"), Some([template])) => Ok(Answer::Syntax(vec![template.clone()])),
+            (
+                Some("refusal"),
+                Some([part, Syntax::Constant(dialog_corpus::Value::String(why))]),
+            ) => Ok(Answer::Refusal(part.clone(), why.clone())),
+            _ => Err(refusal(
+                conclusion,
+                format!(
+                    "it concludes {}, and a rule about syntax concludes `(syntax \
+                         template)`, one or several, or `(refusal ?part \"why\")`",
+                    conclusion.form
+                ),
+            )),
+        };
+        // Several `(syntax …)` stand for several forms, in the order
+        // written; a refusal is the rule's one conclusion.
+        let mut answer: Option<Answer> = None;
+        for conclusion in &core.assert {
+            answer = Some(match (answer, concluded(conclusion)?) {
+                (None, one) => one,
+                (Some(Answer::Syntax(mut templates)), Answer::Syntax(more)) => {
+                    templates.extend(more);
+                    Answer::Syntax(templates)
+                }
                 _ => {
                     return refuse(
                         conclusion,
-                        format!(
-                            "it concludes {}, and a rule about syntax concludes `(syntax \
-                             template)` or `(refusal ?part \"why\")`",
-                            conclusion.form
-                        ),
+                        "a rule about syntax that refuses concludes one `(refusal ?part \
+                         \"why\")`, and nothing beside it"
+                            .into(),
                     );
                 }
-            },
-            _ => {
-                return Err((
-                    Path::new(),
-                    Error::Refused(format!(
-                        "{form} is a rule about syntax, and concludes one `(syntax template)`"
-                    )),
-                ));
-            }
+            });
+        }
+        let Some(answer) = answer else {
+            return Err((
+                Path::new(),
+                Error::Refused(format!(
+                    "{form} is a rule about syntax, and concludes `(syntax template)`"
+                )),
+            ));
         };
         let mut pattern = None;
         let mut when = Vec::new();
@@ -478,12 +503,12 @@ impl Default for Rules {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Expansion {
     /// The form after the step. A form that stands for several, the
-    /// claim a concept declares and its `deduce`, is `(all form…)`.
+    /// claim a concept declares and its `deduce`, is several forms ([`SEVERAL`]).
     pub form: Syntax,
     /// The rule that made it, by its name: `assert`.
     pub rule: String,
     /// Where in the form it was applied: empty for the whole form, the
-    /// place of one of `(all form…)` for that one.
+    /// place of one of several forms ([`SEVERAL`]) for that one.
     pub path: Path,
     /// The core form, where the step gave one: what a later phase is
     /// given, each member with where it was written in the form before
@@ -501,7 +526,7 @@ pub struct Expansion {
 }
 
 impl Expansion {
-    /// The forms the step gave, in order: each of `(all form…)`, or the
+    /// The forms the step gave, in order: each of several forms ([`SEVERAL`]), or the
     /// form.
     pub fn forms(&self) -> Vec<Syntax> {
         several(&self.form)
@@ -551,16 +576,22 @@ pub(crate) fn placed(written: &Syntax, part: &Syntax) -> Option<Path> {
         .map(|(path, _)| written_path(written, &path))
 }
 
-/// The forms `form` stands for, where it is `(all form…)`.
+/// What a step that gave several forms holds them in, in order: a name
+/// under the notation's own namespace, which no document writes (a form
+/// naming it is refused, [`Error::Reserved`]). A rule about syntax gives
+/// several by concluding several `(syntax …)`; no form a document writes
+/// stands for several.
+pub const SEVERAL: &str = dialog_query::notation::SEVERAL;
+
+/// The forms `form` stands for, where it holds several ([`SEVERAL`]).
 pub(crate) fn several(form: &Syntax) -> Option<&[Syntax]> {
     match (form.applies(), form.operand()) {
-        (Some("all"), Some(operand)) if operand.terms.is_empty() => Some(&operand.items),
+        (Some(SEVERAL), Some(operand)) if operand.terms.is_empty() => Some(&operand.items),
         _ => None,
     }
 }
 
-/// `form` printed one way where it is a core form, and each of `(all
-/// form…)` so.
+/// `form` printed one way where it is a core form, and each of several forms so.
 fn printed(form: Syntax) -> Result<Syntax, Error> {
     if let Some(parts) = several(&form) {
         let parts = parts
@@ -568,7 +599,7 @@ fn printed(form: Syntax) -> Result<Syntax, Error> {
             .cloned()
             .map(printed)
             .collect::<Result<Vec<_>, _>>()?;
-        return Ok(super::apply("all", parts));
+        return Ok(super::apply(SEVERAL, parts));
     }
     match Core::read(&form) {
         Ok(Some(core)) => Ok(core.form()),
@@ -735,8 +766,7 @@ fn locate(core: &mut Core, written: &Syntax, read: &Syntax) {
 /// [`crate::syntax::FORMS`]), `option`, a constraint (`=`, `<`, …), an
 /// elector or an aggregator (`max`, `count`, `distinct`, …), or a formula
 /// the notation computes. The prelude's rules' words are refused beside
-/// these, by [`Rules::with_macro`]. `view`, which the notation no longer
-/// defines, is not among them.
+/// these, by [`Rules::with_macro`].
 fn notation_word(word: &str) -> bool {
     let primitive = crate::primitive::PICKS
         .iter()
@@ -747,9 +777,7 @@ fn notation_word(word: &str) -> bool {
         .chain(formula::FORMULAS.iter())
         .chain(["option", crate::primitive::RETIRED].iter())
         .any(|known| *known == word);
-    primitive
-        || (word != "view" && crate::syntax::FORMS.contains(&word))
-        || super::formula_name(word)
+    primitive || crate::syntax::FORMS.contains(&word) || super::formula_name(word)
 }
 
 impl Rules {
@@ -993,7 +1021,7 @@ impl Rules {
     }
 
     /// The step a rule takes at `form`, the whole form or, where it is
-    /// `(all form…)`, one of them: the form after it, the rule's name
+    /// several forms ([`SEVERAL`]), one of them: the form after it, the rule's name
     /// and where it applied; `None` where none applies. A rule that
     /// refuses gives the part it refuses and why; so does a step that
     /// makes a form past `bound`.
@@ -1026,8 +1054,8 @@ impl Rules {
                 let mut parts = several(form).map(<[Syntax]>::to_vec).unwrap_or_default();
                 parts.splice(*at..=*at, inner.iter().cloned());
                 return Ok(Some(Step {
-                    form: super::apply("all", parts),
-                    rule: "all".into(),
+                    form: super::apply(SEVERAL, parts),
+                    rule: SEVERAL.into(),
                     path,
                     builtin: false,
                 }));
@@ -1051,7 +1079,7 @@ impl Rules {
                             .map(<[Syntax]>::to_vec)
                             .unwrap_or_else(|| vec![made]);
                         parts.splice(*at..=*at, made);
-                        super::apply("all", parts)
+                        super::apply(SEVERAL, parts)
                     }
                     _ => unreachable!("a site is the form or one of `(all …)`"),
                 };
@@ -1074,12 +1102,20 @@ impl Rules {
                 continue;
             };
             let made = match &rule.answer {
-                Answer::Syntax(template) => bound.hold(
-                    fill_in(template, &bindings, &tag, Order::Written)
-                        .map_err(|error| refused(site, error))?,
-                    site,
-                    &rule.name,
-                )?,
+                Answer::Syntax(templates) => {
+                    let mut made = templates
+                        .iter()
+                        .map(|template| {
+                            fill_in(template, &bindings, &tag, Order::Written)
+                                .map_err(|error| refused(site, error))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let made = match made.len() {
+                        1 => made.remove(0),
+                        _ => super::apply(SEVERAL, made),
+                    };
+                    bound.hold(made, site, &rule.name)?
+                }
                 Answer::Refusal(part, why) => {
                     let part = bound.hold(
                         fill_in(part, &bindings, &tag, Order::Written)
@@ -1100,16 +1136,16 @@ impl Rules {
             let whole = match path.as_slice() {
                 [] => made,
                 // A form of several that becomes several stands for each
-                // of them in its place: `(all …)` is never inside another.
+                // of them in its place: several are never inside another.
                 [Segment::Item(at)] => {
                     let mut parts = several(form).map(<[Syntax]>::to_vec).unwrap_or_default();
                     let made = several(&made)
                         .map(<[Syntax]>::to_vec)
                         .unwrap_or_else(|| vec![made]);
                     parts.splice(*at..=*at, made);
-                    super::apply("all", parts)
+                    super::apply(SEVERAL, parts)
                 }
-                _ => unreachable!("a site is the form or one of `(all …)`"),
+                _ => unreachable!("a site is the form or one of several"),
             };
             let whole = bound.hold(whole, site, &rule.name)?;
             return Ok(Some(Step {
@@ -1252,7 +1288,9 @@ impl Rules {
             if steps.len() >= STEPS {
                 let error = Error::Endless(Box::new(crate::Endless {
                     form: form.to_string(),
-                    past: format!("{STEPS} steps"),
+                    past: format!(
+                        "the limit of {STEPS} rewrites per input form (each conclusion rewritten separately counts as a step)"
+                    ),
                     through: through(),
                 }));
                 return refused(steps, (Path::new(), error), false);
@@ -1303,10 +1341,22 @@ impl Rules {
             .unwrap_or_else(|| vec![last.clone()]);
         let mut written = Vec::new();
         let mut claims = Vec::new();
+        let of_several = forms.len() > 1;
         for each in forms {
             match each.applies() {
                 Some("claim") => claims.push(each),
                 Some("deduce" | "induce") => written.push(each),
+                // One of several forms that is no core form is refused as
+                // a single one is, said as that form: none is dropped.
+                _ if of_several => {
+                    return Err((
+                        Path::new(),
+                        Error::Refused(format!(
+                            "{form} expands to {each}, which is no core form: a rule about \
+                             syntax expands at last to `(deduce {{…}})` or `(induce {{…}})`"
+                        )),
+                    ));
+                }
                 _ => {}
             }
         }

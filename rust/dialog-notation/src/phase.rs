@@ -26,7 +26,7 @@
 //!          :name :grocery/flip})
 //!
 //! ; resolved: the primitive form
-//! (induce {:when #{(:channel claim/many
+//! (induce {:when #{(:channel claim/one
 //!                    {:the :demo.grocery/toggle :of _ :is {:item (entity ?item) ... _}})
 //!                  (_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
 //!                  (?done boolean/not ?flipped)}
@@ -56,6 +56,7 @@ pub mod resolve;
 
 pub(crate) mod ask;
 pub(crate) mod document;
+pub(crate) mod fold;
 pub(crate) mod view;
 
 pub use self::claim::{Claim, Relations, Type, invocation};

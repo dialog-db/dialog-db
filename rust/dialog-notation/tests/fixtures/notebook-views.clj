@@ -10,21 +10,6 @@
 ; (distinct ?rows))`. A view is now a `view` of a claim of `{:html any}`, and one
 ; placing another's markup reads it and repeats it, `... #{?row}`.
 
-; CHANGED: a view reads no concept written in the old spelling,
-; `(notebook/named ?n title: ?title)`, so each attribute notebook.clj's
-; concepts read is declared here as a claim of its own, over the same
-; attribute, and read as one, `(?n :notebook/title ?title)`. What
-; notebook.clj writes, a view reads.
-(claim (:notebook/title text) :xyz.example.notebook/title)
-; The notebook's blocks by position, `xyz.example.notebook/<position>`,
-; a positional relation: its rows stand in the order of their positions.
-(claim (:notebook/at* {position entity}) :xyz.example.notebook)
-(claim (:block/notebook entity) :xyz.example.notebook.block/notebook)
-(claim (:block/source text) :xyz.example.notebook.block/source)
-(claim (:site/entity entity) :xyz.tonk.site/entity)
-(claim (:site/repo text) :xyz.tonk.site/repo)
-(claim (:site/branch text) :xyz.tonk.site/branch)
-
 ; The notebook's order: an entry for each block at a position. Its rows
 ; are the notebook's positional entries, so the page's order stands in the
 ; order of the positions.

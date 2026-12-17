@@ -122,7 +122,7 @@ async fn a_keyed_read_over_a_shared_domain_reads_the_attributes_that_fit() -> Re
         .submit("(select (todo:a :todo/field {?key ?value}))")
         .await?;
     assert_eq!(rows.len(), 1, "the title alone, a text: {rows:?}");
-    assert!(rows[0].contains("title: \"Milk\""), "{rows:?}");
+    assert!(rows[0].contains("{\"title\" \"Milk\"}"), "{rows:?}");
     Ok(())
 }
 

@@ -303,12 +303,39 @@ async fn it_reads_written_and_deduced_facts_alike_on_a_filesystem_branch() -> Re
 /// cites, bound by `in: ?where` through an attribute premise and a
 /// concept premise alike; a read narrowed to a layer keeps the deduced
 /// rows of that layer; the branch, which holds no session layer, reads
-/// `a`'s alone. A rule whose write names the session layer deduces into
-/// it whatever it cites.
+/// `a`'s alone. A rule whose write names the session layer is no rule (a
+/// deduced fact is in no layer, the maintainer's decision of
+/// 2026-12-14): its commit is refused, `RuleError::Placed`, and nothing
+/// is written.
 async fn layer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let memory = "memory:";
     let session_layer_name = session_layer().to_string();
-    for spelled in [None, Some(session_layer_name.as_str())] {
+    {
+        let repository = test_repo(session, peer).await;
+        let branch = repository.branch("main").open().perform(session).await?;
+        let before = branch.revision();
+        let refused = branch
+            .transaction()
+            .assert(&deduction("many", Some(session_layer_name.as_str()))?)
+            .commit()
+            .publish()
+            .perform(session)
+            .await;
+        assert!(
+            matches!(
+                &refused,
+                Err(crate::CommitError::InvalidRule {
+                    reason: crate::RuleError::Placed { layer },
+                    ..
+                }) if *layer == session_layer_name
+            ),
+            "a deduction into the session layer is refused: {refused:?}"
+        );
+        assert_eq!(branch.revision(), before, "nothing is written");
+    }
+    {
+        // A rule whose write names no layer.
+        let spelled: Option<&str> = None;
         let repository = test_repo(session, peer).await;
         let branch = repository.branch("main").open().perform(session).await?;
         install(&branch, session, &deduction("many", spelled)?).await?;

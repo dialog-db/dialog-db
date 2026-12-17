@@ -154,21 +154,21 @@ async fn it_reads_an_absent_variable_again_as_the_engine_does() -> Result<()> {
     // A second optional field: both absent, or both the same.
     assert_eq!(
         named("(?a :account/retired-at (option ?r)) (?a :account/noted-at (option ?r))").await?,
-        vec![r#"(concept.account account:bob named: "bob")"#]
+        vec![r#"(account:bob :account/named "bob")"#]
     );
     // A required field: never absent.
     assert_eq!(
         named("(?a :account/retired-at (option ?r)) (?a :account/label ?r)").await?,
-        vec![r#"(concept.account account:alice named: "alice")"#]
+        vec![r#"(account:alice :account/named "alice")"#]
     );
     // `=` never holds of an absent value, and `!=` always does.
     assert_eq!(
         named(r#"(?a :account/retired-at (option ?r)) (?r = "2026")"#).await?,
-        vec![r#"(concept.account account:alice named: "alice")"#]
+        vec![r#"(account:alice :account/named "alice")"#]
     );
     assert_eq!(
         named(r#"(?a :account/retired-at (option ?r)) (?r != "2026")"#).await?,
-        vec![r#"(concept.account account:bob named: "bob")"#]
+        vec![r#"(account:bob :account/named "bob")"#]
     );
     Ok(())
 }
@@ -269,8 +269,8 @@ async fn it_keeps_the_answer_of_a_concept_saying_an_absent_value() -> Result<()>
             .await?
             .0,
         vec![
-            r#"(concept.account account:alice retired: {:is "2026"})"#,
-            "(concept.account account:bob retired: {})",
+            r#"(account:alice :account/retired {:is "2026"})"#,
+            "(account:bob :account/retired {})",
         ]
     );
     assert_eq!(
@@ -283,7 +283,7 @@ async fn it_keeps_the_answer_of_a_concept_saying_an_absent_value() -> Result<()>
             )
             .await?
             .0,
-        vec![r#"(concept.account account:alice same: {:is "2026"})"#]
+        vec![r#"(account:alice :account/same {:is "2026"})"#]
     );
     Ok(())
 }
@@ -314,7 +314,7 @@ async fn it_matches_no_said_value_to_an_absent_answer_of_a_concept() -> Result<(
             )
             .await?
             .0,
-        vec!["(concept.account account:alice then: account:alice)"]
+        vec!["(account:alice :account/then account:alice)"]
     );
     assert_eq!(
         notebook
@@ -324,7 +324,7 @@ async fn it_matches_no_said_value_to_an_absent_answer_of_a_concept() -> Result<(
             )
             .await?
             .0,
-        vec![r#"(concept.account account:alice match: "2026")"#]
+        vec![r#"(account:alice :account/match "2026")"#]
     );
     Ok(())
 }
@@ -374,9 +374,9 @@ async fn it_leaves_out_only_the_element_showing_an_absent_field_a_handler_sends(
     assert_eq!(
         answer,
         [concat!(
-            r#"(app.app app:main blocks: {:html [:ul "#,
-            r#"[:li "one" [:small "red"] [:button {:onclick (:blk/untag! block: blk:1 tag: "red")} "x"]] "#,
-            r#"[:li "two" [:button {:onclick (:blk/untag! block: blk:2)} "x"]]]})"#
+            r#"(app:main :app/blocks {:html [:ul "#,
+            r#"[:li "one" [:small "red"] [:button {:onclick (:blk/untag! {:block blk:1 :tag "red"})} "x"]] "#,
+            r#"[:li "two" [:button {:onclick (:blk/untag! {:block blk:2})} "x"]]]})"#
         )]
     );
     let mut page = notebook
@@ -469,7 +469,7 @@ async fn it_leaves_out_a_row_whose_own_element_shows_an_absent_field() -> Result
     let (answer, _) = notebook.submit(select).await?;
     assert_eq!(
         answer,
-        [r#"(app.app app:main blocks: {:html [:ul [:li "red" [:small "red"]]]})"#]
+        [r#"(app:main :app/blocks {:html [:ul [:li "red" [:small "red"]]]})"#]
     );
     let mut page = notebook
         .page(select, dialog_html::StringHost::default())

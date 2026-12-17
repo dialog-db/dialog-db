@@ -351,6 +351,11 @@ pub struct Query {
     /// The rule deriving the report, when the premises are more than
     /// one read. It is laid over the branch for this query alone.
     pub rule: Option<DeductiveRule>,
+    /// The rules of the folds the premises read in an aggregator's
+    /// place, `(?b :board/score* (count ?n))` (`crate::phase::fold`):
+    /// laid over the branch for this query alone, as [`rule`](Self::rule)
+    /// is.
+    pub laid: Vec<DeductiveRule>,
     /// What to select.
     pub select: ConceptQuery,
     /// The relation a row is answered as: a derived attribute by the name
@@ -383,6 +388,12 @@ pub struct Query {
     /// Each variable of the form the query was compiled from, with the
     /// variable the premises bind it as.
     variables: BTreeMap<String, String>,
+    /// Each relation the select's fact was written with and the value
+    /// written for it, `todo/text` and `?x` of `(select (todo:9
+    /// :todo/text ?x))`: a row is said as the fact an author could write
+    /// back, `(todo:9 :todo/text "x")`. Empty for a select that reports
+    /// no fact.
+    pub(crate) said: Vec<(String, Syntax)>,
 }
 
 /// What `Query::premised` gives: the premises a query's rows come from,
@@ -407,6 +418,30 @@ pub(crate) struct Asked {
 /// Read by the repository driver alone (`apply`).
 #[cfg(feature = "repository")]
 impl Query {
+    /// Every rule laid over the branch for this query: the folds its
+    /// premises read, then the rule deriving its report. Borrowed where
+    /// no fold is laid, as for nearly every query.
+    pub fn rules(&self) -> std::borrow::Cow<'_, [DeductiveRule]> {
+        match self.laid.is_empty() {
+            true => std::borrow::Cow::Borrowed(self.rule.as_slice()),
+            false => self.laid.iter().chain(&self.rule).cloned().collect(),
+        }
+    }
+}
+
+impl Query {
+    /// Answer a report of a fold's relation as the relation folded, by
+    /// `folded` ([`crate::phase::Relations::folded`]): `(app.board b:1
+    /// score: 2)`, not the name the notation keeps the fold under.
+    pub(crate) fn answer_folds(&mut self, folded: &BTreeMap<String, (String, String)>) {
+        if let Some((domain, name)) = folded.get(&self.domain) {
+            self.domain = domain.clone();
+            if let [(label, _, _)] = self.fields.as_mut_slice() {
+                *label = name.clone();
+            }
+        }
+    }
+
     /// The parameter names of the select's answer that a row may have
     /// absent: each field of the relation it reads that the relation
     /// holds optionally, `{:is (option ?x)}`, in the order of their
@@ -443,15 +478,42 @@ pub(crate) fn said(left_out: &crate::LeftOut, names: &BTreeMap<String, String>) 
     {
         let said = match left_out {
             crate::LeftOut::Rule {
-                concludes, reason, ..
+                concludes,
+                reason,
+                laid,
+                ..
             } => {
                 let concludes = concludes.to_string();
                 let relation = concludes.strip_prefix("on:").unwrap_or(&concludes);
+                // A relation of the notation's own that only the rules it
+                // lays for a select conclude: a rule stored on the branch
+                // concluding it, a peer's, is said as what it is to the
+                // author, a rule concluding this select's own report,
+                // never by the name the notation gave the report.
+                if dialog_query::notation::is_laid_only(relation) {
+                    return "a rule stored on this branch concludes this read's own report, \
+                            which only the rules the notation lays for the read conclude: it \
+                            was left out of this read and answers nothing, and \
+                            `dialog.rule/invalid` reports it"
+                        .to_string();
+                }
                 let relation = match relation.rsplit_once('/') {
                     Some((domain, "_position")) => format!("the positions of `{domain}`"),
                     Some((domain, "_symbol")) => format!("the names of `{domain}`"),
                     _ => format!("`{relation}`"),
                 };
+                // Left out for concluding, beside what the read asks for,
+                // a relation only the notation lays: the store's reason
+                // names that relation by the notation's own name, and is
+                // said in the author's terms in its place.
+                if *laid {
+                    return format!(
+                        "a rule concluding {relation} was left out of this read, so it may \
+                         answer fewer rows: it also concludes a relation the notation keeps for \
+                         its own reads, which no rule stored on a branch may conclude, and \
+                         `dialog.rule/invalid` reports it"
+                    );
+                }
                 format!(
                     "a rule concluding {relation} was left out of this read, so it may answer \
                      fewer rows: {}",
@@ -463,8 +525,53 @@ pub(crate) fn said(left_out: &crate::LeftOut, names: &BTreeMap<String, String>) 
                 unindexed(said)
             ),
         };
-        crate::syntax::told_with(&said, names)
+        unnamed(&crate::syntax::told_with(&said, names))
     }
+}
+
+/// `text`, a warning the notation gives an author, with every name under
+/// its own namespace that is left in it once the names the author wrote
+/// are put back (a store's reason may name one) said as what it is to the
+/// author: no warning quotes a name the notation gave a relation of its
+/// own. A name is one by whole segment, `dialog.n.f.…/count`, never
+/// `dialog.name`.
+#[cfg(feature = "repository")]
+fn unnamed(text: &str) -> String {
+    const SAID: &str = "a relation the notation keeps for itself";
+    let namespace = dialog_query::notation::NAMESPACE;
+    let named = |c: char| c.is_alphanumeric() || ".-_/*".contains(c);
+    let mut said = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(namespace) {
+        let tail = &rest[at..];
+        let end = tail.find(|c: char| !named(c)).unwrap_or(tail.len());
+        let name = &tail[..end];
+        let before = rest[..at].chars().next_back();
+        let ours = !before.is_some_and(named)
+            && (name == namespace
+                || name.starts_with(&format!("{namespace}."))
+                || name.starts_with(&format!("{namespace}/")));
+        said.push_str(&rest[..at]);
+        match ours {
+            true => {
+                // Quoted by its name, `dialog.n.…`, the quotes go with it.
+                if said.ends_with('`') && tail[end..].starts_with('`') {
+                    said.pop();
+                    said.push_str(SAID);
+                    rest = &tail[end + 1..];
+                } else {
+                    said.push_str(SAID);
+                    rest = &tail[end..];
+                }
+            }
+            false => {
+                said.push_str(&tail[..end.max(1)]);
+                rest = &tail[end.max(1)..];
+            }
+        }
+    }
+    said.push_str(rest);
+    said
 }
 
 /// `text` with each `on:` index entity it names said as the relation it
@@ -659,7 +766,7 @@ impl Query {
     /// with its variables replaced by what they were bound to.
     #[cfg(feature = "repository")]
     pub(crate) fn asked_row(&self, row: &PremiseRow) -> Result<Syntax, Error> {
-        self.filled(|slot: &Slot| match slot {
+        self.reported(|slot: &Slot| match slot {
             Slot::Is(form) => Ok(Some(form.clone())),
             slot => Self::asked_value(row, slot).map(|value| Some(written(&value))),
         })
@@ -730,13 +837,78 @@ impl Query {
     }
 
     /// A match, as the head the query reports with its variables
-    /// replaced by what they were bound to.
+    /// replaced by what they were bound to. A select that reports a fact
+    /// is answered as the fact an author could write back, its relation
+    /// as written: `(todo:1 :todo/item {:list list:home :state :open})`,
+    /// a record's keys in the order of their words; an entry of a
+    /// collection as its key and value, `(n:1 :notebook/at* {"a" b:1})`.
     pub fn row(&self, conclusion: &ConceptConclusion) -> Result<Syntax, Error> {
         let fill = |slot: &Slot| match slot {
             Slot::Bound(name) if absent(conclusion, name) => Ok(None),
             slot => self.form(conclusion, slot).map(Some),
         };
-        self.filled(fill)
+        self.reported(fill)
+    }
+
+    /// The head the query reports, each slot as `fill` says it: as the
+    /// fact an author could write back where the select reports a fact
+    /// ([`row`](Self::row)), and as the head otherwise.
+    fn reported(
+        &self,
+        fill: impl Fn(&Slot) -> Result<Option<Syntax>, Error>,
+    ) -> Result<Syntax, Error> {
+        let fill = &fill;
+        if self.said.is_empty() {
+            return self.filled(fill);
+        }
+        let present = |slot: &Slot| {
+            fill(slot)?.ok_or_else(|| Error::Refused(format!("a match leaves {slot:?} absent")))
+        };
+        let mut items = Vec::with_capacity(self.said.len() * 2);
+        for (index, (relation, written)) in self.said.iter().enumerate() {
+            // Each relation is said with what it matched, under the field
+            // of the row its place in the fact names
+            // ([`crate::phase::ask::row_field`]): the relation itself,
+            // never a field of a name alike. A fact of one relation is
+            // reported by its own read, whose one field is the relation.
+            let label = crate::phase::ask::row_field(index);
+            let field = self.fields.iter().find(|(held, _, _)| *held == label).or(
+                match self.fields.as_slice() {
+                    [field] if self.said.len() == 1 => Some(field),
+                    _ => None,
+                },
+            );
+            let value = match (field, written) {
+                (Some((_, key, slot)), _) => match (key, fill(slot)?) {
+                    // An optional relation the match finds absent is
+                    // said of nothing: no relation is printed for it.
+                    (_, None) => continue,
+                    (None, Some(value)) => value,
+                    (Some(key), Some(value)) => Syntax::Map(vec![(present(key)?, value)]),
+                },
+                // A relation written with a constant, which binds no
+                // field, matched that constant.
+                (None, Syntax::Constant(_)) => written.clone(),
+                (None, _) => {
+                    return Err(Error::Refused(format!(
+                        "the row of {relation} says no value of it"
+                    )));
+                }
+            };
+            items.push(
+                crate::syntax::entity(&format!("{relation}:"))
+                    .map(Syntax::Constant)
+                    .unwrap_or_else(|_| Syntax::Reference(relation.clone())),
+            );
+            items.push(value);
+        }
+        Ok(Syntax::Application(
+            Box::new(present(&self.entity)?),
+            Parameters {
+                items,
+                ..Parameters::default()
+            },
+        ))
     }
 
     /// What `slot` is bound to in `conclusion`, as the tree that says it.
@@ -813,9 +985,8 @@ fn label(key: &str) -> bool {
         })
 }
 
-/// A value, as the tree that says it. A list is said as `[a b]`: the data
-/// model has one sequence, and `[ ]` is how it is written where a value
-/// stands.
+/// A value, as the tree that says it. A list is said as `[a b]`, and a
+/// set as `#{a b}`.
 pub(crate) fn written(value: &Value) -> Syntax {
     match value {
         // A map has no order. It is said by its keys in the order of
@@ -841,8 +1012,16 @@ pub(crate) fn written(value: &Value) -> Syntax {
                     (key, written(&value))
                 })
                 .collect();
-            entries.sort_by_key(|(key, _)| key.to_string());
+            // A name and a type word are both said as a keyword,
+            // `{:list … :text …}`, though one is a name and the other a
+            // constant: the order is by the word, whatever it is.
+            entries.sort_by_key(|(key, _)| key.to_string().trim_start_matches(':').to_owned());
             Syntax::Map(entries)
+        }
+        // A set is said as one, `#{1 3}`, its members in the order it
+        // keeps them.
+        Value::Composite(composite) if composite.is_set() => {
+            crate::view::shape::set_of(composite.items().map(|member| written(&member)))
         }
         Value::Composite(composite) => {
             Syntax::Tuple(composite.items().map(|item| written(&item)).collect())
@@ -910,10 +1089,10 @@ fn site_length() -> usize {
 
 /// The namespace of the relations a report derives, each named by the
 /// reference of its site.
-pub const REPORTED: &str = crate::syntax::namespaced!("report.q");
+pub const REPORTED: &str = dialog_query::notation::REPORTED;
 
 /// The relation a write that runs once reads what it writes from.
-pub const ONCE_WRITE: &str = crate::syntax::namespaced!("once.write");
+pub const ONCE_WRITE: &str = dialog_query::notation::ONCE_WRITE;
 
 /// Compile an analyzed tree: the third phase, from a rule of the
 /// primitive to what Dialog-DB runs.
@@ -1030,6 +1209,10 @@ fn writes_reserved(form: &Syntax) -> Option<Result<Error, Error>> {
                 && !matches!(named(&field.attribute), Named::Reserved | Named::Derived)
         })
     {
+        // A rule's body is refused as every document's write of it is.
+        if field.attribute == RULE_BODY {
+            return Some(Ok(Error::DialogOwned(field.attribute.clone())));
+        }
         return Some(Ok(Error::Refused(format!(
             "`{}` is Dialog-DB's own: an attribute under `dialog.` is the database's to write, \
              but for the facts of rules, concepts, layers, commands and providers; read it, \
@@ -1074,16 +1257,23 @@ fn writes_reserved(form: &Syntax) -> Option<Result<Error, Error>> {
 /// [`dialog_corpus::tree::is_reserved`];
 /// `it_refuses_the_writes_into_dialog_that_dialog_db_refuses`
 /// (`tests/notation.rs`) commits each on a real branch and fails when
-/// the two part.
-fn writes_into_dialog(attribute: &str) -> bool {
-    dialog_corpus::tree::is_reserved(attribute)
+/// the two part. A rule's body, `dialog.rule/source`, which the engine
+/// takes from a rule installed through its API, is refused as well: a
+/// document writes a rule with `deduce` or `induce`, never as a fact,
+/// whatever the text it would write (the maintainer's ruling of
+/// 2026-12-16).
+pub(crate) fn writes_into_dialog(attribute: &str) -> bool {
+    dialog_corpus::tree::is_reserved(attribute) || attribute == RULE_BODY
 }
+
+/// The relation a rule's body is stored under.
+pub(crate) const RULE_BODY: &str = "dialog.rule/source";
 
 /// [`compile`], with no check of what `form` names and its refusals as
 /// they are made.
 /// The primitive head a stored rule's retraction expands to, from
 /// `(retract rule:…)`: no document writes it.
-pub(crate) const UNRULED: &str = crate::syntax::namespaced!("unrule");
+pub(crate) const UNRULED: &str = dialog_query::notation::UNRULED;
 
 pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
     compiled_with(
@@ -1341,10 +1531,13 @@ pub(crate) fn rule_of(
                     field.attribute
                 )));
             }
-            if apply != "count" && apply != crate::primitive::LIST {
+            if apply != "count"
+                && apply != crate::primitive::LIST
+                && apply != crate::primitive::DISTINCT
+            {
                 return Err(Error::Unsupported(format!(
-                    "{} folds by {apply}: a deduction folds by `count`, or by `list` ordered by \
-                     a position",
+                    "{} folds by {apply}: a deduction folds by `count`, by `distinct`, or by \
+                     `list` ordered by a position",
                     field.attribute
                 )));
             }
@@ -1474,9 +1667,11 @@ pub(crate) fn rule_of(
     let body = Json::Object(body);
     let mut steps = vec![match kind {
         Kind::Deduce => {
+            let needs = folds_read(&body);
             let mut descriptor: dialog_query::rule::DeduceDescriptor =
                 serde_json::from_value(body).map_err(|error| refused("the rule", error))?;
             descriptor.deduce.when.extend(patterns);
+            descriptor.deduce.needs = needs;
             Step::Deduce(Box::new(
                 descriptor
                     .compile()
@@ -1484,9 +1679,11 @@ pub(crate) fn rule_of(
             ))
         }
         Kind::Induce => {
+            let needs = folds_read(&body);
             let mut descriptor: dialog_query::rule::InduceDescriptor =
                 serde_json::from_value(body).map_err(|error| refused("the rule", error))?;
             descriptor.induce.when.extend(patterns);
+            descriptor.induce.needs = needs;
             Step::Induce(Box::new(
                 descriptor
                     .compile()
@@ -1731,36 +1928,31 @@ fn shape(
             Syntax::Variable(variable) => name(Some(variable)).into(),
             Syntax::Blank => name(None).into(),
             Syntax::Constant(value) => value.clone().into(),
-            // A set, a map with no names, is kept in a record as a list:
-            // its members in the order of their values, each once. A
-            // list is matched member by member, in order, and a set has
-            // none, so a set of anything but constants is refused: it
-            // would be matched against one order of what is stored and
-            // miss every other.
+            // A set, a map with no names, is a value Dialog-DB keeps as a
+            // set: its members each once, in an order of its own. A set
+            // has no order to match its members in one by one, so a set
+            // of anything but constants is refused, and a set of
+            // constants is the value it is.
             Syntax::Map(entries) if crate::select::is_set(node) => {
                 // The empty set, `#{}`, has no member.
-                let mut members: Vec<&Syntax> = if crate::select::is_empty_set(node) {
+                let members: Vec<&Syntax> = if crate::select::is_empty_set(node) {
                     Vec::new()
                 } else {
                     entries.iter().map(|(_, member)| member).collect()
                 };
-                if let Some(member) = members
-                    .iter()
-                    .find(|member| !matches!(member, Syntax::Constant(_)))
-                {
-                    return Err(Error::Unsupported(format!(
-                        "{node}: a set whose member {member} is not a constant: a stored set is \
-                         a list in the order of its members, and a pattern over it would match \
-                         one order of them"
-                    )));
+                let mut values = Vec::with_capacity(members.len());
+                for member in members {
+                    let Syntax::Constant(value) = member else {
+                        return Err(Error::Unsupported(format!(
+                            "{node}: a set whose member {member} is not a constant: a set has \
+                             no order to match its members in one by one"
+                        )));
+                    };
+                    values.push(value.clone());
                 }
-                members.sort_by(|a, b| crate::select::order(a, b));
-                members.dedup();
-                ListPattern::new(
-                    members
-                        .into_iter()
-                        .map(|member| walk(member, name, open))
-                        .collect::<Result<Vec<_>, Error>>()?,
+                Value::Composite(
+                    dialog_corpus::Composite::set(values)
+                        .map_err(|error| refused("the set", error))?,
                 )
                 .into()
             }
@@ -1852,14 +2044,13 @@ fn shape(
                 };
                 Pattern::Term(typed_member(word, named.map(|named| named.to_string()))?)
             }
-            // What is gathered is a concept's: a read asks for the field
-            // a concept gathers it in.
+            // An aggregator folds the whole value a read gives, or a
+            // field of a concept's head: anywhere else, it is refused.
             Syntax::Application(..) if matches!(node.applies(), Some("count" | "distinct")) => {
                 return Err(Error::Refused(format!(
-                    "{node} gathers values, which a concept does in a field of its head and a \
-                     read does not: define a concept that gathers them, `(concept (?s \
-                     :domain/name {{:n {node}}}) …)`, and read its field, `(?s :domain/name \
-                     {{:n ?n}})`"
+                    "{node} folds where no read's whole value stands: an aggregator is a \
+                     read's term, `(?s :domain/name {node})`, or a field of a concept's head, \
+                     `(concept (?s :domain/name {{:n {node}}}) …)`"
                 )));
             }
             Syntax::Application(..)
@@ -2500,7 +2691,7 @@ impl Scope {
                 Ok(result)
             }
             Term::Fold { apply, .. } => Err(Error::Refused(format!(
-                "({apply} …) is a fold, and stands only in a field of a head that derives: what it makes is never written, and is no value a premise can ask for"
+                "({apply} …) is a fold, and stands in a field of a head that derives, or as the term of a read in a premise, `(?s :rel ({apply} ?n))`, which binds ?n: not here"
             ))),
             _ => Err(Error::Refused("not a term".into())),
         }
@@ -3631,6 +3822,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                 let premises = vec![DialogPremise::Assert(Proposition::Concept(select.clone()))];
                 return Ok(Step::Query(Box::new(Query {
                     rule: None,
+                    laid: Vec::new(),
                     select,
                     domain: read.written.clone().unwrap_or_else(|| read.domain.clone()),
                     entity,
@@ -3640,6 +3832,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                     names: BTreeMap::new(),
                     premises,
                     variables: scope.names,
+                    said: Vec::new(),
                 })));
             }
         }
@@ -3839,6 +4032,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
         let asked = asked(scope, concept, patterns, read, &entity, &plain)?;
         return Ok(Step::Query(Box::new(Query {
             rule: None,
+            laid: Vec::new(),
             select,
             domain: read.written.clone().unwrap_or_else(|| read.domain.clone()),
             entity,
@@ -3848,12 +4042,14 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
             asked: Some(asked),
             names: BTreeMap::new(),
             variables,
+            said: Vec::new(),
         })));
     }
     let written = scope.rule("deduce", concept, None);
     let premises = premises(written.clone(), patterns.clone(), Vec::new())?;
     Ok(Step::Query(Box::new(Query {
         rule: Some(deductive(written, patterns, read)?),
+        laid: Vec::new(),
         select,
         domain: read.written.clone().unwrap_or_else(|| read.domain.clone()),
         entity,
@@ -3863,6 +4059,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
         names: BTreeMap::new(),
         premises,
         variables,
+        said: Vec::new(),
     })))
 }
 
@@ -3934,9 +4131,82 @@ fn asked(
     })
 }
 
+/// The relations of folds a rule's body reads (`crate::phase::fold`):
+/// each a relation only the rule the notation stores beside the rule
+/// derives, so the rule needs it derived
+/// (`dialog_query::DeductiveRule::needing`, and an `induce`'s alike,
+/// `InductiveRule::needing`), and a branch holding no rule deriving it,
+/// one a peer removed, sets the rule aside and says so rather than
+/// reading the fold as a group of none, or firing as if it were one. A relation of
+/// that family is written by the notation alone, never by a document.
+fn folds_read(body: &Json) -> Vec<String> {
+    fn walk(value: &Json, found: &mut Vec<String>) {
+        match value {
+            Json::Object(entries) => {
+                for (key, entry) in entries {
+                    let named = match entry {
+                        Json::String(name) => Some(name),
+                        Json::Object(inner) => match inner.get("symbol:") {
+                            Some(Json::String(name)) => Some(name),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if key == "the"
+                        && let Some(name) = named
+                        && crate::phase::fold::is_folded(name)
+                        && !found.contains(name)
+                    {
+                        found.push(name.clone());
+                    }
+                    walk(entry, found);
+                }
+            }
+            Json::Array(items) => items.iter().for_each(|item| walk(item, found)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for part in ["when", "unless"] {
+        if let Some(premises) = body.get(part) {
+            walk(premises, &mut found);
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No warning quotes a name the notation gave a relation of its own:
+    /// one left in it, quoted or bare, is said as what it is; a name that
+    /// only shares the letters, `dialog.name`, an attribute written in
+    /// the document, `xyz.t/name`, and the engine's own `dialog.rule/…`
+    /// stay as written.
+    #[cfg(feature = "repository")]
+    #[test]
+    fn it_says_no_name_the_notation_gave_a_relation_of_its_own() {
+        for (text, said) in [
+            (
+                "reserved: the rule concludes dialog.n.report.qabc123/c0, which Dialog-DB keeps",
+                "reserved: the rule concludes a relation the notation keeps for itself, which \
+                 Dialog-DB keeps",
+            ),
+            (
+                "needs: the rule reads `dialog.n.f.abc/count`, which only a rule derives",
+                "needs: the rule reads a relation the notation keeps for itself, which only a \
+                 rule derives",
+            ),
+            ("in dialog.n", "in a relation the notation keeps for itself"),
+            (
+                "dialog.name and xyz.t/name and dialog.rule/invalid",
+                "dialog.name and xyz.t/name and dialog.rule/invalid",
+            ),
+        ] {
+            assert_eq!(unnamed(text), said, "{text}");
+        }
+    }
     use crate::parse;
 
     /// What `text` compiles to, a primitive rule written as text: a
@@ -4094,11 +4364,14 @@ mod tests {
     /// compiled of them.
     #[test]
     fn it_refuses_a_rule_of_several_heads() {
-        let refused = steps(
-            "(rule (all (assert (xyz.counter ?c count: (:last (:natural (+ ?n : 1)))))
+        // Several heads are what the older templates hold in the name
+        // no text says, [`crate::expand::ALL`].
+        let refused = steps(&format!(
+            "(rule ({} (assert (xyz.counter ?c count: (:last (:natural (+ ?n : 1)))))
                         (retract (xyz.counter ?c stale: ?n)))
                (xyz.counter ?c count: (:last (:natural ?n))))",
-        );
+            crate::expand::ALL
+        ));
         assert!(
             matches!(&refused, Err(Error::Refused(why)) if why.contains("a primitive rule has one")),
             "{:?}",
@@ -4183,7 +4456,7 @@ mod tests {
             assert!(
                 matches!(
                     steps(written),
-                    Err(Error::Refused(said)) if said.contains("stands only in a field of a head that derives")
+                    Err(Error::Refused(said)) if said.contains("stands in a field of a head that derives, or as the term of a read")
                 ),
                 "{written}"
             );

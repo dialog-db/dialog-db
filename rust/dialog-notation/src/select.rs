@@ -7,13 +7,11 @@
 //! `(count ?x)` (`design/notation-integration.md`, "What `query` could
 //! say").
 
-use std::cmp::Ordering;
-
 use crate::syntax::Syntax;
 
 /// The relation the retired query's conditions were reported in: a name
 /// of the notation's own, which no document may declare.
-pub const ROW: &str = crate::syntax::namespaced!("query.row");
+pub const ROW: &str = dialog_query::notation::ROW;
 
 /// The field a query's row of a part read through several definitions
 /// names the part by, so that each definition derives one relation.
@@ -53,15 +51,4 @@ pub fn is_empty_set(tree: &Syntax) -> bool {
         entries.as_slice(),
         [(Syntax::Reference(name), Syntax::Blank)] if name.is_empty()
     ))
-}
-
-/// The order of two values: by value where both are constants that
-/// compare, and by how they are written otherwise.
-pub fn order(a: &Syntax, b: &Syntax) -> Ordering {
-    if let (Syntax::Constant(a), Syntax::Constant(b)) = (a, b)
-        && let Some(ordering) = a.partial_cmp(b)
-    {
-        return ordering;
-    }
-    a.to_string().cmp(&b.to_string())
 }

@@ -140,6 +140,8 @@ mod keyed_read_tests;
 #[cfg(test)]
 mod keys_tests;
 #[cfg(test)]
+mod laid_conclusion_tests;
+#[cfg(test)]
 mod log_tests;
 #[cfg(test)]
 mod optional_field_tests;
@@ -160,6 +162,20 @@ mod read_deduced_tests;
 mod report_tests;
 #[cfg(test)]
 mod retract_cell_tests;
+#[cfg(test)]
+mod review_port_a_2_tests;
+#[cfg(test)]
+mod review_port_a_3_tests;
+#[cfg(test)]
+mod review_port_a_4_tests;
+#[cfg(test)]
+mod review_port_a_5_tests;
+#[cfg(test)]
+mod review_port_a_6_tests;
+#[cfg(test)]
+mod review_port_a_7_tests;
+#[cfg(test)]
+mod review_port_a_tests;
 #[cfg(test)]
 mod rule_cause_layer_tests;
 #[cfg(test)]
