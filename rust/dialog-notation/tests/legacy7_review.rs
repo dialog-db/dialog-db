@@ -627,9 +627,16 @@ async fn it_reads_no_natural8_record_field_past_its_range() -> Result<()> {
             wrong.push(format!("{read}: {found:?}"));
         }
     }
-    let found = rows(&mut notebook, "(select (?p :c/rec {:v 400}))").await;
-    if !matches!(&found, Ok(rows) if rows.is_empty()) {
-        wrong.push(format!("(select (?p :c/rec {{:v 400}})): {found:?}"));
+    // A read of `400` is refused at the check, `Error::Refused`, the
+    // constant being no `natural8` (a written constant the field's type
+    // cannot hold), or answers nothing: only a `400` concluded is wrong.
+    let read = "(select (?p :c/rec {:v 400}))";
+    let refused = refusals(read);
+    if !(refused_at_check(&refused) || matches!(refused.as_slice(), [Error::Refused(_)])) {
+        let found = rows(&mut notebook, read).await;
+        if !matches!(&found, Ok(rows) if rows.is_empty()) {
+            wrong.push(format!("{read}: {found:?}"));
+        }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
