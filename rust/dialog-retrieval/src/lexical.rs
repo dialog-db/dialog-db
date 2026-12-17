@@ -75,27 +75,9 @@ fn terms(text: &str) -> impl Iterator<Item = Digest> + '_ {
         .map(|s| *blake3::hash(s.to_lowercase().as_bytes()).as_bytes())
 }
 
-#[derive(Serialize, Deserialize)]
-struct Posting {
-    length: u32,
-    positions: Vec<u32>,
-}
-
-pub(super) fn index(rows: &mut Rows, passage: Id, text: &str) -> Result<u64> {
-    let mut postings = BTreeMap::<Digest, Vec<u32>>::new();
-    let mut length = 0u32;
-    for term in terms(text) {
-        postings.entry(term).or_default().push(length);
-        length = length.checked_add(1).context("passage too long")?;
-    }
-    for (term, positions) in postings {
-        rows.insert(
-            key(2, term, passage),
-            serde_json::to_vec(&Posting { length, positions })?,
-        );
-    }
-    Ok(u64::from(length))
-}
+mod blocks;
+pub(super) use blocks::Changes;
+use futures_util::{StreamExt, stream};
 
 impl Index {
     /// Read just the selected posting ranges. Score each distinct term once
@@ -132,45 +114,91 @@ impl Index {
         };
         let words: Vec<_> = terms(query).collect();
         let avg = header.tokens as f64 / header.count as f64;
-        let mut scores = BTreeMap::<Id, f64>::new();
-        let mut positions = BTreeMap::<Id, BTreeMap<Digest, Vec<u32>>>::new();
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        // One ordered cursor per distinct term. Only a single passage's
+        // positions are needed for phrase matching at the merge frontier.
+        let mut cursors = Vec::new();
+        let mut heads = BTreeMap::new();
         for term in words.iter().copied().collect::<BTreeSet<_>>() {
-            let entries: Vec<_> = self
+            let end = key(2, term, Id::MAX);
+            let Some(raw) = self.tree.get(&end, env).await? else {
+                continue;
+            };
+            let (count, last) = blocks::tail(&raw)?;
+            ensure!(count <= header.count, "invalid document frequency");
+            let idf = ((header.count as f64 + 1.0) / (count as f64 + 0.5)).ln();
+            let interior = self
                 .tree
-                .stream_range(key(2, term, 0)..=key(2, term, Id::MAX), env)
-                .try_collect()
-                .await?;
-            let idf = ((header.count as f64 + 1.0) / (entries.len() as f64 + 0.5)).ln();
-            for entry in entries {
-                let passage = id(&entry.key);
-                let posting: Posting = serde_json::from_slice(&entry.value)?;
-                let tf = posting.positions.len() as f64;
-                let norm = 1.2 * (0.25 + 0.75 * f64::from(posting.length) / avg);
-                *scores.entry(passage).or_default() += idf * 2.2 * tf / (tf + norm);
-                positions
-                    .entry(passage)
-                    .or_default()
-                    .insert(term, posting.positions);
+                .stream_range(key(2, term, 0)..end, env)
+                .map_err(anyhow::Error::from)
+                .and_then(|entry| async move {
+                    Ok(stream::iter(
+                        blocks::decode(&entry.value)?
+                            .into_iter()
+                            .map(Ok::<_, anyhow::Error>),
+                    ))
+                })
+                .try_flatten();
+            let mut cursor = Box::pin(
+                interior
+                    .take(if last.len() as u64 == count {
+                        0
+                    } else {
+                        usize::MAX
+                    })
+                    .chain(stream::iter(last.into_iter().map(Ok::<_, anyhow::Error>))),
+            );
+            if let Some((id, posting)) = cursor.try_next().await? {
+                heads.insert((id, cursors.len()), posting);
+                cursors.push((term, idf, cursor));
             }
         }
-        if related {
-            scores.retain(|id, _| positions[id].len() >= 2);
-        } else if words.len() > 1 {
-            for (passage, found) in positions {
-                if let Some(starts) = found.get(&words[0]) {
-                    let phrase = starts.iter().any(|&start| {
+        // BM25 scores are nonnegative, so their bits sort numerically.
+        let mut best = BTreeSet::new();
+        while let Some((&(passage, _), _)) = heads.first_key_value() {
+            let mut score = 0.;
+            let mut found = BTreeMap::new();
+            while heads
+                .first_key_value()
+                .is_some_and(|(&(id, _), _)| id == passage)
+            {
+                let ((_, i), posting) = heads.pop_first().unwrap();
+                let (term, idf, cursor) = &mut cursors[i];
+                let tf = posting.positions.len() as f64;
+                let norm = 1.2 * (0.25 + 0.75 * f64::from(posting.length) / avg);
+                score += *idf * 2.2 * tf / (tf + norm);
+                found.insert(*term, posting.positions);
+                if let Some((id, p)) = cursor.try_next().await? {
+                    heads.insert((id, i), p);
+                }
+            }
+            if related && found.len() < 2 {
+                continue;
+            }
+            if !related
+                && words.len() > 1
+                && found.get(&words[0]).is_some_and(|starts| {
+                    starts.iter().any(|&start| {
                         words.iter().enumerate().skip(1).all(|(i, w)| {
                             found.get(w).is_some_and(|list| {
                                 list.binary_search(&start.saturating_add(i as u32)).is_ok()
                             })
                         })
-                    });
-                    if phrase {
-                        *scores.get_mut(&passage).unwrap() *= 2.0;
-                    }
-                }
+                    })
+                })
+            {
+                score *= 2.;
+            }
+            best.insert((std::cmp::Reverse(score.to_bits()), passage));
+            if best.len() > limit {
+                best.pop_last();
             }
         }
-        Ok(top(scores, limit))
+        Ok(best
+            .into_iter()
+            .map(|(bits, id)| (id, f64::from_bits(bits.0)))
+            .collect())
     }
 }

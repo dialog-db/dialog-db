@@ -95,7 +95,7 @@ impl Index {
             return Ok(None);
         };
         let header: Header = serde_json::from_slice(&raw)?;
-        ensure!(header.version == 1, "unsupported index format");
+        ensure!(header.version == 2, "unsupported index format");
         Ok(Some(header))
     }
 
@@ -124,13 +124,14 @@ impl Index {
             old.insert(HEADER, serde_json::to_vec(h)?);
         }
         let mut header = previous.unwrap_or(Header {
-            version: 1,
+            version: 2,
             profile,
             count: 0,
             tokens: 0,
             proximity: None,
         });
         let mut vectors = Vec::new();
+        let mut terms = lexical::Changes::default();
         for (&id, change) in &changes {
             let prior = self.passage(env, id).await?;
             if prior.as_ref() == change.as_ref() {
@@ -138,7 +139,7 @@ impl Index {
             }
             if let Some(p) = &prior {
                 old.insert(doc(id), serde_json::to_vec(p)?);
-                header.tokens -= lexical::index(&mut old, id, &p.text)?;
+                header.tokens -= terms.record(id, &p.text, false)?;
                 header.count -= 1;
             }
             if let Some(p) = change {
@@ -147,13 +148,14 @@ impl Index {
                     "vector dimension mismatch"
                 );
                 rows.insert(doc(id), serde_json::to_vec(p)?);
-                header.tokens += lexical::index(&mut rows, id, &p.text)?;
+                header.tokens += terms.record(id, &p.text, true)?;
                 header.count += 1;
             }
             if prior.as_ref().map(|p| &p.vector) != change.as_ref().map(|p| &p.vector) {
                 vectors.push((id, prior.map(|p| p.vector)));
             }
         }
+        terms.apply(self, env, &mut old, &mut rows).await?;
         if header.profile.dimensions > 0 && !vectors.is_empty() {
             if header.proximity.is_none() || vectors.iter().any(|(id, _)| proximity::level(*id) > 0)
             {
