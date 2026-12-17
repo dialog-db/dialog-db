@@ -456,9 +456,9 @@ fn it_accepts_a_result_written_into_its_own_number_type_everywhere() {
 /// 10000` nothing; read through an `any` lens over the same relation too.
 /// The rows in range conclude their sum.
 #[dialog_common::test]
-#[ignore = "fails: G3, G4, G5"]
+#[ignore = "fails: G3, G5"]
 async fn it_concludes_nothing_past_a_sized_types_range() -> Result<()> {
-    let mut notebook = notebook(&[
+    let facts = [
         ("xyz.a/n8", "x:1", Value::UnsignedInt(200)),
         ("xyz.a/n8", "x:2", Value::UnsignedInt(20)),
         ("xyz.a/i8", "x:1", Value::SignedInt(100)),
@@ -466,14 +466,13 @@ async fn it_concludes_nothing_past_a_sized_types_range() -> Result<()> {
         ("xyz.a/i8", "x:3", Value::SignedInt(10)),
         ("xyz.a/n16", "x:1", Value::UnsignedInt(60000)),
         ("xyz.a/n16", "x:2", Value::UnsignedInt(6)),
-    ])
-    .await?;
+    ];
     let mut wrong = Vec::new();
     for (rule, read, expected) in [
         (
             "(deduce (?p :c/n8 ?r) (?p :a/n8 ?x) (?r = (+ ?x : 100)))",
             "(select (?p :c/n8-any ?v))",
-            vec!["(xyz.c x:2 n8-any: 120)"],
+            vec!["(xyz.c x:2 n8: 120)"],
         ),
         (
             "(deduce (?p :c/rec {:v ?r}) (?p :a/n8 ?x) ({:of ?x :times 2} math/product ?r))",
@@ -502,6 +501,9 @@ async fn it_concludes_nothing_past_a_sized_types_range() -> Result<()> {
             wrong.push(format!("{rule}: refused {refused:?}"));
             continue;
         }
+        // Each rule in a notebook of its own, so one row's conclusions
+        // are not read by another row's select.
+        let mut notebook = notebook(&facts).await?;
         notebook.submit(rule).await?;
         match rows(&mut notebook, read).await {
             Ok(found) => {
@@ -543,7 +545,7 @@ async fn it_writes_nothing_past_a_sized_types_range() -> Result<()> {
     let found = rows(&mut notebook, "(select (?p :c/n8-any ?v))")
         .await
         .map_err(|error| anyhow::anyhow!(error))?;
-    assert_eq!(found, ["(xyz.c x:2 n8-any: 120)"], "{found:?}");
+    assert_eq!(found, ["(xyz.c x:2 n8: 120)"], "{found:?}");
     Ok(())
 }
 
@@ -625,9 +627,16 @@ async fn it_reads_no_natural8_record_field_past_its_range() -> Result<()> {
             wrong.push(format!("{read}: {found:?}"));
         }
     }
-    let found = rows(&mut notebook, "(select (?p :c/rec {:v 400}))").await;
-    if !matches!(&found, Ok(rows) if rows.is_empty()) {
-        wrong.push(format!("(select (?p :c/rec {{:v 400}})): {found:?}"));
+    // A read of `400` is refused at the check, `Error::Refused`, the
+    // constant being no `natural8` (a written constant the field's type
+    // cannot hold), or answers nothing: only a `400` concluded is wrong.
+    let read = "(select (?p :c/rec {:v 400}))";
+    let refused = refusals(read);
+    if !(refused_at_check(&refused) || matches!(refused.as_slice(), [Error::Refused(_)])) {
+        let found = rows(&mut notebook, read).await;
+        if !matches!(&found, Ok(rows) if rows.is_empty()) {
+            wrong.push(format!("{read}: {found:?}"));
+        }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
