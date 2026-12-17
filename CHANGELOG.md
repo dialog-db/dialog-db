@@ -210,7 +210,7 @@ Why: what `distinct` gives is a set, and a reader that never saw the definition 
 
 #### Compatibility and migration
 
-- A set is a composite of a new kind, its body's head kind `3`, in layout 0. v0.5.0 reads no such kind and refuses the bytes as malformed, so a fact holding a set does not decode there. Nothing stored is rewritten: a list v0.5.0 or an earlier build wrote stays a list and is answered as one. Facts that a `distinct` fold derives are derived again by this release, so they are sets once its rules run; no release stored notation sets, so nothing need be run.
+- A set is a composite of a new kind, its body's head kind `3`, in layout 0. No release holds a composite: v0.5.0 has no composite value, so it decodes no fact holding a map, a list or a set. A build since then that reads composites, `main` before this change among them, accepts the kinds of a map and a list alone and refuses a set's bytes as malformed, so a replica running one cannot read a fact holding a set (what `distinct` gives, or a set literal a document stored). Nothing stored is rewritten: a list such a build wrote stays a list and is answered as one. Facts that a `distinct` fold derives are derived again by this release, so they are sets once its rules run; nothing need be run.
 
 ### Breaking: a rule may need a relation derived, and a branch with no rule deriving it sets the rule aside and says so
 
