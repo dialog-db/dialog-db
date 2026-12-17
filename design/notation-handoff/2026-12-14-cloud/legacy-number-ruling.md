@@ -239,3 +239,13 @@ Re-review 7 (probes `review/legacy-probes-7` ef555da26) found:
 - newly accepted sized forms answer past their range (G3: 400 in a natural8 field; G4: integer8 -200 answers 0; G5: natural8 300 stored by an assert rule, and read through an `any` claim of a deduced relation).
 
 The supervisor's reading, not yet confirmed by the maintainer: the guide says "writes go through the same lens", and this applies to a rule's conclusion as well as to an assert. A value the head's type cannot hold is neither stored nor concluded, so no other lens over that relation sees it. Round 8 builds that, and the maintainer can overrule it.
+
+## G5 decided (2026-12-17)
+
+The maintainer, asked whether an out-of-range result should produce nothing or clip, first asked "I'd say it clips to upper bound if it's out of bound. Is that how arithmetics usually works in typed systems?". After the answer (no: languages stop or wrap by default and clip only when asked, e.g. Roc's `Num.addSaturated`; clipping by default would be a silent lossy conversion against R41 and against the guide's lens), they decided: "Sounds good and maybe we document it in docs and in the future add version pf sum that clips and once we have reports we report".
+
+- A rule's conclusion or a write past its head's number type produces nothing, for every reader, for every sized type. No wrap, no clip. (Option 1.)
+- The guide documents it in milestone 1.
+- An explicit clipping sum, and reporting of dropped results once reports exist, are after milestone 1: dialog-db/dialog-db#1069.
+- G4 is withdrawn: a probe artefact (rules accumulated in one notebook), amended by the reviewer in a8509a63c.
+- G6: the check merges the reads of `=`-tied variables before "one number type" (option (a)); the supervisor's application of the narrowing, not a new rule.
