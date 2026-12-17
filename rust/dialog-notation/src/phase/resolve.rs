@@ -268,7 +268,7 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
         .map(|member| member.form.clone())
         .collect();
     if let Some((formula, error)) =
-        super::view::arithmetic_mixed(&premises, &unless, &writes, relations)
+        super::view::arithmetic_mixed(&premises, &unless, &writes, &[], relations)
     {
         let at = core
             .when

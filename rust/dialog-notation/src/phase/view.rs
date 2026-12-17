@@ -518,7 +518,12 @@ pub(crate) fn commands(
     }
     // Arithmetic not of one number type is refused once what it sends is
     // checked.
-    if let Some((formula, error)) = arithmetic_mixed(premises, &[], &[], relations) {
+    let sent = entries
+        .iter()
+        .find(|(key, _)| member(key) == Some("html"))
+        .map(|(_, markup)| sends(markup, relations))
+        .unwrap_or_default();
+    if let Some((formula, error)) = arithmetic_mixed(premises, &[], &[], &sent, relations) {
         let at = premises
             .iter()
             .position(|premise| *premise == formula)
@@ -1123,6 +1128,7 @@ pub(crate) fn arithmetic_mixed(
     premises: &[Syntax],
     unless: &[Syntax],
     writes: &[Syntax],
+    sent: &[(String, Type, String)],
     relations: &Relations,
 ) -> Option<(Syntax, Error)> {
     let (holds, mut fails) = spelled_arithmetic(premises);
@@ -1139,7 +1145,7 @@ pub(crate) fn arithmetic_mixed(
     known.extend(holds.iter().map(|(formula, _)| formula.clone()));
     let types = bound_types(&known, relations);
     let formulas: Vec<Spelled<'_>> = holds.iter().chain(&fails).cloned().collect();
-    mixed(&formulas, &known, &types, writes, relations)
+    mixed(&formulas, &known, &types, writes, sent, relations)
 }
 
 /// What one term of arithmetic, an operand or its result, is read as
@@ -1185,6 +1191,7 @@ fn mixed(
     premises: &[Syntax],
     types: &BTreeMap<String, Bound>,
     writes: &[Syntax],
+    sent: &[(String, Type, String)],
     relations: &Relations,
 ) -> Option<(Syntax, Error)> {
     let members: Vec<super::core::Member> = premises
@@ -1246,6 +1253,8 @@ fn mixed(
     // the arithmetic making it is, learned until nothing more is.
     let mut inferred: BTreeMap<String, String> = BTreeMap::new();
     let mut sized_floats: BTreeSet<String> = BTreeSet::new();
+    // The premise each was made in, where a refusal of a send is said.
+    let mut origin: BTreeMap<String, Syntax> = BTreeMap::new();
     loop {
         let mut learned = false;
         for (formula, written) in formulas {
@@ -1257,10 +1266,36 @@ fn mixed(
                     if sized {
                         sized_floats.insert(made.clone());
                     }
+                    origin.insert(made.clone(), (*written).clone());
                     inferred.insert(made.clone(), word);
                     learned = true;
                 }
                 Ok(_) => {}
+            }
+        }
+        // What `=` ties to what arithmetic makes is what it makes, in
+        // either direction and along a chain of ties: `(?r = ?s)` of a
+        // `natural8` sum `?s` is a `natural8`, written wherever `?r` is.
+        for premise in premises {
+            let Some((Syntax::Variable(a), "=", Syntax::Variable(b))) = formula_parts(premise)
+            else {
+                continue;
+            };
+            for (from, to) in [(a, b), (b, a)] {
+                if reads.contains_key(to) || inferred.contains_key(to) {
+                    continue;
+                }
+                let Some(word) = inferred.get(from).cloned() else {
+                    continue;
+                };
+                if sized_floats.contains(from) {
+                    sized_floats.insert(to.clone());
+                }
+                if let Some(written) = origin.get(from).cloned() {
+                    origin.insert(to.clone(), written);
+                }
+                inferred.insert(to.clone(), word);
+                learned = true;
             }
         }
         if !learned {
@@ -1275,15 +1310,21 @@ fn mixed(
         .iter()
         .map(|write| super::core::Member::at(write.clone(), Vec::new()))
         .collect();
+    let mut fields: Vec<(String, Vec<Type>, String, Option<Syntax>)> = Vec::new();
     for (variable, kinds) in super::resolve::number_reads(&members, relations) {
-        let Some(made) = inferred.get(&variable) else {
-            continue;
-        };
-        let Some(write) = writes.iter().find(|write| {
+        if let Some(write) = writes.iter().find(|write| {
             let mut held = Vec::new();
             write.variables(&mut held);
             held.contains(&variable)
-        }) else {
+        }) {
+            fields.push((variable, kinds, write.to_string(), Some(write.clone())));
+        }
+    }
+    fields.extend(sent.iter().map(|(variable, kind, write)| {
+        (variable.clone(), vec![kind.clone()], write.clone(), None)
+    }));
+    for (variable, kinds, write, at) in fields {
+        let Some(made) = inferred.get(&variable) else {
             continue;
         };
         for kind in &kinds {
@@ -1303,8 +1344,10 @@ fn mixed(
                         .to_string(),
                     _ => format!("No formula converts between {made} and {word} yet (#1064)"),
                 };
+                // A send is said at the arithmetic making what it sends.
+                let at = at.or_else(|| origin.get(&variable).cloned())?;
                 return Some((
-                    write.clone(),
+                    at,
                     Error::Unsupported(format!(
                         "{write} writes ?{variable}, which arithmetic makes as {made}, into a \
                          field of {word}: in milestone 1 what arithmetic makes is written only \
@@ -2064,6 +2107,44 @@ fn optionally(
         }
         _ => {}
     }
+}
+
+/// What each event of `markup` sends in a variable, with the type of
+/// the command's field it fills and the send as written: checked as a
+/// write is ([`mixed`]), so a `natural8` sum sent into a field of
+/// `natural` is refused at check.
+fn sends(markup: &Syntax, relations: &Relations) -> Vec<(String, Type, String)> {
+    let Ok(node) = crate::view::shape(&crate::view::shape::unrepeated(markup)) else {
+        return Vec::new();
+    };
+    let mut sent = Vec::new();
+    for event in crate::view::events(&node) {
+        let Some(command) = &event.command else {
+            continue;
+        };
+        for claim in relations
+            .claims(command)
+            .iter()
+            .filter(|claim| claim.in_channel())
+        {
+            let Type::Record(fields) = &claim.value else {
+                continue;
+            };
+            for (label, input) in &event.fields {
+                let crate::view::Input::Variable(name) = input else {
+                    continue;
+                };
+                if let Some((_, field)) = fields.iter().find(|(field, _)| field == label) {
+                    sent.push((
+                        name.clone(),
+                        field.kind.clone(),
+                        format!(":on{} (:{command} {{:{label} ?{name}}})", event.kind),
+                    ));
+                }
+            }
+        }
+    }
+    sent
 }
 
 /// Every event `markup` binds posts a command of `relations`, with every

@@ -357,7 +357,6 @@ async fn it_chains_float32_arithmetic_exactly() -> Result<()> {
 /// `deduce`, an `assert`, a `retract`, a declared concept's field, a
 /// record field and a command a view sends; sized types their own.
 #[dialog_common::test]
-#[ignore = "fails: G1, G2"]
 fn it_refuses_a_result_written_into_another_number_type_everywhere() {
     let mut wrong = Vec::new();
     for (head, body) in [
@@ -585,7 +584,6 @@ async fn it_keeps_a_float_sum_tied_to_a_float32_read_exact() -> Result<()> {
 /// refused at the check, or it concludes nothing past `natural8`'s range
 /// (`200 + 100` is no `natural8`).
 #[dialog_common::test]
-#[ignore = "fails: G1"]
 async fn it_concludes_no_natural8_sum_through_an_equality_into_a_natural() -> Result<()> {
     let mut notebook = notebook(&[
         ("xyz.a/n8", "x:1", Value::UnsignedInt(200)),
