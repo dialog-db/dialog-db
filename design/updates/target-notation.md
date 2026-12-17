@@ -223,11 +223,11 @@ And the two non-negotiable principles (`.claude/rules/design-principles.md`, R1 
   (?p :todo/list {:html ?list})
   (?p :todo/sidebar {:html ?sidebar}))
 
-; Spreads and inline handlers (keyed repeat; unordered repeat spelling is OPEN — see below)
+; Spreads and inline handlers: `...` spreads a keyed map (in key order) or a `(distinct ...)` set
 [:ul {:class "todo-list"}
   ... {?at [:li {:onclick (:todo/remove! {:item ?todo})} ?title]}]
-[:ul ... {?tag [:li ?tag]}]             ; candidate A: single keyed spread form
-[:ul ... (distinct [:li ?tag])]         ; candidate B: distinct aggregator
+[:ul ... {?tag [:li ?tag]}]             ; map spread in key order
+[:ul ... (distinct [:li ?tag])]         ; set of [:li ?tag] spread (replaces rejected #{...})
 ```
 
 - **A view is a macro expanding to an unstarred concept; starred views are refused** — **DECIDED** (2026-12-13, R15, `notation-requirements.md:259–264`).
@@ -237,7 +237,7 @@ And the two non-negotiable principles (`.claude/rules/design-principles.md`, R1 
 - **Unmounted displays are never computed; views are not special against subscriptions; incremental updates; one rendering path; no nesting depth limit; no React-style `key`/`by`** — **DECIDED** (R19, R21, R24, R29–R32).
 - **Handlers are inline data in HTML spelling (`:onclick (:todo/add! {...})`)** — **DECIDED** (R20, `notation-requirements.md:311–319`). Note: once `command` is dropped and `!` is the channel shorthand, `:onclick (:todo/add! {...})` is unchanged in spelling and means asserting `:todo/add` into `:channel`.
 - **`view/html` as a stored data macro (no display-specific Rust), proven by `view/svg`** — **DECIDED (after M1)** (R34–R36, `notation-requirements.md:494–525`, `808–838`).
-- **Spread forms:** `[:ul ... {?at ROW}]` (keyed/ordered repeat) is **READING (to confirm)** (open decision 13, `notation-requirements.md:599–600`). **`[:ul ... #{ROW}]` is REJECTED** (2026-12-16): *"#{[:li ?tag]} is not obvious"*; candidates for unordered repeat are `[:ul ... {?tag [:li ?tag]}]` (one spread form everywhere) or `[:ul ... (distinct [:li ?tag])]` (**OPEN**).
+- **Spread forms** — **DECIDED** (2026-12-16): `...` spreads either a keyed map `{?key ROW}` (in key order, e.g., `... {?at [:li ?title]}` or `... {?tag [:li ?tag]}`) or a `(distinct ROW)` set (`... (distinct [:li ?tag])`). **`[:ul ... #{ROW}]` is REJECTED**: *"I think `(distinct [:li ?tag])` makes sense it just produces set of `[:li ?tag]`'s as far as I can tell. Also `{?tag [:li ?tag]}` should just work with custom support I'd expect because it produces a map which gets spread in order."*
 - **Stylesheets as data (R37) and custom web components (R38)** — **DECIDED (deferred)** (`notation-requirements.md:529–542`).
 
 ### 10. Attributes and their types
@@ -446,6 +446,6 @@ Every count below was measured directly on `origin/feat/layered-todo-m1` (`b5275
 ### Remaining open items (not yet put or deferred to later milestones)
 
 - **Effect revocation syntax (Q7):** exact written form for retracting an effect matched by trigger + `:name` (once retraction by pattern exists).
-- **Confirming coordinator readings:** `effect` `:name` holding a set ("adds", Q8), `void` permanently withdrawn (Q12), two displays using two relation names (R18), view `:html` wrapper vs direct `(?p :todo/list ?list)`, unordered repeat spelling (`... {?tag [:li ?tag]}` vs `... (distinct [:li ?tag])`, replacing rejected `... #{ROW}`), and whether a claim's attribute identifier may be inferred when omitted (Q27).
+- **Confirming coordinator readings:** `effect` `:name` holding a set ("adds", Q8), `void` permanently withdrawn (Q12), two displays using two relation names (R18), view `:html` wrapper vs direct `(?p :todo/list ?list)`, and whether a claim's attribute identifier may be inferred when omitted (Q27).
 - **Read-only `*` inspection** of all candidates of an unstarred claim (open decision 5 in `notation-requirements.md`).
 - **Macros as data (post-M1):** deterministic macro load/application order and macro-time resolution API (`notation-requirements.md:856–859`).
