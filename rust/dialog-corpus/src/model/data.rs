@@ -57,13 +57,9 @@ pub struct Datum {
     /// to the tree format.
     #[serde(rename = "cause")]
     reserved: Option<Reserved>,
-    /// An opaque record carried ONLY by the blob index
-    /// ([`BlobRecord`](crate::BlobRecord)), never by an EAV/AEV/VAE fact. Blob
-    /// keys occupy a tag range disjoint from the fact indexes, so a blob
-    /// entry's `Datum` is never seen by the fact scan; this field is its
-    /// storage. It is NOT the raw bytes of a spilled value — those live as a
-    /// content-addressed block in the archive, keyed by the key's 32-byte
-    /// reference.
+    /// An opaque record for non-fact regions (blob, context and search).
+    /// A fact's spilled value bytes live in the archive under the reference
+    /// in its key and are never carried here.
     pub blob: Option<Vec<u8>>,
     /// The [`Version`] of the revision that produced this [`Datum`], when it
     /// was committed through a version-tagged write (see

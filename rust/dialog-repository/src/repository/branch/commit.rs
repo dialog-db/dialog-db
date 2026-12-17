@@ -194,6 +194,15 @@ fn induces(instruction: &Instruction) -> bool {
 }
 
 impl Branch {
+    /// Publish a derived search region only while its source is still current.
+    pub fn publish_search(
+        &self,
+        projection: dialog_corpus::search::SearchPublication,
+    ) -> Commit<'_, stream::Empty<Instruction>> {
+        self.commit(stream::empty())
+            .with_entries(projection.into_entries())
+    }
+
     /// Commit a stream of instructions to this branch as the machinery
     /// does: no induction runs and no succession is settled against
     /// derived candidates. A write goes through
@@ -697,7 +706,7 @@ where
     /// entity, a snapshot's own lineage.
     #[tracing::instrument(skip_all, name = "commit")]
     pub(crate) async fn perform<Env>(
-        self,
+        mut self,
         env: &Env,
         line: impl FnOnce(&Did, &Did) -> (Entity, Origin),
     ) -> Result<Outcome, CommitError>
@@ -775,6 +784,12 @@ where
                     .unwrap_or(Edition::GENESIS),
             ),
         };
+
+        dialog_corpus::search::SearchPublication::stamp(
+            &mut self.entries,
+            base_revision.as_ref(),
+            version,
+        )?;
 
         // Walk forward from the base revision's tree root, or from the
         // empty tree if the line has no commits yet (and therefore no tree
@@ -1100,6 +1115,33 @@ mod tests {
 
     use dialog_corpus::{Fact, Instruction, Selector, Value};
     use futures_util::{StreamExt, stream};
+
+    #[dialog_common::test]
+    async fn search_publication_rejects_a_moved_source() -> Result<()> {
+        use dialog_corpus::search::SearchPublication;
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let base = branch
+            .commit(stream::iter([Instruction::Assert(
+                Fact {
+                    the: "person/name".parse()?,
+                    of: "did:key:z6MkQmQKzPsjyUz49pvaxYdiiZEuQXyNqeBkS88GTrvqnov".parse()?,
+                    is: Value::String("Alice".into()),
+                },
+                dialog_corpus::Cardinality::One,
+            )]))
+            .perform(&operator)
+            .await?;
+        let publish =
+            || branch.publish_search(SearchPublication::new(&base, &[9; 32], b"header", []));
+        let sealed = publish().perform(&operator).await?;
+        assert_ne!(sealed.tree, base.tree);
+        let err = publish().perform(&operator).await.unwrap_err();
+        assert!(err.to_string().contains("search source changed"), "{err}");
+        assert_eq!(branch.revision().unwrap().tree, sealed.tree);
+        Ok(())
+    }
 
     /// Two commits in sequence (no refresh between) with different entities on
     /// the same attribute: both facts must survive.

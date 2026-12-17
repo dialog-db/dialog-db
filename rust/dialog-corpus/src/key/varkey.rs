@@ -778,6 +778,9 @@ impl Span {
 #[inline]
 pub fn parse_key_layout(bytes: &[u8]) -> Option<KeyLayout> {
     let &tag = bytes.first()?;
+    if tag == crate::search::SEARCH_KEY_TAG {
+        return None;
+    }
 
     // Reads the value slot at `at`: one type byte plus its self-delimiting
     // payload (full inline encoding or spilled prefix). It, the payload's
