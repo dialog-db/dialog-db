@@ -879,6 +879,7 @@ impl ConceptQuery {
             // answered this way only when its rule's body yields at most
             // one row per entity, which is then each attribute's one
             // candidate and so what every election picks.
+            let narrowed = app.narrowed_fields();
             if let Some(exact) = rules.exact()
                 && app.layer_free()
                 && (app.predicate.attribute_field().is_some() || exact.rule.single_valued())
@@ -890,6 +891,11 @@ impl ConceptQuery {
                 evaluations::note();
                 let elect = app.election(&rules);
                 let declared = declared(&app.predicate);
+                let plan = if narrowed.is_empty() {
+                    plan
+                } else {
+                    plan.narrowed(&narrowed)
+                };
                 let rows = stream::iter([Ok(first)]).chain(selection);
                 for await merged in app.through(&plan, rows, env, elect, widen, declared) {
                     yield merged?;
@@ -914,14 +920,21 @@ impl ConceptQuery {
                 Some(proved) if elect.is_none() && !widen => app.bounds(&first, proved),
                 _ => Vec::new(),
             };
-            let plan = if bounds.is_empty() {
+            let plan = if bounds.is_empty() && narrowed.is_empty() {
                 rules.plan(&seeds, &first)
+            } else if bounds.is_empty() {
+                Arc::new(rules.plan(&seeds, &first).narrowed(&narrowed))
             } else {
                 let mut ranged = Environment::new();
                 for (field, _) in &bounds {
                     ranged.add(field.clone());
                 }
-                Arc::new(rules.plan_ranged(&seeds, &first, &ranged).bounded(&bounds))
+                let plan = rules.plan_ranged(&seeds, &first, &ranged).bounded(&bounds);
+                Arc::new(if narrowed.is_empty() {
+                    plan
+                } else {
+                    plan.narrowed(&narrowed)
+                })
             };
             let rows = stream::iter([Ok(first)]).chain(selection);
 
@@ -1178,7 +1191,13 @@ impl ConceptQuery {
                 return;
             };
             let first = first?;
+            let narrowed = app.narrowed_fields();
             let plan = rules.plan(&app.seeds(true), &first);
+            let plan = if narrowed.is_empty() {
+                plan
+            } else {
+                Arc::new(plan.narrowed(&narrowed))
+            };
             let widen = app.widens();
             let lens = lens(&app.terms);
             let declared = declared(&app.predicate);
@@ -1560,6 +1579,39 @@ impl ConceptQuery {
     /// that rounds or narrows a number takes none
     /// ([`pushes_interval`](crate::attribute::query::all::pushes_interval)).
     /// The comparison still filters each row, as it does for every field here.
+    /// Each undeclared field (`content_type() == None`, a type hole) whose
+    /// caller-narrowed variable carries a narrower type (any primitive, sized
+    /// view, prefix, or other refinement, with comparison intervals left to
+    /// [`Self::bounds`]). Declared fields keep their own declared lens. Empty
+    /// (with no allocation) when no undeclared field is narrowed.
+    fn narrowed_fields(&self) -> Vec<(String, Kind)> {
+        let mut narrowed = Vec::new();
+        for (name, field) in self.predicate.with().iter() {
+            if field.content_type().is_some() {
+                continue;
+            }
+            let Some(Term::Variable {
+                name: Some(_),
+                descriptor: Any(Some(kind)),
+            }) = self.terms.get(name)
+            else {
+                continue;
+            };
+            if matches!(kind, Kind::Primitive(p) if *p == Primitive::ALL || *p == Primitive::ANY) {
+                continue;
+            }
+            let stripped = kind.without_interval();
+            if matches!(
+                stripped,
+                Kind::Primitive(p) if p == Primitive::ALL || p == Primitive::ANY
+            ) {
+                continue;
+            }
+            narrowed.push((name.to_string(), stripped));
+        }
+        narrowed
+    }
+
     fn bounds(&self, first: &Match, proved: &Environment) -> Vec<(String, Kind)> {
         let mut bounds = Vec::new();
         for (name, field) in self.predicate.with().iter() {

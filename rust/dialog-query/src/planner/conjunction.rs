@@ -108,6 +108,66 @@ impl Conjunction {
         bounded
     }
 
+    /// This plan with each named variable narrowed on its scans and nested
+    /// concept reads: `narrowed` names a field whose caller narrowed it to a
+    /// type (a primitive, sized number view, prefix, or other refinement)
+    /// narrower than what the concept's own declaration carried. Stamping it
+    /// on the inner scan lets election ignore values of other types and lets
+    /// a value-pinned float lookup scan the widened interval of stored
+    /// numbers that read as the value instead of doing an exact key lookup on
+    /// the rounded representation.
+    pub fn narrowed(&self, narrowed: &[(String, Kind)]) -> Self {
+        let mut plan = self.clone();
+        for step in &mut plan.steps {
+            match step {
+                Plan::Scan(_, query) => {
+                    let Some(name) = query.is().name() else {
+                        continue;
+                    };
+                    let Some((_, caller)) = narrowed.iter().find(|(field, _)| field == name) else {
+                        continue;
+                    };
+                    let caller = caller.clone().required();
+                    let met = match query.is().kind() {
+                        Some(own) => own.intersect(&caller),
+                        None => Some(caller),
+                    };
+                    if let Some(kind) = met {
+                        **query = (**query).clone().with_type(kind);
+                    }
+                }
+                Plan::Concept(_, query) => {
+                    let touches = query.terms.iter().any(|(_, term)| {
+                        term.name()
+                            .is_some_and(|name| narrowed.iter().any(|(field, _)| field == name))
+                    });
+                    if !touches {
+                        continue;
+                    }
+                    query.terms = query.terms.map_terms(|term| {
+                        let Some(name) = term.name() else {
+                            return term.clone();
+                        };
+                        let Some((_, caller)) = narrowed.iter().find(|(field, _)| field == name)
+                        else {
+                            return term.clone();
+                        };
+                        let met = match term.kind() {
+                            Some(own) => own.intersect(caller),
+                            None => Some(caller.clone()),
+                        };
+                        match met {
+                            Some(kind) => Term::typed_var(name.to_string(), kind),
+                            None => term.clone(),
+                        }
+                    });
+                }
+                _ => {}
+            }
+        }
+        plan
+    }
+
     /// Evaluate this conjunction by executing all steps in order.
     /// Each step feeds its output as input to the next, building up bindings.
     ///

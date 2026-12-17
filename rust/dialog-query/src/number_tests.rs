@@ -1844,3 +1844,195 @@ async fn a_float32_scan_reads_each_candidate_with_its_own_pin() -> anyhow::Resul
     }
     Ok(())
 }
+
+/// Joining an untyped attribute concept with a `float:32` attribute concept
+/// answers every row whose stored number reads as the `float:32` value (`0.1`
+/// and `0.5` alike), whatever order the planner executes the steps in and
+/// whether the two reads share a variable or are linked by `=`.
+///
+/// When the `float:32` concept runs first it binds the rounded `f32` value
+/// (`0.10000000149011612`), and the untyped concept's inner scan must inherit
+/// the caller's `float:32` view so its lookup widens to the interval of stored
+/// numbers that read as that `f32` rather than doing an exact key lookup on
+/// the rounded float.
+#[dialog_common::test]
+async fn a_concept_join_narrows_an_untyped_scan_under_float32_in_every_order() -> anyhow::Result<()>
+{
+    use crate::constraint::{Constraint, Equality};
+    use crate::planner::Planner;
+    use crate::{Environment, Premise, Proposition};
+    use futures_util::TryStreamExt as _;
+    use std::collections::BTreeSet;
+
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let a_any = the!("join.a/any");
+    let r_f32 = the!("join.r/f32");
+    let one_f32 = the!("join.one/f32");
+    let mut tx = branch.transaction();
+    for (the, of, is) in [
+        (&a_any, "x:1", Value::String("a".into())),
+        (&a_any, "x:2", Value::Float(0.1)),
+        (&a_any, "x:3", Value::String("b".into())),
+        (&a_any, "x:4", Value::Float(0.5)),
+        (&r_f32, "y:1", Value::Float(0.1)),
+        (&r_f32, "y:2", Value::Float(0.5)),
+        (&one_f32, "x:1", Value::Float(9.0)),
+        (&one_f32, "x:2", Value::Float(0.1)),
+        (&one_f32, "x:3", Value::Float(9.0)),
+        (&one_f32, "x:4", Value::Float(0.5)),
+    ] {
+        tx = tx.assert(AttributeStatement {
+            the: the.clone(),
+            of: of.parse()?,
+            is,
+            cardinality: Some(Cardinality::One),
+        });
+    }
+    tx.commit().publish().perform(&operator).await?;
+    let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+
+    let c_any = field_concept("join.a/any", None, Some("one"));
+    let c_f32 = field_concept("join.r/f32", Some("float:32"), Some("one"));
+    let c_one = field_concept("join.one/f32", Some("float:32"), Some("one"));
+
+    let concept_premise = |predicate: &ConceptDescriptor, entity: Term<Any>, value: &str| {
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), entity);
+        terms.insert("value".into(), Term::var(value));
+        Premise::Assert(Proposition::Concept(ConceptQuery {
+            predicate: predicate.clone(),
+            terms,
+        }))
+    };
+
+    let p_any_v = concept_premise(&c_any, Term::var("p"), "v");
+    let q_f32_v = concept_premise(&c_f32, Term::var("q"), "v");
+    let p_one_v = concept_premise(&c_one, Term::var("p"), "v");
+    let q_f32_w = concept_premise(&c_f32, Term::var("q"), "w");
+    let eq_vw = Premise::Assert(Proposition::Constraint(Constraint::Equality(
+        Equality::new(Term::<Any>::var("v"), Term::<Any>::var("w")),
+    )));
+    let eq_wv = Premise::Assert(Proposition::Constraint(Constraint::Equality(
+        Equality::new(Term::<Any>::var("w"), Term::<Any>::var("v")),
+    )));
+
+    let expected: BTreeSet<String> = ["x:2", "x:4"].into_iter().map(String::from).collect();
+    let cases: Vec<(&str, Vec<Premise>)> = vec![
+        ("any first", vec![p_any_v.clone(), q_f32_v.clone()]),
+        ("f32 first", vec![q_f32_v, p_any_v.clone()]),
+        (
+            "same subject, any first",
+            vec![p_any_v.clone(), p_one_v.clone()],
+        ),
+        ("same subject, f32 first", vec![p_one_v, p_any_v.clone()]),
+        (
+            "v = w: any, f32, eq",
+            vec![p_any_v.clone(), q_f32_w.clone(), eq_vw.clone()],
+        ),
+        (
+            "v = w: any, eq, f32",
+            vec![p_any_v.clone(), eq_vw.clone(), q_f32_w.clone()],
+        ),
+        (
+            "v = w: f32, any, eq",
+            vec![q_f32_w.clone(), p_any_v.clone(), eq_vw.clone()],
+        ),
+        (
+            "v = w: f32, eq, any",
+            vec![q_f32_w.clone(), eq_vw.clone(), p_any_v.clone()],
+        ),
+        (
+            "v = w: eq, any, f32",
+            vec![eq_vw.clone(), p_any_v.clone(), q_f32_w.clone()],
+        ),
+        (
+            "v = w: eq, f32, any",
+            vec![eq_vw, q_f32_w.clone(), p_any_v.clone()],
+        ),
+        (
+            "w = v: f32, any, eq",
+            vec![q_f32_w.clone(), p_any_v.clone(), eq_wv.clone()],
+        ),
+        ("w = v: eq, f32, any", vec![eq_wv, q_f32_w, p_any_v]),
+    ];
+
+    for (label, premises) in cases {
+        let plan = Planner::from(premises).plan(&Environment::new())?;
+        let rows: Vec<Match> = plan
+            .evaluate(Match::new().seed(), &source)
+            .try_collect()
+            .await?;
+        let found: BTreeSet<String> = rows
+            .iter()
+            .filter_map(|row| match row.value_of("p") {
+                Some(Value::Entity(entity)) => Some(entity.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(found, expected, "{label}");
+    }
+
+    // Generic across non-numeric types too: an untyped cardinality-one cell
+    // holding an older string `"hi"` and a newer integer `42`, joined with a
+    // `text:` relation holding `"hi"`, elects `"hi"` in both premise orders
+    // because the caller's `String` kind narrows the untyped scan.
+    let mixed_any = the!("join.mixed/any");
+    let text_rel = the!("join.t/text");
+    branch
+        .transaction()
+        .assert(AttributeStatement {
+            the: mixed_any.clone(),
+            of: "x:10".parse()?,
+            is: Value::String("hi".into()),
+            cardinality: Some(Cardinality::One),
+        })
+        .assert(AttributeStatement {
+            the: text_rel.clone(),
+            of: "y:10".parse()?,
+            is: Value::String("hi".into()),
+            cardinality: Some(Cardinality::One),
+        })
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    branch
+        .transaction()
+        .assert(AttributeStatement {
+            the: mixed_any.clone(),
+            of: "x:10".parse()?,
+            is: Value::UnsignedInt(42),
+            cardinality: Some(Cardinality::One),
+        })
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+    let c_mixed = field_concept("join.mixed/any", None, Some("one"));
+    let c_text = field_concept("join.t/text", Some("text:"), Some("one"));
+    let p_mixed = concept_premise(&c_mixed, Term::var("p"), "v");
+    let q_text = concept_premise(&c_text, Term::var("q"), "v");
+    let expected_text: BTreeSet<String> = ["x:10"].into_iter().map(String::from).collect();
+    for (label, premises) in [
+        ("text: any first", vec![p_mixed.clone(), q_text.clone()]),
+        ("text: text first", vec![q_text, p_mixed]),
+    ] {
+        let plan = Planner::from(premises).plan(&Environment::new())?;
+        let rows: Vec<Match> = plan
+            .evaluate(Match::new().seed(), &source)
+            .try_collect()
+            .await?;
+        let found: BTreeSet<String> = rows
+            .iter()
+            .filter_map(|row| match row.value_of("p") {
+                Some(Value::Entity(entity)) => Some(entity.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(found, expected_text, "{label}");
+    }
+    Ok(())
+}
