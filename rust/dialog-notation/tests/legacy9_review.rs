@@ -252,3 +252,113 @@ fn it_shows_each_restored_check_failing_on_what_it_forbids() {
     assert!(found(r#"(retract (t:2 :task/tag* "home"))"#));
     assert!(!found(r#"(retract (task t:2 tag: "home"))"#));
 }
+
+/// H1 (d342eaa7c and 253e225f4). A `float32` sum and its `unless` split
+/// the rows exactly, whatever the order of rows whose values a `float32`
+/// view cannot pin (a stored float past `float32`'s range, an infinity)
+/// and rows it can: an unpinned row first, then pinned ones (the order
+/// d342eaa7c caches by), and pinned, unpinned, pinned (the order
+/// 253e225f4 overwrites by).
+#[dialog_common::test]
+#[ignore = "fails: H1"]
+async fn it_splits_a_float32_sum_exactly_whatever_rows_come_first() -> Result<()> {
+    let tell = |a: f64, b: f64| f64::from(a as f32 + b as f32);
+    let rows =
+        |order: &[(&'static str, f64, f64, f64)]| -> Vec<(&'static str, &'static str, Value)> {
+            let mut facts = Vec::new();
+            for (of, a, b, r) in order {
+                facts.push(("xyz.a/f32", *of, Value::Float(*a)));
+                facts.push(("xyz.b/f32", *of, Value::Float(*b)));
+                facts.push(("xyz.r/f32", *of, Value::Float(*r)));
+            }
+            facts
+        };
+    let mut wrong = Vec::new();
+    for order in [
+        vec![
+            ("e:0", 1e300, 1.0, 1e300),
+            ("e:1", 0.1, 0.2, tell(0.1, 0.2)),
+            ("e:2", 0.1, 0.7, 0.1 + 0.7 + 0.25),
+            ("e:3", 0.3, 0.6, tell(0.3, 0.6)),
+        ],
+        vec![
+            ("e:0", 0.1, 0.2, tell(0.1, 0.2)),
+            ("e:1", f64::INFINITY, 1.0, f64::INFINITY),
+            ("e:2", 0.1, 0.7, 0.1 + 0.7 + 0.25),
+            ("e:3", 0.3, 0.6, tell(0.3, 0.6)),
+        ],
+    ] {
+        let facts = rows(&order);
+        let mut notebook = Notebook::open().await?;
+        notebook
+            .submit(
+                "(claim (:a/f32 float32) :xyz.a/f32) (claim (:b/f32 float32) :xyz.b/f32)
+                 (claim (:r/f32 float32) :xyz.r/f32)",
+            )
+            .await?;
+        let mut statements = Vec::new();
+        for (the, of, is) in &facts {
+            statements.push(dialog_query::AttributeStatement {
+                the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
+                    the.to_string(),
+                )?),
+                of: of.parse::<dialog_query::Entity>()?,
+                is: is.clone(),
+                cardinality: Some(dialog_query::Cardinality::One),
+            });
+        }
+        notebook
+            .branch
+            .transact(|mut transaction| {
+                let statements = statements.clone();
+                async move {
+                    for statement in statements {
+                        transaction = transaction.assert(statement);
+                    }
+                    Ok::<_, dialog_repository::CommitError>(transaction)
+                }
+            })
+            .perform(&notebook.operator)
+            .await?;
+        notebook.branch.refresh(&notebook.operator).await?;
+        let premises = "(?p :a/f32 ?x) (?p :b/f32 ?y) (?p :r/f32 ?r)";
+        let all = answer(&mut notebook, &format!("(select {premises})")).await;
+        for (holds, fails) in [
+            (
+                "({:of ?x :with ?y} math/sum ?r)",
+                "(unless ({:of ?x :with ?y} math/sum ?r))",
+            ),
+            ("(?r = (+ ?x : ?y))", "(?r != (+ ?x : ?y))"),
+        ] {
+            let held = answer(&mut notebook, &format!("(select {premises} {holds})")).await;
+            let failed = answer(&mut notebook, &format!("(select {premises} {fails})")).await;
+            match (&all, &held, &failed) {
+                (Ok(all), Ok(held), Ok(failed)) => {
+                    let both: Vec<_> = held.intersection(failed).collect();
+                    let neither: Vec<_> = all
+                        .iter()
+                        .filter(|s| !held.contains(*s) && !failed.contains(*s))
+                        .collect();
+                    let pinned: Vec<&str> = order
+                        .iter()
+                        .filter(|(_, a, _, r)| a.abs() < 1.0 && (*r - tell(0.1, 0.2)).abs() < 1.0)
+                        .map(|(of, ..)| *of)
+                        .collect();
+                    let missing: Vec<_> = order
+                        .iter()
+                        .filter(|(_, a, b, r)| a.abs() < 1e30 && *r == tell(*a, *b))
+                        .filter(|(of, ..)| !held.contains(*of))
+                        .collect();
+                    if !both.is_empty() || !neither.is_empty() || !missing.is_empty() {
+                        wrong.push(format!(
+                            "{order:?} {holds}: both {both:?}, neither {neither:?}, missing {missing:?} ({pinned:?})"
+                        ));
+                    }
+                }
+                other => wrong.push(format!("{order:?} {holds}: {other:?}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
