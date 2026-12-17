@@ -230,3 +230,12 @@ The maintainer: "read follow https://dialog.foundation/guide/facts.html#numbers 
 So a typed read floors fractions and float32 reads the nearest value, both by specification. A peer's rule that reads a relation through another lens is another attribute over that relation, and it answers what that lens observes. It is not mixed-type data to set aside. Re-review 6's F5 and its two probes assumed otherwise; the probes are rewritten to pin the guide's behaviour, and the CHANGELOG line "keeps running" stays. The supervisor's options A and B (making typed reads exact) would have contradicted the guide and are withdrawn.
 
 Not yet squared, for M1.2: the 2026-12-16 rule that lossy conversion must be explicit applies to arithmetic and conversions at the check. A lens read that floors is the guide's documented observation, not a conversion in a formula. Whether those two should be reconciled is an open question.
+
+## 2026-12-17: re-review 7 NOT READY; the supervisor's reading of G5 (to confirm)
+
+Re-review 7 (probes `review/legacy-probes-7` ef555da26) found:
+- F2 incomplete: a result tied to the head by `=`, or sent from a view, escapes the head-type check (G1, G2);
+- an infix float sum tied to a float32 read answers differently from its by-name spelling (G6);
+- newly accepted sized forms answer past their range (G3: 400 in a natural8 field; G4: integer8 -200 answers 0; G5: natural8 300 stored by an assert rule, and read through an `any` claim of a deduced relation).
+
+The supervisor's reading, not yet confirmed by the maintainer: the guide says "writes go through the same lens", and this applies to a rule's conclusion as well as to an assert. A value the head's type cannot hold is neither stored nor concluded, so no other lens over that relation sees it. Round 8 builds that, and the maintainer can overrule it.
