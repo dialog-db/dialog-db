@@ -84,7 +84,9 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
         return Err((at, error));
     }
     // Arithmetic not of one number type, as in a rule.
-    if let Some((formula, error)) = super::view::arithmetic_mixed(&operand.items, &[], relations) {
+    if let Some((formula, error)) =
+        super::view::arithmetic_mixed(&operand.items, &[], &[], relations)
+    {
         let at = operand
             .items
             .iter()

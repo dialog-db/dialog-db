@@ -589,6 +589,10 @@ fn apply_types_to_proposition(proposition: Proposition, types: &TypeEnv) -> Prop
     }
 }
 
+/// The suffix of the variable a formula derives a value into that the
+/// rule reads through a sized float ([`viewed_outputs`]).
+pub(crate) const DERIVED: &str = "~derived";
+
 /// `formula`, and the variables the rule types as a sized float
 /// ([`Kind::float_view`]) that it derives read through the type: such an
 /// output is derived into a variable of its own, and an equality binds
@@ -610,7 +614,7 @@ pub(crate) fn viewed_outputs(formula: FormulaQuery, types: &TypeEnv, into: &mut 
             continue;
         };
         if let Some(kind) = types.get(name).filter(|kind| kind.float_view().is_some()) {
-            viewed.push((name.to_string(), format!("{name}~derived"), kind.clone()));
+            viewed.push((name.to_string(), format!("{name}{DERIVED}"), kind.clone()));
         }
     }
     if viewed.is_empty() {

@@ -134,7 +134,6 @@ async fn rows(notebook: &mut Notebook, read: &str) -> Result<Vec<String>, String
 /// float) is a mix, refused at the check, in a `deduce` and an `assert`
 /// rule alike.
 #[dialog_common::test]
-#[ignore = "fails: F2"]
 fn it_refuses_a_result_concluded_into_another_number_type() {
     let mut wrong = Vec::new();
     for (head, body) in [
@@ -311,7 +310,6 @@ async fn it_answers_no_row_of_a_natural8_sum_past_its_range() -> Result<()> {
 /// the range it answers no row, neither the `300` the relation cannot
 /// hold nor the `44` it wraps to.
 #[dialog_common::test]
-#[ignore = "fails: F4"]
 async fn it_concludes_a_natural8_sum_into_a_natural8_relation() -> Result<()> {
     let mut notebook = notebook(&[
         ("xyz.a/n8", "x:1", Value::UnsignedInt(200)),
@@ -393,7 +391,6 @@ type Op = (
 /// `unless` its complement, though the operand is stored as a wider
 /// float, as a peer's value arrives.
 #[dialog_common::test]
-#[ignore = "fails: F1"]
 async fn it_computes_float32_arithmetic_on_operands_read_as_float32() -> Result<()> {
     let mut wrong = Vec::new();
     let ops: [Op; 3] = [
@@ -449,7 +446,7 @@ async fn it_computes_float32_arithmetic_on_operands_read_as_float32() -> Result<
 /// is a natural, a natural quotient's field plus one a float. Of another
 /// type, it is refused.
 #[dialog_common::test]
-#[ignore = "fails: F3"]
+#[ignore = "fails: #1067 (milestone 1.2)"]
 async fn it_types_a_concept_field_made_by_arithmetic_as_what_it_makes() -> Result<()> {
     let mut notebook = notebook(&[
         ("xyz.a/n", "x:1", Value::UnsignedInt(3)),
@@ -533,7 +530,6 @@ async fn it_divides_floats_by_a_bound_float_divisor_exactly() -> Result<()> {
 /// and a `natural8` sum past its range answers no row, as the same sum
 /// read does.
 #[dialog_common::test]
-#[ignore = "fails: F2"]
 async fn it_concludes_a_sum_into_another_number_type_only_exactly() -> Result<()> {
     let big = u128::try_from(i128::MAX).expect("in range");
     let mut notebook = notebook(&[

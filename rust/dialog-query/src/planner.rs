@@ -227,6 +227,7 @@ impl Planner {
             }
             (!proved.is_empty()).then_some(proved)
         });
+        let outputs = tied_to_floats(&self.premises, &types);
         let mut premises = Vec::with_capacity(self.premises.len());
         for premise in self.premises.drain(..) {
             match plan::apply_types(premise, &types) {
@@ -240,14 +241,20 @@ impl Planner {
                     ))));
                 }
                 Premise::Assert(Proposition::Formula(formula)) => {
-                    plan::viewed_outputs(formula, &types, &mut premises);
+                    plan::viewed_outputs(
+                        formula,
+                        outputs.as_ref().unwrap_or(&*types),
+                        &mut premises,
+                    );
                 }
                 premise => premises.push(premise),
             }
         }
         self.premises = premises;
         self.proved = proved;
-        self.floated = types
+        self.floated = outputs
+            .as_ref()
+            .unwrap_or(&*types)
             .iter()
             .filter(|(_, kind)| kind.float_view().is_some() && !kind.is_optional())
             .map(|(name, kind)| (name.clone(), kind.clone()))
@@ -260,8 +267,15 @@ impl Planner {
     /// ([`Header::viewed`]); `None` for any other premise, or a formula
     /// with no such output.
     fn viewed(&self, premise: &Premise) -> Option<Arc<Vec<(String, Kind)>>> {
-        let Premise::Unless(Negation(Proposition::Formula(formula))) = premise else {
-            return None;
+        // A formula where it must hold derives what a sized float reads
+        // into a variable of its own ([`plan::viewed_outputs`]), which an
+        // equality may bind first, to the row's value: the formula reads
+        // what it makes through the type before it compares, whichever
+        // runs first.
+        let (formula, derived) = match premise {
+            Premise::Unless(Negation(Proposition::Formula(formula))) => (formula, false),
+            Premise::Assert(Proposition::Formula(formula)) => (formula, true),
+            _ => return None,
         };
         if self.floated.is_empty() {
             return None;
@@ -277,10 +291,14 @@ impl Planner {
             })
             .filter_map(|(_, term)| {
                 let name = term.name()?;
+                let read = match derived {
+                    true => name.strip_suffix(plan::DERIVED)?,
+                    false => name,
+                };
                 self.floated
                     .iter()
-                    .find(|(floated, _)| floated == name)
-                    .cloned()
+                    .find(|(floated, _)| floated == read)
+                    .map(|(_, kind)| (name.to_string(), kind.clone()))
             })
             .collect();
         (!viewed.is_empty()).then(|| Arc::new(viewed))
@@ -415,6 +433,49 @@ fn takes_proved_range(query: &AttributeQuery, proved: &Environment) -> bool {
     query.is().name().is_some_and(|name| proved.contains(name))
         && (query.the().is_constant() || query.the().is_ranged())
         && pushes_interval(query.is())
+}
+
+/// `types`, with each variable no sized float reads that an `==` where it
+/// must hold ties to one a sized float reads typed as that one is, `None`
+/// where there is none: a formula deriving such a variable reads what it
+/// makes through the type ([`plan::viewed_outputs`]), as it does deriving
+/// the variable tied to it, so `?r` read as `float:32` and `(?r == ?q)`
+/// of a quotient `?q` compare the `float:32` nearest the quotient, as the
+/// quotient written into `?r` does.
+fn tied_to_floats(premises: &[Premise], types: &TypeEnv) -> Option<TypeEnv> {
+    let floated = |name: &str| {
+        types
+            .get(name)
+            .filter(|kind| kind.float_view().is_some() && !kind.is_optional())
+    };
+    let mut tied: Vec<(String, Kind)> = Vec::new();
+    for premise in premises {
+        let Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) = premise
+        else {
+            continue;
+        };
+        let (pattern::Pattern::Term(this), pattern::Pattern::Term(is)) =
+            (&equality.this, &equality.is)
+        else {
+            continue;
+        };
+        let (Some(this), Some(is)) = (this.name(), is.name()) else {
+            continue;
+        };
+        match (floated(this), floated(is)) {
+            (Some(kind), None) => tied.push((is.to_string(), kind.clone())),
+            (None, Some(kind)) => tied.push((this.to_string(), kind.clone())),
+            _ => {}
+        }
+    }
+    if tied.is_empty() {
+        return None;
+    }
+    let mut types = types.clone();
+    for (name, kind) in tied {
+        types.insert(name, kind);
+    }
+    Some(types)
 }
 
 impl From<Vec<Premise>> for Planner {

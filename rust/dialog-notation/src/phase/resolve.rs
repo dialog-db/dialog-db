@@ -261,11 +261,21 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
     }
     // Arithmetic not of one number type is refused once what the rule
     // writes is checked, so a write refused before is refused as it was.
-    if let Some((formula, error)) = super::view::arithmetic_mixed(&premises, &unless, relations) {
+    let writes: Vec<Syntax> = core
+        .assert
+        .iter()
+        .chain(&core.retract)
+        .map(|member| member.form.clone())
+        .collect();
+    if let Some((formula, error)) =
+        super::view::arithmetic_mixed(&premises, &unless, &writes, relations)
+    {
         let at = core
             .when
             .iter()
             .chain(&core.unless)
+            .chain(&core.assert)
+            .chain(&core.retract)
             .find(|member| member.form == formula)
             .map(|member| member.written(&[]))
             .unwrap_or_default();
