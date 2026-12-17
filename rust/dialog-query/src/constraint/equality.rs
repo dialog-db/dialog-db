@@ -120,7 +120,10 @@ impl Equality {
     /// (see [`Value::same_number`]), as a pattern and a pinned scan
     /// decide it.
     pub fn holds(this: &Value, is: &Value) -> bool {
-        this == is || this.same_number(is)
+        // `same_number` of two values that are not both numbers is `==`,
+        // asked already.
+        this == is
+            || (this.data_type().is_number() && is.data_type().is_number() && this.same_number(is))
     }
 
     /// Whether `this_val` and `is_val`, the values of the terms `this` and

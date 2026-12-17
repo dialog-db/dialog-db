@@ -316,13 +316,16 @@ fn admitted(
     // own value in its kind ([`super::all::pinned_value`]), so what it
     // places is decided for this row alone: decided once, every later
     // row would be checked against the first row's value.
+    // Pinned or not is the same of every row the scan reads, so the
+    // placement decided once says it: only a pinned scan decides anew.
     let own;
-    let placement: &Placement = match selector.pins_value() {
+    let cached = placement.get_or_insert_with(|| selector.placement());
+    let placement: &Placement = match cached.pinned.is_some() {
         true => {
             own = selector.placement();
             &own
         }
-        false => placement.get_or_insert_with(|| selector.placement()),
+        false => cached,
     };
     // A winner the scan's kinds admit as stored is bound in place (see
     // `AttributeQueryAll::place`); one checked against a constant value

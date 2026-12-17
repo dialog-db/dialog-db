@@ -38,7 +38,7 @@ pub(crate) struct Placement {
     is: Option<Kind>,
     /// The value `is` is pinned to under a sized float
     /// ([`pinned_value`]), read once for the scan.
-    pinned: Option<Value>,
+    pub(crate) pinned: Option<Value>,
     the_admitted: bool,
     of_admitted: bool,
 }
@@ -1027,13 +1027,16 @@ impl AttributeQueryAll {
         // row's own value in its kind ([`pinned_value`]), so what it places
         // is decided for this row alone: decided once, every later row
         // would be checked against the first row's value.
+        // Pinned or not is the same of every row the scan reads, so the
+        // placement decided once says it: only a pinned scan decides anew.
         let own;
-        let placement: &Placement = match self.pins_value() {
+        let cached = placement.get_or_insert_with(|| self.placement());
+        let placement: &Placement = match cached.pinned.is_some() {
             true => {
                 own = self.placement();
                 &own
             }
-            false => placement.get_or_insert_with(|| self.placement()),
+            false => cached,
         };
         // The layer the row lies in: the one the read named or bound, or
         // the one a row of another layer than the primary says it came
