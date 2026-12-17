@@ -490,7 +490,7 @@ where
             // derives, a fold rule a peer removed, is set aside rather
             // than fired as if the relation held nothing, and says so.
             if !rule.needs().is_empty() {
-                match view.unmet(rule.needs()).await {
+                match view.unmet_boxed(rule.needs()).await {
                     Ok(None) => {}
                     Ok(Some(relation)) => {
                         aside.push((

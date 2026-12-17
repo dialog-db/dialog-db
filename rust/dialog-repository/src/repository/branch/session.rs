@@ -3039,12 +3039,12 @@ impl<'a> QueryEnv<'a> {
             match judged {
                 Err(error) => errors.push((entity, error)),
                 Ok(Hydrated::Deductive(rule)) => {
-                    if let Some(relation) = self.unmet(rule.needs()).await? {
+                    if let Some(relation) = self.unmet_boxed(rule.needs()).await? {
                         errors.push((entity, RuleError::Needs { relation }));
                     }
                 }
                 Ok(Hydrated::Inductive(rule)) => {
-                    if let Some(relation) = self.unmet(rule.needs()).await? {
+                    if let Some(relation) = self.unmet_boxed(rule.needs()).await? {
                         errors.push((entity, RuleError::Needs { relation }));
                     }
                 }
@@ -3234,7 +3234,7 @@ impl<'a> QueryEnv<'a> {
         }
         let mut resolved = Vec::with_capacity(gathered.len());
         for (rule, installed) in gathered {
-            match self.unmet(rule.needs()).await? {
+            match self.unmet_boxed(rule.needs()).await? {
                 None => resolved.push((rule, installed)),
                 Some(relation) => skipped.push(Entry::RuleSkipped {
                     rule: rule.this(),
@@ -3244,6 +3244,21 @@ impl<'a> QueryEnv<'a> {
             }
         }
         Ok(resolved)
+    }
+
+    /// [`unmet`](Self::unmet), asked only of a rule needing something,
+    /// and boxed: the walk holds a whole rule gathering of its own, and
+    /// awaited in place it would size every future that resolves rules
+    /// (a query's, a commit's derivation) for it, though nearly no rule
+    /// needs a relation derived.
+    pub(crate) async fn unmet_boxed(
+        &self,
+        needs: &[String],
+    ) -> Result<Option<String>, EvaluationError> {
+        match needs.is_empty() {
+            true => Ok(None),
+            false => Box::pin(self.unmet(needs)).await,
+        }
     }
 
     /// The first relation of `needs`, what a rule needs derived, that no
