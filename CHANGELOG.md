@@ -299,7 +299,7 @@ Why: what `distinct` gives is a set, and a reader that never saw the definition 
 
 #### Compatibility and migration
 
-- A set is a composite of a new kind, its body's head kind `3`, in layout 0. No release holds a composite: v0.5.0 stores and reads no map, list or set, so it never meets one. Nothing stored is rewritten. Facts that a `distinct` fold derives are derived again by this release, so they are sets once its rules run; nothing need be run.
+- A set is a composite of a new kind, its body's head kind `3`, in layout 0. No release holds a composite: v0.5.0 writes no map, list or set and does not know their types. It can still meet one: a peer on this release can sync a fact holding a set to a v0.5.0 replica. v0.5.0's key parser rejects a value type it does not know (`value_payload_len` in `dialog-corpus/src/key/varkey.rs`), and its scan turns a key that does not parse into `InvalidKey` ("scanned entry's key does not parse", `dialog-corpus/src/tree.rs`) rather than skipping it, so a v0.5.0 read whose scan ranges over that fact fails, while reads that range over none answer as before. This is read from v0.5.0's source, not run against a v0.5.0 build; how its sync handles the blocks that hold such a fact was not traced. Nothing stored is rewritten. Facts that a `distinct` fold derives are derived again by this release, so they are sets once its rules run; nothing need be run.
 
 ### Breaking: a rule may need a relation derived, and a branch with no rule deriving it sets the rule aside and says so
 
