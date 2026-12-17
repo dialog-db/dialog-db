@@ -13,8 +13,8 @@ True at 06:30 UTC on 2026-12-17. Fetch first: `git fetch origin '+refs/heads/*:r
 
 | branch | head | what |
 |---|---|---|
-| `feat/layered-todo-m1` | b52750a9a | integration branch, PR #1025; layers (#1054) merged |
-| `wip/m1-port-a-cloud` | 82119e0b8 | port A, PR #1061: **review READY, merge when CI is fully green** |
+| `feat/layered-todo-m1` | 6be6d9e65 | integration branch, PR #1025; layers (#1054) and port A (#1061) merged |
+| `wip/m1-port-a-cloud` | 82119e0b8 | port A, PR #1061: **merged 06:40 as 6be6d9e65** |
 | `wip/m1-legacy-fixes-3` | 38ca41017 | legacy/numbers, PR #1062: one perf row left, re-review 8 running |
 | `wip/m1-legacy-r6-checkpoint` | 38ca41017 | recovery copy of the legacy branch |
 | `wip/m1-safe-nesting` | 2441f0b33 | keyed read (PR #1063): review READY, lands after legacy |
@@ -23,7 +23,7 @@ True at 06:30 UTC on 2026-12-17. Fetch first: `git fetch origin '+refs/heads/*:r
 
 ## Next steps, in order
 
-1. **Merge port A (#1061).** Re-review 7 (bounded, f99e73351..68092ce60) was READY with no MUST or SHOULD.
+1. **Done: port A (#1061) merged at 06:40 as 6be6d9e65, every check green.** The legacy worker was asked to merge the new integration head after its perf fix. Old notes: Re-review 7 (bounded, f99e73351..68092ce60) was READY with no MUST or SHOULD.
    82119e0b8 only adds the reviewer's probe (2 files, test-only, signed; I checked it). At 06:30 every
    check was green except `test:native:debug` and `test:web:debug`, which were still running. When they
    are green, squash-merge into `feat/layered-todo-m1`. Use a short title with the PR number and a body of
