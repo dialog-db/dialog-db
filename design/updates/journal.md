@@ -1056,3 +1056,5 @@ The supervisor recommended accepting it as a documented breaking change, since d
 The maintainer: "Accept v0.5.0 break"
 
 2026-12-17, later. Where the type-hole check belongs. The maintainer: "And no I want to make fix for inference part of M1 which is why I asked you to write an issue so I can get other agent fix it. That said it could M1.1 in the end they are arbitrary I just don't think it is usable until this is fixed properly." The check side is dialog-db/dialog-db#1071, part of milestone 1. On v0.5.0: "Well if we can release 5.1 or something that can ignore things it can't read from 0.6 that would be better, but we can do it later." Filed as dialog-db/dialog-db#1072.
+
+2026-12-17, later still. The maintainer: "Actually if we can do it as M1.1 and finish the what's left here that would be best". #1071 is milestone 1.1.
