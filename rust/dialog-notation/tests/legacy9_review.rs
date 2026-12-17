@@ -260,7 +260,6 @@ fn it_shows_each_restored_check_failing_on_what_it_forbids() {
 /// d342eaa7c caches by), and pinned, unpinned, pinned (the order
 /// 253e225f4 overwrites by).
 #[dialog_common::test]
-#[ignore = "fails: H1"]
 async fn it_splits_a_float32_sum_exactly_whatever_rows_come_first() -> Result<()> {
     let tell = |a: f64, b: f64| f64::from(a as f32 + b as f32);
     let rows =
