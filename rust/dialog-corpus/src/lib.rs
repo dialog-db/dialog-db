@@ -132,3 +132,6 @@ pub use dialog_capability::identity::{
 /// Test helpers for generating deterministic test data.
 #[cfg(any(test, feature = "helpers"))]
 pub mod helpers;
+
+/// Revision-bound search projections.
+pub mod search;

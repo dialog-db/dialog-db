@@ -40,7 +40,10 @@ const BATCH: usize = 4096;
 pub fn rekey(key: &[u8], value_encoding: u32) -> Result<Key, DialogCorpusError> {
     // Neither the blob index nor the context region has a value slot: a
     // blob key names a blob by its hash, a context key names an origin.
-    if matches!(key.first(), Some(&BLOB_KEY_TAG) | Some(&CONTEXT_KEY_TAG)) {
+    if matches!(
+        key.first(),
+        Some(&BLOB_KEY_TAG) | Some(&CONTEXT_KEY_TAG) | Some(&crate::search::SEARCH_KEY_TAG)
+    ) {
         return Ok(Key::from(key.to_vec()));
     }
     let mut parts = parse_key(key)

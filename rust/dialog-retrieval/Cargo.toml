@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 dialog-capability.workspace = true
 dialog-common.workspace = true
+dialog-corpus = { workspace = true, default-features = false }
 futures-util.workspace = true
 anyhow.workspace = true
 blake3.workspace = true
@@ -17,6 +18,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 
 [dev-dependencies]
+dialog-corpus = { workspace = true, features = ["helpers"] }
 rand.workspace = true
 dialog-storage = { workspace = true, features = ["helpers"] }
 tokio = { workspace = true, features = ["macros", "rt"] }

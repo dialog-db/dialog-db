@@ -108,6 +108,23 @@ pub(super) fn tail(raw: &[u8]) -> Result<(u64, Block)> {
 pub(crate) struct Changes(BTreeMap<Digest, BTreeMap<Id, Option<Posting>>>);
 
 impl Changes {
+    /// Pack a complete projection, with no previous postings to reconcile.
+    pub(crate) fn pack_all(self, rows: &mut Rows) {
+        for (term, changes) in self.0 {
+            let block: Block = changes
+                .into_iter()
+                .filter_map(|(id, p)| p.map(|p| (id, p)))
+                .collect();
+            if block.is_empty() {
+                continue;
+            }
+            let mut bytes = Vec::new();
+            put(&mut bytes, block.len() as u64);
+            bytes.extend(pack(term, &block, rows));
+            rows.insert(key(2, term, Id::MAX), bytes);
+        }
+    }
+
     pub(crate) fn record(&mut self, id: Id, text: &str, insert: bool) -> Result<u64> {
         let mut postings = BTreeMap::<Digest, Vec<u32>>::new();
         let mut length = 0u32;

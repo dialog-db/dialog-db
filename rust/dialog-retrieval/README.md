@@ -1,6 +1,6 @@
 # Revisioned passage retrieval
 
-This experiment stores a lexical index and a proximity map in one Dialog
+The standalone Index stores a lexical index and a proximity map in one Dialog
 `PersistentTree`. The application supplies one resolved passage set per space.
 Keep the resulting root alongside the source revision. Reopen an earlier root
 with `Index::open` against the same subject to query that snapshot. Retention
@@ -82,14 +82,37 @@ at offsets 0, 3, 129 and 299 in 4,096 passages of length 300. Format 1 used
 331,776 bytes. Format 2 used 38,293 bytes for sequential IDs and 67,440 for
 scattered IDs. This excludes tree framing, source passages and other terms.
 
-This tree is a derived index separate from the corpus. Both branches can
-modify different postings inside the same row. Merge the source facts,
-then apply the resolved passage delta to either index. Choosing either
-packed row wholesale can discard edits. The same-block test exercises the
-delta step with two independent stores. A replicated region alongside
-EAV/AEV/VAE would need a shared policy for indexed attributes, identity
-and tokenization, plus a merge path that regenerates affected blocks
-and counts after resolving claims.
+## Partial replication
+
+For shared lexical search, build a `replica::Projection` from the resolved
+fields of one pinned revision. Each `add` takes a stable ID, source text and
+an application locator. Use a namespace digest that identifies the field
+selection, tokenizer and locator format. Call `prepare` with that revision
+and its corpus, then `Branch::publish_search` on the result. Publication
+is a separate conditional commit. If the source tree has moved, retry from
+the new source. A writer currently tokenizes all source fields and compares
+against the existing region, writing only changed rows and the new seal.
+
+The projection lives in the same signed corpus tree as EAV, AEV and VAE.
+Tag 7 is followed by the namespace, then a locator or posting key. The bare
+prefix carries a seal with the source tree, publishing version, format and
+corpus statistics. No passage text or vectors are copied into this region.
+Locators and postings are visible to space readers and reveal indexed terms
+and positions. Only publish fields whose visibility allows this.
+
+After adopting a head, open `replica::Replica` against that head's corpus
+and ordinary node provider. A search reads the seal, posting tails and
+relevant ranges through existing block hydration. Fetch locators for winners
+and resolve them against the same revision. Missing blocks are errors.
+Missing or outdated seals return None, so a client can use local search.
+An ordinary edit or divergent merge invalidates the seal. Recompute from
+resolved facts before serving shared results again. Choosing a packed row
+from either parent could silently lose the other parent's postings.
+
+The cold replica test queries 4,096 synthetic fields, copies only the
+nodes touched by the query and locator lookup into an empty store, then
+repeats the lookup without access to the original store. It also checks
+stale publication, replacement, namespace isolation and merge invalidation.
 
 ## Reproduce
 

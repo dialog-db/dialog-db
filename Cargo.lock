@@ -2021,6 +2021,7 @@ dependencies = [
  "blake3",
  "dialog-capability",
  "dialog-common",
+ "dialog-corpus",
  "dialog-effects",
  "dialog-search-tree",
  "dialog-storage",

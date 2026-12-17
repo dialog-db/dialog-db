@@ -264,3 +264,6 @@ fn top(scores: BTreeMap<Id, f64>, limit: usize) -> Vec<(Id, f64)> {
     results.truncate(limit);
     results
 }
+
+/// Lexical search over a partially replicated corpus.
+pub mod replica;
