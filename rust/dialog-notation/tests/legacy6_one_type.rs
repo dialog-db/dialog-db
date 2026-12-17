@@ -457,3 +457,29 @@ async fn it_concludes_and_writes_nothing_past_each_sized_integer_range() -> Resu
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
 }
+
+/// Arithmetic of a variable a positive `=` ties to a read of another
+/// number type is refused at the check, as arithmetic of a variable read
+/// as both is: directly, `(?a = ?b)`, and along a chain, `(?a = ?b) (?b =
+/// ?c)`, each read through a different lens. Before, a tied form was
+/// accepted, and its answer depended on which read the planner ran
+/// first.
+#[dialog_common::test]
+fn it_refuses_arithmetic_of_a_variable_tied_to_another_number_type() {
+    for read in [
+        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?a) (?a = (+ ?x : 1)))",
+        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?b) (?a = ?b) (?a = (+ ?x : 1)))",
+        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?b) (?a = ?b) ({:of ?x :with 1} math/sum ?a))",
+        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :b/f32 ?b) (?p :r/any ?c) (?a = ?b) (?b = ?c) (?c = (+ ?x : 1)))",
+        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?c) (?a = ?b) (?c = ?b) (?a = (+ ?x : 1)))",
+    ] {
+        let refused = refusals(read);
+        assert!(
+            matches!(refused.as_slice(), [Error::Unsupported(why)] if why.contains("no one number type")),
+            "{read}: {refused:?}"
+        );
+    }
+    // Ties of one number type stay accepted.
+    let read = "(select (?p :a/f ?x) (?p :r/f ?a) (?a = ?b) (?b = ?c) (?c = (+ ?x : 1)))";
+    assert!(refusals(read).is_empty(), "{read}: {:?}", refusals(read));
+}

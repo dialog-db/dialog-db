@@ -553,7 +553,6 @@ async fn it_writes_nothing_past_a_sized_types_range() -> Result<()> {
 /// planner's tie of a variable to a `float32` one must not round a
 /// `float` result.
 #[dialog_common::test]
-#[ignore = "fails: G6"]
 async fn it_keeps_a_float_sum_tied_to_a_float32_read_exact() -> Result<()> {
     let mut notebook = notebook(&[
         ("xyz.a/f", "x:1", Value::Float(0.1)),

@@ -1198,7 +1198,44 @@ fn mixed(
         .iter()
         .map(|premise| super::core::Member::at(unelected(premise), Vec::new()))
         .collect();
-    let reads = super::resolve::number_reads(&members, relations);
+    let mut reads = super::resolve::number_reads(&members, relations);
+    // Variables a positive `=` ties, directly or along a chain, are one
+    // value, read by every read of each: `(?p :r/f ?a) (?p :r/f32 ?b)
+    // (?a = ?b)` reads `?a` as `float` and `float32`, as `(?p :r/f ?a)
+    // (?p :r/f32 ?a)` does, so arithmetic of it is refused alike.
+    let ties: Vec<(&String, &String)> = premises
+        .iter()
+        .filter_map(|premise| match formula_parts(premise)? {
+            (Syntax::Variable(a), "=", Syntax::Variable(b)) if a != b => Some((a, b)),
+            _ => None,
+        })
+        .collect();
+    loop {
+        let mut merged = false;
+        for (a, b) in &ties {
+            let mut kinds: Vec<Type> = reads.get(*a).cloned().unwrap_or_default();
+            for kind in reads.get(*b).cloned().unwrap_or_default() {
+                if !kinds.contains(&kind) {
+                    kinds.push(kind);
+                }
+            }
+            if kinds.is_empty() {
+                continue;
+            }
+            // In one order whatever order the reads came in, so the
+            // merge settles.
+            kinds.sort_by_key(|kind| kind.form().to_string());
+            for variable in [*a, *b] {
+                if reads.get(variable) != Some(&kinds) {
+                    reads.insert(variable.clone(), kinds.clone());
+                    merged = true;
+                }
+            }
+        }
+        if !merged {
+            break;
+        }
+    }
     // What arithmetic makes: read by the type the arithmetic is.
     let made: BTreeSet<&str> = formulas
         .iter()
