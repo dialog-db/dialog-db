@@ -1,0 +1,22 @@
+[package]
+name = "dialog-retrieval"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+dialog-capability.workspace = true
+dialog-common.workspace = true
+futures-util.workspace = true
+anyhow.workspace = true
+blake3.workspace = true
+dialog-effects.workspace = true
+dialog-search-tree.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+rand.workspace = true
+dialog-storage = { workspace = true, features = ["helpers"] }
+tokio = { workspace = true, features = ["macros", "rt"] }
