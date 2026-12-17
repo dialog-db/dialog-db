@@ -15,7 +15,7 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use dialog_query::notation::{LAID, NAMESPACE, STORED, is_laid_only};
@@ -101,13 +101,37 @@ fn sources(directory: &Path, found: &mut Vec<std::path::PathBuf>) -> Result<()> 
     Ok(())
 }
 
+/// The dialog-notation crate's directory, resolved at run time: at
+/// compile time `CARGO_MANIFEST_DIR` names the build sandbox, which no
+/// longer exists when an archived test runs (CI runs nextest archives
+/// with `--workspace-remap`). The runner sets a test's working
+/// directory to the (remapped) crate root, so look up from there for
+/// the crate's manifest; fall back to the compile-time path for a plain
+/// `cargo test` run from an unusual directory. As
+/// `dialog-common/tests/conventions.rs` finds the workspace.
+fn crate_dir() -> PathBuf {
+    let marker = Path::new("tests").join("laid_families.rs");
+    if let Ok(mut dir) = std::env::current_dir() {
+        loop {
+            if dir.join(&marker).is_file() {
+                return dir;
+            }
+            let nested = dir.join("dialog-notation");
+            if nested.join(&marker).is_file() {
+                return nested;
+            }
+            if !dir.pop() {
+                break;
+            }
+        }
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
 #[test]
 fn the_notation_names_its_relations_through_the_shared_constants_alone() -> Result<()> {
     let mut files = Vec::new();
-    sources(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut files,
-    )?;
+    sources(&crate_dir().join("src"), &mut files)?;
     assert!(files.len() > 10, "the scan finds the sources: {files:?}");
     let mut spelled = Vec::new();
     for file in &files {
