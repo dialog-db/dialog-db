@@ -216,3 +216,9 @@ to use conversion that it is". This is the number-typing rule; everything above 
 - `/` keeps its rule: any number type in, a float out.
 The model is Roc's (one type per operation, literals adapt, explicit conversion), with no runtime error where Roc
 crashes: no row, documented.
+
+## 2026-12-17: two numbers.rs rows follow the one-type rule
+
+The maintainer: "Approve both rows". In `numbers.rs`:
+- `it_refuses_a_send_of_a_number_of_another_kind_or_size`: a natural8 product sent into a natural8 field is now accepted. It is one type; this was re-review 6's F4.
+- `it_types_a_number_written_in_a_formula_by_where_it_flows`: a natural8 product concluded into a natural relation is now refused as `Unsupported`, being two types in M1. Lossless widening, which would accept it, is M1.2.
