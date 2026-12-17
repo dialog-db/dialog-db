@@ -1029,14 +1029,13 @@ impl AttributeQueryAll {
         // would be checked against the first row's value.
         // Pinned or not is the same of every row the scan reads, so the
         // placement decided once says it: only a pinned scan decides anew.
-        let own;
-        let cached = placement.get_or_insert_with(|| self.placement());
-        let placement: &Placement = match cached.pinned.is_some() {
-            true => {
-                own = self.placement();
-                &own
+        let placement: &Placement = match placement {
+            Some(cached) if cached.pinned.is_some() => {
+                *cached = self.placement();
+                cached
             }
-            false => cached,
+            Some(cached) => cached,
+            None => placement.insert(self.placement()),
         };
         // The layer the row lies in: the one the read named or bound, or
         // the one a row of another layer than the primary says it came
