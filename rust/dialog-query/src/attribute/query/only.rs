@@ -316,16 +316,48 @@ fn admitted(
     // own value in its kind ([`super::all::pinned_value`]), so what it
     // places is decided for this row alone: decided once, every later
     // row would be checked against the first row's value.
-    // Pinned or not is the same of every row the scan reads, so the
-    // placement decided once says it: only a pinned scan decides anew.
-    let placement: &Placement = match placement {
-        Some(cached) if cached.pinned.is_some() => {
-            *cached = selector.placement();
-            cached
-        }
-        Some(cached) => cached,
-        None => placement.insert(selector.placement()),
-    };
+    // Whether it is pinned is the row's own, not the scan's: probed
+    // once per row of the step before it, the scan pins a value a
+    // sized float reads apart from what is stored and not another, so
+    // only the unpinned placement is decided once and kept.
+    if selector.pins_value() {
+        return admitted_pinned(selector, base, winner, constraint, layer);
+    }
+    let placement = placement.get_or_insert_with(|| selector.placement());
+    admitted_placed(selector, placement, base, winner, constraint, layer)
+}
+
+/// [`admitted`] of a winner whose value is pinned, by the placement
+/// decided for it alone. Out of line, so that a scan of unpinned rows
+/// holds no second placement.
+#[inline(never)]
+fn admitted_pinned(
+    selector: &AttributeQueryAll,
+    base: &Match,
+    winner: FactView,
+    constraint: Option<&Value>,
+    layer: Option<&Entity>,
+) -> Result<Option<Match>, EvaluationError> {
+    admitted_placed(
+        selector,
+        &selector.placement(),
+        base,
+        winner,
+        constraint,
+        layer,
+    )
+}
+
+/// [`admitted`] by `placement`.
+#[inline(always)]
+fn admitted_placed(
+    selector: &AttributeQueryAll,
+    placement: &Placement,
+    base: &Match,
+    winner: FactView,
+    constraint: Option<&Value>,
+    layer: Option<&Entity>,
+) -> Result<Option<Match>, EvaluationError> {
     // A winner the scan's kinds admit as stored is bound in place (see
     // `AttributeQueryAll::place`); one checked against a constant value
     // is materialized to compare it.

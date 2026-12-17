@@ -1027,16 +1027,39 @@ impl AttributeQueryAll {
         // row's own value in its kind ([`pinned_value`]), so what it places
         // is decided for this row alone: decided once, every later row
         // would be checked against the first row's value.
-        // Pinned or not is the same of every row the scan reads, so the
-        // placement decided once says it: only a pinned scan decides anew.
-        let placement: &Placement = match placement {
-            Some(cached) if cached.pinned.is_some() => {
-                *cached = self.placement();
-                cached
-            }
-            Some(cached) => cached,
-            None => placement.insert(self.placement()),
-        };
+        // Whether it is pinned is the row's own, not the scan's: probed
+        // once per row of the step before it, the scan pins a value a
+        // sized float reads apart from what is stored and not another, so
+        // only the unpinned placement is decided once and kept.
+        if self.pins_value() {
+            return self.extend_pinned(base, fact, layer);
+        }
+        let placement = placement.get_or_insert_with(|| self.placement());
+        self.extend_placed(placement, base, fact, layer)
+    }
+
+    /// [`Self::extend`] of a row whose value is pinned, by the placement
+    /// decided for it alone. Out of line, so that a scan of unpinned rows
+    /// holds no second placement.
+    #[inline(never)]
+    fn extend_pinned(
+        &self,
+        base: &Match,
+        fact: FactView,
+        layer: Option<&Entity>,
+    ) -> Result<Option<Match>, EvaluationError> {
+        self.extend_placed(&self.placement(), base, fact, layer)
+    }
+
+    /// [`Self::extend`] by `placement`.
+    #[inline(always)]
+    fn extend_placed(
+        &self,
+        placement: &Placement,
+        base: &Match,
+        fact: FactView,
+        layer: Option<&Entity>,
+    ) -> Result<Option<Match>, EvaluationError> {
         // The layer the row lies in: the one the read named or bound, or
         // the one a row of another layer than the primary says it came
         // from. The standing carries it, so what is deduced from the row
