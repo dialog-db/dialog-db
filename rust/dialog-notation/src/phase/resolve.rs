@@ -1805,7 +1805,8 @@ pub(crate) fn tied_across_number_types(
 /// sized number, `float32` among them, reads every number, so it narrows
 /// nothing, while a natural and an integer read beside it still contradict.
 /// Two number types are compared only through one in milestone 1, as
-/// arithmetic is ([`super::view::arithmetic_mixed`]).
+/// arithmetic is ([`super::view::arithmetic_mixed`]); milestone 1.1 meets
+/// them by exact value (#1078).
 pub(crate) fn read_as_disjoint_types(
     premises: &[Syntax],
     relations: &Relations,
@@ -2020,10 +2021,10 @@ fn disjoint_refused(
         // two holds what both do, matched by its exact value as a read of
         // `any` is: a natural and an integer meet at the naturals, a float
         // and a whole number at the whole floats. Dialog-DB does not infer
-        // that meet yet (the maintainer, 2026-12-18).
+        // that meet yet (the maintainer, 2026-12-18; #1078, milestone 1.1).
         return Error::Unsupported(format!(
             "{read}: two number types are not compared with one another yet. Matching them \
-             by their exact value is planned for milestone 1: a natural and an integer meet \
+             by their exact value is planned for milestone 1.1 (#1078): a natural and an integer meet \
              at the naturals, and a float matches a natural or an integer where it is a \
              whole number equal to it. Until then, read the value as one number type, or \
              through one that holds them both (a sized type, float32 or any)"
