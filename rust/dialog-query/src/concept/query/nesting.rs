@@ -809,8 +809,14 @@ mod tests {
     use dialog_corpus::identity::SYMBOL;
     use futures_util::StreamExt;
     use futures_util::future::try_join_all;
-    use futures_util::stream::{self, BoxStream};
+    use futures_util::stream;
+    #[cfg(not(target_arch = "wasm32"))]
+    use futures_util::stream::BoxStream;
+    /// A boxed stream of the tests, `Send` only where `Send` exists.
+    #[cfg(target_arch = "wasm32")]
+    type BoxStream<'a, T> = futures_util::stream::LocalBoxStream<'a, T>;
     use futures_util::task::{ArcWake, waker};
+    use std::cell::RefCell;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1174,20 +1180,33 @@ mod tests {
         Box::pin(stream::iter((0..count).map(|_| Ok(Match::new()))))
     }
 
-    /// A read held where its reader's waker can reach it.
-    type Held = Arc<Mutex<Option<BoxStream<'static, Item>>>>;
+    std::thread_local! {
+        /// The read a [`Dropping`] waker drops when woken. It is kept on
+        /// the thread that polls it rather than in the waker: a waker is
+        /// `Send + Sync`, and on wasm a read is neither.
+        static HELD: RefCell<Option<BoxStream<'static, Item>>> = const { RefCell::new(None) };
+    }
 
-    /// A reader's waker that drops the read it holds when woken, as a
-    /// reader cancelling a read from its wake does, and counts its wakes.
+    /// `rows`, held where a [`Dropping`] waker reaches it.
+    fn hold(rows: BoxStream<'static, Item>) {
+        HELD.with(|held| *held.borrow_mut() = Some(rows));
+    }
+
+    /// Whether the read [`hold`] keeps is still held.
+    fn is_held() -> bool {
+        HELD.with(|held| held.borrow().is_some())
+    }
+
+    /// A reader's waker that drops the read [`hold`] keeps when woken, as
+    /// a reader cancelling a read from its wake does, and counts its wakes.
     struct Dropping {
-        held: Held,
         wakes: AtomicUsize,
     }
 
     impl ArcWake for Dropping {
         fn wake_by_ref(arc: &Arc<Self>) {
             arc.wakes.fetch_add(1, Ordering::SeqCst);
-            let dropped = arc.held.lock().expect("the read").take();
+            let dropped = HELD.with(|held| held.borrow_mut().take());
             drop(dropped);
         }
     }
@@ -1200,9 +1219,8 @@ mod tests {
     /// holding a pointer to the second would reach into a read dropped.
     #[dialog_common::test]
     fn it_lets_go_of_a_read_whose_waker_drops_the_read_beside_it() {
-        let second: Held = Arc::new(Mutex::new(Some(path(concepts(30), one()))));
+        hold(path(concepts(30), one()));
         let dropping = Arc::new(Dropping {
-            held: second.clone(),
             wakes: AtomicUsize::new(0),
         });
         let beside = Arc::new(Count(AtomicUsize::new(0)));
@@ -1211,7 +1229,6 @@ mod tests {
             (0..30).map(|at| concept(100_000 + at)).collect(),
             one(),
         ));
-        let held = second.clone();
         let mut polled_both = false;
         let reader: BoxStream<'static, Item> = Box::pin(stream::poll_fn(move |_| {
             let Some(rows) = first.as_mut() else {
@@ -1223,11 +1240,13 @@ mod tests {
             if !polled_both {
                 polled_both = true;
                 assert!(polled.is_pending(), "the first read waits for the driver");
-                let mut second = held.lock().expect("the read");
-                let second = second.as_mut().expect("the second read");
-                let polled = second
-                    .as_mut()
-                    .poll_next(&mut Context::from_waker(&second_waker));
+                let polled = HELD.with(|held| {
+                    let mut second = held.borrow_mut();
+                    let second = second.as_mut().expect("the second read");
+                    second
+                        .as_mut()
+                        .poll_next(&mut Context::from_waker(&second_waker))
+                });
                 assert!(polled.is_pending(), "the second read waits for the driver");
                 // A row at once: the driver's poll ends with both waiting.
                 return Poll::Ready(Some(Ok(Match::new())));
@@ -1249,10 +1268,7 @@ mod tests {
             1,
             "the first read's reader is woken"
         );
-        assert!(
-            second.lock().expect("the read").is_none(),
-            "and its waker dropped the second read"
-        );
+        assert!(!is_held(), "and its waker dropped the second read");
         assert_eq!(
             beside.0.load(Ordering::SeqCst),
             1,
@@ -1282,21 +1298,18 @@ mod tests {
     /// write into a read dropped, and never release it.
     #[dialog_common::test]
     fn it_advances_a_read_whose_waker_drops_it() {
-        let held: Held = Arc::new(Mutex::new(Some(path(concepts(30), one()))));
+        hold(path(concepts(30), one()));
         let dropping = Arc::new(Dropping {
-            held: held.clone(),
             wakes: AtomicUsize::new(0),
         });
         let reader_waker = waker(dropping.clone());
-        let read = held.clone();
         let reader: BoxStream<'static, Item> = Box::pin(stream::poll_fn(move |_| {
-            let mut read = read.lock().expect("the read");
-            match read.as_mut() {
+            HELD.with(|held| match held.borrow_mut().as_mut() {
                 Some(rows) => rows
                     .as_mut()
                     .poll_next(&mut Context::from_waker(&reader_waker)),
                 None => Poll::Ready(None),
-            }
+            })
         }));
         let mut top = path((0..3).map(|at| concept(300_000 + at)).collect(), reader);
         let count = Arc::new(Count(AtomicUsize::new(0)));
@@ -1309,7 +1322,7 @@ mod tests {
         let polled = top.as_mut().poll_next(&mut cx);
         assert!(matches!(polled, Poll::Ready(None)), "{polled:?}");
         assert_eq!(dropping.wakes.load(Ordering::SeqCst), 1);
-        assert!(held.lock().expect("the read").is_none());
+        assert!(!is_held());
         // This test's handle and the waker the reader polls with.
         assert_eq!(
             Arc::strong_count(&dropping),
