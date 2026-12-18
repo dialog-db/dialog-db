@@ -61,13 +61,43 @@ access.
   `read_as_disjoint_types` in `phase/resolve.rs`, called from rules and
   selects. It gives `Error::Unsupported` (G6's variant) for two number
   types and `Error::Refused` otherwise, by a table checked pair by pair
-  against the engine. Sized numbers, float32/64, `any` and optional reads
-  are never refused.
+  against the engine. `any` and optional reads take nothing away. A sized
+  number or float32/64 reads every number, so it narrows nothing, but a
+  natural and an integer read beside it are still refused.
 - Tests: `rust/dialog-notation/tests/joined_reads.rs`, 5 tests. All 5 fail
   without the fix and pass with it. The pair test runs all 91 type pairs in
   both spellings against the engine.
 - Perf: `dialog-perf` doesn't link `dialog-notation` (`cargo tree -i`), so
   the four rows can't move.
-- Still to do: clippy, the full suite, the push, the draft PR into
-  `wip/m1-legacy-fixes-3`, and an independent review. The reviewer's ignored
-  probe expects {n:1} for (a); the maintainer's decision (refuse) governs.
+- Commits on `wip/m1-1074`: 8f29c6b5 (the fix), 2883befb (merges #1073's
+  head e28a8a3d, never rebased), ba751752 (the review fixes).
+- First independent review: NOT READY. ba751752 fixes each finding:
+  - A fact of several relations, `(?p :a/n ?x :t/num ?y)`, and the
+    prefix `(== ?x is: ?y)` skipped the check. Now each premise is
+    split into its reads first, and ties come from either form of `=`.
+  - With three reads, the refusal named the first read instead of the
+    one the third contradicts (n8/n/i, f32/n/f). The check now keeps
+    each variable's reads in a union-find over the `=` ties and names
+    the earlier read the new one contradicts.
+  - The (b) test now also checks two subjects whose records share the
+    joined `:k` and differ in `:w`.
+  - CHANGELOG: a named rest `{:v ?v ... ?r}` answered before, and a
+    `keyword` read still gets the engine's refusal.
+- The merge 2883befb had kept two copies of the tests in `h2_review.rs`
+  (the build failed with E0428). ba751752 makes it #1073's file again,
+  with only `it_answers_what_was_wrong_before_h2` rewritten and no longer
+  ignored: its concept row answers {x:2,x:4}, and its two natural `=`
+  integer rows expect the refusal at the check, as the maintainer ruled.
+- Verified on ba751752: fmt, clippy (`--all --all-targets
+  --all-features -D warnings`), `joined_reads` 6/6 and `h2_review` 4/4.
+  The two new message tests fail with the old check. Full workspace
+  suite and addendum review: see below once recorded.
+- Commit identity: from ba751752 on, the environment commits as
+  R. Daneel Olivaw, OpenPGP-signed, and a `commit-msg` hook drops the
+  Claude attribution lines. Its setup script had not run on this
+  machine, which had restarted, not been replaced, so it was run by hand.
+  The earlier commits are by "Claude", SSH-signed.
+- Still to do: the push and the draft PR into `wip/m1-legacy-fixes-3`.
+  The session still has no GitHub write access: the git proxy answers
+  403 "not in this session's authorized repository set", and `GH_TOKEN`
+  is invalid.
