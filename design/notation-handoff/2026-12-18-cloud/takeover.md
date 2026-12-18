@@ -164,3 +164,10 @@ rule as the milestone-1 target:
 - The engine change is separate: natural/integer comparison and
   arithmetic, plus the `option` typing fix. It is being scoped before
   anyone starts on it.
+
+Later the same day the rule was refined: floats meet whole numbers too.
+A number type is the set of numbers it holds, and reads match by exact
+value. See `natural-integer-scope.md`, "Decided". The float32-refusal
+branch `wip/m1-1074-float32` was dropped, and #1076's refusal now says
+every number pair is to meet by exact value in milestone 1.
+

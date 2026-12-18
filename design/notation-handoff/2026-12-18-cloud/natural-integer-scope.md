@@ -1,6 +1,6 @@
 # Scope: natural/integer comparison, and typing a fact-level `option` read
 
-Status: scoping only, nothing implemented. Written 2026-12-18 for the
+Status: rule decided (below); engine change not started. Written 2026-12-18 for the
 maintainer's milestone-1 number rule (`takeover.md`, "The maintainer's
 number rule for milestone 1"). Paths are relative to `rust/`, at
 `wip/m1-1074` (844e5882). "Unverified" marks what was inferred from the
@@ -14,6 +14,69 @@ These claims were checked by reading the code a second time:
 - The notation compiles a fact-level `option` variable untyped
   (`dialog-notation/src/compile.rs:3353` and `:2975`), so the engine widens
   it (`dialog-query/src/optional.rs:124`).
+
+## Decided: number types are sets of numbers (the maintainer, 2026-12-18)
+
+A number type is the set of numbers it holds. A value read as two types
+holds what both hold, and reads match by exact value, as an untyped join
+(a read of `any`) already does. Two types that share no value, such as
+text and natural, stay refused at the check: the premises would match
+nothing.
+
+| Read as | Meet | A row matches where… |
+|---|---|---|
+| natural and integer | natural | the integer is ≥ 0 and equal to it |
+| float and integer | integer (the whole floats) | the float is a whole number equal to it |
+| float and natural | natural (the whole floats ≥ 0) | the float is a whole number ≥ 0 equal to it |
+| all three | natural | all of the above |
+
+Adding a type to a read only ever removes rows. It never changes which
+values count as equal.
+
+Why the set model:
+- Prior art splits on floats. The structural camp treats `3.0` as a
+  different value from `3`: Prolog `=`, Clojure `=`, Erlang/Elixir `===`
+  and pattern matching, Scheme `eqv?`, Soufflé (disjoint `number`/`float`,
+  converted by `itof`/`ftoi`). There float ∩ integer is empty.
+- The value camp compares numbers exactly across types: Python `==` (exact,
+  even above 2^53), Scheme `=`. There float ∩ integer is the whole floats.
+- SQL's promotion (`int = float8` converts the integer to a float, lossy
+  above 2^53) is the thing both camps avoid.
+- Dialog's equality is already by value: one number band in storage,
+  `same_number`, and `any`. So the value camp is the consistent choice.
+  Refusing float ∩ integer would make adding a type turn a working untyped
+  join into an error.
+- Set-theoretic types (CDuce, Elixir), refinement types (natural =
+  `{v: Int | v >= 0}`) and propagators (merge is intersection, empty is a
+  contradiction) are the same model.
+
+Known costs and edges:
+- A computed float (`110.00000000000001`) joins no integer, silently. That
+  is inherent to float equality, float against float included, and not
+  specific to mixing types.
+- float32 against float64: `0.1` as float32 and `0.1` as float64 are
+  different numbers and do not match. That's correct, if surprising.
+- `?v` read as float and integer is an integer, a subtype of both, so it
+  can be concluded into either kind of field. Reading a float fact through
+  it keeps `3.0` and drops `3.5`; it never truncates.
+- Exactness above 2^53: `Value::cmp_number`
+  (dialog-corpus/src/model/value.rs:255) compares a float above 2^53 as the
+  decimal it prints, not its exact binary value. It must become exact, or
+  the rule leaks SQL's flaw.
+- Arithmetic is a separate rule. A join selects existing values; arithmetic
+  makes new ones. Natural and integer mix in arithmetic (exact). Float with
+  a whole number stays refused unless converted, since the result can round.
+
+Until the engine infers these meets, #1076's check refuses every number
+pair as `Error::Unsupported`, saying matching by exact value is planned for
+milestone 1.
+
+This changes the plan below. Step 2 meets float with integer at integer,
+and float with natural at natural, as well as natural with integer at
+natural. The notation's refusal is lifted for all three. The sized-float
+question in (c) is answered: float32 and float64 are floats, and meet whole
+numbers the same way. The question of refusing floats in the engine is
+moot.
 
 ## (a) How it works today
 
