@@ -17,6 +17,7 @@ use crate::attribute::query::all::AttributeQueryAll;
 use crate::attribute::query::only::AttributeQueryOnly;
 use crate::attribute::{AttributeStatement, Relation};
 use crate::concept::descriptor::ConceptStatement;
+use crate::constraint::AtLeast;
 use crate::corpus::{CorpusRelation, Type};
 use crate::query::Application as _;
 use crate::query::Output as _;
@@ -2086,5 +2087,58 @@ async fn a_concept_join_narrows_an_untyped_scan_under_float32_in_every_order() -
             .collect();
         assert_eq!(found, expected_nat, "{label}");
     }
+
+    // A non-whole peer value stored under a declared `integer:` field is
+    // already floored by the `integer:` scan (`0.5 -> 0`, `-0.5 -> -1`).
+    // Reading it through a `natural:` caller variable keeps `0` and rejects
+    // `-1` in both premise orders without needing an exact-rounding check.
+    let int_rel = the!("join.a/i");
+    branch
+        .transaction()
+        .assert(AttributeStatement {
+            the: int_rel.clone(),
+            of: "i:1".parse()?,
+            is: Value::Float(0.5),
+            cardinality: Some(Cardinality::One),
+        })
+        .assert(AttributeStatement {
+            the: int_rel.clone(),
+            of: "i:2".parse()?,
+            is: Value::Float(-0.5),
+            cardinality: Some(Cardinality::One),
+        })
+        .assert(AttributeStatement {
+            the: int_rel.clone(),
+            of: "i:3".parse()?,
+            is: Value::SignedInt(3),
+            cardinality: Some(Cardinality::One),
+        })
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+    let c_int = field_concept("join.a/i", Some("integer:"), Some("one"));
+    let p_int = concept_premise(&c_int, Term::var("p"), "v");
+    let ge_zero = Premise::Assert(Proposition::Constraint(Constraint::AtLeast(AtLeast::new(
+        Term::<Any>::var("v"),
+        Term::Constant(Value::UnsignedInt(0)),
+    ))));
+    // `i:1 = 0.5` (integer lens reads `0.5` as `0`, >= 0) and `i:3 = 3`;
+    // `i:2 = -0.5` (integer lens reads `-0.5` as `-1`, rejected by `>= 0`).
+    let expected_int: BTreeSet<String> = ["i:1", "i:3"].into_iter().map(String::from).collect();
+    let plan = Planner::from(vec![p_int, ge_zero]).plan(&Environment::new())?;
+    let rows: Vec<Match> = plan
+        .evaluate(Match::new().seed(), &source)
+        .try_collect()
+        .await?;
+    let found: BTreeSet<String> = rows
+        .iter()
+        .filter_map(|row| match row.value_of("p") {
+            Some(Value::Entity(entity)) => Some(entity.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(found, expected_int, "integer field with >= 0 bound");
     Ok(())
 }
