@@ -90,8 +90,25 @@ access.
   integer rows expect the refusal at the check, as the maintainer ruled.
 - Verified on ba751752: fmt, clippy (`--all --all-targets
   --all-features -D warnings`), `joined_reads` 6/6 and `h2_review` 4/4.
-  The two new message tests fail with the old check. Full workspace
-  suite and addendum review: see below once recorded.
+  The two new message tests fail with the old check.
+- Addendum review of ba751752: NOT READY. c8703409 fixes it:
+  - A record's member that may be missing counts as its type.
+    The engine counts it, so it was refused only as `c0`/bits.
+  - A typed wrapper `(natural ?x)`, a keyword or enum (as entity) and
+    a fact's subject (entity, only when the relation is a label, since
+    `(?x = ?y)` parses as a fact) are now reads.
+  - A fact whose whole value may be missing, `(?p :a/i (option ?y))`, is
+    still skipped: the engine doesn't type it, and it answers by value.
+    It's open whether the ruling (no natural/integer comparison in M1)
+    should refuse it too: the maintainer's call.
+  - `legacy4_review_probes`, `(deduce (?p :dst/n ?x) (?p :a/any ?x)
+    (?p :a/n ?x) (?p :a/i ?x))`: was `Mistyped` (bound integer), now
+    refused first as `Unsupported` for its reads. The probe row and the
+    CHANGELOG say so.
+- Full workspace suite on the c8703409 sources: green apart from that probe
+  row, since fixed (`CARGO_PROFILE_DEV_DEBUG=0`: with debuginfo the
+  workspace's test build is over 60G and fills this machine's disk).
+  Clippy and fmt are clean. A re-review of c8703409 is running.
 - Commit identity: from ba751752 on, the environment commits as
   R. Daneel Olivaw, OpenPGP-signed, and a `commit-msg` hook drops the
   Claude attribution lines. Its setup script had not run on this
