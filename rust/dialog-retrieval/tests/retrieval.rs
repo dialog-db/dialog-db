@@ -38,7 +38,10 @@ fn corpus(seed: u64, n: Id) -> Batch {
         .collect()
 }
 
-#[tokio::test]
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+#[dialog_common::test]
 async fn independent_peers_converge_after_reordered_batches_edits_and_deletes() -> Result<()> {
     for seed in 0..16 {
         let a = Volatile::new();
@@ -84,7 +87,7 @@ async fn independent_peers_converge_after_reordered_batches_edits_and_deletes() 
     Ok(())
 }
 
-#[tokio::test]
+#[dialog_common::test]
 async fn disjoint_branches_commute_and_replay_is_idempotent() -> Result<()> {
     let env = Volatile::new();
     let base = Index::new(subject())
@@ -106,7 +109,7 @@ async fn disjoint_branches_commute_and_replay_is_idempotent() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[dialog_common::test]
 async fn phrase_positions_retractions_and_profile_guards() -> Result<()> {
     let env = Volatile::new();
     let docs = Batch::from([
@@ -136,7 +139,7 @@ async fn phrase_positions_retractions_and_profile_guards() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[dialog_common::test]
 async fn beam_recall_against_independent_exact_scan() -> Result<()> {
     let env = Volatile::new();
     let index = Index::new(subject())
@@ -177,7 +180,7 @@ async fn beam_recall_against_independent_exact_scan() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[dialog_common::test]
 async fn each_incremental_root_matches_a_fresh_build() -> Result<()> {
     let local = Volatile::new();
     let remote = Volatile::new();
@@ -217,7 +220,7 @@ async fn each_incremental_root_matches_a_fresh_build() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[dialog_common::test]
 async fn reranking_recovers_quantization_ties_and_handles_extremes() -> Result<()> {
     let env = Volatile::new();
     let docs = Batch::from([
@@ -239,7 +242,7 @@ async fn reranking_recovers_quantization_ties_and_handles_extremes() -> Result<(
     Ok(())
 }
 
-#[tokio::test]
+#[dialog_common::test]
 async fn lexical_only_peers_reopen_and_converge_after_editing() -> Result<()> {
     let a = Volatile::new();
     let b = Volatile::new();
@@ -279,7 +282,7 @@ async fn lexical_only_peers_reopen_and_converge_after_editing() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[dialog_common::test]
 async fn page_similarity_rewards_topic_overlap_and_skips_one_word_hits() -> Result<()> {
     let db = Volatile::new();
     let docs = BTreeMap::from([

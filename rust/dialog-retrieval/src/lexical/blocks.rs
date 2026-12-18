@@ -214,7 +214,10 @@ mod tests {
     use dialog_capability::{Subject, did};
     use dialog_storage::provider::Volatile;
 
-    #[test]
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    #[dialog_common::test]
     fn varints_and_malformed_blocks() {
         for n in [0, 127, 128, 16383, 16384, u32::MAX.into(), u64::MAX] {
             let mut bytes = Vec::new();
@@ -251,7 +254,7 @@ mod tests {
         Index::new(Subject::from(did!("key:zBlocks")))
     }
 
-    #[tokio::test]
+    #[dialog_common::test]
     async fn concurrent_edits_inside_one_block_and_anchor_deletion() -> Result<()> {
         let term = terms("common").next().unwrap();
         let anchors: Vec<_> = (1..10000)
@@ -312,7 +315,7 @@ mod tests {
         Ok(())
     }
 
-    #[test]
+    #[dialog_common::test]
     fn posting_footprint() {
         let term = terms("common").next().unwrap();
         for scattered in [false, true] {

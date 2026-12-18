@@ -9,7 +9,10 @@ use dialog_retrieval::replica::{Projection, Replica};
 use dialog_search_tree::helpers::{Blocks, JournaledBlocks, test_subject};
 use std::collections::HashSet;
 
-#[tokio::test]
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+#[dialog_common::test]
 async fn cold_replica_can_answer_from_only_the_blocks_it_touched() -> Result<()> {
     let remote = JournaledBlocks::new();
     let mut tree = Corpus::empty_in(test_subject());
