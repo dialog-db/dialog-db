@@ -298,3 +298,15 @@ CI). #1062's body has the section; the label was already on. Next: green
 CI on 950d9aea, then squash #1062 into `feat/layered-todo-m1`. Then
 retarget #1076, merge the base in, wait for green CI, squash. #1063 still
 waits on its own perf decision.
+
+17:00Z: #1062 landed. #1076 and #1063 are on the new base.
+- **#1062** squash-merged into `feat/layered-todo-m1` as a900bc01, with every check green on 950d9aea. The squash's tree equals 950d9aea's.
+  - Merging the squash into a branch that holds legacy's history conflicts everywhere. Merge 950d9aea first, then the squash with `-s ours`. Check that `git diff <squash> HEAD` equals `git diff 950d9aea HEAD`.
+- **#1076** (`wip/m1-1074`) is now 399035c0, merged that way. It is retargeted to `feat/layered-todo-m1` and marked ready. Next: green CI, then squash.
+- **#1063** (`wip/m1-safe-nesting`) is now 70dede86.
+  - 365dd78e merges 950d9aea. #1073's narrowing travels in `Reading` beside the descent.
+  - 4fb47528 fixes the bounded review's findings (CHANGELOG, nesting `hold()`). That review covered everything since 2441f0b3 and read READY.
+  - 70dede86 re-records ten rows from CI's sweep at 365dd78e. The maintainer chose "Accept keyed read cost". The rows are in the PR body, and the label is on.
+  - Local and CI sweeps differ by about 0.04%, so record from CI's `perf-current` artifact.
+  - A full review of #1063's own diff (950d9aea..70dede86) is running. The 12-16 fixes A-M1/A-M2/pa1/pa2/pa7 have no record, so this review is how they are rediscovered.
+  - After #1076 lands: merge its squash in, get green CI, then squash.
