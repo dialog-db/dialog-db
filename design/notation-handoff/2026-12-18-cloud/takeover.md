@@ -108,7 +108,21 @@ access.
 - Full workspace suite on the c8703409 sources: green apart from that probe
   row, since fixed (`CARGO_PROFILE_DEV_DEBUG=0`: with debuginfo the
   workspace's test build is over 60G and fills this machine's disk).
-  Clippy and fmt are clean. A re-review of c8703409 is running.
+  Clippy and fmt are clean.
+- Re-review of c8703409: READY. No must-fix or should-fix findings. It
+  found no over-refusal from reading a subject as an entity: entity
+  relations joined to subjects, keyword, enum and `any` subjects, `=`,
+  `!=` and `unless` on subjects, formulas, concepts, deduce. It agrees
+  with the legacy4 probe change. Two nits were left: a long doc line in
+  `typed_reads`, and the "another premise" wording inside a rule.
+- An older bug the reviewer found, not from #1074, worth its own issue:
+  `(select (?p :a/n ?k) (?p :a/t (option ?t)))` passes the check, then
+  fails at select with "the row of a/n says no value of it". It fails
+  the same way with a struct first. The one-fact form
+  `(?p :a/rec {:k ?k} :a/t (option ?t))` answers.
+- Next, once GitHub write access exists: push `wip/m1-1074` (c8703409)
+  and this branch, then open #1074's draft PR into
+  `wip/m1-legacy-fixes-3` and wait for CI green.
 - Commit identity: from ba751752 on, the environment commits as
   R. Daneel Olivaw, OpenPGP-signed, and a `commit-msg` hook drops the
   Claude attribution lines. Its setup script had not run on this
