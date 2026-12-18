@@ -268,3 +268,7 @@ The maintainer: "So we don't really have any type we have type hole I think is a
 A v0.5.x patch that sets aside values it cannot read, instead of failing, is wanted later: dialog-db/dialog-db#1072 ("if we can release 5.1 or something that can ignore things it can't read from 0.6 that would be better, but we can do it later").
 
 2026-12-17, later: the maintainer moved #1071 to milestone 1.1: "Actually if we can do it as M1.1 and finish the what's left here that would be best". Milestone 1 keeps the 2026-12-16 narrowing (safe: refused at the check) and the engine join fix on #1062.
+
+## 2026-12-18: #1074 is fixed before milestone 1 closes
+
+Two rules that pass the check and then fail at select (natural `=` integer; a concept read first whose rule reads an undeclared relation). Both are on feat/layered-todo-m1 already at 6be6d9e65, so legacy did not introduce them. The maintainer: "Fix before M1".
