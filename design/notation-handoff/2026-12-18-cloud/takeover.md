@@ -310,3 +310,11 @@ waits on its own perf decision.
   - Local and CI sweeps differ by about 0.04%, so record from CI's `perf-current` artifact.
   - A full review of #1063's own diff (950d9aea..70dede86) is running. The 12-16 fixes A-M1/A-M2/pa1/pa2/pa7 have no record, so this review is how they are rediscovered.
   - After #1076 lands: merge its squash in, get green CI, then squash.
+
+17:35Z: #1063's full review at 70dede86 read NOT READY (PR comment 7847485895).
+- Must-fix M1 and M2: the keyed-read cycle analysis treats a keyed collection as one node, the domain's half. Two rules on different text keys, or a collection sharing its domain with named relations, are then taken for a negation cycle. A rule is set aside, and in M2 which one depends on read order.
+- Both are regressions: legacy answers both programs (checked on 399035c0).
+- The reviewer's probes are in the session scratchpad as `review_probes.rs`.
+- A worker is fixing it in /home/user/m1-keyed: entry-granular analysis, runtime cycle net and rule selection, a symmetric walk, and cycle naming. It commits locally and does not push.
+- After it reports: an independent re-review, then push, CI, and re-recording only if the cost moves again (the maintainer approved keyed read's cost, not more).
+- #1076 is waiting for CI at 399035c0, then it squashes.
