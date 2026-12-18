@@ -71,17 +71,17 @@ async fn a_rule_reads_every_entry_another_rule_concludes() -> Result<()> {
         )
         .await?,
         [
-            r#"(concept.list list:todos keyed: {:key "a" :member todo:a})"#,
-            r#"(concept.list list:todos keyed: {:key "b" :member todo:b})"#,
-            r#"(concept.list list:todos keyed: {:key "c" :member todo:c})"#,
+            r#"(list:todos :list/keyed* {:key "a" :member todo:a})"#,
+            r#"(list:todos :list/keyed* {:key "b" :member todo:b})"#,
+            r#"(list:todos :list/keyed* {:key "c" :member todo:c})"#,
         ]
     );
     assert_eq!(
         answers(&mut notebook, "(select (?r :todo/listed* ?k))").await?,
         [
-            r#"(xyz.todo todo:a listed: "a")"#,
-            r#"(xyz.todo todo:b listed: "b")"#,
-            r#"(xyz.todo todo:c listed: "c")"#,
+            r#"(todo:a :todo/listed* "a")"#,
+            r#"(todo:b :todo/listed* "b")"#,
+            r#"(todo:c :todo/listed* "c")"#,
         ]
     );
     Ok(())
@@ -94,7 +94,7 @@ async fn a_rule_reads_the_entry_another_rule_concludes_at_a_key() -> Result<()> 
     let mut notebook = listed().await?;
     assert_eq!(
         answers(&mut notebook, "(select (?l :list/second* {:member ?r}))").await?,
-        [r#"(concept.list list:todos second: {:member todo:b})"#]
+        [r#"(list:todos :list/second* {:member todo:b})"#]
     );
     Ok(())
 }
@@ -107,8 +107,8 @@ async fn a_rule_reads_a_range_of_the_keys_another_rule_concludes() -> Result<()>
     assert_eq!(
         answers(&mut notebook, "(select (?l :list/span* {:key ?k}))").await?,
         [
-            r#"(concept.list list:todos span: {:key "a"})"#,
-            r#"(concept.list list:todos span: {:key "b"})"#,
+            r#"(list:todos :list/span* {:key "a"})"#,
+            r#"(list:todos :list/span* {:key "b"})"#,
         ]
     );
     Ok(())
@@ -139,8 +139,8 @@ async fn a_rule_reads_an_unstarred_entry_another_rule_concludes() -> Result<()> 
         )
         .await?,
         [
-            r#"(concept.list list:todos led: {:key "a" :member todo:a})"#,
-            r#"(concept.list list:todos led: {:key "b" :member todo:b})"#,
+            r#"(list:todos :list/led* {:key "a" :member todo:a})"#,
+            r#"(list:todos :list/led* {:key "b" :member todo:b})"#,
         ]
     );
     Ok(())
@@ -172,9 +172,9 @@ async fn a_recursion_through_a_keyed_read_reaches_its_fixpoint() -> Result<()> {
         )
         .await?,
         [
-            r#"(concept.list list:last keyed: {:key "a" :member todo:a})"#,
-            r#"(concept.list list:last keyed: {:key "b" :member todo:b})"#,
-            r#"(concept.list list:last keyed: {:key "c" :member todo:c})"#,
+            r#"(list:last :list/keyed* {:key "a" :member todo:a})"#,
+            r#"(list:last :list/keyed* {:key "b" :member todo:b})"#,
+            r#"(list:last :list/keyed* {:key "c" :member todo:c})"#,
         ]
     );
     Ok(())
@@ -203,7 +203,7 @@ async fn a_recursion_through_a_read_at_a_key_reaches_its_fixpoint() -> Result<()
             "(select (list:last :list/keyed* {:key ?k :member ?r}))"
         )
         .await?,
-        [r#"(concept.list list:last keyed: {:key "b" :member todo:b})"#]
+        [r#"(list:last :list/keyed* {:key "b" :member todo:b})"#]
     );
     Ok(())
 }
@@ -220,10 +220,9 @@ async fn a_view_of_a_keyed_read_keeps_the_entries_a_rule_concludes() -> Result<(
             r#"(claim (:list/shown {:html any}) :xyz.list/shown)
                (claim (:list/name text) :xyz.list/name)
                (assert (list:todos :list/name "to-dos"))
-               (view (?l :list/shown {:html ?p})
+               (view/html (?l :list/shown [:ol ... #{[:li ?k]}])
                  (?l :list/name _)
-                 (?l :list/span* {:key ?k})
-                 (?p = [:ol ... #{[:li ?k]}]))"#,
+                 (?l :list/span* {:key ?k}))"#,
         )
         .await?;
     anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -276,6 +275,7 @@ async fn rule_deriving(notebook: &mut Notebook, on: &str) -> Result<String> {
     let [row] = <[String; 1]>::try_from(rows)
         .map_err(|rows| anyhow::anyhow!("one rule derives {on}: {rows:?}"))?;
     row.split_whitespace()
+        .map(|word| word.trim_start_matches('('))
         .find(|word| word.starts_with("rule:"))
         .map(str::to_string)
         .ok_or_else(|| anyhow::anyhow!("a rule entity in {row}"))
@@ -298,10 +298,9 @@ async fn a_view_of_a_keyed_read_follows_the_concluding_rule_coming_and_going() -
                (assert (list:todos :list/name "to-dos"))
                (assert (list:todos :list/item* {"a" todo:a}))
                (assert (todo:b :todo/title "b"))
-               (view (?l :list/shown {:html ?p})
+               (view/html (?l :list/shown [:ol ... #{[:li ?k]}])
                  (?l :list/name _)
-                 (?l :list/keyed* {:key ?k})
-                 (?p = [:ol ... #{[:li ?k]}]))"#,
+                 (?l :list/keyed* {:key ?k}))"#,
         )
         .await?;
     anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");

@@ -85,10 +85,7 @@ async fn a_concept_every_link_of_a_deep_chain_reads_answers() -> Result<()> {
                     &format!("(select (?x :chain/c{}* {{:v ?v}}))", depth - 1),
                 )
                 .await?,
-                [format!(
-                    r#"(concept.chain node:a c{}: {{:v "one"}})"#,
-                    depth - 1
-                )],
+                [format!(r#"(node:a :chain/c{}* {{:v "one"}})"#, depth - 1)],
                 "a chain {depth} deep, the shared concept read first: {shared_first}"
             );
         }
@@ -116,7 +113,7 @@ async fn a_wide_self_join_under_a_deep_chain_answers() -> Result<()> {
                 "(select (?x :chain/wide* {:v ?v}))"
             )
             .await?,
-            [r#"(xyz.chain node:a wide: {:v "one"})"#],
+            [r#"(node:a :chain/wide* {:v "one"})"#],
             "{width} reads of one concept beneath a chain {depth} deep"
         );
     }
@@ -144,10 +141,7 @@ async fn a_chain_reading_each_link_twice_answers() -> Result<()> {
             &format!("(select (?x :chain/c{}* {{:v ?v}}))", depth - 1),
         )
         .await?,
-        [format!(
-            r#"(concept.chain node:a c{}: {{:v "one"}})"#,
-            depth - 1
-        )]
+        [format!(r#"(node:a :chain/c{}* {{:v "one"}})"#, depth - 1)]
     );
     Ok(())
 }
@@ -216,10 +210,7 @@ fn links(depth: usize, first: &str, extra: &str) -> String {
 
 /// The one row the end of a chain `depth` long answers for `node:a`.
 fn one(depth: usize, value: &str) -> Vec<String> {
-    vec![format!(
-        "(concept.chain node:a c{}: {{:v {value}}})",
-        depth - 1
-    )]
+    vec![format!("(node:a :chain/c{}* {{:v {value}}})", depth - 1)]
 }
 
 /// A recursive concept, sent to its fixpoint, read at the bottom of a
@@ -258,9 +249,9 @@ async fn a_recursive_concept_under_a_deep_chain_answers() -> Result<()> {
             )
             .await?,
             vec![
-                format!("(concept.chain node:a c{end}: {{:v node:b}})"),
-                format!("(concept.chain node:a c{end}: {{:v node:c}})"),
-                format!("(concept.chain node:b c{end}: {{:v node:c}})"),
+                format!("(node:a :chain/c{end}* {{:v node:b}})"),
+                format!("(node:a :chain/c{end}* {{:v node:c}})"),
+                format!("(node:b :chain/c{end}* {{:v node:c}})"),
             ],
             "a chain {depth} deep"
         );
@@ -362,7 +353,7 @@ async fn a_keyed_read_at_every_link_of_a_deep_chain_answers() -> Result<()> {
             "(select (?x :chain/c59* {:v ?v}))"
         )
         .await?,
-        vec!["(concept.chain list:todos c59: {:v \"a\"})".to_string()]
+        vec!["(list:todos :chain/c59* {:v \"a\"})".to_string()]
     );
     Ok(())
 }
@@ -435,7 +426,8 @@ async fn a_shallow_definition_beside_a_wide_deep_merge_answers() -> Result<()> {
         .into_iter()
         .filter(|(node, value)| {
             rows.iter().any(|row| {
-                row.contains(&format!("{node} big:")) && row.contains(&format!(":f0 \"{value}\""))
+                row.contains(&format!("{node} :chain/big*"))
+                    && row.contains(&format!(":f0 \"{value}\""))
             })
         })
         .count();

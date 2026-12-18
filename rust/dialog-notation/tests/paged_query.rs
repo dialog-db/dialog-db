@@ -252,10 +252,10 @@ async fn it_takes_bounds_from_the_windows_session_facts() -> Result<()> {
     assert_eq!(
         span,
         [
-            r#"(concept.list window:1 span: {:key "b"})"#,
-            r#"(concept.list window:1 span: {:key "c"})"#,
-            r#"(concept.list window:2 span: {:key "0020"})"#,
-            r#"(concept.list window:2 span: {:key "0030"})"#,
+            r#"(window:1 :list/span* {:key "b"})"#,
+            r#"(window:1 :list/span* {:key "c"})"#,
+            r#"(window:2 :list/span* {:key "0020"})"#,
+            r#"(window:2 :list/span* {:key "0030"})"#,
         ]
     );
 
@@ -271,8 +271,8 @@ async fn it_takes_bounds_from_the_windows_session_facts() -> Result<()> {
     assert_eq!(
         span,
         [
-            r#"(concept.list window:1 span: {:key "c"})"#,
-            r#"(concept.list window:1 span: {:key "d"})"#,
+            r#"(window:1 :list/span* {:key "c"})"#,
+            r#"(window:1 :list/span* {:key "d"})"#,
         ]
     );
     Ok(())

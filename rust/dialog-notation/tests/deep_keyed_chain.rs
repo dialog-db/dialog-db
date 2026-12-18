@@ -56,7 +56,7 @@ fn last() -> String {
 
 /// The row the chain's last collection answers for `value`.
 fn row(value: &str) -> String {
-    format!(r#"(xyz.k{}.item node:a x: "{value}")"#, DEPTH - 1)
+    format!(r#"(node:a :k{}/item* {{"x" "{value}"}})"#, DEPTH - 1)
 }
 
 /// Every row the selects of `text` answer on `branch`, as text, sorted;
@@ -105,10 +105,9 @@ async fn answers_however_deep<E: Writer>(
         operator,
         &format!(
             r#"(claim (:chain/shown {{:html any}}) :xyz.chain/shown)
-               (view (?x :chain/shown {{:html ?p}})
+               (view/html (?x :chain/shown [:ul ... #{{[:li ?v]}}])
                  (?x :chain/base _)
-                 (?x :k{}/item* {{"x" ?v}})
-                 (?p = [:ul ... #{{[:li ?v]}}]))"#,
+                 (?x :k{}/item* {{"x" ?v}}))"#,
             DEPTH - 1
         ),
     )
@@ -162,7 +161,7 @@ async fn answers_however_deep<E: Writer>(
             "(select (?n :note/body ?b))"
         )
         .await?,
-        [r#"(xyz.note note:a body: "kept")"#],
+        [r#"(note:a :note/body "kept")"#],
         "an unrelated read answers as before"
     );
     Ok(())
@@ -191,7 +190,7 @@ async fn answers_from_a_peer<E: Writer + dialog_repository::PullEnv>(
     );
     assert_eq!(
         answers(&mut analyzer, main, operator, "(select (?n :note/body ?b))").await?,
-        [r#"(xyz.note note:a body: "kept")"#],
+        [r#"(note:a :note/body "kept")"#],
         "an unrelated read answers as before"
     );
     Ok(())

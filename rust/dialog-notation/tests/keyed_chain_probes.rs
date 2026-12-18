@@ -72,7 +72,7 @@ async fn a_keyed_chain_answers(depth: usize) -> Result<()> {
             &format!("(select (?l :k{last}/item* {{?k ?v}}))")
         )
         .await?,
-        [format!(r#"(xyz.k{last}.item list:a x: "one")"#)],
+        [format!(r#"(list:a :k{last}/item* {{"x" "one"}})"#)],
         "the chain's last collection, by a variable key"
     );
     submitted(
@@ -82,7 +82,7 @@ async fn a_keyed_chain_answers(depth: usize) -> Result<()> {
     .await?;
     assert_eq!(
         answers(&mut notebook, "(select (?l :probe/at* {:v ?v}))").await?,
-        [r#"(concept.probe list:a at: {:v "one"})"#],
+        [r#"(list:a :probe/at* {:v "one"})"#],
         "the chain's last collection, by a text key"
     );
     Ok(())
@@ -175,7 +175,7 @@ async fn a_wide_body_of_chains_answers() -> Result<()> {
     submitted(&mut notebook, &wide(depth(40), 20)).await?;
     assert_eq!(
         answers(&mut notebook, "(select (?x :w/top* {:v ?v}))").await?,
-        [r#"(concept.w node:a top: {:v "one"})"#]
+        [r#"(node:a :w/top* {:v "one"})"#]
     );
     Ok(())
 }
@@ -214,10 +214,7 @@ async fn a_deep_chain_reading_one_helper_at_every_link_answers() -> Result<()> {
             &format!("(select (?x :h/c{}* {{:v ?v}}))", depth - 1)
         )
         .await?,
-        [format!(
-            r#"(concept.h node:a c{}: {{:v "one"}})"#,
-            depth - 1
-        )]
+        [format!(r#"(node:a :h/c{}* {{:v "one"}})"#, depth - 1)]
     );
     Ok(())
 }
@@ -262,10 +259,7 @@ async fn a_deep_chain_reading_a_deep_helper_at_every_link_answers() -> Result<()
             &format!("(select (?x :g/c{}* {{:v ?v}}))", depth - 1)
         )
         .await?,
-        [format!(
-            r#"(concept.g node:a c{}: {{:v "one"}})"#,
-            depth - 1
-        )]
+        [format!(r#"(node:a :g/c{}* {{:v "one"}})"#, depth - 1)]
     );
     Ok(())
 }
@@ -334,7 +328,7 @@ async fn a_recursion_of_keys_through_one_collection_answers() -> Result<()> {
     .await?;
     assert_eq!(
         answers(&mut notebook, "(select (?l :probe/last* {:v ?v}))").await?,
-        [r#"(concept.probe list:a last: {:v "one"})"#]
+        [r#"(list:a :probe/last* {:v "one"})"#]
     );
     Ok(())
 }
@@ -362,7 +356,7 @@ async fn a_chain_through_negation_answers() -> Result<()> {
     submitted(&mut notebook, &negation_chain(depth)).await?;
     let last = depth - 1;
     let expected: Vec<String> = match last % 2 {
-        0 => vec![format!(r#"(xyz.n node:a p{last}: "one")"#)],
+        0 => vec![format!(r#"(node:a :n/p{last} "one")"#)],
         _ => vec![],
     };
     assert_eq!(
@@ -396,7 +390,7 @@ async fn a_chain_through_options_answers() -> Result<()> {
     let last = depth - 1;
     assert_eq!(
         answers(&mut notebook, &format!("(select (?x :o/a{last} ?v))")).await?,
-        [format!(r#"(xyz.o node:a a{last}: "one")"#)]
+        [format!(r#"(node:a :o/a{last} "one")"#)]
     );
     Ok(())
 }
@@ -436,7 +430,7 @@ async fn a_deep_chain_of_many_rows_reading_one_helper_twice_a_link_answers() -> 
     submitted(&mut notebook, &helper_chain_rows(depth, rows)).await?;
     let last = depth - 1;
     let expected: Vec<String> = (0..rows)
-        .map(|row| format!(r#"(concept.hr node:{row} c{last}: {{:v "v{row}"}})"#))
+        .map(|row| format!(r#"(node:{row} :hr/c{last}* {{:v "v{row}"}})"#))
         .collect();
     assert_eq!(
         answers(

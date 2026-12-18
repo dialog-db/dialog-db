@@ -136,10 +136,7 @@ async fn set_aside(notebook: &mut Notebook) -> Result<String> {
     }
     assert_eq!(
         read(notebook, "(select (?n :note/body ?b))").await?,
-        (
-            vec![r#"(xyz.note note:a body: "kept")"#.to_string()],
-            vec![]
-        ),
+        (vec![r#"(note:a :note/body "kept")"#.to_string()], vec![]),
         "an unrelated read answers as before"
     );
     Ok(quarantined)
@@ -190,7 +187,7 @@ async fn a_negation_cycle_closed_by_a_reader_after_the_concluder_is_set_aside() 
     set_aside(&mut notebook).await?;
     assert_eq!(
         answers(&mut notebook, "(select (?l :list/item* {?k ?r}))").await?,
-        [r#"(xyz.list.item list:todos b: todo:b)"#],
+        [r#"(list:todos :list/item* {"b" todo:b})"#],
         "with the reader set aside, nothing is done and the list holds the to-do"
     );
     Ok(())
@@ -296,9 +293,9 @@ async fn a_recursion_through_a_named_relation_reaches_its_fixpoint() -> Result<(
     assert_eq!(
         answers(&mut notebook, "(select (?l :list/member* ?r))").await?,
         [
-            "(xyz.list list:a member: todo:a)",
-            "(xyz.list list:b member: todo:a)",
-            "(xyz.list list:c member: todo:a)",
+            "(list:a :list/member* todo:a)",
+            "(list:b :list/member* todo:a)",
+            "(list:c :list/member* todo:a)",
         ]
     );
     Ok(())
