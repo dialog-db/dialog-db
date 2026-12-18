@@ -120,9 +120,16 @@ access.
   fails at select with "the row of a/n says no value of it". It fails
   the same way with a struct first. The one-fact form
   `(?p :a/rec {:k ?k} :a/t (option ?t))` answers.
-- Next, once GitHub write access exists: push `wip/m1-1074` (c8703409)
-  and this branch, then open #1074's draft PR into
-  `wip/m1-legacy-fixes-3` and wait for CI green.
+- GitHub access came back (add_repo with push). `wip/m1-1074` (c8703409)
+  and this branch are pushed. #1074's draft PR is #1076, into
+  `wip/m1-legacy-fixes-3`. Its CI was running when this was written.
+- #1073's head e28a8a3d fails the Perf gate (job 154811912836):
+  `window-constant` `allocator.alloc.calls` 855941 -> 1214512 (+41.9%),
+  `free.calls` the same, and `instructions.outside_allocator` +8.6%. The
+  base 2377a024 and #1073's earlier head 4da81727 pass, so it comes from
+  e28a8a3d ("compute concept narrowing at plan time"). The fix belongs to
+  #1073, not the baseline (`.claude/rules/perf-baselines.md`). #1076 sits
+  on #1073, so it inherits the failure.
 - Commit identity: from ba751752 on, the environment commits as
   R. Daneel Olivaw, OpenPGP-signed, and a `commit-msg` hook drops the
   Claude attribution lines. Its setup script had not run on this
