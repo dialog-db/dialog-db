@@ -448,6 +448,7 @@ impl ConceptRules {
             env: scope.clone(),
             proved: None,
             viewed: None,
+            narrowing: None,
         };
         let recall = Recall {
             rule: source.memo_key(),

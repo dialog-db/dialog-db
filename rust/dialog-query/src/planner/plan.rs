@@ -1,5 +1,5 @@
 use crate::attribute::query::{AttributeQuery, DynamicAttributeQuery};
-use crate::concept::query::ConceptQuery;
+use crate::concept::query::{ConceptNarrowing, ConceptQuery};
 use crate::constraint::{Constraint, Equality};
 use crate::corpus::{Type as ValueType, Value};
 use crate::error::EvaluationError;
@@ -58,6 +58,11 @@ pub struct Header {
     /// binds its value through an equality of the type
     /// ([`viewed_outputs`]). `None` for every other step.
     pub viewed: Option<Arc<Vec<(String, Kind)>>>,
+    /// Of a concept read, any caller-narrowed undeclared fields and whether a
+    /// declared field's caller variable carries a different kind. Computed
+    /// once when the plan step is built; `None` in the common case so
+    /// evaluation pays only a pointer check.
+    pub narrowing: Option<Arc<ConceptNarrowing>>,
 }
 
 /// A finalized, ready-to-execute query step produced by the planner.
@@ -224,7 +229,9 @@ impl Plan {
         match self {
             Plan::Scan(_, query) => Application::evaluate(*query, selection, env),
             Plan::OptionalScan(_, query) => Application::evaluate(*query, selection, env),
-            Plan::Concept(header, query) => query.evaluate_proved(selection, env, header.proved),
+            Plan::Concept(header, query) => {
+                query.evaluate_proved(selection, env, header.proved, header.narrowing)
+            }
             Plan::Formula(header, query) => query.evaluate_viewed(selection, env, header.viewed),
             Plan::Constraint(_, constraint) => constraint.evaluate(selection),
             Plan::Resolver(_, query) => query.evaluate(env, selection),
@@ -257,7 +264,7 @@ impl Plan {
             Plan::Scan(_, query) => query.evaluate(env, selection),
             Plan::OptionalScan(_, query) => Box::pin(Application::evaluate(*query, selection, env)),
             Plan::Concept(header, query) => {
-                Box::pin(query.evaluate_proved(selection, env, header.proved))
+                Box::pin(query.evaluate_proved(selection, env, header.proved, header.narrowing))
             }
             Plan::Formula(header, query) => {
                 Box::pin(query.evaluate_viewed(selection, env, header.viewed))

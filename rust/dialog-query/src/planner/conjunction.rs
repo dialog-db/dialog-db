@@ -2,7 +2,7 @@ use super::Plan;
 use crate::attribute::The;
 use crate::attribute::query::DynamicAttributeQuery;
 use crate::attribute::query::all::pushes_interval;
-use crate::concept::query::ConceptQuery;
+use crate::concept::query::{ConceptNarrowing, ConceptQuery};
 use crate::merge_join::left_merge_join;
 use crate::optional::OptionalAttributeQuery;
 use crate::query::Application;
@@ -136,7 +136,7 @@ impl Conjunction {
                         **query = (**query).clone().with_type(kind);
                     }
                 }
-                Plan::Concept(_, query) => {
+                Plan::Concept(header, query) => {
                     let touches = query.terms.iter().any(|(_, term)| {
                         term.name()
                             .is_some_and(|name| narrowed.iter().any(|(field, _)| field == name))
@@ -161,6 +161,7 @@ impl Conjunction {
                             None => term.clone(),
                         }
                     });
+                    header.narrowing = query.narrowing();
                 }
                 _ => {}
             }
@@ -466,7 +467,9 @@ impl Conjunction {
                 .iter()
                 .filter_map(|step| match step {
                     Plan::Scan(_, query) => Some(MergeInput::Scan(query.clone())),
-                    Plan::Concept(_, query) => Some(MergeInput::Relation(query.clone())),
+                    Plan::Concept(header, query) => {
+                        Some(MergeInput::Relation(query.clone(), header.narrowing.clone()))
+                    }
                     Plan::OptionalScan(..) => None,
                     // merge_variable already proved every step merges.
                     _ => unreachable!("merge eligibility guarantees every step merges"),
@@ -591,9 +594,11 @@ impl Conjunction {
                             MergeInput::Scan(scan) => {
                                 Box::pin((**scan).clone().evaluate(env, seeded))
                             }
-                            MergeInput::Relation(query) => {
-                                Box::pin(query.clone().evaluate(seeded, env))
-                            }
+                            MergeInput::Relation(query, narrowing) => Box::pin(
+                                query
+                                    .clone()
+                                    .evaluate_proved(seeded, env, None, narrowing.clone()),
+                            ),
                         });
                     }
 
@@ -656,7 +661,7 @@ impl Conjunction {
 #[derive(Debug, Clone)]
 enum MergeInput {
     Scan(Box<DynamicAttributeQuery>),
-    Relation(ConceptQuery),
+    Relation(ConceptQuery, Option<Arc<ConceptNarrowing>>),
 }
 
 impl MergeInput {
@@ -694,7 +699,7 @@ impl MergeInput {
     fn resolved_selector(&self, row: &Match) -> Option<Selector<Constrained>> {
         match self {
             MergeInput::Scan(scan) => scan.resolved_selector(row).ok(),
-            MergeInput::Relation(_) => None,
+            MergeInput::Relation(..) => None,
         }
     }
 }

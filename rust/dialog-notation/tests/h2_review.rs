@@ -185,6 +185,7 @@ async fn it_narrows_only_undeclared_fields_and_keeps_text_and_bounds_apart() -> 
             vec!["x:4"],
         ),
         ("(select (?q :r/f32 ?v) (?p :a/n ?v))", vec!["y:3"]),
+        ("(select (?p :a/n ?v) (?q :r/f32 ?v))", vec!["n:1"]),
         (r#"(select (?p :a/any ?v) (?v = "0.1"))"#, vec!["x:3"]),
     ] {
         match answer(&mut notebook, read).await {
@@ -229,14 +230,12 @@ async fn it_ties_types_only_through_positive_equalities() -> Result<()> {
     Ok(())
 }
 
-/// Pre-existing at 2377a0241, not from #1073 (outside its scope): a
-/// declared natural field read first, joined with a `float32` read,
-/// answers a stored `0.5` the natural lens reads as `0`; natural and
-/// integer tied by `=` are refused by Dialog-DB at select, though the
-/// check accepts them; a select reading a concept whose rule reads an
-/// `any` relation first is refused by Dialog-DB.
+/// Pre-existing at 2377a0241, not from #1073 (tracked in #1074):
+/// natural and integer tied by `=` are refused by Dialog-DB at select,
+/// though the check accepts them; a select reading a concept whose rule
+/// reads an `any` relation first is refused by Dialog-DB.
 #[dialog_common::test]
-#[ignore = "fails at 2377a0241 too: outside #1073"]
+#[ignore = "fails at 2377a0241 too: tracked in #1074"]
 async fn it_answers_what_was_wrong_before_h2() -> Result<()> {
     let mut facts = facts();
     facts.push(("xyz.a/n", "n:1", Value::UnsignedInt(3)));
@@ -249,7 +248,6 @@ async fn it_answers_what_was_wrong_before_h2() -> Result<()> {
         .await?;
     let mut wrong = Vec::new();
     for (read, expected) in [
-        ("(select (?p :a/n ?v) (?q :r/f32 ?v))", vec!["n:1"]),
         ("(select (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))", vec!["n:1"]),
         ("(select (?q :a/i ?y) (?p :a/n ?x) (?y = ?x))", vec!["n:1"]),
         (
