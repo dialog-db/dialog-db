@@ -70,6 +70,21 @@ impl Disjunction {
         }
     }
 
+    /// This disjunction with `narrowed` stated on every alternative's scans
+    /// and nested concept reads. See [`Conjunction::narrowed`].
+    pub fn narrowed(&self, narrowed: &[(String, Kind)]) -> Self {
+        match self {
+            Self::Empty => Self::Empty,
+            Self::Solo(first) => Self::Solo(first.narrowed(narrowed)),
+            Self::Duet(first, second) => {
+                Self::Duet(first.narrowed(narrowed), second.narrowed(narrowed))
+            }
+            Self::Or(rest, last) => {
+                Self::Or(Box::new(rest.narrowed(narrowed)), last.narrowed(narrowed))
+            }
+        }
+    }
+
     /// Evaluate all alternatives, merging their result streams.
     ///
     /// Returns `Pin<Box<...>>` because Disjunction is recursive — Or holds a

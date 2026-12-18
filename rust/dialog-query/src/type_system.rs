@@ -1049,6 +1049,27 @@ impl Type {
         }
     }
 
+    /// This type without any comparison interval: range pushdown for an
+    /// interval is decided separately by `ConceptQuery::bounds` (which
+    /// checks `pushes_interval`), whereas every other part of the type
+    /// (primitive membership, sized views, prefix, name shape, conformance)
+    /// can narrow an inner concept scan directly.
+    pub(crate) fn without_interval(&self) -> Self {
+        match self {
+            Type::Primitive(primitive) => Type::Primitive(*primitive),
+            Type::Refined(primitive, refinement) if refinement.interval.is_some() => {
+                let mut stripped = refinement.clone();
+                stripped.interval = None;
+                if stripped.is_empty() {
+                    Type::Primitive(*primitive)
+                } else {
+                    Type::Refined(*primitive, stripped)
+                }
+            }
+            other => other.clone(),
+        }
+    }
+
     /// The sized float type this type reads its numbers through,
     /// `float:32` or `float:64`, if it reads them through one: a number
     /// it reads is that float's value nearest it, so many stored numbers
