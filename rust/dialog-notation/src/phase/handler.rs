@@ -8,7 +8,7 @@
 //!
 //! ```clj
 //! (deduce {:when #{…
-//!                  (?view = [:li [:input {:onchange (:channel claim/many
+//!                  (?view = [:li [:input {:onchange (:channel claim/one
 //!                                                     {:the :demo.grocery/toggle
 //!                                                      :of ?invocation
 //!                                                      :is {:item ?item}})}]])
@@ -195,16 +195,17 @@ pub fn handlers(markup: &Syntax) -> Vec<Fact> {
 ///
 /// ```clj
 /// (induce {:when #{({:relation :demo.grocery/toggle :payload {:item item:1}} entity/from ?invocation)}
-///          :assert #{(:channel claim/many {:the :demo.grocery/toggle :of ?invocation
-///                                         :is {:item item:1}})}})
+///          :assert #{(:channel claim/one {:the :demo.grocery/toggle :of ?invocation
+///                                        :is {:item item:1}})}})
 /// ```
 ///
 /// A handler is a command, as a rule builds it: it writes into the
-/// channel, through `claim/many`, and the entity it holds is the
-/// one its attribute and payload derive. One that is not, a handler
-/// changed after the rule built it, to another layer, another selector,
-/// another attribute or another payload, is refused as
-/// [`Error::Forged`], as a send under a subject it names is.
+/// channel, through `claim/one`, a command's claim holding one value an
+/// invocation, and the entity it holds is the one its attribute and
+/// payload derive. One that is not, a handler changed after the rule
+/// built it, to another layer, another selector, another attribute or
+/// another payload, is refused as [`Error::Forged`], as a send under a
+/// subject it names is.
 pub fn send(handler: &Fact) -> Result<Definition, Error> {
     let The::Attribute(the) = &handler.the else {
         return Err(Error::Unsupported(format!(
@@ -212,9 +213,15 @@ pub fn send(handler: &Fact) -> Result<Definition, Error> {
             handler.form()
         )));
     };
-    let forged = || Error::Forged(handler.form().to_string());
+    // Said as the record the author's markup holds, `{:in … :claim …
+    // :the … :of … :is …}`, not as the primitive write it stands for.
+    let forged = || {
+        Error::Forged(
+            data(handler).map_or_else(|_| handler.form().to_string(), |record| record.to_string()),
+        )
+    };
     if handler.layer.as_label() != Some(crate::primitive::CHANNEL)
-        || handler.selector != Selector::Many
+        || handler.selector != Selector::One
     {
         return Err(forged());
     }

@@ -33,7 +33,7 @@ fn list(element: &str) -> String {
     format!(
         r#"
     (claim (:todo/list-page {{:html any}}) :app.todo/list-page)
-    (view (?l :todo/list-page {{:html ?page}})
+    (view/html (?l :todo/list-page ?page)
       (?l :list/name ?name)
       (?t :todo/list ?l :todo/title ?title)
       (?page = [:ol {{:title ?name}} ... #{{[:{element} ?title]}}]))"#
@@ -61,7 +61,7 @@ async fn it_draws_the_list_under_the_page_policy() -> Result<()> {
     assert_eq!(
         ui,
         [
-            r#"(app.todo list:1 list-page: {:html [:ol {:title "Errands"} [:li "Buy milk"] [:li "Ship it"]]})"#
+            r#"(list:1 :todo/list-page {:html [:ol {:title "Errands"} [:li "Buy milk"] [:li "Ship it"]]})"#
         ]
     );
     Ok(())

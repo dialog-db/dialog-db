@@ -103,7 +103,7 @@ const PING: &str = r#"(command (:demo/ping {:n text}) {:the :demo.test/ping})
 (claim (:demo/button {:html any}) {:the :demo.test/button})
 (assert (?task :demo/heard* ?n) (?task :demo/ping {:n ?n}))
 (assert (:demo/ping {:n ?n}) (?x :demo/go ?n))
-(view (?x :demo/button {:html ?view})
+(view/html (?x :demo/button ?view)
   (?x :demo/go ?n)
   (?view = [:button {:onclick (:demo/ping {:n ?n})}]))"#;
 
@@ -621,6 +621,7 @@ fn it_refuses_a_write_of_an_open_record() -> Result<()> {
 /// the name is applied to, `(:todo/create {:title text})`, the call of
 /// its fields). A claim written in the new head is as written.
 fn in_new_head(claim: &Syntax) -> Result<Syntax> {
+    // legacy-only: goes with the older pipeline
     let text = claim
         .to_string()
         .replacen("(claim (entity :", "(claim (:", 1);
@@ -637,12 +638,14 @@ fn in_new_head(claim: &Syntax) -> Result<Syntax> {
 /// read in both heads, so the older stays covered.
 #[dialog_common::test]
 fn it_shows_each_fixtures_claims_back_as_they_were_written() -> Result<()> {
+    // legacy-only: goes with the older pipeline
     let older = TOGGLE.replace("(claim (:", "(claim (entity :");
     ensure!(older != TOGGLE);
     for (name, text, claims) in [
         ("grocery", GROCERY, 5),
         ("haiku-todo", TODO, 11),
         ("toggle", TOGGLE, 2),
+        // legacy-only: goes with the older pipeline
         ("toggle in the older head", older.as_str(), 2),
         ("pair", PAIR, 3),
         ("keyed", KEYED, 2),

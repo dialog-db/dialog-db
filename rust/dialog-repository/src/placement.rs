@@ -76,7 +76,6 @@
 //! memory layers alone.
 
 use std::collections::HashMap;
-use std::slice::from_ref;
 use std::sync::{Arc, LazyLock};
 
 use dialog_corpus::{
@@ -126,13 +125,6 @@ static BRANCH_TYPE_ENTITY: LazyLock<Entity> =
 /// The entity of the stack's own layer, [`SESSION`].
 pub fn session_layer() -> Entity {
     SESSION_LAYER.clone()
-}
-
-/// The stack's own layer, [`SESSION`], as the one layer a branch alone
-/// holds besides the primary: borrowed, so a commit naming it allocates
-/// nothing.
-pub(crate) fn own_layer_only() -> &'static [Entity] {
-    from_ref(&*SESSION_LAYER)
 }
 
 /// The entity of the loopback, [`CHANNEL`].
@@ -704,6 +696,25 @@ impl Pointer<'_> {
             (branch_revision_attr(), revision_entity(self.revision)),
             (branch_tree_attr(), tree_value(&self.revision.tree)),
         ]
+    }
+
+    /// Write this pointer beside the claims the cells hold, superseding
+    /// none of them: for a layer one of whose claims the writer has not
+    /// read, where [`assert`](Statement::assert), under `last`, would
+    /// retire a claim nobody merged. The writer retracts, itself, each
+    /// claim this pointer's revision descends from.
+    pub(crate) fn assert_beside(self, update: &mut impl Update) {
+        for (the, is) in self.facts() {
+            update.associate(the, self.layer.clone(), is, Cardinality::Many);
+        }
+    }
+
+    /// The revision entity this pointer names, as its fact carries it.
+    pub(crate) fn named(&self) -> Option<Entity> {
+        match revision_entity(self.revision) {
+            Value::Entity(entity) => Some(entity),
+            _ => None,
+        }
     }
 }
 

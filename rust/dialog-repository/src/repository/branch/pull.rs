@@ -380,7 +380,12 @@ impl<'a> Pull<'a> {
 /// `download` names of the head it would adopt is fetched, and of every
 /// tree that head points the durable layers `pointing` at, all before any
 /// cell is written. A download that fails fails the pull, the head where
-/// it was.
+/// it was, a pointed tree's as the head's: a tree the pull cannot bring
+/// as `download` asks, because no store it reaches holds it or for any
+/// other reason, is refused as [`PullError::Unbrought`], naming the layer
+/// and the tree, and nothing moves. [`Download::MinimalRanges`] brings
+/// nothing of any tree, the head's or a pointed one's, and adopts them by
+/// reference.
 async fn prepare_downloaded<'a, Env: PullEnv>(
     branch: &'a Branch,
     upstream: Upstream,
@@ -401,16 +406,23 @@ async fn prepare_downloaded<'a, Env: PullEnv>(
             .perform(env)
             .await?;
         if *download != Download::MinimalRanges && !pointing.is_empty() {
-            for (tree, held) in pointed_trees(branch, &upstream, revision, pointing, env).await? {
+            for (layer, tree, held) in
+                pointed_trees(branch, &upstream, revision, pointing, env).await?
+            {
                 DownloadBranch::prepared(
                     branch,
                     upstream.clone(),
                     revision.clone(),
                     download.clone(),
                 )
-                .tree(tree, held)
+                .tree(tree.clone(), held)
                 .perform(env)
-                .await?;
+                .await
+                .map_err(|error| PullError::Unbrought {
+                    layer,
+                    tree,
+                    reason: Box::new(error),
+                })?;
             }
         }
     }
@@ -419,23 +431,23 @@ async fn prepare_downloaded<'a, Env: PullEnv>(
 
 /// The trees `revision`, a head a pull of `branch` would adopt from
 /// `upstream`, points the durable layers `layers` at, each with the tree
-/// the branch's head points the layer at, the one the replica holds: what
-/// the pull downloads beside the head. A tree the head already points at
-/// is left out.
+/// the branch's head points the layer at, the one the replica holds, and
+/// the first layer `revision` points at it: what the pull downloads beside
+/// the head. A tree the head already points at is left out.
 async fn pointed_trees<Env: PullEnv>(
     branch: &Branch,
     upstream: &Upstream,
     revision: &Revision,
     layers: &[Entity],
     env: &Env,
-) -> Result<Vec<(TreeReference, Option<TreeReference>)>, PullError> {
+) -> Result<Vec<(Entity, TreeReference, Option<TreeReference>)>, PullError> {
     use crate::stack::durable::{elected, pointed};
     // The head's blocks may be held by reference, from the upstream.
     let _loan = routes::lend(branch.routes(), branch.of(), &upstream.fallback());
     let archive = branch.archive();
     let store = erased(env);
     let head = branch.revision();
-    let mut trees: Vec<(TreeReference, Option<TreeReference>)> = Vec::new();
+    let mut trees: Vec<(Entity, TreeReference, Option<TreeReference>)> = Vec::new();
     for layer in layers {
         let held = match &head {
             Some(head) => elected(&pointed(&archive, &head.tree, layer, store).await?)
@@ -444,9 +456,9 @@ async fn pointed_trees<Env: PullEnv>(
         };
         for claim in pointed(&archive, &revision.tree, layer, store).await? {
             if Some(&claim.tree) != held.as_ref()
-                && trees.iter().all(|(tree, _)| *tree != claim.tree)
+                && trees.iter().all(|(_, tree, _)| *tree != claim.tree)
             {
-                trees.push((claim.tree, held.clone()));
+                trees.push((layer.clone(), claim.tree, held.clone()));
             }
         }
     }

@@ -25,12 +25,12 @@ const CLAIMS: &str = r#"
 
 /// The board's view, kept as a shape.
 const VIEW: &str = r#"
-(rule (?b :board/view {:name ?bn :lists [... #{{:name ?ln}}]})
+(deduce (?b :board/view {:name ?bn :lists [... #{{:name ?ln}}]})
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln))"#;
 
 /// A rule reading the board's view as stored.
-const BUSY: &str = "(rule (?b :board/busy true) (?b :board/view ?v))";
+const BUSY: &str = "(deduce (?b :board/busy true) (?b :board/view ?v))";
 
 fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
     let checked = check(analyzer, text);
@@ -99,12 +99,12 @@ fn it_keeps_no_shape_of_a_form_refused_after_it_was_foreseen() -> Result<()> {
 (claim (:list/item* entity) :app.list/item)
 (claim (:card/title text) :app.card/title)
 (claim (:list/view any) :app.list/view)
-(rule (?l :list/view {:items [... #{{:title ?t}}]})
+(deduce (?l :list/view {:items [... #{{:title ?t}}]})
   (?l :list/name _)
   (?l :list/item* ?i)
   (?i :card/view {:html ?h})
   (?i :card/title ?t))
-(view (?s :card/view {:html ?h}) (?s :card/name ?n) (?h = [:p ?n]))"#;
+(view/html (?s :card/view ?h) (?s :card/name ?n) (?h = [:p ?n]))"#;
     let checked = check_forms(&mut analyzer, document);
     let refusals: Vec<Option<Error>> = checked
         .refusals()
@@ -154,7 +154,7 @@ async fn it_breaks_neither_a_shape_nor_a_rule_it_did_not_know_reads_it() -> Resu
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(
         view,
-        [r#"(app.board b:1 view: {:name "Home" :lists [{:name "To do"}]})"#]
+        [r#"(b:1 :board/view {:name "Home" :lists [{:name "To do"}]})"#]
     );
     let (busy, diagnostics) = theirs.submit("(select (?b :board/busy ?x))").await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");

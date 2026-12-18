@@ -856,7 +856,10 @@ impl Stack {
     /// layer the stack has not created. A durable layer is read at the
     /// tree the primary points it at in the head the query reads: a head
     /// another stack or another handle moved, the layer with it, is read
-    /// where it now points the layer.
+    /// where it now points the layer. A read that takes a durable layer
+    /// whose newest claim names a tree this replica cannot read fails
+    /// with `EvaluationError::UnreadLayer`, naming the layer, the tree and
+    /// the block: the layer is never read as empty or at an older claim.
     pub fn query(&self) -> QueryLayer<'_> {
         // The stack's own layer is read as `session:` beside the branch
         // metadata; the primary's session overlay, read with it, is then
@@ -871,6 +874,13 @@ impl Stack {
     /// channel, and the publish does not land them back on its outside
     /// end.
     pub(crate) fn receiving(&self, received: Changes) -> Transaction<&Branch> {
+        self.repointing(received, Changes::new())
+    }
+
+    /// [`receiving`](Self::receiving), whose commit also writes
+    /// `pointers`, the pointer facts of durable layers, into the primary
+    /// as machinery: what a sync's merge names.
+    pub(crate) fn repointing(&self, received: Changes, pointers: Changes) -> Transaction<&Branch> {
         let transaction = self.inner.primary.transaction();
         let primary = transaction.view().to_source();
         let state = self.inner.layout.durables();
@@ -891,6 +901,7 @@ impl Stack {
             layout: self.inner.layout.clone(),
             channels,
             received,
+            pointers,
             scheduled: self.inner.subscriptions.scheduled(),
         })
     }
@@ -912,6 +923,9 @@ mod rule_layers_tests;
 mod keyed_read_layers_tests;
 
 #[cfg(test)]
+mod derived_errors_tests;
+
+#[cfg(test)]
 mod staged_retraction_tests;
 
 #[cfg(test)]
@@ -919,6 +933,22 @@ mod write_pair_tests;
 
 #[cfg(test)]
 mod convergence_tests;
+
+#[cfg(test)]
+mod merge_history_tests;
+
+// Native only: each replica is a peer with a store of its own and they
+// meet at a remote, which is a directory the filesystem remote serves;
+// no remote a browser reaches is provisioned for these tests. On wasm
+// `merge_history_tests` runs instead, on the volatile provider alone,
+// over one store, with the claim that does not read forged or its read
+// failed by the env
+// (`it_keeps_a_claim_it_cannot_read_through_its_own_writes`,
+// `it_opens_offline_with_a_claim_it_cannot_fetch`,
+// `it_fails_to_open_when_its_own_storage_fails_under_a_claim`). The file
+// comment of `separate_stores_tests` lists what no test covers on wasm.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod separate_stores_tests;
 
 #[cfg(test)]
 mod variable_layer_tests;

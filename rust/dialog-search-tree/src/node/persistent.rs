@@ -424,6 +424,8 @@ where
     /// Infallible: validity is the type's construction invariant. The two
     /// [`TryFrom`] conversions are the only ways to build a node, and neither
     /// can admit an invalid archive, so no per-access validation runs.
+    // Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+    #[allow(unsafe_code)]
     pub fn body(&self) -> NodeBody<'_, Value> {
         let (buffer, root) = match &self.backing {
             Backing::Block { buffer, root } => (buffer, *root),
@@ -461,6 +463,8 @@ where
     /// The node must be a legacy node (read from its block, with
     /// `LEGACY_BIT` in its root), whose whole buffer `TryFrom<Buffer>`
     /// validated as this type.
+    // Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+    #[allow(unsafe_code)]
     unsafe fn legacy(&self) -> &ArchivedLegacyNodeBody<Value> {
         let Backing::Block { buffer, .. } = &self.backing else {
             unreachable!("a legacy node is read from its block");
@@ -634,6 +638,8 @@ where
     /// (in particular a root) recovers the tree's format constants (branching
     /// parameter, separator bound, value inline-vs-spill threshold) without a
     /// side channel: any node hash is a complete, self-describing tree root.
+    // Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+    #[allow(unsafe_code)]
     pub fn manifest(&self) -> Result<Manifest, DialogSearchTreeError> {
         let (buffer, root) = match &self.backing {
             Backing::Rows(rows) => return Ok(rows.rows.manifest().clone()),
@@ -1101,6 +1107,8 @@ where
 {
     type Error = DialogSearchTreeError;
 
+    // Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+    #[allow(unsafe_code)]
     fn try_from(body: &PersistentNodeBody<Value>) -> Result<Self, Self::Error> {
         let (bytes, at) = body.encode()?;
         // SAFETY: the bytes after `at` were just serialized from a typed
@@ -2101,6 +2109,8 @@ pub struct LegacySegment<Value> {
 
 impl<Value: self::Value> ArchivedLegacyIndex<Value> {
     /// The index this legacy node holds, read in place.
+    // Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+    #[allow(unsafe_code)]
     pub fn index(&self) -> &ArchivedIndex<Value> {
         // SAFETY: from `prefix` on, this struct's fields are exactly
         // `ArchivedIndex<Value>`'s, in order, at the same relative offsets
@@ -2113,6 +2123,8 @@ impl<Value: self::Value> ArchivedLegacyIndex<Value> {
 
 impl<Value: self::Value> ArchivedLegacySegment<Value> {
     /// The segment this legacy node holds, read in place.
+    // Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+    #[allow(unsafe_code)]
     pub fn segment(&self) -> &ArchivedSegment<Value> {
         // SAFETY: as for `ArchivedLegacyIndex::index`, from `count` on.
         unsafe { &*std::ptr::from_ref(&self.count).cast::<ArchivedSegment<Value>>() }

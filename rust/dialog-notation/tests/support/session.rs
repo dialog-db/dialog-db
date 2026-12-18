@@ -95,8 +95,8 @@ pub fn leaks(message: &str) -> Vec<String> {
 }
 
 /// A branch and the syntax submitted to it so far.
-pub struct Notebook {
-    pub operator: Peer<VolatileSpace, Session>,
+pub struct Notebook<E = Peer<VolatileSpace, Session>> {
+    pub operator: E,
     pub branch: Branch,
     analyzer: Analyzer,
 }
@@ -136,6 +136,20 @@ impl Notebook {
         Ok(opened)
     }
 
+    /// A notebook whose analyzer is `analyzer`: one given a display
+    /// macro of its own.
+    #[allow(dead_code)]
+    pub async fn open_analyzed(analyzer: Analyzer) -> Result<Self> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        Ok(Notebook {
+            operator,
+            branch,
+            analyzer,
+        })
+    }
+
     /// A notebook whose analyzer reads views under `policies`.
     #[allow(dead_code)]
     pub async fn open_with(policies: dialog_notation::view::policy::Policies) -> Result<Self> {
@@ -146,6 +160,17 @@ impl Notebook {
             operator,
             branch,
             analyzer: Analyzer::new()?.with_policies(policies),
+        })
+    }
+}
+
+impl<E: dialog_notation::apply::Writer> Notebook<E> {
+    #[allow(dead_code)]
+    pub fn on(operator: E, branch: Branch) -> Result<Self> {
+        Ok(Self {
+            operator,
+            branch,
+            analyzer: Analyzer::new()?.with_policies(dialog_html::policies()),
         })
     }
 
@@ -199,7 +224,8 @@ impl Notebook {
         report.sort();
         Ok((report, applied.diagnostics))
     }
-
+}
+impl Notebook {
     /// The select `text` of facts or of a concept, checked by what was
     /// submitted so far, as the query [`Live`](dialog_notation::live::Live)
     /// keeps standing or asks once.

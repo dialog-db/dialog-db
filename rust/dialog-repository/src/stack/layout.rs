@@ -52,7 +52,7 @@ use dialog_capability::Did;
 use dialog_corpus::{Change, Changes, Entity, Fact, Selector, Value};
 use parking_lot::RwLock;
 
-use super::durable::{Durables, Pinned, claims, standing};
+use super::durable::{Durables, Pinned, Pointed, claims, standing};
 use super::registry::Registry;
 use crate::placement::{
     Declarations, Declared, LayerType, Layers, LegacyLayer, SetAsideLayer, buildable, declarations,
@@ -417,11 +417,47 @@ impl Layout {
                 pinned.revisions.get(at).cloned().flatten()
             })
             .collect();
+        let carried = |claims: &[Vec<Pointed>]| -> Vec<Vec<Pointed>> {
+            layers
+                .iter()
+                .map(|layer| {
+                    held.layers()
+                        .iter()
+                        .position(|old| old == layer)
+                        .and_then(|at| claims.get(at).cloned())
+                        .unwrap_or_default()
+                })
+                .collect()
+        };
+        let contested = carried(&pinned.contested);
+        let unread = carried(&pinned.unread);
+        let blocked = layers
+            .iter()
+            .map(|layer| {
+                let at = held.layers().iter().position(|old| old == layer)?;
+                pinned.blocked.get(at).cloned().flatten()
+            })
+            .collect();
         let kept = layers.iter().all(|layer| held.layers().contains(layer));
+        let reported = pinned
+            .reported
+            .into_iter()
+            .filter(|reported| layers.contains(&reported.layer))
+            .collect();
+        let waiting = pinned
+            .waiting
+            .into_iter()
+            .filter(|waiting| layers.contains(&waiting.layer))
+            .collect();
         let durables = Durables::new(&self.primary, layers, &self.profile).carrying(&held);
         durables.set(Pinned {
             at: if kept { pinned.at } else { None },
             revisions,
+            reported,
+            waiting,
+            contested,
+            unread,
+            blocked,
         });
         *held = Arc::new(durables);
     }

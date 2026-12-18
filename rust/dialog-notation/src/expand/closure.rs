@@ -37,26 +37,22 @@ pub(crate) fn closed(
     for premise in body {
         premise.variables(&mut order);
     }
-    let mut classes = Classes::default();
-    let mut consumed = vec![false; body.len()];
-    for (at, premise) in body.iter().enumerate() {
-        let Some((this, is)) = equated(premise) else {
-            continue;
-        };
-        let touches_optional = [this, is]
-            .iter()
-            .any(|side| matches!(side, Syntax::Variable(name) if optional.contains(name)));
-        if touches_optional {
-            continue;
-        }
-        match (this, is) {
-            (Syntax::Variable(a), Syntax::Variable(b)) => classes.join(a, b)?,
-            (Syntax::Variable(a), Syntax::Constant(_)) => classes.fix(a, is)?,
-            (Syntax::Constant(_), Syntax::Variable(b)) => classes.fix(b, this)?,
-            _ => continue,
-        }
-        consumed[at] = true;
-    }
+    let layers: BTreeSet<String> = body
+        .iter()
+        .filter_map(|premise| match premise {
+            Syntax::Application(_, operand) => match operand
+                .terms
+                .get("in")
+                .or_else(|| crate::phase::applied_layer(premise))
+            {
+                Some(Syntax::Variable(name)) => Some(name.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    let (mut classes, mut consumed) = tie(body, optional)?;
+    held_by_itself(body, &mut classes, &consumed)?;
     // What each tied variable becomes.
     let mut becomes: BTreeMap<String, Syntax> = BTreeMap::new();
     for (root, members) in classes.members(&order) {
@@ -87,10 +83,14 @@ pub(crate) fn closed(
                 }
                 continue;
             }
+            // A head parameter keeps its name; otherwise a variable
+            // naming a read's layer does, so a refusal of that read's
+            // layer names the variable its author wrote there.
             None => Syntax::Variable(
                 heads
                     .first()
                     .map(|name| (*name).clone())
+                    .or_else(|| members.iter().find(|name| layers.contains(*name)).cloned())
                     .unwrap_or_else(|| members[0].clone()),
             ),
         };
@@ -108,6 +108,282 @@ pub(crate) fn closed(
         .map(|(premise, _)| crate::pattern::replaced(premise, &becomes))
         .collect();
     Ok((head, body))
+}
+
+/// The classes `body`'s own equalities tie its variables into, each
+/// with the constant it is tied to, and which premises tied them. A
+/// class tied to two constants is refused, naming both. `optional` are
+/// the variables only optional fields bind, which nothing ties.
+fn tie(body: &[Syntax], optional: &BTreeSet<String>) -> Result<(Classes, Vec<bool>), Error> {
+    let mut classes = Classes::default();
+    let mut consumed = vec![false; body.len()];
+    for (at, premise) in body.iter().enumerate() {
+        let Some((this, is)) = equated(premise) else {
+            continue;
+        };
+        let touches_optional = [this, is]
+            .iter()
+            .any(|side| matches!(side, Syntax::Variable(name) if optional.contains(name)));
+        if touches_optional {
+            continue;
+        }
+        match (this, is) {
+            (Syntax::Variable(a), Syntax::Variable(b)) => classes.join(a, b)?,
+            (Syntax::Variable(a), Syntax::Constant(_)) => classes.fix(a, is)?,
+            (Syntax::Constant(_), Syntax::Variable(b)) => classes.fix(b, this)?,
+            _ => continue,
+        }
+        consumed[at] = true;
+    }
+    Ok((classes, consumed))
+}
+
+/// The variable `premise` binds to a list or a record written out, and
+/// the list or record: an `=` with it on either side, `(?h = [:h1 ?t])`,
+/// `([:h1 ?t] = ?h)` or `(?h = {:a ?t})`.
+fn list_bound(premise: &Syntax) -> Option<(&str, &Syntax)> {
+    let composite = |value: &Syntax| matches!(value, Syntax::Tuple(_) | Syntax::Map(_));
+    if let Some((Syntax::Variable(bound), "=", list)) = crate::phase::formula_parts(premise)
+        && composite(list)
+    {
+        return Some((bound, list));
+    }
+    let Syntax::Application(list, operand) = premise else {
+        return None;
+    };
+    match (&**list, operand.items.as_slice()) {
+        (list, [Syntax::Reference(equal), Syntax::Variable(bound)])
+            if composite(list) && equal == "=" && operand.terms.is_empty() =>
+        {
+            Some((bound, list))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `a` and `b`, two values written out, are no one value
+/// whatever their variables are: lists of other lengths, records of other
+/// members, a list and a record, or two other constants where they
+/// stand. Two numbers are one where they are one number, however each
+/// is written: `1`, `1.0` and `+1` are one in the band (the maintainer,
+/// 2026-12-14: "We share one number band"). A variable, a hole or a form
+/// stands for what it may be, and clashes with nothing.
+fn clash(a: &Syntax, b: &Syntax) -> bool {
+    if let (Syntax::Constant(x), Syntax::Constant(y)) = (a, b)
+        && let Some(same) = one_number(x, y)
+    {
+        return !same;
+    }
+    match (a, b) {
+        (Syntax::Tuple(x), Syntax::Tuple(y)) => {
+            x.len() != y.len() || x.iter().zip(y).any(|(x, y)| clash(x, y))
+        }
+        (Syntax::Map(x), Syntax::Map(y)) => {
+            x.len() != y.len()
+                || x.iter().any(|(key, value)| {
+                    y.iter()
+                        .find(|(other, _)| other == key)
+                        .is_none_or(|(_, other)| clash(value, other))
+                })
+        }
+        (
+            Syntax::Tuple(_) | Syntax::Map(_) | Syntax::Constant(_) | Syntax::Reference(_),
+            Syntax::Tuple(_) | Syntax::Map(_) | Syntax::Constant(_) | Syntax::Reference(_),
+        ) => a != b,
+        _ => false,
+    }
+}
+
+/// Whether `a` and `b`, two numbers, are one number, whichever of
+/// natural, integer or float each was written as; `None` where either
+/// is no number.
+fn one_number(a: &dialog_corpus::Value, b: &dialog_corpus::Value) -> Option<bool> {
+    use dialog_corpus::Value;
+    /// A number as the whole number it is, below zero or not, or as a
+    /// float where it is no whole number.
+    #[derive(PartialEq)]
+    enum Number {
+        Below(i128),
+        Natural(u128),
+        Float(f64),
+    }
+    fn read(value: &Value) -> Option<Number> {
+        // 2^128 and -2^127, past which a whole float is no natural or
+        // integer.
+        const NATURALS: f64 = 340_282_366_920_938_463_463_374_607_431_768_211_456.0;
+        const BELOW: f64 = -170_141_183_460_469_231_731_687_303_715_884_105_728.0;
+        Some(match *value {
+            Value::UnsignedInt(natural) => Number::Natural(natural),
+            Value::SignedInt(integer) => match u128::try_from(integer) {
+                Ok(natural) => Number::Natural(natural),
+                Err(_) => Number::Below(integer),
+            },
+            Value::Float(float) if float.is_finite() && float.fract() == 0.0 => {
+                if (0.0..NATURALS).contains(&float) {
+                    Number::Natural(float as u128)
+                } else if (BELOW..0.0).contains(&float) {
+                    Number::Below(float as i128)
+                } else {
+                    Number::Float(float)
+                }
+            }
+            Value::Float(float) => Number::Float(float),
+            _ => return None,
+        })
+    }
+    Some(read(a)? == read(b)?)
+}
+
+/// Refuses a list or a record among `body`'s bindings that would hold
+/// itself, or a variable bound to two values, which no value is. A
+/// variable bound to two values written out that are no one value,
+/// `(?h = [:h1 ?t]) (?h = [:h2 ?t])`, or to one and tied to a constant,
+/// `([:h1 ?t] = ?h) (?h = 5)`, is bound twice, [`Error::BoundTwice`],
+/// naming both. A variable bound to a list or a record written out that
+/// holds a variable `classes` tie to it, `(?h = [:h1 ?t])` or `(?h =
+/// {:a ?t})` beside `(?h = ?t)` or beside `(?t = ?u) (?u = ?h)`, is bound
+/// twice, naming the first equality that tied them; one whose list holds
+/// the variable itself, `(?h = [:a ?h])`, or a variable bound to a list
+/// that holds it again, `(?h = [:h1 ?x]) (?x = [:b ?h])`, through as
+/// many lists as it may, [`Error::Circular`].
+fn held_by_itself(body: &[Syntax], classes: &mut Classes, consumed: &[bool]) -> Result<(), Error> {
+    let bindings: Vec<(&Syntax, &str, &Syntax)> = body
+        .iter()
+        .filter_map(|premise| list_bound(premise).map(|(bound, list)| (premise, bound, list)))
+        .collect();
+    let mut same = |a: &str, b: &str| a == b || classes.tied(a, b);
+    // Two values written out bound to one variable that are no one value,
+    // `(?h = [:h1 ?t]) (?h = [:h2 ?t])`, or one bound to a value written
+    // out and tied to a constant, `([:h1 ?t] = ?h) (?h = 5)`: the
+    // variable is bound twice.
+    for (at, &(premise, bound, list)) in bindings.iter().enumerate() {
+        for &(other, other_bound, other_list) in &bindings[at + 1..] {
+            if same(bound, other_bound) && clash(list, other_list) {
+                return Err(Error::BoundTwice(
+                    bound.to_string(),
+                    premise.to_string(),
+                    other.to_string(),
+                ));
+            }
+        }
+        let fixing = body.iter().find(|other| {
+            matches!(equated(other), Some((this, is))
+                if matches!((this, is),
+                    (Syntax::Variable(name), Syntax::Constant(_))
+                    | (Syntax::Constant(_), Syntax::Variable(name)) if same(name.as_str(), bound)))
+        });
+        if let Some(fixing) = fixing {
+            return Err(Error::BoundTwice(
+                bound.to_string(),
+                premise.to_string(),
+                fixing.to_string(),
+            ));
+        }
+    }
+    for (premise, bound, list) in &bindings {
+        let mut held = Vec::new();
+        list.variables(&mut held);
+        // A list holding the variable it is bound to, `(?h = [:a ?h])`.
+        if held.iter().any(|name| name == bound) {
+            return Err(Error::Circular(
+                bound.to_string(),
+                vec![premise.to_string()],
+            ));
+        }
+        if !held
+            .iter()
+            .any(|name| name != bound && classes.tied(name, bound))
+        {
+            continue;
+        }
+        let tying = body.iter().zip(consumed).find_map(|(other, consumed)| {
+            let (Syntax::Variable(a), Syntax::Variable(b)) = equated(other)? else {
+                return None;
+            };
+            (*consumed && classes.tied(a, bound) && classes.tied(b, bound)).then_some(other)
+        });
+        if let Some(tying) = tying {
+            return Err(Error::BoundTwice(
+                bound.to_string(),
+                premise.to_string(),
+                tying.to_string(),
+            ));
+        }
+    }
+    // Through other lists: from each binding, the bindings of the
+    // variables its list holds, until one holds the first again.
+    let mut class = |name: &str| match classes.parent.contains_key(name) {
+        true => classes.root(name),
+        false => name.to_string(),
+    };
+    let edges: Vec<(String, Vec<String>)> = bindings
+        .iter()
+        .map(|(_, bound, list)| {
+            let mut held = Vec::new();
+            list.variables(&mut held);
+            (class(bound), held.iter().map(|name| class(name)).collect())
+        })
+        .collect();
+    for (start, (_, bound, _)) in bindings.iter().enumerate() {
+        let mut path = vec![start];
+        let mut seen = BTreeSet::from([start]);
+        if let Some(path) = around(&edges, &edges[start].0, &mut path, &mut seen) {
+            return Err(Error::Circular(
+                bound.to_string(),
+                path.iter().map(|at| bindings[*at].0.to_string()).collect(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The bindings from the last of `path` on, among `edges`, each a
+/// class bound to a list and the classes its list holds, that lead back
+/// to `start`: `path` led round, or `None`.
+fn around(
+    edges: &[(String, Vec<String>)],
+    start: &str,
+    path: &mut Vec<usize>,
+    seen: &mut BTreeSet<usize>,
+) -> Option<Vec<usize>> {
+    let last = *path.last()?;
+    for held in &edges[last].1 {
+        if held == start && path.len() > 1 {
+            return Some(path.clone());
+        }
+        for (next, (bound, _)) in edges.iter().enumerate() {
+            if bound != held || !seen.insert(next) {
+                continue;
+            }
+            path.push(next);
+            if let Some(found) = around(edges, start, path, seen) {
+                return Some(found);
+            }
+            path.pop();
+        }
+    }
+    None
+}
+
+/// Refuses premises, `body`, among which a list would hold itself
+/// ([`held_by_itself`]): the refusal a concept's closure makes
+/// ([`closed`]), made of a select's, a `deduce`'s and a display macro's
+/// view's premises, which are not closed. Premises whose equalities tie
+/// a variable to two constants are left to what refuses them.
+pub(crate) fn self_held(body: &[Syntax]) -> Result<(), Error> {
+    // Premises that bind no list, nearly all, hold none.
+    if !body.iter().any(|premise| list_bound(premise).is_some()) {
+        return Ok(());
+    }
+    let mut found = Vec::new();
+    for premise in body {
+        optional_fields(premise, &mut found);
+    }
+    let optional = optional_only(body, &found);
+    let Ok((mut classes, consumed)) = tie(body, &optional) else {
+        return Ok(());
+    };
+    held_by_itself(body, &mut classes, &consumed)
 }
 
 /// What a value is, as far as a constant tied to a typed variable can
@@ -242,7 +518,7 @@ impl Classes {
         let mut chain = self.chain.remove(&ra).unwrap_or_else(|| vec![ra.clone()]);
         chain.extend(self.chain.remove(&rb).unwrap_or_else(|| vec![rb.clone()]));
         let joined = match (self.constant.remove(&ra), self.constant.remove(&rb)) {
-            (Some(x), Some(y)) if x != y => return Err(two(&chain, &x, &y)),
+            (Some(x), Some(y)) => Some(one_constant(&x, &y).ok_or_else(|| two(&chain, &x, &y))?),
             (x, y) => x.or(y),
         };
         self.parent.insert(rb, ra.clone());
@@ -255,20 +531,28 @@ impl Classes {
 
     fn fix(&mut self, name: &str, constant: &Syntax) -> Result<(), Error> {
         let root = self.root(name);
-        match self.constant.get(&root) {
-            Some(held) if held != constant => {
-                let chain = self
-                    .chain
-                    .get(&root)
-                    .cloned()
-                    .unwrap_or_else(|| vec![root.clone()]);
-                Err(two(&chain, held, constant))
-            }
-            _ => {
-                self.constant.insert(root, constant.clone());
-                Ok(())
-            }
-        }
+        let kept = match self.constant.get(&root) {
+            Some(held) => match one_constant(held, constant) {
+                Some(kept) => kept,
+                None => {
+                    let chain = self
+                        .chain
+                        .get(&root)
+                        .cloned()
+                        .unwrap_or_else(|| vec![root.clone()]);
+                    return Err(two(&chain, held, constant));
+                }
+            },
+            None => constant.clone(),
+        };
+        self.constant.insert(root, kept);
+        Ok(())
+    }
+
+    /// Whether `a` and `b` are tied, one class: a variable no equality
+    /// names is in none.
+    fn tied(&mut self, a: &str, b: &str) -> bool {
+        self.parent.contains_key(a) && self.parent.contains_key(b) && self.root(a) == self.root(b)
     }
 
     fn constant(&self, root: &str) -> Option<&Syntax> {
@@ -301,6 +585,34 @@ impl Classes {
     }
 }
 
+/// The one constant `held` and `other`, two a class is tied to, are,
+/// or `None` where they are two values. Two numbers are one where they
+/// are one number however each is written, as [`clash`] compares them
+/// (the maintainer, 2026-12-14: "We share one number band"): `(?h = 1)
+/// (?h = 1.0)` ties `?h` to the one number. The spelling kept is the one
+/// without a point where there is one, so the closed definition is one
+/// whichever order the two are written in.
+fn one_constant(held: &Syntax, other: &Syntax) -> Option<Syntax> {
+    if held == other {
+        return Some(held.clone());
+    }
+    let (Syntax::Constant(x), Syntax::Constant(y)) = (held, other) else {
+        return None;
+    };
+    if one_number(x, y) != Some(true) {
+        return None;
+    }
+    let pointed = |value: &dialog_corpus::Value| matches!(value, dialog_corpus::Value::Float(_));
+    Some(
+        if pointed(x) && !pointed(y) {
+            other
+        } else {
+            held
+        }
+        .clone(),
+    )
+}
+
 /// The refusal of a class tied to two constants.
 fn two(chain: &[String], x: &Syntax, y: &Syntax) -> Error {
     let named: Vec<String> = chain.iter().map(|name| format!("?{name}")).collect();
@@ -311,7 +623,7 @@ fn two(chain: &[String], x: &Syntax, y: &Syntax) -> Error {
     ))
 }
 
-/// `definition`, a `(rule head …)` or a `(query head …)`, closed over its
+/// `definition`, a `(rule head …)` or a `(concept head …)`, closed over its
 /// body's equalities (see [`closed`]); a variable only an optional field
 /// binds is never tied.
 pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Error> {

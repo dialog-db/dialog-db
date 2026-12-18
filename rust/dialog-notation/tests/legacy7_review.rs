@@ -1,0 +1,650 @@
+//! Review probes of round 7 of the legacy number slice: float32
+//! arithmetic answers exactly in any premise order (F1), and what
+//! arithmetic makes is written only into a field of its own number type,
+//! sized types their own (F2/F4).
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use std::collections::BTreeSet;
+
+use anyhow::Result;
+use dialog_notation::{Analyzer, Error, check};
+use dialog_query::Value;
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+const CLAIMS: &str = r#"
+(claim (:a/n natural) :xyz.a/n)
+(claim (:a/n8 natural8) :xyz.a/n8)
+(claim (:a/i integer) :xyz.a/i)
+(claim (:a/f float) :xyz.a/f)
+(claim (:a/f32 float32) :xyz.a/f32)
+(claim (:a/any any) :xyz.a/any)
+(claim (:r/n natural) :xyz.r/n)
+(claim (:r/n8 natural8) :xyz.r/n8)
+(claim (:r/i integer) :xyz.r/i)
+(claim (:r/f float) :xyz.r/f)
+(claim (:r/f32 float32) :xyz.r/f32)
+(claim (:a/n16 natural16) :xyz.a/n16)
+(claim (:a/i8 integer8) :xyz.a/i8)
+(claim (:b/f32 float32) :xyz.b/f32)
+(claim (:c/n8 natural8) :xyz.c/n8)
+(claim (:c/n16 natural16) :xyz.c/n16)
+(claim (:c/n natural) :xyz.c/n)
+(claim (:c/i integer) :xyz.c/i)
+(claim (:c/i8 integer8) :xyz.c/i8)
+(claim (:c/f float) :xyz.c/f)
+(claim (:c/f32 float32) :xyz.c/f32)
+(claim (:c/n8-any any) :xyz.c/n8)
+(claim (:c/rec {:v natural8}) :xyz.c/rec)
+(claim (:c/recn {:v natural}) :xyz.c/recn)
+(claim (:c/k {:v natural}) :xyz.c/k)
+(claim (:app/title text) :xyz.app/title)
+(claim (:app/page {:html any}) :xyz.app/page)
+(command (:app/n! {:n natural}) :xyz.app/n)
+(command (:app/n8! {:n natural8}) :xyz.app/n8)
+(claim (:dst/any any) :xyz.dst/any)
+(claim (:item/page {:html any}) :xyz.item/page)"#;
+
+/// The refusals of `document` checked after [`CLAIMS`].
+fn refusals(document: &str) -> Vec<Error> {
+    let mut analyzer = Analyzer::new()
+        .expect("an analyzer")
+        .with_policies(dialog_html::policies());
+    assert!(check(&mut analyzer, CLAIMS).refusals().next().is_none());
+    check(&mut analyzer, document)
+        .refusals()
+        .filter_map(|said| said.refusal.clone())
+        .collect()
+}
+
+/// Whether `refused` is one refusal at the check of the kind the round
+/// allows for a mix: `Unsupported`, or the earlier `Mistyped`.
+fn refused_at_check(refused: &[Error]) -> bool {
+    matches!(refused, [Error::Unsupported(_) | Error::Mistyped(_)])
+}
+
+/// The subjects of `rows`, each once.
+fn subjects(rows: &[String]) -> BTreeSet<String> {
+    rows.iter()
+        .filter_map(|row| {
+            row.trim_start_matches('(')
+                .split_whitespace()
+                .next()
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+fn set(subjects: &[&str]) -> BTreeSet<String> {
+    subjects.iter().map(|subject| subject.to_string()).collect()
+}
+
+/// `(the, of, is)` as the engine's own statement, as a peer's fact
+/// arrives.
+fn statement(the: &str, of: &str, is: &Value) -> Result<dialog_query::AttributeStatement> {
+    Ok(dialog_query::AttributeStatement {
+        the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
+            the.to_string(),
+        )?),
+        of: of.parse::<dialog_query::Entity>()?,
+        is: is.clone(),
+        cardinality: Some(dialog_query::Cardinality::One),
+    })
+}
+
+/// A notebook holding [`CLAIMS`] and each `(the, of, is)` written through
+/// the engine's own spelling, as a peer's facts arrive.
+async fn notebook(facts: &[(&str, &str, Value)]) -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook.submit(CLAIMS).await?;
+    assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+    let mut statements = Vec::new();
+    for (the, of, is) in facts {
+        statements.push(statement(the, of, is)?);
+    }
+    notebook
+        .branch
+        .transact(|mut transaction| {
+            let statements = statements.clone();
+            async move {
+                for statement in statements {
+                    transaction = transaction.assert(statement);
+                }
+                Ok::<_, dialog_repository::CommitError>(transaction)
+            }
+        })
+        .perform(&notebook.operator)
+        .await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    Ok(notebook)
+}
+
+/// The subjects `read` answers, or the error it was refused with.
+async fn answer(notebook: &mut Notebook, read: &str) -> Result<BTreeSet<String>, String> {
+    match notebook.submit(read).await {
+        Ok((rows, said)) => match said.iter().find_map(|said| said.refusal.clone()) {
+            Some(refused) => Err(format!("{refused:?}")),
+            None => Ok(subjects(&rows)),
+        },
+        Err(error) => Err(format!("{error:#}")),
+    }
+}
+
+/// The rows `read` answers, as written.
+async fn rows(notebook: &mut Notebook, read: &str) -> Result<Vec<String>, String> {
+    match notebook.submit(read).await {
+        Ok((rows, said)) => match said.iter().find_map(|said| said.refusal.clone()) {
+            Some(refused) => Err(format!("{refused:?}")),
+            None => Ok(rows),
+        },
+        Err(error) => Err(format!("{error:#}")),
+    }
+}
+
+/// The `float32` result of `op` of `a` read as `float32` and `c`, and the
+/// `float` result of `op64` of the stored `a`: the first `a` among a few
+/// where the two differ, so reading `a` as `float32` first is told.
+fn telling(op: fn(f32, f32) -> f32, op64: fn(f64, f64) -> f64, c: f64) -> Option<f64> {
+    (1..40_000u32)
+        .map(|k| f64::from(k) / 1000.0 + 0.0001)
+        .find(|a| {
+            let narrow = op(*a as f32, c as f32);
+            narrow.is_finite() && narrow != op64(*a, c) as f32
+        })
+}
+
+/// An infix operator, its engine name and operand cell, and it on
+/// `float32` and `float`.
+type Op = (
+    &'static str,
+    &'static str,
+    &'static str,
+    fn(f32, f32) -> f32,
+    fn(f64, f64) -> f64,
+);
+
+const OPS: [Op; 4] = [
+    ("+", "math/sum", ":with", |a, b| a + b, |a, b| a + b),
+    (
+        "-",
+        "math/difference",
+        ":subtract",
+        |a, b| a - b,
+        |a, b| a - b,
+    ),
+    ("*", "math/product", ":times", |a, b| a * b, |a, b| a * b),
+    ("/", "math/quotient", ":by", |a, b| a / b, |a, b| a / b),
+];
+
+/// F1. Each `float32` operation of a `float32` read of a peer's wider
+/// float and a whole number, compared with a `float32` read, answers the
+/// row holding the `float32` result, and `unless` of it the other row:
+/// infix and by name, with the reads before the formula and after it.
+#[dialog_common::test]
+async fn it_answers_each_float32_operation_exactly_in_any_order() -> Result<()> {
+    let mut wrong = Vec::new();
+    for (infix, name, cell, op, op64) in OPS {
+        for c in [3.0f64, 7.0] {
+            let Some(a) = telling(op, op64, c) else {
+                continue;
+            };
+            let narrow = op(a as f32, c as f32);
+            let wide = op64(a, c);
+            let mut notebook = notebook(&[
+                ("xyz.a/f32", "x:1", Value::Float(a)),
+                ("xyz.r/f32", "x:1", Value::Float(f64::from(narrow))),
+                ("xyz.a/f32", "x:2", Value::Float(a)),
+                ("xyz.r/f32", "x:2", Value::Float(wide)),
+            ])
+            .await?;
+            let c = c as u64;
+            for formula in [
+                format!("(?r = ({infix} ?x : {c}))"),
+                format!("({{:of ?x {cell} {c}}} {name} ?r)"),
+            ] {
+                for (read, expected) in [
+                    (
+                        format!("(select (?p :a/f32 ?x) (?p :r/f32 ?r) {formula})"),
+                        ["x:1"],
+                    ),
+                    (
+                        format!("(select (?p :r/f32 ?r) {formula} (?p :a/f32 ?x))"),
+                        ["x:1"],
+                    ),
+                    (
+                        format!("(select (?p :a/f32 ?x) {formula} (?p :r/f32 ?r))"),
+                        ["x:1"],
+                    ),
+                    (
+                        format!("(select (?p :a/f32 ?x) (?p :r/f32 ?r) (unless {formula}))"),
+                        ["x:2"],
+                    ),
+                    (
+                        format!("(select (?p :r/f32 ?r) (unless {formula}) (?p :a/f32 ?x))"),
+                        ["x:2"],
+                    ),
+                ] {
+                    match answer(&mut notebook, &read).await {
+                        Ok(found) if found == set(&expected) => {}
+                        other => wrong.push(format!(
+                            "a = {a}, c = {c}: {read}: expected {expected:?}, {other:?}"
+                        )),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// F1. Two `float32` reads of a peer's wider floats combined, `?x op ?y`
+/// compared with a `float32` read, answer the `float32` result, in either
+/// order of the premises, and `unless` of it is its complement.
+#[dialog_common::test]
+async fn it_combines_two_float32_reads_exactly() -> Result<()> {
+    let mut wrong = Vec::new();
+    let (a, b) = (0.1f64, 0.7f64);
+    for (infix, name, cell, op, op64) in OPS {
+        let narrow = op(a as f32, b as f32);
+        let wide = op64(a, b);
+        if narrow == wide as f32 {
+            continue;
+        }
+        let mut notebook = notebook(&[
+            ("xyz.a/f32", "x:1", Value::Float(a)),
+            ("xyz.b/f32", "x:1", Value::Float(b)),
+            ("xyz.r/f32", "x:1", Value::Float(f64::from(narrow))),
+            ("xyz.a/f32", "x:2", Value::Float(a)),
+            ("xyz.b/f32", "x:2", Value::Float(b)),
+            ("xyz.r/f32", "x:2", Value::Float(wide)),
+        ])
+        .await?;
+        for formula in [
+            format!("(?r = ({infix} ?x : ?y))"),
+            format!("({{:of ?x {cell} ?y}} {name} ?r)"),
+        ] {
+            for (read, expected) in [
+                (
+                    format!("(select (?p :a/f32 ?x) (?p :b/f32 ?y) (?p :r/f32 ?r) {formula})"),
+                    ["x:1"],
+                ),
+                (
+                    format!("(select (?p :r/f32 ?r) {formula} (?p :b/f32 ?y) (?p :a/f32 ?x))"),
+                    ["x:1"],
+                ),
+                (
+                    format!(
+                        "(select (?p :a/f32 ?x) (?p :b/f32 ?y) (?p :r/f32 ?r) (unless {formula}))"
+                    ),
+                    ["x:2"],
+                ),
+            ] {
+                // A quotient under `unless` by a divisor a premise binds
+                // is refused by the ruling; that refusal is not asked
+                // here.
+                if name == "math/quotient" && read.contains("unless") {
+                    continue;
+                }
+                match answer(&mut notebook, &read).await {
+                    Ok(found) if found == set(&expected) => {}
+                    other => wrong.push(format!("{read}: expected {expected:?}, {other:?}")),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// F1. A chain of `float32` arithmetic, a product then a sum, compared
+/// with a `float32` read, answers the `float32` result of each step in
+/// turn: nested infix, by name through an intermediate, and by name
+/// written backwards; `unless` of the last step is its complement.
+#[dialog_common::test]
+async fn it_chains_float32_arithmetic_exactly() -> Result<()> {
+    let found = (1..40_000u32)
+        .map(|k| f64::from(k) / 1000.0 + 0.0001)
+        .find(|a| {
+            let narrow = (*a as f32) * 3.0f32 + 1.0f32;
+            narrow != ((*a * 3.0) as f32 + 1.0f32) && narrow != (*a * 3.0 + 1.0) as f32
+        });
+    let Some(a) = found else {
+        anyhow::bail!("no telling operand");
+    };
+    let narrow = (a as f32) * 3.0f32 + 1.0f32;
+    let wide = a * 3.0 + 1.0;
+    let mut notebook = notebook(&[
+        ("xyz.a/f32", "x:1", Value::Float(a)),
+        ("xyz.r/f32", "x:1", Value::Float(f64::from(narrow))),
+        ("xyz.a/f32", "x:2", Value::Float(a)),
+        ("xyz.r/f32", "x:2", Value::Float(wide)),
+    ])
+    .await?;
+    let mut wrong = Vec::new();
+    for (read, expected) in [
+        (
+            "(select (?p :a/f32 ?x) (?p :r/f32 ?r) (?r = (+ (* ?x : 3) : 1)))",
+            ["x:1"],
+        ),
+        (
+            "(select (?p :r/f32 ?r) (?r = (+ (* ?x : 3) : 1)) (?p :a/f32 ?x))",
+            ["x:1"],
+        ),
+        (
+            "(select (?p :a/f32 ?x) (?p :r/f32 ?r) ({:of ?x :times 3} math/product ?t) ({:of ?t :with 1} math/sum ?r))",
+            ["x:1"],
+        ),
+        (
+            "(select (?p :r/f32 ?r) ({:of ?t :with 1} math/sum ?r) ({:of ?x :times 3} math/product ?t) (?p :a/f32 ?x))",
+            ["x:1"],
+        ),
+        (
+            "(select (?p :a/f32 ?x) (?p :r/f32 ?r) ({:of ?x :times 3} math/product ?t) (unless ({:of ?t :with 1} math/sum ?r)))",
+            ["x:2"],
+        ),
+    ] {
+        match answer(&mut notebook, read).await {
+            Ok(found) if found == set(&expected) => {}
+            other => wrong.push(format!("a = {a}: {read}: expected {expected:?}, {other:?}")),
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// F2/F4. What arithmetic makes, written into a field of another number
+/// type, is refused at the check, in every place a result is written: a
+/// `deduce`, an `assert`, a `retract`, a declared concept's field, a
+/// record field and a command a view sends; sized types their own.
+#[dialog_common::test]
+fn it_refuses_a_result_written_into_another_number_type_everywhere() {
+    let mut wrong = Vec::new();
+    for (head, body) in [
+        ("(?p :c/n ?r)", "(?p :a/n8 ?x) (?r = (+ ?x : 1))"),
+        ("(?p :c/n8 ?r)", "(?p :a/n16 ?x) (?r = (+ ?x : 1))"),
+        (
+            "(?p :c/n16 ?r)",
+            "(?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?r)",
+        ),
+        ("(?p :c/i ?r)", "(?p :a/i8 ?x) (?r = (* ?x : 2))"),
+        ("(?p :c/i8 ?r)", "(?p :a/i ?x) (?r = (- ?x : 1))"),
+        ("(?p :c/i ?r)", "(?p :a/n ?x) (?r = (+ ?x : 1))"),
+        ("(?p :c/f ?r)", "(?p :a/f32 ?x) (?r = (* ?x : 2))"),
+        ("(?p :c/f32 ?r)", "(?p :a/f ?x) (?r = (* ?x : 2))"),
+        ("(?p :c/i8 ?r)", "(?p :a/f ?x) ({:of ?x} math/floor ?r)"),
+        ("(?p :c/recn {:v ?r})", "(?p :a/n8 ?x) (?r = (+ ?x : 1))"),
+        ("(?p :c/rec {:v ?r})", "(?p :a/n ?x) (?r = (+ ?x : 1))"),
+        ("(?p :c/k {:v ?r})", "(?p :a/n8 ?x) (?r = (+ ?x : 1))"),
+        // Through a variable `=` ties to what arithmetic makes.
+        (
+            "(?p :c/n ?r)",
+            "(?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?s) (?r = ?s)",
+        ),
+        ("(?p :c/i ?r)", "(?p :a/n ?x) (?s = (+ ?x : 1)) (?s = ?r)"),
+    ] {
+        for kind in ["deduce", "assert", "retract"] {
+            let document = format!("({kind} {head} {body})");
+            let refused = refusals(&document);
+            if !refused_at_check(&refused) {
+                wrong.push(format!("{document}: {refused:?}"));
+            }
+        }
+    }
+    for document in [
+        "(view/html (?p :app/page [:h1 {:onclick (:app/n! {:n ?n})} ?t]) (?p :app/title ?t) (?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?n))",
+        "(view/html (?p :app/page [:h1 {:onclick (:app/n8! {:n ?n})} ?t]) (?p :app/title ?t) (?p :a/n ?x) ({:of ?x :with 1} math/sum ?n))",
+    ] {
+        let refused = refusals(document);
+        if !refused_at_check(&refused) {
+            wrong.push(format!("{document}: {refused:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// F2/F4 (nothing correct refused). What arithmetic of one type makes,
+/// written into a field of that type, is accepted in every place: sized
+/// types, a quotient into a float or a `float32`, a difference of
+/// naturals into an integer, a floor into an integer, anything into
+/// `any`, numbers written out alone.
+#[dialog_common::test]
+fn it_accepts_a_result_written_into_its_own_number_type_everywhere() {
+    let mut wrong = Vec::new();
+    for (head, body) in [
+        ("(?p :c/n8 ?r)", "(?p :a/n8 ?x) (?r = (+ ?x : 1))"),
+        (
+            "(?p :c/n16 ?r)",
+            "(?p :a/n16 ?x) ({:of ?x :times 2} math/product ?r)",
+        ),
+        ("(?p :c/i8 ?r)", "(?p :a/i8 ?x) (?r = (- ?x : 1))"),
+        ("(?p :c/f32 ?r)", "(?p :a/f32 ?x) (?r = (* ?x : 2))"),
+        ("(?p :c/f32 ?r)", "(?p :a/f32 ?x) (?r = (/ ?x : 2))"),
+        ("(?p :c/f32 ?r)", "(?p :a/n ?x) (?r = (/ ?x : 2))"),
+        ("(?p :c/f ?r)", "(?p :a/n ?x) (?r = (/ ?x : 2))"),
+        ("(?p :c/i ?r)", "(?p :a/n ?x) (?r = (- ?x : 5))"),
+        ("(?p :c/i ?r)", "(?p :a/f ?x) ({:of ?x} math/floor ?r)"),
+        ("(?p :c/n ?r)", "(?p :a/n ?x) (?r = (+ (+ ?x : 1) : 1))"),
+        ("(?p :dst/any ?r)", "(?p :a/n8 ?x) (?r = (+ ?x : 1))"),
+        ("(?p :c/n8 ?r)", "(?p :a/n ?x) (?r = (+ 1 : 2))"),
+        ("(?p :c/rec {:v ?r})", "(?p :a/n8 ?x) (?r = (+ ?x : 1))"),
+        ("(?p :c/k {:v ?r})", "(?p :a/n ?x) (?r = (+ ?x : 1))"),
+    ] {
+        for kind in ["deduce", "assert", "retract"] {
+            let document = format!("({kind} {head} {body})");
+            let refused = refusals(&document);
+            if !refused.is_empty() {
+                wrong.push(format!("{document}: {refused:?}"));
+            }
+        }
+    }
+    for document in [
+        "(view/html (?p :app/page [:h1 {:onclick (:app/n8! {:n ?n})} ?t]) (?p :app/title ?t) (?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?n))",
+        "(view/html (?p :app/page [:h1 {:onclick (:app/n! {:n ?n})} ?t]) (?p :app/title ?t) (?p :a/n ?x) ({:of ?x :with 1} math/sum ?n))",
+    ] {
+        let refused = refusals(document);
+        if !refused.is_empty() {
+            wrong.push(format!("{document}: {refused:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// F2/F4 range limits. A sized sum, product or difference past its
+/// type's range, concluded into a field of that type, concludes nothing:
+/// a `natural8` `200 + 100` is not `300` (nor the `44` it wraps to), an
+/// `integer8` `100 + 100` and `-100 - 100` nothing, a `natural16` `60000 +
+/// 10000` nothing; read through an `any` lens over the same relation too.
+/// The rows in range conclude their sum.
+#[dialog_common::test]
+async fn it_concludes_nothing_past_a_sized_types_range() -> Result<()> {
+    let facts = [
+        ("xyz.a/n8", "x:1", Value::UnsignedInt(200)),
+        ("xyz.a/n8", "x:2", Value::UnsignedInt(20)),
+        ("xyz.a/i8", "x:1", Value::SignedInt(100)),
+        ("xyz.a/i8", "x:2", Value::SignedInt(-100)),
+        ("xyz.a/i8", "x:3", Value::SignedInt(10)),
+        ("xyz.a/n16", "x:1", Value::UnsignedInt(60000)),
+        ("xyz.a/n16", "x:2", Value::UnsignedInt(6)),
+    ];
+    let mut wrong = Vec::new();
+    for (rule, read, expected) in [
+        (
+            "(deduce (?p :c/n8 ?r) (?p :a/n8 ?x) (?r = (+ ?x : 100)))",
+            "(select (?p :c/n8-any ?v))",
+            vec!["(x:2 :c/n8-any 120)"],
+        ),
+        (
+            "(deduce (?p :c/rec {:v ?r}) (?p :a/n8 ?x) ({:of ?x :times 2} math/product ?r))",
+            "(select (?p :c/rec ?v))",
+            vec!["x:2"],
+        ),
+        (
+            "(deduce (?p :c/i8 ?r) (?p :a/i8 ?x) (?r = (+ ?x : 100)))",
+            "(select (?p :c/i8 ?v))",
+            vec!["x:3", "x:2"],
+        ),
+        (
+            "(deduce (?p :c/i8 ?r) (?p :a/i8 ?x) (?r = (- ?x : 100)))",
+            "(select (?p :c/i8 ?v))",
+            vec!["x:1", "x:3"],
+        ),
+        (
+            "(deduce (?p :c/n16 ?r) (?p :a/n16 ?x) (?r = (+ ?x : 10000)))",
+            "(select (?p :c/n16 ?v))",
+            vec!["x:2"],
+        ),
+    ] {
+        let refused = refusals(rule);
+        if refused_at_check(&refused) {
+            // Refused at the check is not "answers wrongly"; said apart.
+            wrong.push(format!("{rule}: refused {refused:?}"));
+            continue;
+        }
+        // Each rule in a notebook of its own, so one row's conclusions
+        // are not read by another row's select.
+        let mut notebook = notebook(&facts).await?;
+        notebook.submit(rule).await?;
+        match rows(&mut notebook, read).await {
+            Ok(found) => {
+                let subjects = subjects(&found);
+                let expected_subjects: BTreeSet<String> = expected
+                    .iter()
+                    .map(|row| {
+                        row.trim_start_matches('(')
+                            .split_whitespace()
+                            .next()
+                            .unwrap_or(row)
+                            .to_string()
+                    })
+                    .collect();
+                let rows_ok = expected
+                    .iter()
+                    .filter(|row| row.starts_with('('))
+                    .all(|row| found.contains(&row.to_string()));
+                if subjects != expected_subjects || !rows_ok {
+                    wrong.push(format!("{rule}: {read}: {found:?}, expected {expected:?}"));
+                }
+            }
+            Err(error) => wrong.push(format!("{rule}: {read}: {error}")),
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// F2/F4 range limits through a write. An `assert` rule writing a
+/// `natural8` sum past its range writes nothing an `any` lens over the
+/// relation sees: no `300`, no `44`.
+#[dialog_common::test]
+async fn it_writes_nothing_past_a_sized_types_range() -> Result<()> {
+    let mut notebook = notebook(&[
+        ("xyz.a/n8", "x:1", Value::UnsignedInt(200)),
+        ("xyz.a/n8", "x:2", Value::UnsignedInt(20)),
+    ])
+    .await?;
+    let rule = "(assert (?p :c/n8 ?r) (?p :a/n8 ?x) (?r = (+ ?x : 100)))";
+    let refused = refusals(rule);
+    anyhow::ensure!(refused.is_empty(), "{rule}: {refused:?}");
+    notebook.submit(rule).await?;
+    let found = rows(&mut notebook, "(select (?p :c/n8-any ?v))")
+        .await
+        .map_err(|error| anyhow::anyhow!(error))?;
+    assert_eq!(found, ["(x:2 :c/n8-any 120)"], "{found:?}");
+    Ok(())
+}
+
+/// C4. A sum of `float` reads, equal by `=` to both a `float` read and a
+/// `float32` read, answers as the `float` sum it is (`0.1 + 1` is the
+/// stored `1.1`, which the `float32` read joins), or is refused: the
+/// planner's tie of a variable to a `float32` one must not round a
+/// `float` result.
+#[dialog_common::test]
+async fn it_keeps_a_float_sum_tied_to_a_float32_read_exact() -> Result<()> {
+    let mut notebook = notebook(&[
+        ("xyz.a/f", "x:1", Value::Float(0.1)),
+        ("xyz.r/f", "x:1", Value::Float(0.1 + 1.0)),
+        ("xyz.r/f32", "x:1", Value::Float(0.1 + 1.0)),
+    ])
+    .await?;
+    let mut wrong = Vec::new();
+    for read in [
+        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?b) (?a = ?b) (?a = (+ ?x : 1)))",
+        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?b) (?a = ?b) ({:of ?x :with 1} math/sum ?a))",
+        "(select (?p :a/f ?x) (?p :r/f ?a) (?a = (+ ?x : 1)))",
+    ] {
+        if refused_at_check(&refusals(read)) {
+            continue;
+        }
+        match answer(&mut notebook, read).await {
+            Ok(found) if found == set(&["x:1"]) => {}
+            other => wrong.push(format!("{read}: {other:?}")),
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// F2. A `natural8` sum tied by `=` to the variable a rule writes into a
+/// natural relation is the mix the check refuses when written directly:
+/// refused at the check, or it concludes nothing past `natural8`'s range
+/// (`200 + 100` is no `natural8`).
+#[dialog_common::test]
+async fn it_concludes_no_natural8_sum_through_an_equality_into_a_natural() -> Result<()> {
+    let mut notebook = notebook(&[
+        ("xyz.a/n8", "x:1", Value::UnsignedInt(200)),
+        ("xyz.a/n8", "x:2", Value::UnsignedInt(20)),
+    ])
+    .await?;
+    let rule = "(deduce (?p :c/n ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math/sum ?s) (?r = ?s))";
+    if refused_at_check(&refusals(rule)) {
+        return Ok(());
+    }
+    notebook.submit(rule).await?;
+    let found = rows(&mut notebook, "(select (?p :c/n ?v))")
+        .await
+        .map_err(|error| anyhow::anyhow!(error))?;
+    assert_eq!(found, ["(xyz.c x:2 n: 120)"], "accepted, and {found:?}");
+    Ok(())
+}
+
+/// F2/F4. A `natural8` product concluded into a record field of
+/// `natural8`, read back through that record's own claim, never answers
+/// a value past `natural8`'s range: `200 * 2` is no `natural8`.
+#[dialog_common::test]
+async fn it_reads_no_natural8_record_field_past_its_range() -> Result<()> {
+    let mut notebook = notebook(&[
+        ("xyz.a/n8", "x:1", Value::UnsignedInt(200)),
+        ("xyz.a/n8", "x:2", Value::UnsignedInt(20)),
+    ])
+    .await?;
+    let rule = "(deduce (?p :c/rec {:v ?r}) (?p :a/n8 ?x) ({:of ?x :times 2} math/product ?r))";
+    anyhow::ensure!(refusals(rule).is_empty(), "{:?}", refusals(rule));
+    notebook.submit(rule).await?;
+    let mut wrong = Vec::new();
+    for read in ["(select (?p :c/rec ?v))", "(select (?p :c/rec {:v ?v}))"] {
+        let found = rows(&mut notebook, read)
+            .await
+            .map_err(|error| anyhow::anyhow!(error))?;
+        if found.iter().any(|row| row.contains("400")) || subjects(&found) != set(&["x:2"]) {
+            wrong.push(format!("{read}: {found:?}"));
+        }
+    }
+    // A read of `400` is refused at the check, `Error::Refused`, the
+    // constant being no `natural8` (a written constant the field's type
+    // cannot hold), or answers nothing: only a `400` concluded is wrong.
+    let read = "(select (?p :c/rec {:v 400}))";
+    let refused = refusals(read);
+    if !(refused_at_check(&refused) || matches!(refused.as_slice(), [Error::Refused(_)])) {
+        let found = rows(&mut notebook, read).await;
+        if !matches!(&found, Ok(rows) if rows.is_empty()) {
+            wrong.push(format!("{read}: {found:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}

@@ -31,7 +31,7 @@ const NOTEBOOK: &str = r#"
 (assert (?item :item/title ?title) (_ :item/rename! {:item ?item :title ?title}))
 (assert (app:main :app/name "Items"))
 
-(view (app:main :app/list {:html ?html})
+(view/html (app:main :app/list ?html)
   (app:main :app/name _)
   (?item :item/title ?title)
   (?html = [:ul {:class "items"}
@@ -39,14 +39,14 @@ const NOTEBOOK: &str = r#"
                     [:span {:class "title"} ?title]
                     [:input {:onchange (:item/rename! {:item ?item :title .target.value})}]]}]))
 
-(view (app:main :app/done {:html ?html})
+(view/html (app:main :app/done ?html)
   (app:main :app/name _)
   (?item :item/done true)
   (?item :item/title ?title)
   (?html = [:ol {:class "done"}
              ... #{[:li {:data-item ?item} ?title]}]))
 
-(view (app:main :app/page {:html ?html})
+(view/html (app:main :app/page ?html)
   (app:main :app/list {:html ?list})
   (app:main :app/done {:html ?done})
   (?html = [:main ?list ?done]))
@@ -318,7 +318,7 @@ async fn a_fired_read_that_does_not_convert_is_refused_naming_the_field() -> Res
     assert!(
         refused.iter().any(
             |error| matches!(error, dialog_notation::Error::Refused(said)
-            if said.contains(":title 3") && said.contains("3 is no text"))
+            if said.contains(":title 3") && said.contains("`3` is no text"))
         ),
         "{refused:?}"
     );
@@ -339,7 +339,7 @@ const DROPPABLE: &str = r#"
 (assert (?item :item/title ?title) (_ :item/rename! {:item ?item :title ?title}))
 (assert (app:main :app/name "Items"))
 
-(view (app:main :app/page {:html ?html})
+(view/html (app:main :app/page ?html)
   (app:main :app/name _)
   (?item :item/title ?title)
   (?html = [:ul

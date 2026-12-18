@@ -13,7 +13,7 @@ repetition (§3.2) is on hold.
 
 ## 1. The model
 
-A **view is not special.** `(view (?s :rel {:html ?h}) premises… (?h =
+A **view is not special.** `(view/html (?s :rel ?h) premises… (?h =
 TREE))` is sugar for a deductive rule whose head derives a tree value.
 Markup is one kind of tree value. A record, a list and a keyed collection
 are others.
@@ -278,7 +278,7 @@ level whose premises read `:item/done`.
 `:todo/list`, with the markup tree being the value:
 
 ```clojure
-(view (cfg:sidebar :todo/list {:html ?html})
+(view/html (cfg:sidebar :todo/list ?html)
   (cfg:sidebar :sidebar/top _)
   (cfg:sidebar :todo/item* ?todo)
   (?todo :todo/position ?at)
@@ -320,7 +320,7 @@ set as the `:onchange` of the checkbox when `?undone` changes.
 **(iii) A page composed of two views.**
 
 ```clojure
-(view (cfg:sidebar :todo/page {:html ?html})
+(view/html (cfg:sidebar :todo/page ?html)
   (cfg:sidebar :todo/sidebar {:html ?sidebar})
   (cfg:sidebar :todo/list {:html ?list})
   (?html = [:div [:header [:h1 "Layered todos"]] [:main ?list ?sidebar]]))
@@ -379,7 +379,7 @@ where their tests move:
 | `dialog_html::markup::Markup` drawing a whole value, and the handler-as-`entity/from` invocation facts it serves (deleted in stage 5; a handler in markup no view holds is refused at check, `Error::Handler`) | `dialog-html/tests/markup.rs` is deleted with it; the value reads in `tests/views.rs`, `tests/chat.rs` and `tests/commands.rs` → their subscription forms |
 | `:html/render` (`phase/ask.rs`, `RENDER`; deleted in stage 5) | The `:html/render` queries of `tests/pages.rs`, `tests/phases.rs` and the `chat.clj` and `haiku-todo.clj` fixtures → views |
 | `Watched::poll`, its `Maintainer` and `Patch` (`view/tree.rs`), with `Plan`, `Step::View`, `Live::watch_plan`, `Answer`, `Rendered` and `compile_with` (deleted in stage 5) | `tests/paged_query.rs`, `tests/live.rs`, `tests/layers.rs` and `tests/send.rs` → `Live::watch` and a value host. `Live`'s one-shot render and `Answer::Rendered` become the select's fold; `Live::once` draws a subscription once |
-| The legacy query-view spelling `(query (n ?x is: ?row) … (view ?row …))` (refused at check since stage 5, `Error::Retired`, naming the `view` form) | `tests/view.rs`, `tests/levels.rs`, `tests/places.rs`, `tests/lower.rs`, and `dialog-html`'s `html.rs`, `wire.rs`, `events.rs` and `browser.rs` → `view`/rule forms |
+| The legacy query-view spelling `(query (n ?x is: ?row) … (view/html ?row …))` (refused at check since stage 5; with `query` and plain `view` removed, it fails as any form nothing defines does, and `Error::Retired` is gone) | `tests/view.rs`, `tests/levels.rs`, `tests/places.rs`, `tests/lower.rs`, and `dialog-html`'s `html.rs`, `wire.rs`, `events.rs` and `browser.rs` → `view`/rule forms |
 
 ### Accepted is kept
 
@@ -397,7 +397,7 @@ at check with a variant of its own. The inventory, from the code
 |---|---|---|---|
 | `Error::Unsupported` "asks (formula …), a formula of the notation's, which a level of a fold does not ask yet" | `lower::keyed_query`, at `Live::watch` and select | a notation formula in a shape's premises | refused at check: a rule's premise names only the engine's formulas (`Error::Unsupported` naming the formula), and the check lowers every level's query as the watch does; one that still asked would be `ShapeError::Unlowered`, which no document is known to reach (`accepted.rs`) |
 | `Error::Refused` "layer N binds no ?x in its premises" | `lower::keyed_query` | a column no premise of the level binds | refused at check, `ShapeError::Unbound`, by the same lowering |
-| `LowerError::Empty` | `lower::nest` | a shape with no repeat whose root reads nothing, `(view (app:main :app/title {:html [:h1 "Hi"]}))`: its root is read once and no level is left | supported: a chain with no level to keep is its constant root |
+| `LowerError::Empty` | `lower::nest` | a shape with no repeat whose root reads nothing, `(view/html (app:main :app/title [:h1 "Hi"]))`: its root is read once and no level is left | supported: a chain with no level to keep is its constant root |
 | `LowerError::Undetermined` | `Folded::one`, at poll | a row whose identity leaves a shown value several values | gone: removed from the crate. Under natural identity what is not determined is identity (§3.1); a root hole is refused at check, `ShapeError::Undetermined`; a member at two keys of one collection stands once, at its least key |
 | `LowerError::Projection`, `LowerError::Fold` | `lower::nest` | the projection of a level | refused at check by building it there |
 | `LowerError::Mismatched`, `LowerError::Held`, `MountError::Hanging` | `lower`, `leveled`, `Mount::new` | the crate's own bugs, never an author's input | stay errors; the check builds `Mount::new` so a bug shows at check |
@@ -598,8 +598,8 @@ decided: it is on hold with the maintainer.
 
 ### 3.3 Two definitions of one relation
 
-The smallest example is `(view (?s :app/row {:html ?h}) …A)` and
-`(view (?s :app/row {:html ?h}) …B)`. The spec's §3 (A1/A2) says that
+The smallest example is `(view/html (?s :app/row ?h) …A)` and
+`(view/html (?s :app/row ?h) …B)`. The spec's §3 (A1/A2) says that
 alternative definitions of an unstarred relation **elect one whole
 candidate per subject**: ranked first, then the regular election. They do
 not form a union.
@@ -662,7 +662,7 @@ value is a structure (`list`) is opaque (§3.5).
 The smallest example:
 
 ```clojure
-(view (?n :tree/node {:html ?h})
+(view/html (?n :tree/node ?h)
   (?n :node/label ?l)
   (?h = [:li ?l [:ul ... #{?ch}]]))
 ```
@@ -915,8 +915,10 @@ subscription's edits, after every change, every fixture) growing with it.
    Built last: `Markup`, `:html/render`, `Watched::poll` with its
    `Maintainer` and `Patch`, `Plan`, `Step::View`, `Answer::Rendered` and
    `Live::watch_plan` are deleted, so a view has one rendering path; the
-   legacy query-view spelling is refused, `Error::Retired`, naming the
-   `view` form; a handler in markup no view holds is refused,
+   legacy query-view spelling was refused, `Error::Retired`, naming the
+   `view` form (since `query` and plain `view` were removed it fails as
+   any form nothing defines does, and `Error::Retired` is gone); a
+   handler in markup no view holds is refused,
    `Error::Handler`. Not built in this stage: counts beside rows (§3.6)
    and implicit repetition of a cardinality-many field (§3, on hold).
 6. **Recursion** (§3.7): adjacency, or a recursive call per node, as the

@@ -79,6 +79,7 @@ tempfile = { workspace = true }
 tokio = { workspace = true, features = ["sync", "macros", "rt", "net"] }
 
 [lints.rust]
+unsafe_code = "forbid"
 # `dialog_common::test` asks whether its caller runs web integration
 # tests. This crate has none: its provisioned tests are native only.
 unexpected_cfgs = { level = "warn", check-cfg = [

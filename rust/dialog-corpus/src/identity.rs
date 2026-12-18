@@ -21,6 +21,8 @@
 //! difference is `5` against `5.0` have one identity but read different
 //! claims.
 
+use std::sync::LazyLock;
+
 use merkle_reference::{Reference, ToReference, Type};
 
 use crate::Value;
@@ -54,6 +56,13 @@ pub const RECORD: Type = Type::from_reference(Reference::from_hex(
 pub const COMPOSITE: Type = Type::from_reference(Reference::from_hex(
     "4f81b6a038fc4e7210e89d04c7b985bc4f8a9c46cd6cac5f5797aa67a233e727",
 ));
+
+/// The type of a set composite, `composite-set:`: its members' references,
+/// ordered, each once. A type of its own, not `set:`, which a map's key
+/// holding several values is referenced by: a set held under a key and
+/// the key holding each of its members are two values.
+pub static SET: LazyLock<Type> =
+    LazyLock::new(|| Type::named("composite-set:").expect("`composite-set:` is a type name"));
 
 /// A number's identity content: its [`dialog_number`] encoding.
 fn number(encode: impl FnOnce(&mut Vec<u8>)) -> Reference {

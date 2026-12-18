@@ -15,6 +15,8 @@ use dialog_storage::provider::storage::VolatileSpace;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+// legacy-only: goes with the older pipeline
+/// The older concepts the legacy-only tests below write through.
 const CONCEPTS: &str = r#"
     (concept (c ?t name: ?n tag: ?g)
       (xyz.c/name of: ?t is: ?n as: :text cardinality: :one)
@@ -28,6 +30,13 @@ const CONCEPTS: &str = r#"
     (concept (k/bump subject: ?t)
       (xyz.k.bump/subject of: ?c is: ?t as: :entity in: :channel cardinality: :many))
     (rule (assert (k ?t lvl: "high")) (k/bump subject: ?t))"#;
+
+/// The claims of the attributes the concepts keep, and a command whose
+/// rule raises a level.
+const CLAIMS: &str = r#"
+    (claim (:k/lvl text) :xyz.k/lvl)
+    (claim (:n/v integer) :xyz.n/v)
+    (claim (:m/tag* text) {:the :xyz.m/tag :cardinality :many})"#;
 
 /// A branch, the analyzer that read what was applied to it, and who
 /// applies.
@@ -48,6 +57,7 @@ impl Document {
             analyzer: Analyzer::new()?.with_policies(dialog_html::policies()),
         };
         document.apply(CONCEPTS).await?;
+        document.apply(CLAIMS).await?;
         Ok(document)
     }
 
@@ -75,6 +85,7 @@ fn rows(applied: Applied) -> Result<Vec<String>> {
     Ok(all)
 }
 
+// legacy-only: goes with the older pipeline
 /// Each form of a document reads what the forms before it wrote: a
 /// retract by the entity alone after an assert in the same document
 /// retracts what the assert wrote as well as what was stored; a write
@@ -125,6 +136,7 @@ async fn it_reads_in_each_form_what_the_forms_before_it_wrote() -> Result<()> {
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// A document is one transaction: a form that fails as it runs, after
 /// forms that wrote, leaves the branch as it was, at its revision. Here
 /// the last form's premises bind a text where its write takes an integer.
@@ -156,6 +168,7 @@ async fn it_writes_nothing_of_a_document_a_later_form_of_which_fails() -> Result
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// A command a document issues, and what the rules it fires write,
 /// land at commit, after every form has run: a later write's premises reads the
 /// level the branch held, not the one the rule writes, and the command
@@ -185,8 +198,8 @@ async fn it_lands_what_a_command_makes_at_commit() -> Result<()> {
         vec!["(xyz.seen x:8 bumped: x:1)"]
     );
     assert_eq!(
-        document.answers("(select (k ?t lvl: ?l))").await?,
-        vec![r#"(xyz.k x:1 lvl: "high")"#]
+        document.answers("(select (?t :k/lvl ?l))").await?,
+        vec![r#"(x:1 :k/lvl "high")"#]
     );
     Ok(())
 }
@@ -198,17 +211,14 @@ async fn it_answers_a_select_from_what_the_whole_document_left() -> Result<()> {
     let mut document = Document::open().await?;
     let applied = document
         .apply(
-            r#"(assert (k x:1 lvl: "a"))
-               (select (k ?t lvl: ?l))
-               (assert (k x:2 lvl: "b"))"#,
+            r#"(assert (x:1 :k/lvl "a"))
+               (select (?t :k/lvl ?l))
+               (assert (x:2 :k/lvl "b"))"#,
         )
         .await?;
     let mut answers = rows(applied)?;
     answers.sort();
-    assert_eq!(
-        answers,
-        vec![r#"(xyz.k x:1 lvl: "a")"#, r#"(xyz.k x:2 lvl: "b")"#]
-    );
+    assert_eq!(answers, vec![r#"(x:1 :k/lvl "a")"#, r#"(x:2 :k/lvl "b")"#]);
     Ok(())
 }
 
@@ -219,7 +229,7 @@ async fn it_applies_nothing_of_a_refused_document() -> Result<()> {
     let mut document = Document::open().await?;
     let before = document.branch.revision();
     let refused = document
-        .apply(r#"(assert (k x:1 lvl: "a")) (assert (k x:2 nope: "b"))"#)
+        .apply(r#"(assert (x:1 :k/lvl "a")) (assert (x:2 :k/nope "b"))"#)
         .await;
     assert!(
         matches!(&refused, Err(ApplyError::Refused(diagnostic)) if diagnostic.refusal.is_some()),
@@ -227,43 +237,77 @@ async fn it_applies_nothing_of_a_refused_document() -> Result<()> {
     );
     assert_eq!(document.branch.revision(), before);
     assert_eq!(
-        document.answers("(select (k ?t lvl: ?l))").await?,
+        document.answers("(select (?t :k/lvl ?l))").await?,
         Vec::<String>::new()
     );
     Ok(())
 }
 
-/// A form written again in a document is a write again: each runs in
-/// its place in the sequence. An assert, a retract and the same assert
-/// leave the claim; the same write with premises twice adds twice. A
-/// rule written twice is installed once, as installing it again would
+/// A rule written twice is installed once, as installing it again would
 /// change nothing.
 #[dialog_common::test]
-async fn it_runs_a_write_written_again_in_its_place() -> Result<()> {
+async fn it_installs_a_rule_written_twice_once() -> Result<()> {
     let mut document = Document::open().await?;
-    document
-        .apply("(assert (n x:1 v: 1)) (retract (n x:1 v: 1)) (assert (n x:1 v: 1))")
-        .await?;
-    assert_eq!(
-        document.answers("(select (n x:1 v: ?v))").await?,
-        vec!["(xyz.n x:1 v: 1)"]
-    );
-    document
-        .apply(
-            "(assert (n x:1 v: (+ ?v : 1)) (n x:1 v: ?v))
-             (assert (n x:1 v: (+ ?v : 1)) (n x:1 v: ?v))",
-        )
-        .await?;
-    assert_eq!(
-        document.answers("(select (n x:1 v: ?v))").await?,
-        vec!["(xyz.n x:1 v: 3)"]
-    );
-    let rule = r#"(rule (assert (m ?t tag: "seen")) (n ?t v: 3))"#;
+    let rule = r#"(assert (?t :m/tag* "seen") (?t :n/v 3))"#;
     let checked = check(&mut document.analyzer, &format!("{rule} {rule}"));
     assert_eq!(checked.steps().len(), 1, "{:?}", checked.steps());
     Ok(())
 }
 
+/// A write written again in a document is a write again: each runs in
+/// its place in the sequence. An assert, a retract and the same assert
+/// leave the claim, a retract and an assert leave it, an assert and a
+/// retract leave nothing, and so do an assert, a retract, the assert
+/// and the retract again; written across documents they run the same.
+/// A write with premises is a rule: written twice, it is installed
+/// once, as installing it again would change nothing.
+#[dialog_common::test]
+async fn it_runs_a_write_written_again_in_its_place() -> Result<()> {
+    let mut document = Document::open().await?;
+    let assert = "(assert (x:1 :n/v 1))";
+    let retract = "(retract (x:1 :n/v 1))";
+    let select = "(select (x:1 :n/v ?v))";
+    let held = vec!["(x:1 :n/v 1)".to_string()];
+    let none = Vec::<String>::new();
+
+    let checked = check(
+        &mut document.analyzer,
+        &format!("{assert} {retract} {assert}"),
+    );
+    assert_eq!(checked.steps().len(), 3, "{:?}", checked.steps());
+    document
+        .apply(&format!("{assert} {retract} {assert}"))
+        .await?;
+    assert_eq!(document.answers(select).await?, held);
+
+    document.apply(&format!("{retract} {assert}")).await?;
+    assert_eq!(document.answers(select).await?, held);
+
+    document.apply(&format!("{assert} {retract}")).await?;
+    assert_eq!(document.answers(select).await?, none);
+
+    document
+        .apply(&format!("{assert} {retract} {assert} {retract}"))
+        .await?;
+    assert_eq!(document.answers(select).await?, none);
+
+    for (writes, after) in [
+        ([assert, retract, assert], &held),
+        ([retract, assert, retract], &none),
+    ] {
+        for write in writes {
+            document.apply(write).await?;
+        }
+        assert_eq!(&document.answers(select).await?, after, "{writes:?}");
+    }
+
+    let rule = r#"(assert (?t :m/tag* "seen") (?t :n/v 1))"#;
+    let checked = check(&mut document.analyzer, &format!("{rule} {rule}"));
+    assert_eq!(checked.steps().len(), 1, "{:?}", checked.steps());
+    Ok(())
+}
+
+// legacy-only: goes with the older pipeline
 /// What each form staged, as `stage` reports it, the forms in order: a
 /// declaration stages nothing; an assert is `Asserted`; a write with a
 /// premises are `Read`, then each match's `Asserted` in order, a match
@@ -343,7 +387,7 @@ async fn it_reports_what_each_form_staged() -> Result<()> {
 async fn it_stages_nothing_of_a_refused_document_and_what_check_forms_kept() -> Result<()> {
     let mut document = Document::open().await?;
     let before = document.branch.revision();
-    let text = r#"(assert (k x:1 lvl: "a")) (assert (k x:2 nope: "b"))"#;
+    let text = r#"(assert (x:1 :k/lvl "a")) (assert (x:2 :k/nope "b"))"#;
     let checked = check(&mut document.analyzer, text);
     let (transaction, report) =
         stage(document.branch.transaction(), &checked, &document.operator).await?;
@@ -373,12 +417,13 @@ async fn it_stages_nothing_of_a_refused_document_and_what_check_forms_kept() -> 
         .await?;
     document.branch.refresh(&document.operator).await?;
     assert_eq!(
-        document.answers("(select (k ?t lvl: ?l))").await?,
-        vec![r#"(xyz.k x:1 lvl: "a")"#]
+        document.answers("(select (?t :k/lvl ?l))").await?,
+        vec![r#"(x:1 :k/lvl "a")"#]
     );
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// A document staged into a stack's transaction reads its own writes
 /// as one staged on the branch does, and lands at the stack's commit.
 #[dialog_common::test]
@@ -422,9 +467,9 @@ async fn it_answers_each_form_apart_so_one_failing_hides_no_other() -> Result<()
     let mut document = Document::open().await?;
     let mut checked = check(
         &mut document.analyzer,
-        r#"(assert (k x:1 lvl: "a"))
-           (select (k ?t lvl: ?l))
-           (select (k x:1 lvl: ?l))"#,
+        r#"(assert (x:1 :k/lvl "a"))
+           (select (?t :k/lvl ?l))
+           (select (x:1 :k/lvl ?l))"#,
     );
     let Some(dialog_notation::Step::Query(query)) = checked
         .steps_mut()
@@ -450,11 +495,12 @@ async fn it_answers_each_form_apart_so_one_failing_hides_no_other() -> Result<()
     };
     assert_eq!(
         rows.iter().map(ToString::to_string).collect::<Vec<_>>(),
-        vec![r#"(xyz.k x:1 lvl: "a")"#]
+        vec![r#"(x:1 :k/lvl "a")"#]
     );
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// A write at the top level with premises runs once, in its document,
 /// over what its premises read then, and is not installed: a fact the
 /// premises would read, written later, writes nothing.

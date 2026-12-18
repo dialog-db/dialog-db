@@ -20,6 +20,7 @@ serde_bytes = { workspace = true }
 thiserror = { workspace = true }
 
 [lints.rust]
+unsafe_code = "forbid"
 missing_docs = "warn"
 
 [dev-dependencies]

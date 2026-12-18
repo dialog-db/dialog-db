@@ -71,7 +71,7 @@ const ITEMS: &str = r#"
 (claim (:app/name text) :app.app/name)
 (claim (:item/title text) :app.item/title)
 (assert (app:main :app/name "main"))
-(view (app:main :app/list {:html ?html})
+(view/html (app:main :app/list ?html)
   (app:main :app/name _)
   (?item :item/title ?title)
   (?html = [:ul {:class "items"}
@@ -111,7 +111,7 @@ const COUNTED: &str = r#"
 (claim (:app/name text) :app.app/name)
 (claim (:item/title text) :app.item/title)
 (assert (app:main :app/name "main"))
-(view (app:main :app/counted {:html ?html})
+(view/html (app:main :app/counted ?html)
   (app:main :app/name _)
   (?item :item/title ?title)
   (?html = [:div [:p {:class "count"} (count ?item)]
@@ -146,7 +146,7 @@ const DATED: &str = r#"
 (claim (:app/name text) :app.app/name)
 (claim (:item/dated {:title text :due (option text)}) :app.item/dated)
 (assert (app:main :app/name "main"))
-(view (app:main :app/dated {:html ?html})
+(view/html (app:main :app/dated ?html)
   (app:main :app/name _)
   (?item :item/dated {:title ?title :due (option ?due)})
   (?html = [:ul ... #{[:li {:data-item ?item} ?title [:small ?due]]}]))
@@ -234,7 +234,7 @@ const SIDE_BY_SIDE: &str = r#"
 (claim (:a/text text) :app.a/text)
 (claim (:b/text text) :app.b/text)
 (assert (app:main :app/name "main"))
-(view (app:main :app/two {:html ?html})
+(view/html (app:main :app/two ?html)
   (app:main :app/name _)
   (app:main :app/as {?ka ?x}) (?x :a/text ?a)
   (app:main :app/bs {?kb ?y}) (?y :b/text ?b)
@@ -298,7 +298,7 @@ const BAG: &str = r#"
 (claim (:app/entry* {position entity}) :app.app.entry)
 (claim (:item/title text) :app.item/title)
 (assert (app:main :app/name "main"))
-(view (app:main :app/bag {:html ?html})
+(view/html (app:main :app/bag ?html)
   (app:main :app/name _)
   (app:main :app/entry* {?at ?item}) (?item :item/title ?title)
   (?html = [:ul ... {?at [:li {:data-item ?item} ?title]}]))
@@ -564,8 +564,9 @@ async fn it_sets_an_elected_title_in_place_when_it_is_renamed_or_its_layer_hidde
         bail!("one todo: {todos:?}");
     };
     let todo = todo
+        .trim_start_matches('(')
         .split_whitespace()
-        .nth(1)
+        .next()
         .context("the todo's entity")?
         .to_string();
     for (step, text, title) in [
@@ -638,7 +639,7 @@ const BOARDS: &str = r#"
 (claim (:tag/card entity) :app.tag/card)
 (claim (:tag/text text) :app.tag/text)
 (claim (:board/view any) :app.board/view)
-(rule (?b :board/view {:name  ?bn
+(deduce (?b :board/view {:name  ?bn
                            :lists [... #{{:name  ?ln
                                         :cards [... #{{:title ?ct
                                                      :items [... {?k {:text ?it :done ?id}}]
@@ -858,7 +859,7 @@ fn variables(trees: &[Syntax], into: &mut Vec<String>) {
 
 /// What a shaped rule means for one subject, read without its levels,
 /// its mount, its host or the shape's own reading of its premises: each
-/// part's rows are the answers of a plain rule, `(rule (b:1 :oracle/p2*
+/// part's rows are the answers of a plain rule, `(deduce (b:1 :oracle/p2*
 /// {:bn ?bn …}) …)`, over the premises the test writes for that part and
 /// the parts above it ([`Level`]), and the value is put together here:
 /// each repeat's rows those that agree with the row it stands in, told
@@ -910,7 +911,7 @@ impl Oracle {
                 .collect();
             rules.push_str(&format!(
                 "(claim (:oracle/p{at}* any) :app.oracle/p{at})\n\
-                 (rule ({subject} :oracle/p{at}* {{:oracle true {}}})\n  {reads})\n",
+                 (deduce ({subject} :oracle/p{at}* {{:oracle true {}}})\n  {reads})\n",
                 head.join(" "),
             ));
             fields.push(names);
@@ -946,9 +947,9 @@ impl Oracle {
             for form in dialog_notation::answer(stack, &checked, env).await.forms {
                 let answers = form.answered?;
                 for answer in answers {
-                    let Some(Syntax::Map(entries)) = answer
-                        .operand()
-                        .and_then(|operand| operand.terms.get(&format!("p{at}")))
+                    // `(subject :oracle/p0* {…})`, the fact read back.
+                    let Some(Syntax::Map(entries)) =
+                        answer.operand().and_then(|operand| operand.items.get(1))
                     else {
                         bail!("{answer} holds no record");
                     };
@@ -1315,9 +1316,10 @@ impl<'a, E: dialog_notation::apply::Writer> Kept<'a, E> {
         {
             let rows = form.answered?;
             for row in rows {
+                // `(subject :domain/name value)`, the fact read back.
                 let value = row
                     .operand()
-                    .and_then(|operand| operand.terms.get(name))
+                    .and_then(|operand| operand.items.get(1))
                     .with_context(|| format!("{row} holds no {name}"))?;
                 values.push(value.clone());
             }
@@ -1379,7 +1381,7 @@ const DEEP: &str = r#"
 (claim (:n/name text) :app.n/name)
 (claim (:n/parent entity) :app.n/parent)
 (claim (:root/deep any) :app.root/deep)
-(rule (?r :root/deep {:name ?rn
+(deduce (?r :root/deep {:name ?rn
                       :kids [... #{{:name ?an
                                   :kids [... #{{:name ?bn
                                               :kids [... #{{:name ?cn
@@ -1492,10 +1494,10 @@ const CALLED: &str = r#"
 (claim (:list/name text) :app.list/name)
 (claim (:board/lists any) :app.board/lists)
 (claim (:board/page any) :app.board/page)
-(rule (?b :board/lists {:lists [... #{{:name ?ln}}]})
+(deduce (?b :board/lists {:lists [... #{{:name ?ln}}]})
   (?b :board/open true)
   (?l :list/board ?b) (?l :list/name ?ln))
-(rule (?b :board/page {:title ?bn :lists ?lists})
+(deduce (?b :board/page {:title ?bn :lists ?lists})
   (?b :board/name ?bn)
   (?b :board/lists {:lists ?lists}))
 "#;
@@ -1575,7 +1577,7 @@ const RECORDS: &str = r#"
 (claim (:tag/card entity) :app.tag/card)
 (claim (:tag/text text) :app.tag/text)
 (claim (:board/view any) :app.board/view)
-(rule (?b :board/view {:name  ?bn
+(deduce (?b :board/view {:name  ?bn
                        :lists [... #{{:name  ?ln
                                     :cards [... #{{:title ?ct
                                                  :items [... #{{:text ?it}}]
@@ -1653,7 +1655,7 @@ const OWNED: &str = r#"
 (claim (:item/owner entity) :app.item/owner)
 (claim (:item/text text) :app.item/text)
 (claim (:board/mine any) :app.board/mine)
-(rule (?b :board/mine {:owner ?n :items [... #{{:text ?it}}]})
+(deduce (?b :board/mine {:owner ?n :items [... #{{:text ?it}}]})
   (?b :board/owner ?o) (?o :user/name ?n)
   (?i :item/owner ?o) (?i :item/text ?it))
 "#;
@@ -1745,7 +1747,7 @@ const KEYED: &str = r#"
 (claim (:app/items {text entity}) :app.app.items)
 (claim (:item/title text) :app.item/title)
 (claim (:app/ranked any) :app.app/ranked)
-(rule (?a :app/ranked {:items [... {?k {:title ?t}}]})
+(deduce (?a :app/ranked {:items [... {?k {:title ?t}}]})
   (?a :app/name _)
   (?a :app/items {?k ?i}) (?i :item/title ?t))
 "#;
@@ -1858,7 +1860,7 @@ const POSITIONED: &str = r#"
 (claim (:todo/position text) :app.todo/position)
 (claim (:todo/title text) :app.todo/title)
 (claim (:app/ordered any) :app.app/ordered)
-(rule (?l :app/ordered {:items [... {?pos {:title ?title}}]})
+(deduce (?l :app/ordered {:items [... {?pos {:title ?title}}]})
   (?l :app/name _)
   (?l :list/todo* ?t) (?t :todo/position ?pos) (?t :todo/title ?title))
 "#;

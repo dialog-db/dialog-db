@@ -20,6 +20,8 @@
 //! | `Constraint::Coalesce` | `({:source ?a :fallback ?b} coalesce ?c)` |
 //! | `Resolver` | `({:of ?n} tree/node {:kind ?k …})` |
 
+use std::collections::BTreeMap;
+
 use dialog_query::constraint::Constraint;
 use dialog_query::types::Any;
 use dialog_query::{Proposition, Term};
@@ -66,6 +68,14 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
             .map(term)
             .transpose()?
             .ok_or_else(|| Error::Refused(format!("a premise with no `{name}`")))
+    };
+    // A side of an equality is the term as the notation writes it: the
+    // type the engine reads it through, and whether it may be missing,
+    // are the compile's (an operand of arithmetic is read through a
+    // variable of every type, absent too), and no form spells them there.
+    let side = |name: &str| -> Result<Syntax, Error> {
+        let side = cell(name)?;
+        Ok(bare(super::option(&side).cloned().unwrap_or(side)))
     };
     let constraint = |left: &str, name: &str, right: &str| -> Result<Vec<Premise>, Error> {
         Ok(vec![Premise::Constraint {
@@ -156,9 +166,9 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
             // A handler markup holds is stored as its data, and shown
             // back as the write it is.
             Constraint::Equality(_) => Ok(vec![Premise::Constraint {
-                left: bare(cell("this")?),
+                left: side("this")?,
                 name: "=".into(),
-                right: super::handler::decoded(&bare(cell("is")?)),
+                right: super::handler::decoded(&side("is")?),
             }]),
             Constraint::LessThan(_) => constraint("of", "<", "with"),
             Constraint::AtMost(_) => constraint("of", "<=", "with"),
@@ -391,14 +401,100 @@ pub fn shown(
         }
         Ok(shown)
     };
+    let assert: Vec<Fact> = assert.iter().map(written).collect::<Result<_, _>>()?;
+    let retract: Vec<Fact> = retract.iter().map(written).collect::<Result<_, _>>()?;
+    let writes: Vec<Syntax> = assert.iter().chain(&retract).map(Fact::form).collect();
+    let (when, unless) = unaliased(all(when)?, all(unless)?, &writes);
     Ok(super::Definition {
         kind,
-        when: all(when)?,
-        unless: all(unless)?,
-        assert: assert.iter().map(written).collect::<Result<_, _>>()?,
-        retract: retract.iter().map(written).collect::<Result<_, _>>()?,
+        when,
+        unless,
+        assert,
+        retract,
         keys: Vec::new(),
     })
+}
+
+/// `when` and `unless` as the notation wrote them: each operand and
+/// each result of arithmetic the compile reads through a variable of its
+/// own (`crate::compile`'s `Scope::arithmetic`), an `=` of that variable
+/// and the term written among what must hold, put back in the formula's
+/// cell and the `=` left out. Such a variable is in that `=` and in one
+/// formula's cell and nowhere else. An `=` of two variables the author
+/// wrote is closed into one variable before the compile
+/// (`crate::expand::closure`), or kept where both are in the head or
+/// one is bound only by an optional field, so it is never one of these.
+/// So a stored rule reads back as the rule written, and compiles to the
+/// same rule. `writes` are the rule's writes, whose variables count.
+fn unaliased(
+    mut when: Vec<Premise>,
+    mut unless: Vec<Premise>,
+    writes: &[Syntax],
+) -> (Vec<Premise>, Vec<Premise>) {
+    loop {
+        let mut held = Vec::new();
+        for premise in when.iter().chain(&unless) {
+            premise.form().variables(&mut held);
+        }
+        for write in writes {
+            write.variables(&mut held);
+        }
+        let count = |name: &str| held.iter().filter(|held| *held == name).count();
+        let holds = |premise: &Premise, name: &str| {
+            let mut found = Vec::new();
+            premise.form().variables(&mut found);
+            found.iter().any(|found| found == name)
+        };
+        let alias = when.iter().enumerate().find_map(|(at, premise)| {
+            let Premise::Constraint {
+                left: Syntax::Variable(left),
+                name,
+                right: Syntax::Variable(right),
+            } = premise
+            else {
+                return None;
+            };
+            if name != "=" || left == right {
+                return None;
+            }
+            [(left, right), (right, left)]
+                .into_iter()
+                .find_map(|(alias, term)| {
+                    let formulas: Vec<(bool, usize)> = when
+                        .iter()
+                        .enumerate()
+                        .map(|(at, premise)| (false, at, premise))
+                        .chain(
+                            unless
+                                .iter()
+                                .enumerate()
+                                .map(|(at, premise)| (true, at, premise)),
+                        )
+                        .filter(|(_, _, premise)| {
+                            matches!(premise, Premise::Formula { .. }) && holds(premise, alias)
+                        })
+                        .map(|(negated, at, _)| (negated, at))
+                        .collect();
+                    match formulas.as_slice() {
+                        [formula] if count(alias) == 2 => {
+                            Some((*formula, alias.clone(), term.clone()))
+                        }
+                        _ => None,
+                    }
+                })
+                .map(|found| (at, found))
+        });
+        let Some((at, ((negated, formula), alias, term))) = alias else {
+            return (when, unless);
+        };
+        let given = BTreeMap::from([(alias, Syntax::Variable(term))]);
+        let premises = if negated { &mut unless } else { &mut when };
+        if let Premise::Formula { input, output, .. } = &mut premises[formula] {
+            *input = crate::pattern::replaced(input, &given);
+            *output = crate::pattern::replaced(output, &given);
+        }
+        when.remove(at);
+    }
 }
 
 /// The selector a cardinality and a pick say.

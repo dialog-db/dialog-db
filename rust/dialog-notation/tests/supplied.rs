@@ -409,7 +409,7 @@ async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
         "(assert (cell x:3 source: \"written\")) \
          (claim (:cell/source text) :xyz.cell/source) \
          (claim (:cell/shown {:html any}) :xyz.cell/shown) \
-         (view (?c :cell/shown {:html ?v}) (?c :cell/source ?s) ({:text ?s} syntax/read ?n) \
+         (view/html (?c :cell/shown ?v) (?c :cell/source ?s) ({:text ?s} syntax/read ?n) \
            (?v = [:p ?n])) \
          (select (?c :cell/shown {:html ?v}))",
     ] {

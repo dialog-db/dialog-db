@@ -10,21 +10,6 @@
 ; (distinct ?rows))`. A view is now a `view` of a claim of `{:html any}`, and one
 ; placing another's markup reads it and repeats it, `... #{?row}`.
 
-; CHANGED: a view reads no concept written in the old spelling,
-; `(notebook/named ?n title: ?title)`, so each attribute notebook.clj's
-; concepts read is declared here as a claim of its own, over the same
-; attribute, and read as one, `(?n :notebook/title ?title)`. What
-; notebook.clj writes, a view reads.
-(claim (:notebook/title text) :xyz.example.notebook/title)
-; The notebook's blocks by position, `xyz.example.notebook/<position>`,
-; a positional relation: its rows stand in the order of their positions.
-(claim (:notebook/at* {position entity}) :xyz.example.notebook)
-(claim (:block/notebook entity) :xyz.example.notebook.block/notebook)
-(claim (:block/source text) :xyz.example.notebook.block/source)
-(claim (:site/entity entity) :xyz.tonk.site/entity)
-(claim (:site/repo text) :xyz.tonk.site/repo)
-(claim (:site/branch text) :xyz.tonk.site/branch)
-
 ; The notebook's order: an entry for each block at a position. Its rows
 ; are the notebook's positional entries, so the page's order stands in the
 ; order of the positions.
@@ -34,7 +19,7 @@
 ; repeat of the view of the notebook's order, which holds them.
 (claim (:notebook/order {:html any}) :xyz.example.notebook.view/order)
 
-(view (?n :notebook/order {:html ?order})
+(view/html (?n :notebook/order ?order)
   (?n :notebook/title _)
   (?n :notebook/at* {?k ?b})
   (?order = [:div {:class "notebook-order"}
@@ -45,7 +30,7 @@
 ; One block's row, its source on it.
 (claim (:notebook/block-row {:html any}) :xyz.example.notebook.view/block-row)
 
-(view (?b :notebook/block-row {:html ?row})
+(view/html (?b :notebook/block-row ?row)
   (?b :block/notebook ?n :block/source ?s)
   (?row = [:div {:class "notebook-block-row"
                  :subject ?b
@@ -59,7 +44,7 @@
 ; block rows. Wrapped in <notebook-save> so Cmd/Ctrl+S saves it.
 (claim (:notebook/ui {:html any}) :xyz.example.notebook.view/ui)
 
-(view (?n :notebook/ui {:html ?ui})
+(view/html (?n :notebook/ui ?ui)
   (?n :notebook/title ?title)
   (?n :notebook/order {:html ?order})
   (?r :block/notebook ?n)
@@ -78,7 +63,7 @@
 ; One notebook's link in the index.
 (claim (:notebook/index-item {:html any}) :xyz.example.notebook.view/index-item)
 
-(view (?n :notebook/index-item {:html ?item})
+(view/html (?n :notebook/index-item ?item)
   (?n :notebook/title ?title)
   (?item = [:a {:class "notebook-index__item" :href ["/notebook/" ?n]}
              [:span {:class "notebook-index__title"} ?title]]))
@@ -87,7 +72,7 @@
 ; of no notebook, so its subject is the constant `tonk:notebook/directory`.
 (claim (:notebook/directory {:html any}) :xyz.example.notebook.view/directory)
 
-(view (tonk:notebook/directory :notebook/directory {:html ?directory})
+(view/html (tonk:notebook/directory :notebook/directory ?directory)
   (?n :notebook/index-item {:html ?item})
   (?directory = [:div {:class "notebook-index"} ... #{?item}]))
 
@@ -97,7 +82,7 @@
 ; The index route: the draft notebook and the directory.
 (claim (:notebook/index-page {:html any}) :xyz.example.notebook.view/index-page)
 
-(view (?site :notebook/index-page {:html ?page})
+(view/html (?site :notebook/index-page ?page)
   (?site :site/repo ?repo :site/branch ?branch)
   (tonk:notebook/directory :notebook/directory {:html ?directory})
   (?page = [:tonk-notebook-index {:class "notebook-index"}
@@ -118,7 +103,7 @@
 ; markup is written out here, as the index page writes its own.
 (claim (:notebook/page {:html any}) :xyz.example.notebook.view/page)
 
-(view (?site :notebook/page {:html ?page})
+(view/html (?site :notebook/page ?page)
   (?site :site/entity ?n :site/repo ?repo :site/branch ?branch)
   (?n :notebook/title ?title)
   (?n :notebook/order {:html ?order})

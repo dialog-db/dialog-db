@@ -17,9 +17,15 @@ use std::error::Error;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::sync::LazyLock;
 
-use dialog_corpus::{Cardinality, Change, Changes, Entity, Relation, Selector, Update as _, Value};
+use dialog_corpus::tree::is_reserved;
+use dialog_corpus::{
+    Cardinality, Change, Changes, DialogCorpusError, Entity, Relation, Selector, Update as _, Value,
+};
+use dialog_query::attribute::The;
+use dialog_query::notation::is_laid_only;
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
-use dialog_query::session::Quarantine;
+use dialog_query::session::{Quarantine, QuarantineReason};
+use dialog_query::types::Type;
 use dialog_query::{DeductiveRule, InductiveRule, Term};
 
 use crate::placement::{declaration, is_discovery, refuse_layered_declarations};
@@ -58,6 +64,45 @@ pub enum RuleError {
         /// What the analysis refused.
         reason: String,
     },
+    /// The rule is deductive and concludes an attribute of the reserved
+    /// `dialog.` namespace an application may not write
+    /// ([`dialog_corpus::tree::is_reserved`]): what it concludes every
+    /// reader of the relation would see, a branch's reports of its rules
+    /// (`dialog.rule/invalid`) among them, so it answers nothing.
+    Reserved {
+        /// The attribute it concludes.
+        attribute: String,
+    },
+    /// A deduction names a channel as the destination of a conclusion.
+    ChannelConclusion {
+        /// The channel named by the head.
+        layer: Entity,
+    },
+    /// A deduction names a layer other than a channel as the destination
+    /// of a conclusion, a constant one (`session:x`, `memory:`) or one a
+    /// variable binds: a deduced fact is in no layer, so the rule says
+    /// nothing a reader could hold it to.
+    Placed {
+        /// The layer the head names: the entity, or, for a variable,
+        /// the variable as the stored rule spells it, `?~1`, never as its
+        /// author wrote it. A stored body is a rule's canonical spelling,
+        /// which keeps no name its author wrote, and every way a rule
+        /// reaches this check (a commit, a query it is laid over, a peer)
+        /// reaches it as a stored body. The notation's check, which reads
+        /// what the author wrote, names the variable as written
+        /// (`Error::Placed`, `?layer`).
+        layer: String,
+    },
+    /// The rule needs a relation derived (see
+    /// [`DeductiveRule::needing`](dialog_query::DeductiveRule::needing)),
+    /// and no rule the branch holds derives it: a rule the notation stores
+    /// beside it, say, that a peer removed. It is set aside rather than
+    /// read as if the relation held nothing, and lifts once a rule
+    /// deriving the relation is installed again.
+    Needs {
+        /// The relation needed.
+        relation: String,
+    },
     /// The rule compiles, and closes a cycle through an absence test with
     /// the other rules the branch holds, which has no stratified meaning:
     /// the program analysis sets it aside.
@@ -78,6 +123,22 @@ pub enum RuleError {
         /// The concepts the read went round, sorted.
         cycle: Vec<Entity>,
     },
+    /// The rule compiles, and types a relation another rule the branch
+    /// holds derives otherwise than that rule, which stands before it:
+    /// the program analysis sets it aside, and the rule standing first
+    /// types the relation on every replica holding both.
+    Unlike {
+        /// The concept the rule concludes.
+        concept: Entity,
+        /// The relation the two rules type differently.
+        relation: String,
+        /// The rule standing first, which types the relation.
+        kept: Entity,
+        /// The type the kept rule gives the relation.
+        expected: Type,
+        /// The type this rule gives it.
+        found: Type,
+    },
 }
 
 impl RuleError {
@@ -89,39 +150,58 @@ impl RuleError {
             RuleError::Forged => "forged",
             RuleError::Undecodable { .. } => "undecodable",
             RuleError::IllTyped { .. } => "ill-typed",
+            RuleError::Reserved { .. } => "reserved",
+            RuleError::ChannelConclusion { .. } => "channel-conclusion",
+            RuleError::Placed { .. } => "placed",
+            RuleError::Needs { .. } => "needs",
             RuleError::Cycle { .. } => "cycle",
             RuleError::ReadsItself { .. } => "reads-itself",
+            RuleError::Unlike { .. } => "unlike",
         }
     }
 
     /// Whether the error depends on which other rules the branch holds:
-    /// a cycle does, and lifts once a rule of it is retracted. Every
-    /// other kind is the rule's own, fixed for its bytes under this
-    /// release.
+    /// a cycle does, and lifts once a rule of it is retracted; so does a
+    /// relation typed otherwise, once the rule standing before it is, and
+    /// a relation needed, once a rule derives it. Every other kind is the
+    /// rule's own, fixed for its bytes under this release.
     pub fn depends_on_other_rules(&self) -> bool {
         matches!(
             self,
-            RuleError::Cycle { .. } | RuleError::ReadsItself { .. }
+            RuleError::Cycle { .. }
+                | RuleError::ReadsItself { .. }
+                | RuleError::Unlike { .. }
+                | RuleError::Needs { .. }
         )
     }
 
     /// Why a rule a read went round a cycle through, which the program
     /// analysis did not see, is set aside.
     pub(crate) fn reads_itself(quarantine: &Quarantine) -> Self {
+        // What a read sets aside is a cycle's
+        // (`ProgramAnalysis::set_aside_over`); a typing is no cycle.
+        let cycle = match &quarantine.reason {
+            QuarantineReason::Cycle { cycle, .. } => cycle.clone(),
+            QuarantineReason::Unlike { .. } => Vec::new(),
+        };
         RuleError::ReadsItself {
             concept: quarantine.concept.clone(),
-            cycle: quarantine.cycle.clone(),
+            cycle,
         }
     }
 
     /// The reason `dialog.rule/invalid` answers for a rule's own error,
     /// spelled as that relation always spelled it: a body that does not
-    /// compile reads as undecodable there. `None` for a cycle, which that
-    /// relation does not list.
+    /// compile reads as undecodable there. `None` for a cycle, a
+    /// relation typed otherwise and a relation needed, which depend on
+    /// the other rules and which that relation does not list.
     pub(crate) fn invalid_reason(&self) -> Option<String> {
         match self {
             RuleError::IllTyped { reason } => Some(format!("undecodable: {reason}")),
-            RuleError::Cycle { .. } | RuleError::ReadsItself { .. } => None,
+            RuleError::Cycle { .. }
+            | RuleError::ReadsItself { .. }
+            | RuleError::Unlike { .. }
+            | RuleError::Needs { .. } => None,
             own => Some(own.to_string()),
         }
     }
@@ -129,9 +209,23 @@ impl RuleError {
 
 impl From<&Quarantine> for RuleError {
     fn from(quarantine: &Quarantine) -> Self {
-        RuleError::Cycle {
-            concept: quarantine.concept.clone(),
-            cycle: quarantine.cycle.clone(),
+        match &quarantine.reason {
+            QuarantineReason::Cycle { cycle, .. } => RuleError::Cycle {
+                concept: quarantine.concept.clone(),
+                cycle: cycle.clone(),
+            },
+            QuarantineReason::Unlike {
+                relation,
+                kept,
+                expected,
+                found,
+            } => RuleError::Unlike {
+                concept: quarantine.concept.clone(),
+                relation: relation.clone(),
+                kept: kept.clone(),
+                expected: *expected,
+                found: *found,
+            },
         }
     }
 }
@@ -154,6 +248,23 @@ impl Display for RuleError {
             RuleError::Undecodable { reason } | RuleError::IllTyped { reason } => {
                 f.write_str(reason)
             }
+            RuleError::Reserved { attribute } => write!(
+                f,
+                "the rule concludes {attribute}, which Dialog-DB keeps for itself, so it answers \
+                 nothing"
+            ),
+            RuleError::ChannelConclusion { layer } => {
+                write!(f, "the rule concludes a fact in {layer}, a channel")
+            }
+            RuleError::Placed { layer } => write!(
+                f,
+                "the rule concludes a fact in {layer}, and a deduced fact is in no layer"
+            ),
+            RuleError::Needs { relation } => write!(
+                f,
+                "the rule reads {relation}, which only a rule derives, and no rule here \
+                 derives it, so the rule is set aside"
+            ),
             RuleError::Cycle { concept, cycle } => {
                 write!(f, "concluding {concept} closes a cycle through")?;
                 for concept in cycle {
@@ -171,6 +282,17 @@ impl Display for RuleError {
                     " that the analysis did not see, so the rule concluding {concept} is set aside"
                 )
             }
+            RuleError::Unlike {
+                concept,
+                relation,
+                kept,
+                expected,
+                found,
+            } => write!(
+                f,
+                "concluding {concept}, the rule types {relation} as {found:?}, and {kept}, which \
+                 stands before it, types it as {expected:?}, so the rule is set aside"
+            ),
         }
     }
 }
@@ -199,7 +321,34 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
         return Err(RuleError::Newer { format });
     }
     let deductive = match hydrate_deductive(stamp) {
-        Ok(rule) if rule.stored_as(entity) => return Ok(Hydrated::Deductive(rule)),
+        Ok(rule) if rule.stored_as(entity) => {
+            // A deduction into the reserved namespace would forge what
+            // every reader of it sees: it is no rule here, whoever wrote
+            // it, and a peer's is set aside and reported as any invalid
+            // rule is.
+            if let Some(attribute) = reserved_conclusion(&rule) {
+                return Err(RuleError::Reserved { attribute });
+            }
+            // A deduced fact is in no layer: a head naming one, a
+            // constant or a variable a premise binds, is no rule here.
+            // A channel is said as such, its own kind.
+            if let Some(layer) = rule
+                .concluded()
+                .into_iter()
+                .filter_map(|field| field.descriptor().constant_layer())
+                .find(is_channel)
+            {
+                return Err(RuleError::ChannelConclusion { layer });
+            }
+            if let Some(layer) = rule
+                .concluded()
+                .into_iter()
+                .find_map(|field| field.descriptor().layer().map(said_layer))
+            {
+                return Err(RuleError::Placed { layer });
+            }
+            return Ok(Hydrated::Deductive(rule));
+        }
         other => other,
     };
     let inductive = match InductiveRule::read_stamped(stamp) {
@@ -225,6 +374,143 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
         }
         (Err(BodyError::Undecodable(reason)), Err(_)) => Err(RuleError::Undecodable { reason }),
     }
+}
+
+/// A layer a head names, as the diagnostic says it: the entity, or the
+/// variable as the stored body names it.
+fn said_layer(layer: &Term<Entity>) -> String {
+    match layer {
+        Term::Constant(value) => match Entity::try_from(value.clone()) {
+            Ok(entity) => entity.to_string(),
+            Err(_) => format!("{value:?}"),
+        },
+        other => match other.name() {
+            Some(name) => format!("?{name}"),
+            None => "_".to_string(),
+        },
+    }
+}
+
+/// The namespace the notation derives its own relations under.
+const NOTATION: &str = "dialog.n.";
+
+/// The first attribute `rule` concludes that an application may not write
+/// ([`is_reserved`]); a keyed collection's entries are judged by their
+/// domain, under a name no carve-out holds. The notation's own
+/// relations, under `dialog.n.`, are concluded by the rules it builds,
+/// laid or stored, and are not asked here: one only a laid rule may
+/// conclude is refused where a rule is stored ([`stored`]).
+fn reserved_conclusion(rule: &DeductiveRule) -> Option<String> {
+    rule.concluded().into_iter().find_map(|field| {
+        let attribute = match field.the() {
+            The::Relation(relation) => relation.to_string(),
+            The::Collection { domain, .. } => format!("{domain}/_"),
+        };
+        (is_reserved(&attribute) && !attribute.starts_with(NOTATION)).then_some(attribute)
+    })
+}
+
+/// Whether a rule concludes relations only the notation's laid rules
+/// may conclude ([`dialog_query::notation::is_laid_only`]: a select's
+/// report, a view layer's rows, any relation under `dialog.n` but a
+/// concept's derived fields and a fold's count). A rule laid over a query
+/// or on a session overlay may conclude one; one stored on a branch may
+/// not, since it would change what the notation's own answers say
+/// ([`RuleError::Reserved`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Laid {
+    /// It concludes none.
+    Not,
+    /// It concludes this one, and a relation that is no notation's laid
+    /// one beside it: a read of that relation reaches it, and says it
+    /// left it out.
+    Beside(String),
+    /// It concludes this one and nothing but such relations: no read but
+    /// the notation's own reaches it.
+    Only(String),
+}
+
+/// What `rule` concludes of the notation's laid relations ([`Laid`]).
+pub(crate) fn laid(rule: &DeductiveRule) -> Laid {
+    let mut first = None;
+    let mut only = true;
+    for field in rule.concluded() {
+        // Whether a relation is laid is told by its domain alone, so no
+        // name is built but the rare laid one's.
+        let the = field.the();
+        let domain = match the {
+            The::Relation(relation) => relation.domain(),
+            The::Collection { domain, .. } => domain.as_str(),
+        };
+        match is_laid_only(domain) {
+            true => {
+                first.get_or_insert_with(|| attribute_of(the));
+            }
+            false => only = false,
+        }
+    }
+    match (first, only) {
+        (None, _) => Laid::Not,
+        (Some(attribute), true) => Laid::Only(attribute),
+        (Some(attribute), false) => Laid::Beside(attribute),
+    }
+}
+
+/// The attribute `the` names, as [`RuleError::Reserved`] says it: a
+/// collection's entries as `domain/_`.
+fn attribute_of(the: &The) -> String {
+    match the {
+        The::Relation(relation) => relation.to_string(),
+        The::Collection { domain, .. } => format!("{domain}/_"),
+    }
+}
+
+/// What a body stored on a branch is, given what [`judge`] found and, for
+/// a deductive rule, what it concludes of the notation's laid relations:
+/// no rule where it concludes one ([`RuleError::Reserved`]).
+pub(crate) fn stored_as(
+    judged: Result<Hydrated, RuleError>,
+    laid: impl FnOnce(&DeductiveRule) -> Laid,
+) -> Result<Hydrated, RuleError> {
+    match judged {
+        Ok(Hydrated::Deductive(rule)) => match laid(&rule) {
+            Laid::Not => Ok(Hydrated::Deductive(rule)),
+            Laid::Beside(attribute) | Laid::Only(attribute) => {
+                Err(RuleError::Reserved { attribute })
+            }
+        },
+        other => other,
+    }
+}
+
+/// [`stored_as`], classifying the rule as it goes ([`laid`], which
+/// allocates nothing for a rule concluding no laid relation, so no cache
+/// remembers it).
+pub(crate) fn stored(judged: Result<Hydrated, RuleError>) -> Result<Hydrated, RuleError> {
+    stored_as(judged, laid)
+}
+
+/// Refuse a commit writing a fact under a relation only the notation's
+/// laid rules conclude ([`is_laid_only`]: a select's report, a view
+/// layer's rows, any relation under `dialog.n` but a concept's derived
+/// fields and a fold's count), into any layer: the primary, a durable
+/// layer, a session layer or a channel. What a read of one answers comes
+/// from the rules laid over it alone, and a stored fact there would say
+/// something no rule derived. The primary's tree refuses it as any
+/// `dialog.` write; a layer's writes are looked at here. The notation's
+/// own facts of one (what `Live` writes on the session overlay) are not
+/// written by a commit.
+pub(crate) fn refuse_laid_facts(written: &Staged) -> Result<(), CommitError> {
+    for (_, share) in written.shares() {
+        for (_, the, _) in share.iter() {
+            if is_laid_only(the.as_str()) {
+                return Err(CommitError::Fact(DialogCorpusError::ReservedRelation(
+                    the.to_string(),
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Refuse a commit writing a rule body that is no rule here: every
@@ -262,7 +548,70 @@ pub(crate) fn refuse_invalid_rules(written: &Staged, cache: &RuleCache) -> Resul
         });
     for (rule, body) in primary.chain(shares.collect::<Vec<_>>()) {
         refuse_body(rule.clone(), &body, cache)?;
-        refuse_layered_declaring(rule, &body, cache)?;
+        refuse_heads(rule, &body, cache)?;
+    }
+    Ok(())
+}
+
+/// Refuse a rule written by this commit whose head a commit would refuse
+/// whatever it binds: one declaring a layer into a constant layer
+/// ([`refuse_layered_declaring`]), or one writing a reserved attribute
+/// where every firing would be refused ([`refuse_reserved_heads`]).
+fn refuse_heads(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), CommitError> {
+    refuse_layered_declaring(rule.clone(), body, cache)?;
+    refuse_reserved_heads(rule, body, cache)
+}
+
+/// Refuse a rule written by this commit whose head writes, asserting or
+/// retracting, an attribute of the reserved `dialog.` namespace
+/// ([`dialog_corpus::tree::is_reserved`], the very test a commit refuses a
+/// write of one by, [`DialogCorpusError::ReservedRelation`]) into the
+/// primary or a durable layer, which mint what they take and refuse it:
+/// every firing would be refused, so the rule is, where its author can
+/// act. Only what the rule alone shows is refused: an attribute it names
+/// (a keyed collection's entry under a key the body binds is judged when
+/// the rule fires), into the primary, a head naming no layer or
+/// `memory:`, or into a constant `memory:<name>`. A head into a session
+/// layer or a channel takes the attribute as a commit's write there does,
+/// and one into a layer the body binds is judged when it fires, the firing
+/// set aside where it lands in the primary or a durable layer
+/// ([`set_aside_cell`]). Only a rule this replica writes is refused here.
+///
+/// [`DialogCorpusError::ReservedRelation`]: dialog_corpus::DialogCorpusError::ReservedRelation
+fn refuse_reserved_heads(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), CommitError> {
+    let Value::Bytes(bytes) = body else {
+        return Ok(());
+    };
+    let Ok(Hydrated::Inductive(inductive)) = cache.judged(&rule, bytes) else {
+        return Ok(());
+    };
+    for (_, write) in inductive.writes().iter() {
+        let Some(attribute) = write.the().attribute() else {
+            continue;
+        };
+        // A relation only the notation's laid rules conclude takes no
+        // write in any layer, a session layer's included.
+        if is_laid_only(attribute.as_str()) {
+            return Err(CommitError::Fact(DialogCorpusError::ReservedRelation(
+                format!("{attribute}, written by the head of rule {rule}"),
+            )));
+        }
+        if !is_reserved(attribute.as_str()) {
+            continue;
+        }
+        let minted = match write.layer() {
+            None => true,
+            // A constant that names no layer takes no write.
+            Some(Term::Constant(Value::Entity(layer))) => {
+                is_layer(layer) && !is_session(layer) && !is_channel(layer)
+            }
+            Some(_) => false,
+        };
+        if minted {
+            return Err(CommitError::Fact(DialogCorpusError::ReservedRelation(
+                format!("{attribute}, written by the head of rule {rule}"),
+            )));
+        }
     }
     Ok(())
 }
@@ -276,7 +625,7 @@ pub(crate) fn refuse_invalid_rules(written: &Staged, cache: &RuleCache) -> Resul
 /// what is knowable from the rule alone: a head that names its layer by a
 /// variable the body binds is accepted, and a firing
 /// that lands the declaration outside the primary is set aside and
-/// reported ([`set_aside_derived`]); a head naming no layer, or the
+/// reported ([`set_aside_cell`]); a head naming no layer, or the
 /// primary, lands in the primary. Only a rule this replica writes is
 /// refused here: one that arrives already written is not refused.
 fn refuse_layered_declaring(
@@ -302,7 +651,7 @@ fn refuse_layered_declaring(
         // Only a constant layer is known from the rule alone: a layer the
         // body binds is known when the rule fires, and a
         // firing that lands outside the primary is set aside then
-        // ([`set_aside_derived`]).
+        // ([`set_aside_cell`]).
         let into = match write.attribute.constant_layer() {
             Some(layer) if layer == primary => continue,
             // A stack's own layer takes a discovery record, which opens
@@ -341,7 +690,7 @@ fn refuse_layered_declaring(
 
 /// The attribute a stack's `session:` answers, of a rule, why what its
 /// firing derived was set aside rather than written
-/// ([`set_aside_derived`]).
+/// ([`set_aside_cell`]).
 pub fn set_aside_attr() -> Relation {
     "dialog.rule/set-aside"
         .parse()
@@ -391,123 +740,124 @@ pub(crate) fn set_aside_report(aside: Vec<(Entity, String)>, session: &Ephemeral
     report
 }
 
-/// Set aside what one firing of `rule` derived, `derived`, where a commit
-/// would refuse it were it staged, and say why, one reason a thing a
-/// commit would refuse; and whether it was set aside. What a rule derives
-/// never fails the commit that fires it: the rule may be one a peer
-/// wrote, and data this replica did not write never makes its commits
-/// fail (`.claude/rules/design-principles.md`). A firing is set aside
-/// whole, so no part of what it derived lands without the rest, where it
-/// derives:
+/// Why a commit would refuse one cell a match of `rule` derived, were it
+/// staged: `None` when it would not. What a rule derives never fails the
+/// commit that fires it: the rule may be one a peer wrote, and data this
+/// replica did not write never makes its commits fail
+/// (`.claude/rules/design-principles.md`). So a match deriving a cell a
+/// commit would refuse is set aside whole, none of its cells landing
+/// without the rest, and the rule's other matches land
+/// ([`emit_matches`](crate::repository::branch::transaction::induce)).
 ///
-/// - a rule body under `dialog.rule/source` that is no rule here, or that
-///   declares a layer into a layer ([`refuse_layered_declaring`]): an
-///   inductive rule whose head writes `dialog.rule/source` would
-///   otherwise plant through a transaction staging only innocent facts
-///   what that transaction could not stage itself;
+/// The cell writes, asserting or (`retract`) retracting, `the` of `of`,
+/// `is`, into `layer` (`None` for the primary). A cell landing in a
+/// channel is that channel's data for its tick and is not judged here. A
+/// commit would refuse:
+///
+/// - a rule body under `dialog.rule/source`, into the primary or a layer,
+///   that is no rule here, that declares a layer into a layer
+///   ([`refuse_layered_declaring`]) or whose head writes a reserved
+///   attribute where it is minted ([`refuse_reserved_heads`]): an
+///   inductive rule whose head writes `dialog.rule/source` would otherwise
+///   plant through a transaction staging only innocent facts what that
+///   transaction could not stage itself;
 /// - a `dialog.layer/type` in the primary of a layer no stack can build
 ///   ([`crate::placement::declaration`]), or one in any other layer,
-///   which no stack reads ([`crate::placement::refuse_layered_declarations`]);
+///   which no stack reads, but a session layer's or channel's discovery
+///   record written through a stack into its own layer
+///   ([`crate::placement::refuse_layered_declarations`]); a branch alone
+///   or a snapshot opens no layer, and its session store refuses the
+///   record;
+/// - an attribute of the reserved `dialog.` namespace written into the
+///   primary or a durable layer, which mint what they take and refuse it
+///   ([`dialog_corpus::tree::is_reserved`]);
 /// - a write into a layer `held` does not hold (the primary always
 ///   held). Through a stack a session layer or a channel is created by
 ///   the write, so only a durable layer it does not name is set aside; a
 ///   branch alone creates none, and holds only the primary, its overlay
 ///   as `session:` and the loopback `channel:`, so a write into any other
-///   layer is set aside. `None` holds every layer, as a snapshot commit
-///   routes none.
-pub(crate) fn set_aside_derived(
+///   layer is set aside. `None` holds every layer.
+///
+/// Every test is a comparison of the cell's attribute or layer, so a
+/// match deriving nothing a commit refuses pays for no more.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn set_aside_cell(
     rule: &Entity,
-    derived: &mut Changes,
+    retract: bool,
+    of: &Entity,
+    the: &Relation,
+    is: &Value,
+    layer: Option<&Entity>,
     held: Option<Held<'_>>,
     cache: &RuleCache,
-) -> (Vec<String>, bool) {
-    let source = source();
-    let declares = crate::layer_type_attr();
-    let primary = crate::memory_layer();
-    let mut reasons = Vec::new();
-    for (of, the, change) in derived.iter() {
-        let Change::Assert(is, _) = change else {
-            continue;
-        };
-        let refused = if the == source {
-            refuse_body(of.clone(), is, cache)
-                .and_then(|()| refuse_layered_declaring(of.clone(), is, cache))
-        } else if *the == declares {
-            declaration(of, is).map(|_| ())
+) -> Option<String> {
+    let into = || match layer {
+        Some(layer) => layer.to_string(),
+        None => crate::MEMORY.to_string(),
+    };
+    if let (Some(layer), Some(held)) = (layer, held)
+        && !held.layers.contains(layer)
+        && !(held.creates && (is_session(layer) || is_channel(layer)))
+    {
+        let holder = if held.creates {
+            "this stack"
         } else {
-            Ok(())
+            "a branch with no stack"
         };
-        if let Err(error) = refused {
-            reasons.push(format!(
-                "rule {rule} derived {the} of {of}, and its firing was set aside: {error}"
-            ));
-        }
+        return Some(format!(
+            "rule {rule} derived {the} of {of} into {layer}, which {holder} does not hold, and \
+             that match was set aside"
+        ));
     }
-    for (layer, of, the, change) in derived.iter_in() {
-        // A body derived into a channel is the channel's data, as one
-        // written there is: no rule runs from it, so none is judged.
-        if let Change::Assert(is, _) = change
-            && the == source
-            && !is_channel(layer)
-            && let Err(error) = refuse_body(of.clone(), is, cache)
-                .and_then(|()| refuse_layered_declaring(of.clone(), is, cache))
-        {
-            reasons.push(format!(
-                "rule {rule} derived the rule body of {of} into {layer}, and its firing was set \
-                 aside: {error}"
-            ));
+    let refused = if the == source() {
+        match retract {
+            false => refuse_body(of.clone(), is, cache)
+                .and_then(|()| refuse_heads(of.clone(), is, cache))
+                .err(),
+            true => None,
         }
-    }
-    let shares = derived.take_shares();
-    for (layer, share) in &shares {
-        if *layer == primary {
-            continue;
+    } else if *the == crate::layer_type_attr() {
+        match layer {
+            None if !retract => declaration(of, is).err(),
+            None => None,
+            Some(layer) => {
+                let mut share = Changes::new();
+                match retract {
+                    true => share.dissociate(the.clone(), of.clone(), is.clone()),
+                    false => {
+                        share.associate(the.clone(), of.clone(), is.clone(), Cardinality::Many)
+                    }
+                }
+                refuse_layered_declarations(
+                    &[(layer.clone(), share)],
+                    held.is_none_or(|held| held.creates),
+                )
+                .err()
+            }
         }
-        let attribute = || {
-            share
-                .iter()
-                .next()
-                .map(|(_, the, _)| the.to_string())
-                .unwrap_or_default()
+    } else if is_laid_only(the.as_str())
+        || (is_reserved(the.as_str()) && layer.is_none_or(|layer| !is_session(layer)))
+    {
+        Some(CommitError::Fact(DialogCorpusError::ReservedRelation(
+            the.to_string(),
+        )))
+    } else {
+        None
+    };
+    refused.map(|error| {
+        let what = match *the == crate::layer_type_attr() {
+            true => format!("a declaration of {of}"),
+            false => format!("{the} of {of}"),
         };
-        // Through a stack a session layer or a channel is created by
-        // the write that lands in it: only a durable layer the stack
-        // does not hold takes no write. A branch alone creates none.
-        if let Some(held) = held
-            && !held.layers.contains(layer)
-            && !(held.creates && (is_session(layer) || is_channel(layer)))
-        {
-            let holder = if held.creates {
-                "this stack"
-            } else {
-                "a branch with no stack"
-            };
-            reasons.push(format!(
-                "rule {rule} derived {} into {layer}, which {holder} does not hold, and its \
-                 firing was set aside",
-                attribute()
-            ));
-        } else if let Err(error) =
-            refuse_layered_declarations(&[(layer.clone(), share.clone())], held.is_some())
-        {
-            reasons.push(format!(
-                "rule {rule} derived a declaration into {layer}, and its firing was set aside: \
-                 {error}"
-            ));
-        }
-    }
-    if !reasons.is_empty() {
-        *derived = Changes::new();
-        return (reasons, true);
-    }
-    for (layer, share) in shares {
-        derived.merge(share.into_layer(layer));
-    }
-    (reasons, false)
+        format!(
+            "rule {rule} derived {what} into {}, and that match was set aside: {error}",
+            into()
+        )
+    })
 }
 
 /// The layers a commit's own writes land in, which what its rules derive
-/// is held to ([`set_aside_derived`]).
+/// is held to ([`set_aside_cell`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Held<'a> {
     /// The layers a write named for them lands in: through a stack, its
@@ -528,13 +878,25 @@ fn source() -> &'static Relation {
 }
 
 /// Refuse `body` written under `rule` unless it is a rule there, and one
-/// naming no layer whose name is no layer (see [`unknown_layer`]).
+/// naming no layer whose name is no layer (see [`unknown_layer`]). A
+/// value that is not bytes is no rule's body: `dialog.rule/source` takes
+/// a rule's body alone, and any other value there is a write into what
+/// Dialog-DB keeps, refused as one
+/// ([`DialogCorpusError::ReservedRelation`]), as the notation's check
+/// refuses every document's write of it.
 fn refuse_body(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), CommitError> {
+    // What a commit writes is stored: a body concluding a relation only
+    // the notation lays is no rule there.
     let judged = match body {
-        Value::Bytes(bytes) => cache.judged(&rule, bytes),
-        other => Err(RuleError::Undecodable {
-            reason: format!("the body is {other:?}, not bytes"),
-        }),
+        Value::Bytes(bytes) => cache.stored(&rule, bytes),
+        other => {
+            return Err(CommitError::Fact(DialogCorpusError::ReservedRelation(
+                format!(
+                    "{} of {rule}, which takes a rule's body as bytes, not {other:?}",
+                    source()
+                ),
+            )));
+        }
     };
     match judged {
         Err(reason) => Err(CommitError::InvalidRule { rule, reason }),

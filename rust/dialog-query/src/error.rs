@@ -6,7 +6,7 @@ use std::error;
 use std::fmt;
 
 use crate::attribute::Keyed;
-use crate::corpus::{CorpusTypeError, DialogCorpusError, Type, Value};
+use crate::corpus::{CorpusTypeError, DialogCorpusError, Entity, Type, Value};
 pub use crate::environment::Environment;
 pub use crate::proposition::Proposition;
 use crate::reduce::Aggregator;
@@ -966,6 +966,21 @@ pub enum EvaluationError {
     #[error("Fact store: {0}")]
     Store(String),
 
+    /// The read takes a durable layer that stands at a tree the replica
+    /// cannot read: its newest claim names blocks that are not held and
+    /// cannot be fetched now, or that do not read
+    /// ([`DialogCorpusError::UnreadLayer`]). Says the layer, the tree
+    /// and the block.
+    #[error("Layer {layer} stands at the tree {tree}, which this replica cannot read: {reason}")]
+    UnreadLayer {
+        /// The durable layer read.
+        layer: Entity,
+        /// The tree the layer stands at.
+        tree: String,
+        /// What did not read, naming the block.
+        reason: String,
+    },
+
     /// A serialization or deserialization error.
     #[error("Serialization error: {message}")]
     Serialization {
@@ -1066,6 +1081,19 @@ pub enum EvaluationError {
         /// Rounds evaluated before giving up.
         rounds: usize,
     },
+
+    /// A rule the query was given to read with, laid over it by the
+    /// caller (`query().with(rule)`), is no rule the store reads: one
+    /// concluding into a channel, say, since a deduced fact is in no
+    /// layer. A rule a peer synced is set aside and reported; one the
+    /// caller lays is refused here, where the caller can act.
+    #[error("the rule {rule} laid over this query is refused: {reason}")]
+    RefusedRule {
+        /// The rule's entity.
+        rule: String,
+        /// Why it is no rule, as the store says it.
+        reason: String,
+    },
 }
 
 /// Result type for query operations
@@ -1081,7 +1109,18 @@ impl From<serde_json::Error> for EvaluationError {
 
 impl From<DialogCorpusError> for EvaluationError {
     fn from(value: DialogCorpusError) -> Self {
-        EvaluationError::Store(format!("{value}"))
+        match value {
+            DialogCorpusError::UnreadLayer {
+                layer,
+                tree,
+                reason,
+            } => EvaluationError::UnreadLayer {
+                layer,
+                tree,
+                reason,
+            },
+            value => EvaluationError::Store(format!("{value}")),
+        }
     }
 }
 

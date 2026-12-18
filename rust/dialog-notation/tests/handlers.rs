@@ -33,16 +33,16 @@ const SEND: &str = "(:item/check! {:item app:main :done true})";
 /// VALUE` in it: a value an `=` binds, a head written with markup, a
 /// concept's head.
 const ELSEWHERE: [&str; 3] = [
-    "(rule (?i :item/button ?b) (?i :item/title ?t) (?b = [:button {KEY VALUE} ?t]))",
-    r#"(rule (app:main :app/button {:html [:button {KEY VALUE} "x"]}) (app:main :app/name _))"#,
+    "(deduce (?i :item/button ?b) (?i :item/title ?t) (?b = [:button {KEY VALUE} ?t]))",
+    r#"(deduce (app:main :app/button {:html [:button {KEY VALUE} "x"]}) (app:main :app/name _))"#,
     "(concept (?i :item/widget {:html [:button {KEY VALUE} ?t]}) (?i :item/title ?t))",
 ];
 
 /// Each place a view holds its markup: bound by `=`, or written in the
 /// head.
 const VIEWS: [&str; 2] = [
-    "(view (app:main :app/button {:html ?h}) (app:main :app/name ?n) (?h = [:button {KEY VALUE} ?n]))",
-    r#"(view (app:main :app/button {:html [:button {KEY VALUE} "x"]}))"#,
+    "(view/html (app:main :app/button ?h) (app:main :app/name ?n) (?h = [:button {KEY VALUE} ?n]))",
+    r#"(view/html (app:main :app/button [:button {KEY VALUE} "x"]))"#,
 ];
 
 /// Every spelling of a handler, by its key and its value.
@@ -127,7 +127,8 @@ fn it_refuses_a_misspelled_or_undeclared_handler_in_a_view() -> Result<()> {
 
 /// A handler a view holds, wherever it writes its markup and in either
 /// form, is bound by the page, and fired it sends its command, which
-/// writes what the command's rule writes.
+/// writes what the command's rule writes: a rule reads it, so sending it
+/// warns of nothing.
 #[dialog_common::test]
 async fn it_fires_a_handler_a_view_holds_wherever_it_writes_its_markup() -> Result<()> {
     for place in VIEWS {
@@ -139,7 +140,8 @@ async fn it_fires_a_handler_a_view_holds_wherever_it_writes_its_markup() -> Resu
             let mut notebook = Notebook::open().await?;
             let (_, said) = notebook
                 .submit(&format!(
-                    "{CLAIMS}\n{view}\n(assert (app:main :app/name \"Main\"))"
+                    "{CLAIMS}\n{view}\n(assert (app:main :app/name \"Main\"))
+                     (assert (?i :item/done ?d) (_ :item/check! {{:item ?i :done ?d}}))"
                 ))
                 .await?;
             assert!(said.is_empty(), "{view}: {said:?}");
@@ -199,14 +201,14 @@ fn it_refuses_an_undeclared_command_in_the_primitive_form_of_a_view() -> Result<
 fn it_reads_no_attribute_that_is_not_an_event_as_a_handler() -> Result<()> {
     let markup = r#"[:details {:open true :hidden true} [:form {:novalidate true} [:option {:selected true :content "x"} ?n]]]"#;
     for place in [
-        "(view (app:main :app/button {:html ?h}) (app:main :app/name ?n) (?h = MARKUP))",
-        "(rule (?i :item/button ?b) (?i :item/title ?n) (?b = MARKUP))",
+        "(view/html (app:main :app/button ?h) (app:main :app/name ?n) (?h = MARKUP))",
+        "(deduce (?i :item/button ?b) (?i :item/title ?n) (?b = MARKUP))",
     ] {
         let document = format!("{CLAIMS}\n{}", place.replace("MARKUP", markup));
         let refusals = refused(&document)?;
         assert!(refusals.is_empty(), "{document}: {refusals:?}");
     }
-    let view = r#"(view (app:main :app/button {:html ?h}) (app:main :app/name ?n) (?h = [:img {:onerror "alert(1)"} ?n]))"#;
+    let view = r#"(view/html (app:main :app/button ?h) (app:main :app/name ?n) (?h = [:img {:onerror "alert(1)"} ?n]))"#;
     let refusals = refused(&format!("{CLAIMS}\n{view}"))?;
     assert!(
         refusals.iter().any(|error| matches!(error,

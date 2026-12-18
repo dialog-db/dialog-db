@@ -75,7 +75,7 @@ use crate::proposition::Proposition;
 use crate::rule::deductive::DeductiveRule;
 use crate::rule::statement::{Reach, on_entity};
 use crate::term::Term;
-use crate::types::Any;
+use crate::types::{Any, Type};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::iter;
 
@@ -188,20 +188,131 @@ pub struct Tested {
     pub absence: Absence,
 }
 
-/// A rule the analysis set aside: it closed a cycle through an absence
-/// test or an election, which has no stratified meaning, so evaluation
-/// leaves it out until a rule of the cycle is retracted.
+/// A rule the analysis set aside, and why ([`QuarantineReason`]):
+/// evaluation leaves it out until what set it aside is retracted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Quarantine {
     /// The rule's identity.
     pub rule: Entity,
     /// The concept the rule concludes.
     pub concept: Entity,
-    /// The concepts of the cycle it closed, sorted.
-    pub cycle: Vec<Entity>,
-    /// The cycle's plainest absence test, the one the rule was set
-    /// aside over: which rule tests what, and how.
-    pub tested: Option<Tested>,
+    /// Why the rule is set aside.
+    pub reason: QuarantineReason,
+}
+
+/// Why the analysis set a rule aside.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QuarantineReason {
+    /// The rule closed a cycle through an absence test or an election,
+    /// which has no stratified meaning.
+    Cycle {
+        /// The concepts of the cycle it closed, sorted.
+        cycle: Vec<Entity>,
+        /// The cycle's plainest absence test, the one the rule was set
+        /// aside over: which rule tests what, and how.
+        tested: Option<Tested>,
+    },
+    /// The rule derives a relation another rule derives too, and types
+    /// it otherwise: of the rules deriving one relation, the one that
+    /// stands first, by when it was installed and then by identity,
+    /// types it, and a later one typing it otherwise is set aside. Every
+    /// replica holding both rules sets aside the same one.
+    Unlike {
+        /// The relation the two rules type differently.
+        relation: String,
+        /// The rule that stands first and types it.
+        kept: Entity,
+        /// The type the kept rule gives it.
+        expected: Type,
+        /// The type this rule gives it.
+        found: Type,
+    },
+}
+
+impl Quarantine {
+    /// The absence test a rule set aside for closing a cycle was set
+    /// aside over, if any.
+    pub fn tested(&self) -> Option<&Tested> {
+        match &self.reason {
+            QuarantineReason::Cycle { tested, .. } => tested.as_ref(),
+            QuarantineReason::Unlike { .. } => None,
+        }
+    }
+}
+
+/// The rules of `bundles` set aside for typing a relation otherwise than
+/// the rule deriving it that stands before them
+/// ([`QuarantineReason::Unlike`]). Of the installed rules a bundle holds,
+/// a built-in excepted, taken in the order they stand, least
+/// ([`Installed`], identity) first, the first to type a relation types
+/// it, and each later one typing it otherwise is set aside. A rule that
+/// gives a relation no type (any) agrees with every type. Nothing is
+/// compared for a bundle with fewer than two such rules: one relation
+/// one rule derives costs nothing here.
+fn unlike(bundles: &[(&Entity, &ConceptRules)]) -> Vec<Quarantine> {
+    let mut quarantined: Vec<Quarantine> = Vec::new();
+    for &(concept, bundle) in bundles {
+        let mut standing: Vec<(&Installed, Entity, &DeductiveRule)> = bundle
+            .installed()
+            .iter()
+            .zip(bundle.installs())
+            .filter(|(_, installed)| **installed != Installed::Builtin)
+            .filter_map(|(rule, installed)| Some((installed, rule.compiled_identity()?, rule)))
+            .collect();
+        if standing.len() < 2 {
+            continue;
+        }
+        standing.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        // Each relation typed so far, with its type and the rule typing
+        // it.
+        let mut typed: Vec<(&The, Type, &Entity)> = Vec::new();
+        let mut set_aside: Vec<&Entity> = Vec::new();
+        for (_, rule, body) in &standing {
+            if set_aside.contains(&rule) {
+                continue;
+            }
+            let fields = || {
+                body.conclusion()
+                    .with()
+                    .iter()
+                    .filter_map(|(_, field)| Some((field.the(), field.content_type()?)))
+            };
+            let clash = fields().find_map(|(the, found)| {
+                typed
+                    .iter()
+                    .find(|(known, expected, by)| {
+                        *known == the && *expected != found && *by != rule
+                    })
+                    .map(|(_, expected, by)| (the, *expected, found, (*by).clone()))
+            });
+            match clash {
+                Some((the, expected, found, kept)) => {
+                    set_aside.push(rule);
+                    let quarantine = Quarantine {
+                        rule: rule.clone(),
+                        concept: concept.clone(),
+                        reason: QuarantineReason::Unlike {
+                            relation: the.to_string(),
+                            kept,
+                            expected,
+                            found,
+                        },
+                    };
+                    if !quarantined.contains(&quarantine) {
+                        quarantined.push(quarantine);
+                    }
+                }
+                None => {
+                    for (the, found) in fields() {
+                        if !typed.iter().any(|(known, ..)| *known == the) {
+                            typed.push((the, found, rule));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    quarantined
 }
 
 /// An absence test inside a dependency cycle: some rule concluding
@@ -766,7 +877,8 @@ impl ProgramAnalysis {
         let mut pending: VecDeque<ConceptDescriptor> = VecDeque::new();
         let mut concluded: HashSet<Entity> = HashSet::new();
 
-        for (entity, bundle) in entries {
+        let bundles: Vec<(&Entity, &ConceptRules)> = entries.into_iter().collect();
+        for &(entity, bundle) in &bundles {
             concluded.insert(entity.clone());
             let installed = bundle.installed().len();
             let implicit = bundle.rules().count() - installed;
@@ -812,10 +924,12 @@ impl ProgramAnalysis {
             selecting.insert(entity, out);
         }
 
-        // Quarantine, one rule at a time, until no cycle reads a set it
-        // is still deriving through a negation, an optional read or an
-        // election.
-        let mut quarantined: Vec<Quarantine> = Vec::new();
+        // First the rules that type a relation otherwise than the rule
+        // deriving it that stands before them: they are left out of the
+        // graph as every rule set aside is.
+        let mut quarantined: Vec<Quarantine> = unlike(&bundles);
+        // Then, one rule at a time, until no cycle reads a set it is still
+        // deriving through a negation, an optional read or an election.
         let graph = loop {
             let graph = Graph::of(&rules, &selecting, &quarantined, &concluded);
             let Some(cycle) = graph.first_unstratified() else {
@@ -900,8 +1014,10 @@ impl ProgramAnalysis {
             quarantined.push(Quarantine {
                 rule,
                 concept,
-                cycle: cycle.clone(),
-                tested,
+                reason: QuarantineReason::Cycle {
+                    cycle: cycle.clone(),
+                    tested,
+                },
             });
         };
 
@@ -1031,8 +1147,10 @@ impl ProgramAnalysis {
         Some(Quarantine {
             rule,
             concept,
-            cycle,
-            tested: None,
+            reason: QuarantineReason::Cycle {
+                cycle,
+                tested: None,
+            },
         })
     }
 
@@ -1291,6 +1409,7 @@ mod tests {
     use super::*;
     use crate::attribute::{AttributeDescriptor, Cardinality, Type};
     use crate::concept::query::ConceptQuery;
+    use crate::rule::DeductiveRuleDescriptor;
     use crate::session::RuleRegistry;
     use crate::types::Any;
     use crate::{ConceptFieldDescriptor, Parameters, Term};
@@ -1435,12 +1554,14 @@ mod tests {
             &[Quarantine {
                 rule: closing.this(),
                 concept: ProgramAnalysis::node(&a),
-                cycle,
-                tested: Some(Tested {
-                    by: Some(negating.this()),
-                    target: ProgramAnalysis::node(&a),
-                    absence: Absence::Negated,
-                }),
+                reason: QuarantineReason::Cycle {
+                    cycle,
+                    tested: Some(Tested {
+                        by: Some(negating.this()),
+                        target: ProgramAnalysis::node(&a),
+                        absence: Absence::Negated,
+                    }),
+                },
             }]
         );
         assert!(analysis.absences().is_empty(), "no cycle is left to report");
@@ -1573,5 +1694,68 @@ mod tests {
                 .is_some(),
             "the cycle is visible from both ends"
         );
+    }
+
+    /// `x/v` derived from `x/<from>`, typed `as`.
+    fn typed(from: &str, as_: &str) -> DeductiveRule {
+        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "v": { "the": "x/v", "as": as_ } } },
+            "when": [{
+                "assert": { "with": { "value": { "the": format!("x/{from}"), "as": as_ } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "value": { "?": { "name": "v" } }
+                }
+            }]
+        }))
+        .expect("a rule descriptor");
+        descriptor.compile().expect("the rule compiles")
+    }
+
+    /// A `{:v integer}` head and a `{:v text}` head of one relation
+    /// compare unequal by their field's content type, and of two rules
+    /// deriving `x/v` so, the one registered first types it and the
+    /// other is set aside as `Unlike`, whichever was registered first.
+    /// Two rules typing it alike are both kept.
+    #[dialog_common::test]
+    fn it_quarantines_the_later_rule_typing_a_relation_otherwise() {
+        let (integer, text) = (typed("n", "integer:"), typed("s", "text:"));
+        let field = |rule: &DeductiveRule| {
+            rule.conclusion()
+                .with()
+                .iter()
+                .map(|(_, field)| field.content_type())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(field(&integer), vec![Some(Type::SignedInt)]);
+        assert_eq!(field(&text), vec![Some(Type::String)]);
+        assert_ne!(field(&integer), field(&text));
+
+        for (first, second) in [(&integer, &text), (&text, &integer)] {
+            let mut registry = RuleRegistry::new();
+            registry.register(first.clone()).unwrap();
+            registry.register(second.clone()).unwrap();
+            let analysis = registry.analysis().unwrap();
+            let [set_aside] = analysis.quarantined() else {
+                panic!("one rule is set aside: {:?}", analysis.quarantined());
+            };
+            assert_eq!(set_aside.rule, second.this());
+            assert!(
+                matches!(
+                    &set_aside.reason,
+                    QuarantineReason::Unlike { relation, kept, expected, found }
+                        if relation == "x/v"
+                            && *kept == first.this()
+                            && Some(*expected) == field(first)[0]
+                            && Some(*found) == field(second)[0]
+                ),
+                "{set_aside:?}"
+            );
+        }
+
+        let mut alike = RuleRegistry::new();
+        alike.register(integer.clone()).unwrap();
+        alike.register(typed("m", "integer:")).unwrap();
+        assert!(alike.analysis().unwrap().quarantined().is_empty());
     }
 }

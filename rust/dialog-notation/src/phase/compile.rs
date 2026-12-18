@@ -111,6 +111,7 @@ pub(crate) fn compile_with(
         )));
     }
     singular(definition, functional)?;
+    dialog_owned(definition)?;
     let steps = rules(&sent(definition)?, description.as_deref())?;
     Ok(Compiled {
         steps,
@@ -128,7 +129,12 @@ pub(crate) fn compile_with(
 /// A variable is produced by a fact read in any place but its layer (its
 /// subject, its value, a field), by a formula or a resolver whose inputs
 /// are all produced, and by an equality one side of which is produced or
-/// constant. Nothing else produces one: a read's own `:in`, a starred
+/// constant. A read is checked against what the other premises produce:
+/// it never binds its own layer, whether it names the layer as its own
+/// value, `(?t :todo/route ?layer :in ?layer)`, or through an equality
+/// leading back to itself, `(?t :todo/route ?r :in ?layer) (?r = ?layer)`.
+/// Nothing else produces one: a value read `(option …)`, which may be
+/// absent; a read's own `:in`, a starred
 /// read's included, ranges over every layer holding a match; a type
 /// premise, an order or inequality, and an equality between two free
 /// variables only check; a premise that must not hold binds nothing; and
@@ -156,56 +162,128 @@ fn one_layer(
         }
         _ => None,
     };
-    // What a fact read produces: every variable it names, but its layer.
-    let mut produced: BTreeSet<String> = BTreeSet::new();
-    for premise in &definition.when {
-        if let Premise::Fact(fact) = premise {
-            produced.extend(variables(
+    // What a fact read produces: every variable it names but its layer
+    // and what it reads as `(option …)`, which may be absent.
+    let reads: Vec<BTreeSet<String>> = definition
+        .when
+        .iter()
+        .map(|premise| match premise {
+            Premise::Fact(fact) => variables(
                 &Fact {
                     layer: Syntax::Blank,
+                    is: required(&fact.is),
                     ..(**fact).clone()
                 }
                 .form(),
-            ));
-        }
-    }
-    // Then what formulas, resolvers and equalities produce from it, until
-    // nothing more is.
-    loop {
-        let before = produced.len();
-        for premise in &definition.when {
-            match premise {
-                Premise::Formula { input, output, .. }
-                | Premise::Resolver { input, output, .. }
-                    if variables(input).is_subset(&produced) =>
-                {
-                    produced.extend(variables(output));
-                }
-                Premise::Constraint { left, name, right } if name == "=" => {
-                    let (left, right) = (variables(left), variables(right));
-                    if left.is_subset(&produced) || right.is_subset(&produced) {
-                        produced.extend(left);
-                        produced.extend(right);
+            ),
+            _ => BTreeSet::new(),
+        })
+        .collect();
+    // What the premises but the one at `skipped` produce: what their fact
+    // reads produce, then what formulas, resolvers and equalities produce
+    // from it, until nothing more is. A read is checked against what the
+    // others produce, so it never binds its own layer, directly or through
+    // an equality leading back to itself.
+    let produced_without = |skipped: usize| {
+        let mut produced: BTreeSet<String> = reads
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| *at != skipped)
+            .flat_map(|(_, read)| read.iter().cloned())
+            .collect();
+        loop {
+            let before = produced.len();
+            for premise in &definition.when {
+                match premise {
+                    Premise::Formula { input, output, .. }
+                    | Premise::Resolver { input, output, .. }
+                        if variables(input).is_subset(&produced) =>
+                    {
+                        produced.extend(variables(output));
                     }
+                    Premise::Constraint { left, name, right } if name == "=" => {
+                        let (left, right) = (variables(left), variables(right));
+                        if left.is_subset(&produced) || right.is_subset(&produced) {
+                            produced.extend(left);
+                            produced.extend(right);
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
+            }
+            if produced.len() == before {
+                break;
             }
         }
-        if produced.len() == before {
-            break;
-        }
-    }
-    for premise in &definition.when {
+        produced
+    };
+    for (at, premise) in definition.when.iter().enumerate() {
         let Premise::Fact(fact) = premise else {
             continue;
         };
         if let Some((layer, relation)) = read_in(fact)
-            && !produced.contains(&layer)
+            && !produced_without(at).contains(&layer)
         {
             return Err(Error::EveryLayer(relation, layer));
         }
     }
     Ok(())
+}
+
+/// Refuse a write, asserted or retracted by an `induce` or at the top
+/// level, of an attribute Dialog-DB keeps for itself
+/// ([`Error::DialogOwned`]), as the engine's own predicate says, and a
+/// rule's body (`dialog.rule/source`), which a document writes with
+/// `deduce` or `induce` alone: what the check accepts, the commit takes. An entry keyed by a variable writes
+/// any attribute of its domain, and is refused where the domain holds
+/// any the engine keeps. A deduction's head is held to the same: what it
+/// concludes every reader of the relation sees, so one concluding
+/// `dialog.rule/invalid` would forge the reports a branch answers of its
+/// rules. In every layer, a session layer's included, where a branch keeps
+/// what it set aside (`dialog.rule/set-aside`).
+fn dialog_owned(definition: &Definition) -> Result<(), Error> {
+    for fact in definition.assert.iter().chain(&definition.retract) {
+        let attribute = match &fact.the {
+            The::Attribute(attribute) => attribute.clone(),
+            The::Entry {
+                domain,
+                key: Syntax::Constant(Value::String(name)),
+                ..
+            } => format!("{domain}/{name}"),
+            // No stored name begins with `_`: it stands for a name the
+            // engine keeps no carve-out for.
+            The::Entry { domain, .. } => format!("{domain}/_"),
+            The::Variable(_) => continue,
+        };
+        // What the notation derives under its own namespace, a field a
+        // concept elects, is its own rule's conclusion, and stored by none.
+        let notation = definition.kind == Kind::Deduce
+            && attribute
+                .strip_prefix(dialog_query::notation::NAMESPACE)
+                .is_some_and(|rest| rest.starts_with('.'));
+        if crate::compile::writes_into_dialog(&attribute) && !notation {
+            return Err(Error::DialogOwned(attribute));
+        }
+    }
+    Ok(())
+}
+
+/// `is`, a fact read's value, with each part read as `(option …)` blanked:
+/// what the read binds whenever it matches. A record's members are
+/// looked at one by one.
+fn required(is: &Syntax) -> Syntax {
+    if super::option(is).is_some() {
+        return Syntax::Blank;
+    }
+    match is {
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (key.clone(), required(value)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 /// Refuse a deduction of a relation holding one value a subject whose
@@ -541,9 +619,13 @@ fn rules(definition: &Definition, description: Option<&str>) -> Result<Vec<Step>
     crate::compile::rule_of(kind, description, when, unless, heads, &form)
 }
 
-/// Whether `fact` is on the channel: a command's.
+/// Whether `fact` is on the channel, a command's: the channel or a
+/// named one, `channel:outbox`, which an inductive rule may assert a
+/// command into (the command contract of 2026-12-14).
 fn control(fact: &Fact) -> bool {
     fact.layer.as_label() == Some(primitive::CHANNEL)
+        || matches!(&fact.layer, Syntax::Constant(Value::Entity(layer))
+            if layer.as_str().strip_prefix("channel:").is_some_and(|name| !name.is_empty()))
 }
 
 /// A fact as the engine writes it: one field of one entity, with its
@@ -606,6 +688,13 @@ fn value(is: &Syntax) -> (Syntax, Option<String>, bool) {
     }
     if let Some((word, term)) = typed(is) {
         return (term.clone(), Some(word.to_string()), false);
+    }
+    // A number a sized float reads is its nearest value of the type,
+    // however the number came to stand there (written in, or put in for
+    // a variable `=` ties to it).
+    if let Some((word, number)) = super::typed_number(is) {
+        let near = super::resolve::nearest(number, &super::claim::Type::Word(word.to_string()));
+        return (near, Some(word.to_string()), false);
     }
     match is {
         Syntax::Constant(constant) => (is.clone(), carried(constant).map(str::to_string), false),
@@ -778,6 +867,57 @@ pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
             terms: BTreeMap::from([(label, held)]),
         },
     ))
+}
+
+/// What a row says of `fact`'s value, as a report's field holds it: the
+/// value as [`engine_read`] reads it, with what only the read asks
+/// (its cardinality, an elector, its layer, whether it was deduced, its
+/// type) taken off, and whether it may be missing and the key of an
+/// entry kept. `None` for a value gathered or folded, which a row of
+/// several relations does not say.
+pub(crate) fn engine_reported(fact: &Fact) -> Result<Option<Syntax>, Error> {
+    let read = engine_read(fact)?;
+    let Some(held) = read
+        .operand()
+        .and_then(|operand| operand.terms.values().next())
+    else {
+        return Ok(None);
+    };
+    Ok(reported(held))
+}
+
+/// `held`, a read's term, as a row says it ([`engine_reported`]).
+fn reported(held: &Syntax) -> Option<Syntax> {
+    let Syntax::Application(operator, operand) = held else {
+        return Some(held.clone());
+    };
+    let word = match &**operator {
+        Syntax::Constant(_) => operator.as_label(),
+        _ => None,
+    };
+    let inner = || operand.items.first().and_then(reported);
+    match word {
+        Some("one" | "many" | "max" | "min") => inner(),
+        Some(word) if word == primitive::IN || word == primitive::DEDUCED => inner(),
+        Some(word) if word == primitive::CHANNEL => inner(),
+        Some(word) if word == primitive::OPTIONAL => {
+            let inner = inner()?;
+            wrap(primitive::OPTIONAL, inner).ok()
+        }
+        Some("entry") => {
+            let inner = inner()?;
+            Some(Syntax::Application(
+                operator.clone(),
+                Parameters {
+                    items: vec![inner],
+                    terms: operand.terms.clone(),
+                },
+            ))
+        }
+        Some(word) if crate::phase::is_type_word(word) => inner(),
+        _ if super::wrapped(held, "distinct").is_some() => None,
+        _ => Some(held.clone()),
+    }
 }
 
 /// A formula, a constraint or a type as the engine reads one:

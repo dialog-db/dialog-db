@@ -54,6 +54,7 @@ use crate::repository::branch::session::{Erased, select_from_source};
 use crate::repository::branch::upgrade::{Decoded, Read};
 use crate::repository::source::Source;
 use dialog_corpus::selector::Constrained;
+use dialog_corpus::tree::is_reserved;
 use dialog_corpus::{Change, Changes, Entity, Relation, Selector, Value};
 use dialog_query::rule::statement::{conclusion_attr, induces_attr, source_attr};
 use futures_util::TryStreamExt as _;
@@ -298,8 +299,14 @@ async fn settle_at(
     // fact is the one that holds: a commit retracting a rule and
     // installing it again asserts its indexes after it retracts them.
     let mut written: Vec<((Relation, Value), bool)> = Vec::new();
+    // A fact under `dialog.rule/` that is no rule's storage, a peer's
+    // `dialog.rule/x`, is no index of a rule: a commit does not withdraw
+    // it, the gate refusing an application's retraction of it. What
+    // retires the entity whole, `Branch::upgrade_rules`, withdraws it as
+    // machinery.
+    let index = |the: &Relation| the.as_str().starts_with(RULE) && !is_reserved(the.as_str());
     for (of, the, change) in changes.iter() {
-        if of != place || the == body || !the.as_str().starts_with(RULE) {
+        if of != place || the == body || !index(the) {
             continue;
         }
         let fact = (the.clone(), change.value().clone());
@@ -315,7 +322,7 @@ async fn settle_at(
         .map(|(fact, _)| fact.clone())
         .collect();
     for (the, _, is) in stored(source, env, Selector::new().of(place.clone())).await? {
-        if the == *body || !the.as_str().starts_with(RULE) {
+        if the == *body || !index(&the) {
             continue;
         }
         let fact = (the, is);

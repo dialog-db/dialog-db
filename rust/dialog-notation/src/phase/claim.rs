@@ -29,11 +29,13 @@
 //! ([`Relations::concept`]).
 //!
 //! A command is a claim like any other: `(command (:todo/create {…})
-//! :app.todo/create)` expands to `(claim (:todo/create {…}) {:the
-//! :app.todo/create :cardinality :many :in :channel})` (`prelude.clj`),
-//! many invocations with no star. A premise may read a command with no
-//! subject, `(:todo/create {…})` for `(_ :todo/create {…})`
-//! ([`Claim::command`]). How a send's entity is derived is [`invocation`].
+//! :app.todo/create)` expands to `(claim (:todo/create {…} :in :channel)
+//! :app.todo/create)` (`prelude.clj`), one value a subject as any claim
+//! with no star, each send the fact of its own invocation. A fact of any
+//! claim may be written with no subject, `(:todo/create {…})`, the fact
+//! of the entity its relation and value derive ([`invocation`]), and a
+//! premise may read one so, `(:todo/create {…})` for `(_ :todo/create
+//! {…})`. What a page's handler may post is a claim kept in the channel.
 //!
 //! A claim is identified by its name and its signature, the value's
 //! type, not by its name alone (the maintainer,
@@ -250,8 +252,10 @@ impl Type {
     /// Why `value`, a term or a record written where a value of this
     /// type stands, does not fit it; `None` where it does. A variable
     /// or `_` fits anything, `(option …)` what it holds, and a typed
-    /// variable one of its type; a constant fits by its own type, all
-    /// numbers in one band.
+    /// variable one of its type, a number one whose kind and size the
+    /// type holds ([`number_holds`]); a constant fits by its own type, a
+    /// number written out where it is a value of the type with nothing
+    /// lost ([`as_number`]).
     pub fn misfit(&self, value: &Syntax) -> Option<String> {
         if let Some(inner) = option(value) {
             return self.misfit(inner);
@@ -259,7 +263,11 @@ impl Type {
         if let Some((word, _)) = typed(value) {
             return match self.word() {
                 None if matches!(self, Type::Any) => None,
-                Some(own) if own == word || (number(own) && number(word)) => None,
+                Some(own)
+                    if own == word || (number(own) && number(word) && number_holds(own, word)) =>
+                {
+                    None
+                }
                 _ => Some(format!(
                     "{value} is typed {word}, and the value is {}",
                     self.form()
@@ -312,7 +320,7 @@ impl Type {
                     (
                         Type::Word(word),
                         Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_),
-                    ) => number(word),
+                    ) => as_number(word, constant).is_some(),
                     (Type::Keyword, Value::Entity(_)) => true,
                     (Type::Enum(cases), Value::Entity(_)) => value
                         .as_label()
@@ -321,7 +329,7 @@ impl Type {
                     (Type::Word(word), Value::Bytes(_)) => word == "bytes",
                     _ => false,
                 };
-                (!fits).then(|| format!("{value} is no {}", kind.form()))
+                (!fits).then(|| format!("`{value}` is no {}", kind.form()))
             }
             _ => None,
         }
@@ -332,11 +340,124 @@ impl Type {
 pub const POSITION: &str = "position";
 
 /// Whether `word` is a number type, sized or not.
-fn number(word: &str) -> bool {
+pub(crate) fn number(word: &str) -> bool {
     matches!(
         crate::primitive::sized(word).0,
         "natural" | "integer" | "float"
     )
+}
+
+/// The bits a sized number type word says, `16` of `natural16`; `None`
+/// for an unsized one.
+fn bits(word: &str) -> Option<u32> {
+    crate::primitive::sized(word)
+        .1
+        .and_then(|size| size.parse().ok())
+}
+
+/// Whether a field of the number type `field` holds every value of the
+/// number type `value`, a variable's: two number annotations that
+/// disagree, the variable's type not contained in the field's, are a
+/// compile error (the maintainer, 2026-12-14: "We share one number band
+/// but if two type annotations disagree that should be a compile
+/// error"). A value of the field's kind fits, and a
+/// natural fits an integer field, every natural an integer is; an
+/// integer or a float does not fit a natural field, a float an integer
+/// field, nor a natural or an integer a float field. A sized field holds
+/// a value of no more bits, a natural one of fewer bits than an integer
+/// field's; an unsized value, of no size the check can tell, fits no
+/// sized field. Both are taken to be number words.
+pub(crate) fn number_holds(field: &str, value: &str) -> bool {
+    let (field_kind, value_kind) = (
+        crate::primitive::sized(field).0,
+        crate::primitive::sized(value).0,
+    );
+    let widened = value_kind == "natural" && field_kind == "integer";
+    if field_kind != value_kind && !widened {
+        return false;
+    }
+    match (bits(field), bits(value)) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(field), Some(value)) if widened => value < field,
+        (Some(field), Some(value)) => value <= field,
+    }
+}
+
+/// `value`, a number written out, as a value of the number type `word`,
+/// where the type, a lens on the one band of numbers, holds it exactly:
+/// a number written out has no type annotation of its own, and `2`, `2.0`
+/// and `+2` are one number (the maintainer, 2026-12-14: "We share one
+/// number band but if two type annotations disagree that should be a
+/// compile error"). So `5` and `5.0` are a natural, an integer, a float
+/// and a `natural8`; `-5` is no natural; `300` no `natural8`; `2.5` a
+/// float alone. A float type holds the float nearest a number written
+/// out, and refuses only one past its range (the maintainer, 2026-12-15:
+/// a literal flowing into a float type takes the nearest value of that
+/// type): `16777217` and `0.1` are `float32`s, `1e39` is none. `None`
+/// where it is none, or `word` is no number type.
+/// A number a float type holds only to its nearest value is kept as that
+/// value where it is written (`super::resolve::nearest`); every other is
+/// kept as written.
+pub(crate) fn as_number(word: &str, value: &Value) -> Option<Value> {
+    let size = bits(word);
+    match (crate::primitive::sized(word).0, value) {
+        ("natural", Value::UnsignedInt(natural)) => {
+            let max = size.map_or(u128::MAX, |bits| u128::MAX >> (128 - bits.clamp(1, 128)));
+            (*natural <= max).then_some(Value::UnsignedInt(*natural))
+        }
+        ("natural", Value::SignedInt(integer)) => u128::try_from(*integer)
+            .ok()
+            .and_then(|natural| as_number(word, &Value::UnsignedInt(natural))),
+        ("integer", Value::UnsignedInt(natural)) => i128::try_from(*natural)
+            .ok()
+            .and_then(|integer| as_number(word, &Value::SignedInt(integer))),
+        ("integer", Value::SignedInt(integer)) => {
+            let bits = size.unwrap_or(128).clamp(1, 128);
+            let (min, max) = match bits {
+                128 => (i128::MIN, i128::MAX),
+                bits => (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1),
+            };
+            (min..=max)
+                .contains(integer)
+                .then_some(Value::SignedInt(*integer))
+        }
+        ("float", Value::UnsignedInt(natural)) => nearest_float(*natural as f64, size),
+        ("float", Value::SignedInt(integer)) => nearest_float(*integer as f64, size),
+        ("float", Value::Float(float)) => nearest_float(*float, size),
+        // A number written with a point is the number it is: `5.0` is 5,
+        // one number with `5`, so a whole-number field holds it.
+        ("natural" | "integer", Value::Float(float))
+            if float.is_finite() && float.fract() == 0.0 =>
+        {
+            let whole = *float as i128;
+            (whole as f64 == *float)
+                .then(|| as_number(word, &Value::SignedInt(whole)))
+                .flatten()
+        }
+        _ => None,
+    }
+}
+
+/// The float of `bits` bits nearest `float`, a number written out;
+/// `None` where it is past that float's range.
+fn nearest_float(float: f64, bits: Option<u32>) -> Option<Value> {
+    let nearest = match bits {
+        Some(32) => (float as f32) as f64,
+        _ => float,
+    };
+    nearest.is_finite().then_some(Value::Float(nearest))
+}
+
+/// Validate a stored attribute using the engine's relation grammar and the
+/// notation's dotted-domain spelling.
+pub(crate) fn validate_attribute(attribute: &str) -> Result<(), Error> {
+    dialog_query::Relation::validate(attribute)
+        .map_err(|reason| Error::InvalidRelation(reason.to_string()))?;
+    if let Some(reason) = crate::syntax::unkept(attribute) {
+        return Err(Error::InvalidRelation(reason));
+    }
+    Ok(())
 }
 
 /// Whether `attribute` is one a claim may keep its facts under:
@@ -397,10 +518,16 @@ pub struct Claim {
     pub form: Syntax,
     /// Whether a `concept` declared it.
     pub concept: bool,
-    /// Whether a `command` declared it: a premise may read it with no
-    /// subject, `(:todo/toggle! {:item ?todo})`, as `(_ :todo/toggle!
-    /// {:item ?todo})`.
-    pub command: bool,
+    /// Of a concept, each member of its record whose variable the claims
+    /// of its body read as two number types or more, `any` counted as
+    /// one, `(?p :a/any ?x) (?p :a/f32 ?x)`, with those types: its one
+    /// type ([`Field`]) says the type that holds the rest, while which
+    /// read the rule binds the member through is not told, so a number
+    /// tied to the member is refused as one tied to the variable is
+    /// ([`super::resolve::tied_across_number_types`]), and arithmetic of
+    /// it as arithmetic of the variable is
+    /// ([`super::view::arithmetic_misfit`]).
+    pub(crate) read_as: BTreeMap<String, Vec<Type>>,
 }
 
 impl Claim {
@@ -446,16 +573,7 @@ impl Claim {
     /// boolean)`, is refused: a claim names a short relation, and keeps
     /// its facts under the attribute `:the` says.
     pub fn read(tree: &Syntax) -> Result<Claim, Refusal> {
-        Claim::read_as(tree, false)
-    }
-
-    /// [`Claim::read`], of a claim the prelude's `command` wrote where
-    /// `command` says so: a command's claim is many with no star, each
-    /// invocation a fact, and is not refused for it
-    /// ([`Claim::unstarred_many`]).
-    pub(crate) fn read_as(tree: &Syntax, command: bool) -> Result<Claim, Refusal> {
-        let (mut claim, name_at) = Claim::declared(tree)?;
-        claim.command = command;
+        let (claim, name_at) = Claim::declared(tree)?;
         if let Some((domain, name)) = claim
             .name
             .split_once('/')
@@ -497,10 +615,9 @@ impl Claim {
     /// A name that ends in `*` holds many values a subject, and any other
     /// one ([`Claim::starred`]); `:cardinality` need not be said, and a
     /// name ending in `*` that says `:one` is refused
-    /// ([`Error::Cardinality`]). A name with no star that says `:many`
-    /// is a command's, whose claim the notation writes; a claim a
-    /// document writes so, of a record or a scalar, is refused where the
-    /// document is declared ([`Claim::unstarred_many`]).
+    /// ([`Error::Cardinality`]). A name with no star that says `:many`,
+    /// of a record or a scalar, is refused where the document is
+    /// declared ([`Claim::unstarred_many`]), a command's as any other.
     fn declared(tree: &Syntax) -> Result<(Claim, Path), Refusal> {
         let refused = |path: Path, message: String| (path, Error::Refused(message));
         let shape = || {
@@ -672,6 +789,18 @@ impl Claim {
                         // its claim names the domain; any other claim names
                         // the attribute its facts are kept under.
                         let collection = matches!(value, Type::Keyed { .. });
+                        if let Some(label) = said.as_label() {
+                            if collection && !label.contains('/') && label.contains('.') {
+                                label.parse::<dialog_corpus::Symbol>().map_err(|reason| {
+                                    (path(at), Error::InvalidRelation(reason.to_string()))
+                                })?;
+                                if let Some(reason) = crate::syntax::unkept(label) {
+                                    return Err((path(at), Error::InvalidRelation(reason)));
+                                }
+                            } else if !collection && label.contains('/') {
+                                validate_attribute(label).map_err(|error| (path(at), error))?;
+                            }
+                        }
                         match said.as_label() {
                             Some(attribute) if collection && attribute_shape(attribute) => {
                                 return Err((
@@ -817,7 +946,7 @@ impl Claim {
             layer,
             form: tree.clone(),
             concept: false,
-            command: false,
+            read_as: BTreeMap::new(),
         };
         Ok((claim, name_at))
     }
@@ -827,15 +956,18 @@ impl Claim {
         self.name.ends_with('*')
     }
 
+    /// Whether it is kept in the channel: a command's, which a page's
+    /// handler may post.
+    pub fn in_channel(&self) -> bool {
+        self.layer.as_deref() == Some(crate::primitive::CHANNEL)
+    }
+
     /// The refusal of a claim whose name has no star and which says
     /// `:cardinality :many`: a relation of many values a subject is named
-    /// with a `*`, a claim of a record as much as one of a scalar. A
-    /// command's claim alone is not asked this, and only as the
-    /// notation's expansion of `command` writes it: many with no star,
-    /// each invocation a fact. A document writing that claim out in full,
-    /// `:in :channel` or not, is refused like any other.
+    /// with a `*`, a claim of a record as much as one of a scalar, in the
+    /// channel or not.
     pub fn unstarred_many(&self) -> Option<Error> {
-        (!self.starred() && !self.command && self.cardinality == Cardinality::Many).then(|| {
+        (!self.starred() && self.cardinality == Cardinality::Many).then(|| {
             Error::Cardinality(
                 self.form.to_string(),
                 ":many".into(),
@@ -887,7 +1019,7 @@ impl Claim {
             layer: None,
             form,
             concept: true,
-            command: false,
+            read_as: BTreeMap::new(),
         }
     }
 }
@@ -931,20 +1063,29 @@ fn head(name: &str, value: &Type) -> Syntax {
     )
 }
 
-/// A query in the agreed spelling: a relation computed when asked, and
-/// never written. Not a form of the design; kept so a use of one is
-/// told from a use of a claim.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Query {
-    /// Whether its value is a record of fields.
-    pub record: bool,
-}
+/// A clause of a concept, as a later read of it is checked through: its
+/// head as written, `(?p :x/pair {:a ?a :b ?b})`, and the equalities of
+/// its body, `(?a = [:w ?b])`.
+pub(crate) type Clause = (Syntax, Vec<Syntax>);
 
 /// The relations declared so far: what a short name may refer to.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Relations {
     claims: BTreeMap<String, Vec<Claim>>,
-    queries: BTreeMap<String, Query>,
+    /// The relation each fold a premise reads in an aggregator's place is
+    /// answered as, by Dialog-DB's domain of the fold
+    /// ([`crate::phase::fold`]): the domain and the name folded.
+    folded: BTreeMap<String, (String, String)>,
+    /// The head and the equalities of each clause of a concept an
+    /// earlier document defined, by the relation it concludes: what a
+    /// later read of it is checked through for a list that would hold
+    /// itself (`super::document`).
+    bindings: BTreeMap<String, Vec<Clause>>,
+    /// The clauses the document last read kept into
+    /// [`bindings`](Self::bindings), each by the tree of the document that
+    /// defined it: what [`crate::Analyzer`] ties to the rule each tree is
+    /// installed as, so that retracting the rule forgets the clause.
+    fresh: Vec<(usize, String, Clause)>,
 }
 
 impl Relations {
@@ -998,11 +1139,6 @@ impl Relations {
         self.claims.retain(|_, claims| !claims.is_empty());
     }
 
-    /// Declare the query `name`.
-    pub fn declare_query(&mut self, name: &str, record: bool) {
-        self.queries.insert(name.to_string(), Query { record });
-    }
-
     /// The attribute of every claim of cardinality one: a relation a read
     /// of which the engine elects one value a subject of. An unstarred
     /// concept's claim is one (it elects one whole candidate across its
@@ -1018,28 +1154,84 @@ impl Relations {
     }
 
     /// The claim already declared over `claim`'s attribute with the other
-    /// cardinality, where `claim` is one a document writes: a command's
-    /// claim, and the one a concept infers, are the notation's own.
+    /// cardinality, where `claim` is one a document writes: the one a
+    /// concept infers is the notation's own.
     pub(crate) fn uncardinal(&self, claim: &Claim) -> Option<&Claim> {
-        if claim.command || claim.concept {
+        if claim.concept {
             return None;
         }
         self.claims.values().flatten().find(|known| {
-            !known.command
-                && !known.concept
-                && known.the == claim.the
-                && known.cardinality != claim.cardinality
+            !known.concept && known.the == claim.the && known.cardinality != claim.cardinality
         })
+    }
+
+    /// The claims that keep their facts under `attribute`, every short
+    /// name's.
+    pub(crate) fn kept_under(&self, attribute: &str) -> Vec<&Claim> {
+        self.claims
+            .values()
+            .flatten()
+            .filter(|claim| claim.the == attribute)
+            .collect()
+    }
+
+    /// Answer a select reporting the fold of Dialog-DB's domain `fold`
+    /// as the relation folded, `domain` and `name`.
+    pub(crate) fn answer_fold(&mut self, fold: String, domain: String, name: String) {
+        self.folded.insert(fold, (domain, name));
+    }
+
+    /// Keep `clause`, the head and the equalities of a clause of a
+    /// concept of `relation` a document defined, for the documents after
+    /// it ([`bindings`](Self::bindings)); one kept already is kept once.
+    /// `at` is the tree of the document that defined it
+    /// ([`fresh`](Self::fresh)).
+    pub(crate) fn keep_bindings(&mut self, at: usize, relation: String, clause: Clause) {
+        self.fresh.push((at, relation.clone(), clause.clone()));
+        let kept = self.bindings.entry(relation).or_default();
+        if !kept.contains(&clause) {
+            kept.push(clause);
+        }
+    }
+
+    /// Begin reading a document: no clause it keeps is known yet
+    /// ([`fresh`](Self::fresh)).
+    pub(crate) fn begin_document(&mut self) {
+        self.fresh.clear();
+    }
+
+    /// The clauses the document last read kept, each with the tree of
+    /// the document that defined it and its relation.
+    pub(crate) fn fresh(&self) -> &[(usize, String, Clause)] {
+        &self.fresh
+    }
+
+    /// Forget `clause` of a concept of `relation`, whose every rule is
+    /// retracted: a later read of the concept is no longer checked
+    /// through it.
+    pub(crate) fn forget_bindings(&mut self, relation: &str, clause: &Clause) {
+        if let Some(kept) = self.bindings.get_mut(relation) {
+            kept.retain(|known| known != clause);
+            if kept.is_empty() {
+                self.bindings.remove(relation);
+            }
+        }
+    }
+
+    /// The clauses of concepts earlier documents defined, by relation
+    /// ([`keep_bindings`](Self::keep_bindings)).
+    pub(crate) fn bindings(&self) -> &BTreeMap<String, Vec<Clause>> {
+        &self.bindings
+    }
+
+    /// What each fold is answered as ([`answer_fold`](Self::answer_fold)).
+    pub(crate) fn folded(&self) -> &BTreeMap<String, (String, String)> {
+        &self.folded
     }
 
     /// The claims of the short name `name`, every signature.
     pub fn claims(&self, name: &str) -> &[Claim] {
         self.claims.get(name).map(Vec::as_slice).unwrap_or_default()
-    }
-
-    /// The query of the short name `name`.
-    pub fn query(&self, name: &str) -> Option<&Query> {
-        self.queries.get(name)
     }
 
     /// The refusal of a use of `name`, which no claim declares: one
@@ -1070,11 +1262,18 @@ impl Relations {
     /// why; one of several, by naming them all. A use that fits more
     /// than one is refused, naming those it fits. The refusal says which
     /// part it is about: `Some(2)` the value, `None` the relation.
+    ///
+    /// A retraction, `retracts`, of a value the one claim of `name` does
+    /// not type is that claim's: what is stored is taken back whatever the
+    /// claim says of it now, since it may be what was written before the
+    /// claim said otherwise, or what a peer wrote (data never breaks a
+    /// working system).
     pub fn fitting(
         &self,
         name: &str,
         subject: &Syntax,
         value: &Syntax,
+        retracts: bool,
     ) -> Result<&Claim, (Option<usize>, Error)> {
         let claims: Vec<&Claim> = self.claims(name).iter().collect();
         if claims.is_empty() {
@@ -1089,6 +1288,7 @@ impl Relations {
             .collect();
         match (fits.as_slice(), claims.as_slice()) {
             ([one], _) => Ok(one),
+            ([], [only]) if retracts => Ok(only),
             ([], [only]) => {
                 let why = misfit(only).unwrap_or_default();
                 Err((Some(2), Error::Refused(format!("{written} {why}"))))
@@ -1172,12 +1372,36 @@ impl Relations {
     /// Whether a claim of `name` has `value` for its value, of any
     /// entity: the claim a concept with no `:the` of its own derives
     /// into.
+    /// A member the claim types `any` holds what the body types it as,
+    /// whatever that is: a count a fold binds, `natural`, where no other
+    /// premise binds its subject, as much as the value a group's fold
+    /// gives, typed `any`.
     pub fn has_concept(&self, name: &str, value: &Type) -> bool {
-        self.claims(name).iter().any(|claim| &claim.value == value)
+        fn fits(declared: &Type, typed: &Type) -> bool {
+            match (declared, typed) {
+                (Type::Any, _) => true,
+                (Type::Record(declared), Type::Record(typed)) => {
+                    declared.len() == typed.len()
+                        && declared
+                            .iter()
+                            .zip(typed)
+                            .all(|((name, field), (known, by))| {
+                                name == known
+                                    && field.optional == by.optional
+                                    && fits(&field.kind, &by.kind)
+                            })
+                }
+                (declared, typed) => declared == typed,
+            }
+        }
+        self.claims(name)
+            .iter()
+            .any(|claim| fits(&claim.value, value))
     }
 }
 
-/// What the entity of a send, a command's fact, is derived from, and by
+/// What the entity of a send, a fact of any claim written with no
+/// subject, a command's among them, is derived from, and by
 /// what: the record of its attribute, `:relation`, and its whole value,
 /// `:payload`, given to `entity/from` (the same derivation a rule asks
 /// for by `({:todo ?task} entity/from ?todo)`).

@@ -65,8 +65,9 @@
 //!
 //! What is deliberately *not* here yet (see `notes/inductive-rules.md`):
 //! the per-head trigger footprint and alpha-discrimination caches that
-//! keep hot-attribute fan-out flat, delta-restricted body evaluation,
-//! and the `retract!` head polarity.
+//! keep hot-attribute fan-out flat, and delta-restricted body
+//! evaluation. A `retract!` head is here: its firing retracts what it
+//! names (`Polarity::Retract`).
 
 use dialog_corpus::tree::CorpusNode;
 use dialog_effects::archive::Load as ArchiveLoad;
@@ -90,11 +91,12 @@ use dialog_query::error::TypeError;
 use dialog_query::rule::inductive::Polarity;
 use dialog_query::rule::statement::Reach;
 use dialog_query::{
-    Any, Binding, ConceptQuery, Environment, InductiveRule, Match, Planner, Premise, Proposition,
-    Term,
+    Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
+    Premise, Proposition, Term,
 };
 use futures_util::{StreamExt as _, TryStreamExt};
 
+use super::{DurableLayer, StackContext};
 use crate::Ephemeral;
 use crate::placement::{
     channel_layer, is_channel, is_layer, memory_layer, session_layer, take_dispatched,
@@ -103,10 +105,12 @@ use crate::repository::archive::erased;
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
 use crate::rules::error::Hydrated;
-use crate::rules::error::{Held, set_aside_derived};
+use crate::rules::error::{Held, set_aside_cell};
 use crate::rules::{TriggerFootprint, on_attr, reads_attr, source_attr, transient_attr};
+use crate::stack::durable::{Durables, Local, claims, judge};
 use crate::stack::effect::invoked;
-use crate::{CommitError, RemoteSite, Revision, Staged};
+use crate::{CommitError, RemoteSite, Revision, RuleCache, Staged};
+use std::fmt::Display;
 use std::mem::take;
 use std::slice::from_ref;
 use std::sync::LazyLock;
@@ -263,6 +267,10 @@ where
     // The rules whose firing derived something in the round that ran
     // last: what the next round's stimulus came from.
     let mut contributed: BTreeSet<Entity> = BTreeSet::new();
+    // The rules whose firing derived something in a round of the last
+    // half of the bound: what a cycle that does not settle is made of,
+    // whatever its period. Noted only once a run is that long.
+    let mut late: BTreeSet<Entity> = BTreeSet::new();
     while !stimulus.is_empty() {
         round += 1;
         if round > MAX_ROUNDS {
@@ -279,13 +287,24 @@ where
             };
             changes.undo(take(&mut folded));
             // The rules this commit installs itself, its writer's: one of
-            // them that does not settle is refused, where its author can
-            // act.
+            // them that does not settle by itself is refused, where its
+            // author can act. One that still derives beside rules it does
+            // not install (a rule a peer wrote, ping-ponging with it) does
+            // not fail the commit for them: the others that derived in the
+            // last half of the rounds, the cycle's whatever its period, are
+            // set aside first, and the rounds run again. Only rules this
+            // commit installs left deriving fail it.
             let installing = installed_rules(changes);
-            if contributed.is_empty() || contributed.iter().any(|rule| installing.contains(rule)) {
+            let mut unsettling: BTreeSet<Entity> = take(&mut contributed);
+            if unsettling.iter().any(|rule| installing.contains(rule)) {
+                unsettling.extend(take(&mut late));
+                unsettling.retain(|rule| !installing.contains(rule));
+            }
+            late.clear();
+            if unsettling.is_empty() {
                 return Err(CommitError::InductionDivergence(MAX_ROUNDS));
             }
-            for rule in take(&mut contributed) {
+            for rule in unsettling {
                 unsettled_reasons.push((
                     rule.clone(),
                     format!(
@@ -468,6 +487,28 @@ where
             let Some(rule) = dispatch.load(&entity, &overlay, env).await? else {
                 continue;
             };
+            // A rule needing a relation derived that no rule here
+            // derives, a fold rule a peer removed, is set aside rather
+            // than fired as if the relation held nothing, and says so.
+            if !rule.needs().is_empty() {
+                match view.unmet_boxed(rule.needs()).await {
+                    Ok(None) => {}
+                    Ok(Some(relation)) => {
+                        aside.push((
+                            entity.clone(),
+                            format!(
+                                "rule {entity} was set aside: {}",
+                                crate::RuleError::Needs { relation }
+                            ),
+                        ));
+                        continue;
+                    }
+                    Err(error) => {
+                        aside.push((entity.clone(), evaluation(&rule, "what it needs", error)?));
+                        continue;
+                    }
+                }
+            }
             let transient_head = dispatch
                 .is_transient(&rule.conclusion().this(), &overlay, env)
                 .await?;
@@ -497,70 +538,54 @@ where
                 || replace_attrs
                     .iter()
                     .any(|a| unless.iter().any(|u| u.covers(a)));
+            // What the rule or the data it reads makes a firing raise is
+            // set aside with the rule named, and the commit lands; what
+            // the store fails with fails it (see [`Judge`]).
+            let mut reasons = Vec::new();
+            let judge = Judge {
+                held: layers,
+                cache: &rule_cache,
+            };
             // A firing in full reads the whole body, and a premise over a
             // command with no row this round ends it with nothing: skip it.
             if full
                 && dispatch
-                    .without_command(&rule, &overlay, &view, env)
+                    .without_command(&rule, &overlay, &view, env, &mut reasons)
                     .await?
             {
+                aside.extend(reasons.into_iter().map(|reason| (entity.clone(), reason)));
                 continue;
             }
-            // Each firing derives apart, so what it derived that a
-            // commit would refuse is set aside with the rule named, and
-            // the rest of the round lands.
+            // Each firing derives apart, and each of its matches is judged
+            // apart: a match deriving what a commit would refuse is set
+            // aside whole, and the rule's other matches land.
             let mut derived = Changes::new();
             let mut held = Changes::new();
             let mut emitted = Changes::new();
-            let fired = match full {
-                true => {
-                    fire(
-                        &rule,
-                        transient_head,
-                        &view,
-                        &mut derived,
-                        &mut held,
-                        &mut emitted,
-                    )
-                    .await
-                }
+            let mut emits = Emits {
+                rule: &entity,
+                novelty: &mut derived,
+                held_claims: &mut held,
+                transients: &mut emitted,
+                judge,
+                aside: &mut reasons,
+            };
+            match full {
+                true => fire(&rule, transient_head, &view, &mut emits).await?,
                 false => {
-                    fire_seeded(
-                        &rule,
-                        transient_head,
-                        &assert_rows,
-                        &view,
-                        &mut derived,
-                        &mut held,
-                        &mut emitted,
-                    )
-                    .await
+                    fire_seeded(&rule, transient_head, &assert_rows, &view, &mut emits).await?
                 }
-            };
-            // A head the data binds to no layer, or to a key that names
-            // no attribute, is the data's: the firing is set aside whole,
-            // and the commit lands.
-            let (reasons, whole) = match fired {
-                Ok(()) => set_aside_derived(&entity, &mut derived, layers, &rule_cache),
-                Err(
-                    error @ (CommitError::HeadLayerNotEntity { .. }
-                    | CommitError::HeadKeyNotText { .. }
-                    | CommitError::Key { .. }),
-                ) => (
-                    vec![format!("rule {entity}'s firing was set aside: {error}")],
-                    true,
-                ),
-                Err(error) => return Err(error),
-            };
-            aside.extend(reasons.into_iter().map(|reason| (entity.clone(), reason)));
-            if !whole {
-                if !derived.is_empty() || !emitted.is_empty() {
-                    contributed.insert(entity.clone());
-                }
-                absorb(&mut novelty, derived);
-                absorb(&mut held_claims, held);
-                absorb(&mut emitted_transients, emitted);
             }
+            aside.extend(reasons.into_iter().map(|reason| (entity.clone(), reason)));
+            if !derived.is_empty() || !emitted.is_empty() {
+                contributed.insert(entity.clone());
+            }
+            absorb(&mut novelty, derived);
+            absorb(&mut held_claims, held);
+            absorb(&mut emitted_transients, emitted);
+        }
+        if round > MAX_ROUNDS / 2 {
+            late.extend(contributed.iter().cloned());
         }
 
         // A round is one instant: its rules fire in no order the outcome
@@ -666,7 +691,7 @@ fn installed_rules(changes: &Changes) -> BTreeSet<Entity> {
 
 /// What a dispatch reads rules with: every capability a committed probe
 /// of a line needs.
-trait RuleEnv:
+pub(crate) trait RuleEnv:
     Provider<BlobRead>
     + Provider<Get>
     + Provider<Put>
@@ -888,6 +913,93 @@ impl OverlayTriggers {
             .filter(|(holder, entity)| !overlay.removes(holder, entity))
             .map(|(_, entity)| entity.clone())
     }
+}
+
+impl StackContext {
+    /// Read, for each durable layer the transaction reads, the rule
+    /// triggers its tree holds, which every dispatch over the layer looks
+    /// up ([`Dispatch::resolve`]): held by the tree's head from then on,
+    /// so the dispatch reads them here once and its induction not again.
+    ///
+    /// A layer whose tree does not read there (a block under its root
+    /// that no store this replica reaches holds, or one it does not hold
+    /// and cannot fetch now) is held as a tree that does not read through
+    /// ([`Durables::fault`](crate::stack::durable::Durables::fault)), and
+    /// the layers are read again at `base`, the primary the commit builds
+    /// on, without the claims naming it: the transaction reads and
+    /// builds on the layer at the next claim that reads, or as empty, and
+    /// the commit goes on. A peer's tree that does not read through fails
+    /// no commit. A read this replica's own storage failed to answer, or
+    /// answered with bytes that are not the block, fails.
+    pub(super) async fn probe<Env: RuleEnv>(
+        &mut self,
+        base: Option<&Revision>,
+        env: &Env,
+    ) -> Result<(), CommitError> {
+        // Once a claim of a layer at most: each pass reads every layer's
+        // triggers or takes a tree out of the layers.
+        loop {
+            if !probe_lines(&self.state, &self.durables, env).await? {
+                return Ok(());
+            }
+            let pinned = self
+                .state
+                .repin(base.map(|head| &head.tree), crate::erased(env))
+                .await?;
+            self.durables = self.state.lines(&pinned);
+            // The composite reads the primary first and each durable
+            // layer after it, in the layers' order.
+            for (at, durable) in self.durables.iter().enumerate() {
+                if let Some(source) = self.composite.sources.get_mut(at + 1) {
+                    *source = durable.source();
+                }
+            }
+            self.pinned = pinned;
+        }
+    }
+}
+
+/// Read the rule triggers the tree of each of `lines` holds, as every
+/// dispatch over the layer does ([`Dispatch::resolve`]), where the
+/// tree's head does not hold them yet. A tree that does not read there
+/// is held by `state` as one that does not read through
+/// ([`Durables::fault`]). Answers whether one was found: the layers are
+/// then to be read again, without the claims naming it.
+///
+/// A read this replica's own storage failed to answer, or answered with
+/// bytes that are not the block, fails.
+pub(crate) async fn probe_lines<Env: RuleEnv>(
+    state: &Durables,
+    lines: &[DurableLayer],
+    env: &Env,
+) -> Result<bool, CommitError> {
+    let mut faulted = false;
+    for durable in lines {
+        let Some(revision) = &durable.revision else {
+            continue;
+        };
+        let view = durable.view_at(Some(revision));
+        if view.rule_cache().footprint(revision).is_some() {
+            continue;
+        }
+        let Err(error) = Dispatch::resolve(view, env).await else {
+            continue;
+        };
+        let archive = state.archive();
+        let store = crate::erased(env);
+        let local = Local(store);
+        let locally = async {
+            for the in [on_attr(), reads_attr()] {
+                claims(&archive, &revision.tree, &the, None, &local).await?;
+            }
+            Ok(())
+        };
+        if let Err(why) = judge(error, locally).await? {
+            state.fault(&revision.tree, why);
+            faulted = true;
+        }
+    }
+    Ok(faulted)
 }
 
 /// The trigger-index attributes, built once.
@@ -1117,8 +1229,10 @@ impl<'a> Dispatch<'a> {
         };
         // Judged once and remembered either way: forged bytes stored
         // under a mismatching entity, and bytes that are no rule here,
-        // are inert.
-        Ok(match self.view.rule_cache().judged(entity, &bytes) {
+        // are inert, one concluding a relation only the notation lays
+        // among them, as where a read resolves a stored rule
+        // ([`RuleCache::stored`](crate::RuleCache::stored)).
+        Ok(match self.view.rule_cache().stored(entity, &bytes) {
             Ok(Hydrated::Deductive(body)) => Some(body),
             _ => None,
         })
@@ -1233,12 +1347,17 @@ impl<'a> Dispatch<'a> {
     /// one a command is dispatched in, and cheap to look at. A transient
     /// concept that still holds durable rows, or that a deductive rule
     /// derives, is evaluated as it is and found to have them.
+    ///
+    /// A premise whose evaluation the rule or the data makes fail ends
+    /// the firing too: it is set aside whole, its reason in `aside`
+    /// ([`Judge::evaluation`]).
     async fn without_command<'v, Env>(
         &self,
         rule: &InductiveRule,
         overlay: &OverlayTriggers,
         view: &QueryEnv<'v>,
         env: &Env,
+        aside: &mut Vec<String>,
     ) -> Result<bool, CommitError>
     where
         Env: Provider<BlobRead>
@@ -1273,10 +1392,13 @@ impl<'a> Dispatch<'a> {
                 Planner::with_types(vec![premise.clone()], rule.analysis().types.clone())
                     .plan(&Environment::new())
             };
-            let mut plan =
-                Some(planned().map_err(|error| {
-                    CommitError::Induction(format!("command premise: {error}"))
-                })?);
+            let mut plan = match planned() {
+                Ok(plan) => Some(plan),
+                Err(error) => {
+                    aside.push(planning(rule, "its command premise", error));
+                    return Ok(true);
+                }
+            };
             let first = view
                 .setting_aside(|| {
                     // The first run takes the plan made above; a run
@@ -1288,10 +1410,14 @@ impl<'a> Dispatch<'a> {
                     let mut rows = Box::pin(plan.evaluate(Match::new().seed(), view));
                     async move { rows.try_next().await }
                 })
-                .await
-                .map_err(|error| CommitError::Induction(format!("command premise: {error}")))?;
-            if first.is_none() {
-                return Ok(true);
+                .await;
+            match first {
+                Ok(Some(_)) => {}
+                Ok(None) => return Ok(true),
+                Err(error) => {
+                    aside.push(evaluation(rule, "its command premise", error)?);
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
@@ -1539,40 +1665,127 @@ async fn select<'a>(
         .map_err(|error| CommitError::Induction(format!("dispatch probe: {error}")))
 }
 
+/// Where a firing writes what its matches derive, and how each match is
+/// judged: transient heads into `transients`, durable heads
+/// (novelty-checked against the view) into `novelty`, what they say of
+/// the claims the view holds into `held_claims` (see
+/// [`note_held_claim`]), and why a match, a seed or the firing was set
+/// aside into `aside`.
+struct Emits<'e> {
+    /// The rule fired, by its entity.
+    rule: &'e Entity,
+    /// The durable heads the matches derive.
+    novelty: &'e mut Changes,
+    /// What the heads say of the claims the view holds.
+    held_claims: &'e mut Changes,
+    /// The heads landing in a channel.
+    transients: &'e mut Changes,
+    /// How a match is judged.
+    judge: Judge<'e>,
+    /// Why what was set aside was.
+    aside: &'e mut Vec<String>,
+}
+
+/// How a firing's matches are judged: against the layers the commit
+/// holds, `held`, and with the line's rule cache, `cache`, which judges a
+/// rule body a match derives ([`set_aside_cell`]).
+///
+/// What a rule derives never fails the commit that fires it: the rule
+/// may be one a peer wrote, and data this replica did not write never
+/// makes its commits fail (`.claude/rules/design-principles.md`). What a
+/// firing meets is therefore one of two things. What the rule or the data
+/// it reads raises sets aside what it stopped, and is reported: a match
+/// deriving a cell a commit would refuse, or whose head the data binds to
+/// no layer, no text key or a key its collection cannot hold; a seed whose
+/// evaluation raised an evaluation error; a firing in full whose
+/// evaluation did. What the store fails with (an evaluation's
+/// `EvaluationError::Store`, a probe's read), and a read of a layer that
+/// stands at a claim this replica cannot read
+/// (`EvaluationError::UnreadLayer`), fails the commit, which can
+/// run again: setting the firing aside would drop what it derives for
+/// good, as no later commit fires it again for this one's writes.
+#[derive(Clone, Copy)]
+struct Judge<'c> {
+    /// The layers the commit holds.
+    held: Option<Held<'c>>,
+    /// The line's rule cache.
+    cache: &'c RuleCache,
+}
+
+/// The reason `rule` is set aside where evaluating it raised `error`,
+/// `what` saying what of it the error stopped; or, for the store's
+/// failure, the commit's (see [`Judge`]).
+fn evaluation(
+    rule: &InductiveRule,
+    what: &str,
+    error: EvaluationError,
+) -> Result<String, CommitError> {
+    match error {
+        EvaluationError::Store(_) => Err(CommitError::Induction(format!(
+            "rule {}, {what}: {error}",
+            rule.this()
+        ))),
+        // A layer standing at a claim this replica cannot read fails the
+        // read that takes it, and the commit with it, naming the layer
+        // and the block: the rule did not raise it, and setting the
+        // firing aside would answer the layer as empty.
+        EvaluationError::UnreadLayer {
+            layer,
+            tree,
+            reason,
+        } => Err(CommitError::Fact(DialogCorpusError::UnreadLayer {
+            layer,
+            tree,
+            reason,
+        })),
+        error => Ok(format!(
+            "rule {} was set aside in {what}, whose evaluation raised: {error}",
+            rule.this()
+        )),
+    }
+}
+
+/// The reason `rule` is set aside where planning `what` of it failed: a
+/// plan is the rule's, whatever the store holds.
+fn planning(rule: &InductiveRule, what: &str, error: impl Display) -> String {
+    format!(
+        "rule {} was set aside in {what}, which did not plan: {error}",
+        rule.this()
+    )
+}
+
 /// Evaluate one rule's body against the frozen round view and emit its
-/// head for every binding: transient heads into `transients`, durable
-/// heads (novelty-checked against the view) into `novelty`.
+/// head for every binding into `emits`. An evaluation in full that raises
+/// an error stops there, its stream ending, so the matches it would have
+/// found after it are unknown: the firing is set aside whole.
 async fn fire<'a>(
     rule: &InductiveRule,
     transient_head: bool,
     view: &QueryEnv<'a>,
-    novelty: &mut Changes,
-    held_claims: &mut Changes,
-    transients: &mut Changes,
+    emits: &mut Emits<'_>,
 ) -> Result<(), CommitError> {
     #[cfg(test)]
     oracle::fired_in_full();
-    let matches: Vec<Match> = view
+    let matches: Vec<Match> = match view
         .setting_aside(|| {
             rule.plan(&Environment::new())
                 .evaluate(Match::new().seed(), view)
                 .try_collect()
         })
         .await
-        .map_err(|error| CommitError::Induction(format!("rule body: {error}")))?;
+    {
+        Ok(matches) => matches,
+        Err(error) => {
+            emits
+                .aside
+                .push(evaluation(rule, "its firing in full", error)?);
+            return Ok(());
+        }
+    };
     if matches.is_empty() {
         return Ok(());
     }
-    emit_matches(
-        rule,
-        transient_head,
-        matches,
-        view,
-        novelty,
-        held_claims,
-        transients,
-    )
-    .await
+    emit_matches(rule, transient_head, matches, view, emits).await
 }
 
 /// The reach of a rule's premises, split three ways: positive concept
@@ -1646,46 +1859,34 @@ struct PremiseReach {
 /// first bound into one evaluation. It finds every match of the rows
 /// seeded one by one when it finds any (see [`seed_groups`] for why);
 /// when it finds none, the rows are seeded one by one.
-#[allow(clippy::too_many_arguments)]
+///
+/// A seed whose evaluation raises an error the rule or the data made
+/// finds nothing, and is set aside with its reason in `emits`: a group's
+/// rows are then seeded one by one, so a row's error costs that row's
+/// matches alone, and the other rows' land.
 async fn fire_seeded<'a>(
     rule: &InductiveRule,
     transient_head: bool,
     rows: &[Fact],
     view: &QueryEnv<'a>,
-    novelty: &mut Changes,
-    held_claims: &mut Changes,
-    transients: &mut Changes,
+    emits: &mut Emits<'_>,
 ) -> Result<(), CommitError> {
-    let matches = seeded_matches(rule, rows, view, Seeding::Grouped).await?;
     #[cfg(test)]
-    let before = (novelty.clone(), held_claims.clone(), transients.clone());
+    let before = (
+        emits.novelty.clone(),
+        emits.held_claims.clone(),
+        emits.transients.clone(),
+        emits.aside.clone(),
+    );
+    let matches = seeded_matches(rule, rows, view, Seeding::Grouped, emits.aside).await?;
     if !matches.is_empty() {
-        emit_matches(
-            rule,
-            transient_head,
-            matches,
-            view,
-            novelty,
-            held_claims,
-            transients,
-        )
-        .await?;
+        emit_matches(rule, transient_head, matches, view, emits).await?;
     }
     // The oracle's own reads are not the firing's.
     #[cfg(test)]
     let read = oracle::rows_read();
     #[cfg(test)]
-    oracle::agrees(
-        rule,
-        transient_head,
-        rows,
-        view,
-        before,
-        novelty,
-        held_claims,
-        transients,
-    )
-    .await?;
+    oracle::agrees(rule, transient_head, rows, view, before, emits).await?;
     #[cfg(test)]
     oracle::forget_rows(oracle::rows_read() - read);
     Ok(())
@@ -1708,11 +1909,17 @@ enum Seeding {
 /// stands at its own. The order is what [`emit_matches`] writes in, and
 /// two matches writing one transient cell under `last` are decided by
 /// it: the later replaces the earlier.
+///
+/// A seed whose evaluation the rule or the data makes fail finds nothing,
+/// and its reason joins `aside`: a group that fails is seeded row by row
+/// instead, as one that finds nothing is, so only a row that fails alone
+/// is set aside.
 async fn seeded_matches<'a>(
     rule: &InductiveRule,
     rows: &[Fact],
     view: &QueryEnv<'a>,
     seeding: Seeding,
+    aside: &mut Vec<String>,
 ) -> Result<Vec<Match>, CommitError> {
     let mut matches: Vec<Match> = Vec::new();
     for (at, premise) in rule.analysis().premises.iter().enumerate() {
@@ -1746,10 +1953,21 @@ async fn seeded_matches<'a>(
                     group.iter().map(|&at| &rows[at]),
                     view,
                 )
-                .await?;
-                if !together.is_empty() {
-                    found.push((group[0], together));
-                    continue;
+                .await;
+                match together {
+                    Ok(together) if !together.is_empty() => {
+                        found.push((group[0], together));
+                        continue;
+                    }
+                    Ok(_) => {}
+                    // The group's error is some row's, or arises only
+                    // with the rows together: each row alone says which.
+                    Err(Seeded::Evaluation(
+                        error @ (EvaluationError::Store(_) | EvaluationError::UnreadLayer { .. }),
+                    )) => {
+                        evaluation(rule, "a seeded firing", error)?;
+                    }
+                    Err(_) => {}
                 }
             }
             #[cfg(test)]
@@ -1757,10 +1975,19 @@ async fn seeded_matches<'a>(
                 oracle::count(group.len());
             }
             for at in group {
-                found.push((
-                    at,
-                    evaluate_seed(rule, premises, query, [&rows[at]], view).await?,
-                ));
+                let alone = match evaluate_seed(rule, premises, query, [&rows[at]], view).await {
+                    Ok(alone) => alone,
+                    Err(failed) => {
+                        let what =
+                            format!("its firing seeded by {} of {}", rows[at].the, rows[at].of);
+                        aside.push(match failed {
+                            Seeded::Evaluation(error) => evaluation(rule, &what, error)?,
+                            Seeded::Planning(error) => planning(rule, &what, error),
+                        });
+                        Vec::new()
+                    }
+                };
+                found.push((at, alone));
             }
         }
         // Groups come in the order of their first rows, so only rows
@@ -1783,7 +2010,7 @@ async fn evaluate_seed<'a, 'r>(
     query: &ConceptQuery,
     rows: impl IntoIterator<Item = &'r Fact> + Clone,
     view: &QueryEnv<'a>,
-) -> Result<Vec<Match>, CommitError> {
+) -> Result<Vec<Match>, Seeded> {
     let planned = || {
         let Some((matched, scope)) = seed(query, rows.clone()) else {
             return Ok(None);
@@ -1795,8 +2022,7 @@ async fn evaluate_seed<'a, 'r>(
         };
         Ok(Some((plan, matched)))
     };
-    let Some(first) = planned()
-        .map_err(|error: TypeError| CommitError::Induction(format!("seeded rule body: {error}")))?
+    let Some(first) = planned().map_err(|error: TypeError| Seeded::Planning(error.to_string()))?
     else {
         return Ok(Vec::new());
     };
@@ -1814,7 +2040,15 @@ async fn evaluate_seed<'a, 'r>(
         plan.evaluate(matched.seed(), view).try_collect()
     })
     .await
-    .map_err(|error| CommitError::Induction(format!("seeded rule body: {error}")))
+    .map_err(Seeded::Evaluation)
+}
+
+/// Why a seed found no matches: its plan or its evaluation failed.
+enum Seeded {
+    /// The premises with the subject named did not plan.
+    Planning(String),
+    /// The evaluation raised an error.
+    Evaluation(EvaluationError),
 }
 
 /// The premises of `rule` with the subject of the concept premise at
@@ -2045,17 +2279,21 @@ type WrittenHead = Vec<WrittenCell>;
 /// assertion is no news and reaffirms it, so the round withdraws the
 /// retraction (see [`Changes::withdraw_retractions`]) and the fact keeps
 /// the row it had.
-#[allow(clippy::too_many_arguments)]
+///
+/// Each match is judged apart ([`Judge`]): one whose head the data binds
+/// to no layer or to a key that names no attribute, one deriving a cell a
+/// commit would refuse ([`set_aside_cell`]), and one whose succession
+/// raises an evaluation error, is set aside whole with its reason in
+/// `emits`, and the others land. So one bad row a rule reads costs that
+/// row's match, not the rule's derivations for unrelated entities.
 async fn emit_matches<'a>(
     rule: &InductiveRule,
     transient_head: bool,
     matches: Vec<Match>,
     view: &QueryEnv<'a>,
-    novelty: &mut Changes,
-    held_claims: &mut Changes,
-    transients: &mut Changes,
+    emits: &mut Emits<'_>,
 ) -> Result<(), CommitError> {
-    let heads = written_heads(rule, &matches)?;
+    let heads = written_heads(rule, &matches);
 
     // A seeded rule is evaluated once per stimulus row a premise names,
     // so an event that carries several of a premise's fields finds the
@@ -2067,13 +2305,72 @@ async fn emit_matches<'a>(
         let mut seen: hashbrown::HashSet<&WrittenHead> =
             hashbrown::HashSet::with_capacity(heads.len());
         for (at, head) in heads.iter().enumerate() {
-            first[at] = seen.insert(head);
+            if let Ok(head) = head {
+                first[at] = seen.insert(head);
+            }
         }
     }
 
     let control = channel_layer();
+    let this = emits.rule;
     for (cells, first) in heads.into_iter().zip(first) {
         if !first {
+            continue;
+        }
+        // A head the data binds to no layer, or to a key that names no
+        // attribute, is the data's: the match is set aside.
+        let cells = match cells {
+            Ok(cells) => cells,
+            Err(error) => {
+                note(
+                    emits.aside,
+                    format!("rule {this} set aside a match: {error}"),
+                );
+                continue;
+            }
+        };
+        // A cell landing in a channel, as a command's cell naming no layer
+        // lands in the loopback, is that channel's data; every other one
+        // is judged as a commit would judge it, were it staged.
+        let mut refused = false;
+        for (polarity, of, attribute, value, cardinality, layer) in &cells {
+            let layer = match layer {
+                None if transient_head => Some(&control),
+                layer => layer.as_ref(),
+            };
+            if layer.is_some_and(|layer| *layer == control || view.is_channel(layer)) {
+                continue;
+            }
+            if let Some(reason) = set_aside_cell(
+                this,
+                *polarity == Polarity::Retract,
+                of,
+                attribute,
+                value,
+                layer,
+                emits.judge.held,
+                emits.judge.cache,
+            ) {
+                // A cell the view already says writes nothing (an
+                // assertion it holds, a retraction of what it lacks), so a
+                // commit judges nothing of it: only a refusal is checked,
+                // the path a firing that derives nothing new never takes.
+                let fact = Fact {
+                    the: attribute.clone(),
+                    of: of.clone(),
+                    is: value.clone(),
+                };
+                let instruction = match polarity {
+                    Polarity::Assert => Instruction::Assert(fact, *cardinality),
+                    Polarity::Retract => Instruction::Retract(fact),
+                };
+                if is_novel_in(view, &instruction, layer).await? {
+                    note(emits.aside, reason);
+                    refused = true;
+                }
+            }
+        }
+        if refused {
             continue;
         }
         // The cells bound for the primary, by polarity: the retractions
@@ -2190,10 +2487,40 @@ async fn emit_matches<'a>(
             }
         }
 
-        dispatched.assert(transients);
+        // A head written by succession elects the claim it succeeds
+        // against the round view, as a transaction's own writes do
+        // against the line at commit. The election reads what the rules
+        // deriving the cell derive: an evaluation error one of them
+        // raises sets this match aside, before any of it lands, and what
+        // the store fails with fails the commit.
+        let mut kept = Changes::new();
+        match Box::pin(super::succession::resolve_against(
+            view,
+            &mut asserted,
+            &mut kept,
+        ))
+        .await
+        {
+            Ok(()) => {}
+            Err(CommitError::Read(error)) => {
+                let cell = asserted
+                    .iter()
+                    .next()
+                    .map(|(of, the, _)| format!(" of {the} of {of}"))
+                    .unwrap_or_default();
+                let what =
+                    format!("a match's succession{cell}, read through the rules deriving the cell");
+                note(emits.aside, evaluation(rule, &what, error)?);
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
+        absorb(emits.held_claims, kept);
+        dispatched.assert(emits.transients);
         if shared.is_empty() && retracted.is_empty() && asserted.is_empty() {
             continue;
         }
+        let (novelty, held_claims) = (&mut *emits.novelty, &mut *emits.held_claims);
         for (layer, instruction, polarity) in shared {
             let novel = is_novel_in(view, &instruction, Some(&layer)).await?;
             note_held_claim(held_claims, Some(&layer), &instruction, novel, polarity);
@@ -2213,15 +2540,6 @@ async fn emit_matches<'a>(
                 }
             }
         }
-        // A head written by succession elects the claim it succeeds
-        // against the round view, as a transaction's own writes do
-        // against the line at commit.
-        Box::pin(super::succession::resolve_against(
-            view,
-            &mut asserted,
-            held_claims,
-        ))
-        .await?;
         for (polarity, changes) in [(Polarity::Retract, retracted), (Polarity::Assert, asserted)] {
             for instruction in changes.into_instructions() {
                 let novel = is_novel(view, &instruction).await?;
@@ -2283,105 +2601,123 @@ fn note_held_claim(
     }
 }
 
+/// Adds `reason` to what a commit set aside unless it is there already:
+/// a seeded rule finds one binding once per stimulus row a premise names,
+/// and the match it sets aside is reported once, as a match it keeps is
+/// written once.
+fn note(aside: &mut Vec<String>, reason: String) {
+    if !aside.contains(&reason) {
+        aside.push(reason);
+    }
+}
+
 /// The cells each of `matches` writes, in order: for each write of the
 /// rule, the retractions first, the entity and value the match binds its
 /// terms to. A write whose entity or value the match leaves unbound (an
 /// optional value the body found absent) writes nothing for it. A cell
 /// whose descriptor names no layer lands in the primary, and one naming
-/// a layer whose name is no layer is left out.
-fn written_heads(rule: &InductiveRule, matches: &[Match]) -> Result<Vec<WrittenHead>, CommitError> {
+/// a layer whose name is no layer is left out. Each match is its own
+/// result: one whose head the data binds to no layer, or to a key that
+/// names no attribute, is refused alone ([`written_head`]).
+fn written_heads(rule: &InductiveRule, matches: &[Match]) -> Vec<Result<WrittenHead, CommitError>> {
+    matches
+        .iter()
+        .map(|matched| written_head(rule, matched))
+        .collect()
+}
+
+/// The cells `matched` writes (see [`written_heads`]), or why the data it
+/// binds names no cell: a layer that is no entity, a key of no text type,
+/// or one its collection cannot hold.
+fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, CommitError> {
     let writes = rule.writes();
-    let mut heads: Vec<WrittenHead> = Vec::with_capacity(matches.len());
-    for matched in matches {
-        let mut cells = Vec::with_capacity(writes.len());
-        for (polarity, write) in writes.iter() {
-            let of = match matched.lookup(&write.of) {
-                Ok(Binding::Present(Value::Entity(entity))) => entity,
-                _ => continue,
-            };
-            let Ok(Binding::Present(value)) = matched.lookup(write.value()) else {
-                continue;
-            };
-            // A collection write lands under `domain/key`, the key being
-            // what the body bound to the write's key.
-            let relation = write.the();
-            let attribute = match relation.attribute() {
-                Some(attribute) => attribute,
-                None => {
-                    let Some(key) = &write.key else {
-                        continue;
-                    };
-                    let key = match matched.lookup(key) {
-                        Ok(Binding::Present(Value::String(key))) => key,
-                        // A key of no text type names no attribute: the
-                        // entry is refused, never dropped unsaid.
-                        Ok(Binding::Present(other)) => {
-                            return Err(CommitError::HeadKeyNotText {
-                                rule: rule.this(),
-                                attribute: relation.to_string(),
-                                value: format!("{other:?}"),
-                            });
-                        }
-                        // A write that leaves the key unbound concludes no
-                        // entry, as an unbound field concludes no value.
-                        _ => continue,
-                    };
-                    relation.entry(&key).map_err(|error| CommitError::Key {
-                        rule: rule.this(),
-                        error,
-                    })?
-                }
-            };
-            // The layer the cell lands in (`in:`): the descriptor's
-            // constant, or the layer the body bound its variable to; with
-            // none named, the primary, whose own name is no layer apart.
-            // A variable bound to anything but an entity names no layer,
-            // and the firing is refused rather than written anywhere.
-            let named = match write.layer() {
-                Some(Term::Constant(layer)) => Entity::try_from(layer.clone()).ok(),
-                Some(Term::Variable { name, .. }) => {
-                    let bound = match name {
-                        Some(name) => matched.lookup(&Term::<Any>::var(name.as_ref())).ok(),
-                        None => None,
-                    };
-                    match bound {
-                        Some(Binding::Present(Value::Entity(layer))) => Some(layer),
-                        Some(Binding::Present(value)) => {
-                            return Err(CommitError::HeadLayerNotEntity {
-                                rule: rule.this(),
-                                attribute: attribute.to_string(),
-                                value: format!("{value:?}"),
-                            });
-                        }
-                        _ => {
-                            return Err(CommitError::HeadLayerNotEntity {
-                                rule: rule.this(),
-                                attribute: attribute.to_string(),
-                                value: "nothing".to_string(),
-                            });
-                        }
+    let mut cells = Vec::with_capacity(writes.len());
+    for (polarity, write) in writes.iter() {
+        let of = match matched.lookup(&write.of) {
+            Ok(Binding::Present(Value::Entity(entity))) => entity,
+            _ => continue,
+        };
+        let Ok(Binding::Present(value)) = matched.lookup(write.value()) else {
+            continue;
+        };
+        // A collection write lands under `domain/key`, the key being
+        // what the body bound to the write's key.
+        let relation = write.the();
+        let attribute = match relation.attribute() {
+            Some(attribute) => attribute,
+            None => {
+                let Some(key) = &write.key else {
+                    continue;
+                };
+                let key = match matched.lookup(key) {
+                    Ok(Binding::Present(Value::String(key))) => key,
+                    // A key of no text type names no attribute: the
+                    // entry is refused, never dropped unsaid.
+                    Ok(Binding::Present(other)) => {
+                        return Err(CommitError::HeadKeyNotText {
+                            rule: rule.this(),
+                            attribute: relation.to_string(),
+                            value: format!("{other:?}"),
+                        });
+                    }
+                    // A write that leaves the key unbound concludes no
+                    // entry, as an unbound field concludes no value.
+                    _ => continue,
+                };
+                relation.entry(&key).map_err(|error| CommitError::Key {
+                    rule: rule.this(),
+                    error,
+                })?
+            }
+        };
+        // The layer the cell lands in (`in:`): the descriptor's
+        // constant, or the layer the body bound its variable to; with
+        // none named, the primary, whose own name is no layer apart.
+        // A variable bound to anything but an entity names no layer,
+        // and the firing is refused rather than written anywhere.
+        let named = match write.layer() {
+            Some(Term::Constant(layer)) => Entity::try_from(layer.clone()).ok(),
+            Some(Term::Variable { name, .. }) => {
+                let bound = match name {
+                    Some(name) => matched.lookup(&Term::<Any>::var(name.as_ref())).ok(),
+                    None => None,
+                };
+                match bound {
+                    Some(Binding::Present(Value::Entity(layer))) => Some(layer),
+                    Some(Binding::Present(value)) => {
+                        return Err(CommitError::HeadLayerNotEntity {
+                            rule: rule.this(),
+                            attribute: attribute.to_string(),
+                            value: format!("{value:?}"),
+                        });
+                    }
+                    _ => {
+                        return Err(CommitError::HeadLayerNotEntity {
+                            rule: rule.this(),
+                            attribute: attribute.to_string(),
+                            value: "nothing".to_string(),
+                        });
                     }
                 }
-                None => None,
-            };
-            // A layer whose name is no layer takes no write: the cell is
-            // left out.
-            if named.as_ref().is_some_and(|layer| !is_layer(layer)) {
-                continue;
             }
-            let layer = named.filter(|layer| *layer != memory_layer());
-            cells.push((
-                polarity,
-                of,
-                attribute,
-                value,
-                write.attribute.cardinality(),
-                layer,
-            ));
+            None => None,
+        };
+        // A layer whose name is no layer takes no write: the cell is
+        // left out.
+        if named.as_ref().is_some_and(|layer| !is_layer(layer)) {
+            continue;
         }
-        heads.push(cells);
+        let layer = named.filter(|layer| *layer != memory_layer());
+        cells.push((
+            polarity,
+            of,
+            attribute,
+            value,
+            write.attribute.cardinality(),
+            layer,
+        ));
     }
-    Ok(heads)
+    Ok(cells)
 }
 
 /// What the writes of `share` of cardinality one into the session's own layer
@@ -2477,7 +2813,7 @@ async fn is_novel_in<'a>(
 /// tests reach, not only where a test was written for it.
 #[cfg(test)]
 mod oracle {
-    use super::{InductiveRule, QueryEnv, Seeding, emit_matches, seeded_matches};
+    use super::{Emits, InductiveRule, QueryEnv, Seeding, emit_matches, seeded_matches};
     use crate::CommitError;
     use dialog_corpus::{Changes, Fact};
     use std::cell::Cell;
@@ -2545,25 +2881,29 @@ mod oracle {
         transient_head: bool,
         rows: &[Fact],
         view: &QueryEnv<'_>,
-        before: (Changes, Changes, Changes),
-        novelty: &Changes,
-        held_claims: &Changes,
-        transients: &Changes,
+        before: (Changes, Changes, Changes, Vec<String>),
+        emits: &Emits<'_>,
     ) -> Result<(), CommitError> {
-        let per_row = seeded_matches(rule, rows, view, Seeding::PerRow).await?;
-        let (mut expected_novelty, mut expected_held_claims, mut expected_transients) = before;
+        let (mut expected_novelty, mut expected_held_claims, mut expected_transients, mut aside) =
+            before;
+        let per_row = seeded_matches(rule, rows, view, Seeding::PerRow, &mut aside).await?;
         if !per_row.is_empty() {
-            emit_matches(
-                rule,
-                transient_head,
-                per_row,
-                view,
-                &mut expected_novelty,
-                &mut expected_held_claims,
-                &mut expected_transients,
-            )
-            .await?;
+            let mut expected = Emits {
+                rule: emits.rule,
+                novelty: &mut expected_novelty,
+                held_claims: &mut expected_held_claims,
+                transients: &mut expected_transients,
+                judge: emits.judge,
+                aside: &mut aside,
+            };
+            emit_matches(rule, transient_head, per_row, view, &mut expected).await?;
         }
+        let (novelty, held_claims, transients) =
+            (&*emits.novelty, &*emits.held_claims, &*emits.transients);
+        assert_eq!(
+            emits.aside, &aside,
+            "grouped seeding must set aside what seeding row by row sets aside"
+        );
         assert_eq!(
             novelty, &expected_novelty,
             "grouped seeding must write the novelty seeding row by row writes"
@@ -4067,6 +4407,106 @@ mod tests {
                 .await?
                 .is_empty(),
             "a forged rule fact must never fire"
+        );
+        Ok(())
+    }
+
+    /// Under `dialog.rule/` an application writes only what a rule is
+    /// stored as: a commit here writing a name of its own,
+    /// `dialog.rule/x`, or a report a branch answers of the rules it
+    /// holds, `dialog.rule/invalid`, is refused with `ReservedRelation`,
+    /// and nothing of it is written. Before, the whole of `dialog.rule/`
+    /// was carved out and `dialog.rule/x` landed.
+    #[dialog_common::test]
+    async fn it_refuses_a_write_under_dialog_rule_that_is_no_rules_storage() -> Result<()> {
+        use dialog_corpus::DialogCorpusError;
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        for the in [
+            dialog_query::the!("dialog.rule/x"),
+            dialog_query::the!("dialog.rule/invalid"),
+        ] {
+            let before = branch.revision();
+            let refused = branch
+                .transaction()
+                .assert(the.clone().of("x:1".parse::<Entity>()?).is("v".to_string()))
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await;
+            assert!(
+                matches!(
+                    &refused,
+                    Err(CommitError::Fact(DialogCorpusError::ReservedRelation(_)))
+                ),
+                "{the}: {refused:?}"
+            );
+            assert_eq!(branch.revision(), before, "{the}: nothing is written");
+        }
+        Ok(())
+    }
+
+    /// A peer's `dialog.rule/x`, written beside a rule this replica holds
+    /// and of an entity of its own, arrives already written, past the
+    /// check a local commit makes: it is a fact like any other, read back
+    /// as such, and it breaks no rule. The branch opens, the rule it holds
+    /// still fires on a later commit, and an unrelated read answers as
+    /// before.
+    #[dialog_common::test]
+    async fn it_keeps_rules_working_beside_a_peers_dialog_rule_x() -> Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        branch
+            .transaction()
+            .assert(tagger())
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        let rule = tagger().this();
+
+        use dialog_corpus::Statement as _;
+        let mut changes = Changes::new();
+        for of in [rule.clone(), "x:1".parse::<Entity>()?] {
+            dialog_query::the!("dialog.rule/x")
+                .of(of)
+                .is("from a peer".to_string())
+                .assert(&mut changes);
+        }
+        arrive(&branch, &operator, changes).await?;
+        branch.refresh(&operator).await?;
+        let reopened = repo.branch("main").open().perform(&operator).await?;
+
+        let doc: Entity = "doc:1".parse()?;
+        reopened
+            .transaction()
+            .assert(
+                dialog_query::the!("doc/title")
+                    .of(doc.clone())
+                    .is("hello".to_string()),
+            )
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        reopened.refresh(&operator).await?;
+        assert_eq!(
+            values(&reopened, &operator, "derived/tag", &doc).await?,
+            vec![Value::String("hello".to_string())],
+            "the rule still fires"
+        );
+        assert_eq!(
+            values(&reopened, &operator, "doc/title", &doc).await?,
+            vec![Value::String("hello".to_string())],
+            "an unrelated read answers as before"
+        );
+        assert_eq!(
+            values(&reopened, &operator, "dialog.rule/x", &rule).await?,
+            vec![Value::String("from a peer".to_string())],
+            "the peer's fact is held and read as one"
         );
         Ok(())
     }

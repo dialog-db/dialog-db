@@ -187,7 +187,7 @@
 (claim (:chat/line {:html any})
   {:the :xyz.chat/line})
 
-(view (?m :chat/line {:html ?view})
+(view/html (?m :chat/line ?view)
   (?m :message/author ?a :message/text ?x)
   (?a :person/name ?name)
   (?view = [:li {:class "chat-line" :style "height: 20px;"}
@@ -221,7 +221,7 @@
 (claim (:chat/transcript {:html any})
   {:the :xyz.chat/transcript})
 
-(view (?p :chat/transcript {:html ?view})
+(view/html (?p :chat/transcript ?view)
   (?p :page/channel ?c :window/from ?lo :window/to ?hi)
   (?c :channel/name ?name)
   (?c :channel/log {?k ?m})

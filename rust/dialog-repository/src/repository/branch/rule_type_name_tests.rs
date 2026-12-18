@@ -53,7 +53,17 @@ fn unhex(hex: &str) -> Vec<u8> {
 /// it, the loopback it reads renamed `channel:`, with the body this release writes, withdraws every rule fact from
 /// the entity it was under, and a command flips the item. A second
 /// upgrade finds nothing.
-async fn upgraded_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+///
+/// With `squatted`, a peer also stored `dialog.rule/x` under the earlier
+/// entity, which v0.5.0 let an application write and which the gate now
+/// refuses an application, a retraction included: the upgrade withdraws
+/// it as machinery and succeeds, and nothing under `dialog.rule/` is left
+/// there.
+async fn upgraded_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    squatted: bool,
+) -> Result<()> {
     let rule: InductiveRule = toggle(Some("channel:"))?;
     let before: Entity = TOGGLE_ENTITY_BEFORE.parse()?;
     let bytes_before = unhex(TOGGLE_BEFORE);
@@ -81,6 +91,15 @@ async fn upgraded_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
             the: Relation::from(fact.the),
             of: before.clone(),
             is,
+            cardinality: Some(Cardinality::Many),
+        }
+        .assert(&mut changes);
+    }
+    if squatted {
+        AttributeStatement {
+            the: Relation::from("dialog.rule/x".parse::<CorpusRelation>()?),
+            of: before.clone(),
+            is: Value::String("from a peer".into()),
             cardinality: Some(Cardinality::Many),
         }
         .assert(&mut changes);
@@ -240,7 +259,7 @@ async fn it_keeps_a_bound_past_64_bits_through_upgrade_rules_on_a_filesystem_bra
 async fn it_reinstalls_a_rule_stored_with_type_bits_under_its_named_identity_on_a_volatile_branch()
 -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
-    upgraded_scenario(&session, &peer).await
+    upgraded_scenario(&session, &peer, false).await
 }
 
 /// Native only: the filesystem provider is the native one. In the browser
@@ -253,7 +272,24 @@ async fn it_reinstalls_a_rule_stored_with_type_bits_under_its_named_identity_on_
 -> Result<()> {
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
-    upgraded_scenario(&session, &peer).await
+    upgraded_scenario(&session, &peer, false).await
+}
+
+#[dialog_common::test]
+async fn it_upgrades_a_rule_beside_a_peers_dialog_rule_x_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    upgraded_scenario(&session, &peer, true).await
+}
+
+/// Native only, as above; the web run of
+/// `it_upgrades_a_rule_beside_a_peers_dialog_rule_x_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_upgrades_a_rule_beside_a_peers_dialog_rule_x_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    upgraded_scenario(&session, &peer, true).await
 }
 
 /// A rule that types a variable lands as the release before stored it:
@@ -1698,4 +1734,313 @@ async fn it_admits_a_value_past_a_type_bound() -> Result<()> {
         "{{int}} <= 5 admits 7 too"
     );
     Ok(())
+}
+
+/// A deductive rule concluding an attribute of the reserved `dialog.`
+/// namespace, a branch's own report `dialog.rule/invalid`, would forge
+/// what every reader of it sees. Written by this replica it is refused at
+/// the commit, `CommitError::InvalidRule` with `RuleError::Reserved`, and
+/// nothing is written. Written by a peer it arrives past that check: the
+/// branch opens, the rule answers nothing, so a reader of
+/// `dialog.rule/invalid` sees no row of its making, only the report that
+/// sets it aside, with its reason; a rule beside it and an unrelated read
+/// answer as before.
+async fn reserved_conclusion_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    use crate::CommitError;
+    use crate::rules::error::RuleError;
+    use futures_util::TryStreamExt as _;
+    let deduced = |the: &str| -> Result<DeductiveRule> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "text": { "the": the, "as": "text:" } } },
+            "when": [{
+                "assert": { "with": { "title": { "the": "doc/title", "as": "text:" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "title": { "?": { "name": "text" } }
+                }
+            }]
+        }))?)
+    };
+    let forging = deduced("dialog.rule/invalid")?;
+    let beside = deduced("derived/heading")?;
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let doc: Entity = "doc:1".parse()?;
+    branch
+        .transaction()
+        .assert(
+            dialog_query::the!("doc/title")
+                .of(doc.clone())
+                .is("hello".to_string()),
+        )
+        .assert(&beside)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    branch.refresh(session).await?;
+
+    // This replica's own commit is refused where its author can act.
+    let before = branch.revision();
+    let refused = branch
+        .transaction()
+        .assert(&forging)
+        .commit()
+        .publish()
+        .perform(session)
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(CommitError::InvalidRule { reason: RuleError::Reserved { attribute }, .. })
+                if attribute == "dialog.rule/invalid"
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(branch.revision(), before, "nothing is written");
+    assert!(
+        rule_facts(&branch, session, &forging.this())
+            .await?
+            .is_empty(),
+        "no fact of the rule is written"
+    );
+
+    // A peer's arrives already written.
+    let mut changes = Changes::new();
+    (&forging).assert(&mut changes);
+    arrive(&branch, session, changes).await?;
+    branch.refresh(session).await?;
+    let reopened = repo.branch("main").open().perform(session).await?;
+    let invalid = diagnosed(&reopened, session, "dialog.rule/invalid").await?;
+    let [(rule, reason)] = invalid.as_slice() else {
+        anyhow::bail!("one row under dialog.rule/invalid, the report: {invalid:?}");
+    };
+    assert_eq!(
+        *rule,
+        forging.this(),
+        "the report is the rule's: {invalid:?}"
+    );
+    assert!(
+        reason.starts_with("reserved: ") && reason.contains("dialog.rule/invalid"),
+        "{reason}"
+    );
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("text".into(), Term::var("text"));
+    let headings = reopened
+        .query()
+        .select(ConceptQuery {
+            predicate: serde_json::from_value(serde_json::json!({ "with": {
+                "text": { "the": "derived/heading", "as": "text:" }
+            }}))?,
+            terms,
+        })
+        .perform(session)
+        .try_vec()
+        .await?;
+    assert_eq!(
+        headings.len(),
+        1,
+        "the rule beside it answers: {headings:?}"
+    );
+    assert_eq!(
+        reopened
+            .claims()
+            .select(dialog_corpus::Selector::new().of(doc.clone()))
+            .to_owned()
+            .perform(session)
+            .await?
+            .try_collect::<Vec<Fact>>()
+            .await?
+            .len(),
+        1,
+        "an unrelated read answers as before"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_sets_aside_a_peers_rule_concluding_a_reserved_attribute_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    reserved_conclusion_scenario(&session, &peer).await
+}
+
+/// Native only: a filesystem needs a directory; the web run of
+/// `it_sets_aside_a_peers_rule_concluding_a_reserved_attribute_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_sets_aside_a_peers_rule_concluding_a_reserved_attribute_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    reserved_conclusion_scenario(&session, &peer).await
+}
+
+/// A deduction concluding into a channel, `channel:` or a named one: a
+/// deduced fact is in no layer, so a deduction says nowhere its
+/// conclusion goes. Written by this replica it is refused at the commit,
+/// `CommitError::InvalidRule` with `RuleError::ChannelConclusion`, and
+/// nothing is written. A peer's arrives already written: pulled, the
+/// replica opens, reports the rule's own error under `dialog.rule/invalid`
+/// and `dialog.rule/error`, the channel's consumer receives no fact from
+/// it, a deduction beside it still answers and an unrelated read answers
+/// as before.
+async fn channel_conclusion_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    use crate::rules::error::{RuleError, judge};
+    for name in ["channel:", "channel:outbox"] {
+        let layer: Entity = name.parse()?;
+        let rule: DeductiveRule = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "text": { "the": "mail/body", "as": "text:", "in": name } } },
+            "when": [{
+                "assert": { "with": { "title": { "the": "doc/title", "as": "text:" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "title": { "?": { "name": "text" } }
+                }
+            }]
+        }))?;
+        let id = rule.this();
+        let reason = RuleError::ChannelConclusion {
+            layer: layer.clone(),
+        };
+        assert!(
+            matches!(judge(&id, &rule.encode()), Err(RuleError::ChannelConclusion { layer: found }) if found == layer)
+        );
+
+        let beside: DeductiveRule = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "text": { "the": "derived/heading", "as": "text:" } } },
+            "when": [{
+                "assert": { "with": { "title": { "the": "doc/title", "as": "text:" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "title": { "?": { "name": "text" } }
+                }
+            }]
+        }))?;
+
+        let repo = test_repo(operator, peer).await;
+        // This replica's own commit of the rule is refused where its
+        // author can act, and writes nothing.
+        let local = repo.branch("main").open().perform(operator).await?;
+        local
+            .transaction()
+            .assert(&beside)
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+        local.refresh(operator).await?;
+        let before = local.revision();
+        let refused = local
+            .transaction()
+            .assert(&rule)
+            .commit()
+            .publish()
+            .perform(operator)
+            .await;
+        assert!(
+            matches!(
+                &refused,
+                Err(crate::CommitError::InvalidRule {
+                    reason: RuleError::ChannelConclusion { layer: found },
+                    ..
+                }) if *found == layer
+            ),
+            "{name}: {refused:?}"
+        );
+        assert_eq!(local.revision(), before, "{name}: nothing is written");
+        assert!(
+            rule_facts(&local, operator, &id).await?.is_empty(),
+            "{name}: no fact of the rule is written"
+        );
+
+        let remote = repo.branch("remote").open().perform(operator).await?;
+        let mut changes = Changes::new();
+        (&rule).assert(&mut changes);
+        arrive(&remote, operator, changes).await?;
+        local
+            .pull(crate::Download::MinimalRanges)
+            .from(&remote)
+            .perform(operator)
+            .await?;
+
+        let reopened = repo.branch("main").open().perform(operator).await?;
+        let stack = reopened.stack().perform(operator).await?;
+        let mut arrivals = stack.arrivals_rows(&layer).expect("a channel");
+        let doc: Entity = "doc:1".parse()?;
+        stack
+            .assert(
+                dialog_query::the!("doc/title")
+                    .of(doc.clone())
+                    .is("hello".to_owned()),
+            )
+            .perform(operator)
+            .await?;
+        for attribute in ["dialog.rule/invalid", "dialog.rule/error"] {
+            assert_eq!(
+                diagnosed(stack.primary(), operator, attribute).await?,
+                vec![(id.clone(), reason.to_string())],
+                "{attribute}"
+            );
+        }
+        assert!(arrivals.rows().is_empty(), "{layer}");
+        let claims = stack
+            .primary()
+            .claims()
+            .select(dialog_corpus::Selector::new().of(doc))
+            .to_owned()
+            .perform(operator)
+            .await?;
+        use futures_util::TryStreamExt as _;
+        let facts: Vec<Fact> = claims.try_collect().await?;
+        assert_eq!(
+            facts.len(),
+            1,
+            "{name}: an unrelated read answers as before"
+        );
+        assert_eq!(facts[0].is, Value::String("hello".into()));
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::var("this"));
+        terms.insert("text".into(), Term::var("text"));
+        let headings = stack
+            .primary()
+            .query()
+            .select(ConceptQuery {
+                predicate: serde_json::from_value(serde_json::json!({ "with": {
+                    "text": { "the": "derived/heading", "as": "text:" }
+                }}))?,
+                terms,
+            })
+            .perform(operator)
+            .try_vec()
+            .await?;
+        assert_eq!(
+            headings.len(),
+            1,
+            "{name}: the deduction beside it answers: {headings:?}"
+        );
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reports_a_peers_channel_conclusion_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    channel_conclusion_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reports_a_peers_channel_conclusion_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    channel_conclusion_scenario(&session, &peer).await
 }

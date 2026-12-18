@@ -22,10 +22,10 @@
   "instructions": 162736002,
   "instructions_outside_allocator": 132838170,
   "allocations": {
-    "alloc.bytes": 32939285,
+    "alloc.bytes": 29872677,
     "alloc.calls": 82141,
     "free.calls": 81414,
     "realloc.calls": 19352,
-    "realloc.from.bytes": 6639325
+    "realloc.from.bytes": 5501789
   }
 }

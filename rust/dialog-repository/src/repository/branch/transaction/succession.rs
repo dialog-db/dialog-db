@@ -39,7 +39,8 @@ use crate::{CommitError, Ephemeral, Staged, memory_layer};
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
 use dialog_corpus::{
-    Change, Changes, Entity, Fact, Relation as CorpusRelation, Select, Selector, Value,
+    Change, Changes, DialogCorpusError, Entity, Fact, Relation as CorpusRelation, Select, Selector,
+    Value,
 };
 use dialog_query::Application as _;
 use dialog_query::attribute::{AttributeDescriptor, Relation, The};
@@ -48,8 +49,8 @@ use dialog_query::rule::statement::Reach;
 use dialog_query::source::SelectRules;
 use dialog_query::types::Any;
 use dialog_query::{
-    Binding, Cardinality, ConceptDescriptor, ConceptFieldDescriptor, ConceptQuery, Match,
-    Parameters, Standing, Term,
+    Binding, Cardinality, ConceptDescriptor, ConceptFieldDescriptor, ConceptQuery, EvaluationError,
+    Match, Parameters, Standing, Term,
 };
 use futures_util::TryStreamExt;
 use std::collections::{HashMap, HashSet};
@@ -533,7 +534,25 @@ async fn derived_candidates(
             )
         })
         .await
-        .map_err(|error| failed(&error))?;
+        .map_err(|error| match error {
+            // The store's failure is the succession's.
+            EvaluationError::Store(_) => failed(&error),
+            // A layer standing at a claim this replica cannot read fails the
+            // read, naming the layer and the block.
+            EvaluationError::UnreadLayer {
+                layer,
+                tree,
+                reason,
+            } => CommitError::Fact(DialogCorpusError::UnreadLayer {
+                layer,
+                tree,
+                reason,
+            }),
+            // What the rules deriving the cell raise is what a read of the
+            // relation raises: a commit's rules set the match it settles
+            // aside for it (see `induce`'s `Judge`).
+            error => CommitError::Read(error),
+        })?;
     Ok(rows
         .into_iter()
         .filter_map(|row| match row.get(ConceptDescriptor::VALUE) {

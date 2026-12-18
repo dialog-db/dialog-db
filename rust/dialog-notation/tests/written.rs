@@ -6,6 +6,7 @@
 use anyhow::Result;
 use dialog_notation::{Analyzer, Step, compile, parse};
 
+// legacy-only: goes with the older pipeline
 /// A tree the analyzer made, which derives an attribute, compiles in
 /// the process that made it for as long as the process runs, however
 /// many derived attributes are named after it: what may be compiled
@@ -66,6 +67,7 @@ fn relabelled(tree: dialog_notation::Syntax, from: &str, to: &str) -> dialog_not
     }
 }
 
+// legacy-only: goes with the older pipeline
 /// A tree built through the public API and given to `compile` writes
 /// nothing a document cannot: no field under the notation's namespace,
 /// whatever its head's domain, and no field of a name that is no
@@ -126,6 +128,7 @@ fn ruled(word: Option<&str>, relation: &str, label: &str) -> dialog_notation::Sy
     )
 }
 
+// legacy-only: goes with the older pipeline
 /// A tree built by hand may name a derived attribute as the analyzer
 /// does, `dialog.n.c/list/label`, as a head that derives it or as a
 /// read, and nothing else: an assert, a retract, a command or a field
@@ -216,6 +219,7 @@ fn relabelled_relation(
     }
 }
 
+// legacy-only: goes with the older pipeline
 /// What a document may not write, a hand-built tree may not either:
 /// for each write the analyzer refuses, the same primitive rule built by
 /// hand is refused by `compile`, as the same kind of refusal. The
@@ -289,6 +293,7 @@ fn it_compiles_no_write_a_document_is_refused() -> Result<()> {
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// `check_forms` takes an embedder's forms, as text: each forgery
 /// `compile` refuses, written out as a form and given to `check_forms`,
 /// is refused there too, as the same kind of refusal, and nothing of it
@@ -399,6 +404,7 @@ fn it_refuses_in_check_forms_every_forgery_compile_refuses() -> Result<()> {
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// A hand-built tree is held to what a document may write: a derived
 /// attribute under a concept no document can declare, `count`, is no
 /// derived attribute; and a head into the record of descriptions written
@@ -407,7 +413,7 @@ fn it_refuses_in_check_forms_every_forgery_compile_refuses() -> Result<()> {
 #[test]
 fn it_holds_a_tree_built_by_hand_to_what_a_document_may_name() -> Result<()> {
     use dialog_notation::Error;
-    for word in ["count", "select", "is"] {
+    for word in ["count", "select"] {
         let tree = ruled(None, &format!("dialog.n.c/{word}/x"), "is");
         let compiled = compile(&tree);
         assert!(
@@ -434,6 +440,7 @@ fn it_holds_a_tree_built_by_hand_to_what_a_document_may_name() -> Result<()> {
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// A pin of a split that is meant: a hand-built head may write a field
 /// named by another domain's attribute, `xyz.b/c:`, which writes that
 /// attribute of the entity, because the primitive forms read a parameter name with a `/`

@@ -69,6 +69,7 @@ fn it_reads_a_claims_layer_in_its_head_and_its_attribute_bare() -> Result<()> {
     let shown = "(claim (:todo/title text) {:the :app.todo/title :in :memory})";
     let expected = the_claim(shown, "todo/title")?;
     for written in [
+        // legacy-only: goes with the older pipeline
         "(claim (entity :todo/title text :in :memory) :app.todo/title)",
         "(claim (:todo/title text :in :memory) :app.todo/title)",
         "(claim (:todo/title text :in :memory) {:the :app.todo/title})",
@@ -125,8 +126,9 @@ fn it_refuses_a_claim_that_says_two_layers() -> Result<()> {
 }
 
 /// A command's attribute may follow its head bare, and its layer end its
-/// head in place of the channel; either way it is a claim of many
-/// invocations, which a premise may read with no subject.
+/// head in place of the channel; either way it is a claim of one value
+/// an invocation, as any claim with no star is, and the claim written
+/// out in full in the channel is the same claim.
 #[dialog_common::test]
 fn it_reads_a_command_whose_attribute_follows_its_head_bare() -> Result<()> {
     let bare = the_claim(
@@ -138,21 +140,29 @@ fn it_reads_a_command_whose_attribute_follows_its_head_bare() -> Result<()> {
         "todo/toggle!",
     )?;
     assert_eq!(bare, mapped);
-    assert!(bare.command);
+    assert!(bare.in_channel());
     assert_eq!(bare.layer.as_deref(), Some("channel"));
-    assert_eq!(bare.selector(), phase::Selector::Many);
+    assert_eq!(bare.selector(), phase::Selector::One);
     let layered = the_claim(
         "(command (:todo/toggle! {:item entity} :in :memory) :app.todo/toggle)",
         "todo/toggle!",
     )?;
     assert_eq!(layered.layer.as_deref(), Some("memory"));
-    assert!(layered.command);
-    // A claim written as a claim is no command, whatever it says.
+    assert!(!layered.in_channel());
+    // A claim written as a claim in the channel is the command's claim.
     let claimed = the_claim(
         "(claim (:todo/toggle! {:item entity}) {:the :app.todo/toggle :in :channel})",
         "todo/toggle!",
     )?;
-    assert!(!claimed.command);
+    assert_eq!(claimed.signature(), bare.signature());
+    assert_eq!(
+        (
+            claimed.the.as_str(),
+            claimed.layer.as_deref(),
+            claimed.selector()
+        ),
+        (bare.the.as_str(), bare.layer.as_deref(), bare.selector())
+    );
     Ok(())
 }
 
@@ -308,20 +318,22 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
 
     // As data.
     notebook
-        .submit(r#"(todo:1 :todo/title "Buy milk") (todo:1 :todo/tag* "home")"#)
+        .submit(r#"(assert (todo:1 :todo/title "Buy milk")) (assert (todo:1 :todo/tag* "home"))"#)
         .await?;
     notebook
-        .submit(r#"(todo:1 :todo/title "Buy oat milk") (todo:1 :todo/tag* "shop")"#)
+        .submit(
+            r#"(assert (todo:1 :todo/title "Buy oat milk")) (assert (todo:1 :todo/tag* "shop"))"#,
+        )
         .await?;
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/title ?title))").await?,
-        [r#"(app.todo todo:1 title: "Buy oat milk")"#]
+        [r#"(todo:1 :todo/title "Buy oat milk")"#]
     );
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/tag* ?tag))").await?,
         [
-            r#"(app.todo todo:1 tag: "home")"#,
-            r#"(app.todo todo:1 tag: "shop")"#
+            r#"(todo:1 :todo/tag* "home")"#,
+            r#"(todo:1 :todo/tag* "shop")"#
         ]
     );
 
@@ -334,14 +346,14 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
         .await?;
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/title ?title))").await?,
-        [r#"(app.todo todo:1 title: "Call the plumber")"#]
+        [r#"(todo:1 :todo/title "Call the plumber")"#]
     );
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/tag* ?tag))").await?,
         [
-            r#"(app.todo todo:1 tag: "home")"#,
-            r#"(app.todo todo:1 tag: "shop")"#,
-            r#"(app.todo todo:1 tag: "urgent")"#
+            r#"(todo:1 :todo/tag* "home")"#,
+            r#"(todo:1 :todo/tag* "shop")"#,
+            r#"(todo:1 :todo/tag* "urgent")"#
         ]
     );
 
@@ -352,8 +364,8 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/tag* ?tag))").await?,
         [
-            r#"(app.todo todo:1 tag: "home")"#,
-            r#"(app.todo todo:1 tag: "urgent")"#
+            r#"(todo:1 :todo/tag* "home")"#,
+            r#"(todo:1 :todo/tag* "urgent")"#
         ]
     );
     notebook
@@ -368,9 +380,9 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
 
 /// A premise that reads a command may leave out its subject:
 /// `(:todo/done! {:todo ?todo})` reads as `(_ :todo/done! {:todo
-/// ?todo})`, to the same rule. A fact of any other relation written with
-/// no subject is still refused where a rule reads it, and one of a
-/// relation no claim declares is refused as undeclared.
+/// ?todo})`, to the same rule. So may a premise of any other claim (C34:
+/// subjectless reads apply to any claim), and one of a relation no claim
+/// declares is refused as undeclared.
 #[dialog_common::test]
 async fn it_reads_a_command_premise_with_no_subject() -> Result<()> {
     let claims = "(claim (:todo/status [:todo :done] :in :memory) :app.todo/status)
@@ -399,23 +411,22 @@ async fn it_reads_a_command_premise_with_no_subject() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook.submit(&format!("{claims}\n{bare}")).await?;
     assert!(said.is_empty(), "{said:?}");
-    notebook.submit("(todo:1 :todo/status :todo)").await?;
+    notebook
+        .submit("(assert (todo:1 :todo/status :todo))")
+        .await?;
     notebook.submit("(:todo/done! {:todo todo:1})").await?;
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/status ?s))").await?,
-        ["(app.todo todo:1 status: :done)"]
+        ["(todo:1 :todo/status :done)"]
     );
 
-    // Any other relation is no command.
+    // Any other claim reads so too.
     let refused = refusals(&format!(
         "{claims}
          (claim (:todo/pick {{:todo entity}}) :app.todo/pick)
          (assert (?todo :todo/status :done) (:todo/pick {{:todo ?todo}}))"
     ))?;
-    assert!(
-        matches!(refused.as_slice(), [Error::Subjectless(_)]),
-        "{refused:?}"
-    );
+    assert!(refused.is_empty(), "{refused:?}");
     let refused = refusals(&format!(
         "{claims}
          (assert (?todo :todo/status :done) (:todo/undone {{:todo ?todo}}))"
@@ -443,7 +454,7 @@ const CARD: &str = "(select (?d :doc/card {:rank ?r :title ?t}))";
 
 /// A card's row as the select answers it.
 fn card(doc: &str, rank: u32, title: &str) -> String {
-    format!(r#"(concept.doc {doc} card: {{:rank {rank} :title "{title}"}})"#)
+    format!(r#"({doc} :doc/card {{:rank {rank} :title "{title}"}})"#)
 }
 
 /// The record of the highest rank wins, whole, whichever definition
@@ -561,7 +572,7 @@ async fn it_elects_by_max_on_a_relation_written_in_full() -> Result<()> {
             "(select (?d :app.doc/card {:rank ?r :title ?t}))"
         )
         .await?,
-        [r#"(app.doc doc:a card: {:rank 10 :title "Ant"})"#]
+        [r#"(doc:a :app.doc/card {:rank 10 :title "Ant"})"#]
     );
     Ok(())
 }
@@ -643,7 +654,7 @@ async fn it_filters_on_the_elected_record_after_the_election() -> Result<()> {
 /// `attribute`.
 async fn rules_reading(notebook: &mut Notebook, attribute: &str) -> Result<Vec<String>> {
     let rows = notebook
-        .submit("(select (dialog.rule/reads of: ?r is: ?v))")
+        .submit("(claim (:rule/reads* any) {:the :dialog.rule/reads :cardinality :many}) (select (?r :rule/reads* ?v))")
         .await?
         .0;
     let mut rules: Vec<String> = rows
@@ -651,6 +662,7 @@ async fn rules_reading(notebook: &mut Notebook, attribute: &str) -> Result<Vec<S
         .filter(|row| row.contains(attribute))
         .filter_map(|row| {
             row.split_whitespace()
+                .map(|word| word.trim_start_matches('('))
                 .find(|word| word.starts_with("rule:"))
                 .map(str::to_string)
         })

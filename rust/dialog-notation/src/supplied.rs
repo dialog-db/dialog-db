@@ -17,7 +17,7 @@
 //! | declared | the notation's code gives a row for |
 //! |---|---|
 //! | `syntax/read` | each form [`parse_document`] reads of the text: `at`, its place among them; `tree`, the form as data ([`Syntax::value`](crate::Syntax::value)); its range |
-//! | `syntax/expand` | the form given as `tree`, expanded by the rules about syntax of the prelude ([`Rules::prelude`]) alone: `expanded`, the claim it declares beside its rule, where it declares one, then its core form ([`Core::form`](crate::phase::Core::form)), each as data; `said`, the refusal of it, a record of `code`, `message` and `path` |
+//! | `syntax/expand` | the form given as `tree`, expanded by the rules about syntax of the prelude and its built-in `view/html` ([`Rules::prelude`]) alone, no host's macro and no macro's check of a handler's command: `expanded`, the claim it declares beside its rule, where it declares one, then its core form ([`Core::form`](crate::phase::Core::form)), each as data; `said`, the refusal of it, a record of `code`, `message` and `path` |
 //! | `syntax/analyze` | each thing [`Analyzer::analyze`] says of the forms together: `at`, the form it is about; `severity`, `"error"` or `"warning"`; `code`, its kind as a word; `message`; `path`, the way to the part of the form it is about |
 //!
 //! `syntax/expand` is a function of the form alone: the prelude is
@@ -161,6 +161,12 @@ fn forms(text: &str) -> Vec<Output> {
 /// The row of `syntax/expand` for `tree`: the forms the prelude expands
 /// it to, or what is refused of it. A value that is no form is said to
 /// be one, as `syntax/analyze` says it.
+///
+/// The rules are the prelude's and its one built-in macro, `view/html`
+/// ([`Rules::prelude`]): a macro a host registers with
+/// [`Analyzer::with_macro`](crate::Analyzer::with_macro) is not known
+/// here, and no macro's check of what a document declares is asked, so
+/// a handler's command is not checked.
 fn expansion(tree: &Value) -> Output {
     let refused = |code: &str, message: String, path: &[Segment]| {
         (Vec::new(), vec![refusal(code, message, path)])
@@ -303,6 +309,8 @@ fn word(error: &Error) -> &'static str {
         Error::Undeclared(_) => "undeclared",
         Error::Unfitting(..) => "unfitting",
         Error::Forged(_) => "forged",
+        Error::Concluded(_) => "concluded",
+        Error::Placed(..) => "placed",
         Error::Subjectless(_) => "subjectless",
         Error::Ambiguous(..) => "ambiguous",
         Error::Refused(_) => "refused",
@@ -311,6 +319,7 @@ fn word(error: &Error) -> &'static str {
         Error::Unkeyed(..) => "unkeyed",
         Error::Unpositioned(..) => "unpositioned",
         Error::Unfolded(..) => "unfolded",
+        Error::Twofold(..) => "twofold",
         Error::Unsupported(_) => "unsupported",
         Error::Reserved(_) => "reserved",
         Error::Clash(..) => "clash",
@@ -335,12 +344,19 @@ fn word(error: &Error) -> &'static str {
         Error::Unfilled(..) => "unfilled",
         Error::EveryLayer(..) => "every-layer",
         Error::StarredView(_) => "starred-view",
-        Error::Retired(..) => "retired",
         Error::EventKey(..) => "event-key",
         Error::EventRead(..) => "event-read",
         Error::Handler(..) => "handler",
         Error::Unbuilt(..) => "unbuilt",
         Error::Inert(_) => "inert",
+        Error::DialogOwned(_) => "dialog-owned",
+        Error::InvalidRelation(_) => "invalid-relation",
+        Error::Unlisted(_) => "unlisted",
+        Error::Builtin(..) => "builtin",
+        Error::BoundTwice(..) => "bound-twice",
+        Error::Unsubstituted(..) => "unsubstituted",
+        Error::Unmarked(..) => "unmarked",
+        Error::Circular(..) => "circular",
     }
 }
 

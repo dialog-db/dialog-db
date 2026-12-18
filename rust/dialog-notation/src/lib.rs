@@ -140,15 +140,14 @@
 //!
 //! ## What a collection holds, and what is counted
 //!
-//! `(distinct ?x)` gathers the values a field takes across the rows into
-//! one value, and that value is a set: equal values are one. `(count ?x)`
-//! of it is the size of the set. It is the one function of a collection
-//! there is: `count-distinct`, `sum`, `min`, `max` and `avg` are not
-//! there yet, and a fold in a rule is refused, the notation's in a rule
-//! that writes and Dialog-DB's in a rule that derives. So of three items
-//! titled "same", "same" and "other", the titles are two, and the count
-//! of them is 2. To count the items, gather something that holds each,
-//! a record with the entity in it, and count that:
+//! A field of a concept's head gathers what its premises bind across
+//! their rows: `(distinct ?x)` the set of the values, equal values one,
+//! and `(count ?x)` how many distinct values there are. Beside them a
+//! field may elect one value, `(max ?x)` or `(min ?x)`;
+//! `count-distinct`, `sum`, `avg` and `list` are refused
+//! ([`Error::Unfolded`]). So of three items titled "same", "same" and
+//! "other", the titles are two, and the count of them is 2; counting the
+//! items counts each item once:
 //!
 //! ```
 //! # use dialog_notation::{Analyzer, apply, check};
@@ -159,24 +158,26 @@
 //! # let repo = test_repo(&operator, &profile).await;
 //! # let branch = repo.branch("main").open().perform(&operator).await?;
 //! let document = r#"
-//!   (concept (item ?t title: ?x)
-//!     (xyz.item/title of: ?t is: ?x as: :text cardinality: :one))
-//!   (assert (item item:1 title: "same"))
-//!   (assert (item item:2 title: "same"))
-//!   (assert (item item:3 title: "other"))
+//!   (claim (:list/name text) :xyz.list/name)
+//!   (claim (:item/title text) :xyz.item/title)
+//!   (claim (:list/item* entity) :xyz.list/item)
+//!   (claim (:list/titles {:all any :n any}) :xyz.list/titles)
+//!   (claim (:list/size {:items any}) :xyz.list/size)
+//!   (assert (list:a :list/name "chores"))
+//!   (assert (list:a :list/item* item:1))
+//!   (assert (list:a :list/item* item:2))
+//!   (assert (list:a :list/item* item:3))
+//!   (assert (item:1 :item/title "same"))
+//!   (assert (item:2 :item/title "same"))
+//!   (assert (item:3 :item/title "other"))
 //!
-//!   (query (item/titles is: ?all) (item _ title: (distinct ?all)))
-//!   (query (item/size is: ?s)
-//!     (item _ title: (distinct ?all))
-//!     (is ?s {:titles (count ?all)}))
-//!   (query (item/card ?t is: ?c) (item ?t title: ?x) (is ?c {:id ?t :title ?x}))
-//!   (query (item/count is: ?s)
-//!     (item/card _ is: (distinct ?cards))
-//!     (is ?s {:items (count ?cards)}))
+//!   (concept (?l :list/titles {:all (distinct ?x) :n (count ?x)})
+//!     (?l :list/name _) (?l :list/item* ?t) (?t :item/title ?x))
+//!   (concept (?l :list/size {:items (count ?t)})
+//!     (?l :list/name _) (?l :list/item* ?t))
 //!
-//!   (select (item/titles is: ?all))
-//!   (select (item/size is: ?s))
-//!   (select (item/count is: ?s))"#;
+//!   (select (?l :list/titles ?v))
+//!   (select (?l :list/size ?v))"#;
 //! # let checked = check(&mut Analyzer::new()?, document);
 //! # assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
 //! let applied = apply(&branch, &checked, &operator).await?;
@@ -187,25 +188,20 @@
 //! assert_eq!(
 //!     answers,
 //!     [
-//!         r#"(item/titles is: #{"other" "same"})"#,
-//!         "(item/size is: {:titles 2})",
-//!         "(item/count is: {:items 3})",
+//!         r#"(list:a :list/titles {:all #{"other" "same"} :n 2})"#,
+//!         "(list:a :list/size {:items 3})",
 //!     ]
 //! );
 //! # Ok(())
 //! # }
 //! ```
 //!
-//! Against Datomic, whose choices these follow and part from: an
-//! aggregate stands only where nothing is derived, in a query's answer
-//! as in Datomic's `:find`, never in a rule; what a read gathers is
-//! marked `(distinct ?x)`, Datomic's word, and is a set, as Datomic's
-//! `distinct` gives one. There is no `count` over the rows of
-//! a query, which in Datomic counts tuples and so counts a value once for
-//! each row it stands in, and no `:with` to keep a variable that tells
-//! rows apart: here a set merges equal answers, and entities are counted
-//! by gathering what holds each of them, as above. `(collect ?x)`, the
-//! word before `distinct`, is refused saying so.
+//! Against Datomic, whose choices these follow and part from: what a
+//! field gathers is marked `(distinct ?x)`, Datomic's word, and is a
+//! set, as Datomic's `distinct` gives one, and `(count ?x)` counts the
+//! distinct values, never the rows they stand in, so there is no `:with`
+//! to keep a variable that tells rows apart. `(collect ?x)`, the word
+//! before `distinct`, is refused saying so.
 
 mod analyze;
 #[cfg(feature = "repository")]
@@ -247,12 +243,11 @@ pub use apply::{
 };
 pub use check::{Checked, check, check_forms, check_trees};
 pub use compile::{Premised, Query, Step, Write, compile};
-pub use declare::{Concept, Declaration, Key, Line};
+pub use declare::{Concept, Declaration, DeclarationSource, DeclaredClaim, Key, Line};
 pub use diagnostic::{Diagnostic, LeftOut, Severity};
 pub use form::{Form, Part, read};
 pub use parse::{Parsed, parse, parse_document, parse_written};
 pub use print::print;
-pub use select::{Folded, Selection};
 /// What names a definition: for the tests.
 #[cfg(feature = "inspect")]
 pub use syntax::Signature;
@@ -331,6 +326,8 @@ impl Error {
             Error::Unfitting(a, claims) => Error::Unfitting(a, claims),
             // The fact is shown as written.
             Error::Forged(a) => Error::Forged(a),
+            Error::Concluded(a) => Error::Concluded(a),
+            Error::Placed(a, b) => Error::Placed(a, b),
             Error::Subjectless(a) => Error::Subjectless(a),
             Error::Refused(a) => Error::Refused(say(&a)),
             Error::Unplaced(a) => Error::Unplaced(say(&a)),
@@ -339,14 +336,21 @@ impl Error {
             Error::Unkeyed(a, label) => Error::Unkeyed(say(&a), label),
             Error::Unpositioned(a, key) => Error::Unpositioned(say(&a), say(&key)),
             Error::Unfolded(a) => Error::Unfolded(say(&a)),
+            Error::Twofold(a, b) => Error::Twofold(say(&a), say(&b)),
             Error::Unsupported(a) => Error::Unsupported(say(&a)),
             Error::Inert(a) => Error::Inert(say(&a)),
+            Error::Builtin(word, why) => Error::Builtin(word, say(&why)),
+            Error::BoundTwice(name, a, b) => Error::BoundTwice(name, say(&a), say(&b)),
+            Error::Unsubstituted(name, a, b) => Error::Unsubstituted(name, say(&a), say(&b)),
+            Error::Unmarked(head, name) => Error::Unmarked(say(&head), name),
+            Error::Circular(name, through) => {
+                Error::Circular(name, through.iter().map(|part| say(part)).collect())
+            }
             Error::Shape(refused) => Error::Shape(refused.said(say)),
             // The command, its field and the variable are shown as written.
             Error::Unfilled(a, b, c, d) => Error::Unfilled(a, b, c, d),
             Error::EveryLayer(relation, layer) => Error::EveryLayer(relation, layer),
             Error::StarredView(relation) => Error::StarredView(relation),
-            Error::Retired(form, instead) => Error::Retired(say(&form), instead),
             // The key, the read and the handler are shown as written.
             Error::EventKey(key, instead) => Error::EventKey(key, instead),
             Error::EventRead(read, instead) => Error::EventRead(read, instead),
@@ -387,6 +391,13 @@ impl Error {
             Error::Layered(a, b, c) => Error::Layered(a, b, c),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Unlike(a, b, c) => Error::Unlike(a, b, c),
+            // The attribute and Dialog-DB's reason are shown as written.
+            Error::DialogOwned(a) => Error::DialogOwned(a),
+            Error::InvalidRelation(a) => Error::InvalidRelation(a),
+            Error::Unlisted(unlisted) => Error::Unlisted(Box::new(Unlisted {
+                write: say(&unlisted.write),
+                ..*unlisted
+            })),
         }
     }
 }
@@ -402,6 +413,48 @@ pub struct Mistyped {
     /// The type the claim gives the value, `text`.
     pub declared: String,
     /// The type the premises read the variable as, `integer`.
+    pub bound: String,
+}
+
+impl Mistyped {
+    /// The claim's type with its article, `an entity`, `a text`.
+    fn a_declared(&self) -> String {
+        let vowel = self
+            .declared
+            .chars()
+            .next()
+            .is_some_and(|first| "aeiou".contains(first));
+        format!("{} {}", if vowel { "an" } else { "a" }, self.declared)
+    }
+
+    /// Why the value does not fit: of two kinds, no value of one is of
+    /// the other, so the rule would conclude nothing; of two number
+    /// types, which share values (`5` is a natural and an integer), a
+    /// value read so is not of the claim's type, though some are.
+    fn why(&self) -> String {
+        let number = |word: &str| crate::phase::claim::number(word);
+        match number(&self.bound) && number(&self.declared) {
+            true => format!("a value read so is not {}", self.a_declared()),
+            false => format!(
+                "no {} is {}, so the rule would conclude nothing",
+                self.bound,
+                self.a_declared()
+            ),
+        }
+    }
+}
+
+/// A write of a listed type from a variable its premises read as a
+/// wider type ([`Error::Unlisted`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unlisted {
+    /// The write, as written.
+    pub write: String,
+    /// The variable written, `?l`.
+    pub variable: String,
+    /// The listing the claim gives the value, `[:low :mid :high]`.
+    pub listing: String,
+    /// The type the premises read the variable as, `entity`.
     pub bound: String,
 }
 
@@ -421,6 +474,25 @@ pub struct Endless {
 /// `:grocery/done`: of the short name, and where it is written in full,
 /// `:demo.grocery/done`, of the short name with the attribute in `:the`,
 /// since a claim names a short relation.
+/// What [`Error::DialogOwned`] says of `attribute`: a rule's body is
+/// written with `deduce` or `induce`, any other attribute in the
+/// author's own domain.
+fn dialog_owned(attribute: &str) -> String {
+    if attribute == compile::RULE_BODY {
+        return format!(
+            "`{attribute}` is Dialog-DB's own: it holds the body of a rule installed \
+             through Dialog-DB, and a document writes no rule as a fact; write the rule with \
+             `deduce` (or `induce`), and read `{attribute}` if you need it"
+        );
+    }
+    format!(
+        "`{attribute}` is Dialog-DB's own: an attribute under `dialog.` is the database's to \
+         write, but for the facts it stores of rules, concepts, layers, commands, providers \
+         and a page's parameters and a branch's revision and tree; read it, and write your \
+         own domain, `xyz.…`"
+    )
+}
+
 fn declaration(relation: &str) -> String {
     let name = relation.strip_prefix(':').unwrap_or(relation);
     match name.split_once('/') {
@@ -453,24 +525,37 @@ pub enum Error {
     /// A handler built for a row that is not the command its rule built,
     /// the handler given as written: its entity is not the one its
     /// payload derives, or it writes into a layer other than `:channel`
-    /// or through a selector other than `claim/many`. A handler changed
+    /// or through a selector other than `claim/one`. A handler changed
     /// after the rule built it is not sent under an entity, or into a
     /// layer, of the changer's choosing.
     #[error(
         "{0} is a send whose entity is not the one its relation and payload derive, or that is \
          no command: a send's entity is derived, `(:relation {{…}})`, and it writes into \
-         `:channel` through `claim/many`"
+         `:channel` through `claim/one`"
     )]
     Forged(String),
-    /// A fact written with no entity, the fact given as written: of a
-    /// relation that is no command, or a send where a rule retracts. A
-    /// send writes; a rule reads a command as a fact of its invocation,
-    /// and may leave the invocation out.
+    /// A deduction would hold a channel fact for as long as its premises hold.
+    #[error(
+        "{0} concludes a channel fact: a deduction holds while its premises hold, and a channel fact lasts one invocation"
+    )]
+    Concluded(String),
+    /// A deduction says where its conclusion goes, the fact as written
+    /// and the layer: a deduced fact is in no layer, so only an inductive
+    /// rule says where what it writes goes.
+    #[error(
+        "{0} says its conclusion goes into {1}: a deduction concludes a fact that holds while \
+         its premises hold and is in no layer; write `(assert …)` where a write goes into a \
+         layer"
+    )]
+    Placed(String, String),
+    /// A fact written with no entity, the fact given as written: a send
+    /// where a rule retracts. A send writes; a rule reads a fact as a
+    /// fact of its subject, and may leave the subject out.
     #[error(
         "{0} names no entity: a fact names the entity it is of, `(?e :relation value)`; a send, \
-         `(:relation {{…}})`, is written where a rule writes, in a handler or as data, and a \
-         rule reads a command as a fact of its invocation, `(?invocation :relation {{…}})`, or \
-         of any, `(:relation {{…}})`"
+         `(:relation value)`, is written where a rule writes, in a handler or as data, the fact \
+         of the entity its relation and value derive, and a rule reads a fact of its subject, \
+         `(?e :relation value)`, or of any, `(:relation value)`"
     )]
     Subjectless(String),
     /// Two rules say different things about a form.
@@ -521,12 +606,49 @@ pub enum Error {
          a sum or a mean is a formula over what a field holds"
     )]
     Unfolded(String),
+    /// One variable bound by aggregators in two reads, `(?b :board/score*
+    /// (count ?n))` and `(?b :board/tag* (count ?n))`: what an aggregator
+    /// folds is the one read it stands in.
+    #[error(
+        "{1} folds into a variable {0} folds into too: an aggregator folds the one read it \
+         stands in, so give each its own, `(count ?n)` and `(count ?m)`, and compare them, \
+         `(?n = ?m)`"
+    )]
+    Twofold(String, String),
     /// A primitive form has no counterpart in Dialog-DB yet.
     #[error("not supported yet: {0}")]
     Unsupported(String),
     /// A document writes a name the build writes itself, the one given.
     #[error("{0} is a name the notation writes itself, and a document cannot")]
     Reserved(String),
+    /// A write whose value is a variable its claim types with a listing,
+    /// which its premises read only as a wider type: a case the listing
+    /// does not list would be stored under the listed type. The write,
+    /// the variable, the listing and the type the premises read.
+    #[error(
+        "{} writes {}, which its premises read as {}, where its claim takes {}: a value of {} \
+         need not be a case of {}, and one that is not would be stored under it; read {} \
+         through a claim of the listing, `{}`",
+        .0.write, .0.variable, .0.bound, .0.listing, .0.bound, .0.listing, .0.variable,
+        .0.listing
+    )]
+    Unlisted(Box<Unlisted>),
+    /// A claim keeping its facts under a name Dialog-DB cannot keep as a
+    /// relation, with Dialog-DB's own reason, as its validation of a
+    /// relation gives it: `invalid relation "Xyz.t/name": domain must
+    /// start with a lowercase letter`.
+    #[error("{0}")]
+    InvalidRelation(String),
+    /// A write of an attribute under `dialog.` that Dialog-DB keeps for
+    /// itself and refuses to commit, the attribute given: asserted or
+    /// retracted, at the top level or in an `induce`'s head. Which ones
+    /// is the engine's own predicate, `dialog_corpus::tree::is_reserved`,
+    /// and a rule's body, `dialog.rule/source`, which a document writes
+    /// with `deduce` or `induce` and never as a fact, so what the check
+    /// accepts the commit takes. A claim over one, and a read of it, are
+    /// taken.
+    #[error("{}", dialog_owned(.0))]
+    DialogOwned(String),
     /// Two sites would derive into one relation, the one named, each
     /// said as its form where it is known. What is shown names the sites,
     /// not the relation, which is the notation's own.
@@ -562,7 +684,7 @@ pub enum Error {
     #[error("{form} expands to itself again, through {through}", form = .0, through = .1.join(", then "))]
     Cycle(String, Vec<String>),
     /// A form is still expanding past a bound the expander keeps.
-    #[error("{} is still expanding past {}, through {}", .0.form, .0.past, .0.through.join(", then "))]
+    #[error("{} exceeds {}, through {}", .0.form, .0.past, .0.through.join(", then "))]
     Endless(Box<Endless>),
     /// A claim whose `:cardinality`, the one given, says the opposite
     /// of its name: a name ending in `*` holds many values a subject,
@@ -584,10 +706,9 @@ pub enum Error {
     /// claim gives it: the write as written, the variable, the claim's
     /// type and the type the premises read.
     #[error(
-        "{} writes {}, which its premises read as {}, where its claim takes {}: no {} is a {}, \
-         so the rule would conclude nothing; bind {} from a {}, or declare the claim's type",
-        .0.write, .0.variable, .0.bound, .0.declared, .0.bound, .0.declared, .0.variable,
-        .0.declared
+        "{} writes {}, which its premises read as {}, where its claim takes {}: {}; bind {} from \
+         {}, or declare the claim's type",
+        .0.write, .0.variable, .0.bound, .0.declared, .0.why(), .0.variable, .0.a_declared()
     )]
     Mistyped(Box<Mistyped>),
     /// A handler that fills a command's field with what the page reads
@@ -641,11 +762,6 @@ pub enum Error {
          star, or write a concept or a rule whose head holds the tree, which holds every one"
     )]
     StarredView(String),
-    /// A spelling the notation has retired, the form as written, and
-    /// what to write in its place. It is refused where it is written,
-    /// never read as something close: what the check accepts runs.
-    #[error("{0} is retired: {1}")]
-    Retired(String, String),
     /// An event handler's key not spelled as HTML spells it, `:on/click`,
     /// `:on-click` or `:onClick`: the key as written, and the key to
     /// write, `:onclick` (`design/views/event-bindings.md`, §1). A page
@@ -718,6 +834,62 @@ pub enum Error {
          `{{:prevent-default true}}`; one that posts holds its send under `:assert`"
     )]
     Inert(String),
+    /// A word a built-in macro expands, or would, taken by something
+    /// else that expands it: the word, and why. A host's macro for a word
+    /// a rule about syntax already expands, or a built-in macro already
+    /// registered expands (`Analyzer::with_macro`); a document's rule
+    /// about syntax for a built-in macro's word, or named by it. The
+    /// macro is tried first, so the other would never apply, or a step
+    /// it took would be read as the macro's.
+    #[error("{1}")]
+    Builtin(String, String),
+    /// A head field bound by more than one `=` among a concept's
+    /// premises, one of them to a list written out, `(?h = [:h1 …]) (?h
+    /// = [:h2 …])`, or bound to a list and equated to a variable the
+    /// list holds, `(?h = [:h1 ?t]) (?h = ?t)`, which would make a list
+    /// hold itself: the variable and the first two bindings as written.
+    /// A field of a head holds one value, and the list is put wherever
+    /// the variable is written ([`Error::Unsubstituted`]), so which one
+    /// it holds would depend on the order they are written in.
+    #[error(
+        "?{0} is bound twice, by {1} and by {2}: a field of a head holds one value, so bind it \
+         once"
+    )]
+    BoundTwice(String, String, String),
+    /// A head field bound by `=` to a list written out, `(?h = [:h1
+    /// ?t])`, read by a premise where the list cannot be put in its
+    /// place: the variable, the binding and the premise, as written. The
+    /// list is put wherever the variable is written, in the head, a
+    /// fact's value, another `=` and under `unless`; anywhere else the
+    /// premise would read a variable nothing binds.
+    #[error(
+        "?{0} is bound to a list by {1}, and {2} reads it where the list cannot stand: the \
+         list is put wherever ?{0} is written, in the head, in a fact's value, in another `=` \
+         and under `unless`, so read it there, or bind a variable of its own, `(?g = ?{0})`"
+    )]
+    Unsubstituted(String, String, String),
+    /// A view of `view/html` whose head holds a variable no premise binds
+    /// to markup, `(view/html (?p :app/page ?h) (?h = "x"))`: the head as
+    /// written and the variable. Bound by nothing, to a value or another
+    /// variable, or only under `unless`, the view is a query that draws
+    /// nothing.
+    #[error(
+        "{0} holds ?{1}, which no premise binds to markup: a view's head holds its markup, \
+         `(view/html (?p :todo/page [:main …]) premise…)`, or a variable one `=` among its \
+         premises binds to it, `(?{1} = [:main …])`, outside any `unless`"
+    )]
+    Unmarked(String, String),
+    /// A variable bound by `=` to a list written out that holds another
+    /// variable a list is bound to, which holds the first again, `(?h =
+    /// [:h1 ?x]) (?x = [:b ?h])`: the variable, and the bindings it is
+    /// held again through, as written. No value holds itself, so the
+    /// premises would match nothing.
+    #[error(
+        "?{0} is bound to a list that holds ?{0} again, through {through}: no value holds \
+         itself, so nothing would match; bind one of them to a value of its own",
+        through = .1.join(" and ")
+    )]
+    Circular(String, Vec<String>),
     /// A rule whose value is kept as a shape, and that cannot be: the
     /// refusal says which way (`design/views/differential-subscriptions.md`).
     #[error("{0}")]

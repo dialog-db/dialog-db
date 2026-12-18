@@ -196,7 +196,10 @@ impl Command {
     /// never this text read again. The text reads back as the send and
     /// nothing else, or is refused as [`SendError::Unwritable`]: a value
     /// written bare that holds what ends a word or starts a comment, an
-    /// entity `urn:x(1)` or `x:a;`, has no text that is this send.
+    /// entity `urn:x(1)` or `x:a;`, has no text that is this send, and
+    /// neither has a send holding a list or a set, whose text reads back
+    /// as a list or a set written out, not as the value sent. A host
+    /// posts the tree, [`send`](Self::send), which holds either whole.
     pub fn text(&self) -> Result<String, SendError> {
         let send = self.send()?;
         let Syntax::Application(_, operand) = &send else {

@@ -323,7 +323,8 @@ fn by_group<'a>(
         .collect()
 }
 
-/// The cards a notebook holds, in the order its `distinct` lists them.
+/// The cards a notebook holds, in the order the set its `distinct`
+/// gives holds them.
 fn cards(row: &FoldConclusion) -> anyhow::Result<Vec<Value>> {
     match row.get("cards") {
         Some(Value::Composite(cards)) => Ok(cards.items().collect()),
@@ -331,13 +332,14 @@ fn cards(row: &FoldConclusion) -> anyhow::Result<Vec<Value>> {
     }
 }
 
-/// The card of `todo` with `tags`, as a notebook's projection builds it.
+/// The card of `todo` with `tags`, as a notebook's projection builds
+/// it: its tags the set a `distinct` gives.
 fn card(todo: &Entity, tags: Vec<Value>) -> anyhow::Result<Value> {
     Ok(Value::Composite(Composite::map([
         (Value::String("id".into()), Value::Entity(todo.clone())),
         (
             Value::String("tags".into()),
-            Value::Composite(Composite::list(tags)?),
+            Value::Composite(Composite::set(tags)?),
         ),
     ])?))
 }

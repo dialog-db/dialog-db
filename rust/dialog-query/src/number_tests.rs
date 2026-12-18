@@ -14,6 +14,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use crate::attribute::query::all::AttributeQueryAll;
+use crate::attribute::query::only::AttributeQueryOnly;
 use crate::attribute::{AttributeStatement, Relation};
 use crate::concept::descriptor::ConceptStatement;
 use crate::corpus::{CorpusRelation, Type};
@@ -1663,5 +1664,183 @@ fn human_notation_round_trips_numbers() -> anyhow::Result<()> {
         ),
         "NaN is not a value"
     );
+    Ok(())
+}
+
+/// One `float32` scan step whose entity and value each candidate of the
+/// step before it binds: a candidate binding a number `float32` reads
+/// (`0.1`, `0.5`) pins the scan's value to the stored numbers reading as
+/// it, and one binding a number past `float32`'s range or text pins
+/// nothing. Whatever order the two kinds of candidate come in (unpinned
+/// first, pinned first, interleaved, all pinned, all unpinned), each
+/// candidate answers what it answers alone, by the plain scan and by the
+/// elected read: an entity holding another number answers nothing.
+#[dialog_common::test]
+async fn a_float32_scan_reads_each_candidate_with_its_own_pin() -> anyhow::Result<()> {
+    use futures_util::{TryStreamExt as _, stream};
+
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let the = the!("pin/r");
+    let stored = store(
+        &branch,
+        &operator,
+        &the,
+        &[
+            float(0.1),
+            float(f64::from(0.1f32)),
+            float(0.5),
+            float(0.25),
+            float(1e300),
+        ],
+    )
+    .await?;
+    let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+    let is = Term::<Any>::var("v").with_kind(Kind::from(Type::F32));
+    let candidate = |(of, value): &(usize, Value)| -> anyhow::Result<Match> {
+        let mut row = Match::new();
+        row.bind(&Term::<Any>::var("e"), Value::Entity(stored[*of].clone()))?;
+        row.bind(&Term::<Any>::var("v"), value.clone())?;
+        Ok(row)
+    };
+    // What the candidates `rows` answer, each as its value and entity.
+    async fn answered(
+        source: &TestEnv<'_>,
+        the: &Relation,
+        is: &Term<Any>,
+        only: bool,
+        rows: Vec<Match>,
+    ) -> anyhow::Result<Vec<String>> {
+        use crate::query::Application;
+        let input = stream::iter(rows.into_iter().map(Ok));
+        let (the, of, cause) = (
+            Term::from(the.clone()),
+            Term::<Entity>::var("e"),
+            Term::var("cause"),
+        );
+        let found: Vec<Match> = if only {
+            let query = AttributeQueryOnly::new(the, of, is.clone(), cause);
+            Application::evaluate(query, input, source)
+                .try_collect()
+                .await?
+        } else {
+            let query = AttributeQueryAll::new(the, of, is.clone(), cause);
+            Application::evaluate(query, input, source)
+                .try_collect()
+                .await?
+        };
+        let mut found: Vec<String> = found
+            .iter()
+            .map(|row| format!("{:?} {:?}", row.value_of("v"), row.value_of("e")))
+            .collect();
+        found.sort();
+        Ok(found)
+    }
+
+    // Pinned: 0.1 at either stored 0.1 (each reads as the `float32`
+    // 0.1), 0.1 at 0.25, 0.5 at 0.5, 0.5 at 0.25. Unpinned: past the
+    // range at 1e300 and at 0.1, text at 0.1.
+    let tenth = (0, float(0.1));
+    let tenth_rounded = (1, float(0.1));
+    let tenth_elsewhere = (3, float(0.1));
+    let half = (2, float(0.5));
+    let half_elsewhere = (3, float(0.5));
+    let past = (4, float(1e300));
+    let past_elsewhere = (0, float(1e300));
+    let text = (0, Value::String("a".into()));
+    let orders: [(&str, Vec<&(usize, Value)>); 5] = [
+        (
+            "unpinned first",
+            vec![&past, &tenth_elsewhere, &tenth, &half_elsewhere, &half],
+        ),
+        (
+            "pinned first",
+            vec![&tenth, &past_elsewhere, &text, &tenth_elsewhere, &past],
+        ),
+        (
+            "interleaved",
+            vec![
+                &tenth,
+                &text,
+                &half_elsewhere,
+                &past,
+                &tenth_rounded,
+                &past_elsewhere,
+                &tenth_elsewhere,
+            ],
+        ),
+        (
+            "all pinned",
+            vec![
+                &tenth_elsewhere,
+                &half,
+                &tenth,
+                &half_elsewhere,
+                &tenth_rounded,
+            ],
+        ),
+        ("all unpinned", vec![&past, &text, &past_elsewhere]),
+    ];
+    for only in [false, true] {
+        // Each candidate alone, and what it answers there.
+        let every = [
+            &tenth,
+            &tenth_rounded,
+            &tenth_elsewhere,
+            &half,
+            &half_elsewhere,
+            &past,
+            &past_elsewhere,
+            &text,
+        ];
+        let mut alone = Vec::new();
+        for held in every {
+            let found = answered(&source, &the, &is, only, vec![candidate(held)?]).await?;
+            alone.push((held, found));
+        }
+        let count = |held: &(usize, Value)| {
+            alone
+                .iter()
+                .find(|(other, _)| *other == held)
+                .map_or(0, |(_, found)| found.len())
+        };
+        assert_eq!(
+            [&tenth, &tenth_rounded, &half].map(count),
+            [1, 1, 1],
+            "a pinned value finds its entity's number: {alone:?}"
+        );
+        assert_eq!(
+            [
+                &tenth_elsewhere,
+                &half_elsewhere,
+                &past,
+                &past_elsewhere,
+                &text
+            ]
+            .map(count),
+            [0, 0, 0, 0, 0],
+            "{alone:?}"
+        );
+        for (name, order) in &orders {
+            let rows = order
+                .iter()
+                .map(|held| candidate(held))
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            let mut expected: Vec<String> = order
+                .iter()
+                .flat_map(|held| {
+                    alone
+                        .iter()
+                        .find(|(other, _)| other == held)
+                        .map(|(_, found)| found.clone())
+                        .unwrap_or_default()
+                })
+                .collect();
+            expected.sort();
+            let found = answered(&source, &the, &is, only, rows).await?;
+            assert_eq!(found, expected, "{name}, elected read: {only}");
+        }
+    }
     Ok(())
 }

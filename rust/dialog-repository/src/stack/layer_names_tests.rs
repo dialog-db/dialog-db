@@ -1648,6 +1648,12 @@ fn in_format_3(rule: &Decoded) -> Result<Vec<u8>> {
 /// body alone under its entity and nothing under the old one. The renamed rules read and write the loopback:
 /// a ping invoked through a stack fires each, and a transaction's query
 /// derives from it. A second run commits nothing.
+///
+/// `marked`, a deduction concluding into `control:`, concludes into the
+/// channel once renamed, which a deduction may not (a deduced fact is in
+/// no layer, the maintainer's decision): it is renamed all the same, set
+/// aside and reported under `dialog.rule/invalid` and `dialog.rule/error`
+/// (`RulesUpgraded::set_aside`), and every other rule answers as before.
 async fn control_rename_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1766,6 +1772,43 @@ async fn control_rename_scenario<S: PeerSpace>(
                 vec![Value::Bytes(new.encode())],
                 "format 3 {format_3}: {} holds the renamed body alone",
                 new.this()
+            );
+        }
+
+        // `marked`, a deduction into `control:`, concludes into the
+        // channel once renamed, and a deduced fact is in no layer: it is
+        // renamed and set aside, reported where a query reads it, and
+        // every other rule answers as before (below).
+        let marked = channel[4].this();
+        assert_eq!(
+            upgraded.set_aside,
+            vec![marked.clone()],
+            "format 3 {format_3}: {upgraded:?}"
+        );
+        for attribute in ["dialog.rule/invalid", "dialog.rule/error"] {
+            let mut terms = Parameters::new();
+            terms.insert("this".into(), Term::var("this"));
+            terms.insert("text".into(), Term::var("text"));
+            let reported: Vec<(Entity, Value)> = branch
+                .query()
+                .select(ConceptQuery {
+                    predicate: serde_json::from_value(serde_json::json!({ "with": {
+                        "text": { "the": attribute, "as": "text:" }
+                    }}))?,
+                    terms,
+                })
+                .perform(operator)
+                .try_vec()
+                .await?
+                .iter()
+                .filter_map(|row| {
+                    Some((row.entity().clone(), row.source().value_of("text")?.clone()))
+                })
+                .collect();
+            assert!(
+                matches!(reported.as_slice(), [(rule, Value::String(reason))]
+                    if *rule == marked && reason.contains("channel:, a channel")),
+                "format 3 {format_3}: {attribute} reports the set-aside rule alone: {reported:?}"
             );
         }
 
@@ -2250,6 +2293,242 @@ async fn no_stack_rule_head_scenario<S: PeerSpace>(
                 held(branch.overlay(), "log/seen", &command)?,
                 vec![Value::Entity(target.clone())],
                 "{name}: the head lands in the overlay"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The facts of `the` on `of` committed to `snapshot`'s tree.
+async fn committed_in<S: PeerSpace>(
+    snapshot: &crate::Snapshot,
+    env: &Peer<S, Session>,
+    the: &str,
+    of: &Entity,
+) -> Result<Vec<Fact>> {
+    let selector: Selector<Constrained> = Selector::new()
+        .of(of.clone())
+        .the(the.parse::<dialog_corpus::Relation>()?);
+    Ok(snapshot
+        .claims()
+        .select(selector)
+        .to_owned()
+        .perform(env)
+        .await?
+        .try_collect()
+        .await?)
+}
+
+/// A ping of `doc:t` and a title beside it, committed through `snapshot`.
+async fn ping_through_snapshot<S: PeerSpace>(
+    snapshot: &crate::Snapshot,
+    operator: &Peer<S, Session>,
+) -> result::Result<Revision, CommitError> {
+    let (command, target): (Entity, Entity) = (
+        "cmd:1".parse().expect("an entity"),
+        "doc:t".parse().expect("an entity"),
+    );
+    snapshot
+        .transaction()
+        .assert(the!("cmd.ping/target").of(command).is(target.clone()))
+        .assert(the!("doc/title").of(target).is("T".to_string()))
+        .commit()
+        .perform(operator)
+        .await
+}
+
+/// L0: a snapshot commit holds the layers a bare branch does, the
+/// primary, its overlay as `session:` and the loopback, and what it
+/// accepts lands. A write it stages into `session:` lands in the
+/// snapshot's overlay, read back by [`Snapshot::query`](crate::Snapshot::query),
+/// and never in its tree or the branch's overlay; a rule head into
+/// `session:` lands there too, whether the rule is this replica's or a
+/// peer's. A write it stages into `session:<name>`, `channel:<name>` or
+/// an undeclared `memory:<name>` is refused with
+/// [`CommitError::UnboundLayer`], nothing written: the snapshot does not
+/// move, its overlay is as it was, and the write beside it is not
+/// committed. A rule head into one of them is set aside and reported in
+/// the snapshot's `session:`, the commit landing with what it staged.
+async fn snapshot_session_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let branch = repo.branch("main").open().perform(operator).await?;
+    let unrelated: Entity = "doc:0".parse()?;
+    branch
+        .transaction()
+        .assert(the!("doc/title").of(unrelated.clone()).is("U".to_string()))
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    branch.refresh(operator).await?;
+    let snapshot = branch.snapshot().expect("a first commit");
+    let doc: Entity = "doc:1".parse()?;
+
+    // A staged write into `session:` lands in the snapshot's overlay.
+    snapshot
+        .transaction()
+        .assert(the!("doc/title").of(doc.clone()).is("T".to_string()))
+        .assert(flag(&doc).at(session_layer()))
+        .commit()
+        .perform(operator)
+        .await?;
+    let read: Vec<dialog_query::Claim> = snapshot
+        .query()
+        .select(flags_in(Term::from(session_layer())))
+        .perform(operator)
+        .try_vec()
+        .await?;
+    assert_eq!(
+        read.iter()
+            .map(|claim| claim.of.clone())
+            .collect::<Vec<_>>(),
+        vec![doc.clone()],
+        "read back through the snapshot's query"
+    );
+    assert_eq!(
+        held(snapshot.overlay(), "ui/selected", &doc)?,
+        vec![true.into()]
+    );
+    assert!(
+        committed_in(&snapshot, operator, "ui/selected", &doc)
+            .await?
+            .is_empty(),
+        "not in the snapshot's tree"
+    );
+    assert_eq!(
+        committed_in(&snapshot, operator, "doc/title", &doc)
+            .await?
+            .len(),
+        1,
+        "the write beside it is committed"
+    );
+    assert!(branch.overlay().is_empty(), "nor in the branch's overlay");
+
+    // A retraction it stages of a fact the overlay holds retracts it
+    // there, as on a bare branch.
+    snapshot
+        .transaction()
+        .retract(flag(&doc))
+        .commit()
+        .perform(operator)
+        .await?;
+    assert!(
+        held(snapshot.overlay(), "ui/selected", &doc)?.is_empty(),
+        "the retraction lands in the overlay"
+    );
+    snapshot
+        .transaction()
+        .assert(flag(&doc).at(session_layer()))
+        .commit()
+        .perform(operator)
+        .await?;
+
+    // A staged write into any other layer is refused, nothing written.
+    let other: Entity = "doc:2".parse()?;
+    for name in ["channel:x", "session:x", "memory:x"] {
+        let head = snapshot.revision();
+        let refused = snapshot
+            .transaction()
+            .assert(the!("doc/title").of(other.clone()).is("T".to_string()))
+            .assert(flag(&other).at(name.parse::<Entity>()?))
+            .commit()
+            .perform(operator)
+            .await;
+        assert!(
+            matches!(&refused, Err(CommitError::UnboundLayer { layer, .. }) if layer == name),
+            "{name}: {:?}",
+            refused.err()
+        );
+        assert_eq!(
+            snapshot.revision(),
+            head,
+            "{name}: the snapshot did not move"
+        );
+        assert!(
+            held(snapshot.overlay(), "ui/selected", &other)?.is_empty(),
+            "{name}: nor its overlay"
+        );
+        assert!(
+            committed_in(&snapshot, operator, "doc/title", &other)
+                .await?
+                .is_empty(),
+            "{name}: the write beside it is not committed"
+        );
+    }
+
+    // A rule head into `session:` lands in the overlay; one into a layer
+    // the snapshot lacks is set aside and reported there.
+    let (command, target): (Entity, Entity) = ("cmd:1".parse()?, "doc:t".parse()?);
+    for planted in [Planted::Local, Planted::Peer] {
+        for name in ["session:", "session:x"] {
+            let repo = test_repo(operator, peer).await;
+            let branch = repo.branch("main").open().perform(operator).await?;
+            branch
+                .transaction()
+                .assert(the!("doc/title").of(unrelated.clone()).is("U".to_string()))
+                .commit()
+                .publish()
+                .perform(operator)
+                .await?;
+            branch.refresh(operator).await?;
+            let rule = ping(Some(name))?;
+            let id = rule.this();
+            plant(&branch, operator, rule, planted).await?;
+            let snapshot = branch.snapshot().expect("a commit");
+            let landed = ping_through_snapshot(&snapshot, operator).await;
+            assert!(landed.is_ok(), "{planted:?} {name}: {:?}", landed.err());
+            assert_eq!(
+                committed_in(&snapshot, operator, "doc/title", &target)
+                    .await?
+                    .len(),
+                1,
+                "{planted:?} {name}: the commit lands with what it staged"
+            );
+            assert!(
+                committed_in(&snapshot, operator, "log/seen", &command)
+                    .await?
+                    .is_empty(),
+                "{planted:?} {name}: the head is not in the tree"
+            );
+            let reasons = reasons_of(
+                &snapshot
+                    .query()
+                    .select(set_aside_query(&id))
+                    .perform(operator)
+                    .try_vec()
+                    .await?,
+            );
+            if name == "session:" {
+                assert_eq!(
+                    held(snapshot.overlay(), "log/seen", &command)?,
+                    vec![Value::Entity(target.clone())],
+                    "{planted:?} {name}: the head lands in the overlay"
+                );
+                assert!(reasons.is_empty(), "{planted:?} {name}: {reasons:?}");
+            } else {
+                assert!(
+                    held(snapshot.overlay(), "log/seen", &command)?.is_empty(),
+                    "{planted:?} {name}: the head lands nowhere"
+                );
+                assert_eq!(reasons.len(), 1, "{planted:?} {name}: {reasons:?}");
+                assert!(
+                    reasons[0].contains(name) && reasons[0].contains("log/seen"),
+                    "{planted:?} {name}: {reasons:?}"
+                );
+            }
+            assert!(
+                branch.overlay().is_empty(),
+                "{planted:?} {name}: the branch's overlay is untouched"
+            );
+            assert_eq!(
+                committed_in(&snapshot, operator, "doc/title", &unrelated)
+                    .await?
+                    .len(),
+                1,
+                "{planted:?} {name}: an unrelated read answers as before"
             );
         }
     }
@@ -2883,6 +3162,13 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 no_stack_rule_head_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_lands_what_a_snapshot_commit_writes_into_its_session_layer() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                snapshot_session_scenario(&session, &peer).await
             }
 
             #[dialog_common::test]

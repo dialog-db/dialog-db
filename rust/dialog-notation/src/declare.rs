@@ -3,8 +3,7 @@
 //! [`check`](crate::check()) gives, beside what a document compiles to,
 //! its declarations in the order written: each concept and command,
 //! with the comment above it, its lines as written and the comment
-//! above each, and the Dialog-DB descriptor a read of it compiles to;
-//! and each query, by its name, with whether its answer is markup.
+//! above each, and the Dialog-DB descriptor a read of it compiles to.
 
 use dialog_query::{AttributeDescriptor, ConceptDescriptor};
 
@@ -13,34 +12,100 @@ use crate::analyze::Analyzer;
 use crate::compile::{Step, compile};
 use crate::form::Kind;
 use crate::syntax::{Parameters, Syntax};
-use crate::written::{Segment, Written};
+use crate::written::{Segment, Span, Written};
 
 /// One thing a document declares.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Declaration {
-    /// A concept or a command.
+    /// A concept and its defining lines.
     Concept(Concept),
-    /// A query, and the comment above it.
-    Query {
-        /// What the comment right above the query says.
-        description: Option<String>,
-        /// Its name: `todo/row`.
-        name: String,
-        /// Whether its answer is markup: its body says `(view ?x …)`.
-        markup: bool,
-    },
+    /// A claim, including one written using a macro.
+    Claim(DeclaredClaim),
 }
 
-/// A concept or a command, as declared.
+/// The original top-level form that produced a declaration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeclarationSource {
+    /// Index of the form before macro expansion.
+    pub index: usize,
+    /// None when applied from trees: the written form is the caller's tree at `index`.
+    pub span: Option<Span>,
+}
+
+impl DeclarationSource {
+    pub(crate) fn new(index: usize, written: &Written) -> Self {
+        Self {
+            index,
+            span: written.span(&[Segment::Item(index)]),
+        }
+    }
+}
+
+/// The claim as resolved and the attribute descriptor a read uses.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeclaredClaim {
+    /// Its resolved name, type, cardinality, attribute and layer.
+    pub claim: crate::phase::Claim,
+    /// Where the author wrote this declaration.
+    pub source: DeclarationSource,
+    /// The comment above the written form.
+    pub description: Option<String>,
+    /// The descriptor Dialog-DB uses for its attribute.
+    pub descriptor: AttributeDescriptor,
+}
+
+impl DeclaredClaim {
+    pub(crate) fn new(
+        claim: &crate::phase::Claim,
+        at: usize,
+        written: &Written,
+    ) -> Result<Self, Error> {
+        use crate::phase::{Relations, Type, core::Member, resolve};
+        let value = Syntax::Variable("value".into());
+        let value = match claim.value {
+            Type::Keyed { .. } => Syntax::Map(vec![(Syntax::Variable("key".into()), value)]),
+            _ => value,
+        };
+        let read = Syntax::Application(
+            Box::new(Syntax::Variable("subject".into())),
+            Parameters {
+                items: vec![crate::phase::keyword(&claim.name), value],
+                ..Default::default()
+            },
+        );
+        let mut relations = Relations::new();
+        relations.declare(claim.clone());
+        let (fact, _) = resolve::fact(
+            &Member::at(read, Vec::new()),
+            &relations,
+            resolve::Role::Read,
+        )
+        .map_err(|(_, error)| error)?;
+        let read = crate::primitive::read(&crate::phase::compile::engine_read(&fact)?)?;
+        let [field] = read.fields.as_slice() else {
+            return Err(Error::Refused(format!(
+                "{} must resolve to one attribute",
+                claim.form
+            )));
+        };
+        Ok(Self {
+            claim: claim.clone(),
+            source: DeclarationSource::new(at, written),
+            description: said(written, &[Segment::Item(at)]),
+            descriptor: crate::compile::descriptor(field)?,
+        })
+    }
+}
+
+/// A concept, as declared.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Concept {
-    /// Its name: `todo`, `todo/add`.
+    /// Where the author wrote this declaration.
+    pub source: DeclarationSource,
+    /// Its name.
     pub name: String,
     /// What the comment right above it says.
     pub description: Option<String>,
-    /// Whether it is a command: its head names no entity and its lines
-    /// are on the channel.
-    pub command: bool,
     /// The variable its head names the entity by, for a concept.
     pub entity: Option<String>,
     /// Its head's fields, by parameter name, each with its variable.
@@ -204,6 +269,132 @@ fn lines_of(part: &Syntax, description: Option<String>) -> Result<Vec<Line>, Err
         .collect()
 }
 
+/// A concept written as a fact. Resolve each relation through the declarations
+/// in force, using the same attribute descriptors as a read.
+fn fact_concept(
+    head: &Syntax,
+    body: &[Syntax],
+    at: usize,
+    written: &Written,
+    analyzer: &Analyzer,
+) -> Result<Option<Concept>, Error> {
+    use crate::phase::{self, core::Member, primitive::The};
+    let Some((subject, relation, payload)) = phase::fact_parts(head) else {
+        return Ok(None);
+    };
+    let Some(name) = relation.as_label() else {
+        return Ok(None);
+    };
+    let fields = match &payload {
+        Syntax::Map(entries) => entries
+            .iter()
+            .filter_map(|(key, value)| {
+                phase::member(key).map(|key| (key.to_owned(), value.clone()))
+            })
+            .collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    let mut lines = Vec::new();
+    for (i, form) in body.iter().enumerate() {
+        let description = said(written, &[Segment::Item(at), Segment::Item(i + 1)]);
+        let parts = phase::read::several(form).unwrap_or_else(|| vec![form.clone()]);
+        for part in parts {
+            if !phase::is_fact(&part) {
+                continue;
+            }
+            let Some((of, _, value)) = phase::fact_parts(&part) else {
+                continue;
+            };
+            let member = Member::at(part.clone(), Vec::new());
+            let fact =
+                phase::resolve::body(&member, analyzer.relations()).map_err(|(_, err)| err)?;
+            let read = crate::primitive::read(&phase::compile::engine_read(&fact)?)?;
+            // A read of one relation is one field; one that is not is no
+            // line of this concept's metadata, and refuses nothing the
+            // check accepted.
+            let Some(field) = read.fields.first() else {
+                continue;
+            };
+            // A field a read may find missing, `(option ?d)`, is the
+            // variable it binds, the line `optional`: in the head
+            // as in the premise.
+            let bare = |term: &Syntax| phase::option(term).unwrap_or(term).clone();
+            let parameter = |term: &Syntax| {
+                fields
+                    .iter()
+                    .find(|(_, v)| bare(v) == *term && matches!(term, Syntax::Variable(_)))
+                    .map(|(k, _)| k.clone())
+            };
+            let value = bare(&value);
+            let (attribute, key) = match &fact.the {
+                The::Attribute(name) => (name.clone(), None),
+                The::Entry { domain, key, by } => (
+                    domain.clone(),
+                    Some(Key {
+                        term: key.clone(),
+                        by: match by {
+                            crate::primitive::Keyed::Name => "name",
+                            crate::primitive::Keyed::Position => "position",
+                        }
+                        .into(),
+                        parameter_name: parameter(key),
+                    }),
+                ),
+                The::Variable(name) => (name.clone(), None),
+            };
+            let descriptor = crate::compile::descriptor(field)?;
+            lines.push(Line {
+                attribute,
+                of: of.cloned().unwrap_or(Syntax::Blank),
+                parameter_name: parameter(&value),
+                is: value,
+                kind: field.kind.as_deref().map(phase::keyword),
+                cardinality: Some(
+                    match descriptor.cardinality() {
+                        dialog_query::Cardinality::One => "one",
+                        dialog_query::Cardinality::Many => "many",
+                    }
+                    .into(),
+                ),
+                optional: field.optional,
+                layer: match &fact.layer {
+                    Syntax::Blank => None,
+                    layer => Some(
+                        layer
+                            .as_label()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| layer.to_string()),
+                    ),
+                },
+                key,
+                description: description.clone(),
+                descriptor: Some(descriptor),
+            });
+        }
+    }
+    let mut descriptors = Vec::new();
+    for claim in analyzer.relations().claims(name) {
+        let declared = DeclaredClaim::new(claim, at, written)?;
+        let label = declared.descriptor.name().unwrap_or("entry").to_owned();
+        descriptors.push(
+            ConceptDescriptor::try_from(vec![(label, declared.descriptor)])
+                .map_err(|err| Error::Refused(err.to_string()))?,
+        );
+    }
+    Ok(Some(Concept {
+        source: DeclarationSource::new(at, written),
+        name: name.into(),
+        description: said(written, &[Segment::Item(at)]),
+        entity: match subject {
+            Some(Syntax::Variable(var)) => Some(var.clone()),
+            _ => None,
+        },
+        fields,
+        lines,
+        descriptors,
+    }))
+}
+
 /// The concept a `(concept head line…)` tree at `at` declares, with the
 /// descriptors a read of it compiles to through `analyzer`.
 pub(crate) fn concept(
@@ -215,6 +406,9 @@ pub(crate) fn concept(
     let Some([head, body @ ..]) = tree.operand().map(|operand| operand.items.as_slice()) else {
         return Ok(None);
     };
+    if crate::phase::is_fact(head) {
+        return fact_concept(head, body, at, written, analyzer);
+    }
     let (Some(name), Some(head_operand)) = (head.applies(), head.operand()) else {
         return Ok(None);
     };
@@ -281,11 +475,6 @@ pub(crate) fn concept(
             });
         }
     }
-    let command = entity.is_none()
-        && !lines.is_empty()
-        && lines
-            .iter()
-            .all(|line| line.layer.as_deref() == Some("channel"));
     // What a read of it compiles to: the descriptors Dialog-DB reads it
     // through.
     // The head is asked with what an elector in it chooses from: the
@@ -323,7 +512,7 @@ pub(crate) fn concept(
     Ok(Some(Concept {
         name,
         description: said(written, &[Segment::Item(at)]),
-        command,
+        source: DeclarationSource::new(at, written),
         entity,
         fields: head_operand
             .terms
@@ -333,17 +522,4 @@ pub(crate) fn concept(
         lines,
         descriptors,
     }))
-}
-
-/// The query a tree defines, with the comment above it.
-pub(crate) fn query(tree: &Syntax, origin: usize, written: &Written) -> Option<Declaration> {
-    let operand = tree.operand()?;
-    let (head, body) = operand.items.split_first()?;
-    Some(Declaration::Query {
-        description: said(written, &[Segment::Item(origin)]),
-        name: head.applies()?.to_string(),
-        markup: body
-            .iter()
-            .any(|condition| condition.applies() == Some("view")),
-    })
 }

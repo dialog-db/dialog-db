@@ -39,6 +39,12 @@ pub enum LeftOut {
         concludes: Entity,
         /// Why it did not take part, as the store says it.
         reason: String,
+        /// Whether it did not take part because it concludes a relation
+        /// only the notation lays, which no stored rule may (the store's
+        /// `RuleError::Reserved` of such a relation): the store's reason
+        /// names that relation by the notation's own name, so a warning
+        /// says why in the author's terms and never quotes it.
+        laid: bool,
     },
     /// Something else the store says it left out, as it says it: what a
     /// later store reports that this notation does not know yet.
@@ -63,7 +69,13 @@ pub struct Diagnostic {
     pub refusal: Option<Error>,
     /// What a read of the form left out, when this says so: a warning.
     pub left_out: Option<LeftOut>,
+    /// The attribute of a command the form sends that no rule reads,
+    /// when this says so: a warning, "no rule reads this command".
+    pub unread: Option<String>,
 }
+
+/// What is said of a send of a command no rule reads.
+pub const UNREAD: &str = "no rule reads this command";
 
 impl Diagnostic {
     /// A refusal of `form`, which is at `path`.
@@ -75,6 +87,7 @@ impl Diagnostic {
             span: None,
             refusal: Some(error),
             left_out: None,
+            unread: None,
         }
     }
 
@@ -96,6 +109,7 @@ impl Diagnostic {
             span: None,
             refusal: None,
             left_out: Some(left_out),
+            unread: None,
         }
     }
 
@@ -109,6 +123,16 @@ impl Diagnostic {
             span: None,
             refusal: None,
             left_out: None,
+            unread: None,
+        }
+    }
+
+    /// The warning that `form`, at `path`, sends `attribute`, a command
+    /// no rule reads: it is issued all the same.
+    pub fn unread(form: Option<Syntax>, path: Path, attribute: String) -> Self {
+        Diagnostic {
+            unread: Some(attribute),
+            ..Diagnostic::warned(form, path, UNREAD.into())
         }
     }
 
@@ -123,7 +147,16 @@ impl Diagnostic {
 
     /// Where in the text it is: where it says, or where `written` says
     /// the node it is about is.
+    ///
+    /// A path into a part a rule about syntax made, which nothing in the
+    /// text is (`{:the :xyz.t/go}` of a command written with its
+    /// attribute bare), is placed at the nearest part of it that is
+    /// written.
     pub fn place(&self, written: &Written) -> Option<Span> {
-        self.span.or_else(|| written.span(&self.path))
+        self.span.or_else(|| {
+            (1..=self.path.len())
+                .rev()
+                .find_map(|end| written.span(&self.path[..end]))
+        })
     }
 }

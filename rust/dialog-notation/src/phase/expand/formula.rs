@@ -9,24 +9,28 @@
 //!
 //! | formula | gives |
 //! |---|---|
-//! | `syntax/view` | a view as the view whose head holds its markup ([`view`]) |
+//! | `syntax/bound` | a concept whose head's field is a variable an `=` among its premises binds to a list written out, as the concept whose head holds the list, put wherever the variable is written ([`bound`]) |
 //! | `syntax/min-field` | as `syntax/max-field`, a field `(min ?rank)` ([`min_field`]) |
 //! | `syntax/max-field` | a concept's head record that elects by a field, `{:rank (max ?rank) …}`: the rank variable, the record, and the attributes the election keeps its candidates under ([`max_field`]) |
 //!
 //! A pattern takes a form apart where its shape says where each part
-//! is. Which premise binds a view's markup, and what each handler in it
-//! posts, no shape says, so it is worked out here.
+//! is. Which field of a head record elects, and which premise binds a
+//! head's field to a list, no shape says, so it is worked out here.
+
+use std::collections::BTreeMap;
 
 use crate::Error;
 use crate::syntax::Syntax;
 
-use super::super::member;
+use super::super::{apply_parts, fact_parts, formula_parts, member};
 
 /// The formulas a rule about syntax may name.
-pub(crate) const FORMULAS: [&str; 3] = [VIEW, MAX_FIELD, MIN_FIELD];
+pub(crate) const FORMULAS: [&str; 3] = [BOUND, MAX_FIELD, MIN_FIELD];
 
-/// The formula that puts the markup of a view in its head.
-const VIEW: &str = "syntax/view";
+/// The formula that puts the list a concept's premise binds a field of
+/// its head to in the head, and wherever else the field's variable is
+/// written (`prelude.clj`, `:bound`).
+const BOUND: &str = "syntax/bound";
 
 /// The formula that splits a head record electing by a field
 /// (`prelude.clj`, `:max-field`).
@@ -40,7 +44,7 @@ const MIN_FIELD: &str = "syntax/min-field";
 /// where it gives nothing.
 pub(crate) fn evaluate(name: &str, input: &Syntax) -> Result<Option<Syntax>, Error> {
     match name {
-        VIEW => view(input),
+        BOUND => bound(input),
         MAX_FIELD => max_field(input),
         MIN_FIELD => min_field(input),
         other => Err(Error::Refused(format!(
@@ -68,6 +72,235 @@ fn part<'a>(input: &'a Syntax, name: &str) -> Option<&'a Syntax> {
             .map(|(_, value)| value),
         _ => None,
     }
+}
+
+/// `syntax/bound`: a concept whose head's record holds a field that is
+/// a variable one `=` among its premises binds to a list written out,
+/// `(?view = [:ul ... #{[:li ?title]}])`, as the concept whose head holds
+/// the list, its spreads of rows read as the repeats a shape reads
+/// (`crate::view::shape::spread`), and the premises but that one, each
+/// with the list put where the variable is written ([`put`]). Whatever
+/// the field is named: nothing here knows a display.
+///
+/// ```clj
+/// ({:head (?list :list/view {:html ?view})
+///   :body [(?list :list/item* ?todo)
+///          (?todo :todo/title ?title)
+///          (?view = [:ul ... #{[:li ?title]}])]}
+///  syntax/bound
+///  {:head (?list :list/view {:html [:ul ... #{[:li ?title]}]})
+///   :body [(?list :list/item* ?todo) (?todo :todo/title ?title)]})
+/// ```
+///
+/// The concept answers what it answers with the premise kept: a premise
+/// that reads the variable reads the list, `(?p :app/cached ?view)` the
+/// fact whose value is the list. The field bound twice, one of them to a
+/// list, is refused, [`Error::BoundTwice`] ([`bound_at`]); a premise
+/// reading the variable where the list cannot be put,
+/// [`Error::Unsubstituted`]. A head with no such field gives nothing.
+fn bound(input: &Syntax) -> Result<Option<Syntax>, Error> {
+    let (Some(Syntax::Application(subject, parts)), Some(Syntax::Tuple(body))) =
+        (part(input, "head"), part(input, "body"))
+    else {
+        return Ok(None);
+    };
+    let [relation, value @ Syntax::Map(entries)] = parts.items.as_slice() else {
+        return Ok(None);
+    };
+    if !parts.terms.is_empty() || relation.as_label().is_none() {
+        return Ok(None);
+    }
+    let mut variables: Vec<&str> = Vec::new();
+    for (_, entry) in entries {
+        if let Syntax::Variable(name) = entry
+            && !variables.contains(&name.as_str())
+        {
+            variables.push(name);
+        }
+    }
+    let mut value = value.clone();
+    let mut body = body.clone();
+    let mut changed = false;
+    for variable in variables {
+        let Some(at) = bound_at(variable, &body).map_err(|(_, error)| error)? else {
+            continue;
+        };
+        let binding = body.remove(at);
+        let Some((_, _, list)) = formula_parts(&binding) else {
+            continue;
+        };
+        let list = crate::view::shape::spread::collapsed(list).map_err(Error::from)?;
+        if mentions(subject, variable) {
+            return Err(Error::Unsubstituted(
+                variable.to_string(),
+                binding.to_string(),
+                part(input, "head")
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
+            ));
+        }
+        let given = BTreeMap::from([(variable.to_string(), list.clone())]);
+        value = crate::view::shape::filled(&value, &given);
+        body = body
+            .iter()
+            .map(|premise| put(premise, variable, &list, &binding))
+            .collect::<Result<_, _>>()?;
+        changed = true;
+    }
+    if !changed {
+        return Ok(None);
+    }
+    let head = Syntax::Application(
+        subject.clone(),
+        crate::syntax::Parameters {
+            items: vec![relation.clone(), value],
+            terms: Default::default(),
+        },
+    );
+    let named = |name: &str| Syntax::Reference(name.to_string());
+    Ok(Some(Syntax::Map(vec![
+        (named("head"), head),
+        (named("body"), Syntax::Tuple(body)),
+    ])))
+}
+
+/// Where among `premises` the one `=` that binds `variable` to a list
+/// written out is, `(?html = [:ul …])`; `None` where none does. A second
+/// `=` binding it to anything but a variable, where either is a list,
+/// is refused, [`Error::BoundTwice`], said at the second by its index:
+/// a field holds one value. `(?h = ?g)` binds `?g` to the list, and is
+/// no second binding. The same for a concept and for the view a display
+/// macro expands to one.
+pub(crate) fn bound_at(
+    variable: &str,
+    premises: &[Syntax],
+) -> Result<Option<usize>, (usize, Error)> {
+    let found: Vec<(usize, &Syntax, &Syntax)> = premises
+        .iter()
+        .enumerate()
+        .filter_map(|(at, premise)| match formula_parts(premise) {
+            Some((Syntax::Variable(left), "=", right))
+                if left == variable && !matches!(right, Syntax::Variable(_)) =>
+            {
+                Some((at, premise, right))
+            }
+            _ => None,
+        })
+        .collect();
+    match found.as_slice() {
+        [(at, _, Syntax::Tuple(_))] => Ok(Some(*at)),
+        [(_, first, _), (at, second, _), ..]
+            if found
+                .iter()
+                .any(|(_, _, right)| matches!(right, Syntax::Tuple(_))) =>
+        {
+            Err((
+                *at,
+                Error::BoundTwice(variable.to_string(), first.to_string(), second.to_string()),
+            ))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Whether `variable` is written anywhere in `tree`.
+fn mentions(tree: &Syntax, variable: &str) -> bool {
+    match tree {
+        Syntax::Variable(name) => name == variable,
+        Syntax::Application(operator, operand) => {
+            mentions(operator, variable)
+                || operand
+                    .items
+                    .iter()
+                    .chain(operand.terms.values())
+                    .any(|part| mentions(part, variable))
+        }
+        Syntax::Tuple(items) => items.iter().any(|item| mentions(item, variable)),
+        Syntax::Map(entries) => entries
+            .iter()
+            .any(|(key, value)| mentions(key, variable) || mentions(value, variable)),
+        _ => false,
+    }
+}
+
+/// `premise` with `list`, what `binding` binds `variable` to, put where
+/// `variable` is written: in a fact's value, `(?p :app/cached [:h1
+/// ?t])`; in an `=`, the other side bound to the list, `(?g = [:h1 ?t])`
+/// of `(?h = ?g)` or `(?g = ?h)`, or the list put inside it; and in each
+/// premise of an `unless` or an `option`. Anywhere else, a fact's subject
+/// or relation, a formula's input or output, the premise would read a
+/// variable nothing binds: refused, [`Error::Unsubstituted`].
+fn put(premise: &Syntax, variable: &str, list: &Syntax, binding: &Syntax) -> Result<Syntax, Error> {
+    if !mentions(premise, variable) {
+        return Ok(premise.clone());
+    }
+    let given = BTreeMap::from([(variable.to_string(), list.clone())]);
+    let filled = |tree: &Syntax| crate::view::shape::filled(tree, &given);
+    let is = |tree: &Syntax| matches!(tree, Syntax::Variable(name) if name == variable);
+    if let Some((left, "=", right)) = formula_parts(premise) {
+        // `(?h = ?t)` where the list holds `?t`, `[:h1 ?t]`, would bind
+        // `?t` to a list holding itself, which no value is: the field is
+        // bound a second time, to what its list can never be.
+        let other = match (left, right) {
+            (other, side) | (side, other) if is(side) && !is(other) => Some(other),
+            _ => None,
+        };
+        if let Some(Syntax::Variable(name)) = other
+            && mentions(list, name)
+        {
+            return Err(Error::BoundTwice(
+                variable.to_string(),
+                binding.to_string(),
+                premise.to_string(),
+            ));
+        }
+        match (left, right) {
+            (left, other @ Syntax::Variable(_)) if is(left) && !is(other) => {
+                return Ok(apply_parts(other.clone(), "=", list.clone()));
+            }
+            (other @ Syntax::Variable(_), right) if is(right) && !is(other) => {
+                return Ok(apply_parts(other.clone(), "=", list.clone()));
+            }
+            (left, right) if !mentions(left, variable) => {
+                return Ok(apply_parts(left.clone(), "=", filled(right)));
+            }
+            _ => {}
+        }
+    }
+    let refused = || {
+        Error::Unsubstituted(
+            variable.to_string(),
+            binding.to_string(),
+            premise.to_string(),
+        )
+    };
+    if formula_parts(premise).is_some() {
+        return Err(refused());
+    }
+    if let Some((subject, relation, _)) = fact_parts(premise) {
+        if subject.is_some_and(|subject| mentions(subject, variable))
+            || mentions(relation, variable)
+        {
+            return Err(refused());
+        }
+        return Ok(filled(premise));
+    }
+    if let (Some("unless" | "option"), Syntax::Application(operator, operand)) =
+        (premise.applies(), premise)
+    {
+        return Ok(Syntax::Application(
+            operator.clone(),
+            crate::syntax::Parameters {
+                items: operand
+                    .items
+                    .iter()
+                    .map(|inner| put(inner, variable, list, binding))
+                    .collect::<Result<_, _>>()?,
+                terms: operand.terms.clone(),
+            },
+        ));
+    }
+    Err(refused())
 }
 
 /// `syntax/max-field`: a concept's head record with a field written
@@ -156,35 +389,5 @@ fn elected_field(input: &Syntax, elector: &str) -> Result<Option<Syntax>, Error>
         Syntax::Map(record),
         super::super::keyword(&format!("{domain}/rank")),
         super::super::keyword(&format!("{domain}/record")),
-    ])))
-}
-
-/// `syntax/view`: a view, its markup `(?view = [:ul ... {?k X}])` or
-/// `(?view = [:h1 ?name])`, as the view whose head holds its markup, each handler in
-/// it the event a page posts (`super::super::view`, `inlined`).
-///
-/// ```clj
-/// ({:head (?list :list/view {:html ?view})
-///   :body [(?list :list/item {?position ?todo})
-///          (?todo :todo/title ?title)
-///          (?view = [:ul ... {?position [:li ?title]}])]}
-///  syntax/view
-///  {:head (?list :list/view {:html [:ul ... {?position [:li ?title]}]})
-///   :body [(?list :list/item {?position ?todo}) (?todo :todo/title ?title)]})
-/// ```
-///
-/// A view whose markup repeats nothing has its markup in its head too.
-fn view(input: &Syntax) -> Result<Option<Syntax>, Error> {
-    let (Some(head), Some(Syntax::Tuple(body))) = (part(input, "head"), part(input, "body")) else {
-        return Ok(None);
-    };
-    let Some((head, rest)) = super::super::view::inlined(head, body).map_err(|(_, error)| error)?
-    else {
-        return Ok(None);
-    };
-    let named = |name: &str| Syntax::Reference(name.to_string());
-    Ok(Some(Syntax::Map(vec![
-        (named("head"), head),
-        (named("body"), Syntax::Tuple(rest)),
     ])))
 }
