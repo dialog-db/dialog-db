@@ -32,6 +32,7 @@
 use std::borrow::Cow;
 
 use crate::history::VERSION_LENGTH;
+use crate::search::SEARCH_KEY_TAG;
 use crate::{
     ATTRIBUTE_KEY_TAG, BLOB_KEY_TAG, COVERAGE_KEY_TAG, ENTITY_KEY_TAG, HISTORY_KEY_TAG,
     VALUE_KEY_TAG, ValueDataType, decode_bytes_cow, encode_bytes,
@@ -314,10 +315,14 @@ pub fn value_payload(bytes: &[u8], _tag: u8) -> &[u8] {
 /// Borrows the 32-byte whole-value hash trailing a spilled key, or `None` for
 /// an inline (or unparseable) key.
 pub fn value_spill_hash(bytes: &[u8], _tag: u8) -> Option<&[u8]> {
-    match parse_key_ref(bytes)?.value {
-        ValueRef::Inline(_) => None,
-        ValueRef::Spilled { hash, .. } => Some(hash),
+    // Export visits every key. Reject impossible tails before decoding
+    // fields, but validate the layout because inline bytes can mimic a tail.
+    let tail = bytes.len().checked_sub(SPILL_TAIL_LENGTH)?;
+    if bytes[tail] != SPILL_SENTINEL {
+        return None;
     }
+    let spill = parse_key_layout(bytes)?.spill?;
+    Some(&bytes[spill as usize + 1..])
 }
 
 /// Strips a lone trailing terminator from an encoded, escape-free byte-string
@@ -778,9 +783,6 @@ impl Span {
 #[inline]
 pub fn parse_key_layout(bytes: &[u8]) -> Option<KeyLayout> {
     let &tag = bytes.first()?;
-    if tag == crate::search::SEARCH_KEY_TAG {
-        return None;
-    }
 
     // Reads the value slot at `at`: one type byte plus its self-delimiting
     // payload (full inline encoding or spilled prefix). It, the payload's
@@ -833,6 +835,7 @@ pub fn parse_key_layout(bytes: &[u8]) -> Option<KeyLayout> {
             let (value_type, payload, end) = value_slot(bytes, at)?;
             (true, entity, attribute, value_type, payload, end)
         }
+        SEARCH_KEY_TAG => return None,
         // ENTITY_KEY_TAG and unknown tags share the EAV shape, a safe
         // self-delimiting default.
         _ => {
@@ -1043,6 +1046,10 @@ mod tests {
                 &[0xABu8; VALUE_REFERENCE_LENGTH],
                 "tag {tag}: the hash trails the key"
             );
+            assert_eq!(
+                value_spill_hash(&bytes, tag),
+                Some(&[0xAB; VALUE_REFERENCE_LENGTH][..])
+            );
             let parsed = parse_key(&bytes).expect("spilled key parses");
             assert_eq!(parsed, original, "tag {tag} spilled round-trip");
 
@@ -1239,6 +1246,26 @@ mod tests {
             assert_eq!(total, bytes.len(), "tag {tag}: slices cover the key");
         }
         Ok(())
+    }
+
+    #[dialog_common::test]
+    fn inline_and_search_keys_cannot_forge_a_spill_tail() {
+        let mut text = vec![SPILL_SENTINEL];
+        text.extend([b'x'; VALUE_REFERENCE_LENGTH - 1]);
+        let mut payload = Vec::new();
+        encode_bytes(&text, &mut payload);
+        let mut inline = KeyParts::min(ENTITY_KEY_TAG);
+        inline.value_type = ValueDataType::String;
+        inline.value = ValuePayload::Inline(payload);
+        let mut bytes = build_key(&inline);
+        assert_eq!(bytes[bytes.len() - SPILL_TAIL_LENGTH], SPILL_SENTINEL);
+        assert!(parse_key(&bytes).is_some());
+        assert!(value_spill_hash(&bytes, ENTITY_KEY_TAG).is_none());
+        bytes.push(SPILL_SENTINEL);
+        bytes.extend([0; VALUE_REFERENCE_LENGTH]);
+        bytes[0] = SEARCH_KEY_TAG;
+        assert!(value_spill_hash(&bytes, SEARCH_KEY_TAG).is_none());
+        assert!(value_spill_hash(&[], ENTITY_KEY_TAG).is_none());
     }
 
     /// Malformed keys (missing terminator, short value tail) parse to None.

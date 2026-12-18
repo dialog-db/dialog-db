@@ -15,6 +15,7 @@ use dialog_corpus::ArchiveDelta;
 use dialog_corpus::history::{
     Context, Edition, Origin, RevisionRecord, TreeHistory, Version, extend_skips,
 };
+use dialog_corpus::search::SearchPublication;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::tree::{Stamp, WriteScope};
 use dialog_corpus::{Datum, DialogCorpusError, Entity, Instruction, Key, NUMBER_BAND, State};
@@ -197,7 +198,7 @@ impl Branch {
     /// Publish a derived search region only while its source is still current.
     pub fn publish_search(
         &self,
-        projection: dialog_corpus::search::SearchPublication,
+        projection: SearchPublication,
     ) -> Commit<'_, stream::Empty<Instruction>> {
         self.commit(stream::empty())
             .with_entries(projection.into_entries())
@@ -786,11 +787,7 @@ where
             ),
         };
 
-        dialog_corpus::search::SearchPublication::stamp(
-            &mut machinery,
-            base_revision.as_ref(),
-            version,
-        )?;
+        SearchPublication::stamp(&mut machinery, base_revision.as_ref(), version)?;
 
         // Walk forward from the base revision's tree root, or from the
         // empty tree if the line has no commits yet (and therefore no tree

@@ -23,6 +23,7 @@ use futures_util::TryStreamExt as _;
 use crate::key::varkey::{ValuePayload, build_key, parse_key, unparsed};
 use crate::merge::full_scope;
 use crate::model::decode_value;
+use crate::search::SEARCH_KEY_TAG;
 use crate::tree::{Corpus, CorpusExt as _};
 use crate::{
     ArchiveDelta, BLOB_KEY_TAG, CONTEXT_KEY_TAG, DialogCorpusError, Key, ValueDataType,
@@ -41,11 +42,10 @@ const BATCH: usize = 4096;
 /// is passed over ([`pass_over`](crate::pass_over)) and kept as it was:
 /// this release cannot tell whether its value is a number.
 pub fn rekey(key: &[u8], value_encoding: u32) -> Result<Key, DialogCorpusError> {
-    // Neither the blob index nor the context region has a value slot: a
-    // blob key names a blob by its hash, a context key names an origin.
+    // Blob, context and search keys have no value slot to rewrite.
     if matches!(
         key.first(),
-        Some(&BLOB_KEY_TAG) | Some(&CONTEXT_KEY_TAG) | Some(&crate::search::SEARCH_KEY_TAG)
+        Some(&BLOB_KEY_TAG) | Some(&CONTEXT_KEY_TAG) | Some(&SEARCH_KEY_TAG)
     ) {
         return Ok(Key::from(key.to_vec()));
     }

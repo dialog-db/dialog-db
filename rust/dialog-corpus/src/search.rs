@@ -1,6 +1,7 @@
 //! A derived, revision-scoped region. Its contents never enter fact scans.
 //! Each application owns a namespace, with an empty suffix for its seal.
-use crate::{Datum, DialogCorpusError, Key, Revision, State, history::Version};
+use crate::history::{VERSION_LENGTH, Version};
+use crate::{Datum, DialogCorpusError, Key, Revision, State};
 
 /// First tag after the context region.
 pub const SEARCH_KEY_TAG: u8 = 7;
@@ -29,12 +30,7 @@ impl SearchPublication {
             datum.blob = Some(bytes);
             State::Added(datum)
         };
-        let seal = [
-            source.tree.hash().as_slice(),
-            &[0; crate::history::VERSION_LENGTH],
-            header,
-        ]
-        .concat();
+        let seal = [source.tree.hash().as_slice(), &[0; VERSION_LENGTH], header].concat();
         let mut entries = vec![(search_key(namespace, &[]), added(seal))];
         entries.extend(changes.into_iter().map(|(suffix, value)| {
             (
@@ -72,7 +68,7 @@ impl SearchPublication {
             let slot = datum
                 .blob
                 .as_mut()
-                .and_then(|b| b.get_mut(32..32 + crate::history::VERSION_LENGTH))
+                .and_then(|b| b.get_mut(32..32 + VERSION_LENGTH))
                 .ok_or_else(|| DialogCorpusError::InvalidKey("invalid search seal".into()))?;
             slot.copy_from_slice(&version.key_bytes());
         }
