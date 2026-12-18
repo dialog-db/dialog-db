@@ -200,3 +200,16 @@ Order: #1073 squash into `wip/m1-legacy-fixes-3`; #1062 squash into
 updated, re-measured, squashed; then the close (criterion 16 review by an
 agent that wrote none of it, green final head, #1025 body, demo checked).
 
+
+Progress (11:40Z):
+- #1073 at 7449d078: full suite green. Waiting on the independent review
+  (commits 4da81727..7449d078) before the squash.
+- #1076 at 7141d328 (merged 7449d078 in): all green but the two release
+  test jobs, still running.
+- #1063 (`wip/m1-safe-nesting`) at cefd7f02: 17d0f946 merges legacy
+  (ca2cb1c3) in; cefd7f02 converts 42 keyed-read tests to legacy's spelling
+  (rows `(S :ns/name* V)`, views `(view/html ...)`; spelling only, one
+  helper strips the row's leading paren). dialog-notation 1307 passed, 0
+  failed; clippy clean. For the review: a commit-time cycle that cannot be
+  set aside now sets the rule aside (legacy's rule) instead of failing the
+  commit with `CommitError::Induction`.
