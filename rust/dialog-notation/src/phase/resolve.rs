@@ -1802,8 +1802,8 @@ pub(crate) fn tied_across_number_types(
 /// it refuses are those Dialog-DB's inference refuses, here where the
 /// author can act on it and named in the author's terms ([`typed_reads`]).
 /// `any`, and a fact whose value may be missing, take nothing away; a
-/// sized number, `float32` among them, reads every number, so it narrows
-/// nothing, while a natural and an integer read beside it still contradict.
+/// sized whole number reads both whole numbers, and a sized float floats,
+/// so a float is never read as a whole number ([`primitives`]).
 /// Two number types are compared only through one in milestone 1, as
 /// arithmetic is ([`super::view::arithmetic_mixed`]).
 pub(crate) fn read_as_disjoint_types(
@@ -1968,18 +1968,20 @@ fn tied_variables(premise: &Syntax) -> Option<(&str, &str)> {
     }
 }
 
-/// The kinds of value a claim of the type `word` reads, one bit each, as
-/// Dialog-DB's inference holds them: `natural`, `integer`, `float`,
-/// `text`, `boolean`, `entity`, `symbol` and `bytes` each its own, and a
-/// sized number (`natural8`, `float32`, `float64`) every number, which it
-/// reads through its size. `None` for a type word whose reads are not one
-/// of these, which takes nothing away ([`read_as_disjoint_types`]).
+/// The kinds of value a claim of the type `word` reads, one bit each:
+/// `natural`, `integer`, `float`, `text`, `boolean`, `entity`, `symbol` and
+/// `bytes` each its own, as Dialog-DB's inference holds them. A sized
+/// number Dialog-DB reads every number through, but a float is compared
+/// with a whole number only through a conversion its author writes (the
+/// maintainer, 2026-12-18): so a sized float (`float32`, `float64`) reads
+/// floats here, and a sized whole number (`natural8` to `integer128`) both
+/// whole numbers. `None` for a type word whose reads are not one of these,
+/// which takes nothing away ([`read_as_disjoint_types`]).
 fn primitives(word: &str) -> Option<u8> {
-    const NUMBERS: u8 = 0b111;
-    if let (base, Some(_)) = crate::primitive::sized(word)
-        && matches!(base, "natural" | "integer" | "float")
-    {
-        return Some(NUMBERS);
+    match crate::primitive::sized(word) {
+        ("float", Some(_)) => return Some(0b100),
+        ("natural" | "integer", Some(_)) => return Some(0b11),
+        _ => {}
     }
     Some(match word {
         "natural" => 0b1,
@@ -2021,24 +2023,24 @@ fn disjoint_refused(
         }
         // A natural and an integer are compared by their exact value later
         // in milestone 1; a float, an approximation, is never compared
-        // with a whole number but through a conversion its author writes
-        // (the maintainer, 2026-12-18).
+        // with a whole number but through a conversion its author writes,
+        // a sized float or whole number among them (the maintainer,
+        // 2026-12-18).
         let why = match (base(word), base(was)) {
             ("float", _) | (_, "float") => {
-                "a float is not compared with a natural or an integer: it is an \
-                 approximation, so its author says how its fraction is rounded, by \
-                 converting it into an integer with math/floor, math/round or \
+                "a float, sized or not, is not compared with a natural or an integer, sized \
+                 or not: it is an approximation, so its author says how its fraction is \
+                 rounded, by converting it into an integer with math/floor, math/round or \
                  math/truncate (a whole number into a float has no formula yet, #1064)"
             }
             _ => {
                 "a natural and an integer are not compared with one another yet: comparing \
-                 them by their exact value is planned for milestone 1"
+                 them by their exact value is planned for milestone 1. Until then, read the \
+                 value as one of them, or through a sized whole number type that holds both \
+                 (natural8 to integer128) or any"
             }
         };
-        return Error::Unsupported(format!(
-            "{read}: {why}. Until then, read the value as one number type, or through one \
-             that holds them both (a sized type, float32 or any)"
-        ));
+        return Error::Unsupported(format!("{read}: {why}"));
     }
     Error::Refused(format!(
         "{read}: no value is both, so the premises would match nothing"
