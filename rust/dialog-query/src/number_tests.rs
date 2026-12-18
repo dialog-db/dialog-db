@@ -2142,3 +2142,148 @@ async fn a_concept_join_narrows_an_untyped_scan_under_float32_in_every_order() -
     assert_eq!(found, expected_int, "integer field with >= 0 bound");
     Ok(())
 }
+
+/// A rule reads a declared whole-number field through a variable its own
+/// bounds narrow to the other whole-number type, as a window over
+/// positions narrows an integer position to natural by its non-negative
+/// bounds. The read answers each stored number as the field's own type
+/// reads it, a peer's `0.5`, `2.0`, `4.5` or `-2` included, and the bounds
+/// keep what falls inside them.
+///
+/// Such a field takes no exactness check when its row is merged back
+/// (`can_round_declared`): reading a whole number as the other whole type
+/// keeps it or refuses it. These answers are the ones the check gave when
+/// it ran on every row.
+#[dialog_common::test]
+async fn a_whole_number_field_read_under_bounds_of_the_other_whole_type_keeps_its_numbers()
+-> anyhow::Result<()> {
+    use std::collections::BTreeSet;
+
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let integers = the!("win.i/at");
+    let naturals = the!("win.n/at");
+    let bodies = the!("win/body");
+    let mut tx = branch.transaction();
+    for (the, of, is) in [
+        (&integers, "i:1", Value::SignedInt(3)),
+        (&integers, "i:2", Value::Float(0.5)),
+        (&integers, "i:3", Value::SignedInt(-2)),
+        (&integers, "i:4", Value::UnsignedInt(7)),
+        (&integers, "i:5", Value::SignedInt(1)),
+        (&integers, "i:6", Value::Float(2.0)),
+        (&integers, "i:7", Value::Float(4.5)),
+        (&naturals, "n:1", Value::UnsignedInt(3)),
+        (&naturals, "n:2", Value::Float(0.5)),
+        (&naturals, "n:3", Value::SignedInt(-2)),
+        (&naturals, "n:4", Value::Float(2.0)),
+        (&naturals, "n:5", Value::UnsignedInt(9)),
+    ] {
+        tx = tx
+            .assert(AttributeStatement {
+                the: the.clone(),
+                of: of.parse()?,
+                is,
+                cardinality: Some(Cardinality::One),
+            })
+            .assert(AttributeStatement {
+                the: bodies.clone(),
+                of: of.parse()?,
+                is: Value::String(format!("body of {of}")),
+                cardinality: Some(Cardinality::One),
+            });
+    }
+    tx.commit().publish().perform(&operator).await?;
+
+    let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+    let mut registry = RuleRegistry::new();
+    // The integer field, bounded by naturals: `?at` is natural.
+    // The natural field, bounded below by a negative integer: `?at` is integer.
+    for (head, read, declared, lower, upper) in [
+        (
+            "win.ihit/at",
+            "win.i/at",
+            "integer:",
+            serde_json::json!(1),
+            5,
+        ),
+        (
+            "win.nhit/at",
+            "win.n/at",
+            "natural:",
+            serde_json::json!(-3),
+            5,
+        ),
+    ] {
+        let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": {
+                "at": { "the": head, "as": declared },
+                "body": { "the": "win.hit/body", "as": "text:" }
+            } },
+            "when": [
+                {
+                    "assert": { "with": {
+                        "at": { "the": read, "as": declared },
+                        "body": { "the": "win/body", "as": "text:" }
+                    } },
+                    "where": { "this": var("this"), "at": var("at"), "body": var("body") }
+                },
+                { "assert": ">=", "where": { "of": var("at"), "with": lower } },
+                { "assert": "<", "where": { "of": var("at"), "with": upper } }
+            ]
+        }))?;
+        registry.register(rule.compile()?)?;
+    }
+    let source = TestEnv::new(&branch, &operator, registry);
+
+    for (head, declared, expected) in [
+        (
+            "win.ihit/at",
+            "integer:",
+            vec![
+                "i:1 SignedInt(3)",
+                "i:5 SignedInt(1)",
+                "i:6 SignedInt(2)",
+                "i:7 SignedInt(4)",
+            ],
+        ),
+        (
+            "win.nhit/at",
+            "natural:",
+            vec![
+                "n:1 UnsignedInt(3)",
+                "n:2 UnsignedInt(0)",
+                "n:4 UnsignedInt(2)",
+            ],
+        ),
+    ] {
+        let predicate: ConceptDescriptor = serde_json::from_value(serde_json::json!({
+            "with": {
+                "at": { "the": head, "as": declared },
+                "body": { "the": "win.hit/body", "as": "text:" }
+            }
+        }))?;
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::var("who"));
+        terms.insert("at".into(), Term::var("at"));
+        terms.insert("body".into(), Term::var("body"));
+        let rows = ConceptQuery { predicate, terms }
+            .evaluate(Match::new().seed(), &source)
+            .try_vec()
+            .await?;
+        let mut found = BTreeSet::new();
+        for row in &rows {
+            let who = row.lookup(&Term::<Any>::var("who"))?.content()?;
+            let at = row.lookup(&Term::<Any>::var("at"))?.content()?;
+            let who = match who {
+                Value::Entity(entity) => entity.to_string(),
+                other => format!("{other:?}"),
+            };
+            found.insert(format!("{who} {at:?}"));
+        }
+        let expected: BTreeSet<String> = expected.into_iter().map(String::from).collect();
+        assert_eq!(found, expected, "{head}");
+    }
+    Ok(())
+}
