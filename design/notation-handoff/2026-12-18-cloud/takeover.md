@@ -289,3 +289,12 @@ wait for green CI, squash. Its review read READY at 64173ed8, and
 958369d9 fixed the two findings.
 Worktrees /home/user/m1-perfA (ca2cb1c3) and m1-perfB (the fast-path
 branch) hold release perf builds in /home/user/target-perfA and B.
+
+15:30Z: the maintainer chose "Accept and re-record" for #1062's
+subscribe-recursive. `wip/m1-legacy-fixes-3` is now 950d9aea:
+8a682929 (narrowing fast path) plus the re-recorded row (399,067,488, the
+highest of three local `perf sweep` runs; counters and allocations match
+CI). #1062's body has the section; the label was already on. Next: green
+CI on 950d9aea, then squash #1062 into `feat/layered-todo-m1`. Then
+retarget #1076, merge the base in, wait for green CI, squash. #1063 still
+waits on its own perf decision.
