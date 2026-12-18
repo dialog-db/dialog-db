@@ -345,3 +345,7 @@ waits on its own perf decision.
   - (b) A variable-key read of a collection does not include entries a plain rule derives into a relation of its domain. Legacy also omits these.
 - Then: merged 399035c0 and then c2e7dc36 (`-s ours`; trees checked).
 - An independent re-review of ff9c4cf8 is running. CI on b773b041 is running; its sweep is the source for re-recording.
+
+19:55Z: session ending (usage limit). The handoff is `handoff-evening.md` in this folder; read it first.
+- The worker's unfinished M-A fix is saved on `wip/m1-safe-nesting-ma-snapshot` (52d5a4fc, parent b773b041).
+- The reviewers' probes are in `probes/`.
