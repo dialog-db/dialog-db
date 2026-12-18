@@ -36,7 +36,8 @@ const CLAIMS: &str = r#"
 (claim (:a/n64 natural64) :xyz.a/n64)
 (claim (:a/i8 integer8) :xyz.a/i8)
 (claim (:a/f32 float32) :xyz.a/f32)
-(claim (:a/f64 float64) :xyz.a/f64)"#;
+(claim (:a/f64 float64) :xyz.a/f64)
+(claim (:a/rec {:k natural :w text}) :xyz.a/rec)"#;
 
 /// The relations of [`CLAIMS`], each with what its type reads: a base
 /// type its own kind of value, a sized number every number, `any`
@@ -93,6 +94,11 @@ fn it_refuses_one_value_read_as_two_number_types_at_the_check() -> Result<()> {
             "(concept (?p :c/w {:v ?x}) (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))",
             "?x",
         ),
+        // Tied by the prefix equality, and read in a fact of several
+        // relations, first or later.
+        ("(select (?p :a/n ?x) (?q :a/i ?y) (== ?x is: ?y))", "?y"),
+        ("(select (?p :a/n ?x :a/t ?y) (?q :a/i ?x))", "?x"),
+        ("(select (?p :a/t ?y :a/n ?x) (?q :a/i ?z) (?x = ?z))", "?z"),
     ] {
         let refused = refusals(document)?;
         assert!(
@@ -117,6 +123,36 @@ fn it_refuses_one_value_read_as_two_number_types_at_the_check() -> Result<()> {
     let refused = refusals("(select (?p :a/n ?x) (?q :a/i ?x))")?;
     assert!(
         matches!(refused.as_slice(), [Error::Unsupported(why)] if why.contains("#1064")),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+/// A value read three times is refused at the read that contradicts, and
+/// the refusal names a read it contradicts, not the first read of it: a
+/// `natural8` read beside a natural one reads naturals, which an integer
+/// read contradicts; a `float32` read beside a natural one reads naturals,
+/// which a float read contradicts, and a floor converts between them.
+#[dialog_common::test]
+fn it_names_the_read_a_third_read_contradicts() -> Result<()> {
+    let refused = refusals("(select (?p :a/n8 ?x) (?q :a/n ?x) (?r :a/i ?x))")?;
+    assert!(
+        matches!(
+            refused.as_slice(),
+            [Error::Unsupported(why)]
+                if why.contains("reads ?x as integer, and another premise reads it as natural:")
+                    && why.contains("#1064")
+        ),
+        "{refused:?}"
+    );
+    let refused = refusals("(select (?p :a/f32 ?x) (?q :a/n ?x) (?r :a/f ?x))")?;
+    assert!(
+        matches!(
+            refused.as_slice(),
+            [Error::Unsupported(why)]
+                if why.contains("reads ?x as float, and another premise reads it as natural:")
+                    && why.contains("math/floor")
+        ),
         "{refused:?}"
     );
     Ok(())
@@ -240,6 +276,11 @@ async fn records() -> Result<Notebook> {
         .perform(&notebook.operator)
         .await?;
     notebook.branch.refresh(&notebook.operator).await?;
+    // Two subjects whose records share `:k` and differ in `:w`.
+    let (_, said) = notebook
+        .submit("(assert (z:1 :a/rec {:k 1 :w \"one\"}))\n(assert (z:2 :a/rec {:k 1 :w \"two\"}))")
+        .await?;
+    assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     for concept in [
         "(concept (?p :c/u {:v ?r}) (?p :a/any ?r))",
         "(concept (?p :c/d {:v ?r}) (?p :a/f32 ?r))",
@@ -254,8 +295,9 @@ async fn records() -> Result<Notebook> {
 /// other premise, the record that read holds, as the read alone does:
 /// joined with a `float32` read, with an `any` read, with a read it
 /// shares nothing with, by a pattern holding a constant or a blank, and
-/// with a second read of the same pattern. The members its pattern does
-/// not name are in the record as stored.
+/// with a second read of the same pattern, whose records share the
+/// joined value and differ otherwise. The members its pattern does not
+/// name are in the record as stored.
 #[dialog_common::test]
 async fn it_reports_the_record_its_first_read_takes_apart_beside_other_premises() -> Result<()> {
     let mut notebook = records().await?;
@@ -298,6 +340,16 @@ async fn it_reports_the_record_its_first_read_takes_apart_beside_other_premises(
             vec![
                 "(y:1 :c/d {:v 0.10000000149011612})".to_string(),
                 "(y:2 :c/d {:v 0.5})".to_string(),
+            ],
+        ),
+        // Each row is its own subject's record, the member the pattern
+        // does not name included, though the joined value is another
+        // subject's too.
+        (
+            "(select (?p :a/rec {:k ?k}) (?q :a/rec {:k ?k}))",
+            vec![
+                "(z:1 :a/rec {:k 1 :w \"one\"})".to_string(),
+                "(z:2 :a/rec {:k 1 :w \"two\"})".to_string(),
             ],
         ),
         // The other order, which answered before.

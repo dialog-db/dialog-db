@@ -1794,16 +1794,17 @@ pub(crate) fn tied_across_number_types(
 /// The first premise of `premises` that must hold and reads one value
 /// through claims of two types no value is of, with the refusal of it:
 /// `(?p :a/n ?x) (?q :a/i ?x)`, or `(?p :a/n ?x) (?q :a/i ?y) (?x = ?y)`,
-/// a variable read as `natural` and as `integer`. Variables a positive `=`
-/// of two variables ties are one value: the rule Dialog-DB runs reads them
-/// as one variable. A value's type is what every read of it holds, the
-/// meet of them ([`primitives`]), so the reads it refuses are those
-/// Dialog-DB's inference refuses, here where the author can act on it and
-/// named in the author's terms. `any`,
-/// a sized number, `float32` and a read that may be missing take nothing
-/// away from another number type's reads, and are never refused here. Two
-/// number types are compared only through one in milestone 1, as
-/// arithmetic is ([`super::view::arithmetic_mixed`]).
+/// a variable read as `natural` and as `integer`. Variables a positive
+/// equality of two variables ties, `(?x = ?y)` or `(== ?x is: ?y)`, are one
+/// value: the rule Dialog-DB runs reads them as one variable. A fact of
+/// several relations is each of its relations. A value's type is what
+/// every read of it holds, the meet of them ([`primitives`]), so the reads
+/// it refuses are those Dialog-DB's inference refuses, here where the
+/// author can act on it and named in the author's terms. `any`, and a read
+/// that may be missing, take nothing away; a sized number and `float32`
+/// read every number, so no other number type's read is refused beside
+/// them. Two number types are compared only through one in milestone 1,
+/// as arithmetic is ([`super::view::arithmetic_mixed`]).
 pub(crate) fn read_as_disjoint_types(
     premises: &[Syntax],
     relations: &Relations,
@@ -1816,40 +1817,66 @@ pub(crate) fn read_as_disjoint_types(
         at
     }
     let mut root: std::collections::BTreeMap<String, String> = Default::default();
-    for premise in premises {
-        if let Some((Syntax::Variable(this), "=", Syntax::Variable(is))) = formula_parts(premise) {
-            let (this, is) = (find(&root, this), find(&root, is));
-            if this != is {
-                root.insert(this, is);
-            }
+    for (this, is) in premises.iter().filter_map(tied_variables) {
+        let (this, is) = (find(&root, this), find(&root, is));
+        if this != is {
+            root.insert(this, is);
         }
     }
-    // What each value may be so far, with the variable and the type word
-    // of the first read that said so.
-    let mut met: std::collections::BTreeMap<String, (u8, String, String)> = Default::default();
+    // What each value may be so far, and each read of it: its variable,
+    // its type word and what that type reads.
+    type Read = (String, String, u8);
+    let mut met: std::collections::BTreeMap<String, (u8, Vec<Read>)> = Default::default();
     for premise in premises {
-        let member = Member::at(premise.clone(), Vec::new());
-        for (name, kind, optional) in claimed(std::slice::from_ref(&member), relations) {
+        let members = super::read::split(premise, &Vec::new())
+            .unwrap_or_else(|_| vec![Member::at(premise.clone(), Vec::new())]);
+        for (name, kind, optional) in claimed(&members, relations) {
             let Type::Word(word) = &kind else {
                 continue;
             };
             let Some(read) = primitives(word).filter(|_| !optional) else {
                 continue;
             };
-            let value = find(&root, &name);
-            match met.get_mut(&value) {
-                None => {
-                    met.insert(value, (read, name, word.clone()));
-                }
-                Some((before, _, _)) if *before & read != 0 => *before &= read,
-                Some((_, first, was)) => {
-                    let error = disjoint_refused(premise, &name, word, first, was);
-                    return Some((premise.clone(), error));
-                }
+            let (may, reads) = met
+                .entry(find(&root, &name))
+                .or_insert_with(|| (read, Vec::new()));
+            if *may & read == 0 {
+                // The read it contradicts: one no value of both is, or
+                // else the last that narrowed what the value may be.
+                let (first, was, _) = reads
+                    .iter()
+                    .find(|(_, _, earlier)| earlier & read == 0)
+                    .or(reads.last())?;
+                let error = disjoint_refused(premise, &name, word, first, was);
+                return Some((premise.clone(), error));
             }
+            *may &= read;
+            reads.push((name, word.clone(), read));
         }
     }
     None
+}
+
+/// The two variables a positive equality of `premise` ties, `(?x = ?y)`
+/// or `(== ?x is: ?y)`; none for any other premise.
+fn tied_variables(premise: &Syntax) -> Option<(&str, &str)> {
+    match formula_parts(premise) {
+        Some((Syntax::Variable(this), "=" | "==", Syntax::Variable(is))) => Some((this, is)),
+        Some(_) => None,
+        None => match premise {
+            Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == "==") => {
+                match (operand.items.as_slice(), operand.terms.get("is")) {
+                    ([Syntax::Variable(this)], Some(Syntax::Variable(is)))
+                        if operand.terms.len() == 1 =>
+                    {
+                        Some((this, is))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
+    }
 }
 
 /// The kinds of value a claim of the type `word` reads, one bit each, as
