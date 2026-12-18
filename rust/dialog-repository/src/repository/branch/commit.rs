@@ -687,7 +687,7 @@ where
     /// entity, a snapshot's own lineage.
     #[tracing::instrument(skip_all, name = "commit")]
     pub(crate) async fn perform<Env>(
-        mut self,
+        self,
         env: &Env,
         line: impl FnOnce(&Did, &Did) -> (Entity, Origin),
     ) -> Result<Outcome, CommitError>
@@ -717,6 +717,7 @@ where
         let source = self.view;
         let base_revision = source.revision().cloned();
         let changes = self.changes;
+        let mut machinery = self.entries;
 
         // If the line tracks a remote upstream, commits must be able
         // to read remote-only blocks on demand (pull only merges the
@@ -767,7 +768,7 @@ where
         };
 
         dialog_corpus::search::SearchPublication::stamp(
-            &mut self.entries,
+            &mut machinery,
             base_revision.as_ref(),
             version,
         )?;
@@ -869,7 +870,7 @@ where
         };
         // Machinery entries count as changes: a commit carrying only a
         // blob-index tombstone still advances the head.
-        let changed = batch.changed() || !self.entries.is_empty();
+        let changed = batch.changed() || !machinery.is_empty();
 
         // A batch that left the indexes untouched (e.g. a transaction
         // re-asserting metadata that is already in place) is a no-op:
@@ -908,7 +909,7 @@ where
                     "there is no revision to amend".to_string(),
                 ));
             };
-            let batch = batch.record(&store, self.entries).await?;
+            let batch = batch.record(&store, machinery).await?;
             tree = batch.seal(&store, &mut delta, self.canonicalize).await?;
             // A no-op link that canonicalized a tip already in canonical
             // form moved nothing: the tip stands, and nothing is written.
@@ -1018,7 +1019,7 @@ where
         // The caller's machinery entries (blob-index tombstones) ride the same
         // batch as the revision record, so one seal covers data, record,
         // and entries together.
-        let batch = batch.record(&store, self.entries).await?;
+        let batch = batch.record(&store, machinery).await?;
         let batch = batch.record(&store, entries).await?;
 
         // ONE seal covers the data writes and the record entries, into the

@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+web-integration-tests = []
+
 [dependencies]
 dialog-capability.workspace = true
 dialog-common.workspace = true
@@ -18,7 +21,11 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 
 [dev-dependencies]
+dialog-common = { workspace = true, features = ["helpers"] }
 dialog-corpus = { workspace = true, features = ["helpers"] }
 rand.workspace = true
 dialog-storage = { workspace = true, features = ["helpers"] }
 tokio = { workspace = true, features = ["macros", "rt"] }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
+wasm-bindgen-test.workspace = true

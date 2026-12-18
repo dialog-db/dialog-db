@@ -93,6 +93,12 @@ fn pack(term: Digest, block: &Block, rows: &mut Rows) -> Vec<u8> {
     bytes
 }
 
+pub(super) fn frequency(mut raw: &[u8]) -> Result<u64> {
+    let count = take(&mut raw)?;
+    ensure!(count > 0, "empty posting list");
+    Ok(count)
+}
+
 pub(super) fn tail(raw: &[u8]) -> Result<(u64, Block)> {
     let mut bytes = raw;
     let count = take(&mut bytes)?;
@@ -125,32 +131,49 @@ impl Changes {
         }
     }
 
-    pub(crate) fn record(&mut self, id: Id, text: &str, insert: bool) -> Result<u64> {
-        let mut postings = BTreeMap::<Digest, Vec<u32>>::new();
-        let mut length = 0u32;
-        for term in terms(text) {
-            postings.entry(term).or_default().push(length);
-            length = length.checked_add(1).context("passage too long")?;
+    /// Compare positions before fetching any postings. A replacement of
+    /// equal token length leaves every unaffected term's BM25 input intact.
+    pub(crate) fn replace(
+        &mut self,
+        id: Id,
+        before: Option<&str>,
+        after: Option<&str>,
+    ) -> Result<(u64, u64)> {
+        fn tokenize(text: Option<&str>) -> Result<(u32, BTreeMap<Digest, Vec<u32>>)> {
+            let mut postings = BTreeMap::<Digest, Vec<u32>>::new();
+            let mut length = 0u32;
+            for term in terms(text.unwrap_or_default()) {
+                postings.entry(term).or_default().push(length);
+                length = length.checked_add(1).context("passage too long")?;
+            }
+            Ok((length, postings))
         }
-        for (term, positions) in postings {
-            self.0
-                .entry(term)
-                .or_default()
-                .insert(id, insert.then_some(Posting { length, positions }));
+        let (previous, mut prior) = tokenize(before)?;
+        let (length, next) = tokenize(after)?;
+        for (term, positions) in next {
+            let old = prior.remove(&term);
+            if previous != length || old.as_ref() != Some(&positions) {
+                self.0
+                    .entry(term)
+                    .or_default()
+                    .insert(id, Some(Posting { length, positions }));
+            }
         }
-        Ok(length.into())
+        for term in prior.into_keys() {
+            self.0.entry(term).or_default().insert(id, None);
+        }
+        Ok((previous.into(), length.into()))
     }
 
     pub(crate) async fn apply(
         self,
-        index: &Index,
-        env: &impl Reader,
+        source: &impl Source,
         old: &mut Rows,
         rows: &mut Rows,
     ) -> Result<()> {
         for (term, mut changes) in self.0 {
             let end = key(2, term, Id::MAX);
-            let (mut count, mut last) = if let Some(raw) = index.tree.get(&end, env).await? {
+            let (mut count, mut last) = if let Some(raw) = source.get(end).await? {
                 let decoded = tail(&raw)?;
                 old.insert(end, raw);
                 decoded
@@ -164,12 +187,12 @@ impl Changes {
                 if !single {
                     // Seek directly to the containing block. Removing its
                     // anchor joins it to the next surviving block.
-                    let range = index.tree.stream_range(key(2, term, start)..end, env);
+                    let range = source.range(key(2, term, start)..end);
                     pin_mut!(range);
-                    while let Some(entry) = range.try_next().await? {
-                        let anchor = id(&entry.key);
-                        block.append(&mut decode(&entry.value)?);
-                        old.insert(entry.key, entry.value);
+                    while let Some((key, bytes)) = range.try_next().await? {
+                        let anchor = id(&key);
+                        block.append(&mut decode(&bytes)?);
+                        old.insert(key, bytes);
                         if !matches!(changes.get(&anchor), Some(None)) {
                             stop = anchor;
                             break;
@@ -214,7 +237,10 @@ mod tests {
     use dialog_capability::{Subject, did};
     use dialog_storage::provider::Volatile;
 
-    #[test]
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    #[dialog_common::test]
     fn varints_and_malformed_blocks() {
         for n in [0, 127, 128, 16383, 16384, u32::MAX.into(), u64::MAX] {
             let mut bytes = Vec::new();
@@ -254,7 +280,7 @@ mod tests {
         )
     }
 
-    #[tokio::test]
+    #[dialog_common::test]
     async fn concurrent_edits_inside_one_block_and_anchor_deletion() -> Result<()> {
         let term = terms("common").next().unwrap();
         let anchors: Vec<_> = (1..10000)
@@ -315,7 +341,7 @@ mod tests {
         Ok(())
     }
 
-    #[test]
+    #[dialog_common::test]
     fn posting_footprint() {
         let term = terms("common").next().unwrap();
         for scattered in [false, true] {

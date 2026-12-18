@@ -1,13 +1,13 @@
 use anyhow::Result;
 use dialog_capability::{Subject, did};
-use dialog_effects::archive::prelude::{ArchiveScope, CatalogScope};
 use dialog_retrieval::{Id, Index, Passage, Probe, Profile};
 use dialog_storage::provider::Volatile;
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::SliceRandom};
 use std::collections::BTreeMap;
 
-fn catalog() -> CatalogScope {
-    ArchiveScope::new(Subject::from(did!("key:zRetrieval"))).index()
+fn catalog() -> dialog_effects::archive::prelude::CatalogScope {
+    dialog_effects::archive::prelude::ArchiveScope::new(Subject::from(did!("key:zRetrieval")))
+        .index()
 }
 fn profile() -> Profile {
     Profile {
@@ -39,7 +39,10 @@ fn corpus(seed: u64, n: Id) -> Batch {
         .collect()
 }
 
-#[tokio::test]
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+#[dialog_common::test]
 async fn independent_peers_converge_after_reordered_batches_edits_and_deletes() -> Result<()> {
     for seed in 0..16 {
         let a = Volatile::new();
@@ -85,7 +88,7 @@ async fn independent_peers_converge_after_reordered_batches_edits_and_deletes() 
     Ok(())
 }
 
-#[tokio::test]
+#[dialog_common::test]
 async fn disjoint_branches_commute_and_replay_is_idempotent() -> Result<()> {
     let env = Volatile::new();
     let base = Index::new(catalog())
@@ -107,7 +110,7 @@ async fn disjoint_branches_commute_and_replay_is_idempotent() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[dialog_common::test]
 async fn phrase_positions_retractions_and_profile_guards() -> Result<()> {
     let env = Volatile::new();
     let docs = Batch::from([
@@ -137,7 +140,7 @@ async fn phrase_positions_retractions_and_profile_guards() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[dialog_common::test]
 async fn beam_recall_against_independent_exact_scan() -> Result<()> {
     let env = Volatile::new();
     let index = Index::new(catalog())
@@ -178,12 +181,12 @@ async fn beam_recall_against_independent_exact_scan() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[dialog_common::test]
 async fn each_incremental_root_matches_a_fresh_build() -> Result<()> {
     let local = Volatile::new();
     let remote = Volatile::new();
     let mut incremental = Index::new(catalog());
-    let other = ArchiveScope::new(Subject::from(did!("key:zRemote"))).index();
+    let other = Subject::from(did!("key:zRemote"));
     let mut state = Batch::new();
     let mut rng = StdRng::seed_from_u64(736);
     let mut ids: Vec<_> = (0..48).collect();
@@ -218,7 +221,7 @@ async fn each_incremental_root_matches_a_fresh_build() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[dialog_common::test]
 async fn reranking_recovers_quantization_ties_and_handles_extremes() -> Result<()> {
     let env = Volatile::new();
     let docs = Batch::from([
@@ -240,7 +243,7 @@ async fn reranking_recovers_quantization_ties_and_handles_extremes() -> Result<(
     Ok(())
 }
 
-#[tokio::test]
+#[dialog_common::test]
 async fn lexical_only_peers_reopen_and_converge_after_editing() -> Result<()> {
     let a = Volatile::new();
     let b = Volatile::new();
@@ -280,7 +283,7 @@ async fn lexical_only_peers_reopen_and_converge_after_editing() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[dialog_common::test]
 async fn page_similarity_rewards_topic_overlap_and_skips_one_word_hits() -> Result<()> {
     let db = Volatile::new();
     let docs = BTreeMap::from([
@@ -296,5 +299,22 @@ async fn page_similarity_rewards_topic_overlap_and_skips_one_word_hits() -> Resu
     assert_eq!(hits[0].0, 1);
     assert!(index.similar(&db, "storage", 5).await?.is_empty());
     assert_eq!(index.lexical(&db, "storage", 5).await?.len(), 2);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn similarity_learns_boilerplate_from_postings() -> Result<()> {
+    let db = Volatile::new();
+    let docs = BTreeMap::from([
+        (1, passage("Accueil connexion privacy cookies", [0; 4])),
+        (2, passage("Accueil connexion bibliothèque", [0; 4])),
+        (3, passage("Accueil connexion conférences", [0; 4])),
+        (4, passage("Accueil connexion jardinage", [0; 4])),
+    ]);
+    let index = Index::new(catalog()).apply(&db, profile(), docs).await?;
+    let query = dialog_retrieval::page_keywords("Privacy", "Accueil connexion cookies");
+    let hits = index.similar(&db, &query, 4).await?;
+    assert_eq!(hits.iter().map(|h| h.0).collect::<Vec<_>>(), [1]);
+    assert_eq!(index.lexical(&db, "accueil connexion", 4).await?.len(), 4);
     Ok(())
 }

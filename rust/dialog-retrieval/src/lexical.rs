@@ -2,59 +2,16 @@ use super::*;
 use std::collections::BTreeSet;
 
 /// Bounded query for an unsaved page. Favor the title and recurring words.
-/// BM25 supplies corpus-specific rarity when the posting lists are scored.
+/// Keep candidates in salience order. The index chooses the final terms
+/// from their document frequencies without a language-specific stop list.
 pub fn page_keywords(title: &str, body: &str) -> String {
     let mut counts = BTreeMap::<String, (usize, usize)>::new();
     for (text, weight) in [(title, 6), (body, 1)] {
         for word in text.split(|c: char| !c.is_alphanumeric()) {
-            if word.chars().count() < 3 || !word.chars().any(char::is_alphabetic) {
+            if word.chars().count() < 2 || !word.chars().any(char::is_alphabetic) {
                 continue;
             }
             let word = word.to_lowercase();
-            if matches!(
-                word.as_str(),
-                "the"
-                    | "and"
-                    | "for"
-                    | "from"
-                    | "that"
-                    | "this"
-                    | "with"
-                    | "are"
-                    | "was"
-                    | "were"
-                    | "you"
-                    | "your"
-                    | "our"
-                    | "have"
-                    | "has"
-                    | "will"
-                    | "can"
-                    | "not"
-                    | "but"
-                    | "they"
-                    | "their"
-                    | "about"
-                    | "more"
-                    | "read"
-                    | "all"
-                    | "how"
-                    | "what"
-                    | "when"
-                    | "which"
-                    | "there"
-                    | "into"
-                    | "its"
-                    | "sign"
-                    | "home"
-                    | "menu"
-                    | "cookies"
-                    | "privacy"
-                    | "share"
-                    | "subscribe"
-            ) {
-                continue;
-            }
             let order = counts.len();
             counts.entry(word).or_insert((0, order)).0 += weight;
         }
@@ -63,7 +20,7 @@ pub fn page_keywords(title: &str, body: &str) -> String {
     words.sort_by_key(|(_, (count, order))| (std::cmp::Reverse(*count), *order));
     words
         .into_iter()
-        .take(24)
+        .take(64)
         .map(|(word, _)| word)
         .collect::<Vec<_>>()
         .join(" ")
@@ -129,10 +86,10 @@ pub(crate) trait Source {
     fn range(
         &self,
         bounds: std::ops::Range<Key>,
-    ) -> impl futures_util::Stream<Item = Result<Vec<u8>>>;
+    ) -> impl futures_util::Stream<Item = Result<(Key, Vec<u8>)>>;
 }
 
-struct Local<'a, E>(&'a Index, &'a E);
+pub(super) struct Local<'a, E>(pub(super) &'a Index, pub(super) &'a E);
 impl<E: Reader> Source for Local<'_, E> {
     async fn get(&self, key: Key) -> Result<Option<Vec<u8>>> {
         Ok(self.0.tree.get(&key, self.1).await?)
@@ -140,11 +97,11 @@ impl<E: Reader> Source for Local<'_, E> {
     fn range(
         &self,
         bounds: std::ops::Range<Key>,
-    ) -> impl futures_util::Stream<Item = Result<Vec<u8>>> {
-        self.0
-            .tree
-            .stream_range(bounds, self.1)
-            .map(|entry| Ok(entry?.value))
+    ) -> impl futures_util::Stream<Item = Result<(Key, Vec<u8>)>> {
+        self.0.tree.stream_range(bounds, self.1).map(|entry| {
+            let entry = entry?;
+            Ok((entry.key, entry.value))
+        })
     }
 }
 
@@ -168,17 +125,37 @@ pub(crate) async fn score(
     // positions are needed for phrase matching at the merge frontier.
     let mut cursors = Vec::new();
     let mut heads = BTreeMap::new();
-    for term in words.iter().copied().collect::<BTreeSet<_>>() {
-        let end = key(2, term, Id::MAX);
-        let Some(raw) = source.get(end).await? else {
+    let mut seen = BTreeSet::new();
+    let mut selected = Vec::new();
+    for term in words.iter().copied().filter(|term| seen.insert(*term)) {
+        let Some(raw) = source.get(key(2, term, Id::MAX)).await? else {
             continue;
         };
-        let (count, last) = blocks::tail(&raw)?;
+        let count = blocks::frequency(&raw)?;
         ensure!(count <= documents, "invalid document frequency");
+        // In similarity mode, a collection-wide term is weak evidence.
+        // Ordinary text and phrase queries retain every token.
+        if related && documents > 1 && count > documents / 2 {
+            continue;
+        }
         let idf = ((documents as f64 + 1.0) / (count as f64 + 0.5)).ln();
+        selected.push((term, idf, raw));
+    }
+    if related {
+        // Stable sort preserves title and recurrence priority for equal df.
+        selected.sort_by(|a, b| b.1.total_cmp(&a.1));
+        selected.truncate(24);
+        if selected.len() < 2 {
+            return Ok(Vec::new());
+        }
+    }
+    selected.sort_unstable_by_key(|entry| entry.0);
+    for (term, idf, raw) in selected {
+        let end = key(2, term, Id::MAX);
+        let (count, last) = blocks::tail(&raw)?;
         let interior = source
             .range(key(2, term, 0)..end)
-            .and_then(|entry| async move {
+            .and_then(|(_, entry)| async move {
                 Ok(stream::iter(
                     blocks::decode(&entry)?
                         .into_iter()

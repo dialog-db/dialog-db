@@ -2030,6 +2030,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "wasm-bindgen-test",
 ]
 
 [[package]]
