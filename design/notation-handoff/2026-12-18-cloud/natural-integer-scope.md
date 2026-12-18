@@ -69,7 +69,7 @@ Known costs and edges:
 
 Until the engine infers these meets, #1076's check refuses every number
 pair as `Error::Unsupported`, saying matching by exact value is planned for
-milestone 1.
+milestone 1.1 (#1078).
 
 This changes the plan below. Step 2 meets float with integer at integer,
 and float with natural at natural, as well as natural with integer at

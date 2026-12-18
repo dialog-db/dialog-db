@@ -169,5 +169,34 @@ Later the same day the rule was refined: floats meet whole numbers too.
 A number type is the set of numbers it holds, and reads match by exact
 value. See `natural-integer-scope.md`, "Decided". The float32-refusal
 branch `wip/m1-1074-float32` was dropped, and #1076's refusal now says
-every number pair is to meet by exact value in milestone 1.
+every number pair is to meet by exact value in milestone 1.1 (#1078, 5c44c75d).
+
+## Night of 2026-12-18: landing milestone 1
+
+The maintainer, going to sleep: "would be nice if M1 would be finally done
+over night". Read as the go-ahead to land the order below into the
+integration branches, each only on a head whose full check suite is green.
+Nothing goes to `main`. Milestone 1 is met only when the maintainer has run
+the demo (requirements, "A milestone is met"), so the night ends with the
+demo ready, not with M1 declared met.
+
+State at the start (08:50Z):
+- #1062's 76 improved perf rows re-recorded with his approval (ca2cb1c3,
+  label `gate-change-approved`); its Perf gate passes.
+- #1073's `window-constant` regression diagnosed (comment 7834671695) and
+  fixed by his agent in 7449d078 (exactness per field, none for
+  whole-number pairs). Checked here: its test and a two-field window-shaped
+  test both reach the check and answer the same. CI re-running.
+- Milestone 1.1 recorded in `design/notation-requirements.md` (7c237ce8):
+  #1071, #1077 (option typing), #1078 (number meets), #1079 (natural with
+  integer arithmetic). #1076's refusal now names milestone 1.1 (5c44c75d).
+- Found, not filed yet: `(concept (?p :c/w {:at ?a}) (?p :a/i ?a))` then
+  `(select (?p :c/w {:at ?v}) (?v >= 0))` is refused at select, "premises do
+  not bind what its head concludes under c0" (at #1073's head; check against
+  #1076's).
+
+Order: #1073 squash into `wip/m1-legacy-fixes-3`; #1062 squash into
+`feat/layered-todo-m1`; #1076 retargeted, then squashed; #1063 (keyed read)
+updated, re-measured, squashed; then the close (criterion 16 review by an
+agent that wrote none of it, green final head, #1025 body, demo checked).
 
