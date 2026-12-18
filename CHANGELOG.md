@@ -134,9 +134,14 @@ What this changes for you:
   through one entry is still one: a negation through the entry under
   `"c"` sets the newest rule aside, the same rule whichever read meets
   the cycle first, and a recursion through it reaches its fixpoint. A
-  collection one of whose entries is on a cycle is analysed whole, as
-  before, so a cycle through a negation from one entry to another of
-  such a collection still sets a rule aside.
+  collection one of whose own rules is on a cycle (the entry under `"a"`
+  concluded from itself), or read whole or at any key on one, is
+  analysed whole, as before, so a cycle through a negation from one
+  entry to another of such a collection still sets a rule aside, the
+  same from every read. A recursion of a relation's own rules, where the
+  relation is also an entry's name (`todo/tag` beside `todo/meta*
+  {"tag" …}`), runs through no rule of the collection and folds nothing,
+  whichever read meets it first.
 - A rule set aside over a cycle the analysis missed is reported
   (`RuleError::ReadsItself`, `dialog.rule/error`, the read's report) with
   the cycle named by the relations it runs through, `xyz.todo/_symbol`,

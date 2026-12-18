@@ -733,19 +733,30 @@ struct RuleEdges {
 /// the same entries: a read at a text key evaluates no head concluding
 /// another text key ([`Recall`](crate::recall::Recall)).
 ///
-/// A collection an entry of which is on a cycle is analysed whole, as one
-/// node every read and every rule of it meets at, as the fixpoint
-/// evaluates every rule of a concept on a cycle together.
+/// A collection is analysed whole, as one node every read and every rule
+/// of it meets at, where a rule of its own rule set is on a cycle, or a
+/// read of it whole or of its any node is: the fixpoint evaluates every
+/// rule of a concept on a cycle together. Which collections those are
+/// depends on the rules of the collection and the cycles through them,
+/// which every analysis reaching the collection gathers alike, and not on
+/// what else the analysis reaches: an entry's node is also the node of
+/// the relation `domain/key`, and a cycle of that relation's own rules
+/// alone folds nothing.
 struct Entries<'a> {
     /// The collections analysed whole, by their node.
     whole: &'a HashSet<Entity>,
     /// The entries some rule concludes at a text key, and the any node
     /// where some rule concludes entries at a key it binds, by the
     /// collection's node.
-    concluded: HashMap<Entity, (BTreeSet<Entity>, bool)>,
-    /// The collection each entry and any node met is of, and each
-    /// collection's own node, by node.
-    owner: HashMap<Entity, Entity>,
+    concluded: HashMap<Entity, (BTreeSet<Entity>, Option<Entity>)>,
+    /// The collections analysed by their entries that a rule concludes or
+    /// reads, by node.
+    collections: HashSet<Entity>,
+    /// The collection each any node is of, by the any node.
+    anys: HashMap<Entity, Entity>,
+    /// The collections whose any node has no name, which are analysed
+    /// whole instead.
+    unnamed: HashSet<Entity>,
 }
 
 impl<'a> Entries<'a> {
@@ -753,7 +764,9 @@ impl<'a> Entries<'a> {
         Entries {
             whole,
             concluded: HashMap::new(),
-            owner: HashMap::new(),
+            collections: HashSet::new(),
+            anys: HashMap::new(),
+            unnamed: HashSet::new(),
         }
     }
 
@@ -779,11 +792,13 @@ impl<'a> Entries<'a> {
     }
 
     /// The node the rules concluding entries of the collection `whole` at
-    /// a key they bind conclude.
-    fn any(whole: &Entity) -> Entity {
-        format!("{whole}/_any")
-            .parse()
-            .unwrap_or_else(|_| whole.clone())
+    /// a key they bind conclude: `whole`'s own name with `/_any` after it,
+    /// which names no relation, as no stored name starts with `_`. `None`
+    /// where that is no entity: the collection is then analysed whole
+    /// ([`unnamed`](Self::unnamed)), and nothing is lost but the telling
+    /// of its entries apart.
+    fn any(whole: &Entity) -> Option<Entity> {
+        format!("{whole}/_any").parse().ok()
     }
 
     /// The node `rule`, of the rule set of the concept whose node is
@@ -797,20 +812,22 @@ impl<'a> Entries<'a> {
         if implicit || whole != *node {
             return node.clone();
         }
-        self.owner.insert(whole.clone(), whole.clone());
+        self.collections.insert(whole.clone());
         let key = rule.origin().and_then(|origin| origin.key.as_ref());
         let (entries, any) = self.concluded.entry(whole.clone()).or_default();
-        match Self::entry(rule.conclusion(), key) {
-            Some(entry) => {
-                entries.insert(entry.clone());
-                self.owner.insert(entry.clone(), whole);
-                entry
+        if let Some(entry) = Self::entry(rule.conclusion(), key) {
+            entries.insert(entry.clone());
+            return entry;
+        }
+        match Self::any(&whole) {
+            Some(named) => {
+                *any = Some(named.clone());
+                self.anys.insert(named.clone(), whole);
+                named
             }
             None => {
-                *any = true;
-                let any = Self::any(&whole);
-                self.owner.insert(any.clone(), whole);
-                any
+                self.unnamed.insert(whole.clone());
+                whole
             }
         }
     }
@@ -824,14 +841,13 @@ impl<'a> Entries<'a> {
         let Some(whole) = self.collection(target) else {
             return vec![node];
         };
-        self.owner.insert(whole.clone(), whole.clone());
+        self.collections.insert(whole.clone());
         let Some(entry) = Self::entry(target, key) else {
             return vec![node];
         };
-        self.owner.insert(entry.clone(), whole.clone());
         let mut reads = vec![entry];
-        if self.concluded.get(&whole).is_some_and(|(_, any)| *any) {
-            reads.push(Self::any(&whole));
+        if let Some((_, Some(any))) = self.concluded.get(&whole) {
+            reads.push(any.clone());
         }
         reads
     }
@@ -849,10 +865,9 @@ impl<'a> Entries<'a> {
                 bundle: whole.clone(),
                 edges: entries
                     .iter()
-                    .cloned()
-                    .chain(any.then(|| Self::any(whole)))
-                    .filter(|node| node != whole)
-                    .map(|node| (node, Polarity::Positive))
+                    .chain(any.as_ref())
+                    .filter(|node| *node != whole)
+                    .map(|node| (node.clone(), Polarity::Positive))
                     .collect(),
             })
             .collect();
@@ -860,21 +875,50 @@ impl<'a> Entries<'a> {
         wholes
     }
 
-    /// The collections an entry, the any node or the node of which is in
-    /// `recursive`.
-    fn on(&self, recursive: &HashSet<Entity>) -> HashSet<Entity> {
-        recursive
-            .iter()
-            .filter_map(|node| self.owner.get(node).cloned())
-            .collect()
+    /// The collections to analyse whole: each whose any node has no name,
+    /// each whose own node or any node is in `recursive`, and each a rule
+    /// of whose own rule set, not `set_aside`, concludes a node of
+    /// `recursive` from a node `cyclic` says is on the same cycle.
+    fn on(
+        &self,
+        recursive: &HashSet<Entity>,
+        rules: &[RuleEdges],
+        set_aside: &[Quarantine],
+        cyclic: impl Fn(&Entity, &Entity) -> bool,
+    ) -> HashSet<Entity> {
+        let mut folded = self.unnamed.clone();
+        for node in recursive {
+            if self.collections.contains(node) {
+                folded.insert(node.clone());
+            }
+            if let Some(whole) = self.anys.get(node) {
+                folded.insert(whole.clone());
+            }
+        }
+        for rule in rules {
+            if !self.collections.contains(&rule.bundle)
+                || !recursive.contains(&rule.concept)
+                || rule
+                    .rule
+                    .as_ref()
+                    .is_some_and(|id| set_aside.iter().any(|aside| aside.rule == *id))
+            {
+                continue;
+            }
+            if rule
+                .edges
+                .iter()
+                .any(|(target, _)| cyclic(&rule.concept, target))
+            {
+                folded.insert(rule.bundle.clone());
+            }
+        }
+        folded
     }
 
     /// The node a cycle is reported by: the collection for its any node.
     fn shown(&self, node: &Entity) -> Entity {
-        match self.owner.get(node) {
-            Some(whole) if *node == Self::any(whole) => whole.clone(),
-            _ => node.clone(),
-        }
+        self.anys.get(node).unwrap_or(node).clone()
     }
 }
 
@@ -1270,7 +1314,12 @@ impl ProgramAnalysis {
 
         // A keyed collection an entry of which is on a cycle is analysed
         // whole: the fixpoint evaluates a concept's rules together.
-        let folded = entries.on(&recursive);
+        let cyclic =
+            |node: &Entity, target: &Entity| match (index_of.get(node), index_of.get(target)) {
+                (Some(&node), Some(&target)) => component[node] == component[target],
+                _ => false,
+            };
+        let folded = entries.on(&recursive, &rules, &quarantined, cyclic);
         if !folded.is_empty() {
             return Err(folded);
         }
@@ -1651,7 +1700,7 @@ mod tests {
     use super::*;
     use crate::attribute::{AttributeDescriptor, Cardinality, Type};
     use crate::concept::query::ConceptQuery;
-    use crate::rule::DeductiveRuleDescriptor;
+    use crate::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
     use crate::session::RuleRegistry;
     use crate::types::Any;
     use crate::{ConceptFieldDescriptor, Parameters, Term};
@@ -1717,20 +1766,183 @@ mod tests {
         DeductiveRule::new(conclusion.clone(), premises).expect("rule compiles")
     }
 
-    /// The node rules concluding entries of a keyed collection at a key
-    /// they bind conclude is a node of its own, apart from the node of
-    /// the whole collection and from every entry's: a read of one entry
-    /// reaches it without reaching the other entries.
+    fn var(name: &str) -> serde_json::Value {
+        serde_json::json!({ "?": { "name": name } })
+    }
+
+    fn text(value: &str) -> serde_json::Value {
+        serde_json::json!({ "text:": value })
+    }
+
+    /// A read of `relation` of `of` as `is`.
+    fn fact(relation: &str, of: &str, is: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "assert": { "the": { "symbol:": relation }, "cardinality": "many" },
+            "where": { "of": var(of), "is": is }
+        })
+    }
+
+    /// A read of the entry of the dictionary `app.list` of `?list` under
+    /// `key`, as `?item`.
+    fn entry(key: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "assert": { "the": { "domain": "app.list", "keyed": "dictionary" }, "cardinality": "many" },
+            "where": { "of": var("list"), "is": var("item"), "key": key }
+        })
+    }
+
+    /// A rule concluding the entry of `?list` under `key` as `?item`
+    /// from `when`.
+    fn concluding(key: serde_json::Value, when: Vec<serde_json::Value>) -> DeductiveRule {
+        let rule = serde_json::json!({
+            "deduce": [{
+                "attribute": { "the": { "domain": "app.list", "keyed": "dictionary" }, "cardinality": "many" },
+                "of": var("list"),
+                "key": key,
+                "is": var("item")
+            }],
+            "when": when
+        });
+        serde_json::from_value::<DeduceDescriptor>(rule)
+            .expect("a rule")
+            .compile()
+            .expect("the rule compiles")
+    }
+
+    /// A rule concluding `relation` of `?list` as `?item` from `when`.
+    fn deriving(relation: &str, when: Vec<serde_json::Value>) -> DeductiveRule {
+        let rule = serde_json::json!({
+            "deduce": [{
+                "attribute": { "the": relation, "cardinality": "many" },
+                "of": var("list"),
+                "is": var("item")
+            }],
+            "when": when
+        });
+        serde_json::from_value::<DeduceDescriptor>(rule)
+            .expect("a rule")
+            .compile()
+            .expect("the rule compiles")
+    }
+
+    fn on(name: &str) -> Entity {
+        format!("on:{name}").parse().expect("an entity")
+    }
+
+    /// The nodes the analysis draws an edge to from `node`.
+    fn targets(analysis: &ProgramAnalysis, node: &str) -> BTreeSet<Entity> {
+        analysis
+            .edges
+            .get(&on(node))
+            .into_iter()
+            .flatten()
+            .map(|(target, _)| target.clone())
+            .collect()
+    }
+
+    /// A rule set concluding the entries under `"b"` and `"c"` and entries
+    /// at a key it binds, and reading the collection at `"b"` and at a key
+    /// it binds.
+    fn entries_registry() -> RuleRegistry {
+        let mut registry = RuleRegistry::new();
+        let on_list = fact("app/on", "item", var("list"));
+        let rules = [
+            concluding(text("b"), vec![on_list.clone()]),
+            concluding(text("c"), vec![on_list.clone()]),
+            concluding(
+                var("title"),
+                vec![on_list, fact("app/title", "item", var("title"))],
+            ),
+            deriving("app/at-b", vec![entry(text("b"))]),
+            deriving("app/at-any", vec![entry(var("k"))]),
+        ];
+        for rule in rules {
+            registry.register(rule).expect("registered");
+        }
+        registry
+    }
+
+    /// A read of a keyed collection at a key it binds reads the collection
+    /// whole, which reads every entry some rule concludes at a text key and
+    /// the any node the rules concluding at a key they bind conclude; a
+    /// read at a text key reads that entry and the any node alone.
     #[dialog_common::test]
-    fn it_names_the_entries_a_variable_key_concludes_apart() {
-        let whole: Entity = "on:xyz.list.item/_symbol".parse().unwrap();
-        let any = Entries::any(&whole);
+    fn it_reads_every_entry_through_a_read_at_a_key_it_binds() {
+        let analysis = entries_registry().analysis().expect("analysed");
+        let whole = on("app.list/_symbol");
+        let any = Entries::any(&whole).expect("the any node is named");
         assert_ne!(any, whole);
-        assert_ne!(any, "on:xyz.list.item/any".parse::<Entity>().unwrap());
-        let whole_read = HashSet::new();
-        let mut entries = Entries::new(&whole_read);
-        entries.owner.insert(any.clone(), whole.clone());
-        assert_eq!(entries.shown(&any), whole, "reported as the collection");
+        assert_eq!(
+            targets(&analysis, "app.list/_symbol"),
+            BTreeSet::from([on("app.list/b"), on("app.list/c"), any.clone()]),
+            "the whole collection reads every entry concluded"
+        );
+        assert_eq!(
+            targets(&analysis, "app/at-any"),
+            BTreeSet::from([whole.clone()])
+        );
+        assert_eq!(
+            targets(&analysis, "app/at-b"),
+            BTreeSet::from([on("app.list/b"), any]),
+            "a read at \"b\" reaches no rule concluding \"c\""
+        );
+        assert!(analysis.quarantined().is_empty());
+        assert!(!analysis.is_recursive(&whole));
+    }
+
+    /// A rule of the collection concluding the entry under `"a"` from the
+    /// entry under `"a"` puts the collection on a cycle: it is analysed
+    /// whole, its entries one node, and the analysis ends.
+    #[dialog_common::test]
+    fn it_analyses_a_collection_whole_where_its_rule_recurses() {
+        let mut registry = entries_registry();
+        registry
+            .register(concluding(
+                text("a"),
+                vec![entry(text("a")), fact("app/next", "list", var("other"))],
+            ))
+            .expect("registered");
+        let analysis = registry.analysis().expect("analysed");
+        let whole = on("app.list/_symbol");
+        assert!(analysis.is_recursive(&whole));
+        assert_eq!(
+            targets(&analysis, "app/at-b"),
+            BTreeSet::from([whole.clone()]),
+            "every read of the collection reads it whole"
+        );
+        assert!(!analysis.edges.contains_key(&on("app.list/b")));
+        assert!(analysis.quarantined().is_empty());
+    }
+
+    /// A recursion of the rules of the relation `app.list/tag` alone, the
+    /// relation the entry under `"tag"` is kept as, folds nothing: the
+    /// collection is analysed by its entries whichever rules the analysis
+    /// holds besides, so every read reaching it analyses it alike.
+    #[dialog_common::test]
+    fn it_analyses_a_collection_by_entries_beside_a_recursion_of_an_entry_relation() {
+        let mut registry = entries_registry();
+        registry
+            .register(concluding(text("tag"), vec![entry(text("b"))]))
+            .expect("registered");
+        registry
+            .register(deriving(
+                "app.list/tag",
+                vec![
+                    fact("app/parent", "list", var("parent")),
+                    fact("app.list/tag", "parent", var("item")),
+                ],
+            ))
+            .expect("registered");
+        let analysis = registry.analysis().expect("analysed");
+        let whole = on("app.list/_symbol");
+        assert!(analysis.is_recursive(&on("app.list/tag")));
+        assert!(!analysis.is_recursive(&whole));
+        assert!(targets(&analysis, "app.list/_symbol").contains(&on("app.list/tag")));
+        assert_eq!(
+            targets(&analysis, "app/at-b"),
+            BTreeSet::from([on("app.list/b"), Entries::any(&whole).expect("named")])
+        );
+        assert!(analysis.quarantined().is_empty());
     }
 
     /// A well-stratified recursive closure is rejected with a

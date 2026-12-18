@@ -372,10 +372,13 @@ impl Recall {
                 // A head concluding the entry at one text key derives
                 // nothing for a read of another: its body is not
                 // evaluated for it, so a read of one entry reads no rule
-                // of another, as the program analysis has it.
+                // of another, as the program analysis has it. Keys are
+                // told apart as a fact's values are (`identity_key`),
+                // which is only computed where they differ as values.
                 if let Some(Term::Constant(key)) = &self.key
                     && let Ok(Binding::Present(asked)) = input.lookup(&key_term)
                     && asked != *key
+                    && asked.identity_key() != key.identity_key()
                 {
                     continue;
                 }

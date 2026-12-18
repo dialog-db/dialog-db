@@ -1449,6 +1449,7 @@ impl ConceptQuery {
                         [Plan::Recall(_, recall)] => {
                             if let (Some(Term::Constant(key)), Some(asked)) = (&recall.key, &asked_key)
                                 && key != asked
+                                && key.identity_key() != asked.identity_key()
                             {
                                 continue;
                             }
