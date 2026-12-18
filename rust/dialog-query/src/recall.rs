@@ -355,7 +355,10 @@ impl Recall {
     {
         let this_term = Term::<Any>::var("this");
         let value_term = Term::<Any>::var(ConceptDescriptor::VALUE);
-        let key_term = Term::<Any>::var(The::key_operand(ConceptDescriptor::VALUE));
+        let key_term = self
+            .key
+            .is_some()
+            .then(|| Term::<Any>::var(The::key_operand(ConceptDescriptor::VALUE)));
         try_stream! {
             for await input in selection {
                 let input = input?;
@@ -369,13 +372,16 @@ impl Recall {
                 } else {
                     None
                 };
-                // A head concluding the entry at one text key derives
+                // A head concluding the entry at one key derives
                 // nothing for a read of another: its body is not
                 // evaluated for it, so a read of one entry reads no rule
-                // of another, as the program analysis has it.
-                if let Some(Term::Constant(key)) = &self.key
-                    && let Ok(Binding::Present(asked)) = input.lookup(&key_term)
-                    && asked != *key
+                // of another, as the program analysis has it. Keys are
+                // compared by band identity (`same_number`), which agrees
+                // with `identity_key` on numbers and values without
+                // allocating for text keys.
+                if let (Some(Term::Constant(key)), Some(key_term)) = (&self.key, &key_term)
+                    && let Ok(Binding::Present(asked)) = input.lookup(key_term)
+                    && !asked.same_number(key)
                 {
                     continue;
                 }
@@ -404,10 +410,10 @@ impl Recall {
                         }
                         _ => continue,
                     }
-                    if let Some(key) = &self.key {
+                    if let (Some(key), Some(key_term)) = (&self.key, &key_term) {
                         match row.lookup(key) {
                             Ok(Binding::Present(value)) => {
-                                if extension.bind(&key_term, value).is_err() {
+                                if extension.bind(key_term, value).is_err() {
                                     continue;
                                 }
                             }

@@ -29,8 +29,8 @@
 //! nothing kept for a thread may hold. An evaluation entered with no
 //! descent (a query run by itself) starts one, and its outermost read is
 //! the driver; unless that read is of a concept no rule derives, which
-//! derives nothing inside it, and is read alone ([`Nested::alone`]),
-//! starting no descent: a read its rows make that some rule derives
+//! derives nothing inside it, and is polled directly without entering
+//! [`Nested`], starting no descent: a read its rows make that some rule derives
 //! starts its own. A read made without the descent of the read it is
 //! polled inside is driven by itself the same way, with [`INLINE`] reads
 //! of room of its own, so evaluation hands the descent down every path by
@@ -217,7 +217,16 @@ impl State<'_> {
         let path = || self.reads.iter().rev().filter(|read| !read.input);
         let mut above = path();
         let deriving = above.next()?.name()?;
-        let at = above.position(|read| read.name() == Some(deriving))?;
+        let at = above.position(|read| {
+            read.name().is_some_and(|(entity, key)| {
+                entity == deriving.0
+                    && match (key, deriving.1) {
+                        (Some(a), Some(b)) => a.same_number(b),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            })
+        })?;
         let mut cycle: Vec<Entity> = path()
             .skip(1)
             .take(at + 1)
@@ -273,7 +282,7 @@ fn reads_itself(cycle: Vec<Entity>) -> EvaluationError {
 /// A read hands its descent to every read its body makes. One given no
 /// descent, the default, [roots](Self::root) one: it is the outermost
 /// read of its evaluation. A read given none of a concept no rule
-/// derives roots none ([`Nested::alone`]). An evaluation that may make several reads at
+/// derives roots none. An evaluation that may make several reads at
 /// its top (a conjunction of premises, each the input of the next)
 /// roots the descent they share before it makes any.
 ///
@@ -469,9 +478,8 @@ where
 /// `rows`, a read of `concept`, polled so that reads nested in it to any
 /// depth use a bounded stack (see the [module](self)).
 pub(crate) struct Nested<'a, S> {
-    /// The descent it is polled on; none for a read made
-    /// [`alone`](Self::alone).
-    descent: Option<Shared<'a>>,
+    /// The descent it is polled on.
+    descent: Shared<'a>,
     concept: Identity,
     finished: bool,
     checked: bool,
@@ -490,26 +498,10 @@ impl<'a, S> Nested<'a, S> {
     /// further reads roots its descent first, and hands it to them.
     pub(crate) fn within(descent: Descent<'a>, concept: Identity, rows: Pin<Box<S>>) -> Self {
         Nested {
-            descent: Some(Descent::shared(descent.0)),
+            descent: Descent::shared(descent.0),
             concept,
             finished: false,
             checked: false,
-            rows: Some(rows),
-            handed: None,
-        }
-    }
-
-    /// `rows` as a read of `concept` that no rule derives, made with no
-    /// descent: a query run by itself. Nothing its rows read is derived
-    /// inside it, and a read they make that some rule derives roots a
-    /// descent of its own, so it is polled as its rows are and starts no
-    /// descent, allocating nothing for one.
-    pub(crate) fn alone(concept: Identity, rows: Pin<Box<S>>) -> Self {
-        Nested {
-            descent: None,
-            concept,
-            finished: false,
-            checked: true,
             rows: Some(rows),
             handed: None,
         }
@@ -707,8 +699,8 @@ impl<S> Drop for Nested<'_, S> {
             let kept = (state.rows.take(), state.ready.take(), state.waker.take());
             (kept, replace(&mut state.waiting, false))
         };
-        if waited && let Some(descent) = &self.descent {
-            lock(descent)
+        if waited {
+            lock(&self.descent)
                 .waiting
                 .retain(|read| !addr_eq(Arc::as_ptr(read), Arc::as_ptr(&handed)));
         }
@@ -741,10 +733,6 @@ where
         if let Some(ready) = ready {
             return Self::yielded(finished, Poll::Ready(ready));
         }
-        // A read made alone is polled as its rows are.
-        let Some(descent) = descent.as_ref() else {
-            return Self::yielded(finished, Self::poll_rows(rows, handed, cx));
-        };
         let admitted = lock(descent).admit(concept, *checked);
         *checked = true;
         let polled = match admitted {

@@ -42,7 +42,7 @@ use crate::{
 };
 use dialog_capability::Provider;
 use dialog_corpus::{Entity, LayerId, encode_value_owned, memory_layer};
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use nesting::{Descent, Identity, Input, Nested};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -54,6 +54,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::Mutex;
+use std::task::{Context, Poll};
 
 /// Extract a Match with parameter names from a Match with user
 /// variable names. Maps values from user-specified variable names
@@ -645,10 +646,14 @@ impl ConceptQuery {
     /// and the key it reads a keyed collection's entry at, where its terms
     /// hold one.
     fn identity(&self) -> Identity {
-        let key = match self.terms.get(entry_key()) {
-            Some(Term::Constant(key)) => Some(key),
-            _ => None,
-        };
+        let key = self
+            .predicate
+            .attribute_field()
+            .filter(|(_, field)| matches!(field.the(), The::Collection { .. }))
+            .and_then(|_| match self.terms.get(entry_key()) {
+                Some(Term::Constant(key)) => Some(key),
+                _ => None,
+            });
         Identity::of(self.predicate.identity_cell(), key)
     }
 
@@ -778,7 +783,6 @@ impl ConceptQuery {
         // apart by. It is held as an option for that, which is no larger
         // than the application: the stream of a read of terms alone
         // holds what it held, and nothing for the patterns.
-        let identity = app.identity();
         let mut app = Some(app);
 
         // What this read derives, the rows its rules' bodies yield, is
@@ -800,8 +804,7 @@ impl ConceptQuery {
                 descent = descent.root();
                 let input = Input::within(descent.clone(), selection);
                 match Box::pin(asked.picked(input, env, descent.clone())).await? {
-                    Picked::Answered(rows) => {
-                        let mut rows = Nested::within(descent, identity, rows).admitted();
+                    Picked::Answered(mut rows) => {
                         while let Some(mut row) = rows.next().await {
                             if apart && let Some(query) = &app {
                                 row = match pattern::take_apart(&query.terms, row) {
@@ -863,22 +866,32 @@ impl ConceptQuery {
                 && rules.recursion().is_none()
                 && rules.reducing().next().is_none()
                 && rules.exact().is_none();
-            let descent = if alone { descent } else { descent.root() };
-            let input = Input::within(
-                descent.clone(),
-                stream::iter([Ok(first)]).chain(selection),
-            );
+            let (identity, descent, input): (_, _, Pin<Box<dyn Selection + 'a>>) = if alone {
+                (
+                    None,
+                    descent,
+                    Box::pin(stream::iter([Ok(first)]).chain(selection)),
+                )
+            } else {
+                let identity = reading.identity();
+                let descent = descent.root();
+                let input = Input::within(
+                    descent.clone(),
+                    stream::iter([Ok(first)]).chain(selection),
+                );
+                (Some(identity), descent, Box::pin(input))
+            };
             let rows = Box::pin(reading.evaluate_unsorted(
                 rules,
-                Box::pin(input),
+                input,
                 env,
                 proved,
                 narrowing,
                 descent.clone(),
             ));
-            let mut unsorted = match alone {
-                true => Nested::alone(identity, rows),
-                false => Nested::within(descent, identity, rows).admitted(),
+            let mut unsorted = match identity {
+                None => Rows::Alone(rows),
+                Some(identity) => Rows::Nested(Nested::within(descent, identity, rows).admitted()),
             };
             if sort {
                 let mut rows: Vec<(Vec<u8>, Match)> = Vec::new();
@@ -1184,7 +1197,7 @@ impl ConceptQuery {
             declared,
             exact,
         } = reading;
-        let key_operand = The::key_operand(ConceptDescriptor::VALUE);
+        let key_operand = entry_key();
         let into = self.seeds(elect.is_some());
         let back = self.terms.clone();
         // A set-widened read keeps every caller to tell, once the plan
@@ -1275,7 +1288,7 @@ impl ConceptQuery {
                     Ok(Binding::Present(value)) => value,
                     _ => continue,
                 };
-                let identity = match result.lookup(&Term::<Any>::var(&key_operand)) {
+                let identity = match result.lookup(&Term::<Any>::var(key_operand)) {
                     Ok(Binding::Present(key)) => encode_value(&key)?,
                     _ => Vec::new(),
                 };
@@ -1309,7 +1322,7 @@ impl ConceptQuery {
             if let Some(election) = &elect {
                 for (_, entries) in groups {
                     for (result, caller) in election.resolve(entries)?.0 {
-                        if !agrees(&result, &caller, &back, &[ConceptDescriptor::VALUE, &key_operand])? {
+                        if !agrees(&result, &caller, &back, &[ConceptDescriptor::VALUE, key_operand])? {
                             continue;
                         }
                         let exact_fields = exact.as_deref().map_or(&[][..], |n| &n.exact_fields);
@@ -1373,7 +1386,12 @@ impl ConceptQuery {
                 None => Election::plain(Cardinality::One),
             };
             let this_term = app.terms.get("this").cloned();
-            let key_operand = The::key_operand(ConceptDescriptor::VALUE);
+            let key_operand = entry_key();
+            let key_term = app
+                .predicate
+                .attribute_field()
+                .filter(|(_, field)| matches!(field.the(), The::Collection { .. }))
+                .and_then(|_| app.terms.get(key_operand).cloned());
             // The layer the field reads, and whether a read asks if a fact
             // was deduced or its cause: a deduced candidate knows its
             // layer, and is narrowed or bound by it as a stored one is by
@@ -1409,7 +1427,7 @@ impl ConceptQuery {
                         continue;
                     }
                     for candidate in survivors.clone() {
-                        if let Some(merged) = merge_candidate(&input, &app.terms, candidate, &key_operand, reads.as_deref())? {
+                        if let Some(merged) = merge_candidate(&input, &app.terms, candidate, key_operand, reads.as_deref())? {
                             yield merged;
                         }
                     }
@@ -1427,7 +1445,7 @@ impl ConceptQuery {
                 // The key of the entry the caller asks for, if any: a
                 // head concluding the entry at another text key derives
                 // nothing for it, and its body is not evaluated.
-                let asked_key: Option<Value> = match app.terms.get(&key_operand) {
+                let asked_key: Option<Value> = match &key_term {
                     Some(Term::Constant(value)) => Some(value.clone()),
                     Some(term @ Term::Variable { name: Some(name), .. }) if input.contains(term) => {
                         input.value_of(name).cloned()
@@ -1448,7 +1466,7 @@ impl ConceptQuery {
                     match conjunction.steps.as_slice() {
                         [Plan::Recall(_, recall)] => {
                             if let (Some(Term::Constant(key)), Some(asked)) = (&recall.key, &asked_key)
-                                && key != asked
+                                && !key.same_number(asked)
                             {
                                 continue;
                             }
@@ -1523,7 +1541,7 @@ impl ConceptQuery {
                                 let Some(value) = row.value_of(ConceptDescriptor::VALUE).cloned() else {
                                     continue;
                                 };
-                                let key = row.value_of(&key_operand).cloned();
+                                let key = row.value_of(key_operand).cloned();
                                 let mut standing = row
                                     .standing_of(ConceptDescriptor::VALUE)
                                     .or_else(|| row.standing());
@@ -1578,7 +1596,7 @@ impl ConceptQuery {
                         entity: encode_value_owned(this),
                         this: this.clone(),
                         value: value.clone(),
-                        key: row.get(&key_operand).cloned(),
+                        key: row.get(key_operand).cloned(),
                         // A fold that chose one of its inputs stands
                         // as the fact it chose; one that computed a
                         // value cites none, and stands below every
@@ -1629,7 +1647,7 @@ impl ConceptQuery {
                     continue;
                 }
                 for candidate in survivors {
-                    if let Some(merged) = merge_candidate(&input, &app.terms, candidate, &key_operand, reads.as_deref())? {
+                    if let Some(merged) = merge_candidate(&input, &app.terms, candidate, key_operand, reads.as_deref())? {
                         yield merged;
                     }
                 }
@@ -2063,10 +2081,11 @@ impl ConceptQuery {
         selection: Input<'a, Pin<Box<dyn Selection + 'a>>>,
         env: &'a Env,
         descent: Descent<'a>,
-    ) -> Result<Picked<'a, impl Selection + 'a>, EvaluationError>
+    ) -> Result<Picked<'a>, EvaluationError>
     where
         Env: crate::Scope<'a>,
     {
+        let identity = self.identity();
         let Some((relation, ranking)) = self.picking() else {
             return Ok(Picked::Declined(selection));
         };
@@ -2077,15 +2096,18 @@ impl ConceptQuery {
         {
             return Ok(Picked::Declined(selection));
         }
-        Ok(Picked::Answered(Box::pin(relation.relation(
+        let rows = Box::pin(relation.relation(
             rules,
             Vec::new(),
             Some(ranking),
             selection,
             env,
             None,
-            descent,
-        ))))
+            descent.clone(),
+        ));
+        Ok(Picked::Answered(Box::pin(
+            Nested::within(descent, identity, rows).admitted(),
+        )))
     }
 
     /// When this query reads a concept of one required field that
@@ -2268,10 +2290,31 @@ fn merge_candidate(
     Ok(Some(merged))
 }
 
+/// Rows of a concept read: polled directly when the read is alone (no
+/// descent and no rules), or through [`Nested`] on its descent otherwise.
+enum Rows<'a, S> {
+    Alone(Pin<Box<S>>),
+    Nested(Nested<'a, S>),
+}
+
+impl<'a, S> Stream for Rows<'a, S>
+where
+    S: Selection + 'a,
+{
+    type Item = Result<Match, EvaluationError>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        match self.get_mut() {
+            Rows::Alone(rows) => rows.as_mut().poll_next(cx),
+            Rows::Nested(nested) => Pin::new(nested).poll_next(cx),
+        }
+    }
+}
 /// What became of a read of a concept of one field that picks.
-enum Picked<'a, R> {
-    /// The relation's candidates answer it: the rows.
-    Answered(Pin<Box<R>>),
+enum Picked<'a> {
+    /// The relation's candidates answer it: the rows, nested on the
+    /// read's descent.
+    Answered(Pin<Box<dyn Selection + 'a>>),
     /// The concept's own rules answer it: the input, as it came.
     Declined(Input<'a, Pin<Box<dyn Selection + 'a>>>),
 }

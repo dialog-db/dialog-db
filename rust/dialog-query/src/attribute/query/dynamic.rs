@@ -376,7 +376,9 @@ impl DynamicAttributeQuery {
         Box::pin(try_stream! {
             let rows = if Provider::<DerivesRelation>::execute(env, reach).await? {
                 let read = if name_blanks { self.with_blanks_named() } else { self };
-                read.derived(env, selection, descent).await?
+                // Boxed so the derived path's two-step lookup state does
+                // not bloat the stream allocated for every non-derived scan.
+                Box::pin(read.derived(env, selection, descent)).await?
             } else {
                 self.scan(env, selection)
             };

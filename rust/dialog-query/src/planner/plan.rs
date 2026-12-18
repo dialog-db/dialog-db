@@ -255,13 +255,15 @@ impl Plan {
         }
     }
 
-    /// Whether this step reads facts, and so may read a concept some
-    /// rule derives: a formula, a constraint and a resolver read none.
+    /// Whether this step reads facts that may reach a rule: a formula, a
+    /// constraint, a resolver, and a written-only scan read none.
     pub(crate) fn reads(&self) -> bool {
-        !matches!(
-            self,
-            Plan::Formula(..) | Plan::Constraint(..) | Plan::Resolver(..)
-        )
+        match self {
+            Plan::Formula(..) | Plan::Constraint(..) | Plan::Resolver(..) => false,
+            Plan::Scan(_, query) => !query.written_only(),
+            Plan::OptionalScan(_, query) => !query.query().written_only(),
+            _ => true,
+        }
     }
 }
 

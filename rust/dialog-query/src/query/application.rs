@@ -4,7 +4,7 @@ use async_stream::try_stream;
 use dialog_common::ConditionalSend;
 use dialog_corpus::Entity;
 
-use dialog_capability::Provider;
+use dialog_capability::{Provider, Resume};
 use futures_util::StreamExt;
 
 use crate::concept::descriptor::ConceptDescriptor;
@@ -223,6 +223,23 @@ pub trait Application: Clone + ConditionalSend + 'static {
     }
 }
 
+/// Cold path for [`realized`]: notify the environment of a missed cycle
+/// through a boxed future so `SetAside`'s future state does not enlarge
+/// every query's stream.
+#[cold]
+fn set_aside<'a, Env>(
+    env: &'a Env,
+    cycle: Vec<Entity>,
+    under: u64,
+) -> Resume<'a, Result<bool, EvaluationError>>
+where
+    Env: crate::Scope<'a>,
+{
+    Resume::later(
+        async move { Provider::<SetAside>::execute(env, MissedCycle { cycle, under }).await },
+    )
+}
+
 /// The rows `run` gives of `query`, each realized by it.
 ///
 /// A read that went round a cycle of rules the environment's analysis
@@ -258,13 +275,14 @@ where
             // rules the whole run is without.
             let under = Provider::<AsideEpoch>::execute(env, ()).await;
             let mut results = run(query.clone(), env);
-            // The error a read that went round a cycle ended with, held
-            // only once the rows have ended: nothing is kept for it
-            // while they run.
-            let met = loop {
+            // The error a read that went round a cycle ended with, boxed
+            // so the common path pays only a pointer in the stream state.
+            let met: Option<Box<EvaluationError>> = loop {
                 match results.next().await {
                     None => break None,
-                    Some(Err(error @ EvaluationError::ReadsItself { .. })) => break Some(error),
+                    Some(Err(error @ EvaluationError::ReadsItself { .. })) => {
+                        break Some(Box::new(error));
+                    }
                     Some(each) => {
                         yielded = true;
                         yield query.realize(each?)?;
@@ -274,14 +292,13 @@ where
             let Some(error) = met else {
                 break;
             };
-            let cycle = match &error {
+            let cycle = match error.as_ref() {
                 EvaluationError::ReadsItself { cycle, .. } => cycle.clone(),
                 _ => Vec::new(),
             };
-            let again =
-                Provider::<SetAside>::execute(env, MissedCycle { cycle, under }).await?;
+            let again = set_aside(env, cycle, under).await?;
             if yielded || !again {
-                Err::<(), _>(error)?;
+                Err::<(), _>(*error)?;
             }
         }
     }
