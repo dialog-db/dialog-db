@@ -230,3 +230,24 @@ Progress (11:40Z):
   `query.rs`. Touch `dialog-query` sources before trusting a build there.
 - The select refusal noted at 08:50Z answers correctly on #1076's head
   (7141d328). Nothing to file.
+
+13:45Z:
+- #1073 MERGED into `wip/m1-legacy-fixes-3` as f9acff09, after a READY
+  review and green CI at bc19b046. Draft PRs can't be merged through REST:
+  `gh api -X POST repos/dialog-db/dialog-db/pulls/N/ccr/ready_for_review`
+  marks one ready first. #1076 and #1063 are drafts too.
+- #1062: head is now f9acff09; CI running. It squashes into
+  `feat/layered-todo-m1` when green.
+- #1076: 64173ed8 merges legacy f9acff09 in. Conflicts in h2_review.rs and
+  number_tests.rs took legacy's files plus #1076's own change to
+  `it_answers_what_was_wrong_before_h2`; CHANGELOG keeps both entries,
+  with legacy's corrected #1073 text. h2_review 5, joined_reads 8 and
+  legacy4_review_probes 11 pass. Independent review of c8703409..64173ed8
+  running; CI running.
+- #1063 (`wip/m1-safe-nesting`) at 4e5b2c6b: the nesting tests now build
+  for wasm (LocalBoxStream there, thread-local held read; CI had failed
+  test:web:debug at cefd7f02). Perf gate fails on cost: keyed read over
+  legacy is +1.2 to +2.0% instructions on rule-point/ranked/recursive/
+  scan/session and subscribe-recursive (table: PR comment 7840740636).
+  This is the maintainer's decision; #1063 doesn't land tonight unless the
+  cost is cut below 1%.
