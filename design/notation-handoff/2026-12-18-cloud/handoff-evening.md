@@ -108,3 +108,5 @@ Branch `wip/m1-safe-nesting`. Worktree on the old container: /home/user/m1-keyed
 The four native and web test jobs were still running. Re-record only from CI's `perf-current` at #1063's final head, once M-A is in.
 
 **20:15Z. Approved by the maintainer:** read-keyed-range's cost (+1.2% instructions, +1.2% realloc calls at b773b041). Re-record it along with number-point from CI's `perf-current` at #1063's final head. If M-A pushes either row, or any other row, beyond what these numbers show, ask again before recording.
+
+**CI on b773b041 finished (20:25Z): `Tests (test:web:debug)` failed.** Two tests in `missed_cycle_race_tests::volatile` time out on wasm at 180 s: `it_holds_a_commit_and_a_read_in_turn` (it already failed at 70dede86, unnoticed) and `it_holds_a_first_read_while_another_ends` (new). Fail-fast cancelled the native and web:release jobs, so no run of #1063 has completed them. This is now a required task in `prompt-ma.md` (Task 1b).

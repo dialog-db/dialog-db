@@ -34,6 +34,28 @@ Also read the review comments on https://github.com/dialog-db/dialog-db/pull/106
 - All existing tests keep passing, including M1/M2 (`rust/dialog-notation/tests/keyed_entries.rs`) and every genuine cycle being caught, whichever end the read starts from.
 - Update the `## Unreleased` entry for keyed read in CHANGELOG.md if what users see changes.
 
+## Task 1b: the wasm test timeouts (required; #1063 cannot go green without it)
+
+**What fails.** CI's `Tests (test:web:debug)` fails on #1063. Two tests time out at the 180 s wasm limit:
+- `dialog-repository` `repository::branch::missed_cycle_race_tests::volatile::it_holds_a_commit_and_a_read_in_turn`. It already failed at 70dede86.
+- `...::volatile::it_holds_a_first_read_while_another_ends`. This one is new at b773b041.
+
+Fail-fast then cancels the other test jobs, so **no CI run of #1063 has completed its native or web:release tests**. Both tests come from #1063's own commit 042b7cb2b, in `rust/dialog-repository/src/repository/branch/missed_cycle_race_tests.rs`.
+
+**What we do not know yet.**
+- It may be slowness: each case rebuilds a branch and runs reads at up to 48 hold points, with up to 60 links, and every effect waits a poll. That is heavy in a wasm debug build, and the M1/M2 fix made reads slower.
+- Or it may be a real hang: a held read or commit that never gets polled again on the single-threaded wasm executor.
+
+**How to find out:**
+- Time both tests natively (`cargo test -p dialog-repository --features helpers,integration-tests --lib -- missed_cycle_race_tests --nocapture`).
+- Run them on wasm: `test:web:debug -E 'test(missed_cycle_race)'` in the dev shell. Set `WASM_BINDGEN_TEST_TIMEOUT` high to see whether they ever end.
+
+**What to do:**
+- **If it is a hang,** it is a bug in the code under test. Fix the code, not the test.
+- **If it is only slowness,** first try to speed up the reads. If the cases still take too long, cut the work the cases do: fewer hold points, or fewer links, on every platform or on wasm alone. Either way, the cases must still hold the read or commit at the points that matter.
+  - A wasm-only reduction needs a doc comment saying what wasm does instead, and naming the test that covers the rest (`.claude/rules/authority-tests.md`).
+  - Do not raise the CI timeout, and do not drop the tests on wasm.
+
 ## Task 2: check whether the perf overhead is easy to win back (best effort)
 
 The maintainer approved these costs, but would rather not pay them if they come back cheaply.
@@ -70,6 +92,7 @@ The maintainer approved these costs, but would rather not pay them if they come 
 - `cargo test -p dialog-query --lib`.
 - `cargo test -p dialog-notation` (the full suite).
 - `cargo test -p dialog-repository --features helpers,integration-tests --lib -- missed_cycle rules induce succession keyed supplied quarantin`.
+- The two race tests on wasm: `test:web:debug -E 'test(missed_cycle_race)'`.
 - Run both probe files against your head. Copy them into `rust/dialog-notation/tests/` temporarily, or fold them into real tests.
 
 The build machine may be small. If builds are OOM-killed, run one cargo build at a time, with `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0` and `-j2`.
