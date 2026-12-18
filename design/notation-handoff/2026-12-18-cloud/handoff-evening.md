@@ -99,3 +99,5 @@ Branch `wip/m1-safe-nesting`. Worktree on the old container: /home/user/m1-keyed
 - **GitHub:** REST via `gh api` only; GraphQL is blocked. Draft PRs merge only after the `ccr/ready_for_review` route. Squash with `-f sha=<head>` and a short `commit_title`/`commit_message`.
 - **Merging:** never before the final head's full check suite is green and an independent review reads READY.
 - **Repository rules** are in `.claude/rules/`: no `unsafe`; no mod.rs; no `// ===`; never "prolly tree"; `matches!` on error variants; CHANGELOG entries; short squash messages; perf baselines and the label only with the maintainer's explicit approval.
+
+**20:05Z.** The worker was stopped at the maintainer's request; another agent finishes M-A. Its final state is on `wip/m1-safe-nesting-ma-snapshot` (3d5c204a, the same tree as 52d5a4fc). It is unreviewed and untested. When M-A is done, tell the maintainer, who will pass it back for the independent re-review and the landing of #1063.
