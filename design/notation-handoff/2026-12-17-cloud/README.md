@@ -1,5 +1,7 @@
 # Milestone 1 handoff, 2026-12-17 (cloud supervisor)
 
+**Superseded by `../2026-12-18-cloud/README.md`.**
+
 For whoever supervises milestone 1 next, starting with no memory. It replaces the "Heads", "Slice by
 slice" and "Next steps" of `../2026-12-16-cloud/README.md`. The job, how the maintainer wants the run done
 (still word for word), and the commands are in `../2026-12-14-cloud/README.md`. The criteria are in
