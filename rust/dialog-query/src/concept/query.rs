@@ -1695,7 +1695,20 @@ impl ConceptQuery {
     /// different kind. Returns `None` in the common case so evaluation pays
     /// only a pointer check.
     pub(crate) fn narrowing(&self) -> Option<Arc<ConceptNarrowing>> {
-        let is_attribute = self.predicate.attribute_field().is_some();
+        // Only a variable the surrounding rule typed narrows a field or
+        // asks for an exact one: with none, nothing below is looked up.
+        if !self.terms.iter().any(|(_, term)| {
+            matches!(
+                term,
+                Term::Variable {
+                    name: Some(_),
+                    descriptor: Any(Some(_)),
+                }
+            )
+        }) {
+            return None;
+        }
+        let is_attribute = || self.predicate.attribute_field().is_some();
         let mut fields = Vec::new();
         let mut exact_fields = Vec::new();
         for (name, field) in self.predicate.with().iter() {
@@ -1717,7 +1730,7 @@ impl ConceptQuery {
                 }
                 let stripped = kind.without_interval();
                 if can_round_declared(declared, &stripped) {
-                    let canonical = if is_attribute {
+                    let canonical = if is_attribute() {
                         ConceptDescriptor::VALUE.to_string()
                     } else {
                         name.to_string()
@@ -1736,7 +1749,7 @@ impl ConceptQuery {
             ) {
                 continue;
             }
-            let canonical = if is_attribute {
+            let canonical = if is_attribute() {
                 ConceptDescriptor::VALUE.to_string()
             } else {
                 name.to_string()
