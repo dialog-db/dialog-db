@@ -28,7 +28,7 @@
   "allocations": {
     "alloc.bytes": 6657091,
     "alloc.calls": 10865,
-    "free.calls": 10307,
+    "free.calls": 10203,
     "realloc.calls": 661,
     "realloc.from.bytes": 206320
   }
