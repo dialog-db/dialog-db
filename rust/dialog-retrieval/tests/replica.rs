@@ -100,3 +100,140 @@ async fn cold_replica_can_answer_from_only_the_blocks_it_touched() -> Result<()>
     assert_eq!(updated.search("other", 1, false).await?[0].0, 502);
     Ok(())
 }
+
+#[dialog_common::test]
+async fn sparse_edits_share_blocks_and_match_clean_projection() -> Result<()> {
+    use dialog_retrieval::replica::Edits;
+    use std::collections::BTreeMap;
+    let ns = [7; 32];
+    let store = JournaledBlocks::new();
+    let mut tree = Corpus::empty_in(test_subject());
+    let branch = Entity::new()?;
+    let issuer = did!("key:zSearchTreeTest");
+    let mut head = Revision::new(
+        (*tree.root().as_bytes()).into(),
+        branch.clone(),
+        issuer.clone(),
+    );
+    // Real paragraphs supply positional variety. Stable IDs and a repeated
+    // footer exercise long lists spanning many interior block boundaries.
+    let paragraphs: Vec<_> = [
+        include_str!("../../dialog-stack/README.md"),
+        include_str!("../../dialog-query/README.md"),
+        include_str!("../../dialog-chronicle/README.md"),
+    ]
+    .into_iter()
+    .flat_map(|doc| doc.split("\n\n"))
+    .filter(|p| !p.trim().is_empty())
+    .collect();
+    let mut docs: BTreeMap<_, _> = (0..4096u64)
+        .map(|id| {
+            let paragraph = paragraphs[id as usize % paragraphs.len()];
+            (id, format!("{paragraph}\nDialog documentation section{id}"))
+        })
+        .collect();
+    fn rebuild(docs: &BTreeMap<u64, String>) -> Result<Projection> {
+        let mut full = Projection::default();
+        for (&id, text) in docs {
+            full.add(id, text, id.to_be_bytes().to_vec())?;
+        }
+        Ok(full)
+    }
+    let initial = rebuild(&docs)?
+        .prepare(ns, &head, &tree, store.blocks())
+        .await?;
+    let mut entries = initial.into_entries();
+    let mut next = head.advance(head.tree.clone(), branch.clone(), issuer.clone());
+    SearchPublication::stamp(&mut entries, Some(&head), next.version())?;
+    let mut delta = ArchiveDelta::zero();
+    tree.record(store.blocks(), &mut delta, entries.into())
+        .await?;
+    let total = delta.nodes().len();
+    delta.flush_into(store.blocks());
+    next.tree = (*tree.root().as_bytes()).into();
+    head = next;
+
+    let cold = Corpus::at(test_subject(), tree.root().clone());
+    let mut wrong = Edits::default();
+    wrong.change(42, Some("stale"), None)?;
+    assert!(
+        wrong
+            .prepare(ns, &head, &cold, &store, |_| async { Ok(false) })
+            .await
+            .is_err()
+    );
+    let mut edits = Edits::default();
+    let changed = docs[&42].replace("section42", "lighthouse");
+    edits.change(
+        42,
+        Some(&docs[&42]),
+        Some((&changed, 42u64.to_be_bytes().to_vec())),
+    )?;
+    store.clear_journal();
+    let mut patch = edits
+        .prepare(ns, &head, &cold, &store, |_| async { Ok(false) })
+        .await?
+        .unwrap()
+        .into_entries();
+    let reads = store.get_reads().into_iter().collect::<HashSet<_>>().len();
+    // Seal, locator, old term and new term (plus an optional anchor).
+    assert!(patch.len() <= 6);
+    assert!(reads < total / 2, "{reads} reads of {total}");
+    let mut next = head.advance(head.tree.clone(), branch.clone(), issuer.clone());
+    SearchPublication::stamp(&mut patch, Some(&head), next.version())?;
+    let mut delta = ArchiveDelta::zero();
+    tree.record(store.blocks(), &mut delta, patch.into())
+        .await?;
+    eprintln!(
+        "4096 fields, one word replaced: {reads} distinct nodes read for preparation, {} nodes emitted, {total} initial nodes",
+        delta.nodes().len()
+    );
+    assert!(delta.nodes().len() < total / 2);
+    delta.flush_into(store.blocks());
+    next.tree = (*tree.root().as_bytes()).into();
+    docs.insert(42, changed);
+    let snapshot = tree.clone();
+    let previous = Replica::open(ns, &next, &snapshot, &store).await?.unwrap();
+    assert_eq!(previous.search("lighthouse", 1, false).await?[0].0, 42);
+    assert!(previous.search("section42", 1, false).await?.is_empty());
+
+    // Change a list spanning many anchors. Delete several old fields and
+    // insert a new one at the final possible ID.
+    head = next;
+    let mut edits = Edits::default();
+    for id in [0, 42, 80, 300, 2047, 4095] {
+        edits.change(id, Some(&docs[&id]), None)?;
+    }
+    let text = "Dialog documentation for lighthouse navigation";
+    edits.change(
+        u64::MAX,
+        None,
+        Some((text, u64::MAX.to_be_bytes().to_vec())),
+    )?;
+    let mut patch = edits
+        .prepare(ns, &head, &tree, &store, |_| async { Ok(false) })
+        .await?
+        .unwrap()
+        .into_entries();
+    let mut next = head.advance(head.tree.clone(), branch, issuer);
+    SearchPublication::stamp(&mut patch, Some(&head), next.version())?;
+    let mut delta = ArchiveDelta::zero();
+    tree.record(store.blocks(), &mut delta, patch.into())
+        .await?;
+    delta.flush_into(store.blocks());
+    next.tree = (*tree.root().as_bytes()).into();
+    for id in [0, 42, 80, 300, 2047, 4095] {
+        docs.remove(&id);
+    }
+    docs.insert(u64::MAX, text.into());
+    // A clean rebuild diffs every active byte. Only its revision seal may differ.
+    let clean = rebuild(&docs)?
+        .prepare(ns, &next, &tree, &store)
+        .await?
+        .into_entries();
+    assert_eq!(clean.len(), 1);
+    let index = Replica::open(ns, &next, &tree, &store).await?.unwrap();
+    assert_eq!(index.search("lighthouse", 1, false).await?[0].0, u64::MAX);
+    assert_eq!(previous.search("lighthouse", 1, false).await?[0].0, 42);
+    Ok(())
+}

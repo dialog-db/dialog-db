@@ -38,7 +38,11 @@ Unused components are zero. Format 2 stores the following rows.
   Pin the Rust Unicode tables for peers building across toolchain versions.
   The tail block supplies document frequency. BM25 uses k1 = 1.2 and b = 0.75.
   Matching the complete token sequence doubles the score. Edits recompute
-  postings only for changed passages. This borrows positional retrieval from
+  postings only for changed passages. Similarity considers up to 64 candidates
+  from titles and recurring words. It reads frequencies from posting tails,
+  discards terms in a majority of fields when there are multiple fields,
+  and opens up to 24 of the rarest lists. It requires two distinct matches.
+  Text search keeps common terms for phrases. This borrows positional retrieval from
   [FTS5](https://sqlite.org/fts5.html) and uses Dialog for ordered storage.
 - **Vector.** Inspired by [Dolt's proximity map](https://www.dolthub.com/blog/2025-06-23-vector-index-deep-dive/),
   every three leading zero bits of the ID hash promote a point one level.
@@ -90,8 +94,30 @@ an application locator. Use a namespace digest that identifies the field
 selection, tokenizer and locator format. Call `prepare` with that revision
 and its corpus, then `Branch::publish_search` on the result. Publication
 is a separate conditional commit. If the source tree has moved, retry from
-the new source. A writer currently tokenizes all source fields and compares
-against the existing region, writing only changed rows and the new seal.
+the new source. This initial build and the recovery path read every field.
+
+For subsequent saves use `replica::Edits::change` with each changed field’s
+stable ID, previous text and optional replacement text and locator. As with
+[FTS5 external content](https://sqlite.org/fts5.html#external_content_tables),
+removal needs the old terms. Shared format 3 adds a 32-byte BLAKE3 fingerprint
+before each locator to reject incorrect previous text. Format 2 remains
+readable and requires one full projection before incremental publication.
+
+`Edits::prepare` takes a verifier for the history since the seal. The caller
+must cover every intervening source edit and reject divergent histories.
+On failure rebuild from resolved facts. The local and shared indexes use the
+same block editor. Terms whose positions and field length did not change
+need no reads. For other terms, seek to the affected block, consume adjacent
+blocks only through the next surviving anchor, then repack and diff the rows.
+A change in field length affects every term in that field because each
+posting carries the length for BM25.
+
+The sparse edit test cycles through paragraphs from three crate READMEs to
+make 4,096 fields with distinct section identifiers. Replacing one identifier
+read 4 of 48 nodes to prepare the publication and emitted 4 nodes in a native
+run. These are tree node counts, excluding network and source reads. After
+further deletions and insertion, a clean build must agree on all live rows.
+Revision seals, history and deletion markers can differ between peers.
 
 The projection lives in the same signed corpus tree as EAV, AEV and VAE.
 Tag 7 is followed by the namespace, then a locator or posting key. The bare

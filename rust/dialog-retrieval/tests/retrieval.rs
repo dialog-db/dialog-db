@@ -300,3 +300,20 @@ async fn page_similarity_rewards_topic_overlap_and_skips_one_word_hits() -> Resu
     assert_eq!(index.lexical(&db, "storage", 5).await?.len(), 2);
     Ok(())
 }
+
+#[dialog_common::test]
+async fn similarity_learns_boilerplate_from_postings() -> Result<()> {
+    let db = Volatile::new();
+    let docs = BTreeMap::from([
+        (1, passage("Accueil connexion privacy cookies", [0; 4])),
+        (2, passage("Accueil connexion bibliothèque", [0; 4])),
+        (3, passage("Accueil connexion conférences", [0; 4])),
+        (4, passage("Accueil connexion jardinage", [0; 4])),
+    ]);
+    let index = Index::new(subject()).apply(&db, profile(), docs).await?;
+    let query = dialog_retrieval::page_keywords("Privacy", "Accueil connexion cookies");
+    let hits = index.similar(&db, &query, 4).await?;
+    assert_eq!(hits.iter().map(|h| h.0).collect::<Vec<_>>(), [1]);
+    assert_eq!(index.lexical(&db, "accueil connexion", 4).await?.len(), 4);
+    Ok(())
+}

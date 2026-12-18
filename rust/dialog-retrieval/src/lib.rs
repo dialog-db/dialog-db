@@ -137,9 +137,18 @@ impl Index {
             if prior.as_ref() == change.as_ref() {
                 continue;
             }
+            let (removed, added) = terms.replace(
+                id,
+                prior.as_ref().map(|p| p.text.as_str()),
+                change.as_ref().map(|p| p.text.as_str()),
+            )?;
+            header.tokens = header
+                .tokens
+                .checked_sub(removed)
+                .and_then(|n| n.checked_add(added))
+                .context("invalid token count")?;
             if let Some(p) = &prior {
                 old.insert(doc(id), serde_json::to_vec(p)?);
-                header.tokens -= terms.record(id, &p.text, false)?;
                 header.count -= 1;
             }
             if let Some(p) = change {
@@ -148,14 +157,15 @@ impl Index {
                     "vector dimension mismatch"
                 );
                 rows.insert(doc(id), serde_json::to_vec(p)?);
-                header.tokens += terms.record(id, &p.text, true)?;
                 header.count += 1;
             }
             if prior.as_ref().map(|p| &p.vector) != change.as_ref().map(|p| &p.vector) {
                 vectors.push((id, prior.map(|p| p.vector)));
             }
         }
-        terms.apply(self, env, &mut old, &mut rows).await?;
+        terms
+            .apply(&lexical::Local(self, env), &mut old, &mut rows)
+            .await?;
         if header.profile.dimensions > 0 && !vectors.is_empty() {
             if header.proximity.is_none() || vectors.iter().any(|(id, _)| proximity::level(*id) > 0)
             {
