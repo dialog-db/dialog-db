@@ -2016,28 +2016,17 @@ fn disjoint_refused(
         ),
     };
     if super::claim::number(word) && super::claim::number(was) {
-        fn base(word: &str) -> &str {
-            crate::primitive::sized(word).0
-        }
-        // A natural and an integer are compared by their exact value later
-        // in milestone 1; a float, an approximation, is never compared
-        // with a whole number but through a conversion its author writes
-        // (the maintainer, 2026-12-18).
-        let why = match (base(word), base(was)) {
-            ("float", _) | (_, "float") => {
-                "a float is not compared with a natural or an integer: it is an \
-                 approximation, so its author says how its fraction is rounded, by \
-                 converting it into an integer with math/floor, math/round or \
-                 math/truncate (a whole number into a float has no formula yet, #1064)"
-            }
-            _ => {
-                "a natural and an integer are not compared with one another yet: comparing \
-                 them by their exact value is planned for milestone 1"
-            }
-        };
+        // A number type is the set of numbers it holds, and a value read as
+        // two holds what both do, matched by its exact value as a read of
+        // `any` is: a natural and an integer meet at the naturals, a float
+        // and a whole number at the whole floats. Dialog-DB does not infer
+        // that meet yet (the maintainer, 2026-12-18).
         return Error::Unsupported(format!(
-            "{read}: {why}. Until then, read the value as one number type, or through one \
-             that holds them both (a sized type, float32 or any)"
+            "{read}: two number types are not compared with one another yet. Matching them \
+             by their exact value is planned for milestone 1: a natural and an integer meet \
+             at the naturals, and a float matches a natural or an integer where it is a \
+             whole number equal to it. Until then, read the value as one number type, or \
+             through one that holds them both (a sized type, float32 or any)"
         ));
     }
     Error::Refused(format!(

@@ -127,12 +127,11 @@ fn it_refuses_one_value_read_as_two_number_types_at_the_check() -> Result<()> {
             "{document}: {refused:?}"
         );
     }
-    // A float and an integer are converted by a floor, a rounding or a
-    // truncation; a natural and an integer are to be compared by their
-    // exact value later in milestone 1.
+    // A float and an integer, and a natural and an integer, are to be
+    // matched by their exact value later in milestone 1.
     let refused = refusals("(select (?p :a/i ?x) (?q :a/f ?x))")?;
     assert!(
-        matches!(refused.as_slice(), [Error::Unsupported(why)] if why.contains("math/floor")),
+        matches!(refused.as_slice(), [Error::Unsupported(why)] if why.contains("planned for milestone 1")),
         "{refused:?}"
     );
     let refused = refusals("(select (?p :a/n ?x) (?q :a/i ?x))")?;
@@ -147,7 +146,7 @@ fn it_refuses_one_value_read_as_two_number_types_at_the_check() -> Result<()> {
 /// the refusal names a read it contradicts, not the first read of it: a
 /// `natural8` read beside a natural one reads naturals, which an integer
 /// read contradicts; a `float32` read beside a natural one reads naturals,
-/// which a float read contradicts, and a floor converts between them.
+/// which a float read contradicts.
 #[dialog_common::test]
 fn it_names_the_read_a_third_read_contradicts() -> Result<()> {
     let refused = refusals("(select (?p :a/n8 ?x) (?q :a/n ?x) (?r :a/i ?x))")?;
@@ -166,7 +165,7 @@ fn it_names_the_read_a_third_read_contradicts() -> Result<()> {
             refused.as_slice(),
             [Error::Unsupported(why)]
                 if why.contains("reads ?x as float, and another premise reads it as natural:")
-                    && why.contains("math/floor")
+                    && why.contains("planned for milestone 1")
         ),
         "{refused:?}"
     );
