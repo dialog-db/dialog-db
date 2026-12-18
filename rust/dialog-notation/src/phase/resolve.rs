@@ -258,6 +258,15 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
             .unwrap_or_default();
         return Err((at, error));
     }
+    if let Some((read, error)) = read_as_disjoint_types(&premises, relations) {
+        let at = core
+            .when
+            .iter()
+            .find(|member| member.form == read)
+            .map(|member| member.written(&[]))
+            .unwrap_or_default();
+        return Err((at, error));
+    }
     // A listed type says which cases it lists, so a write of what it
     // does not list is refused so, before a write of another type.
     if let Some(refused) = unlisted(&core.assert, &primitive.when, relations) {
@@ -1780,6 +1789,125 @@ pub(crate) fn tied_across_number_types(
         }
     }
     None
+}
+
+/// The first premise of `premises` that must hold and reads one value
+/// through claims of two types no value is of, with the refusal of it:
+/// `(?p :a/n ?x) (?q :a/i ?x)`, or `(?p :a/n ?x) (?q :a/i ?y) (?x = ?y)`,
+/// a variable read as `natural` and as `integer`. Variables a positive `=`
+/// of two variables ties are one value: the rule Dialog-DB runs reads them
+/// as one variable. A value's type is what every read of it holds, the
+/// meet of them ([`primitives`]), so the reads it refuses are those
+/// Dialog-DB's inference refuses, here where the author can act on it and
+/// named in the author's terms. `any`,
+/// a sized number, `float32` and a read that may be missing take nothing
+/// away from another number type's reads, and are never refused here. Two
+/// number types are compared only through one in milestone 1, as
+/// arithmetic is ([`super::view::arithmetic_mixed`]).
+pub(crate) fn read_as_disjoint_types(
+    premises: &[Syntax],
+    relations: &Relations,
+) -> Option<(Syntax, Error)> {
+    fn find(root: &std::collections::BTreeMap<String, String>, name: &str) -> String {
+        let mut at = name.to_string();
+        while let Some(up) = root.get(&at).filter(|up| **up != at) {
+            at = up.clone();
+        }
+        at
+    }
+    let mut root: std::collections::BTreeMap<String, String> = Default::default();
+    for premise in premises {
+        if let Some((Syntax::Variable(this), "=", Syntax::Variable(is))) = formula_parts(premise) {
+            let (this, is) = (find(&root, this), find(&root, is));
+            if this != is {
+                root.insert(this, is);
+            }
+        }
+    }
+    // What each value may be so far, with the variable and the type word
+    // of the first read that said so.
+    let mut met: std::collections::BTreeMap<String, (u8, String, String)> = Default::default();
+    for premise in premises {
+        let member = Member::at(premise.clone(), Vec::new());
+        for (name, kind, optional) in claimed(std::slice::from_ref(&member), relations) {
+            let Type::Word(word) = &kind else {
+                continue;
+            };
+            let Some(read) = primitives(word).filter(|_| !optional) else {
+                continue;
+            };
+            let value = find(&root, &name);
+            match met.get_mut(&value) {
+                None => {
+                    met.insert(value, (read, name, word.clone()));
+                }
+                Some((before, _, _)) if *before & read != 0 => *before &= read,
+                Some((_, first, was)) => {
+                    let error = disjoint_refused(premise, &name, word, first, was);
+                    return Some((premise.clone(), error));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The kinds of value a claim of the type `word` reads, one bit each, as
+/// Dialog-DB's inference holds them: `natural`, `integer`, `float`,
+/// `text`, `boolean`, `entity`, `symbol` and `bytes` each its own, and a
+/// sized number (`natural8`, `float32`, `float64`) every number, which it
+/// reads through its size. `None` for a type word whose reads are not one
+/// of these, which takes nothing away ([`read_as_disjoint_types`]).
+fn primitives(word: &str) -> Option<u8> {
+    const NUMBERS: u8 = 0b111;
+    if let (base, Some(_)) = crate::primitive::sized(word)
+        && matches!(base, "natural" | "integer" | "float")
+    {
+        return Some(NUMBERS);
+    }
+    Some(match word {
+        "natural" => 0b1,
+        "integer" => 0b10,
+        "float" => 0b100,
+        "text" => 0b1000,
+        "boolean" => 0b1_0000,
+        "entity" => 0b10_0000,
+        "symbol" => 0b100_0000,
+        "bytes" => 0b1000_0000,
+        _ => return None,
+    })
+}
+
+/// The refusal of `premise`, which reads `?this` as `word` where `?first`,
+/// the same variable or one a `=` ties to it, is read as `was`, a type no
+/// value is of as well ([`read_as_disjoint_types`]).
+fn disjoint_refused(premise: &Syntax, this: &str, word: &str, first: &str, was: &str) -> Error {
+    let read = match this == first {
+        true => format!("{premise} reads ?{this} as {word}, and another premise reads it as {was}"),
+        false => format!(
+            "{premise} reads ?{this} as {word}, and ?{first}, which `=` ties to it, is read as {was}"
+        ),
+    };
+    if super::claim::number(word) && super::claim::number(was) {
+        fn base(word: &str) -> &str {
+            crate::primitive::sized(word).0
+        }
+        let convert = match (base(word), base(was)) {
+            ("float", "natural" | "integer") | ("natural" | "integer", "float") => {
+                "Convert the float into an integer with math/floor, math/round or math/truncate"
+                    .to_string()
+            }
+            (one, other) => format!("No formula converts between {one} and {other} yet (#1064)"),
+        };
+        return Error::Unsupported(format!(
+            "{read}: in milestone 1 a value is read as one number type, or through one that \
+             holds them both (a sized type, float32 or any), and a natural, an integer and a \
+             float are not compared with one another. {convert}"
+        ));
+    }
+    Error::Refused(format!(
+        "{read}: no value is both, so the premises would match nothing"
+    ))
 }
 
 /// The refusal of `premise`, which ties the number `constant` to `this`,
