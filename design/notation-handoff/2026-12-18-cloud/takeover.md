@@ -139,3 +139,28 @@ access.
   The session still has no GitHub write access: the git proxy answers
   403 "not in this session's authorized repository set", and `GH_TOKEN`
   is invalid.
+
+## The maintainer's number rule for milestone 1 (2026-12-18)
+
+The maintainer was shown that a fact whose whole value may be missing,
+`(?p :a/n ?x :a/i (option ?y)) (?x = ?y)`, compares a natural with an
+integer by value, while the plain form is refused. He then adopted this
+rule as the milestone-1 target:
+
+> Numbers of different types are compared by their exact value only
+> where that is always exact: a natural and an integer. A float is never
+> compared with a natural or an integer implicitly; the author converts
+> one side explicitly, which says how a fraction is rounded. The same
+> holds for arithmetic: natural and integer mix, float does not.
+
+- His view on `option` (paraphrased): the engine not typing a read through
+  `(option …)` "sounds like something to fix". It should be typed "this
+  type, or missing", as record members already are.
+- #1076 keeps refusing natural against integer for now. Since 844e5882
+  the refusal says that comparing them by exact value is planned for
+  milestone 1, and says to read the value as one type until then. A
+  float against a whole number says a float is converted explicitly
+  (`math/floor`, `math/round`, `math/truncate`; #1064 for the other way).
+- The engine change is separate: natural/integer comparison and
+  arithmetic, plus the `option` typing fix. It is being scoped before
+  anyone starts on it.
