@@ -268,3 +268,24 @@ Progress (11:40Z):
   read narrowed to a number rounds into it; concept and direct reads
   differ). Pushed; CI running.
 - Removed /home/user/target-review and /home/user/target-1076 (stale).
+
+15:05Z: blocked on two maintainer decisions. Every remaining step waits on one.
+1. #1062 (head f9acff09): all checks green except the Perf gate's base
+   compare, subscribe-recursive +1.30% against main's sweep 9fc91f90.
+   Legacy alone is +0.68%; #1073's `ConceptQuery::narrowing` (run per
+   planning, 6,084 times in the scenario) adds the rest. The fast path on
+   `wip/m1-narrowing-fastpath` (8a682929, on top of f9acff09) saves 0.65M,
+   not enough. Numbers in PR comment 7844341581. Options: re-record
+   subscribe-recursive in #1062 under its `gate-change-approved` label
+   (maintainer's yes needed for this row; the label was approved for the
+   76 improved rows only), or cache the narrowing per rule first.
+   Measure with `perf sweep --only subscribe-recursive` (deterministic,
+   matches CI); a plain `perf run` under valgrind is not (±2%).
+2. #1063 (keyed read, head 4e5b2c6b): +1.2 to +2.0% on six rows over
+   legacy (PR comment 7840740636).
+
+Once #1062 lands: retarget #1076 to `feat/layered-todo-m1`, merge it in,
+wait for green CI, squash. Its review read READY at 64173ed8, and
+958369d9 fixed the two findings.
+Worktrees /home/user/m1-perfA (ca2cb1c3) and m1-perfB (the fast-path
+branch) hold release perf builds in /home/user/target-perfA and B.
