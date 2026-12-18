@@ -163,20 +163,75 @@ fn took(bound: Result<(), EvaluationError>) -> Result<bool, EvaluationError> {
     }
 }
 
+/// Plan-time narrowing for a [`ConceptQuery`] step: undeclared fields whose
+/// caller-narrowed variable carries a narrower type, and whether any declared
+/// field is bound to a caller variable whose inferred kind differs from the
+/// field's declared type. Computed once when the plan step is built so
+/// evaluation pays only a pointer check in the common (`None`) case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConceptNarrowing {
+    /// Undeclared fields narrowed by the surrounding rule's `TypeEnv`, keyed
+    /// by the canonical field name (`ConceptDescriptor::VALUE` for an
+    /// attribute concept).
+    pub(crate) fields: Vec<(String, Kind)>,
+    /// Whether any declared field's caller variable carries a kind other than
+    /// the field's declared type, so `merge_parameters` must require numeric
+    /// equality (`same_number`) instead of re-lensing an already-viewed value.
+    pub(crate) exact_declared: bool,
+}
+
+#[inline]
+fn narrow_disjunction(plan: Disjunction, narrowing: Option<&ConceptNarrowing>) -> Disjunction {
+    match narrowing {
+        Some(narrowing) if !narrowing.fields.is_empty() => plan.narrowed(&narrowing.fields),
+        _ => plan,
+    }
+}
+
+#[inline]
+fn narrow_arc_disjunction(
+    plan: Arc<Disjunction>,
+    narrowing: Option<&ConceptNarrowing>,
+) -> Arc<Disjunction> {
+    match narrowing {
+        Some(narrowing) if !narrowing.fields.is_empty() => {
+            Arc::new(plan.narrowed(&narrowing.fields))
+        }
+        _ => plan,
+    }
+}
+
 /// Merge a Match with parameter names back into a Match with user
 /// variable names after evaluation. Both Present and Absent
 /// bindings are propagated. `None` when the caller's terms do not
 /// match the result (see [`took`]).
+///
+/// When `exact` is `true`, a numeric value already read through a declared
+/// field's own lens must equal what the caller variable's narrowed kind reads
+/// it as (`Value::same_number`): e.g. `0.5` read from a `float:32` field does
+/// not silently floor to `0` when bound into a variable narrowed by a
+/// `natural:` join, whereas `3.0` (`3`) and `-0.0` (`0`) pass.
 fn merge_parameters(
     base: &Match,
     result: &Match,
     terms: &Parameters,
+    exact: bool,
 ) -> Result<Option<Match>, EvaluationError> {
     let mut merged = base.clone();
 
     for (param_name, user_param) in terms.iter() {
         if matches!(user_param, Term::Constant(_)) {
             continue;
+        }
+        if exact
+            && let Some(kind) = user_param.kind()
+            && let Ok(Binding::Present(value)) = result.lookup(&Term::var(param_name.as_str()))
+            && value.data_type().is_number()
+        {
+            match kind.view(value.clone()) {
+                Some(viewed) if viewed.same_number(&value) => {}
+                _ => return Ok(None),
+            }
         }
 
         // The slot moves over as it is: a binding a scan made in place
@@ -582,7 +637,7 @@ impl ConceptQuery {
         // generic over the stream handed the next level a type that held
         // this level's, and the compiler unrolled the recursion forty
         // levels deep (a 50 KB type term) in a workload's binary.
-        self.evaluate_proved(selection, env, None)
+        self.evaluate_proved(selection, env, None, None)
     }
 
     /// [`evaluate_application`](Self::evaluate_application), as a step of a
@@ -593,14 +648,19 @@ impl ConceptQuery {
         selection: M,
         env: &'a Env,
         proved: Option<Arc<Environment>>,
+        narrowing: Option<Arc<ConceptNarrowing>>,
     ) -> impl Selection + 'a
     where
         Env: crate::Scope<'a>,
     {
         if !self.terms.has_shapes() {
-            return self
-                .conformed()
-                .evaluate_erased(Box::pin(selection), env, false, proved);
+            return self.conformed().evaluate_erased(
+                Box::pin(selection),
+                env,
+                false,
+                proved,
+                narrowing,
+            );
         }
         // A parameter that is a map or a list of terms: the concept is
         // read with a variable standing for the whole value in its place.
@@ -624,7 +684,7 @@ impl ConceptQuery {
             terms,
         }
         .conformed()
-        .evaluate_erased(built, env, true, proved)
+        .evaluate_erased(built, env, true, proved, narrowing)
     }
 
     /// Evaluates the application. Where its terms hold a map or a list,
@@ -638,6 +698,7 @@ impl ConceptQuery {
         env: &'a Env,
         apart: bool,
         proved: Option<Arc<Environment>>,
+        narrowing: Option<Arc<ConceptNarrowing>>,
     ) -> impl Selection + 'a
     where
         Env: crate::Scope<'a>,
@@ -715,6 +776,7 @@ impl ConceptQuery {
                 Box::pin(stream::iter([Ok(first)]).chain(selection)),
                 env,
                 proved,
+                narrowing,
             ));
             if sort {
                 let mut rows: Vec<(Vec<u8>, Match)> = Vec::new();
@@ -785,6 +847,7 @@ impl ConceptQuery {
         selection: Pin<Box<dyn Selection + 'a>>,
         env: &'a Env,
         proved: Option<Arc<Environment>>,
+        narrowing: Option<Arc<ConceptNarrowing>>,
     ) -> impl Selection + 'a
     where
         Env: crate::Scope<'a>,
@@ -879,7 +942,6 @@ impl ConceptQuery {
             // answered this way only when its rule's body yields at most
             // one row per entity, which is then each attribute's one
             // candidate and so what every election picks.
-            let narrowed = app.narrowed_fields();
             if let Some(exact) = rules.exact()
                 && app.layer_free()
                 && (app.predicate.attribute_field().is_some() || exact.rule.single_valued())
@@ -891,13 +953,13 @@ impl ConceptQuery {
                 evaluations::note();
                 let elect = app.election(&rules);
                 let declared = declared(&app.predicate);
-                let plan = if narrowed.is_empty() {
-                    plan
-                } else {
-                    plan.narrowed(&narrowed)
-                };
+                let exact_declared = narrowing.as_ref().is_some_and(|n| n.exact_declared);
+                let plan = narrow_disjunction(plan, narrowing.as_deref());
+                drop(narrowing);
                 let rows = stream::iter([Ok(first)]).chain(selection);
-                for await merged in app.through(&plan, rows, env, elect, widen, declared) {
+                for await merged in
+                    app.through(&plan, rows, env, elect, widen, declared, exact_declared)
+                {
                     yield merged?;
                 }
                 return;
@@ -908,7 +970,7 @@ impl ConceptQuery {
             // entity and one row is built per winner.
             if app.predicate.attribute_field().is_some() && !rules.installed().is_empty() {
                 let rows = stream::iter([Ok(first)]).chain(selection);
-                for await row in Box::pin(app.relation(rules, reduced, None, rows, env)) {
+                for await row in Box::pin(app.relation(rules, reduced, None, rows, env, narrowing)) {
                     yield row?;
                 }
                 return;
@@ -920,26 +982,26 @@ impl ConceptQuery {
                 Some(proved) if elect.is_none() && !widen => app.bounds(&first, proved),
                 _ => Vec::new(),
             };
-            let plan = if bounds.is_empty() && narrowed.is_empty() {
-                rules.plan(&seeds, &first)
-            } else if bounds.is_empty() {
-                Arc::new(rules.plan(&seeds, &first).narrowed(&narrowed))
+            let exact_declared = narrowing.as_ref().is_some_and(|n| n.exact_declared);
+            let plan = if bounds.is_empty() {
+                narrow_arc_disjunction(rules.plan(&seeds, &first), narrowing.as_deref())
             } else {
                 let mut ranged = Environment::new();
                 for (field, _) in &bounds {
                     ranged.add(field.clone());
                 }
-                let plan = rules.plan_ranged(&seeds, &first, &ranged).bounded(&bounds);
-                Arc::new(if narrowed.is_empty() {
-                    plan
-                } else {
-                    plan.narrowed(&narrowed)
-                })
+                Arc::new(narrow_disjunction(
+                    rules.plan_ranged(&seeds, &first, &ranged).bounded(&bounds),
+                    narrowing.as_deref(),
+                ))
             };
+            drop(narrowing);
             let rows = stream::iter([Ok(first)]).chain(selection);
 
             if reduced.is_empty() {
-                for await merged in app.through(&plan, rows, env, elect, widen, None) {
+                for await merged in
+                    app.through(&plan, rows, env, elect, widen, None, exact_declared)
+                {
                     yield merged?;
                 }
             } else if widen {
@@ -957,7 +1019,15 @@ impl ConceptQuery {
                     }
                     let copy = input.clone();
                     let single = stream::once(async move { Ok(copy) });
-                    for await merged in app.through(&plan, single, env, elect.clone(), false, None) {
+                    for await merged in app.through(
+                        &plan,
+                        single,
+                        env,
+                        elect.clone(),
+                        false,
+                        None,
+                        exact_declared,
+                    ) {
                         matched = true;
                         yield merged?;
                     }
@@ -968,15 +1038,16 @@ impl ConceptQuery {
             } else {
                 let (joining, planned) = fork_stream(rows);
                 let terms = app.terms.clone();
-                let joined = joining.map_ok(move |input| {
-                    let rows: Vec<Result<Match, EvaluationError>> = reduced
-                        .iter()
-                        .filter_map(|row| fixpoint::join(&input, &terms, &row.row).transpose())
-                        .collect();
-                    stream::iter(rows)
-                })
-                .try_flatten();
-                let planned = app.through(&plan, planned, env, elect, widen, None);
+                let joined = joining
+                    .map_ok(move |input| {
+                        let rows: Vec<Result<Match, EvaluationError>> = reduced
+                            .iter()
+                            .filter_map(|row| fixpoint::join(&input, &terms, &row.row).transpose())
+                            .collect();
+                        stream::iter(rows)
+                    })
+                    .try_flatten();
+                let planned = app.through(&plan, planned, env, elect, widen, None, exact_declared);
                 for await merged in stream_select!(Box::pin(joined), planned) {
                     yield merged?;
                 }
@@ -990,6 +1061,7 @@ impl ConceptQuery {
     /// a rule derives reads each value through `declared`, the type the
     /// field declares ([`read_as`]); a plan of the stored scan alone
     /// passes `None`, as the scan already reads through it.
+    #[allow(clippy::too_many_arguments)]
     fn through<'a, Env, M: Selection + 'a>(
         &self,
         plan: &Disjunction,
@@ -998,14 +1070,16 @@ impl ConceptQuery {
         elect: Option<Election>,
         widen: bool,
         declared: Option<Kind>,
+        exact: bool,
     ) -> Pin<Box<dyn Selection + 'a>>
     where
         Env: crate::Scope<'a>,
     {
         // Erased at the entry; see `evaluate`.
-        self.through_erased(plan, Box::pin(rows), env, elect, widen, declared)
+        self.through_erased(plan, Box::pin(rows), env, elect, widen, declared, exact)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn through_erased<'a, Env>(
         &self,
         plan: &Disjunction,
@@ -1014,6 +1088,7 @@ impl ConceptQuery {
         elect: Option<Election>,
         widen: bool,
         declared: Option<Kind>,
+        exact: bool,
     ) -> Pin<Box<dyn Selection + 'a>>
     where
         Env: crate::Scope<'a>,
@@ -1052,7 +1127,7 @@ impl ConceptQuery {
                     {
                         return Ok(None);
                     }
-                    merge_parameters(&caller, &result, &back)
+                    merge_parameters(&caller, &result, &back, exact)
                         .map_err(|e| EvaluationError::Store(e.to_string()))
                 });
                 future::ready(merged.transpose())
@@ -1092,7 +1167,7 @@ impl ConceptQuery {
                 }
                 matched.insert(caller_id);
                 if elect.is_none() {
-                    let merged = merge_parameters(&caller, &result, &back)
+                    let merged = merge_parameters(&caller, &result, &back, exact)
                         .map_err(|e| EvaluationError::Store(e.to_string()))?;
                     if let Some(merged) = merged {
                         yield merged;
@@ -1144,7 +1219,7 @@ impl ConceptQuery {
                         if !agrees(&result, &caller, &back, &[ConceptDescriptor::VALUE, &key_operand])? {
                             continue;
                         }
-                        let merged = merge_parameters(&caller, &result, &back)
+                        let merged = merge_parameters(&caller, &result, &back, exact)
                             .map_err(|e| EvaluationError::Store(e.to_string()))?;
                         if let Some(merged) = merged {
                             yield merged;
@@ -1180,6 +1255,7 @@ impl ConceptQuery {
         ranking: Option<Ranking>,
         rows: M,
         env: &'a Env,
+        narrowing: Option<Arc<ConceptNarrowing>>,
     ) -> impl Selection + 'a
     where
         Env: crate::Scope<'a>,
@@ -1191,13 +1267,8 @@ impl ConceptQuery {
                 return;
             };
             let first = first?;
-            let narrowed = app.narrowed_fields();
-            let plan = rules.plan(&app.seeds(true), &first);
-            let plan = if narrowed.is_empty() {
-                plan
-            } else {
-                Arc::new(plan.narrowed(&narrowed))
-            };
+            let plan = narrow_arc_disjunction(rules.plan(&app.seeds(true), &first), narrowing.as_deref());
+            drop(narrowing);
             let widen = app.widens();
             let lens = lens(&app.terms);
             let declared = declared(&app.predicate);
@@ -1501,7 +1572,7 @@ impl ConceptQuery {
             for rule in rules.reducing() {
                 reduced.extend(reduce_rows(rule, &self.terms, env).await?);
             }
-            for await row in Box::pin(self.relation(rules, reduced, ranking, selection, env)) {
+            for await row in Box::pin(self.relation(rules, reduced, ranking, selection, env, None)) {
                 yield row?;
             }
         })
@@ -1579,17 +1650,16 @@ impl ConceptQuery {
     /// that rounds or narrows a number takes none
     /// ([`pushes_interval`](crate::attribute::query::all::pushes_interval)).
     /// The comparison still filters each row, as it does for every field here.
-    /// Each undeclared field (`content_type() == None`, a type hole) whose
-    /// caller-narrowed variable carries a narrower type (any primitive, sized
-    /// view, prefix, or other refinement, with comparison intervals left to
-    /// [`Self::bounds`]). Declared fields keep their own declared lens. Empty
-    /// (with no allocation) when no undeclared field is narrowed.
-    fn narrowed_fields(&self) -> Vec<(String, Kind)> {
-        let mut narrowed = Vec::new();
+    /// Plan-time narrowing for this concept read: undeclared fields narrowed
+    /// by the surrounding rule's `TypeEnv` (keyed by canonical field name),
+    /// and whether any declared field is bound to a caller variable carrying a
+    /// different kind. Returns `None` in the common case so evaluation pays
+    /// only a pointer check.
+    pub(crate) fn narrowing(&self) -> Option<Arc<ConceptNarrowing>> {
+        let is_attribute = self.predicate.attribute_field().is_some();
+        let mut fields = Vec::new();
+        let mut exact_declared = false;
         for (name, field) in self.predicate.with().iter() {
-            if field.content_type().is_some() {
-                continue;
-            }
             let Some(Term::Variable {
                 name: Some(_),
                 descriptor: Any(Some(kind)),
@@ -1597,6 +1667,21 @@ impl ConceptQuery {
             else {
                 continue;
             };
+            if let Some(declared) = field.content_type() {
+                if !declared.is_view()
+                    && matches!(kind, Kind::Primitive(p) if p.required() == Primitive::from(declared))
+                {
+                    continue;
+                }
+                let stripped = kind.without_interval();
+                let base = Kind::from(declared);
+                if stripped != base
+                    && !(stripped.is_optional() && stripped.clone().required() == base)
+                {
+                    exact_declared = true;
+                }
+                continue;
+            }
             if matches!(kind, Kind::Primitive(p) if *p == Primitive::ALL || *p == Primitive::ANY) {
                 continue;
             }
@@ -1607,9 +1692,21 @@ impl ConceptQuery {
             ) {
                 continue;
             }
-            narrowed.push((name.to_string(), stripped));
+            let canonical = if is_attribute {
+                ConceptDescriptor::VALUE.to_string()
+            } else {
+                name.to_string()
+            };
+            fields.push((canonical, stripped));
         }
-        narrowed
+        if fields.is_empty() && !exact_declared {
+            None
+        } else {
+            Some(Arc::new(ConceptNarrowing {
+                fields,
+                exact_declared,
+            }))
+        }
     }
 
     fn bounds(&self, first: &Match, proved: &Environment) -> Vec<(String, Kind)> {
@@ -1844,6 +1941,7 @@ impl ConceptQuery {
             Some(ranking),
             selection,
             env,
+            None,
         ))))
     }
 

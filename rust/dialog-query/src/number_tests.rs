@@ -2034,5 +2034,57 @@ async fn a_concept_join_narrows_an_untyped_scan_under_float32_in_every_order() -
             .collect();
         assert_eq!(found, expected_text, "{label}");
     }
+
+    // A declared natural field keeps its own lens in both premise orders:
+    // a stored `0.5` read through `natural:` is `0`, which does not equal
+    // `0.1` or `0.5` in `float:32`, while `3` joins `3`.
+    let nat_rel = the!("join.a/n");
+    branch
+        .transaction()
+        .assert(AttributeStatement {
+            the: nat_rel.clone(),
+            of: "n:1".parse()?,
+            is: Value::UnsignedInt(3),
+            cardinality: Some(Cardinality::One),
+        })
+        .assert(AttributeStatement {
+            the: nat_rel.clone(),
+            of: "n:2".parse()?,
+            is: Value::Float(0.5),
+            cardinality: Some(Cardinality::One),
+        })
+        .assert(AttributeStatement {
+            the: r_f32.clone(),
+            of: "y:3".parse()?,
+            is: Value::UnsignedInt(3),
+            cardinality: Some(Cardinality::One),
+        })
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+    let c_nat = field_concept("join.a/n", Some("natural:"), Some("one"));
+    let p_nat = concept_premise(&c_nat, Term::var("p"), "v");
+    let q_f32_nat = concept_premise(&c_f32, Term::var("q"), "v");
+    let expected_nat: BTreeSet<String> = ["n:1"].into_iter().map(String::from).collect();
+    for (label, premises) in [
+        ("natural, f32", vec![p_nat.clone(), q_f32_nat.clone()]),
+        ("f32, natural", vec![q_f32_nat, p_nat]),
+    ] {
+        let plan = Planner::from(premises).plan(&Environment::new())?;
+        let rows: Vec<Match> = plan
+            .evaluate(Match::new().seed(), &source)
+            .try_collect()
+            .await?;
+        let found: BTreeSet<String> = rows
+            .iter()
+            .filter_map(|row| match row.value_of("p") {
+                Some(Value::Entity(entity)) => Some(entity.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(found, expected_nat, "{label}");
+    }
     Ok(())
 }

@@ -28,6 +28,24 @@ What this changes for you:
 
 Why: what the check accepts must run, and what it refuses it refuses where the author can act, in the author's terms (`.claude/rules/design-principles.md`). The maintainer ruled on 2026-12-18 that #1074 is fixed before milestone 1.
 
+### Joins of an undeclared relation and positive variable equalities answer by inferred type, not premise order
+
+[#1073](https://github.com/dialog-db/dialog-db/pull/1073), [#1071](https://github.com/dialog-db/dialog-db/issues/1071).
+
+A join of an undeclared (`any`) relation with a typed read now answers through the inferred type regardless of premise order, whether the two premises share a variable, connect through a positive `=` between variables, or read through a concept or `deduce` rule. A declared field joined with a read of another number type keeps its own lens in every premise order.
+
+What this changes for you:
+
+- Joining an undeclared (`any`) relation with a typed read, such as `(?p :a/any ?v) (?q :r/f32 ?v)`, now answers the same rows in every premise order, whether direct, through a concept, or through a `deduce` rule. Before, the bare two-premise join missed rows whose stored precision differed from the typed lens (such as `0.1` stored as a 64-bit float joined with a `float32` read) when the typed scan ran first, and non-numeric cardinality-one cells holding mixed types could elect a newer value of another type instead of the inferred type.
+- Positive variable-to-variable equalities (`(?v = ?w)`) now tie both variables' types in `TypeEnv` by the meet (`Kind::intersect`) of their connected component, so `(?p :a/any ?v) (?q :r/f32 ?w) (?v = ?w)` reads both sides through `float32` in every premise order. Disjoint number types tied by `=` still compare by value, and `!=` or `unless` do not narrow types.
+- Joining a declared `natural` relation with a `float32` relation, `(?p :a/n ?v) (?q :r/f32 ?v)`, now keeps the `natural` lens in both premise orders: a stored `0.5` read through `natural` is `0` and no longer matches a `float32` `0.1` or `0.5` when the `float32` scan runs first.
+
+Why: type inference should decide answers, not premise order. Propagating caller-inferred types into undeclared concept fields once at plan time ensures the inner scan reads through the inferred type regardless of evaluation order, and requiring value-preserving conversion when a declared field binds a differently typed caller variable keeps each declared field's own lens.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and no rule identity changes; an older build reads what this one writes, and nothing need be run. A stored rule whose body joins an undeclared relation with a typed read (directly or through `=`), or joins a declared `natural` relation with a `float32` read, can answer different rows once this build runs it: rows previously missed on the wrong premise order are now found, and rows previously matched through lossy truncation on a declared `natural` lens are no longer matched.
+
 ### Breaking: arithmetic is accepted only of one number type, and answers exactly where it is accepted
 
 `design/notation-handoff/2026-12-14-cloud/legacy-number-ruling.md` ("Answered by the maintainer (2026-12-16, evening)"), `design/notation-requirements.md` ("Milestone 1.2").
