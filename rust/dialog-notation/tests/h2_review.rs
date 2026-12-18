@@ -271,12 +271,13 @@ async fn it_ties_types_only_through_positive_equalities() -> Result<()> {
     Ok(())
 }
 
-/// Pre-existing at 2377a0241, not from #1073 (tracked in #1074):
-/// natural and integer tied by `=` are refused by Dialog-DB at select,
-/// though the check accepts them; a select reading a concept whose rule
-/// reads an `any` relation first is refused by Dialog-DB.
+/// Pre-existing at 2377a0241, not from #1073, and fixed by #1074: a
+/// select reading a concept whose rule reads an `any` relation first
+/// answers; natural and integer tied by `=` are refused at the check, as
+/// not supported in milestone 1 (the maintainer, 2026-12-18), where
+/// before the check accepted them and Dialog-DB refused them at select.
+/// `joined_reads.rs` asserts the refusal's variant.
 #[dialog_common::test]
-#[ignore = "fails at 2377a0241 too: tracked in #1074"]
 async fn it_answers_what_was_wrong_before_h2() -> Result<()> {
     let mut facts = facts();
     facts.push(("xyz.a/n", "n:1", Value::UnsignedInt(3)));
@@ -288,17 +289,20 @@ async fn it_answers_what_was_wrong_before_h2() -> Result<()> {
         .submit("(concept (?p :c/u {:v ?r}) (?p :a/any ?r))")
         .await?;
     let mut wrong = Vec::new();
-    for (read, expected) in [
-        ("(select (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))", vec!["n:1"]),
-        ("(select (?q :a/i ?y) (?p :a/n ?x) (?y = ?x))", vec!["n:1"]),
-        (
-            "(select (?p :c/u {:v ?v}) (?q :r/f32 ?v))",
-            vec!["x:2", "x:4"],
-        ),
+    let read = "(select (?p :c/u {:v ?v}) (?q :r/f32 ?v))";
+    match answer(&mut notebook, read).await {
+        Ok(found) if found == set(&["x:2", "x:4"]) => {}
+        other => wrong.push(format!("{read}: expected x:2 and x:4, {other:?}")),
+    }
+    for (read, variable) in [
+        ("(select (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))", "?y"),
+        ("(select (?q :a/i ?y) (?p :a/n ?x) (?y = ?x))", "?x"),
     ] {
         match answer(&mut notebook, read).await {
-            Ok(found) if found == set(&expected) => {}
-            other => wrong.push(format!("{read}: expected {expected:?}, {other:?}")),
+            Err(refused)
+                if refused.contains("not supported yet")
+                    && refused.contains(&format!("reads {variable} as")) => {}
+            other => wrong.push(format!("{read}: expected refused at the check, {other:?}")),
         }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));

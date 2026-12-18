@@ -720,10 +720,6 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
             Some("float"),
         ),
         (
-            "(deduce (?p :dst/n ?x) (?p :a/any ?x) (?p :a/n ?x) (?p :a/i ?x))",
-            Some("integer"),
-        ),
-        (
             "(deduce (?p :dst/f32 ?x) (?p :a/any ?x) (?p :a/f32 ?x))",
             None,
         ),
@@ -740,6 +736,16 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
         if !ok {
             wrong.push(format!("{document}: {refused:?}"));
         }
+    }
+    // Read as a natural and as an integer, the value is refused for its
+    // reads, before what it concludes is (#1074).
+    let document = "(deduce (?p :dst/n ?x) (?p :a/any ?x) (?p :a/n ?x) (?p :a/i ?x))";
+    let refused = refusals(document);
+    if !matches!(
+        refused.as_slice(),
+        [Error::Unsupported(why)] if why.contains("reads ?x as integer") && why.contains("natural")
+    ) {
+        wrong.push(format!("{document}: {refused:?}"));
     }
     let concept = refusals(
         "(concept (?p :c/v {:x ?x}) (?p :a/any ?x) (?p :a/f ?x)) \

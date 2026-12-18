@@ -258,6 +258,15 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
             .unwrap_or_default();
         return Err((at, error));
     }
+    if let Some((read, error)) = read_as_disjoint_types(&premises, relations) {
+        let at = core
+            .when
+            .iter()
+            .find(|member| member.form == read)
+            .map(|member| member.written(&[]))
+            .unwrap_or_default();
+        return Err((at, error));
+    }
     // A listed type says which cases it lists, so a write of what it
     // does not list is refused so, before a write of another type.
     if let Some(refused) = unlisted(&core.assert, &primitive.when, relations) {
@@ -1780,6 +1789,251 @@ pub(crate) fn tied_across_number_types(
         }
     }
     None
+}
+
+/// The first premise of `premises` that must hold and reads one value
+/// through claims of two types no value is of, with the refusal of it:
+/// `(?p :a/n ?x) (?q :a/i ?x)`, or `(?p :a/n ?x) (?q :a/i ?y) (?x = ?y)`,
+/// a variable read as `natural` and as `integer`. Variables a positive
+/// equality of two variables ties, `(?x = ?y)` or `(== ?x is: ?y)`, are one
+/// value: the rule Dialog-DB runs reads them as one variable. A fact of
+/// several relations is each of its relations. A value's type is what
+/// every read of it holds, the meet of them ([`primitives`]), so the reads
+/// it refuses are those Dialog-DB's inference refuses, here where the
+/// author can act on it and named in the author's terms ([`typed_reads`]).
+/// `any`, and a fact whose value may be missing, take nothing away; a
+/// sized number, `float32` among them, reads every number, so it narrows
+/// nothing, while a natural and an integer read beside it still contradict.
+/// Two number types are compared only through one in milestone 1, as
+/// arithmetic is ([`super::view::arithmetic_mixed`]); milestone 1.1 meets
+/// them by exact value (#1078).
+pub(crate) fn read_as_disjoint_types(
+    premises: &[Syntax],
+    relations: &Relations,
+) -> Option<(Syntax, Error)> {
+    fn find(root: &std::collections::BTreeMap<String, String>, name: &str) -> String {
+        let mut at = name.to_string();
+        while let Some(up) = root.get(&at).filter(|up| **up != at) {
+            at = up.clone();
+        }
+        at
+    }
+    let mut root: std::collections::BTreeMap<String, String> = Default::default();
+    for (this, is) in premises.iter().filter_map(tied_variables) {
+        let (this, is) = (find(&root, this), find(&root, is));
+        if this != is {
+            root.insert(this, is);
+        }
+    }
+    // What each value may be so far, and each read of it: its variable,
+    // its type word, what that type reads and the premise reading it.
+    type Read = (String, String, u8, usize);
+    let mut met: std::collections::BTreeMap<String, (u8, Vec<Read>)> = Default::default();
+    for (at, premise) in premises.iter().enumerate() {
+        let members = super::read::split(premise, &Vec::new())
+            .unwrap_or_else(|_| vec![Member::at(premise.clone(), Vec::new())]);
+        for (name, word) in typed_reads(&members, relations) {
+            let Some(read) = primitives(&word) else {
+                continue;
+            };
+            let (may, reads) = met
+                .entry(find(&root, &name))
+                .or_insert_with(|| (read, Vec::new()));
+            if *may & read == 0 {
+                // The read it contradicts: one no value of both is, or
+                // else the last that narrowed what the value may be.
+                let (first, was, _, there) = reads
+                    .iter()
+                    .find(|(_, _, earlier, _)| earlier & read == 0)
+                    .or(reads.last())?;
+                let error = disjoint_refused(premise, &name, &word, first, was, *there == at);
+                return Some((premise.clone(), error));
+            }
+            *may &= read;
+            reads.push((name, word, read, at));
+        }
+    }
+    None
+}
+
+/// Each variable the facts of `written` read and the type word the read
+/// gives it, as Dialog-DB's inference types it ([`read_as_disjoint_types`]):
+/// a fact's subject is an `entity` (an equality, `(?x = ?y)`, has none); its value, or a record's member, the
+/// claim's type for it, a keyword the entity it names; a value wrapped in
+/// a type, `(natural ?x)`, that type as well; and a concept's member read
+/// as several number types each of them ([`Claim::read_as`]). A record's
+/// member that may be missing is read as its type, which a value it holds
+/// is; a fact whose whole value may be missing, `(?p :a/i (option ?y))`,
+/// types nothing, since Dialog-DB does not type it.
+fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String)> {
+    fn word(kind: &Type) -> Option<String> {
+        match kind {
+            Type::Word(word) => Some(word.clone()),
+            Type::Keyword | Type::Enum(_) => Some("entity".into()),
+            _ => None,
+        }
+    }
+    fn bind(value: &Syntax, kind: &Type, known: &mut Vec<(String, String)>) {
+        if let Some(inner) = option(value) {
+            return bind(inner, kind, known);
+        }
+        if let Some((word, inner)) = typed(value) {
+            if let Syntax::Variable(name) = inner {
+                known.push((name.clone(), word.to_string()));
+            }
+            return bind(inner, kind, known);
+        }
+        match (value, kind) {
+            (Syntax::Variable(name), kind) => {
+                if let Some(word) = word(kind) {
+                    known.push((name.clone(), word));
+                }
+            }
+            (Syntax::Map(entries), Type::Record(fields)) => {
+                for (key, value) in entries {
+                    let field =
+                        member(key).and_then(|name| fields.iter().find(|(field, _)| field == name));
+                    if let Some((_, field)) = field {
+                        bind(value, &field.kind, known);
+                    }
+                }
+            }
+            (Syntax::Map(entries), Type::Keyed { key, value: kind }) => {
+                if let [(at, value)] = entries.as_slice() {
+                    let word = match key.as_str() {
+                        super::claim::POSITION => "text",
+                        word => word,
+                    };
+                    bind(at, &Type::Word(word.into()), known);
+                    bind(value, kind, known);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut known = Vec::new();
+    for member in written {
+        let Some((Some(subject), relation, value)) = fact_parts(&member.form) else {
+            continue;
+        };
+        if let (Syntax::Variable(name), Some(_)) = (subject, relation.as_label()) {
+            known.push((name.clone(), "entity".to_string()));
+        }
+        if option(&value).is_some() {
+            continue;
+        }
+        let Some(claim) = relation
+            .as_label()
+            .and_then(|name| relations.fitting(name, subject, &value, false).ok())
+        else {
+            continue;
+        };
+        bind(&value, &claim.value, &mut known);
+        if let Syntax::Map(entries) = &value {
+            for (key, value) in entries {
+                let kinds = super::member(key).and_then(|name| claim.read_as.get(name));
+                let value = option(value).unwrap_or(value);
+                if let (Some(kinds), Syntax::Variable(name)) = (kinds, value) {
+                    known.extend(
+                        kinds
+                            .iter()
+                            .filter_map(word)
+                            .map(|word| (name.clone(), word)),
+                    );
+                }
+            }
+        }
+    }
+    known
+}
+
+/// The two variables a positive equality of `premise` ties, `(?x = ?y)`
+/// or `(== ?x is: ?y)`; none for any other premise.
+fn tied_variables(premise: &Syntax) -> Option<(&str, &str)> {
+    match formula_parts(premise) {
+        Some((Syntax::Variable(this), "=" | "==", Syntax::Variable(is))) => Some((this, is)),
+        Some(_) => None,
+        None => match premise {
+            Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == "==") => {
+                match (operand.items.as_slice(), operand.terms.get("is")) {
+                    ([Syntax::Variable(this)], Some(Syntax::Variable(is)))
+                        if operand.terms.len() == 1 =>
+                    {
+                        Some((this, is))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
+    }
+}
+
+/// The kinds of value a claim of the type `word` reads, one bit each, as
+/// Dialog-DB's inference holds them: `natural`, `integer`, `float`,
+/// `text`, `boolean`, `entity`, `symbol` and `bytes` each its own, and a
+/// sized number (`natural8`, `float32`, `float64`) every number, which it
+/// reads through its size. `None` for a type word whose reads are not one
+/// of these, which takes nothing away ([`read_as_disjoint_types`]).
+fn primitives(word: &str) -> Option<u8> {
+    const NUMBERS: u8 = 0b111;
+    if let (base, Some(_)) = crate::primitive::sized(word)
+        && matches!(base, "natural" | "integer" | "float")
+    {
+        return Some(NUMBERS);
+    }
+    Some(match word {
+        "natural" => 0b1,
+        "integer" => 0b10,
+        "float" => 0b100,
+        "text" => 0b1000,
+        "boolean" => 0b1_0000,
+        "entity" => 0b10_0000,
+        "symbol" => 0b100_0000,
+        "bytes" => 0b1000_0000,
+        _ => return None,
+    })
+}
+
+/// The refusal of `premise`, which reads `?this` as `word` where `?first`,
+/// the same variable or one a `=` ties to it, is read as `was`, a type no
+/// value is of as well, by `premise` `itself` or another
+/// ([`read_as_disjoint_types`]).
+fn disjoint_refused(
+    premise: &Syntax,
+    this: &str,
+    word: &str,
+    first: &str,
+    was: &str,
+    itself: bool,
+) -> Error {
+    let read = match (this == first, itself) {
+        (true, false) => {
+            format!("{premise} reads ?{this} as {word}, and another premise reads it as {was}")
+        }
+        (true, true) => format!("{premise} reads ?{this} as {word} and as {was}"),
+        (false, _) => format!(
+            "{premise} reads ?{this} as {word}, and ?{first}, which `=` ties to it, is read as {was}"
+        ),
+    };
+    if super::claim::number(word) && super::claim::number(was) {
+        // A number type is the set of numbers it holds, and a value read as
+        // two holds what both do, matched by its exact value as a read of
+        // `any` is: a natural and an integer meet at the naturals, a float
+        // and a whole number at the whole floats. Dialog-DB does not infer
+        // that meet yet (the maintainer, 2026-12-18; #1078, milestone 1.1).
+        return Error::Unsupported(format!(
+            "{read}: two number types are not compared with one another yet. Matching them \
+             by their exact value is planned for milestone 1.1 (#1078): a natural and an integer meet \
+             at the naturals, and a float matches a natural or an integer where it is a \
+             whole number equal to it. Until then, read the value through claims of one number \
+             type, or declare one of the claims with a type that holds them both (a sized type, \
+             float32 or any)"
+        ));
+    }
+    Error::Refused(format!(
+        "{read}: no value is both, so the premises would match nothing"
+    ))
 }
 
 /// The refusal of `premise`, which ties the number `constant` to `this`,

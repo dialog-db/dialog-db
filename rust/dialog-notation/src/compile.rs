@@ -3696,6 +3696,9 @@ impl Scope {
             }
         }
         let mut with = Map::new();
+        // The records the premises take apart that a report's column has
+        // already been tied to, so two columns of one pattern take two.
+        let mut reported: Vec<usize> = Vec::new();
         for field in fields {
             if with
                 .insert(field.label.clone(), attribute(field, Role::Attribute)?)
@@ -3742,6 +3745,21 @@ impl Scope {
                         "{} is concluded with no value",
                         field.attribute
                     )));
+                }
+                // A report's column of a struct its read takes apart is
+                // the record the read holds, as a report of one read says
+                // it ([`report`]): built again from the struct, the
+                // entries it does not name (`{:v ?v}` reads any record
+                // holding `:v`) and a blank in it are bound by nothing,
+                // and Dialog-DB cannot build it.
+                Term::Struct(form)
+                    if read.domain.starts_with(REPORTED)
+                        && let Some(at) = (0..self.shapes.len())
+                            .find(|at| self.shapes[*at].1 == *form && !reported.contains(at)) =>
+                {
+                    reported.push(at);
+                    let place = self.shapes[at].0.clone();
+                    self.when.push(tie(&field.label, variable(&place)));
                 }
                 // A record the head concludes or writes is built of what
                 // the premises bind: the field is that record. Dialog-DB
