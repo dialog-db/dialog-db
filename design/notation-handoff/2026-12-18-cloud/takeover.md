@@ -251,3 +251,20 @@ Progress (11:40Z):
   scan/session and subscribe-recursive (table: PR comment 7840740636).
   This is the maintainer's decision; #1063 doesn't land tonight unless the
   cost is cut below 1%.
+
+15:10Z:
+- #1062 at f9acff09: Perf gate FAILED on one row against main's sweep
+  (9fc91f90): subscribe-recursive 394.37M -> 399.48M (+1.3%). It passes
+  against the baseline files (+0.8%). Legacy alone (ca2cb1c3) was 397.04M;
+  #1073 adds about 0.6% (7449d078: 399.23M). Steady across four runs.
+  #1073 and #1076 passed because their base compare found no main sweep.
+  Profiling with callgrind: release perf builds in /home/user/m1-perfA
+  (ca2cb1c3) and /home/user/m1-perfB (f9acff09), target dirs
+  /home/user/target-perfA and B. Fix it if it's cheap; otherwise the
+  numbers go to the maintainer.
+- #1076 review of c8703409..64173ed8: READY. 958369d9 fixes its two
+  findings: the refusal's advice now says to declare one claim as a sized
+  type, float32 or any, and a stale doc comment. Filed #1081 (an `any`
+  read narrowed to a number rounds into it; concept and direct reads
+  differ). Pushed; CI running.
+- Removed /home/user/target-review and /home/user/target-1076 (stale).
