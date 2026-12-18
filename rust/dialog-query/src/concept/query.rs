@@ -164,20 +164,61 @@ fn took(bound: Result<(), EvaluationError>) -> Result<bool, EvaluationError> {
 }
 
 /// Plan-time narrowing for a [`ConceptQuery`] step: undeclared fields whose
-/// caller-narrowed variable carries a narrower type, and whether any declared
-/// field is bound to a caller variable whose inferred kind differs from the
-/// field's declared type. Computed once when the plan step is built so
-/// evaluation pays only a pointer check in the common (`None`) case.
+/// caller-narrowed variable carries a narrower type, and declared fields whose
+/// caller variable carries a kind that can round or truncate a numeric value
+/// read through the field's declared lens. Computed once when the plan step is
+/// built so evaluation pays only a pointer check in the common (`None`) case.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConceptNarrowing {
     /// Undeclared fields narrowed by the surrounding rule's `TypeEnv`, keyed
     /// by the canonical field name (`ConceptDescriptor::VALUE` for an
     /// attribute concept).
     pub(crate) fields: Vec<(String, Kind)>,
-    /// Whether any declared field's caller variable carries a kind other than
-    /// the field's declared type, so `merge_parameters` must require numeric
-    /// equality (`same_number`) instead of re-lensing an already-viewed value.
-    pub(crate) exact_declared: bool,
+    /// Parameter names (as keyed in `ConceptQuery::terms`) of declared fields
+    /// whose caller variable carries a kind that can round or truncate a
+    /// numeric value read through the field's declared lens, so
+    /// `merge_parameters` must check `Value::same_number` on those fields.
+    pub(crate) exact_fields: Vec<String>,
+}
+
+fn is_whole_number(vt: Type) -> bool {
+    matches!(
+        vt,
+        Type::UnsignedInt
+            | Type::SignedInt
+            | Type::U8
+            | Type::U16
+            | Type::U32
+            | Type::U64
+            | Type::U128
+            | Type::I8
+            | Type::I16
+            | Type::I32
+            | Type::I64
+            | Type::I128
+    )
+}
+
+/// Whether reading a value already lensed through `declared` into a caller
+/// variable of kind `stripped` (interval removed) can change its numeric
+/// value (flooring a fraction or rounding an integer/float).
+fn can_round_declared(declared: Type, stripped: &Kind) -> bool {
+    if !declared.is_number() {
+        return false;
+    }
+    let base = Kind::from(declared);
+    if *stripped == base || (stripped.is_optional() && stripped.clone().required() == base) {
+        return false;
+    }
+    if is_whole_number(declared)
+        && !stripped.primitive_part().contains(Type::Float)
+        && !stripped
+            .refinement()
+            .is_some_and(|r| r.views.iter().any(|v| !is_whole_number(v)))
+    {
+        return false;
+    }
+    true
 }
 
 #[inline]
@@ -206,16 +247,16 @@ fn narrow_arc_disjunction(
 /// bindings are propagated. `None` when the caller's terms do not
 /// match the result (see [`took`]).
 ///
-/// When `exact` is `true`, a numeric value already read through a declared
-/// field's own lens must equal what the caller variable's narrowed kind reads
-/// it as (`Value::same_number`): e.g. `0.5` read from a `float:32` field does
-/// not silently floor to `0` when bound into a variable narrowed by a
-/// `natural:` join, whereas `3.0` (`3`) and `-0.0` (`0`) pass.
+/// For each parameter in `exact`, a numeric value already read through a
+/// declared field's own lens must equal what the caller variable's narrowed
+/// kind reads it as (`Value::same_number`): e.g. `0.5` read from a `float:32`
+/// field does not silently floor to `0` when bound into a variable narrowed by
+/// a `natural:` join, whereas `3.0` (`3`) and `-0.0` (`0`) pass.
 fn merge_parameters(
     base: &Match,
     result: &Match,
     terms: &Parameters,
-    exact: bool,
+    exact: &[String],
 ) -> Result<Option<Match>, EvaluationError> {
     let mut merged = base.clone();
 
@@ -223,13 +264,14 @@ fn merge_parameters(
         if matches!(user_param, Term::Constant(_)) {
             continue;
         }
-        if exact
+        if !exact.is_empty()
+            && exact.iter().any(|name| name == param_name)
             && let Some(kind) = user_param.kind()
-            && let Ok(Binding::Present(value)) = result.lookup(&Term::var(param_name.as_str()))
+            && let Some(value) = result.value_of(param_name)
             && value.data_type().is_number()
         {
             match kind.view(value.clone()) {
-                Some(viewed) if viewed.same_number(&value) => {}
+                Some(viewed) if viewed.same_number(value) => {}
                 _ => return Ok(None),
             }
         }
@@ -953,13 +995,10 @@ impl ConceptQuery {
                 evaluations::note();
                 let elect = app.election(&rules);
                 let declared = declared(&app.predicate);
-                let exact_declared = narrowing.as_ref().is_some_and(|n| n.exact_declared);
                 let plan = narrow_disjunction(plan, narrowing.as_deref());
-                drop(narrowing);
+                let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
                 let rows = stream::iter([Ok(first)]).chain(selection);
-                for await merged in
-                    app.through(&plan, rows, env, elect, widen, declared, exact_declared)
-                {
+                for await merged in app.through(&plan, rows, env, elect, widen, declared, exact) {
                     yield merged?;
                 }
                 return;
@@ -982,7 +1021,6 @@ impl ConceptQuery {
                 Some(proved) if elect.is_none() && !widen => app.bounds(&first, proved),
                 _ => Vec::new(),
             };
-            let exact_declared = narrowing.as_ref().is_some_and(|n| n.exact_declared);
             let plan = if bounds.is_empty() {
                 narrow_arc_disjunction(rules.plan(&seeds, &first), narrowing.as_deref())
             } else {
@@ -995,13 +1033,11 @@ impl ConceptQuery {
                     narrowing.as_deref(),
                 ))
             };
-            drop(narrowing);
+            let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
             let rows = stream::iter([Ok(first)]).chain(selection);
 
             if reduced.is_empty() {
-                for await merged in
-                    app.through(&plan, rows, env, elect, widen, None, exact_declared)
-                {
+                for await merged in app.through(&plan, rows, env, elect, widen, None, exact) {
                     yield merged?;
                 }
             } else if widen {
@@ -1026,7 +1062,7 @@ impl ConceptQuery {
                         elect.clone(),
                         false,
                         None,
-                        exact_declared,
+                        exact.clone(),
                     ) {
                         matched = true;
                         yield merged?;
@@ -1047,7 +1083,7 @@ impl ConceptQuery {
                         stream::iter(rows)
                     })
                     .try_flatten();
-                let planned = app.through(&plan, planned, env, elect, widen, None, exact_declared);
+                let planned = app.through(&plan, planned, env, elect, widen, None, exact);
                 for await merged in stream_select!(Box::pin(joined), planned) {
                     yield merged?;
                 }
@@ -1070,7 +1106,7 @@ impl ConceptQuery {
         elect: Option<Election>,
         widen: bool,
         declared: Option<Kind>,
-        exact: bool,
+        exact: Option<Arc<ConceptNarrowing>>,
     ) -> Pin<Box<dyn Selection + 'a>>
     where
         Env: crate::Scope<'a>,
@@ -1088,7 +1124,7 @@ impl ConceptQuery {
         elect: Option<Election>,
         widen: bool,
         declared: Option<Kind>,
-        exact: bool,
+        exact: Option<Arc<ConceptNarrowing>>,
     ) -> Pin<Box<dyn Selection + 'a>>
     where
         Env: crate::Scope<'a>,
@@ -1127,7 +1163,8 @@ impl ConceptQuery {
                     {
                         return Ok(None);
                     }
-                    merge_parameters(&caller, &result, &back, exact)
+                    let exact_fields = exact.as_deref().map_or(&[][..], |n| &n.exact_fields);
+                    merge_parameters(&caller, &result, &back, exact_fields)
                         .map_err(|e| EvaluationError::Store(e.to_string()))
                 });
                 future::ready(merged.transpose())
@@ -1167,7 +1204,8 @@ impl ConceptQuery {
                 }
                 matched.insert(caller_id);
                 if elect.is_none() {
-                    let merged = merge_parameters(&caller, &result, &back, exact)
+                    let exact_fields = exact.as_deref().map_or(&[][..], |n| &n.exact_fields);
+                    let merged = merge_parameters(&caller, &result, &back, exact_fields)
                         .map_err(|e| EvaluationError::Store(e.to_string()))?;
                     if let Some(merged) = merged {
                         yield merged;
@@ -1219,7 +1257,8 @@ impl ConceptQuery {
                         if !agrees(&result, &caller, &back, &[ConceptDescriptor::VALUE, &key_operand])? {
                             continue;
                         }
-                        let merged = merge_parameters(&caller, &result, &back, exact)
+                        let exact_fields = exact.as_deref().map_or(&[][..], |n| &n.exact_fields);
+                        let merged = merge_parameters(&caller, &result, &back, exact_fields)
                             .map_err(|e| EvaluationError::Store(e.to_string()))?;
                         if let Some(merged) = merged {
                             yield merged;
@@ -1658,7 +1697,7 @@ impl ConceptQuery {
     pub(crate) fn narrowing(&self) -> Option<Arc<ConceptNarrowing>> {
         let is_attribute = self.predicate.attribute_field().is_some();
         let mut fields = Vec::new();
-        let mut exact_declared = false;
+        let mut exact_fields = Vec::new();
         for (name, field) in self.predicate.with().iter() {
             let Some(Term::Variable {
                 name: Some(_),
@@ -1668,17 +1707,22 @@ impl ConceptQuery {
                 continue;
             };
             if let Some(declared) = field.content_type() {
+                if !declared.is_number() {
+                    continue;
+                }
                 if !declared.is_view()
                     && matches!(kind, Kind::Primitive(p) if p.required() == Primitive::from(declared))
                 {
                     continue;
                 }
                 let stripped = kind.without_interval();
-                let base = Kind::from(declared);
-                if stripped != base
-                    && !(stripped.is_optional() && stripped.clone().required() == base)
-                {
-                    exact_declared = true;
+                if can_round_declared(declared, &stripped) {
+                    let canonical = if is_attribute {
+                        ConceptDescriptor::VALUE.to_string()
+                    } else {
+                        name.to_string()
+                    };
+                    exact_fields.push(canonical);
                 }
                 continue;
             }
@@ -1699,12 +1743,12 @@ impl ConceptQuery {
             };
             fields.push((canonical, stripped));
         }
-        if fields.is_empty() && !exact_declared {
+        if fields.is_empty() && exact_fields.is_empty() {
             None
         } else {
             Some(Arc::new(ConceptNarrowing {
                 fields,
-                exact_declared,
+                exact_fields,
             }))
         }
     }
