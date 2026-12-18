@@ -146,6 +146,10 @@ impl Planner {
             cost += step_cost;
             bound.extend(&binds);
             let viewed = self.viewed(&premise);
+            let narrowing = match &premise {
+                Premise::Assert(Proposition::Concept(query)) => query.narrowing(),
+                _ => None,
+            };
             steps.push(Plan::lower(
                 premise,
                 Header {
@@ -154,6 +158,7 @@ impl Planner {
                     env: step_env,
                     proved: shared.clone(),
                     viewed,
+                    narrowing,
                 },
             ));
         }

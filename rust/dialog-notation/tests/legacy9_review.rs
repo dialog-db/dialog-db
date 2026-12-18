@@ -91,7 +91,6 @@ async fn answer(notebook: &mut Notebook, read: &str) -> Result<BTreeSet<String>,
 /// row joins none. By another subject (the plain scan) and by the same
 /// subject (the elected read of a cardinality-one relation).
 #[dialog_common::test]
-#[ignore = "fails: H2"]
 async fn it_reads_each_row_of_a_float32_scan_with_its_own_pin() -> Result<()> {
     let mut wrong = Vec::new();
     // Rows of `:a/any`, text and numbers interleaved, in both orders of
@@ -358,6 +357,109 @@ async fn it_splits_a_float32_sum_exactly_whatever_rows_come_first() -> Result<()
             }
         }
     }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// Every spelling of joining an undeclared relation holding `0.1` and `0.5`
+/// with a `float32` relation holding `0.1` and `0.5` — any first, f32 first,
+/// same subject, and `?v = ?w` — answers both `0.1` and `0.5` in every
+/// premise order, through `select` and through a concept.
+#[dialog_common::test]
+async fn it_answers_every_float32_join_spelling_in_every_premise_order() -> Result<()> {
+    let mut wrong = Vec::new();
+    let facts = vec![
+        ("xyz.a/any", "x:1", Value::String("a".into())),
+        ("xyz.a/any", "x:2", Value::Float(0.1)),
+        ("xyz.a/any", "x:3", Value::String("b".into())),
+        ("xyz.a/any", "x:4", Value::Float(0.5)),
+        ("xyz.r/f32", "y:1", Value::Float(0.1)),
+        ("xyz.r/f32", "y:2", Value::Float(0.5)),
+        ("xyz.one/f32", "x:1", Value::Float(9.0)),
+        ("xyz.one/f32", "x:2", Value::Float(0.1)),
+        ("xyz.one/f32", "x:3", Value::Float(9.0)),
+        ("xyz.one/f32", "x:4", Value::Float(0.5)),
+    ];
+
+    // Through `select`: every premise order whose first premise is a fact.
+    let mut nb = notebook(&facts).await?;
+    for (read, expected) in [
+        ("(select (?p :a/any ?v) (?q :r/f32 ?v))", ["x:2", "x:4"]),
+        ("(select (?q :r/f32 ?v) (?p :a/any ?v))", ["y:1", "y:2"]),
+        ("(select (?p :a/any ?v) (?p :one/f32 ?v))", ["x:2", "x:4"]),
+        ("(select (?p :one/f32 ?v) (?p :a/any ?v))", ["x:2", "x:4"]),
+        (
+            "(select (?p :a/any ?v) (?q :r/f32 ?w) (?v = ?w))",
+            ["x:2", "x:4"],
+        ),
+        (
+            "(select (?p :a/any ?v) (?v = ?w) (?q :r/f32 ?w))",
+            ["x:2", "x:4"],
+        ),
+        (
+            "(select (?p :a/any ?v) (?q :r/f32 ?w) (?w = ?v))",
+            ["x:2", "x:4"],
+        ),
+        (
+            "(select (?q :r/f32 ?w) (?p :a/any ?v) (?v = ?w))",
+            ["y:1", "y:2"],
+        ),
+        (
+            "(select (?q :r/f32 ?w) (?v = ?w) (?p :a/any ?v))",
+            ["y:1", "y:2"],
+        ),
+        (
+            "(select (?q :r/f32 ?w) (?p :a/any ?v) (?w = ?v))",
+            ["y:1", "y:2"],
+        ),
+    ] {
+        match answer(&mut nb, read).await {
+            Ok(found) if found == set(&expected) => {}
+            other => wrong.push(format!("select {read}: expected {expected:?}, {other:?}")),
+        }
+    }
+
+    // Through a concept: every premise order, including `(?v = ?w)` first.
+    let bodies = [
+        "(?p :a/any ?v) (?q :r/f32 ?v)",
+        "(?q :r/f32 ?v) (?p :a/any ?v)",
+        "(?p :a/any ?v) (?p :one/f32 ?v)",
+        "(?p :one/f32 ?v) (?p :a/any ?v)",
+        "(?p :a/any ?v) (?q :r/f32 ?w) (?v = ?w)",
+        "(?p :a/any ?v) (?v = ?w) (?q :r/f32 ?w)",
+        "(?q :r/f32 ?w) (?p :a/any ?v) (?v = ?w)",
+        "(?q :r/f32 ?w) (?v = ?w) (?p :a/any ?v)",
+        "(?v = ?w) (?p :a/any ?v) (?q :r/f32 ?w)",
+        "(?v = ?w) (?q :r/f32 ?w) (?p :a/any ?v)",
+        "(?p :a/any ?v) (?q :r/f32 ?w) (?w = ?v)",
+        "(?q :r/f32 ?w) (?p :a/any ?v) (?w = ?v)",
+        "(?w = ?v) (?q :r/f32 ?w) (?p :a/any ?v)",
+    ];
+    for (index, body) in bodies.iter().enumerate() {
+        let mut nb = notebook(&facts).await?;
+        let def = format!(
+            "(claim (:hit{index}/v any) :xyz.hit{index}/v)
+             (deduce (?p :hit{index}/v ?v) {body})
+             (concept (?p :c/hit{index} {{:v ?v}}) {body})"
+        );
+        let (_, said) = nb.submit(&def).await?;
+        if let Some(refused) = said.iter().find_map(|said| said.refusal.clone()) {
+            wrong.push(format!("concept {body}: refused {refused:?}"));
+            continue;
+        }
+        for (kind, read) in [
+            ("deduce", format!("(select (?p :hit{index}/v ?v))")),
+            ("concept", format!("(select (?p :c/hit{index} {{:v ?v}}))")),
+        ] {
+            match answer(&mut nb, &read).await {
+                Ok(found) if found == set(&["x:2", "x:4"]) => {}
+                other => wrong.push(format!(
+                    "{kind} {body}: expected [\"x:2\", \"x:4\"], {other:?}"
+                )),
+            }
+        }
+    }
+
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
 }
