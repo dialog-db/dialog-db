@@ -318,3 +318,13 @@ waits on its own perf decision.
 - A worker is fixing it in /home/user/m1-keyed: entry-granular analysis, runtime cycle net and rule selection, a symmetric walk, and cycle naming. It commits locally and does not push.
 - After it reports: an independent re-review, then push, CI, and re-recording only if the cost moves again (the maintainer approved keyed read's cost, not more).
 - #1076 is waiting for CI at 399035c0, then it squashes.
+
+(The 17:35Z entry above was written at about 17:05Z.)
+
+17:30Z: #1076's Perf gate failed against base, and not for its own cost.
+- The row: subscribe-recursive 394,367,460 → 399,163,979, against main's 9fc91f90. Legacy's CI was 399,236,938 at 950d9aea.
+- Cause: `scripts/ci/base-sweep.sh` takes only push-event runs. A PR stacked on `feat/layered-todo-m1` finds no sweep on its base (#1025's runs there are pull_request runs), so it falls back to main's. The cost the maintainer accepted in #1062 then shows as #1076's.
+- Fix without touching baselines: push the base commit to a `patches/*` branch. `test.yml` runs on push to `patches/*`, and the script finds runs by commit, so the base gets a push sweep. Then re-run the PR's Perf gate job.
+- Done for a900bc01: branch `patches/m1-base-a900bc01`, run 50348708298. A background script re-runs #1076's Perf gate job (155296484256) once both runs finish.
+- Delete the branch after. Repeat for each new base: after #1076 squashes, for #1063's gate.
+- #1063's gate at 70dede86 failed against the same fallback on number-point alloc.bytes +1.2% (main 12,236,720, legacy 12,269,346, keyed 12,379,746). That is keyed read's cost, so it goes into #1063's re-record at its final head.
