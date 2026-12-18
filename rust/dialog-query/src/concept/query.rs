@@ -43,7 +43,7 @@ use crate::{
 use dialog_capability::Provider;
 use dialog_corpus::{Entity, LayerId, encode_value_owned, memory_layer};
 use futures_util::{StreamExt, TryStreamExt, stream};
-use nesting::{Descent, Input, Nested};
+use nesting::{Descent, Identity, Input, Nested};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Display;
@@ -52,6 +52,7 @@ use std::iter;
 use std::mem;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::LazyLock;
 use std::sync::Mutex;
 
 /// Extract a Match with parameter names from a Match with user
@@ -640,6 +641,17 @@ impl ConceptQuery {
         schema
     }
 
+    /// What this read polls its rows under ([`Identity`]): its concept,
+    /// and the key it reads a keyed collection's entry at, where its terms
+    /// hold one.
+    fn identity(&self) -> Identity {
+        let key = match self.terms.get(entry_key()) {
+            Some(Term::Constant(key)) => Some(key),
+            _ => None,
+        };
+        Identity::of(self.predicate.identity_cell(), key)
+    }
+
     /// Evaluates this concept application within the given context, producing
     /// a selection stream.
     ///
@@ -766,7 +778,7 @@ impl ConceptQuery {
         // apart by. It is held as an option for that, which is no larger
         // than the application: the stream of a read of terms alone
         // holds what it held, and nothing for the patterns.
-        let identity = app.predicate.identity_cell();
+        let identity = app.identity();
         let mut app = Some(app);
 
         // What this read derives, the rows its rules' bodies yield, is
@@ -1412,6 +1424,16 @@ impl ConceptQuery {
                     }
                     _ => None,
                 };
+                // The key of the entry the caller asks for, if any: a
+                // head concluding the entry at another text key derives
+                // nothing for it, and its body is not evaluated.
+                let asked_key: Option<Value> = match app.terms.get(&key_operand) {
+                    Some(Term::Constant(value)) => Some(value.clone()),
+                    Some(term @ Term::Variable { name: Some(name), .. }) if input.contains(term) => {
+                        input.value_of(name).cloned()
+                    }
+                    _ => None,
+                };
 
                 let conjunctions = plan.conjunctions();
                 let mut candidates: Vec<Candidate> = Vec::new();
@@ -1425,6 +1447,11 @@ impl ConceptQuery {
                     };
                     match conjunction.steps.as_slice() {
                         [Plan::Recall(_, recall)] => {
+                            if let (Some(Term::Constant(key)), Some(asked)) = (&recall.key, &asked_key)
+                                && key != asked
+                            {
+                                continue;
+                            }
                             // A head whose entity is a constant reads the
                             // free run, and keeps the rows of the entity
                             // asked for.
@@ -1657,7 +1684,7 @@ impl ConceptQuery {
         // its own.
         let descent = descent.root();
         let selection = Input::within(descent.clone(), selection);
-        let identity = self.predicate.identity_cell();
+        let identity = self.identity();
         let reading = descent.clone();
         Box::pin(Nested::within(
             descent,
@@ -2888,6 +2915,13 @@ impl Display for ConceptQuery {
 
         write!(f, "}}")
     }
+}
+
+/// The operand a read of a keyed collection's attribute concept binds
+/// the entry's key to.
+fn entry_key() -> &'static str {
+    static KEY: LazyLock<String> = LazyLock::new(|| The::key_operand(ConceptDescriptor::VALUE));
+    KEY.as_str()
 }
 
 #[cfg(test)]

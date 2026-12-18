@@ -369,6 +369,16 @@ impl Recall {
                 } else {
                     None
                 };
+                // A head concluding the entry at one text key derives
+                // nothing for a read of another: its body is not
+                // evaluated for it, so a read of one entry reads no rule
+                // of another, as the program analysis has it.
+                if let Some(Term::Constant(key)) = &self.key
+                    && let Ok(Binding::Present(asked)) = input.lookup(&key_term)
+                    && asked != *key
+                {
+                    continue;
+                }
                 let rows = self.rows_for_within(this.as_ref(), env, &descent).await?;
                 for row in rows.iter() {
                     let mut extension = input.clone();

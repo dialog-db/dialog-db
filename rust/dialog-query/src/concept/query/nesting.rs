@@ -65,7 +65,12 @@
 //! A read names its concept by the cell its identity is kept in
 //! ([`Identity`]), filled once some rule dispatch asked for it. Every
 //! read deriving another has dispatched (its rules are what read the
-//! inner one), so the reads a check compares are named.
+//! inner one), so the reads a check compares are named. A read of an
+//! entry of a keyed collection at a text key is named by the key beside
+//! the concept: it evaluates the rules of that entry alone, so a read of
+//! one entry inside a read of another is no cycle, as the program
+//! analysis has it. A cycle of reads repeats a concept and a key, since
+//! the keys a program's rules name are finitely many.
 
 use crate::error::EvaluationError;
 use crate::memo::Memo;
@@ -75,7 +80,7 @@ use core::pin::Pin;
 use core::ptr::addr_eq;
 use core::task::{Context, Poll, Waker};
 use dialog_common::{ConditionalSend, ConditionalSync};
-use dialog_corpus::Entity;
+use dialog_corpus::{Entity, Value};
 use futures_util::Stream;
 use merkle_reference::Reference;
 use pin_project_lite::pin_project;
@@ -95,13 +100,36 @@ pub const SUSPECT_FROM: usize = 48;
 
 type Item = Result<Match, EvaluationError>;
 
-/// The cell a concept's identity is kept in
-/// ([`ConceptDescriptor::identity_cell`](crate::concept::ConceptDescriptor)).
-pub(crate) type Identity = Memo<(Reference, Entity)>;
+/// What a read is named by: the cell its concept's identity is kept in
+/// ([`ConceptDescriptor::identity_cell`](crate::concept::ConceptDescriptor)),
+/// and the text key it reads a keyed collection's entry at, where it
+/// reads one at a key its terms hold.
+#[derive(Clone, Default)]
+pub(crate) struct Identity {
+    cell: Memo<(Reference, Entity)>,
+    key: Option<Arc<Value>>,
+}
+
+impl Identity {
+    /// The name of a read of the concept whose identity `cell` keeps, at
+    /// `key`.
+    pub(crate) fn of(cell: Memo<(Reference, Entity)>, key: Option<&Value>) -> Self {
+        Identity {
+            cell,
+            key: key.map(|key| Arc::new(key.clone())),
+        }
+    }
+
+    /// The concept and the key, where the concept was named.
+    fn name(&self) -> Option<(&Entity, Option<&Value>)> {
+        let (_, entity) = self.cell.get()?;
+        Some((entity, self.key.as_deref()))
+    }
+}
 
 /// The concept `identity` names, where it was computed.
 fn named(identity: &Identity) -> Option<&Entity> {
-    identity.get().map(|(_, entity)| entity)
+    identity.name().map(|(entity, _)| entity)
 }
 
 /// What `mutex` guards. Nothing here runs a reader's code, or polls or
@@ -146,6 +174,11 @@ impl Polled {
     fn named(&self) -> Option<&Entity> {
         named(&self.concept)
     }
+
+    /// The concept and the key it is read at, where it is named.
+    fn name(&self) -> Option<(&Entity, Option<&Value>)> {
+        self.concept.name()
+    }
 }
 
 /// What the reads of one descent share.
@@ -183,8 +216,8 @@ impl State<'_> {
     fn reads_itself(&self) -> Option<Vec<Entity>> {
         let path = || self.reads.iter().rev().filter(|read| !read.input);
         let mut above = path();
-        let deriving = above.next()?.named()?;
-        let at = above.position(|read| read.named() == Some(deriving))?;
+        let deriving = above.next()?.name()?;
+        let at = above.position(|read| read.name() == Some(deriving))?;
         let mut cycle: Vec<Entity> = path()
             .skip(1)
             .take(at + 1)
@@ -844,14 +877,14 @@ mod tests {
 
     /// A concept named as a dispatch names it.
     fn concept(seed: usize) -> Identity {
-        let identity = Identity::default();
-        identity.get_or_init(|| {
+        let cell = Memo::default();
+        cell.get_or_init(|| {
             (
                 SYMBOL.reference_of(&seed.to_le_bytes()),
                 Entity::new().expect("an entity"),
             )
         });
-        identity
+        Identity::of(cell, None)
     }
 
     /// `count` concepts.

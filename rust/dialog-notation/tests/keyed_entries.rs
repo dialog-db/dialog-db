@@ -1,0 +1,376 @@
+//! Rules reading and concluding entries of one keyed collection at text
+//! keys meet at those entries alone: a rule concluding the entry under
+//! `"c"` and a rule reading the entry under `"b"` close no cycle, whatever
+//! else the two rules read, in whichever order they were installed and
+//! read. A cycle through one entry is still a cycle: a negation through
+//! it is set aside from every end, and a recursion through it reaches
+//! its fixpoint.
+
+use anyhow::Result;
+use dialog_notation::LeftOut;
+use dialog_query::Entity;
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+/// The collection, the relations the rules read and conclude, and the
+/// stored entry under `"b"`.
+const LIST: &str = r#"
+(claim (:list/item* {text entity}) :xyz.list.item)
+(claim (:todo/title text) :xyz.todo/title)
+(claim (:todo/done text) :xyz.todo/done)
+(assert (list:todos :list/item* {"b" todo:x}))
+(assert (todo:x :todo/title "x"))
+(assert (todo:y :todo/title "y"))
+"#;
+
+/// A rule reading the entry under `"b"`.
+const READ_B: &str = r#"
+(deduce (?t :todo/done "y")
+  (?l :list/item* {"b" ?t}))
+"#;
+
+/// A rule concluding the entry under `"c"` from what `todo/done` does not
+/// hold: it concludes nothing `READ_B` reads.
+const CONCLUDE_C: &str = r#"
+(deduce (list:todos :list/item* {"c" ?t})
+  (?t :todo/title ?x)
+  (unless (?t :todo/done _)))
+"#;
+
+/// A rule reading the entry under `"c"`, which `CONCLUDE_C` concludes
+/// under a negation of what this rule concludes: a cycle through the
+/// one entry.
+const READ_C: &str = r#"
+(deduce (?t :todo/done "y")
+  (?l :list/item* {"c" ?t}))
+"#;
+
+/// A domain holding named relations and, under other names, the entries
+/// of a keyed collection: `todo/title` is the entry under `"title"`.
+const DOMAIN: &str = r#"
+(claim (:todo/meta* {text text}) :xyz.todo)
+(claim (:todo/title text) :xyz.todo/title)
+(claim (:todo/done text) :xyz.todo/done)
+(assert (todo:x :todo/title "b"))
+(assert (todo:y :todo/title "c"))
+"#;
+
+/// A rule reading the entry under `"title"`.
+const DONE_BY_TITLE: &str = r#"
+(deduce (?t :todo/done "y")
+  (?t :todo/title "b"))
+"#;
+
+/// A rule concluding the entry under `"seen"`, reading the entry under
+/// `"title"` and negating what `DONE_BY_TITLE` concludes.
+const SEEN: &str = r#"
+(deduce (?t :todo/meta* {"seen" "x"})
+  (?t :todo/title ?k)
+  (unless (?t :todo/done _)))
+"#;
+
+async fn submitted(notebook: &mut Notebook, text: &str) -> Result<()> {
+    let (_, diagnostics) = notebook.submit(text).await?;
+    anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
+    Ok(())
+}
+
+/// The rows `select` answers, and the rules the read says it left out;
+/// any other diagnostic is an error.
+async fn read(notebook: &mut Notebook, select: &str) -> Result<(Vec<String>, Vec<Entity>)> {
+    let (answers, diagnostics) = notebook.submit(select).await?;
+    let mut left_out = Vec::new();
+    for diagnostic in diagnostics {
+        match diagnostic.left_out {
+            Some(LeftOut::Rule { rule, .. }) => left_out.push(rule),
+            _ => anyhow::bail!("{diagnostic:?}"),
+        }
+    }
+    Ok((answers, left_out))
+}
+
+/// The rows `select` answers, with no rule left out.
+async fn answers(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
+    let (answers, left_out) = read(notebook, select).await?;
+    anyhow::ensure!(left_out.is_empty(), "{select} leaves out {left_out:?}");
+    Ok(answers)
+}
+
+/// The rules `dialog.rule/quarantined` holds.
+async fn quarantined(notebook: &mut Notebook) -> Result<Vec<String>> {
+    answers(
+        notebook,
+        "(claim (:rule/quarantined entity) :dialog.rule/quarantined)
+         (select (?r :rule/quarantined ?c))",
+    )
+    .await
+}
+
+/// A notebook holding `prelude` and then each of `rules`, one commit
+/// each.
+async fn installed(prelude: &str, rules: &[&str]) -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    submitted(&mut notebook, prelude).await?;
+    for rule in rules {
+        submitted(&mut notebook, rule).await?;
+    }
+    Ok(notebook)
+}
+
+/// The two install orders of `one` and `other`, and the two installed by
+/// one document.
+fn orders<'a>(one: &'a str, other: &'a str) -> [Vec<String>; 3] {
+    [
+        vec![one.to_string(), other.to_string()],
+        vec![other.to_string(), one.to_string()],
+        vec![format!("{one}{other}")],
+    ]
+}
+
+/// A rule reading the entry under `"b"` and a rule concluding the entry
+/// under `"c"` under a negation of what the first concludes close no
+/// cycle: nothing is set aside, in whichever order they were installed
+/// and read, and each read answers in full.
+#[dialog_common::test]
+async fn rules_on_different_text_keys_close_no_cycle() -> Result<()> {
+    let done = [r#"(todo:x :todo/done "y")"#];
+    let c = [r#"(list:todos :list/item* {"c" todo:y})"#];
+    for order in orders(READ_B, CONCLUDE_C) {
+        let rules: Vec<&str> = order.iter().map(String::as_str).collect();
+        for done_first in [true, false] {
+            let mut notebook = installed(LIST, &rules).await?;
+            if done_first {
+                assert_eq!(
+                    answers(&mut notebook, "(select (?t :todo/done ?v))").await?,
+                    done
+                );
+            }
+            assert_eq!(
+                answers(&mut notebook, r#"(select (?l :list/item* {"c" ?t}))"#).await?,
+                c,
+                "{order:?}"
+            );
+            assert_eq!(
+                answers(&mut notebook, "(select (?t :todo/done ?v))").await?,
+                done,
+                "{order:?}"
+            );
+            assert_eq!(
+                answers(&mut notebook, "(select (?l :list/item* {?k ?t}))").await?,
+                [
+                    r#"(list:todos :list/item* {"b" todo:x})"#,
+                    r#"(list:todos :list/item* {"c" todo:y})"#,
+                ],
+                "{order:?}"
+            );
+            assert_eq!(
+                quarantined(&mut notebook).await?,
+                Vec::<String>::new(),
+                "{order:?}, done read first: {done_first}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A rule reading a named relation that is, in a domain some rule
+/// concludes entries of, the entry under `"title"`, and a rule
+/// concluding the entry under `"seen"` under a negation of what the first
+/// concludes, close no cycle: nothing is set aside, in whichever order
+/// they were installed and read, and each read answers in full.
+#[dialog_common::test]
+async fn a_named_relation_and_an_entry_of_its_domain_close_no_cycle() -> Result<()> {
+    let done = [r#"(todo:x :todo/done "y")"#];
+    let seen = [r#"(todo:y :todo/meta* {"seen" "x"})"#];
+    for order in orders(DONE_BY_TITLE, SEEN) {
+        let rules: Vec<&str> = order.iter().map(String::as_str).collect();
+        for done_first in [true, false] {
+            let mut notebook = installed(DOMAIN, &rules).await?;
+            if done_first {
+                assert_eq!(
+                    answers(&mut notebook, "(select (?t :todo/done ?v))").await?,
+                    done
+                );
+            }
+            assert_eq!(
+                answers(&mut notebook, r#"(select (?t :todo/meta* {"seen" ?v}))"#).await?,
+                seen,
+                "{order:?}"
+            );
+            assert_eq!(
+                answers(&mut notebook, "(select (?t :todo/meta* {?k ?v}))").await?,
+                [
+                    r#"(todo:x :todo/meta* {"title" "b"})"#,
+                    r#"(todo:y :todo/meta* {"seen" "x"})"#,
+                    r#"(todo:y :todo/meta* {"title" "c"})"#,
+                ],
+                "{order:?}"
+            );
+            assert_eq!(
+                answers(&mut notebook, "(select (?t :todo/done ?v))").await?,
+                done,
+                "{order:?}"
+            );
+            assert_eq!(
+                quarantined(&mut notebook).await?,
+                Vec::<String>::new(),
+                "{order:?}, done read first: {done_first}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A rule reading the entry under `"c"` and a rule concluding it under a
+/// negation of what the first concludes close a cycle through the one
+/// entry: one rule is set aside, the newest, the same whichever read
+/// meets the cycle first, and the reads through the cycle report it.
+#[dialog_common::test]
+async fn a_negation_cycle_through_one_entry_is_set_aside_from_every_end() -> Result<()> {
+    let ends = [
+        "(select (?t :todo/done ?v))",
+        r#"(select (?l :list/item* {"c" ?t}))"#,
+        "(select (?l :list/item* {?k ?t}))",
+    ];
+    // The rule set aside, by install order.
+    let mut chosen: Vec<String> = Vec::new();
+    for order in orders(READ_C, CONCLUDE_C) {
+        let rules: Vec<&str> = order.iter().map(String::as_str).collect();
+        let mut set_aside: Option<String> = None;
+        for first in ends {
+            let mut notebook = installed(LIST, &rules).await?;
+            let mut left = Vec::new();
+            for select in std::iter::once(first).chain(ends) {
+                let (_, left_out) = read(&mut notebook, select).await?;
+                left.extend(left_out);
+            }
+            let quarantined = quarantined(&mut notebook).await?;
+            let [quarantined] = <[String; 1]>::try_from(quarantined)
+                .map_err(|rows| anyhow::anyhow!("one rule is set aside: {rows:?}"))?;
+            anyhow::ensure!(!left.is_empty(), "a read through the cycle reports it");
+            for rule in left {
+                assert!(
+                    quarantined.contains(&rule.to_string()),
+                    "a read leaves out the quarantined rule alone, not {rule}: {quarantined}"
+                );
+            }
+            match &set_aside {
+                Some(known) => assert_eq!(
+                    *known, quarantined,
+                    "{order:?}: the same rule whichever read comes first"
+                ),
+                None => set_aside = Some(quarantined),
+            }
+        }
+        chosen.extend(set_aside);
+    }
+    // Installed one after the other, the newer is set aside: the reader
+    // installed second in the second order is the one the first order
+    // left standing.
+    assert_ne!(chosen[0], chosen[1], "the newest rule of the cycle goes");
+    Ok(())
+}
+
+/// The reader installed first and the concluder after it: the concluder
+/// is set aside, so nothing concludes the entry under `"c"` and nothing
+/// is done; the concluder installed first and the reader after it: the
+/// reader is set aside, so nothing is done and every titled to-do is
+/// under `"c"`.
+#[dialog_common::test]
+async fn a_negation_cycle_through_one_entry_answers_without_the_newest_rule() -> Result<()> {
+    let mut notebook = installed(LIST, &[READ_C, CONCLUDE_C]).await?;
+    assert_eq!(
+        read(&mut notebook, r#"(select (?l :list/item* {"c" ?t}))"#)
+            .await?
+            .0,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        read(&mut notebook, "(select (?t :todo/done ?v))").await?.0,
+        Vec::<String>::new()
+    );
+
+    let mut notebook = installed(LIST, &[CONCLUDE_C, READ_C]).await?;
+    assert_eq!(
+        read(&mut notebook, r#"(select (?l :list/item* {"c" ?t}))"#)
+            .await?
+            .0,
+        [
+            r#"(list:todos :list/item* {"c" todo:x})"#,
+            r#"(list:todos :list/item* {"c" todo:y})"#,
+        ]
+    );
+    assert_eq!(
+        read(&mut notebook, "(select (?t :todo/done ?v))").await?.0,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+/// A rule concluding the entry under `"a"` from the entry under `"a"`
+/// recurses through the one entry, and reaches its fixpoint: the entry
+/// holds every to-do the chain reaches.
+#[dialog_common::test]
+async fn a_recursion_through_one_entry_reaches_its_fixpoint() -> Result<()> {
+    let mut notebook = installed(
+        r#"(claim (:list/item* {text entity}) :xyz.list.item)
+           (claim (:todo/next entity) :xyz.todo/next)
+           (assert (list:todos :list/item* {"a" todo:one}))
+           (assert (list:todos :list/item* {"b" todo:other}))
+           (assert (todo:one :todo/next todo:two))
+           (assert (todo:two :todo/next todo:three))"#,
+        &[r#"(deduce (?l :list/item* {"a" ?r})
+               (?l :list/item* {"a" ?x})
+               (?x :todo/next ?r))"#],
+    )
+    .await?;
+    assert_eq!(
+        answers(&mut notebook, r#"(select (?l :list/item* {"a" ?r}))"#).await?,
+        [
+            r#"(list:todos :list/item* {"a" todo:one})"#,
+            r#"(list:todos :list/item* {"a" todo:three})"#,
+            r#"(list:todos :list/item* {"a" todo:two})"#,
+        ]
+    );
+    assert_eq!(
+        answers(&mut notebook, r#"(select (?l :list/item* {"b" ?r}))"#).await?,
+        [r#"(list:todos :list/item* {"b" todo:other})"#]
+    );
+    assert_eq!(quarantined(&mut notebook).await?, Vec::<String>::new());
+    Ok(())
+}
+
+/// A chain of rules each concluding one entry of a collection from the
+/// next entry, deeper than a read looks for a cycle from, is no cycle:
+/// a read of the first entry is read inside reads of the others, each at
+/// a key of its own, and answers what the last one holds.
+#[dialog_common::test]
+async fn a_deep_chain_of_entries_of_one_collection_is_no_cycle() -> Result<()> {
+    const DEPTH: usize = 64;
+    let mut rules = String::new();
+    for at in 0..DEPTH {
+        rules.push_str(&format!(
+            "(deduce (?l :list/item* {{\"k{at}\" ?t}}) (?l :list/item* {{\"k{}\" ?t}}))\n",
+            at + 1
+        ));
+    }
+    let mut notebook = installed(
+        &format!(
+            r#"(claim (:list/item* {{text entity}}) :xyz.list.item)
+               (assert (list:todos :list/item* {{"k{DEPTH}" todo:last}}))"#
+        ),
+        &[&rules],
+    )
+    .await?;
+    assert_eq!(
+        answers(&mut notebook, r#"(select (?l :list/item* {"k0" ?t}))"#).await?,
+        [r#"(list:todos :list/item* {"k0" todo:last})"#]
+    );
+    assert_eq!(quarantined(&mut notebook).await?, Vec::<String>::new());
+    Ok(())
+}

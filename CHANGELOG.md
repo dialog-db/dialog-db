@@ -115,6 +115,32 @@ What this changes for you:
   as before.
 - A chain of rules each reading the next answers however long it is;
   there is no nesting limit.
+- Rules on different text keys of one keyed collection close no cycle.
+  A rule concluding the entry under `"c"`, `(deduce (list:todos
+  :list/item* {"c" ?t}) … (unless (?t :todo/done _)))`, and a rule
+  reading the entry under `"b"` into `todo/done` meet at no entry, and
+  neither is set aside; a named relation of a domain some rule concludes
+  entries of is the entry under its name, so `(?t :todo/title "b")`
+  meets only a rule concluding the entry under `"title"`. In an
+  unreleased build the analysis took the whole collection for one
+  relation and set one of the rules aside (or a read of the collection
+  went round the rule concluding `"seen"` from the entry under `"title"`
+  and set it aside with `ReadsItself`), so the read of `"c"` answered
+  nothing. A rule concluding entries at a key it binds may conclude any
+  entry and meets every read of one; a read at a key it binds reads every
+  entry. A read of the entry at a text key evaluates no rule concluding
+  another text key, and a read of an entry inside a read of another
+  entry of the same collection is no cycle to the check above. A cycle
+  through one entry is still one: a negation through the entry under
+  `"c"` sets the newest rule aside, the same rule whichever read meets
+  the cycle first, and a recursion through it reaches its fixpoint. A
+  collection one of whose entries is on a cycle is analysed whole, as
+  before, so a cycle through a negation from one entry to another of
+  such a collection still sets a rule aside.
+- A rule set aside over a cycle the analysis missed is reported
+  (`RuleError::ReadsItself`, `dialog.rule/error`, the read's report) with
+  the cycle named by the relations it runs through, `xyz.todo/_symbol`,
+  where it named a concept's identity, `concept:2SS4…`.
 
 Why: data a peer writes must never break a working replica, and what
 the checker accepts must run.

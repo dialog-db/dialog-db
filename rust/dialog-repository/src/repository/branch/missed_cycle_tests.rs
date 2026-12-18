@@ -396,19 +396,16 @@ async fn set_aside_a_deep_cycle<S: PeerSpace>(
     };
     assert_eq!(*rule, closing.this(), "the rule installed last");
     assert_eq!(*concept, on("q"), "which concludes `unseen/q`");
-    // The cycle names the concepts the descent read, each as the rule
-    // body read it: `unseen/q` as `p`'s rule negates it (`q`), every
-    // other relation as a link reads it (`v`).
+    // The cycle names the relations the descent read, as the analysis
+    // names them, whatever the rule body read each as: `unseen/q` as
+    // `p`'s rule negates it, every other relation as a link reads it.
     let mut round: Vec<Entity> = cycle.clone();
     round.sort();
-    let mut expected: Vec<Entity> = vec![read_of("unseen/q", "q", "boolean:")?.predicate.this()];
-    for relation in once("p".to_string()).chain((0..LINKS).map(|at| format!("d{at}"))) {
-        expected.push(
-            read_of(&format!("unseen/{relation}"), "v", "boolean:")?
-                .predicate
-                .this(),
-        );
-    }
+    let mut expected: Vec<Entity> = once("q".to_string())
+        .chain(once("p".to_string()))
+        .chain((0..LINKS).map(|at| format!("d{at}")))
+        .map(|relation| on(&relation))
+        .collect();
     expected.sort();
     assert_eq!(round, expected, "the whole cycle is reported");
     assert_eq!(
