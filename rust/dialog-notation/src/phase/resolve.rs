@@ -1800,11 +1800,12 @@ pub(crate) fn tied_across_number_types(
 /// several relations is each of its relations. A value's type is what
 /// every read of it holds, the meet of them ([`primitives`]), so the reads
 /// it refuses are those Dialog-DB's inference refuses, here where the
-/// author can act on it and named in the author's terms. `any`, and a read
-/// that may be missing, take nothing away; a sized number and `float32`
-/// read every number, so no other number type's read is refused beside
-/// them. Two number types are compared only through one in milestone 1,
-/// as arithmetic is ([`super::view::arithmetic_mixed`]).
+/// author can act on it and named in the author's terms ([`typed_reads`]).
+/// `any`, and a fact whose value may be missing, take nothing away; a
+/// sized number, `float32` among them, reads every number, so it narrows
+/// nothing, while a natural and an integer read beside it still contradict.
+/// Two number types are compared only through one in milestone 1, as
+/// arithmetic is ([`super::view::arithmetic_mixed`]).
 pub(crate) fn read_as_disjoint_types(
     premises: &[Syntax],
     relations: &Relations,
@@ -1824,17 +1825,14 @@ pub(crate) fn read_as_disjoint_types(
         }
     }
     // What each value may be so far, and each read of it: its variable,
-    // its type word and what that type reads.
-    type Read = (String, String, u8);
+    // its type word, what that type reads and the premise reading it.
+    type Read = (String, String, u8, usize);
     let mut met: std::collections::BTreeMap<String, (u8, Vec<Read>)> = Default::default();
-    for premise in premises {
+    for (at, premise) in premises.iter().enumerate() {
         let members = super::read::split(premise, &Vec::new())
             .unwrap_or_else(|_| vec![Member::at(premise.clone(), Vec::new())]);
-        for (name, kind, optional) in claimed(&members, relations) {
-            let Type::Word(word) = &kind else {
-                continue;
-            };
-            let Some(read) = primitives(word).filter(|_| !optional) else {
+        for (name, word) in typed_reads(&members, relations) {
+            let Some(read) = primitives(&word) else {
                 continue;
             };
             let (may, reads) = met
@@ -1843,18 +1841,109 @@ pub(crate) fn read_as_disjoint_types(
             if *may & read == 0 {
                 // The read it contradicts: one no value of both is, or
                 // else the last that narrowed what the value may be.
-                let (first, was, _) = reads
+                let (first, was, _, there) = reads
                     .iter()
-                    .find(|(_, _, earlier)| earlier & read == 0)
+                    .find(|(_, _, earlier, _)| earlier & read == 0)
                     .or(reads.last())?;
-                let error = disjoint_refused(premise, &name, word, first, was);
+                let error = disjoint_refused(premise, &name, &word, first, was, *there == at);
                 return Some((premise.clone(), error));
             }
             *may &= read;
-            reads.push((name, word.clone(), read));
+            reads.push((name, word, read, at));
         }
     }
     None
+}
+
+/// Each variable the facts of `written` read and the type word the read
+/// gives it, as Dialog-DB's inference types it ([`read_as_disjoint_types`]):
+/// a fact's subject is an `entity` (an equality, `(?x = ?y)`, has none); its value, or a record's member, the
+/// claim's type for it, a keyword the entity it names; a value wrapped in
+/// a type, `(natural ?x)`, that type as well; and a concept's member read
+/// as several number types each of them ([`Claim::read_as`]). A record's
+/// member that may be missing is read as its type, which a value it holds
+/// is; a fact whose whole value may be missing, `(?p :a/i (option ?y))`,
+/// types nothing, since Dialog-DB does not type it.
+fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String)> {
+    fn word(kind: &Type) -> Option<String> {
+        match kind {
+            Type::Word(word) => Some(word.clone()),
+            Type::Keyword | Type::Enum(_) => Some("entity".into()),
+            _ => None,
+        }
+    }
+    fn bind(value: &Syntax, kind: &Type, known: &mut Vec<(String, String)>) {
+        if let Some(inner) = option(value) {
+            return bind(inner, kind, known);
+        }
+        if let Some((word, inner)) = typed(value) {
+            if let Syntax::Variable(name) = inner {
+                known.push((name.clone(), word.to_string()));
+            }
+            return bind(inner, kind, known);
+        }
+        match (value, kind) {
+            (Syntax::Variable(name), kind) => {
+                if let Some(word) = word(kind) {
+                    known.push((name.clone(), word));
+                }
+            }
+            (Syntax::Map(entries), Type::Record(fields)) => {
+                for (key, value) in entries {
+                    let field =
+                        member(key).and_then(|name| fields.iter().find(|(field, _)| field == name));
+                    if let Some((_, field)) = field {
+                        bind(value, &field.kind, known);
+                    }
+                }
+            }
+            (Syntax::Map(entries), Type::Keyed { key, value: kind }) => {
+                if let [(at, value)] = entries.as_slice() {
+                    let word = match key.as_str() {
+                        super::claim::POSITION => "text",
+                        word => word,
+                    };
+                    bind(at, &Type::Word(word.into()), known);
+                    bind(value, kind, known);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut known = Vec::new();
+    for member in written {
+        let Some((Some(subject), relation, value)) = fact_parts(&member.form) else {
+            continue;
+        };
+        if let (Syntax::Variable(name), Some(_)) = (subject, relation.as_label()) {
+            known.push((name.clone(), "entity".to_string()));
+        }
+        if option(&value).is_some() {
+            continue;
+        }
+        let Some(claim) = relation
+            .as_label()
+            .and_then(|name| relations.fitting(name, subject, &value, false).ok())
+        else {
+            continue;
+        };
+        bind(&value, &claim.value, &mut known);
+        if let Syntax::Map(entries) = &value {
+            for (key, value) in entries {
+                let kinds = super::member(key).and_then(|name| claim.read_as.get(name));
+                let value = option(value).unwrap_or(value);
+                if let (Some(kinds), Syntax::Variable(name)) = (kinds, value) {
+                    known.extend(
+                        kinds
+                            .iter()
+                            .filter_map(word)
+                            .map(|word| (name.clone(), word)),
+                    );
+                }
+            }
+        }
+    }
+    known
 }
 
 /// The two variables a positive equality of `premise` ties, `(?x = ?y)`
@@ -1907,11 +1996,22 @@ fn primitives(word: &str) -> Option<u8> {
 
 /// The refusal of `premise`, which reads `?this` as `word` where `?first`,
 /// the same variable or one a `=` ties to it, is read as `was`, a type no
-/// value is of as well ([`read_as_disjoint_types`]).
-fn disjoint_refused(premise: &Syntax, this: &str, word: &str, first: &str, was: &str) -> Error {
-    let read = match this == first {
-        true => format!("{premise} reads ?{this} as {word}, and another premise reads it as {was}"),
-        false => format!(
+/// value is of as well, by `premise` `itself` or another
+/// ([`read_as_disjoint_types`]).
+fn disjoint_refused(
+    premise: &Syntax,
+    this: &str,
+    word: &str,
+    first: &str,
+    was: &str,
+    itself: bool,
+) -> Error {
+    let read = match (this == first, itself) {
+        (true, false) => {
+            format!("{premise} reads ?{this} as {word}, and another premise reads it as {was}")
+        }
+        (true, true) => format!("{premise} reads ?{this} as {word} and as {was}"),
+        (false, _) => format!(
             "{premise} reads ?{this} as {word}, and ?{first}, which `=` ties to it, is read as {was}"
         ),
     };

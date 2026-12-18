@@ -37,7 +37,9 @@ const CLAIMS: &str = r#"
 (claim (:a/i8 integer8) :xyz.a/i8)
 (claim (:a/f32 float32) :xyz.a/f32)
 (claim (:a/f64 float64) :xyz.a/f64)
-(claim (:a/rec {:k natural :w text}) :xyz.a/rec)"#;
+(claim (:a/rec {:k natural :w text}) :xyz.a/rec)
+(claim (:a/opt {:k natural :c (option natural)}) :xyz.a/opt)
+(claim (:a/k keyword) :xyz.a/k)"#;
 
 /// The relations of [`CLAIMS`], each with what its type reads: a base
 /// type its own kind of value, a sized number every number, `any`
@@ -99,6 +101,18 @@ fn it_refuses_one_value_read_as_two_number_types_at_the_check() -> Result<()> {
         ("(select (?p :a/n ?x) (?q :a/i ?y) (== ?x is: ?y))", "?y"),
         ("(select (?p :a/n ?x :a/t ?y) (?q :a/i ?x))", "?x"),
         ("(select (?p :a/t ?y :a/n ?x) (?q :a/i ?z) (?x = ?z))", "?z"),
+        // A record's member that may be missing is read as its type.
+        (
+            "(select (?p :a/opt {:k ?k :c (option ?c)}) (?q :a/i ?c))",
+            "?c",
+        ),
+        (
+            "(select (?p :a/opt {:k ?k :c (option ?c)}) (?q :a/i ?y) (?c = ?y))",
+            "?y",
+        ),
+        // A value wrapped in its type is read as that type.
+        ("(select (?p :a/any (natural ?x)) (?q :a/i ?x))", "?x"),
+        ("(select (?p :a/n ?x) (?q :a/any (integer ?x)))", "?x"),
     ] {
         let refused = refusals(document)?;
         assert!(
@@ -166,11 +180,68 @@ fn it_refuses_one_value_read_as_two_types_no_value_is_at_the_check() -> Result<(
         "(select (?p :a/n ?x) (?q :a/t ?x))",
         "(select (?p :a/t ?x) (?q :a/b ?y) (?x = ?y))",
         "(select (?p :a/f32 ?x) (?q :a/s ?x))",
+        // A value wrapped in its type, a keyword, which is the entity it
+        // names, and a fact's subject, which is an entity.
+        "(select (?p :a/any (text ?x)) (?q :a/n ?x))",
+        "(select (?p :a/k ?x) (?q :a/t ?x))",
+        "(select (?p :a/n ?x) (?x :a/t ?t))",
     ] {
         let refused = refusals(document)?;
         assert!(
             matches!(refused.as_slice(), [Error::Refused(why)] if why.contains("no value is both")),
             "{document}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Two reads of one value in one fact of several relations are named as
+/// that fact's. (A rule's premises are one relation each by the time it
+/// is checked, so there each relation is named as its own premise.)
+#[dialog_common::test]
+fn it_names_two_reads_of_one_fact_as_its_own() -> Result<()> {
+    let refused = refusals("(select (?p :a/n ?x :a/i ?x) (?q :a/t ?t))")?;
+    assert!(
+        matches!(
+            refused.as_slice(),
+            [Error::Unsupported(why)] if why.contains("reads ?x as integer and as natural:")
+        ),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+/// What some value is of both reads is accepted and answers: a keyword
+/// read beside an entity, a record's member that may be missing beside
+/// its own type, a value wrapped in a type beside a sized number, and a
+/// fact whose whole value may be missing, which Dialog-DB does not type.
+#[dialog_common::test]
+async fn it_answers_reads_some_value_is_of_both() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook
+        .submit(
+            "(assert (z:1 :a/opt {:k 1 :c 2}))\n(assert (z:2 :a/n 2))\n\
+             (assert (z:3 :a/k :z/one))\n(assert (z:4 :a/e :z/one))\n\
+             (assert (z:5 :a/n8 2))\n(assert (z:6 :a/any 2))\n\
+             (assert (z:7 :a/n 3))\n(assert (z:7 :a/i 3))",
+        )
+        .await?;
+    for (document, expected) in [
+        (
+            "(select (?p :a/opt {:k ?k :c (option ?c)}) (?q :a/n ?c))",
+            "z:1",
+        ),
+        ("(select (?p :a/k ?x) (?q :a/e ?x))", "z:3"),
+        ("(select (?p :a/any (natural ?x)) (?q :a/n8 ?x))", "z:6"),
+        ("(select (?p :a/n ?x :a/i (option ?y)) (?x = ?y))", "z:7"),
+    ] {
+        let refused = refusals(document)?;
+        assert!(refused.is_empty(), "{document}: {refused:?}");
+        let (rows, _) = notebook.submit(document).await?;
+        assert!(
+            rows.iter().any(|row| row.to_string().contains(expected)),
+            "{document}: {rows:?}"
         );
     }
     Ok(())
