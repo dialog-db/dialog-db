@@ -15,6 +15,7 @@ use dialog_corpus::ArchiveDelta;
 use dialog_corpus::history::{
     Context, Edition, Origin, RevisionRecord, TreeHistory, Version, extend_skips,
 };
+use dialog_corpus::search::SearchPublication;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::tree::{Stamp, WriteScope};
 use dialog_corpus::{Datum, DialogCorpusError, Entity, Instruction, Key, NUMBER_BAND, State};
@@ -194,6 +195,15 @@ fn induces(instruction: &Instruction) -> bool {
 }
 
 impl Branch {
+    /// Publish a derived search region only while its source is still current.
+    pub fn publish_search(
+        &self,
+        projection: SearchPublication,
+    ) -> Commit<'_, stream::Empty<Instruction>> {
+        self.commit(stream::empty())
+            .with_entries(projection.into_entries())
+    }
+
     /// Commit a stream of instructions to this branch as the machinery
     /// does: no induction runs and no succession is settled against
     /// derived candidates. A write goes through
@@ -727,6 +737,7 @@ where
         let source = self.view;
         let base_revision = source.revision().cloned();
         let changes = self.changes;
+        let mut machinery = self.entries;
 
         // If the line tracks a remote upstream, commits must be able
         // to read remote-only blocks on demand (pull only merges the
@@ -775,6 +786,8 @@ where
                     .unwrap_or(Edition::GENESIS),
             ),
         };
+
+        SearchPublication::stamp(&mut machinery, base_revision.as_ref(), version)?;
 
         // Walk forward from the base revision's tree root, or from the
         // empty tree if the line has no commits yet (and therefore no tree
@@ -873,7 +886,7 @@ where
         };
         // Machinery entries count as changes: a commit carrying only a
         // blob-index tombstone still advances the head.
-        let changed = batch.changed() || !self.entries.is_empty();
+        let changed = batch.changed() || !machinery.is_empty();
 
         // A batch that left the indexes untouched (e.g. a transaction
         // re-asserting metadata that is already in place) is a no-op:
@@ -912,7 +925,7 @@ where
                     "there is no revision to amend".to_string(),
                 ));
             };
-            let batch = batch.record(&store, self.entries).await?;
+            let batch = batch.record(&store, machinery).await?;
             tree = batch.seal(&store, &mut delta, self.canonicalize).await?;
             // A no-op link that canonicalized a tip already in canonical
             // form moved nothing: the tip stands, and nothing is written.
@@ -1022,7 +1035,7 @@ where
         // The caller's machinery entries (blob-index tombstones) ride the same
         // batch as the revision record, so one seal covers data, record,
         // and entries together.
-        let batch = batch.record(&store, self.entries).await?;
+        let batch = batch.record(&store, machinery).await?;
         let batch = batch.record(&store, entries).await?;
 
         // ONE seal covers the data writes and the record entries, into the
@@ -1100,6 +1113,33 @@ mod tests {
 
     use dialog_corpus::{Fact, Instruction, Selector, Value};
     use futures_util::{StreamExt, stream};
+
+    #[dialog_common::test]
+    async fn search_publication_rejects_a_moved_source() -> Result<()> {
+        use dialog_corpus::search::SearchPublication;
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let base = branch
+            .commit(stream::iter([Instruction::Assert(
+                Fact {
+                    the: "person/name".parse()?,
+                    of: "did:key:z6MkQmQKzPsjyUz49pvaxYdiiZEuQXyNqeBkS88GTrvqnov".parse()?,
+                    is: Value::String("Alice".into()),
+                },
+                dialog_corpus::Cardinality::One,
+            )]))
+            .perform(&operator)
+            .await?;
+        let publish =
+            || branch.publish_search(SearchPublication::new(&base, &[9; 32], b"header", []));
+        let sealed = publish().perform(&operator).await?;
+        assert_ne!(sealed.tree, base.tree);
+        let err = publish().perform(&operator).await.unwrap_err();
+        assert!(err.to_string().contains("search source changed"), "{err}");
+        assert_eq!(branch.revision().unwrap().tree, sealed.tree);
+        Ok(())
+    }
 
     /// Two commits in sequence (no refresh between) with different entities on
     /// the same attribute: both facts must survive.
