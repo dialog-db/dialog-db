@@ -1189,7 +1189,10 @@ mod tests {
 
     /// `rows`, held where a [`Dropping`] waker reaches it.
     fn hold(rows: BoxStream<'static, Item>) {
-        HELD.with(|held| *held.borrow_mut() = Some(rows));
+        // A read left held by an earlier test is dropped outside the
+        // borrow: its drop may reach `HELD` again.
+        let earlier = HELD.with(|held| held.borrow_mut().replace(rows));
+        drop(earlier);
     }
 
     /// Whether the read [`hold`] keeps is still held.

@@ -79,17 +79,23 @@ What this changes for you:
 - What is set aside for a cycle the analysis missed is kept in memory
   only: each process holding the branch, and each replica, learns it
   again from the first read that meets the cycle.
-- A commit no longer fails when what it evaluates goes round such a
-  cycle: an inductive rule's body (in full, seeded by the commit's
-  writes, or a command premise asked alone) and the read a write under
-  cardinality one makes to succeed a derived value. The rule is set
-  aside, and the commit lands with its own facts and what its rules
-  derive without it. The commit's result names no rule: what it set aside
-  is visible through `dialog.rule/quarantined` after the commit, and
-  where the commit itself installs a rule (which changes the rule facts
-  the rule was set aside under) from the next read that meets the cycle.
-  Before, the commit failed with `CommitError::Induction` or
-  `CommitError::Succession` naming the cycle.
+- A commit whose evaluation goes round such a cycle sets a rule of it
+  aside as a read does: an inductive rule's body (in full, seeded by the
+  commit's writes, or a command premise asked alone) and the read a
+  write under cardinality one makes to succeed a derived value. The
+  commit lands with its own facts and what its rules derive without the
+  rule. The commit's result names no rule: what it set aside is visible
+  through `dialog.rule/quarantined` after the commit, and where the
+  commit itself installs a rule (which changes the rule facts the rule
+  was set aside under) from the next read that meets the cycle. Before,
+  the evaluation went round the cycle until the stack overflowed, as a
+  read did.
+- Where no rule of the cycle can be set aside (no rule the branch has
+  installed concludes the cycle's concepts; no program found so far
+  reaches this), an inductive firing that met the cycle is set aside
+  alone and reported under `dialog.rule/set-aside`, and a write whose
+  succession met it fails the commit with `CommitError::Read` holding
+  `EvaluationError::ReadsItself`.
 - `dialog_query`'s `it_reads_a_deep_chain_reading_each_concept_a_few_times`
   was rebuilt: it nested a concept's read inside its own read as a
   derivation, and that is now the definition of a cycle, which fails with
