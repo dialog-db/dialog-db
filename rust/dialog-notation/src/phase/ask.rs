@@ -99,6 +99,16 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
             .unwrap_or_default();
         return Err((at, error));
     }
+    // One value read as two types no value is of, as in a rule.
+    if let Some((read, error)) = super::resolve::read_as_disjoint_types(&operand.items, relations) {
+        let at = operand
+            .items
+            .iter()
+            .position(|item| *item == read)
+            .map(|at| vec![Segment::Item(at)])
+            .unwrap_or_default();
+        return Err((at, error));
+    }
     // Arithmetic not of one number type, as in a rule.
     if let Some((formula, error)) =
         super::view::arithmetic_mixed(&operand.items, &[], &[], &[], relations)
