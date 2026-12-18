@@ -40,4 +40,34 @@ access lets it push. Progress is recorded below as it lands.
 
 ## Progress
 
-- (none yet)
+Both #1074 cases are fixed on the local `wip/m1-1074` (worktree
+`/home/user/m1-1074`), with their root causes found and each fix made for
+the whole class. Pushing is blocked until the session has GitHub write
+access.
+
+- (b), root cause: a select of two or more premises compiles to a rule
+  deriving a report relation. When its first read holds a record pattern,
+  `Scope::head` (`compile.rs`) built the report's column again from the
+  pattern. A read's pattern is open (`... _`), and nothing binds the
+  blank, so the planner refused every such select ("premises do not bind
+  … c0:"). It wasn't about undeclared relations: a declared relation, an
+  unrelated second premise and a constant pattern failed the same way.
+  Fix: such a column is tied to the variable that holds the record the
+  read took apart, as the single-read select path already did.
+- (a), class: one value read through two claim types that share no value
+  (natural/integer/float/text/boolean/entity/symbol/bytes, by one
+  variable or by a `=` tie). The check already refused it, but only
+  through the engine's inference, which named `c0` and type bits. Fix:
+  `read_as_disjoint_types` in `phase/resolve.rs`, called from rules and
+  selects. It gives `Error::Unsupported` (G6's variant) for two number
+  types and `Error::Refused` otherwise, by a table checked pair by pair
+  against the engine. Sized numbers, float32/64, `any` and optional reads
+  are never refused.
+- Tests: `rust/dialog-notation/tests/joined_reads.rs`, 5 tests. All 5 fail
+  without the fix and pass with it. The pair test runs all 91 type pairs in
+  both spellings against the engine.
+- Perf: `dialog-perf` doesn't link `dialog-notation` (`cargo tree -i`), so
+  the four rows can't move.
+- Still to do: clippy, the full suite, the push, the draft PR into
+  `wip/m1-legacy-fixes-3`, and an independent review. The reviewer's ignored
+  probe expects {n:1} for (a); the maintainer's decision (refuse) governs.
