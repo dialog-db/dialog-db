@@ -101,3 +101,8 @@ Branch `wip/m1-safe-nesting`. Worktree on the old container: /home/user/m1-keyed
 - **Repository rules** are in `.claude/rules/`: no `unsafe`; no mod.rs; no `// ===`; never "prolly tree"; `matches!` on error variants; CHANGELOG entries; short squash messages; perf baselines and the label only with the maintainer's explicit approval.
 
 **20:05Z.** The worker was stopped at the maintainer's request; another agent finishes M-A. Its final state is on `wip/m1-safe-nesting-ma-snapshot` (3d5c204a, the same tree as 52d5a4fc). It is unreviewed and untested. When M-A is done, tell the maintainer, who will pass it back for the independent re-review and the landing of #1063.
+
+**CI on b773b041 (20:10Z).** Every check that has finished passed, except the Perf gate, which failed against `perf/baseline`:
+- number-point: instructions +1.0% (20,957,018 → 21,168,087). This is keyed read's cost, which the maintainer has already approved.
+- read-keyed-range: instructions +1.2% (14,628,137 → 14,808,856), realloc calls +1.2% (2,483 → 2,513). This came with the entry-granular fix (ff9c4cf8), after the approval. Ask the maintainer before re-recording it.
+The four native and web test jobs were still running. Re-record only from CI's `perf-current` at #1063's final head, once M-A is in.
