@@ -106,3 +106,5 @@ Branch `wip/m1-safe-nesting`. Worktree on the old container: /home/user/m1-keyed
 - number-point: instructions +1.0% (20,957,018 → 21,168,087). This is keyed read's cost, which the maintainer has already approved.
 - read-keyed-range: instructions +1.2% (14,628,137 → 14,808,856), realloc calls +1.2% (2,483 → 2,513). This came with the entry-granular fix (ff9c4cf8), after the approval. Ask the maintainer before re-recording it.
 The four native and web test jobs were still running. Re-record only from CI's `perf-current` at #1063's final head, once M-A is in.
+
+**20:15Z. Approved by the maintainer:** read-keyed-range's cost (+1.2% instructions, +1.2% realloc calls at b773b041). Re-record it along with number-point from CI's `perf-current` at #1063's final head. If M-A pushes either row, or any other row, beyond what these numbers show, ask again before recording.
