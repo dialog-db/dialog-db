@@ -41,7 +41,7 @@ use super::missed_cycle_tests::{
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{hide_from_analysis, test_repo};
 use crate::rules::Transient;
-use crate::{Branch, Repository};
+use crate::{Branch, HeldCaches, Repository};
 
 /// An operator whose every effect waits one poll before it runs, while
 /// switched on: a read or a commit through it stops at each point it
@@ -229,6 +229,7 @@ async fn cyclic<S: PeerSpace>(
 /// What a lone first read of `unseen/p` answers over the cycle of
 /// [`cyclic`], and the rules `dialog.rule/quarantined` names after it:
 /// `doc:1`, with the closing rule, the newest of the cycle, set aside.
+#[cfg(not(target_arch = "wasm32"))]
 async fn lone_read<S: PeerSpace>(
     repo: &Repository<Credential>,
     env: &Env<S>,
@@ -423,6 +424,33 @@ fn judge(
     why
 }
 
+/// Poll `future` up to `remaining` times, returning `Poll::Pending` to the
+/// executor between polls so real asynchronous effects (such as WebCrypto
+/// promises on wasm32) can settle and wake the task rather than spinning.
+struct Step<'a, F> {
+    future: Pin<&'a mut F>,
+    remaining: usize,
+    polled: usize,
+}
+
+impl<F: Future> Future for Step<'_, F> {
+    type Output = Option<(F::Output, usize)>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.as_mut().get_mut();
+        if this.remaining == 0 {
+            return Poll::Ready(None);
+        }
+        this.remaining -= 1;
+        this.polled += 1;
+        match this.future.as_mut().poll(cx) {
+            Poll::Ready(output) => Poll::Ready(Some((output, this.polled))),
+            Poll::Pending if this.remaining == 0 => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
 /// `first` polled `polls` times, then `second` run to its end while
 /// `first` waits where it stopped, then `first` to its end: what each
 /// answered, and how many polls `first` took where it ended inside them.
@@ -432,13 +460,12 @@ async fn held<A: Future, B: Future>(
     polls: usize,
 ) -> (A::Output, B::Output, Option<usize>) {
     let mut first = Box::pin(first);
-    let mut ended = None;
-    for poll in 0..polls {
-        if let Poll::Ready(output) = futures_util::poll!(first.as_mut()) {
-            ended = Some((output, poll + 1));
-            break;
-        }
+    let ended = Step {
+        future: first.as_mut(),
+        remaining: polls,
+        polled: 0,
     }
+    .await;
     let second = second.await;
     match ended {
         Some((first, polls)) => (first, second, Some(polls)),
@@ -452,6 +479,20 @@ fn points(polls: usize, most: usize) -> impl Iterator<Item = usize> {
     (0..polls).step_by(polls.div_ceil(most).max(1))
 }
 
+/// A fresh cold handle to the branch named `name`, with every cache
+/// cleared and `unseen/q` hidden from the program analysis, so the next
+/// read pays the full cold first-read path without rebuilding the branch.
+async fn reopen_blind<S: PeerSpace>(
+    repo: &Repository<Credential>,
+    env: &Env<S>,
+    name: &str,
+) -> Result<Branch> {
+    HeldCaches::of(env).clear();
+    let branch = repo.branch(name).open().perform(env).await?;
+    hide_from_analysis(&branch, "unseen/q");
+    Ok(branch)
+}
+
 /// A first read of `unseen/p` held at each point it waits on storage
 /// (every point of a short read, [`MOST`] spread over a long one) while
 /// another first read runs to its end, on one thread: both answer what a
@@ -461,9 +502,21 @@ async fn a_read_held_while_another_ends<S: PeerSpace>(
     env: &Env<S>,
     links: usize,
 ) -> Result<()> {
-    let (answer, aside) = lone_read(repo, env, links).await?;
+    let (template, closing) = cyclic(repo, env, links).await?;
+    let name = template.name().to_string();
+    drop(template);
+    // What a lone first read answers over this committed branch.
+    let branch = reopen_blind(repo, env, &name).await?;
+    let answer = read_p(&branch, env).await?;
+    let aside = quarantined(&branch, env).await?;
+    assert_eq!(
+        answer,
+        (vec![document()], vec![closing.clone()]),
+        "a lone read answers `doc:1` and reports the closing rule"
+    );
+    assert_eq!(aside, vec![closing], "and it alone is set aside");
     // How many polls a first read takes where every effect waits one.
-    let (branch, _) = cyclic(repo, env, links).await?;
+    let branch = reopen_blind(repo, env, &name).await?;
     env.yielding(true);
     let (_, _, polls) = held(read_p(&branch, env), async {}, usize::MAX).await;
     env.yielding(false);
@@ -472,9 +525,10 @@ async fn a_read_held_while_another_ends<S: PeerSpace>(
         polls > 8,
         "a first read waits on storage often enough to be held: {polls} polls"
     );
+    let most = if links == 0 { MOST } else { DEEP_MOST };
     let mut why = Vec::new();
-    for at in points(polls, MOST) {
-        let (branch, _) = cyclic(repo, env, links).await?;
+    for at in points(polls, most) {
+        let branch = reopen_blind(repo, env, &name).await?;
         env.yielding(true);
         let (first, second, _) = held(read_p(&branch, env), read_p(&branch, env), at).await;
         env.yielding(false);
@@ -501,13 +555,19 @@ async fn a_read_held_while_another_ends<S: PeerSpace>(
     assert!(
         why.is_empty(),
         "{links} links, {} of {polls} points held: {why:#?}",
-        points(polls, MOST).count()
+        points(polls, most).count()
     );
     Ok(())
 }
 
-/// The most points a case holds a run at.
+/// The most points a case holds a short run at.
 const MOST: usize = 48;
+
+/// The most points a deep-chain (`links > 0`) read is held at, spread
+/// evenly over the full poll range from rule discovery through handover
+/// and set-aside. Keeps the 60-link case well under the browser test
+/// timeout while holding at every phase of the read.
+const DEEP_MOST: usize = 12;
 
 /// The commit of each path held at points it waits on storage while a
 /// read of `unseen/p` runs to its end, and the read held while the commit

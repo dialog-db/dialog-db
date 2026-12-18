@@ -28,7 +28,9 @@ use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
 use dialog_query::rule::statement::{Reach, on_entity};
-use dialog_query::session::{ProgramAnalysis, Quarantine, QuarantineReason};
+#[cfg(any(test, feature = "helpers"))]
+use dialog_query::session::QuarantineReason;
+use dialog_query::session::{ProgramAnalysis, Quarantine};
 use dialog_query::source::{AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside};
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
