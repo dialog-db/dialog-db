@@ -2026,8 +2026,9 @@ fn disjoint_refused(
             "{read}: two number types are not compared with one another yet. Matching them \
              by their exact value is planned for milestone 1.1 (#1078): a natural and an integer meet \
              at the naturals, and a float matches a natural or an integer where it is a \
-             whole number equal to it. Until then, read the value as one number type, or \
-             through one that holds them both (a sized type, float32 or any)"
+             whole number equal to it. Until then, read the value through claims of one number \
+             type, or declare one of the claims with a type that holds them both (a sized type, \
+             float32 or any)"
         ));
     }
     Error::Refused(format!(

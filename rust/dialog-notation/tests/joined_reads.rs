@@ -83,8 +83,9 @@ fn refusals(document: &str) -> Result<Vec<Error>> {
 
 /// A value read as a natural and as an integer, by one variable, by two
 /// a `=` ties in either order, or in a concept's rule, is refused at the
-/// check as not supported in milestone 1, naming both reads and what
-/// converts between them, never by Dialog-DB's inference after it.
+/// check as not supported in milestone 1, naming both reads and the
+/// milestone that matches them (#1078), never by Dialog-DB's inference
+/// after it.
 #[dialog_common::test]
 fn it_refuses_one_value_read_as_two_number_types_at_the_check() -> Result<()> {
     for (document, variable) in [
