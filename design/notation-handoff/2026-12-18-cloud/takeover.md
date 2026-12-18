@@ -213,3 +213,20 @@ Progress (11:40Z):
   failed; clippy clean. For the review: a commit-time cycle that cannot be
   set aside now sets the rule aside (legacy's rule) instead of failing the
   commit with `CommitError::Induction`.
+
+12:00Z:
+- #1073 review (4da81727..7449d078) read READY, with two findings to fix
+  before the merge. Both are fixed in bc19b046, pushed to `wip/m1-h2-join`:
+  a test pinning the float branch of `can_round_declared` (it fails when
+  that branch is mutated away), my whole-number test, and the CHANGELOG
+  narrowed and completed. Review summary: PR comment 7839207538. The squash
+  waits for CI on bc19b046.
+- Filed #1080: a whole-number field a `deduce` rule concludes, joined with
+  `float32`, answers a value it doesn't hold. Pre-existing. Proposed for
+  milestone 1.1; not added to the requirements, that's the maintainer's
+  call.
+- The option-first select the review found is noted on #1077.
+- `/home/user/target-review` held a build of the reviewer's mutated
+  `query.rs`. Touch `dialog-query` sources before trusting a build there.
+- The select refusal noted at 08:50Z answers correctly on #1076's head
+  (7141d328). Nothing to file.
