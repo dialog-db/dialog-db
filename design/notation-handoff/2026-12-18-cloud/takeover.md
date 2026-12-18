@@ -328,3 +328,10 @@ waits on its own perf decision.
 - Done for a900bc01: branch `patches/m1-base-a900bc01`, run 50348708298. A background script re-runs #1076's Perf gate job (155296484256) once both runs finish.
 - Delete the branch after. Repeat for each new base: after #1076 squashes, for #1063's gate.
 - #1063's gate at 70dede86 failed against the same fallback on number-point alloc.bytes +1.2% (main 12,236,720, legacy 12,269,346, keyed 12,379,746). That is keyed read's cost, so it goes into #1063's re-record at its final head.
+
+18:55Z: #1076 landed.
+- It squash-merged into `feat/layered-todo-m1` as c2e7dc36, with all checks green at 399035c0.
+- Its Perf gate passed once re-run against a900bc01's push sweep: that is the patches/ fix working.
+- `patches/m1-base-c2e7dc36` now gives #1063's base a sweep (run 50365221178).
+- Deleting `patches/m1-base-a900bc01` was refused (HTTP 403 through the proxy). The maintainer can delete both patches/m1-base-* branches when M1 is done.
+- #1063: the worker on M1/M2 is still running.
