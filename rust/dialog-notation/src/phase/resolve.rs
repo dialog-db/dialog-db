@@ -2019,17 +2019,25 @@ fn disjoint_refused(
         fn base(word: &str) -> &str {
             crate::primitive::sized(word).0
         }
-        let convert = match (base(word), base(was)) {
-            ("float", "natural" | "integer") | ("natural" | "integer", "float") => {
-                "Convert the float into an integer with math/floor, math/round or math/truncate"
-                    .to_string()
+        // A natural and an integer are compared by their exact value later
+        // in milestone 1; a float, an approximation, is never compared
+        // with a whole number but through a conversion its author writes
+        // (the maintainer, 2026-12-18).
+        let why = match (base(word), base(was)) {
+            ("float", _) | (_, "float") => {
+                "a float is not compared with a natural or an integer: it is an \
+                 approximation, so its author says how its fraction is rounded, by \
+                 converting it into an integer with math/floor, math/round or \
+                 math/truncate (a whole number into a float has no formula yet, #1064)"
             }
-            (one, other) => format!("No formula converts between {one} and {other} yet (#1064)"),
+            _ => {
+                "a natural and an integer are not compared with one another yet: comparing \
+                 them by their exact value is planned for milestone 1"
+            }
         };
         return Error::Unsupported(format!(
-            "{read}: in milestone 1 a value is read as one number type, or through one that \
-             holds them both (a sized type, float32 or any), and a natural, an integer and a \
-             float are not compared with one another. {convert}"
+            "{read}: {why}. Until then, read the value as one number type, or through one \
+             that holds them both (a sized type, float32 or any)"
         ));
     }
     Error::Refused(format!(

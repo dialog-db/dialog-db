@@ -128,7 +128,8 @@ fn it_refuses_one_value_read_as_two_number_types_at_the_check() -> Result<()> {
         );
     }
     // A float and an integer are converted by a floor, a rounding or a
-    // truncation; a natural and an integer by nothing yet.
+    // truncation; a natural and an integer are to be compared by their
+    // exact value later in milestone 1.
     let refused = refusals("(select (?p :a/i ?x) (?q :a/f ?x))")?;
     assert!(
         matches!(refused.as_slice(), [Error::Unsupported(why)] if why.contains("math/floor")),
@@ -136,7 +137,7 @@ fn it_refuses_one_value_read_as_two_number_types_at_the_check() -> Result<()> {
     );
     let refused = refusals("(select (?p :a/n ?x) (?q :a/i ?x))")?;
     assert!(
-        matches!(refused.as_slice(), [Error::Unsupported(why)] if why.contains("#1064")),
+        matches!(refused.as_slice(), [Error::Unsupported(why)] if why.contains("planned for milestone 1")),
         "{refused:?}"
     );
     Ok(())
@@ -155,7 +156,7 @@ fn it_names_the_read_a_third_read_contradicts() -> Result<()> {
             refused.as_slice(),
             [Error::Unsupported(why)]
                 if why.contains("reads ?x as integer, and another premise reads it as natural:")
-                    && why.contains("#1064")
+                    && why.contains("planned for milestone 1")
         ),
         "{refused:?}"
     );
