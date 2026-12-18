@@ -632,7 +632,8 @@ A milestone is **met** when, on one commit:
 3. the demo runs as written, each step showing what it says;
 4. the maintainer has run the demo and said so.
 
-Order, decided where marked: milestone 1; then "Macros as data"
+Order, decided where marked: milestone 1; then milestone 1.1
+(2026-12-17); then "Macros as data"
 (decided 2026-12-13: after milestone 1); milestones 1.5, 2 and 3 as NI
 orders them. Where "Macros as data" sits against 1.5 and 2 is open
 decision 16.
@@ -697,6 +698,26 @@ they name another crate. State as of 2026-12-13.
 | 17 | The repository's gates | `cargo fmt --all --check`; `cargo clippy --all --all-targets --all-features -- -D warnings`; the Perf and Replication gates green with no file under `perf/baseline/` or `soak/baseline/` changed (`git diff --stat origin/feat/notation-integration... -- perf/baseline soak/baseline` prints nothing) | green at `a95944c17` |
 | 18 | The changelog says what changed for an embedder, under `## Unreleased`, with a "Compatibility and migration" bullet for each stored change | read `CHANGELOG.md` against the diff's `!` commits | partly |
 
+**Milestone 1.1.** The next slice after milestone 1, built on it. The
+maintainer, 2026-12-17, on the type check: "Actually if we can do it as
+M1.1 and finish the what's left here that would be best". On 2026-12-18
+he added the number rule's follow-ups to it. In the order to take them:
+
+1. #1071: an undeclared value type is a type hole that usage narrows,
+   not a type of its own.
+2. #1077: a value read through a fact-level `(option …)` keeps its type
+   (size S, can land alone).
+3. #1078: number types meet as sets of numbers in joins and ties.
+   natural and integer meet at natural; float meets either at the whole
+   floats. Comparison above 2^53 becomes exact, and #1076's refusal of
+   number pairs is lifted.
+4. #1079: natural and integer mix in arithmetic. A float with a whole
+   number stays refused unless converted.
+
+The rule for 3 and 4 and its reasons:
+`design/notation-handoff/2026-12-18-cloud/natural-integer-scope.md`,
+"Decided".
+
 **Milestone 1.2.** The maintainer, 2026-12-16, after hearing how far
 milestone 1 was: "Lets move everything not on critical path into m1.2 or
 something". The critical path is what the demo and its acceptance need:
@@ -717,6 +738,9 @@ electors (criteria 5 and 6), keyed read, port A, the two principles
    type (natural, integer, float or float32) or are constants that fit
    it. Every other mix, `any` included, is refused at the check, and the
    reviewer probes that expect rows for such a mix expect the refusal.
+   Joins and ties across number types, and natural with integer in
+   arithmetic, moved to milestone 1.1 (#1078, #1079, 2026-12-18). Left
+   here: lossless widening, and `/` with #1064's conversions.
 2. Criteria 4a to 4c: the older pipeline removed, no older spelling Operator spellings of formulas (`(+ ?x ?y)`, `(?r = (+ ?x : 1))`) go with them: one spelling per formula, the relation form (the maintainer, 2026-12-16: "I'll drop all the cute spelling that were added as second path"; `design/updates/journal.md`).
    accepted, no test or fixture in one. (Port B, `feat/m1-port-b` at
    699fdd038, the fixtures and tests rewritten in the agreed spelling, is
