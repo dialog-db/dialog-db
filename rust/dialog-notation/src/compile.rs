@@ -31,6 +31,7 @@ use dialog_query::query::PremiseQuery;
 #[cfg(feature = "repository")]
 use dialog_query::query::PremiseRow;
 use dialog_query::supplied::{SyntaxExpandQuery, SyntaxReadQuery};
+use dialog_query::type_system::{Primitive, Type as ValueKind};
 use dialog_query::{
     Any, AttributeDescriptor, ConceptConclusion, ConceptQuery, DeductiveRule,
     DeductiveRuleDescriptor, FormulaQuery, InductiveRule, InductiveRuleDescriptor, ListPattern,
@@ -216,6 +217,66 @@ fn computed(term: &Term, when: &mut Vec<Premise>, lifted: &mut usize) -> Term {
     Term::Variable(name)
 }
 
+/// Why a quotient under `unless` by a divisor a premise binds, of a
+/// result that is `_` or a variable, is refused: Dialog-DB negates one
+/// proposition, which cannot say that a whole zero divides nothing
+/// (the maintainer, 2026-12-16: refused, a negation of several premises
+/// being for later). Only a rewrite that asks the same is suggested.
+/// Of `_`, the negation holds exactly where no quotient exists: where
+/// the divisor is a whole zero, where the quotient is no number (`0.0 /
+/// 0.0`), and where the dividend holds no number. Of a dividend and a
+/// divisor read as naturals or integers that is the divisor `= 0`, and
+/// so it is said. Binding the quotient where it must hold and saying
+/// what must not hold of it is not the same: that binding leaves out
+/// the rows of a whole zero, which `unless` keeps. Of a variable there
+/// is no rewrite to suggest.
+fn unaskable_quotient(by: Option<&Term>, is: Option<&Term>) -> String {
+    let divisor = match by {
+        Some(Term::Variable(name)) if !crate::syntax::unwritten(name) => format!("?{name}"),
+        _ => "the divisor".to_string(),
+    };
+    let lead = "a quotient inside what must not hold by a divisor a premise binds";
+    let why = "Dialog-DB negates one proposition, which cannot say that a whole zero divides \
+               nothing";
+    match is {
+        Some(Term::Variable(name)) if !crate::syntax::unwritten(name) => format!(
+            "{lead}, of a result that is a variable, ?{name}: {why}, and the notation has no \
+             form that asks the same, so this form is unsupported"
+        ),
+        _ => format!(
+            "{lead}, of a result that is `_`: {why}. It holds exactly where no quotient \
+             exists: where {divisor} is a whole zero, where the quotient is no number (`0.0 / \
+             0.0`), or where the dividend holds no number. Of a dividend and a divisor read \
+             as naturals or integers that is `({divisor} = 0)`"
+        ),
+    }
+}
+
+/// `equal`, an `==` that must not hold (written so under `unless`, or
+/// the `==` whose absence a `!=` is), as the arithmetic one side of it
+/// is with the other side its `is:`: `(?r != (/ ?x : 2))` and `(unless
+/// (?r = (/ ?x : 2)))` are each the absence of `(/ ?x : 2 is: ?r)`.
+/// `None` where neither side is arithmetic, or both are.
+fn computed_unequal(equal: &Formula) -> Option<Formula> {
+    let arithmetic = |term: Option<&Term>| match term {
+        Some(Term::Formula(formula)) if matches!(formula.name.as_str(), "+" | "-" | "*" | "/") => {
+            Some(formula.as_ref().clone())
+        }
+        _ => None,
+    };
+    let (this, is) = (equal.subject.as_ref(), equal.at("is"));
+    let (mut formula, other) = match (arithmetic(this), arithmetic(is)) {
+        (Some(formula), None) => (formula, is?),
+        (None, Some(formula)) => (formula, this?),
+        _ => return None,
+    };
+    if formula.at("is").is_some() {
+        return None;
+    }
+    formula.labelled.push(("is".into(), other.clone()));
+    Some(formula)
+}
+
 /// A write at the top level with premises. It runs once: what the premises
 /// matches is a query, and each match makes the write.
 fn once(rule: &Rule, form: &Syntax) -> Result<Step, Error> {
@@ -372,7 +433,8 @@ pub struct Query {
     /// The query asked in place of [`rule`](Self::rule) and
     /// [`select`](Self::select), where the premises ask a formula whose
     /// code is the notation's ([`crate::supplied`]), which no rule may
-    /// hold: its rows are read with [`asked_values`](Self::asked_values).
+    /// hold: its rows are read through the slots of its fields
+    /// ([`Asked`]).
     /// `select` is then the query of the relation a rule would have
     /// derived, and is not asked.
     pub(crate) asked: Option<Asked>,
@@ -415,8 +477,6 @@ pub(crate) struct Asked {
     premises: Vec<DialogPremise>,
 }
 
-/// Read by the repository driver alone (`apply`).
-#[cfg(feature = "repository")]
 impl Query {
     /// Every rule laid over the branch for this query: the folds its
     /// premises read, then the rule deriving its report. Borrowed where
@@ -743,19 +803,10 @@ impl Query {
 
     /// The values of a row of [`asked`](Self::asked): each field's, from
     /// the variable its slot is bound to.
+    /// An inspecting host's alone: nothing of the crate reads a row's
+    /// fields so.
     #[cfg(all(feature = "inspect", feature = "repository"))]
     pub fn asked_values(&self, row: &PremiseRow) -> Result<BTreeMap<String, Value>, Error> {
-        self.asked_fields(row)
-    }
-
-    /// See the `inspect` build's `asked_values`.
-    #[cfg(all(not(feature = "inspect"), feature = "repository"))]
-    pub(crate) fn asked_values(&self, row: &PremiseRow) -> Result<BTreeMap<String, Value>, Error> {
-        self.asked_fields(row)
-    }
-
-    #[cfg(feature = "repository")]
-    fn asked_fields(&self, row: &PremiseRow) -> Result<BTreeMap<String, Value>, Error> {
         self.fields
             .iter()
             .map(|(label, _, slot)| Ok((label.clone(), Self::asked_value(row, slot)?)))
@@ -1732,24 +1783,46 @@ fn refused(what: &str, error: impl std::fmt::Display) -> Error {
 }
 
 /// A number as Dialog-DB reads it, under the type it was written under.
+/// A whole number written with a point is the number it is where a
+/// natural or an integer stands: `1.0` is one and `-0.0` is zero, one
+/// number with `1` and `0` ([`crate::phase::claim::as_number`]), so
+/// `(?n = -0.0)` of a natural `?n` asks for the stored `0` as the
+/// pattern `(:a/n -0.0)` does.
 fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
     let not = |kind: &str| Error::Refused(format!("{text} is not {kind}"));
+    // The number written out as a value of the whole-number type `word`,
+    // where the type holds it exactly.
+    let whole = |word: &str| {
+        syntax::number(text)
+            .ok()
+            .and_then(|written| crate::phase::claim::as_number(word, &written))
+    };
     // A sized number is parsed as its type, and the engine fits it to
     // the size, or refuses it.
-    match kind.map(|kind| sized(kind).0) {
-        Some("natural") => text
+    match kind.map(|kind| (kind, sized(kind).0)) {
+        Some((word, "natural")) => text
             .parse::<u64>()
+            .ok()
+            .or_else(|| match whole(word)? {
+                Value::UnsignedInt(natural) => u64::try_from(natural).ok(),
+                _ => None,
+            })
             .map(Json::from)
-            .map_err(|_| not("natural")),
-        Some("integer") => text
+            .ok_or_else(|| not("natural")),
+        Some((word, "integer")) => text
             .parse::<i64>()
+            .ok()
+            .or_else(|| match whole(word)? {
+                Value::SignedInt(integer) => i64::try_from(integer).ok(),
+                _ => None,
+            })
             .map(|number| json!({ "integer:": number }))
-            .map_err(|_| not("integer")),
-        Some("float") => text
+            .ok_or_else(|| not("integer")),
+        Some((_, "float")) => text
             .parse::<f64>()
             .map(Json::from)
             .map_err(|_| not("float")),
-        Some(other) => Err(not(other)),
+        Some((other, _)) => Err(not(other)),
         None if text.contains('.') => text
             .parse::<f64>()
             .map(Json::from)
@@ -2028,6 +2101,37 @@ fn shape(
                 };
                 Pattern::Term(optional_member(word, named.to_string())?)
             }
+            // A number read where a sized float member stands,
+            // `(float32 0.1)`: the stored numbers that read as it, the
+            // engine's pin of the value under the type, as a fact's value
+            // is ([`Scope::fact`]). A pin is bound by nothing else, so the
+            // pattern is taken apart, never built and looked up.
+            Syntax::Application(..) if crate::phase::typed_number(node).is_some() => {
+                let pinned = crate::phase::typed_number(node).and_then(|(word, number)| {
+                    let kind = sized_float(word)?;
+                    let Syntax::Constant(written) = number else {
+                        return None;
+                    };
+                    let read = kind.view(written.clone())?;
+                    kind.pin(&read)
+                });
+                // Where a blank goes by a name of its own, so that a row
+                // can say what stood there, the pin does too.
+                match pinned {
+                    Some(pin) => Pattern::Term(match name(None) {
+                        Variable::Variable {
+                            name: Some(named), ..
+                        } => Variable::<Any>::typed_var(named.to_string(), pin),
+                        _ => Variable::<Any>::blank().with_kind(pin),
+                    }),
+                    None => {
+                        return Err(Error::Refused(format!(
+                            "{node}: no {} reads the number",
+                            node.applies().unwrap_or("type")
+                        )));
+                    }
+                }
+            }
             // A member of a type, `(boolean ?done)` or `(entity _)`: a
             // variable or a blank of the type, which takes only a value
             // the type reads.
@@ -2105,10 +2209,45 @@ fn optional_member(word: &str, name: String) -> Result<Variable<Any>, Error> {
     })
 }
 
+/// The engine's type of `word` where it is a sized float type, `float32`
+/// or `float64`: a type reading every number as its nearest value of the
+/// size. `None` for every other word.
+fn sized_float(word: &str) -> Option<dialog_query::type_system::Type> {
+    if !crate::phase::resolve::sized_float(word) {
+        return None;
+    }
+    let corpus: dialog_query::types::Type =
+        serde_json::from_value(json!(crate::primitive::type_uri(word))).ok()?;
+    Some(dialog_query::type_system::Type::from(corpus))
+}
+
+/// The engine's type of `word` where it is a sized number type, a sized
+/// float ([`sized_float`]) or a sized natural or integer, `natural8` to
+/// `integer128`: a type reading every number through the size. `None`
+/// for every other word.
+fn sized_number(word: &str) -> Option<dialog_query::type_system::Type> {
+    if !crate::phase::resolve::sized_number(word) {
+        return None;
+    }
+    let corpus: dialog_query::types::Type =
+        serde_json::from_value(json!(crate::primitive::type_uri(word))).ok()?;
+    Some(dialog_query::type_system::Type::from(corpus))
+}
+
 /// A variable named `name`, or a blank where there is none, of the type
 /// `word`: a member of a record pattern that takes only a value the type
-/// reads.
+/// reads. Of a sized number type it reads through the size: a record
+/// built of it holds the variable's nearest value of a sized float, and
+/// none of a value past a sized natural's or integer's range, and a
+/// record taken apart binds it to the member's value read so
+/// (`dialog_query::Pattern`).
 fn typed_member(word: &str, name: Option<String>) -> Result<Variable<Any>, Error> {
+    if let Some(kind) = sized_number(word) {
+        return Ok(match name {
+            Some(name) => Variable::<Any>::typed_var(name, kind),
+            None => Variable::<Any>::blank().with_kind(kind),
+        });
+    }
     fn of<T>(name: Option<String>) -> Variable<Any>
     where
         T: dialog_query::types::Typed,
@@ -2135,6 +2274,23 @@ fn typed_member(word: &str, name: Option<String>) -> Result<Variable<Any>, Error
         }
     })
 }
+
+/// The engine's quotient, which the notation divides floats by
+/// ([`Scope::arithmetic`]).
+const QUOTIENT: &str = "math/quotient";
+
+/// The engine's arithmetic other than its quotient, which the notation
+/// computes on its operands as their claims read them
+/// ([`Scope::arithmetic`]).
+const ARITHMETIC: [&str; 7] = [
+    "math/sum",
+    "math/difference",
+    "math/product",
+    "math/modulo",
+    "math/floor",
+    "math/round",
+    "math/truncate",
+];
 
 /// Dialog-DB's formulas a rule may name, each with its inputs: the
 /// cells it reads, its value being `is`. A formula of one input takes it
@@ -2551,6 +2707,161 @@ impl Scope {
         format!("?[{}]", self.fresh)
     }
 
+    /// `operand`, an operand of a quotient, as a variable of its own of
+    /// `kind` that an `==` binds to it among the premises that must hold,
+    /// whether the quotient must hold or must not: the quotient reads its
+    /// operands through it, and so does the same quotient under `unless`.
+    /// The `==` reads the operand through `kind`, every type but the
+    /// natural and the integer ([`Self::quotient`]), so it reads a number
+    /// as a float and divides floats (the maintainer, 2026-12-15: "it
+    /// probably should be inferred as float even if it's / 2"), where the
+    /// engine's own `math/quotient` divides two naturals as naturals. It
+    /// passes every other value, an absent one too, as it is: it never
+    /// leaves a row out, and a quotient of a value that is no number fails
+    /// as it did. A blank stays as it is.
+    fn operand(&mut self, operand: Json, kind: ValueKind) -> Result<Json, Error> {
+        if operand == json!({ "?": {} }) {
+            return Ok(operand);
+        }
+        let place = self.fresh();
+        let typed = serde_json::to_value(
+            dialog_query::Term::<dialog_query::types::Any>::typed_var(place.clone(), kind),
+        )
+        .map_err(|error| refused("the type", error))?;
+        self.when
+            .push(json!({ "assert": "==", "where": { "this": typed, "is": operand } }));
+        Ok(variable(&place))
+    }
+
+    /// The one place arithmetic is compiled, written infix, `(+ ?x : 1)`,
+    /// or by the engine's name, `({:of ?x :with 1} math/sum ?r)`, where it
+    /// must hold and where it must not: the engine's formula `selector` of
+    /// `cells`, its operands by cell, that is `is`. Each operand of a
+    /// quotient is read as a float ([`Self::operand`]), and what it makes
+    /// is given as [`Self::made`] says. Every other operand is given as
+    /// written: the check accepts arithmetic only of
+    /// operands and a result read as one number type
+    /// ([`crate::phase::view::arithmetic_misfit`]), so the scheme Dialog-DB's
+    /// type inference types the formula's cells by is that type, and reads
+    /// each as its claim does. A number written out among them is adapted
+    /// by the engine to that type, `?n + 1.0` adding `1`.
+    fn arithmetic(
+        &mut self,
+        selector: &str,
+        cells: Vec<(String, Json)>,
+        is: Json,
+    ) -> Result<Json, Error> {
+        let mut computed = Map::new();
+        for (cell, operand) in cells {
+            let operand = match selector {
+                QUOTIENT => {
+                    let whole = Primitive::singleton(dialog_query::types::Type::UnsignedInt)
+                        .union(Primitive::singleton(dialog_query::types::Type::SignedInt));
+                    self.operand(operand, ValueKind::Primitive(Primitive::ANY.without(whole)))?
+                }
+                _ => operand,
+            };
+            computed.insert(cell, operand);
+        }
+        computed.insert("is".into(), self.made(is));
+        Ok(json!({ "assert": selector, "where": computed }))
+    }
+
+    /// `is`, what arithmetic makes, as the formula is given it: where the
+    /// arithmetic must hold and `is` is a variable an author wrote, a
+    /// variable of its own that an `==` sets equal to it. Written infix,
+    /// `(?r = (+ ?x : 1))`, arithmetic makes a variable of its own that an
+    /// `==` sets equal to `?r`; by name, `({:of ?x :with 1} math/sum ?r)`,
+    /// it is given the same shape, so a stored rule of either, which
+    /// reads back by name, compiles to the rule it was. A number written
+    /// out, a blank, a variable of the compile's own and what must not
+    /// hold are given as they are.
+    fn made(&mut self, is: Json) -> Json {
+        let named = is
+            .get("?")
+            .and_then(|variable| variable.get("name"))
+            .and_then(Json::as_str)
+            .is_some_and(|name| {
+                !name
+                    .strip_prefix("?[")
+                    .and_then(|name| name.strip_suffix(']'))
+                    .is_some_and(|number| number.chars().all(|c| c.is_ascii_digit()))
+            });
+        if self.negated || !named {
+            return is;
+        }
+        let place = self.fresh();
+        self.when.push(json!({
+            "assert": "==",
+            "where": { "this": is, "is": variable(&place) }
+        }));
+        variable(&place)
+    }
+
+    /// A quotient of `of` by `by` that is `is`, each as written: the
+    /// engine's `math/quotient` of the two read as floats
+    /// ([`Self::arithmetic`]), where a division by `by` is one at all. A
+    /// natural or an integer zero divides nothing, as the engine's
+    /// quotient of naturals or integers answers nothing of it (#1042),
+    /// and a float zero divides as a float does, into an infinity. A zero
+    /// written out, `0`, `0.0` or `-0.0`, is the number zero, and divides
+    /// nothing.
+    ///
+    /// Where the quotient must hold, the engine's own quotient of `1` by
+    /// `by` as it is read is asked beside it: it answers of every divisor
+    /// but a whole zero, `1.0 / 0.0` being an infinity. Inside what must
+    /// not hold, which Dialog-DB negates as one proposition, no such
+    /// premise can stand beside it: a zero written out makes a quotient
+    /// that never holds, and a divisor a premise binds divides as a float
+    /// there, which is what it divides as outside where the quotient is
+    /// a number written out, an infinity being none. A quotient there by
+    /// a divisor a premise binds, of a result that is anything else, is
+    /// refused.
+    fn quotient(
+        &mut self,
+        of: Json,
+        by: (Option<&Term>, Json),
+        is: (Option<&Term>, Json),
+    ) -> Result<Json, Error> {
+        let (by_term, by) = by;
+        let (is_term, is) = is;
+        let zero = by_term
+            .map(|term| value(term, None))
+            .transpose()?
+            .flatten()
+            .is_some_and(|divisor| divisor.same_number(&Value::UnsignedInt(0)));
+        if self.negated {
+            if zero {
+                return Ok(json!({
+                    "assert": QUOTIENT,
+                    "where": { "of": 1, "by": 0, "is": { "?": {} } }
+                }));
+            }
+            let written = |term: Option<&Term>| {
+                term.map(|term| value(term, None))
+                    .transpose()
+                    .map(|value| value.flatten())
+            };
+            let divisor = written(by_term)?;
+            let result = written(is_term)?;
+            let finite = matches!(result, Some(Value::UnsignedInt(_) | Value::SignedInt(_)))
+                || matches!(result, Some(Value::Float(float)) if float.is_finite());
+            if divisor.is_none() && !finite {
+                return Err(Error::Unsupported(unaskable_quotient(by_term, is_term)));
+            }
+        } else {
+            // A zero written out is the whole zero however it is
+            // written: `0.0` is the number `0`.
+            let reciprocal = self.fresh();
+            let divisor = if zero { json!(0) } else { by.clone() };
+            self.when.push(json!({
+                "assert": QUOTIENT,
+                "where": { "of": 1, "by": divisor, "is": variable(&reciprocal) }
+            }));
+        }
+        self.arithmetic(QUOTIENT, vec![("of".into(), of), ("by".into(), by)], is)
+    }
+
     fn body(&mut self, rule: &Rule) -> Result<(), Error> {
         self.bound = rule.bound();
         // `(!= ?a is: ?b)` is the absence of `(== ?a is: ?b)`: Dialog-DB
@@ -2578,9 +2889,22 @@ impl Scope {
         self.negated = true;
         for premise in &rule.when {
             if let Some(equal) = unequal(premise) {
+                // `(?r != (/ ?x : 2))` is the absence of the quotient of
+                // `?x` by `2` that is `?r`: where one side of a `!=` is
+                // arithmetic, the `!=` asks what `unless` of that
+                // arithmetic asks, `(unless ({:of ?x :by 2} math/quotient
+                // ?r))`, through the one place arithmetic is compiled
+                // ([`Self::arithmetic`]).
+                let computed = computed_unequal(&equal);
+                let arithmetic = computed.is_some();
+                let equal = computed.unwrap_or(equal);
                 // What is refused of it is said of the `!=` written.
                 let compiled = self.formula(&equal, None).map_err(|error| match error {
                     Error::Refused(why) => Error::Refused(why.replacen("(== ", "(!= ", 1)),
+                    Error::Unsupported(why) if arithmetic => Error::Unsupported(format!(
+                        "`!=` of arithmetic asks that the arithmetic not hold, as `unless` \
+                         of it does, so it is refused as `unless` of it is: {why}"
+                    )),
                     other => other,
                 })?;
                 self.unless.push(compiled);
@@ -2594,7 +2918,15 @@ impl Scope {
                         .into(),
                 ));
             }
-            let compiled = self.premise(premise)?;
+            // `(unless (?r = (+ ?x : 1)))`, as a `!=` of it is written
+            // once expanded, asks `unless` of the arithmetic itself.
+            let computed = match premise {
+                Premise::Formula(equal) if equal.name == "==" => {
+                    computed_unequal(equal).map(Premise::Formula)
+                }
+                _ => None,
+            };
+            let compiled = self.premise(computed.as_ref().unwrap_or(premise))?;
             self.unless.push(compiled);
         }
         self.negated = false;
@@ -2654,6 +2986,28 @@ impl Scope {
                 })?;
                 spelled(&pattern)
             }
+            // What must not hold is one proposition, whose record is the
+            // pattern in its cell: a blank in it anything, and each of its
+            // variables one the premises that must hold bind.
+            Term::Struct(form) if self.negated => {
+                let bound = self.bound.clone();
+                let mut unbound = Vec::new();
+                let pattern = shape(form, true, &mut |name| match name {
+                    Some(name) if bound.contains(name) => Variable::var(self.name(name)),
+                    Some(name) => {
+                        unbound.push(name.to_string());
+                        Variable::blank()
+                    }
+                    None => Variable::blank(),
+                })?;
+                if let Some(name) = unbound.first() {
+                    return Err(Error::Refused(format!(
+                        "?{name} is in `unless` and no premise binds it: write `_` for \
+                         anything at all"
+                    )));
+                }
+                spelled(&pattern)
+            }
             Term::Struct(form) => {
                 // A blank is a variable of its own here, which binds
                 // what stood there and joins nothing, so that a row can
@@ -2669,6 +3023,16 @@ impl Scope {
             Term::Formula(formula) if formula.name == "id" => self.id(formula, None),
             Term::Formula(formula) => {
                 if self.negated {
+                    if matches!(formula.name.as_str(), "+" | "-" | "*" | "/") {
+                        return Err(Error::Unsupported(format!(
+                            "({} …) inside what must not hold: a nested formula needs an \
+                             intermediate result, and `unless` negates one premise (Dialog-DB \
+                             negates one proposition). Bind the intermediate outside `unless`, \
+                             as `({{:of ?x :with 0}} math/sum ?t) (unless ({{:of ?t :with ?y}} \
+                             math/sum ?r))` does",
+                            formula.name
+                        )));
+                    }
                     return Err(Error::Unsupported(format!(
                         "({} …) inside what must not hold: Dialog-DB negates one proposition",
                         formula.name
@@ -2891,6 +3255,24 @@ impl Scope {
                 }
                 term
             }
+            // A number read where a sized float stands is the stored
+            // numbers that read as it: the engine's pin of the value under
+            // the type, which scans the interval of them and keeps those.
+            (Term::Number(_), Some(kind)) if crate::phase::resolve::sized_float(kind) => {
+                let corpus: dialog_query::types::Type =
+                    serde_json::from_value(json!(type_uri(kind)))
+                        .map_err(|error| refused("the type", error))?;
+                let kind = dialog_query::type_system::Type::from(corpus);
+                let written = value(&field.term, None)?
+                    .ok_or_else(|| Error::Refused(format!("{:?} is no number", field.term)))?;
+                match kind.view(written.clone()).and_then(|read| kind.pin(&read)) {
+                    Some(pin) => serde_json::to_value(
+                        dialog_query::Term::<dialog_query::types::Any>::blank().with_kind(pin),
+                    )
+                    .map_err(|error| refused("the type", error))?,
+                    None => self.term(&field.term, None)?,
+                }
+            }
             // A record read takes the members it names, and any more,
             // `... _` written or not: a record in a fact pattern is open
             // by default. A record built (`==`, a write, `entity/from`)
@@ -2991,7 +3373,8 @@ impl Scope {
         let subject = || formula.subject.as_ref().ok_or_else(|| missing("subject"));
         let computed = |scope: &mut Self, selector: &str, first: &str, second: &str| {
             let of = scope.term(subject()?, None)?;
-            let with = scope.term(formula.at("").ok_or_else(|| missing("`:` part"))?, None)?;
+            let second_term = formula.at("").ok_or_else(|| missing("`:` part"))?;
+            let with = scope.term(second_term, None)?;
             let is = match (&result, formula.at("is")) {
                 (Some(_), Some(_)) => {
                     return Err(Error::Refused(format!(
@@ -3002,7 +3385,14 @@ impl Scope {
                 (None, Some(is)) => scope.term(is, None)?,
                 (None, None) => return Err(missing("`is:` part")),
             };
-            Ok(json!({ "assert": selector, "where": { first: of, second: with, "is": is } }))
+            if selector == QUOTIENT {
+                return scope.quotient(of, (Some(second_term), with), (formula.at("is"), is));
+            }
+            scope.arithmetic(
+                selector,
+                vec![(first.into(), of), (second.into(), with)],
+                is,
+            )
         };
         match name {
             "+" => computed(self, "math/sum", "of", "with"),
@@ -3189,6 +3579,14 @@ impl Scope {
                     (None, Some(is)) => self.term(is, None)?,
                     (None, None) => return Err(missing("`is:` part")),
                 };
+                if engine == QUOTIENT
+                    && let (Some(of), Some(by)) = (cells.remove("of"), cells.remove("by"))
+                {
+                    return self.quotient(of, (formula.at("by"), by), (formula.at("is"), is));
+                }
+                if ARITHMETIC.contains(&engine) {
+                    return self.arithmetic(engine, cells.into_iter().collect(), is);
+                }
                 cells.insert("is".into(), is);
                 Ok(json!({ "assert": engine, "where": cells }))
             }

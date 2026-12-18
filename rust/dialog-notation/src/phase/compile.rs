@@ -619,9 +619,13 @@ fn rules(definition: &Definition, description: Option<&str>) -> Result<Vec<Step>
     crate::compile::rule_of(kind, description, when, unless, heads, &form)
 }
 
-/// Whether `fact` is on the channel: a command's.
+/// Whether `fact` is on the channel, a command's: the channel or a
+/// named one, `channel:outbox`, which an inductive rule may assert a
+/// command into (the command contract of 2026-12-14).
 fn control(fact: &Fact) -> bool {
     fact.layer.as_label() == Some(primitive::CHANNEL)
+        || matches!(&fact.layer, Syntax::Constant(Value::Entity(layer))
+            if layer.as_str().strip_prefix("channel:").is_some_and(|name| !name.is_empty()))
 }
 
 /// A fact as the engine writes it: one field of one entity, with its
@@ -684,6 +688,13 @@ fn value(is: &Syntax) -> (Syntax, Option<String>, bool) {
     }
     if let Some((word, term)) = typed(is) {
         return (term.clone(), Some(word.to_string()), false);
+    }
+    // A number a sized float reads is its nearest value of the type,
+    // however the number came to stand there (written in, or put in for
+    // a variable `=` ties to it).
+    if let Some((word, number)) = super::typed_number(is) {
+        let near = super::resolve::nearest(number, &super::claim::Type::Word(word.to_string()));
+        return (near, Some(word.to_string()), false);
     }
     match is {
         Syntax::Constant(constant) => (is.clone(), carried(constant).map(str::to_string), false),

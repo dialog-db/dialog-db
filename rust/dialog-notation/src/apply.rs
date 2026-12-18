@@ -512,10 +512,12 @@ where
                 Ok(read) => (Ok(read.rows), read.left_out, &query.names),
                 Err(error) => (Err(error), Vec::new(), &query.names),
             },
-            Step::Subscribed(subscription) => match subscription.answer(&live, env).await {
-                Ok(rows) => (Ok(rows), Vec::new(), &no_names),
-                Err(error) => (Err(error), Vec::new(), &no_names),
-            },
+            Step::Subscribed(subscription) => {
+                match subscription.answer_reported(&live, env).await {
+                    Ok((rows, left_out)) => (Ok(rows), left_out, &no_names),
+                    Err(error) => (Err(error), Vec::new(), &no_names),
+                }
+            }
             _ => continue,
         };
         for left in &left_out {

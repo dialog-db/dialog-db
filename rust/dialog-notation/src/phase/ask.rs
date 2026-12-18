@@ -50,6 +50,18 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
         keys: RefCell::new(super::compile::Keys::default()),
     };
     let mut operand = tree.operand().cloned().unwrap_or_default();
+    // A select reports its first part, and a report holds a value in each
+    // field: a `_` in the value of a fact reported, `(select (?p :a/f32
+    // _))`, is a variable of its own, which the report keeps and the
+    // author asked nothing of. A `_` subject is left as it is: a read of
+    // no one subject, which an election in it elects across.
+    if let Some(Syntax::Application(_, fact)) =
+        operand.items.first_mut().filter(|first| is_fact(first))
+        && let Some(value) = fact.items.get_mut(1)
+    {
+        let mut blanks = 0;
+        *value = unblanked(value, &mut blanks);
+    }
     // A fact of several relations is reported as each relation and the
     // value it matched (A5): every part of a pattern the fact writes is
     // named, so that the row can say the whole value it matched, and
@@ -64,6 +76,49 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
         operand.items[0] = row.named.clone();
         for (at, taken) in row.taken.iter().enumerate() {
             operand.items.insert(1 + at, taken.clone());
+        }
+    }
+    // Arithmetic whose operands are no one kind of number is refused at
+    // the formula, as in a rule (`super::resolve::resolve`).
+    if let Some((formula, error)) = super::view::arithmetic_misfit(&operand.items, &[], relations) {
+        let at = operand
+            .items
+            .iter()
+            .position(|item| *item == formula)
+            .map(|at| vec![Segment::Item(at)])
+            .unwrap_or_default();
+        return Err((at, error));
+    }
+    if let Some((tie, error)) = super::resolve::tied_across_number_types(&operand.items, relations)
+    {
+        let at = operand
+            .items
+            .iter()
+            .position(|item| *item == tie)
+            .map(|at| vec![Segment::Item(at)])
+            .unwrap_or_default();
+        return Err((at, error));
+    }
+    // Arithmetic not of one number type, as in a rule.
+    if let Some((formula, error)) =
+        super::view::arithmetic_mixed(&operand.items, &[], &[], &[], relations)
+    {
+        let at = operand
+            .items
+            .iter()
+            .position(|item| *item == formula)
+            .map(|at| vec![Segment::Item(at)])
+            .unwrap_or_default();
+        return Err((at, error));
+    }
+    // A number written out that a comparison sets against a variable read
+    // as a float is that float type's nearest value, as in a rule.
+    if super::view::compares_a_number(&operand.items) {
+        let types = super::view::bound_types(&operand.items, relations);
+        for item in &mut operand.items {
+            if let Some(near) = super::view::compared_nearest(item, &types) {
+                *item = near;
+            }
         }
     }
     let mut read = asking.premises(&operand.items, 0, &Path::new())?;
@@ -83,6 +138,29 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
         read.insert(0, first);
     }
     Ok(Some(with(apply("select", read), &operand.terms)))
+}
+
+/// `tree`, a fact's value, with a `_` that is the value, or a member of
+/// a record it is, a variable of its own, named so no author can write
+/// it ([`crate::syntax::unwritten`]), `blanks` counting them. A `_`
+/// inside any other value, a list or a set, is part of that value.
+fn unblanked(tree: &Syntax, blanks: &mut usize) -> Syntax {
+    match tree {
+        Syntax::Blank => {
+            *blanks += 1;
+            Syntax::Variable(format!("_[{blanks}]"))
+        }
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| match super::member(key) {
+                    Some(_) => (key.clone(), unblanked(value, blanks)),
+                    None => (key.clone(), value.clone()),
+                })
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 /// The field a row of several relations says the relation at `at` of

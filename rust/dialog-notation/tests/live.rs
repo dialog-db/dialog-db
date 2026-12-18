@@ -297,6 +297,24 @@ async fn it_meets_no_evaluation_error_from_data_a_views_premises_cannot_use() ->
                (assert (item:2 :item/n 7))"#,
         ),
     ] {
+        // Arithmetic of an `any` read is no one number type, refused at
+        // the check (the maintainer, 2026-12-16, "Approve narrowing"): the
+        // integer case below asks the same of one type.
+        if definitions.contains(":item/v any") {
+            let checked = check(
+                &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+                &format!("{page}\n{definitions}"),
+            );
+            let refused: Vec<_> = checked
+                .refusals()
+                .filter_map(|said| said.refusal.clone())
+                .collect();
+            assert!(
+                matches!(refused.as_slice(), [dialog_notation::Error::Unsupported(_)]),
+                "{definitions}: {refused:?}"
+            );
+            continue;
+        }
         let mut notebook = Notebook::open().await?;
         notebook.submit(&format!("{page}\n{definitions}")).await?;
         notebook.submit(data).await?;

@@ -106,6 +106,10 @@ where
         each!(self, level => level.level_counts(counts))
     }
 
+    fn left_out(&self, into: &mut Vec<crate::Entry>) {
+        each!(self, level => level.left_out(into))
+    }
+
     fn lay(self, laid: Changes) -> Self {
         match self {
             DeepSubscription::One(level) => DeepSubscription::One(Box::new((*level).lay(laid))),

@@ -276,8 +276,12 @@ fn it_refuses_a_repeat_whose_row_is_a_repeat_before_laying_it_out() -> Result<()
 /// holds no value of is refused at check, `Error::Mistyped`, naming the
 /// write and the variable, and nothing of the document is kept: before,
 /// it was accepted and concluded nothing. A plain field and a
-/// collection's key are refused; a field typed `any`, and a number read
-/// as another number's type, are accepted and run.
+/// collection's key are refused; a field typed `any` is accepted and
+/// runs. An integer written where a float stands is two number
+/// annotations that disagree, refused, `Error::Mistyped` (the maintainer,
+/// 2026-12-14: "We share one number band but if two type annotations
+/// disagree that should be a compile error"); before, it ran and was read
+/// `7.0`.
 #[dialog_common::test]
 async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()> {
     const TYPES: &str = r#"
@@ -324,49 +328,95 @@ async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()
         .await?;
     assert!(rows.is_empty(), "no rule installed: {rows:?}");
     notebook
-        .submit(
-            "(assert (?m :message/any ?n) (?m :message/n ?n))\n\
-             (assert (?m :message/score ?n) (?m :message/n ?n))",
-        )
+        .submit("(assert (?m :message/any ?n) (?m :message/n ?n))")
         .await?;
+    // An integer written where a float stands: two annotations that
+    // disagree, a compile error (the maintainer, 2026-12-14). Before, it
+    // ran and the float lens read `7.0`.
+    let score = "(assert (?m :message/score ?n) (?m :message/n ?n))";
+    let (refusal, _) = checked(&format!("{TYPES}\n{score}"))?;
+    assert!(
+        matches!(&refusal, Some(Error::Mistyped(mistyped))
+            if mistyped.variable == "?n" && mistyped.declared == "float"
+                && mistyped.bound == "integer"),
+        "{score}: {refusal:?}"
+    );
+    let refused = notebook.submit(score).await;
+    assert!(
+        matches!(
+            refused
+                .as_ref()
+                .map_err(|error| error.downcast_ref::<Error>()),
+            Err(Some(Error::Mistyped(..)))
+        ),
+        "{score}: {refused:?}"
+    );
     let (rows, _) = notebook
         .submit("(select (?m :message/any ?a))\n(select (?m :message/score ?s))")
         .await?;
     assert_eq!(
         rows,
-        vec!["(m:1 :message/any 7)", "(m:1 :message/score 7.0)"],
-        "any and a number of another kind run"
+        vec!["(m:1 :message/any 7)"],
+        "any runs, and an integer into a float is refused"
     );
     Ok(())
 }
 
-/// A write between numbers of any kind or size is accepted and runs:
-/// the engine converts the value (`integer` into `integer64`, `float32`
-/// into `float`, `integer` into `float32`, `natural8` into `natural`).
-/// A value that does not fit the field's size or kind, `300` into
-/// `integer8` or `-3` into `natural`, is data: that entity concludes
-/// nothing, and the commit that wrote it, an unrelated fact beside it,
-/// lands. A retract is checked as an assert is: one whose value is read
-/// as a type the claim holds no value of is refused, `Error::Mistyped`.
+/// A write between numbers whose annotations agree, the value's type
+/// contained in the field's, is accepted and runs (`integer64` into
+/// `integer`, `natural` into `integer`, `float32` into `float`,
+/// `natural8` into `natural`). One whose annotations disagree is a
+/// compile error, `Error::Mistyped` naming both (the maintainer,
+/// 2026-12-14: "We share one number band but if two type annotations
+/// disagree that should be a compile error"): `integer` into `integer64`
+/// or `integer8`, of a size the check cannot bound, `integer` into
+/// `float32`, and `integer` into `natural`. Before, every annotation fit
+/// every other: the first two ran, `7` and `7.0`, and `300` and `-3`
+/// concluded nothing. The rule is not installed, and the data written
+/// beside it, an unrelated fact among it, lands. A retract is checked as
+/// an assert is: one whose value is read as a type the claim holds no
+/// value of is refused, `Error::Mistyped`.
 #[dialog_common::test]
 async fn it_runs_a_write_between_numbers_of_any_size() -> Result<()> {
     for (from, to, value, shown) in [
-        ("integer", "integer64", "7", Some("7")),
-        ("integer64", "integer", "7", Some("7")),
-        ("natural", "integer", "7", Some("7")),
-        ("float32", "float", "1.5", Some("1.5")),
-        ("integer", "float32", "7", Some("7.0")),
-        ("natural8", "natural", "7", Some("7")),
-        ("integer", "integer8", "300", None),
-        ("integer", "natural", "-3", None),
+        ("integer", "integer64", "7", Err(("integer64", "integer"))),
+        ("integer64", "integer", "7", Ok("7")),
+        ("natural", "integer", "7", Ok("7")),
+        ("float32", "float", "1.5", Ok("1.5")),
+        ("integer", "float32", "7", Err(("float32", "integer"))),
+        ("natural8", "natural", "7", Ok("7")),
+        ("integer", "integer8", "300", Err(("integer8", "integer"))),
+        ("integer", "natural", "-3", Err(("natural", "integer"))),
     ] {
+        let program = format!(
+            "(claim (:a/n {from}) :x.a/n)\n(claim (:b/n {to}) :x.b/n)\n\
+             (claim (:c/t text) :x.c/t)"
+        );
+        let rule = "(deduce (?x :b/n ?n) (?x :a/n ?n))";
         let mut notebook = Notebook::open().await?;
-        notebook
-            .submit(&format!(
-                "(claim (:a/n {from}) :x.a/n)\n(claim (:b/n {to}) :x.b/n)\n\
-                 (claim (:c/t text) :x.c/t)\n(deduce (?x :b/n ?n) (?x :a/n ?n))"
-            ))
-            .await?;
+        notebook.submit(&program).await?;
+        let submitted = notebook.submit(rule).await;
+        match shown {
+            Ok(_) => assert!(submitted.is_ok(), "{from} into {to}: {submitted:?}"),
+            Err((declared, bound)) => {
+                let (refusal, _) = checked(&format!("{program}\n{rule}"))?;
+                assert!(
+                    matches!(&refusal, Some(Error::Mistyped(mistyped))
+                        if mistyped.variable == "?n" && mistyped.declared == declared
+                            && mistyped.bound == bound),
+                    "{from} into {to}: {refusal:?}"
+                );
+                assert!(
+                    matches!(
+                        submitted
+                            .as_ref()
+                            .map_err(|error| error.downcast_ref::<Error>()),
+                        Err(Some(Error::Mistyped(..)))
+                    ),
+                    "{from} into {to}: {submitted:?}"
+                );
+            }
+        }
         notebook
             .submit(&format!(
                 "(assert (e:1 :a/n {value}))\n(assert (e:1 :c/t \"beside\"))"
@@ -376,6 +426,7 @@ async fn it_runs_a_write_between_numbers_of_any_size() -> Result<()> {
             .submit("(select (?x :b/n ?n))\n(select (?x :c/t ?t))")
             .await?;
         let mut expected: Vec<String> = shown
+            .ok()
             .map(|shown| format!("(e:1 :b/n {shown})"))
             .into_iter()
             .collect();

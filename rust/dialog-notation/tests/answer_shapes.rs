@@ -185,7 +185,7 @@ async fn whatever_the_check_accepts_of_several_relations_answers() -> Result<()>
                     "{select}: {printed} is said as a fact of its subject"
                 );
                 assert!(
-                    !printed.contains("dialog.n.") && !printed.contains(" name: "),
+                    !printed.contains("dialog.n.") && labelled(&printed).is_none(),
                     "{select}: {printed} is said in the agreed spelling"
                 );
                 let relations = printed.matches(" :t/").count();
@@ -196,4 +196,56 @@ async fn whatever_the_check_accepts_of_several_relations_answers() -> Result<()>
     assert_eq!(accepted, selects.len(), "every select is accepted");
     assert!(answered > 0, "the accepted selects answer");
     Ok(())
+}
+
+/// The first field label of the spelling before the agreed one, `name:`
+/// of `(xyz.t x:1 name: "A")`, outside a string in `printed`: a word
+/// ending in `:`. An entity, `x:1`, a keyword, `:name`, and a relation,
+/// `:t/name`, are none.
+fn labelled(printed: &str) -> Option<String> {
+    let mut word = String::new();
+    let mut quoted = false;
+    let mut escaped = false;
+    for c in printed.chars().chain([' ']) {
+        if quoted {
+            match (escaped, c) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, '"') => quoted = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => quoted = true,
+            ' ' | '(' | ')' | '[' | ']' | '{' | '}' => {
+                if word.len() > 1 && word.ends_with(':') && !word.starts_with(':') {
+                    return Some(word);
+                }
+                word.clear();
+            }
+            c => word.push(c),
+        }
+    }
+    None
+}
+
+/// The spelling check fails on a row with a field label, and passes on
+/// the agreed spelling, a string holding a label included.
+#[dialog_common::test]
+fn it_tells_a_field_label_from_the_agreed_spelling() {
+    assert_eq!(
+        labelled(r#"(xyz.t x:1 name: "A")"#).as_deref(),
+        Some("name:")
+    );
+    assert_eq!(
+        labelled(r#"(xyz.t x:1 rec: {:name "R" :a 1})"#).as_deref(),
+        Some("rec:")
+    );
+    assert_eq!(labelled(r#"(x:1 :t/name "A" :t/num 7)"#), None);
+    assert_eq!(
+        labelled(r#"(x:1 :t/rec {:name "R" :a 1} :t/name "a: b")"#),
+        None
+    );
+    assert_eq!(labelled(r#"(x:1 :t/at* {"k" y:1} :t/name "A")"#), None);
 }

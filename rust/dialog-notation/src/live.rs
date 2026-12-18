@@ -660,6 +660,32 @@ impl Standing {
         &self.kept
     }
 
+    /// What the answers its last poll gave left out, each once: what the
+    /// evaluations that gave the rows reported, the first's and each
+    /// update's. Nothing is evaluated again to say it, and a rule left
+    /// out that is gone since a subscription evaluated afresh is not
+    /// said.
+    pub fn left_out(&self) -> Vec<LeftOut> {
+        let mut entries = Vec::new();
+        let reports = self
+            .feeds
+            .iter()
+            .flatten()
+            .map(|feed| feed.report().entries())
+            .chain(
+                self.asked
+                    .iter()
+                    .flatten()
+                    .map(|feed| feed.report().entries()),
+            );
+        for entry in reports.flatten() {
+            if !entries.contains(&entry) {
+                entries.push(entry);
+            }
+        }
+        crate::store::left_out_of(entries)
+    }
+
     /// Make the next poll fail where its answers are put together, after
     /// the rows moved: what a test needs to show that nothing is lost.
     #[cfg(feature = "inspect")]

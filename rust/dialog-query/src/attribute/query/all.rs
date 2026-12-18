@@ -36,6 +36,9 @@ pub(crate) struct Placement {
     the: Option<Kind>,
     of: Option<Kind>,
     is: Option<Kind>,
+    /// The value `is` is pinned to under a sized float
+    /// ([`pinned_value`]), read once for the scan.
+    pub(crate) pinned: Option<Value>,
     the_admitted: bool,
     of_admitted: bool,
 }
@@ -378,9 +381,18 @@ impl AttributeQueryAll {
         }
     }
 
-    /// Whether this scan is marked as [`ranged`](Self::ranged).
+    /// Whether this scan reads a range its rows are checked against:
+    /// one it is marked [`ranged`](Self::ranged) for, or a value pinned
+    /// under a sized float ([`pinned_value`]), which is the interval of
+    /// stored numbers that read as the value.
     pub(crate) fn is_ranged(&self) -> bool {
-        self.ranged
+        self.ranged || pins(&self.is)
+    }
+
+    /// Whether this scan's value is pinned under a sized float
+    /// ([`pinned_value`]), which its own [`admit`](Self::admit) checks.
+    pub(crate) fn pins_value(&self) -> bool {
+        pins(&self.is)
     }
 
     /// Return a copy with the `the`/`of` variable terms carrying
@@ -538,6 +550,7 @@ impl AttributeQueryAll {
         };
         let the = self.the.binding_kind();
         let of = self.of.binding_kind();
+        let is = self.is.kind();
         Placement {
             in_place: !self
                 .the
@@ -547,7 +560,8 @@ impl AttributeQueryAll {
             of_admitted: admits(&of, Type::Entity),
             the,
             of,
-            is: self.is.kind(),
+            pinned: is.as_ref().and_then(Kind::pinned),
+            is,
         }
     }
 
@@ -675,9 +689,23 @@ impl AttributeQueryAll {
         Ok(())
     }
 
-    pub(crate) fn admit(&self, mut fact: Fact) -> Option<Fact> {
-        if let Some(kind) = self.is.kind() {
+    pub(crate) fn admit(&self, fact: Fact) -> Option<Fact> {
+        self.admit_placed(&self.placement(), fact)
+    }
+
+    /// [`Self::admit`] by `placement`, the scan's kinds and pin read once
+    /// for the scan rather than for each row.
+    pub(crate) fn admit_placed(&self, placement: &Placement, mut fact: Fact) -> Option<Fact> {
+        if let Some(kind) = &placement.is {
             fact.is = kind.view(fact.is)?;
+            // A value pinned under a sized float is checked here: the
+            // range the scan read holds every number that reads as it,
+            // and no comparison stands behind it to check each row.
+            if let Some(pinned) = &placement.pinned
+                && !fact.is.same_number(pinned)
+            {
+                return None;
+            }
         }
         self.admits(&fact).then_some(fact)
     }
@@ -707,7 +735,7 @@ impl AttributeQueryAll {
         let the = self.the.resolve(source);
         let of = self.of.resolve(source);
         let is = match source.lookup(&self.is).and_then(|b| b.content()) {
-            Ok(value) => Term::Constant(value),
+            Ok(value) => pinned_value(&self.is, value),
             Err(_) => self.is.clone(),
         };
         let cause = self.cause.resolve(source);
@@ -910,6 +938,11 @@ impl AttributeQueryAll {
                     continue;
                 }
                 let input: Selector<Constrained> = (&selection).try_into()?;
+                // A value pinned under a sized float is no key: the range
+                // read holds numbers that read as others, and the resolved
+                // scan's own `admit` keeps the ones that read as the value.
+                // Its kind is refined, so its rows bind eagerly either way.
+                let reading = if selection.pins_value() { &selection } else { &selector };
 
                 // A scan still binding each row's layer, `in` a variable
                 // the row leaves unbound, reads each row with where it
@@ -919,7 +952,7 @@ impl AttributeQueryAll {
                 // the selector reads that layer alone, so every row is
                 // its.
                 if selection.binds_layer() {
-                    let layered = Box::pin(selector.extend_layered(env, &base, input));
+                    let layered = Box::pin(reading.extend_layered(env, &base, input));
                     for await extension in layered {
                         yield extension?;
                     }
@@ -927,7 +960,7 @@ impl AttributeQueryAll {
                     let pinned = selection.pinned_layer();
                     let stream = Provider::<Select<'_>>::execute(env, input).await?;
                     for await fact in stream {
-                        if let Some(extension) = selector.extend(&mut placement, &base, fact?, pinned)? {
+                        if let Some(extension) = reading.extend(&mut placement, &base, fact?, pinned)? {
                             yield extension;
                         }
                     }
@@ -978,7 +1011,8 @@ impl AttributeQueryAll {
     /// and tombstone layers upstream never did. A row whose stored bytes
     /// fail validation (`CorruptEntry`) is a corrupt or foreign-written
     /// tree entry: ignored rather than failing the query. `placement` is
-    /// decided on the scan's first row. Inlined, as it was before it was
+    /// decided on the scan's first row, unless the scan's value is pinned.
+    /// Inlined, as it was before it was
     /// written once for both kinds of row: called per row, with the row
     /// moved in.
     #[inline(always)]
@@ -989,7 +1023,43 @@ impl AttributeQueryAll {
         fact: FactView,
         layer: Option<&Entity>,
     ) -> Result<Option<Match>, EvaluationError> {
+        // A scan whose value is pinned under a sized float carries the
+        // row's own value in its kind ([`pinned_value`]), so what it places
+        // is decided for this row alone: decided once, every later row
+        // would be checked against the first row's value.
+        // Whether it is pinned is the row's own, not the scan's: probed
+        // once per row of the step before it, the scan pins a value a
+        // sized float reads apart from what is stored and not another, so
+        // only the unpinned placement is decided once and kept.
+        if self.pins_value() {
+            return self.extend_pinned(base, fact, layer);
+        }
         let placement = placement.get_or_insert_with(|| self.placement());
+        self.extend_placed(placement, base, fact, layer)
+    }
+
+    /// [`Self::extend`] of a row whose value is pinned, by the placement
+    /// decided for it alone. Out of line, so that a scan of unpinned rows
+    /// holds no second placement.
+    #[inline(never)]
+    fn extend_pinned(
+        &self,
+        base: &Match,
+        fact: FactView,
+        layer: Option<&Entity>,
+    ) -> Result<Option<Match>, EvaluationError> {
+        self.extend_placed(&self.placement(), base, fact, layer)
+    }
+
+    /// [`Self::extend`] by `placement`.
+    #[inline(always)]
+    fn extend_placed(
+        &self,
+        placement: &Placement,
+        base: &Match,
+        fact: FactView,
+        layer: Option<&Entity>,
+    ) -> Result<Option<Match>, EvaluationError> {
         // The layer the row lies in: the one the read named or bound, or
         // the one a row of another layer than the primary says it came
         // from. The standing carries it, so what is deduced from the row
@@ -1021,7 +1091,7 @@ impl AttributeQueryAll {
         };
         // Typed `is`/`the` slots filter facts falling outside their
         // kinds.
-        let Some(fact) = self.admit(fact) else {
+        let Some(fact) = self.admit_placed(placement, fact) else {
             return Ok(None);
         };
         let mut extension = base.clone();
@@ -1217,6 +1287,12 @@ impl TryFrom<&AttributeQueryAll> for Selector<Constrained> {
                 // literals only to their own type; a bound that cannot adapt
                 // pushes nothing (the residual comparison filters every row
                 // of that type anyway).
+                //
+                // A kind reading its numbers through a sized float reads
+                // many stored numbers as one, so a bound on what it reads
+                // is pushed as the range of stored numbers that read on
+                // its side of the bound ([`widened`]), and the row filter
+                // (the comparison, or the pin `admit` checks) decides.
                 if let Some(kind) = from.is.kind().as_ref()
                     && let Some(interval) = kind
                         .refinement()
@@ -1224,19 +1300,23 @@ impl TryFrom<&AttributeQueryAll> for Selector<Constrained> {
                     && let Some((data_type, across)) =
                         pushable_type(kind.primitive_part().required(), interval.value_type)
                 {
-                    if let Some(bound) = &interval.lower
-                        && let Some(value) =
+                    let view = kind.float_view();
+                    for (bound, lower) in [(&interval.lower, true), (&interval.upper, false)] {
+                        let Some(bound) = bound else { continue };
+                        let Some(value) =
                             adapt_bound(interval.value_type, &bound.encoded, data_type)
-                    {
-                        selector = Some(push_bound(selector.take(), value, bound.inclusive, true));
+                        else {
+                            continue;
+                        };
+                        let pushed = match view {
+                            None => Some((value, bound.inclusive)),
+                            Some(view) => widened(view, &value, lower),
+                        };
+                        if let Some((value, inclusive)) = pushed {
+                            selector = Some(push_bound(selector.take(), value, inclusive, lower));
+                        }
                     }
-                    if let Some(bound) = &interval.upper
-                        && let Some(value) =
-                            adapt_bound(interval.value_type, &bound.encoded, data_type)
-                    {
-                        selector = Some(push_bound(selector.take(), value, bound.inclusive, false));
-                    }
-                    if across {
+                    if across || view.is_some() {
                         selector = selector.map(Selector::across_numbers);
                     } else if from.ranged {
                         selector = selector.map(Selector::narrowing_numbers);
@@ -1289,6 +1369,88 @@ pub(crate) fn selects_value_range(is: &Term<Any>) -> bool {
         .into_iter()
         .flatten()
         .any(|bound| adapt_bound(interval.value_type, &bound.encoded, data_type).is_some())
+}
+
+/// The term a value bound to a scan's `is` resolves to: the value itself,
+/// which the scan looks up by its key, or, where `is` reads its numbers
+/// through a sized float, the value pinned ([`Kind::pin`]): many stored
+/// numbers read as one value of `float:32` (a peer's 64-bit `0.1` reads as
+/// the `float:32` nearest it), and a key lookup of the one value finds
+/// only the number stored as it. The pinned scan reads the interval of
+/// stored numbers whose nearest value is the one read ([`widened`]), and
+/// keeps those that read as it ([`AttributeQueryAll::admit`]). Only a
+/// refined kind is asked: a scan of any other kind resolves to the
+/// constant as it did.
+pub(crate) fn pinned_value(is: &Term<Any>, value: Value) -> Term<Any> {
+    if let Term::Variable {
+        descriptor: Any(Some(kind @ Kind::Refined(..))),
+        ..
+    } = is
+        && kind.float_view().is_some()
+        && let Some(read) = kind.view(value.clone())
+        && let Some(pin) = kind.pin(&read)
+    {
+        return Term::<Any>::blank().with_kind(pin);
+    }
+    Term::Constant(value)
+}
+
+/// Whether `is` is a value pinned under a sized float ([`pinned_value`]).
+fn pins(is: &Term<Any>) -> bool {
+    matches!(is, Term::Variable {
+        name: None,
+        descriptor: Any(Some(kind @ Kind::Refined(..))),
+    } if kind.pinned().is_some())
+}
+
+/// The bound on stored numbers a bound on what `view`, a sized float,
+/// reads stands for: `bound` read as `view`'s nearest value `c`, then the
+/// midpoint between `c` and its neighbour on the far side of the bound,
+/// admitted where it rounds to `c` (ties go to the even one). Every stored
+/// number reading on `c`'s side of the bound lies within it, and a number
+/// past it reads as the neighbour. `float:64` has no midpoint among the
+/// stored numbers, so its neighbour bounds it, admitted. `None` where the
+/// bound is no finite number of `view`: nothing is pushed, and the row
+/// filter decides alone.
+fn widened(view: ValueDataType, bound: &Value, lower: bool) -> Option<(Value, bool)> {
+    // A whole bound is read as a float first, as the view reads a whole
+    // number.
+    let Value::Float(number) = bound.clone().viewed_as(ValueDataType::Float)? else {
+        return None;
+    };
+    match view {
+        ValueDataType::F32 => {
+            let near = number as f32;
+            if !near.is_finite() {
+                return None;
+            }
+            let neighbour = if lower {
+                near.next_down()
+            } else {
+                near.next_up()
+            };
+            // Past `float:32`'s greatest value nothing is read: a number
+            // there reads as no `float:32`.
+            if !neighbour.is_finite() {
+                return Some((Value::Float(f64::from(near)), true));
+            }
+            let edge = (f64::from(near) + f64::from(neighbour)) / 2.0;
+            Some((Value::Float(edge), edge as f32 == near))
+        }
+        _ => {
+            if !number.is_finite() {
+                return None;
+            }
+            let neighbour = if lower {
+                number.next_down()
+            } else {
+                number.next_up()
+            };
+            neighbour
+                .is_finite()
+                .then_some((Value::Float(neighbour), true))
+        }
+    }
 }
 
 /// Whether a range of the stored number holds each row that a comparison over

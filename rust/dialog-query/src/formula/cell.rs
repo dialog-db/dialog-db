@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 use std::fmt::{self, Display};
 
+use crate::corpus::Type as ValueType;
 use crate::error::{FieldTypeError, TypeError};
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
-use crate::{Cardinality, Field, Parameters, Requirement, Schema};
+use crate::{Cardinality, Field, Parameters, Requirement, Schema, Value};
 use serde::{Deserialize, Serialize};
 
 /// A single named parameter slot in a formula's schema.
@@ -144,7 +145,17 @@ impl Cell {
     /// kindless cell accepts anything; a kindless term is accepted
     /// by any cell (inference resolves it at rule-compile time).
     pub fn check(&self, param: &Term<Any>) -> Result<(), FieldTypeError> {
-        match (self.content_type(), param.kind()) {
+        // A natural written out in the signed image of a scheme, `2` as a
+        // difference, is the integer it is: a natural `7 - 5` is `2`.
+        let kind = match (self.signed, param) {
+            (true, Term::Constant(Value::UnsignedInt(natural)))
+                if i128::try_from(*natural).is_ok() =>
+            {
+                Some(Kind::from(ValueType::SignedInt))
+            }
+            _ => param.kind(),
+        };
+        match (self.content_type(), kind) {
             (None, _) | (_, None) => Ok(()),
             (Some(expected), Some(actual)) => {
                 if expected.intersect(&actual).is_some() {

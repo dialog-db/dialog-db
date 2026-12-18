@@ -343,6 +343,9 @@ impl Error {
             Error::BoundTwice(name, a, b) => Error::BoundTwice(name, say(&a), say(&b)),
             Error::Unsubstituted(name, a, b) => Error::Unsubstituted(name, say(&a), say(&b)),
             Error::Unmarked(head, name) => Error::Unmarked(say(&head), name),
+            Error::Circular(name, through) => {
+                Error::Circular(name, through.iter().map(|part| say(part)).collect())
+            }
             Error::Shape(refused) => Error::Shape(refused.said(say)),
             // The command, its field and the variable are shown as written.
             Error::Unfilled(a, b, c, d) => Error::Unfilled(a, b, c, d),
@@ -422,6 +425,22 @@ impl Mistyped {
             .next()
             .is_some_and(|first| "aeiou".contains(first));
         format!("{} {}", if vowel { "an" } else { "a" }, self.declared)
+    }
+
+    /// Why the value does not fit: of two kinds, no value of one is of
+    /// the other, so the rule would conclude nothing; of two number
+    /// types, which share values (`5` is a natural and an integer), a
+    /// value read so is not of the claim's type, though some are.
+    fn why(&self) -> String {
+        let number = |word: &str| crate::phase::claim::number(word);
+        match number(&self.bound) && number(&self.declared) {
+            true => format!("a value read so is not {}", self.a_declared()),
+            false => format!(
+                "no {} is {}, so the rule would conclude nothing",
+                self.bound,
+                self.a_declared()
+            ),
+        }
     }
 }
 
@@ -687,10 +706,9 @@ pub enum Error {
     /// claim gives it: the write as written, the variable, the claim's
     /// type and the type the premises read.
     #[error(
-        "{} writes {}, which its premises read as {}, where its claim takes {}: no {} is {}, \
-         so the rule would conclude nothing; bind {} from {}, or declare the claim's type",
-        .0.write, .0.variable, .0.bound, .0.declared, .0.bound, .0.a_declared(), .0.variable,
-        .0.a_declared()
+        "{} writes {}, which its premises read as {}, where its claim takes {}: {}; bind {} from \
+         {}, or declare the claim's type",
+        .0.write, .0.variable, .0.bound, .0.declared, .0.why(), .0.variable, .0.a_declared()
     )]
     Mistyped(Box<Mistyped>),
     /// A handler that fills a command's field with what the page reads
@@ -861,6 +879,17 @@ pub enum Error {
          premises binds to it, `(?{1} = [:main …])`, outside any `unless`"
     )]
     Unmarked(String, String),
+    /// A variable bound by `=` to a list written out that holds another
+    /// variable a list is bound to, which holds the first again, `(?h =
+    /// [:h1 ?x]) (?x = [:b ?h])`: the variable, and the bindings it is
+    /// held again through, as written. No value holds itself, so the
+    /// premises would match nothing.
+    #[error(
+        "?{0} is bound to a list that holds ?{0} again, through {through}: no value holds \
+         itself, so nothing would match; bind one of them to a value of its own",
+        through = .1.join(" and ")
+    )]
+    Circular(String, Vec<String>),
     /// A rule whose value is kept as a shape, and that cannot be: the
     /// refusal says which way (`design/views/differential-subscriptions.md`).
     #[error("{0}")]

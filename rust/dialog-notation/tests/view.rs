@@ -780,12 +780,14 @@ async fn it_drives_a_view_with_a_collected_part_as_the_layers_do() -> Result<()>
             &[],
         ),
     ];
+    let mut emptied = false;
     for (change, expected, at) in steps {
         write(&mut notebook, change).await?;
         let stepped = page.step(&notebook).await?;
         assert_eq!(stepped.edits, [expected], "after {change}");
         assert_eq!(stepped.placed, at, "where, after {change}");
-        if change.contains(r#"tag: "home""#) && change.starts_with("(retract") {
+        if change.contains(r#":task/tag* "home""#) && change.starts_with("(retract") {
+            emptied = true;
             assert_eq!(
                 page.html(),
                 r#"<li>Buy milk<span class="tag">errand</span></li><li>Water plants</li>"#,
@@ -793,6 +795,8 @@ async fn it_drives_a_view_with_a_collected_part_as_the_layers_do() -> Result<()>
             );
         }
     }
+    // The last chip's removal is among the steps, so the check above ran.
+    assert!(emptied, "no step removed the last chip");
     assert_eq!(
         page.html(),
         r#"<li>Buy milk<span class="tag">errand</span></li>"#
@@ -1417,6 +1421,37 @@ fn a_view_in_a_template_is_what_any_other_word_is() -> Result<()> {
             "{template}"
         );
     }
+    // And each is what it is, as strictly as when `view` was a word: the
+    // form in a template is refused, `Error::Refused`, naming it, and
+    // nothing of the document is kept; the attribute is an attribute,
+    // accepted and kept.
+    let checked = |template: &str| {
+        check(
+            &mut analyzer().expect("an analyzer"),
+            &format!(
+                "{CONCEPTS}\n{command}\n\
+                 (view/html (?l :list/x ?x) (?l :list/name ?name) (?x = {template}))"
+            ),
+        )
+    };
+    let called = checked("[:ul (view todo :item)]");
+    let refused: Vec<Error> = called
+        .refusals()
+        .filter_map(|refused| refused.refusal.clone())
+        .collect();
+    assert!(
+        matches!(refused.as_slice(), [Error::Refused(why)]
+            if why.starts_with("(view todo :item) in a template")),
+        "{refused:?}"
+    );
+    assert_eq!(called.steps().len(), 0, "a refused document keeps nothing");
+    let attribute = checked("[:ul {:view :row :of ?l} ?name]");
+    let refused: Vec<String> = attribute
+        .refusals()
+        .map(|refused| refused.message.clone())
+        .collect();
+    assert!(refused.is_empty(), "{refused:?}");
+    assert!(!attribute.steps().is_empty());
     Ok(())
 }
 

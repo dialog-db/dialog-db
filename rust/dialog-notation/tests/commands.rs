@@ -1296,3 +1296,405 @@ async fn it_writes_and_reads_any_claim_with_no_subject() -> Result<()> {
     );
     Ok(())
 }
+
+/// A `deduce` whose head has no subject concludes the fact of the
+/// entity its relation and its value derive, one subject a value: its
+/// value is never one of several of a subject, so a value a formula
+/// computes, `(?t text/upper-case ?u)`, or a premise reads of any
+/// subject, `(?e :n/text ?t)`, is accepted as a constant is, and each
+/// value read is concluded once. It was refused as a value a subject
+/// has several of.
+#[dialog_common::test]
+async fn it_deduces_a_fact_with_no_subject_of_whatever_value_its_premises_bind() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            r#"(claim (:n/text text) :demo.n/text)
+               (claim (:n/up text) :demo.n/up)
+               (claim (:n/copy text) :demo.n/copy)
+               (assert (n:1 :n/text "a"))
+               (assert (n:2 :n/text "b"))"#,
+        )
+        .await?;
+    for (rule, select, values) in [
+        (
+            "(deduce (:n/up ?u) (?e :n/text ?t) (?t text/upper-case ?u))",
+            "(select (?e :n/up ?u))",
+            [r#":n/up "A""#, r#":n/up "B""#],
+        ),
+        (
+            "(deduce (:n/copy ?t) (?e :n/text ?t))",
+            "(select (?e :n/copy ?u))",
+            [r#":n/copy "a""#, r#":n/copy "b""#],
+        ),
+    ] {
+        let (_, said) = notebook.submit(rule).await?;
+        assert!(said.is_empty(), "{rule}: {said:?}");
+        let found = rows(&mut notebook, select).await?;
+        assert_eq!(found.len(), 2, "{rule}: {found:?}");
+        for value in values {
+            assert!(
+                found.iter().any(|row| row.contains(value)),
+                "{rule}: {found:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A handler posts a command into the default channel; an inductive rule
+/// receives it, binding its invocation, and asserts a fact into a named
+/// channel, `:in channel:outbox`. Another rule reads that fact in the
+/// named channel during the tick and keeps what it saw in memory; rules
+/// reading it in the default channel and in memory see nothing. After the
+/// tick the fact is in no layer: a channel holds a fact for its tick only.
+#[dialog_common::test]
+async fn it_routes_a_received_command_into_a_named_channel_for_its_tick() -> Result<()> {
+    const MAIL: &str = r#"(command (:mail/send {:to text}) :demo.mail/send)
+(claim (:mail/out {:to text}) :demo.mail/out)
+(claim (:mail/seen* text) :demo.mail/seen)
+(claim (:mail/defaulted* text) :demo.mail/defaulted)
+(claim (:mail/kept* text) :demo.mail/kept)
+(claim (:mail/page {:html any}) :demo.mail/page)
+(claim (:mail/to text) :demo.mail/to)"#;
+    const ROUTES: &str = r#"(assert (?i :mail/out {:to ?t} :in channel:outbox) (?i :mail/send {:to ?t}))
+(assert (?i :mail/seen* ?t) (?i :mail/out {:to ?t} :in channel:outbox))
+(assert (?i :mail/defaulted* ?t) (?i :mail/out {:to ?t} :in :channel))
+(assert (?i :mail/kept* ?t) (?i :mail/out {:to ?t} :in :memory))"#;
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook
+        .submit(&format!(
+            "{MAIL}\n(view/html (?x :mail/page [:button {{:onclick (:mail/send {{:to ?t}})}} \
+             \"go\"]) (?x :mail/to ?t))\n(assert (x:1 :mail/to \"ada\"))"
+        ))
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    let stack = notebook.branch.stack().perform(&notebook.operator).await?;
+    stack.channel(&"channel:outbox".parse()?)?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = |analyzer: &mut Analyzer, text: &str| {
+        let checked = check(analyzer, text);
+        let refused: Vec<String> = checked
+            .refusals()
+            .map(|said| said.message.clone())
+            .collect();
+        assert!(refused.is_empty(), "{text}: {refused:?}");
+        checked
+    };
+    let routes = checked(&mut analyzer, &format!("{MAIL}\n{ROUTES}"));
+    let (transaction, _) =
+        dialog_notation::stage(stack.transaction(), &routes, &notebook.operator).await?;
+    transaction
+        .commit()
+        .publish()
+        .perform(&notebook.operator)
+        .await?;
+
+    let mut page = notebook
+        .page(
+            "(select (x:1 :mail/page {:html ?h}))",
+            dialog_html::StringHost::default(),
+        )
+        .await?;
+    notebook.frame(&mut page).await?;
+    let sent = page
+        .html
+        .fired(&dialog_html::Fired {
+            binding: 0,
+            data: Vec::new(),
+        })?
+        .text()?;
+    assert_eq!(sent, r#"(:mail/send {:to "ada"})"#);
+    let post = checked(&mut analyzer, &sent);
+    let (transaction, _) =
+        dialog_notation::stage(stack.transaction(), &post, &notebook.operator).await?;
+    let report = transaction
+        .commit()
+        .publish()
+        .perform(&notebook.operator)
+        .await?;
+    assert!(
+        report
+            .commands()
+            .iter()
+            .any(|command| command.the.to_string() == "demo.mail/send"),
+        "{:?}",
+        report.commands()
+    );
+
+    let mut rows = Vec::new();
+    for read in [
+        "(select (?i :mail/seen* ?t))",
+        "(select (?i :mail/defaulted* ?t))",
+        "(select (?i :mail/kept* ?t))",
+        "(select (?i :mail/out {:to ?t} :in channel:outbox))",
+        "(select (?i :mail/out {:to ?t} :in :channel))",
+        "(select (?i :mail/out {:to ?t} :in :memory))",
+        "(select (?i :mail/out {:to ?t}))",
+    ] {
+        let read = checked(&mut analyzer, read);
+        let answers = dialog_notation::answer(&stack, &read, &notebook.operator).await;
+        let mut found = Vec::new();
+        for form in answers.forms {
+            found.extend(form.answered?.iter().map(ToString::to_string));
+        }
+        rows.push(found);
+    }
+    let [seen, defaulted, kept, after @ ..] = rows.as_slice() else {
+        unreachable!("seven reads");
+    };
+    assert!(
+        matches!(seen.as_slice(), [row] if row.ends_with(r#":mail/seen* "ada")"#)),
+        "{seen:?}"
+    );
+    assert!(defaulted.is_empty(), "{defaulted:?}");
+    assert!(kept.is_empty(), "{kept:?}");
+    assert!(after.iter().all(Vec::is_empty), "{after:?}");
+    Ok(())
+}
+
+/// The command contract of 2026-12-14: "an inductive rule's assert may
+/// say `:in channel:outbox`". A rule receiving a posted command asserts
+/// an invocation of another command into the named channel, and a rule
+/// reading that command in the named channel during the tick sees it and
+/// keeps what it saw in memory; read in the default channel it is not
+/// there. A command is still kept in no layer but a channel: an assert of
+/// it `:in :memory` or `:in session:x`, or a variable layer, is refused,
+/// and a handler's send still names no layer.
+#[dialog_common::test]
+async fn it_routes_an_assert_of_a_command_into_a_named_channel() -> Result<()> {
+    const MAIL: &str = r#"(command (:mail/send {:to text}) :demo.mail/send)
+(command (:mail/relay {:to text}) :demo.mail/relay)
+(claim (:mail/relayed* text) :demo.mail/relayed)
+(claim (:mail/defaulted* text) :demo.mail/defaulted)
+(claim (:mail/page {:html any}) :demo.mail/page)
+(claim (:mail/to text) :demo.mail/to)"#;
+    const ROUTES: &str = r#"(assert (?i :mail/relay {:to ?t} :in channel:outbox) (?i :mail/send {:to ?t}))
+(assert (?i :mail/relayed* ?t) (?i :mail/relay {:to ?t} :in channel:outbox))
+(assert (?i :mail/defaulted* ?t) (?i :mail/relay {:to ?t} :in :channel))"#;
+    for refused in [
+        "(assert (?i :mail/relay {:to ?t} :in :memory) (?i :mail/send {:to ?t}))",
+        "(assert (?i :mail/relay {:to ?t} :in session:x) (?i :mail/send {:to ?t}))",
+        "(assert (?i :mail/relay {:to ?t} :in ?l) (?i :mail/send {:to ?t}) (?i :mail/send {:to ?t} :in ?l))",
+    ] {
+        let mut analyzer = Analyzer::new()?;
+        let checked = check(&mut analyzer, &format!("{MAIL}\n{refused}"));
+        let errors: Vec<Error> = checked
+            .refusals()
+            .filter_map(|said| said.refusal.clone())
+            .collect();
+        assert!(
+            matches!(errors.as_slice(), [Error::Refused(why)]
+                if why.ends_with("needs a layer compatible with its declaration")),
+            "{refused}: {errors:?}"
+        );
+    }
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook
+        .submit(&format!(
+            "{MAIL}\n(view/html (?x :mail/page [:button {{:onclick (:mail/send {{:to ?t}})}} \
+             \"go\"]) (?x :mail/to ?t))\n(assert (x:1 :mail/to \"ada\"))"
+        ))
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    let stack = notebook.branch.stack().perform(&notebook.operator).await?;
+    stack.channel(&"channel:outbox".parse()?)?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = |analyzer: &mut Analyzer, text: &str| {
+        let checked = check(analyzer, text);
+        let refused: Vec<String> = checked
+            .refusals()
+            .map(|said| said.message.clone())
+            .collect();
+        assert!(refused.is_empty(), "{text}: {refused:?}");
+        checked
+    };
+    let routes = checked(&mut analyzer, &format!("{MAIL}\n{ROUTES}"));
+    let (transaction, _) =
+        dialog_notation::stage(stack.transaction(), &routes, &notebook.operator).await?;
+    transaction
+        .commit()
+        .publish()
+        .perform(&notebook.operator)
+        .await?;
+
+    let post = checked(&mut analyzer, r#"(:mail/send {:to "ada"})"#);
+    let (transaction, _) =
+        dialog_notation::stage(stack.transaction(), &post, &notebook.operator).await?;
+    transaction
+        .commit()
+        .publish()
+        .perform(&notebook.operator)
+        .await?;
+
+    let mut rows = Vec::new();
+    for read in [
+        "(select (?i :mail/relayed* ?t))",
+        "(select (?i :mail/defaulted* ?t))",
+    ] {
+        let read = checked(&mut analyzer, read);
+        let answers = dialog_notation::answer(&stack, &read, &notebook.operator).await;
+        let mut found = Vec::new();
+        for form in answers.forms {
+            found.extend(form.answered?.iter().map(ToString::to_string));
+        }
+        rows.push(found);
+    }
+    let [relayed, defaulted] = rows.as_slice() else {
+        unreachable!("two reads");
+    };
+    assert!(
+        matches!(relayed.as_slice(), [row] if row.ends_with(r#":mail/relayed* "ada")"#)),
+        "{relayed:?}"
+    );
+    assert!(defaulted.is_empty(), "{defaulted:?}");
+    Ok(())
+}
+
+/// The mail claims the named-channel tests below share.
+const OUTBOX: &str = r#"(command (:mail/send {:to text}) :demo.mail/send)
+(command (:mail/relay {:to text}) :demo.mail/relay)
+(claim (:mail/got text) :demo.mail/got)
+(claim (:mail/relayed* text) :demo.mail/relayed)
+(claim (:mail/kept* text) :demo.mail/kept)
+(claim (:mail/log* text) :demo.mail/log)
+(claim (:mail/page {:html any}) :demo.mail/page)
+(claim (:mail/to text) :demo.mail/to)"#;
+
+/// After [`OUTBOX`], `routes` staged on a branch, then `(:mail/send {:to
+/// "ada"})` posted, the rows of each of `reads`.
+async fn routed(routes: &str, reads: &[&str]) -> Result<Vec<Vec<String>>> {
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook
+        .submit(&format!(
+            "{OUTBOX}\n(view/html (?x :mail/page [:button {{:onclick (:mail/send {{:to ?t}})}} \
+             \"go\"]) (?x :mail/to ?t))\n(assert (x:1 :mail/to \"ada\"))"
+        ))
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    let stack = notebook.branch.stack().perform(&notebook.operator).await?;
+    stack.channel(&"channel:outbox".parse()?)?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = |analyzer: &mut Analyzer, text: &str| {
+        let checked = check(analyzer, text);
+        let refused: Vec<String> = checked
+            .refusals()
+            .map(|said| said.message.clone())
+            .collect();
+        assert!(refused.is_empty(), "{text}: {refused:?}");
+        checked
+    };
+    for document in [
+        format!("{OUTBOX}\n{routes}"),
+        r#"(:mail/send {:to "ada"})"#.into(),
+    ] {
+        let document = checked(&mut analyzer, &document);
+        let (transaction, _) =
+            dialog_notation::stage(stack.transaction(), &document, &notebook.operator).await?;
+        transaction
+            .commit()
+            .publish()
+            .perform(&notebook.operator)
+            .await?;
+    }
+    let mut rows = Vec::new();
+    for read in reads {
+        let read = checked(&mut analyzer, read);
+        let answers = dialog_notation::answer(&stack, &read, &notebook.operator).await;
+        let mut found = Vec::new();
+        for form in answers.forms {
+            found.extend(form.answered?.iter().map(ToString::to_string));
+        }
+        rows.push(found);
+    }
+    Ok(rows)
+}
+
+/// What is accepted runs, for a form the named-channel contract newly
+/// accepts (2860121f4; before, "needs a layer compatible with its
+/// declaration"): a `deduce` reading a command kept in a named channel,
+/// `(?i :mail/relay {:to ?t} :in channel:outbox)`, concludes of it during
+/// the tick, as a `deduce` reading the default channel does, so an
+/// inductive rule reading the conclusion keeps it; after the tick the
+/// channel holds nothing and the conclusion holds of nothing.
+#[dialog_common::test]
+async fn it_deduces_from_a_command_in_a_named_channel_during_its_tick() -> Result<()> {
+    let rows = routed(
+        "(assert (?i :mail/relay {:to ?t} :in channel:outbox) (?i :mail/send {:to ?t}))
+(deduce (?i :mail/got ?t) (?i :mail/relay {:to ?t} :in channel:outbox))
+(assert (?i :mail/kept* ?t) (?i :mail/got ?t))",
+        &["(select (?i :mail/kept* ?t))", "(select (?i :mail/got ?t))"],
+    )
+    .await?;
+    let [kept, got] = rows.as_slice() else {
+        unreachable!("two reads");
+    };
+    assert!(
+        matches!(kept.as_slice(), [row] if row.ends_with(r#":mail/kept* "ada")"#)),
+        "{kept:?}"
+    );
+    assert!(got.is_empty(), "{got:?}");
+    Ok(())
+}
+
+/// What is accepted runs, for `assert*`, which the named-channel contract
+/// newly accepts (before, "needs a layer compatible with its
+/// declaration"): its heads asserted together, one a command into a
+/// named channel, which a rule reading the channel sees during the tick,
+/// and one a fact kept in memory.
+#[dialog_common::test]
+async fn it_asserts_several_heads_one_into_a_named_channel() -> Result<()> {
+    let rows = routed(
+        "(assert* [(?i :mail/relay {:to ?t} :in channel:outbox) (?i :mail/log* ?t)] \
+         (?i :mail/send {:to ?t}))
+(assert (?i :mail/relayed* ?t) (?i :mail/relay {:to ?t} :in channel:outbox))",
+        &[
+            "(select (?i :mail/relayed* ?t))",
+            "(select (?i :mail/log* ?t))",
+        ],
+    )
+    .await?;
+    let [relayed, log] = rows.as_slice() else {
+        unreachable!("two reads");
+    };
+    assert!(
+        matches!(relayed.as_slice(), [row] if row.ends_with(r#":mail/relayed* "ada")"#)),
+        "{relayed:?}"
+    );
+    assert!(
+        matches!(log.as_slice(), [row] if row.ends_with(r#":mail/log* "ada")"#)),
+        "{log:?}"
+    );
+    Ok(())
+}
+
+/// A retract of a command in a named channel, `(retract (?i :mail/relay
+/// {:to ?t} :in channel:outbox) …)` or through `retract*`, is refused at
+/// the check, `Error::Unsupported`, as a retract of one in the default
+/// channel is: what retracting a command means is not decided. Accepted
+/// (2860121f4), it retracted nothing, the rule reading the channel seeing
+/// the command all the same. Refused, nothing of the document is staged.
+#[dialog_common::test]
+async fn it_refuses_retracting_a_command_in_a_named_channel() -> Result<()> {
+    for retract in [
+        "(retract (?i :mail/relay {:to ?t} :in channel:outbox) \
+         (?i :mail/relay {:to ?t} :in channel:outbox))",
+        "(retract* [(?i :mail/relay {:to ?t} :in channel:outbox)] \
+         (?i :mail/relay {:to ?t} :in channel:outbox))",
+        "(retract (?i :mail/send {:to ?t}) (?i :mail/send {:to ?t}))",
+    ] {
+        let mut analyzer = Analyzer::new()?;
+        let checked = check(&mut analyzer, &format!("{OUTBOX}\n{retract}"));
+        let errors: Vec<Error> = checked
+            .refusals()
+            .filter_map(|said| said.refusal.clone())
+            .collect();
+        assert!(
+            matches!(errors.as_slice(), [Error::Unsupported(why)]
+                if why.contains("retracts a command")),
+            "{retract}: {errors:?}"
+        );
+        assert!(checked.steps().is_empty(), "{retract}");
+    }
+    Ok(())
+}

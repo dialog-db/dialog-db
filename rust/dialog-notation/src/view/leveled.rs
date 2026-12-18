@@ -184,6 +184,24 @@ impl Leveled {
         }
     }
 
+    /// What the rows its chains hold left out, each once: what the
+    /// evaluations that gave them, the first frame's and each update's,
+    /// reported. Nothing is evaluated again to say it, and a rule left
+    /// out that is gone since a chain evaluated afresh is not said.
+    pub fn left_out(&self) -> Vec<crate::store::LeftOut> {
+        let mut entries = Vec::new();
+        for kept in &self.kept {
+            if let Some(standing) = &kept.standing {
+                for entry in each!(standing, s => s.left_out()) {
+                    if !entries.contains(&entry) {
+                        entries.push(entry);
+                    }
+                }
+            }
+        }
+        crate::store::left_out_of(entries)
+    }
+
     /// Where what each chain reads stands now.
     fn stamps(&self) -> Vec<dialog_repository::ReadStamp> {
         self.kept

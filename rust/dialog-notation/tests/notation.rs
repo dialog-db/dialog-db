@@ -4369,7 +4369,8 @@ async fn it_runs_the_table_on_a_branch() -> Result<()> {
         after
             .iter()
             .any(|row| row.contains(r#"{:at "E1" :content "Note""#)
-                && !row.starts_with("(concept.table id:table/book/")),
+                && row.contains(" :table/cell {")
+                && !row.starts_with("(id:table/book/")),
         "{after:#?}"
     );
     assert_eq!(

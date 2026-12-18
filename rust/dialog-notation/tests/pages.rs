@@ -454,9 +454,9 @@ async fn it_asks_the_todo_page_as_written_and_completes_its_todo() -> Result<()>
 /// gives the page without it, read from the stored relation by
 /// `(option ?due)` as the guide's own page reads it, and read for a
 /// site through its parameter, as the retired `:html/render` query did.
-/// (That query also read the field from a derived record, `:todo/card`'s
-/// `:due (option ?due)`; a view reading an optional member of a record
-/// loses the row where it is absent, a defect reported, not pinned.)
+/// That query also read the field from a derived record, `:todo/card`'s
+/// `:due (option ?due)`:
+/// [`it_reads_an_optional_member_through_the_concept_that_holds_it`].
 #[dialog_common::test]
 async fn it_leaves_out_an_element_whose_optional_variable_has_no_value() -> Result<()> {
     let mut notebook = todos().await?;
@@ -510,6 +510,72 @@ async fn it_leaves_out_an_element_whose_optional_variable_has_no_value() -> Resu
                 r#"({MILK} :todo/due-page {{:html [:article [:h1 "Buy milk"] [:p "Due " "monday"]]}})"#
             ),
             format!(r#"({PLUMBER} :todo/due-page {{:html [:article [:h1 "Call the plumber"]]}})"#),
+        ]
+    );
+    Ok(())
+}
+
+/// A member a concept's record may leave out, read through that concept
+/// as `(option ?due)`, gives each row whether the record holds it or
+/// not: a select of the fixture's `:todo/card`, kept as a shape for the
+/// set it gathers, a concept and a view reading it, and a view reading it
+/// for a site through its parameter each answer both todos, the due date
+/// where there is one. Such a select answered no row, and the concept
+/// and the views were refused as asking the record by a pattern that is
+/// not its shape (R1).
+#[dialog_common::test]
+async fn it_reads_an_optional_member_through_the_concept_that_holds_it() -> Result<()> {
+    let mut notebook = todos().await?;
+    notebook
+        .submit(&format!(
+            r#"({MILK} :todo/due "monday")
+               (concept (?todo :todo/brief {{:title ?title :due (option ?due)}})
+                 (?todo :todo/card {{:title ?title :due (option ?due)}}))
+               (claim (:todo/card-page {{:html any}}) {{:the :app.todo/card-page}})
+               (view/html (?todo :todo/card-page ?view)
+                 (?todo :todo/card {{:title ?title :due (option ?due)}})
+                 (?view = [:article [:h1 ?title] [:p "Due " ?due]]))
+               (site:1 :site/param {{:todo {MILK}}})
+               (site:2 :site/param {{:todo {PLUMBER}}})
+               (claim (:site/card-page {{:html any}}) {{:the :app.site/card-page}})
+               (view/html (?site :site/card-page ?view)
+                 (?site :site/param {{:todo ?todo}})
+                 (?todo :todo/card {{:title ?title :due (option ?due)}})
+                 (?view = [:article [:h1 ?title] [:p "Due " ?due]]))"#
+        ))
+        .await?;
+    assert_eq!(
+        rows(
+            &mut notebook,
+            "(select (?t :todo/card {:title ?title :due (option ?due)}))"
+        )
+        .await?,
+        [
+            format!(r#"({MILK} :todo/card {{:title "Buy milk" :due "monday"}})"#),
+            format!(r#"({PLUMBER} :todo/card {{:title "Call the plumber"}})"#),
+        ]
+    );
+    assert_eq!(
+        rows(&mut notebook, "(select (?t :todo/brief ?b))").await?,
+        [
+            format!(r#"({MILK} :todo/brief {{:title "Buy milk" :due "monday"}})"#),
+            format!(r#"({PLUMBER} :todo/brief {{:title "Call the plumber"}})"#),
+        ]
+    );
+    assert_eq!(
+        rows(&mut notebook, "(select (?t :todo/card-page {:html ?v}))").await?,
+        [
+            format!(
+                r#"({MILK} :todo/card-page {{:html [:article [:h1 "Buy milk"] [:p "Due " "monday"]]}})"#
+            ),
+            format!(r#"({PLUMBER} :todo/card-page {{:html [:article [:h1 "Call the plumber"]]}})"#),
+        ]
+    );
+    assert_eq!(
+        rows(&mut notebook, "(select (?s :site/card-page {:html ?v}))").await?,
+        [
+            r#"(site:1 :site/card-page {:html [:article [:h1 "Buy milk"] [:p "Due " "monday"]]})"#,
+            r#"(site:2 :site/card-page {:html [:article [:h1 "Call the plumber"]]})"#,
         ]
     );
     Ok(())

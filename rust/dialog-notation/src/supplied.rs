@@ -356,6 +356,7 @@ fn word(error: &Error) -> &'static str {
         Error::BoundTwice(..) => "bound-twice",
         Error::Unsubstituted(..) => "unsubstituted",
         Error::Unmarked(..) => "unmarked",
+        Error::Circular(..) => "circular",
     }
 }
 
