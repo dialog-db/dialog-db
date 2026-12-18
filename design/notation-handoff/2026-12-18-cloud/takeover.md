@@ -336,7 +336,7 @@ waits on its own perf decision.
 - Deleting `patches/m1-base-a900bc01` was refused (HTTP 403 through the proxy). The maintainer can delete both patches/m1-base-* branches when M1 is done.
 - #1063: the worker on M1/M2 is still running.
 
-21:30Z (approx.): the #1063 fix is in, merged and pushed. Head b773b041.
+19:10Z: the #1063 fix is in, merged and pushed. Head b773b041.
 - ff9c4cf8 makes the analysis one node per entry of a keyed collection, prunes heads whose constant key differs from the read's, adds the key to the runtime read's identity, and names cycles by relation.
 - Six tests are in `rust/dialog-notation/tests/keyed_entries.rs`.
 - The worker reports: query lib 1378, notation 1319, repository subset 259, clippy clean.
