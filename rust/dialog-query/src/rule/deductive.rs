@@ -4,6 +4,8 @@ pub mod descriptor;
 pub mod head;
 /// Renaming a body's variables.
 pub(crate) mod rename;
+/// A rule evaluated within one layer.
+pub(crate) mod within;
 
 pub use head::Head;
 

@@ -14,6 +14,59 @@ says how to cut a release.
 
 ## Unreleased
 
+### A read of a concept `:in` a layer evaluates the concept within that layer
+
+Milestone 1.2. This decision was taken by agents on 2026-12-19, to
+confirm with the maintainer: option 1 of the concept-layer question,
+made in the engine.
+
+A concept's rule is stored with no layer, so its body read each relation
+across every layer and elected one value before any reader asked: a read
+of the concept `:in` a layer only filtered that one value, which lay in
+the topmost layer its body cited. Now a read naming a layer, by a
+constant or a variable, evaluates the rule's body within that layer:
+each member of the body that names no layer is read in it, and a concept
+read in the body is read in it too, to any depth. A member naming its
+own layer keeps it, as SPARQL's inner `GRAPH` wins over an outer one. A
+bare read and `:in _` elect across every layer as before.
+
+What this changes for you:
+
+- `(?t :todo/one {:title ?x} :in ?layer)`, with `?layer` free, answers a
+  row a layer that holds the concept, with `?layer` bound to each, as the
+  relation read `(?t :todo/title ?x :in ?layer)` does. It answered one
+  row, the value elected across every layer.
+- `:in :memory` answers the primary's value though the session holds one
+  too; it answered nothing. `:in :session` answers the session's, as
+  before.
+- A concept that reads a member in a named layer, `(?t :todo/flag ?f :in
+  :session)`, read `:in :memory` answers the primary's other members
+  beside the session's flag; it answered nothing, since its one
+  deduction lay in the session.
+- Read in a layer, a member negated with `unless` still tests every
+  layer, and a rule that folds is not evaluated within the layer: what
+  they take of the outer layer is not decided yet.
+- An optional read in a layer an earlier premise bound no longer fails
+  with "Cannot assign variable" where the entity holds nothing in that
+  layer: it answers the row with the value absent.
+
+Why: the notation's check already counts a concept read `:in ?layer` as
+many values a subject (R45, R11), and a relation read `:in` a layer
+answers that layer's value; a concept read of the same relation answered
+another thing, one value or none.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no rule's identity changes: the rule
+  evaluated within a layer is made from the stored rule as it is read,
+  never stored, and cached beside the branch's plans. A peer's concept
+  rule stored before this change answers per layer under its identity
+  (pinned by `concept_layer_tests` in `dialog-repository`). No
+  `Branch::upgrade_rules` is needed.
+- An older release reads what this one writes, as nothing new is
+  written; it answers a concept read `:in` a layer as it did, the one
+  value elected across every layer, filtered by the layer.
+
 ### A read `:in ?layer` with the layer free reads one value a layer; `:in _` elects across every layer
 
 Milestone 1.2, C1 (R45 in `design/notation-requirements.md`; the

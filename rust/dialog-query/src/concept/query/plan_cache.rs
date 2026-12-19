@@ -56,6 +56,14 @@ pub const PLAN_CACHE_CAPACITY: usize = 4096;
 
 type Key = (Entity, Vec<u8>, Adornment);
 
+/// A rule's key in the cache of rules rewritten within a layer: its
+/// identity and spelling.
+type RuleKey = (Entity, Vec<u8>);
+
+/// What the cache keeps of a rule rewritten within a layer: the rewritten
+/// rule, or `None` where it reads the same within a layer.
+type Within = Option<DeductiveRule>;
+
 /// A shared, bounded cache of planned rule [`Conjunction`]s keyed by
 /// `(content-addressed rule identity, adornment)`.
 ///
@@ -71,6 +79,13 @@ pub struct PlanCache {
     cache: SieveCache<Key, Conjunction>,
     #[cfg(target_arch = "wasm32")]
     cache: Rc<RefCell<SieveCache<Key, Conjunction>>>,
+    /// Each rule rewritten within a layer
+    /// ([`DeductiveRule::within_layer`]), by its identity: compiled once
+    /// for every read of its concept `:in` a layer.
+    #[cfg(not(target_arch = "wasm32"))]
+    within: SieveCache<RuleKey, Within>,
+    #[cfg(target_arch = "wasm32")]
+    within: Rc<RefCell<SieveCache<RuleKey, Within>>>,
 }
 
 impl fmt::Debug for PlanCache {
@@ -104,11 +119,25 @@ impl PlanCache {
             .expect("non-zero plan-cache capacity");
         #[cfg(target_arch = "wasm32")]
         let cache = SieveCache::new(capacity).expect("non-zero plan-cache capacity");
+        // A rule rewritten within a layer is one a rule, not one a rule
+        // and an adornment, and only the rules of concepts read `:in` a
+        // layer are: a sixteenth of the plans, so a cache made for every
+        // branch and every analysis costs little to make.
+        let rules = (capacity / 16).max(1);
+        #[cfg(not(target_arch = "wasm32"))]
+        let within = SieveCache::with_shards(rules, (rules / 128).clamp(1, 16))
+            .expect("non-zero plan-cache capacity");
+        #[cfg(target_arch = "wasm32")]
+        let within = SieveCache::new(rules).expect("non-zero plan-cache capacity");
         Self {
             #[cfg(not(target_arch = "wasm32"))]
             cache,
             #[cfg(target_arch = "wasm32")]
             cache: Rc::new(RefCell::new(cache)),
+            #[cfg(not(target_arch = "wasm32"))]
+            within,
+            #[cfg(target_arch = "wasm32")]
+            within: Rc::new(RefCell::new(within)),
         }
     }
 
@@ -164,6 +193,30 @@ impl PlanCache {
         let planned = plan();
         self.insert(key, planned.clone());
         planned
+    }
+
+    /// `rule` rewritten within a layer ([`DeductiveRule::within_layer`]),
+    /// rewriting and caching it on a miss: `None` where it reads the same
+    /// within a layer. A rule with no content-addressed identity is
+    /// rewritten each time, as it is planned each time.
+    pub(crate) fn within_layer(&self, rule: &DeductiveRule) -> Within {
+        let Some(identity) = rule.compiled_identity() else {
+            return rule.within_layer().ok().flatten();
+        };
+        let key = (identity, rule.spelling());
+        #[cfg(not(target_arch = "wasm32"))]
+        let hit = self.within.get(&key);
+        #[cfg(target_arch = "wasm32")]
+        let hit = self.within.borrow_mut().get(&key).cloned();
+        if let Some(hit) = hit {
+            return hit;
+        }
+        let within = rule.within_layer().ok().flatten();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.within.insert(key, within.clone());
+        #[cfg(target_arch = "wasm32")]
+        self.within.borrow_mut().insert(key, within.clone());
+        within
     }
 
     fn get(&self, key: &Key) -> Option<Conjunction> {

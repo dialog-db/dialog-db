@@ -28,6 +28,7 @@ use crate::planner::{Disjunction, Plan};
 use crate::recall::evaluations;
 use crate::rule::body;
 use crate::rule::deductive::DeductiveRule;
+use crate::rule::deductive::within::LAYER;
 use crate::schema::{CONCEPT_OVERHEAD, RANGE_SCAN_COST};
 use crate::selection::{Selection, Standing};
 use crate::selective::{Ranking, Selective};
@@ -1373,7 +1374,19 @@ impl ConceptQuery {
             };
             let first = first?;
             let plan = narrow_arc_disjunction(rules.plan(&app.seeds(true), &first), narrowing.as_deref());
-            drop(narrowing);
+            // The layer the field reads, and whether a read asks if a fact
+            // was deduced or its cause: a deduced candidate knows its
+            // layer, and is narrowed or bound by it as a stored one is by
+            // its scan. `None` for a read asking none of them, which
+            // narrows and binds nothing more than it did before layers.
+            let reads = Reads::of(&app);
+            let asks_layer = reads.as_ref().is_some_and(|reads| reads.layer.is_some());
+            // A read naming a layer evaluates the rules within it, by a
+            // plan made when an input first asks for one layer or each
+            // ([`ConceptRules::within_layer`]); the narrowing is kept for
+            // it, and a read naming none keeps nothing more.
+            let narrowing = narrowing.filter(|_| asks_layer);
+            let mut within: Option<Box<(ConceptRules, Arc<Disjunction>)>> = None;
             let widen = app.widens();
             let lens = lens(&app.terms);
             let declared = declared(&app.predicate);
@@ -1388,13 +1401,6 @@ impl ConceptQuery {
                 .attribute_field()
                 .filter(|(_, field)| matches!(field.the(), The::Collection { .. }))
                 .and_then(|_| app.terms.get(key_operand).cloned());
-            // The layer the field reads, and whether a read asks if a fact
-            // was deduced or its cause: a deduced candidate knows its
-            // layer, and is narrowed or bound by it as a stored one is by
-            // its scan. `None` for a read asking none of them, which
-            // narrows and binds nothing more than it did before layers.
-            let reads = Reads::of(&app);
-            let asks_layer = reads.as_ref().is_some_and(|reads| reads.layer.is_some());
             let relation_name = || {
                 app.predicate
                     .attribute_field()
@@ -1449,7 +1455,26 @@ impl ConceptQuery {
                     _ => None,
                 };
 
-                let conjunctions = plan.conjunctions();
+                // What the read asks of this input's candidates: a read
+                // asking for one layer, or binding each, evaluates the
+                // rules within that layer.
+                let asked = reads.as_deref().map(|reads| reads.asked(&input));
+                let in_layer = asked
+                    .as_ref()
+                    .is_some_and(|asked| asked.layer.is_some() || asked.by_layer);
+                let conjunctions = if in_layer {
+                    let (_, layered) = &**within.get_or_insert_with(|| {
+                        let layered = rules.within_layer();
+                        let plan = narrow_arc_disjunction(
+                            layered.plan(&app.seeds(true), &input),
+                            narrowing.as_deref(),
+                        );
+                        Box::new((layered, plan))
+                    });
+                    layered.conjunctions()
+                } else {
+                    plan.conjunctions()
+                };
                 let mut candidates: Vec<Candidate> = Vec::new();
                 for (index, conjunction) in conjunctions.into_iter().enumerate() {
                     // The installed head this conjunction evaluates, if it
@@ -1553,7 +1578,21 @@ impl ConceptQuery {
                                     }
                                     Some(_) => {
                                         let spelled = spelled_layer(write_layer, &row);
-                                        let layer = candidate_layer(spelled, row.cited_layers(), asks_layer, &relation_name)?;
+                                        // Evaluated within a layer, the row
+                                        // lies in the layer its members
+                                        // were read in, whatever layer a
+                                        // member naming its own cites.
+                                        let within = match &spelled {
+                                            None if in_layer => match row.value_of(LAYER) {
+                                                Some(Value::Entity(layer)) => Some(LayerId::of(layer)),
+                                                _ => None,
+                                            },
+                                            _ => None,
+                                        };
+                                        let layer = match within {
+                                            Some(layer) => primary_as_none(Some(layer)),
+                                            None => candidate_layer(spelled, row.cited_layers(), asks_layer, &relation_name)?,
+                                        };
                                         lie_in(&mut standing, layer);
                                         (standing, layer, true)
                                     }
@@ -1612,9 +1651,8 @@ impl ConceptQuery {
                 // A read narrowed to a layer, or to written or deduced
                 // facts, keeps the candidates it asks for before any is
                 // elected, as a scan of that layer reads that layer alone.
-                let asked = match reads.as_deref() {
-                    Some(reads) => {
-                        let asked = reads.asked(&input);
+                let asked = match asked {
+                    Some(asked) => {
                         candidates.retain(|candidate| asked.admits(candidate));
                         asked
                     }

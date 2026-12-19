@@ -1,0 +1,361 @@
+//! A read of a concept `:in` a layer evaluates the concept within that
+//! layer (taken by agents 2026-12-19, to confirm): `:in ?layer`, the
+//! layer free, answers a row a layer with `?layer` bound to each, as a
+//! read of a relation does (R45); `:in :memory` answers what the primary
+//! holds though the session holds a value too. A member of the concept's
+//! body naming its own layer keeps it, and a concept read in the body is
+//! read in the layer too. A bare read and `:in _` elect across every
+//! layer as before.
+
+#![allow(deprecated)]
+
+use anyhow::Result;
+use dialog_notation::live::Live;
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+/// The claims and concepts every test reads: a title, an unstarred claim,
+/// and a flag, and concepts of the title, unstarred and starred.
+const DECLARED: &str = r#"(claim (:todo/title text) :app.todo/title)
+(claim (:todo/flag text) :app.todo/flag)
+(concept (?t :todo/one {:title ?x}) (?t :todo/title ?x))
+(concept (?t :todo/many* {:title ?x}) (?t :todo/title ?x))"#;
+
+/// A notebook holding a title in the primary, `"memory"`, and one in the
+/// session, `"session"`.
+async fn titled() -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(&format!(
+            r#"{DECLARED}
+               (assert (todo:1 :todo/title "memory"))
+               (assert (todo:1 :todo/title "session" :in :session))"#
+        ))
+        .await?;
+    Ok(notebook)
+}
+
+/// What `text`, beside [`DECLARED`], answers on `notebook`, sorted.
+async fn answered_on(notebook: &mut Notebook, text: &str) -> Result<Vec<String>> {
+    let mut rows = notebook.submit(&format!("{DECLARED} {text}")).await?.0;
+    rows.sort();
+    Ok(rows)
+}
+
+/// What `text` answers on a notebook made by [`titled`].
+async fn answered(text: &str) -> Result<Vec<String>> {
+    answered_on(&mut titled().await?, text).await
+}
+
+/// `:in ?layer`, the layer free, answers a row a layer, unstarred and
+/// starred: before, the concept elected one title across every layer
+/// before any reader asked, and answered the session's alone.
+#[dialog_common::test]
+async fn it_reads_a_concept_a_row_a_layer_where_the_layer_is_free() -> Result<()> {
+    assert_eq!(
+        answered("(select (?t :todo/one {:title ?x} :in ?layer))").await?,
+        [
+            r#"(todo:1 :todo/one {:title "memory"})"#,
+            r#"(todo:1 :todo/one {:title "session"})"#
+        ]
+    );
+    assert_eq!(
+        answered("(select (?t :todo/many* {:title ?x} :in ?layer))").await?,
+        [
+            r#"(todo:1 :todo/many* {:title "memory"})"#,
+            r#"(todo:1 :todo/many* {:title "session"})"#
+        ]
+    );
+    Ok(())
+}
+
+/// `?layer` is bound to each row's layer, and selectable: a starred
+/// concept of the read with the layer in its head answers each title
+/// beside the layer it was read in.
+#[dialog_common::test]
+async fn it_binds_the_layer_each_row_was_read_in() -> Result<()> {
+    assert_eq!(
+        answered(
+            "(concept (?t :todo/placed* {:title ?x :layer ?layer}) (?t :todo/one {:title ?x} :in ?layer))
+             (select (?t :todo/placed* {:title ?x :layer ?l}))"
+        )
+        .await?,
+        [
+            r#"(todo:1 :todo/placed* {:layer :memory :title "memory"})"#,
+            r#"(todo:1 :todo/placed* {:layer :session :title "session"})"#
+        ]
+    );
+    Ok(())
+}
+
+/// A constant layer answers what that layer holds: `:in :memory` the
+/// primary's title though the session holds one too, which answered
+/// nothing before, and `:in :session` the session's.
+#[dialog_common::test]
+async fn it_reads_a_concept_in_the_layer_it_names() -> Result<()> {
+    for concept in [":todo/one", ":todo/many*"] {
+        assert_eq!(
+            answered(&format!(
+                "(select (?t {concept} {{:title ?x}} :in :memory))"
+            ))
+            .await?,
+            [format!(r#"(todo:1 {concept} {{:title "memory"}})"#)]
+        );
+        assert_eq!(
+            answered(&format!(
+                "(select (?t {concept} {{:title ?x}} :in :session))"
+            ))
+            .await?,
+            [format!(r#"(todo:1 {concept} {{:title "session"}})"#)]
+        );
+    }
+    Ok(())
+}
+
+/// A bare read and `:in _` elect one title across every layer, the
+/// newest write, as before.
+#[dialog_common::test]
+async fn it_elects_across_every_layer_where_no_layer_is_named() -> Result<()> {
+    for text in [
+        "(select (?t :todo/one {:title ?x}))",
+        "(select (?t :todo/one {:title ?x} :in _))",
+    ] {
+        assert_eq!(
+            answered(text).await?,
+            [r#"(todo:1 :todo/one {:title "session"})"#],
+            "{text}"
+        );
+    }
+    Ok(())
+}
+
+/// A member naming its own layer keeps it: a concept of the title and a
+/// flag read `:in :session` answers, read `:in :memory`, the primary's
+/// title beside the session's flag, and read in a free layer, a row a
+/// layer, each with the session's flag.
+#[dialog_common::test]
+async fn it_keeps_the_layer_a_member_names() -> Result<()> {
+    let mut notebook = titled().await?;
+    notebook
+        .submit(&format!(
+            r#"{DECLARED} (assert (todo:1 :todo/flag "on" :in :session))"#
+        ))
+        .await?;
+    let flagged = "(concept (?t :todo/flagged* {:title ?x :flag ?f})
+                     (?t :todo/title ?x) (?t :todo/flag ?f :in :session))";
+    assert_eq!(
+        answered_on(
+            &mut notebook,
+            &format!("{flagged} (select (?t :todo/flagged* {{:title ?x :flag ?f}} :in :memory))")
+        )
+        .await?,
+        [r#"(todo:1 :todo/flagged* {:flag "on" :title "memory"})"#]
+    );
+    assert_eq!(
+        answered_on(
+            &mut notebook,
+            &format!("{flagged} (select (?t :todo/flagged* {{:title ?x :flag ?f}} :in ?layer))")
+        )
+        .await?,
+        [
+            r#"(todo:1 :todo/flagged* {:flag "on" :title "memory"})"#,
+            r#"(todo:1 :todo/flagged* {:flag "on" :title "session"})"#
+        ]
+    );
+    // A flag in no layer the concept names answers nothing, in any layer.
+    let primary = "(concept (?t :todo/primary-flagged* {:title ?x :flag ?f})
+                     (?t :todo/title ?x) (?t :todo/flag ?f :in :memory))";
+    assert_eq!(
+        answered_on(
+            &mut notebook,
+            &format!(
+                "{primary} (select (?t :todo/primary-flagged* {{:title ?x :flag ?f}} :in ?layer))"
+            )
+        )
+        .await?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+/// An optional member read in the layer the outer `:in` fills: where the
+/// entity holds nothing of it in that layer, the read answers as the
+/// concept does there, and does not fail. `:in ?layer` answers what the
+/// two layers answer read each by name.
+#[dialog_common::test]
+async fn it_reads_an_optional_member_in_the_layer() -> Result<()> {
+    let mut notebook = titled().await?;
+    notebook
+        .submit(&format!(
+            r#"{DECLARED} (assert (todo:1 :todo/flag "on" :in :session))"#
+        ))
+        .await?;
+    let optional = "(concept (?t :todo/maybe-flagged* {:title ?x :flag ?f})
+                      (?t :todo/title ?x) (?t :todo/flag (option ?f)))";
+    let mut each = Vec::new();
+    for layer in [":memory", ":session"] {
+        each.extend(
+            answered_on(
+                &mut notebook,
+                &format!(
+                    "{optional} (select (?t :todo/maybe-flagged* {{:title ?x :flag ?f}} :in {layer}))"
+                ),
+            )
+            .await?,
+        );
+    }
+    each.sort();
+    assert!(
+        each.contains(
+            &r#"(todo:1 :todo/maybe-flagged* {:flag "on" :title "session"})"#.to_string()
+        ),
+        "{each:?}"
+    );
+    assert_eq!(
+        answered_on(
+            &mut notebook,
+            &format!(
+                "{optional} (select (?t :todo/maybe-flagged* {{:title ?x :flag ?f}} :in ?layer))"
+            )
+        )
+        .await?,
+        each
+    );
+    Ok(())
+}
+
+/// A concept read in the body of a concept is read in the outer layer
+/// too, to any depth: a concept of `:todo/one`, and a concept of that,
+/// read `:in ?layer` answer a row a layer, and `:in :memory` the
+/// primary's.
+#[dialog_common::test]
+async fn it_reads_a_nested_concept_in_the_outer_layer() -> Result<()> {
+    let nested = "(concept (?t :todo/outer {:title ?x}) (?t :todo/one {:title ?x}))
+                  (concept (?t :todo/outermost {:title ?x}) (?t :todo/outer {:title ?x}))";
+    for concept in [":todo/outer", ":todo/outermost"] {
+        assert_eq!(
+            answered(&format!(
+                "{nested} (select (?t {concept} {{:title ?x}} :in ?layer))"
+            ))
+            .await?,
+            [
+                format!(r#"(todo:1 {concept} {{:title "memory"}})"#),
+                format!(r#"(todo:1 {concept} {{:title "session"}})"#)
+            ]
+        );
+        assert_eq!(
+            answered(&format!(
+                "{nested} (select (?t {concept} {{:title ?x}} :in :memory))"
+            ))
+            .await?,
+            [format!(r#"(todo:1 {concept} {{:title "memory"}})"#)]
+        );
+        assert_eq!(
+            answered(&format!("{nested} (select (?t {concept} {{:title ?x}}))")).await?,
+            [format!(r#"(todo:1 {concept} {{:title "session"}})"#)]
+        );
+    }
+    Ok(())
+}
+
+/// A read of the concept `:in ?layer` and a read of its relation `:in
+/// ?layer` answer the same rows: joined on the layer, each concept row
+/// meets the relation's row of its layer alone.
+#[dialog_common::test]
+async fn it_answers_as_the_relation_read_in_each_layer() -> Result<()> {
+    let joined = "(concept (?t :todo/same* {:title ?x :relation ?y :layer ?layer})
+                    (?t :todo/one {:title ?x} :in ?layer) (?t :todo/title ?y :in ?layer))
+                  (select (?t :todo/same* {:title ?x :relation ?y :layer ?l}))";
+    assert_eq!(
+        answered(joined).await?,
+        [
+            r#"(todo:1 :todo/same* {:layer :memory :relation "memory" :title "memory"})"#,
+            r#"(todo:1 :todo/same* {:layer :session :relation "session" :title "session"})"#
+        ]
+    );
+    let titles: Vec<String> = answered("(select (?t :todo/title ?x :in ?layer))")
+        .await?
+        .iter()
+        .map(|row| {
+            row.replace(":todo/title ", ":todo/one {:title ")
+                .replace("\")", "\"})")
+        })
+        .collect();
+    assert_eq!(
+        answered("(select (?t :todo/one {:title ?x} :in ?layer))").await?,
+        titles
+    );
+    Ok(())
+}
+
+/// A select of a concept `:in ?layer` kept standing follows a change of
+/// one layer's value: the session's title rewritten moves its row alone,
+/// and the answers are what a select asked once answers.
+#[dialog_common::test]
+async fn it_keeps_a_concept_read_in_each_layer_standing() -> Result<()> {
+    let mut notebook = titled().await?;
+    let select = "(select (?t :todo/one {:title ?x} :in ?layer))";
+    let live = Live::new(notebook.branch.clone());
+    let mut standing = live.standing(notebook.select(&format!("{DECLARED} {select}"))?)?;
+    let env = notebook.operator.clone();
+    let first = standing.poll(&env).await?.unwrap_or_default();
+    assert_eq!(
+        sorted(first),
+        [
+            r#"(todo:1 :todo/one {:title "memory"})"#,
+            r#"(todo:1 :todo/one {:title "session"})"#
+        ]
+    );
+    notebook
+        .submit(&format!(
+            r#"{DECLARED} (assert (todo:1 :todo/title "rewritten" :in :session))"#
+        ))
+        .await?;
+    let moved = standing
+        .poll(&env)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("the session's write moved the select"))?;
+    assert_eq!(
+        sorted(moved),
+        [
+            r#"(todo:1 :todo/one {:title "memory"})"#,
+            r#"(todo:1 :todo/one {:title "rewritten"})"#
+        ]
+    );
+    assert_eq!(
+        answered_on(&mut notebook, select).await?,
+        [
+            r#"(todo:1 :todo/one {:title "memory"})"#,
+            r#"(todo:1 :todo/one {:title "rewritten"})"#
+        ]
+    );
+    notebook
+        .submit(&format!(
+            r#"{DECLARED} (assert (todo:1 :todo/title "primary" :in :memory))"#
+        ))
+        .await?;
+    let moved = standing
+        .poll(&env)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("the primary's write moved the select"))?;
+    assert_eq!(
+        sorted(moved),
+        [
+            r#"(todo:1 :todo/one {:title "primary"})"#,
+            r#"(todo:1 :todo/one {:title "rewritten"})"#
+        ]
+    );
+    Ok(())
+}
+
+/// The answers a standing select gave, said and sorted.
+fn sorted(answers: Vec<dialog_notation::Syntax>) -> Vec<String> {
+    let mut said: Vec<String> = answers.iter().map(ToString::to_string).collect();
+    said.sort();
+    said
+}

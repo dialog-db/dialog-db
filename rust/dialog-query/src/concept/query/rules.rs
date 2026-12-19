@@ -297,6 +297,35 @@ impl ConceptRules {
             .filter(|rule| !rule.reduce().is_empty())
     }
 
+    /// This bundle as a read of its concept `:in` a layer evaluates it
+    /// (taken by agents 2026-12-19, to confirm): each installed rule
+    /// rewritten within the layer ([`DeductiveRule::within_layer`]), in
+    /// the order the plan holds them, and a rule that reads the same
+    /// within a layer kept as it is. The stored scan is the implicit
+    /// rule's, which reads its layer as every scan does.
+    pub(crate) fn within_layer(&self) -> Self {
+        let installed = self
+            .installed
+            .iter()
+            .map(|rule| {
+                self.plan_cache
+                    .within_layer(rule)
+                    .unwrap_or_else(|| rule.clone())
+            })
+            .collect();
+        Self {
+            implicit: self.implicit.clone(),
+            selecting: self.selecting,
+            installed,
+            installs: self.installs.clone(),
+            plans: Arc::new(RwLock::new(HashMap::new())),
+            plan_cache: self.plan_cache.clone(),
+            recursion: self.recursion.clone(),
+            continuation: self.continuation.clone(),
+            exact: None,
+        }
+    }
+
     /// Install every rule from `other` into this `ConceptRules`.
     ///
     /// Used when combining two rule sources (e.g. a primary registry and an

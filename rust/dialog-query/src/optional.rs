@@ -241,8 +241,12 @@ impl OptionalAttributeQuery {
                     fallback.bind_absent(&is_term)?;
                     let cause_term: Term<Any> = Term::<Any>::from(selector.query.cause());
                     fallback.bind_absent(&cause_term)?;
+                    // A layer an earlier premise bound is the layer read,
+                    // which found nothing there: it stays as it was bound.
                     let layer_term: Term<Any> = Term::<Any>::from(selector.query.layer());
-                    fallback.bind_absent(&layer_term)?;
+                    if !fallback.contains(&layer_term) {
+                        fallback.bind_absent(&layer_term)?;
+                    }
                     let deduced_term: Term<Any> = Term::<Any>::from(selector.query.deduced());
                     fallback.bind_absent(&deduced_term)?;
                     yield fallback;
