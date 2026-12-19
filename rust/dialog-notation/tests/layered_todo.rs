@@ -2834,12 +2834,9 @@ async fn it_runs_the_interaction_table_and_reopens_on_a_filesystem_stack() -> Re
 /// for what the demo says to see. Step 7, running this file, is CI's.
 ///
 /// Step 5's other half, that the title's input keeps its focus and caret
-/// while the page applies the rename's `Set`, is the applier's and is
-/// tested in a browser by `dialog-html`'s `tests/browser.rs`:
-/// `it_keeps_what_was_typed_after_an_event_its_answer_would_overwrite`
-/// and `it_leaves_a_focused_inputs_value_to_whoever_is_typing` (a `Set`
-/// of a focused input changes the same element in place), and
-/// `it_moves_an_input_keeping_what_was_typed_its_selection_and_focus`.
+/// while the page applies the rename's `Set`, is the applier's, and is
+/// tested in a browser by `dialog-html`'s `tests/browser.rs`,
+/// `it_keeps_an_inputs_focus_and_selection_through_the_answer_to_its_change`.
 ///
 /// Native only: the filesystem provider is the native one, and step 4
 /// stops and starts it again. In the browser the volatile provider runs
@@ -2926,13 +2923,16 @@ async fn it_runs_the_milestone_1_demo() -> Result<()> {
         ]),
         "row b: T once, its title from draft; U appears"
     );
+    let done_in = |layer: &str| {
+        format!("(select ({layer} claim/one {{:the :app.todo/done :of {t} :is ?done}}))")
+    };
     assert_eq!(
-        at.rows(&format!(
-            "(select (:memory claim/one {{:the :app.todo/done :of {t} :is ?done}}))"
-        ))
-        .await?,
-        [format!("(app.todo {t} done: false)")],
-        "row b: T's status is Base's"
+        (
+            at.rows(&done_in(":memory")).await?,
+            at.rows(&done_in("memory:draft")).await?
+        ),
+        (vec![format!("(app.todo {t} done: false)")], Vec::new()),
+        "row b: T's status is Base's; draft holds none"
     );
     assert_eq!(
         at.title_in(":memory", &t).await?,
@@ -2956,6 +2956,20 @@ async fn it_runs_the_milestone_1_demo() -> Result<()> {
         at.todos()?,
         tea,
         "row c: title and source are Tea from review; U still from draft"
+    );
+    // Read with its layer left open, a title is one value a layer: T has
+    // one in each of the three layers, U one in draft.
+    let mut held = at
+        .rows("(select (?todo :todo/title ?title :in ?layer))")
+        .await?;
+    held.retain(|row| row.contains(&t));
+    println!("row c: {held:?}");
+    ensure!(
+        held.len() == 3
+            && ["Milk", "Oat milk", "Tea"]
+                .iter()
+                .all(|title| held.iter().any(|row| row.contains(&format!("\"{title}\"")))),
+        "row c: T's title read in each layer, one row a layer: {held:?}"
     );
 
     // Row d. Hide review, hide draft, show review with draft hidden, then
@@ -3034,10 +3048,23 @@ async fn it_runs_the_milestone_1_demo() -> Result<()> {
     // Tick T with draft selected: draft holds it done and no other layer
     // changes; draft is above Base, so T shows done.
     at.on_layer("memory:draft", "edit").await?;
+    let durable = at.durable();
     at.on_todo(&t, "done", &Typed::default()).await?;
-    let done_in = |layer: &str| {
-        format!("(select ({layer} claim/one {{:the :app.todo/done :of {t} :is ?done}}))")
-    };
+    let moved: Vec<String> = at
+        .durable()
+        .into_iter()
+        .zip(durable)
+        .filter(|(now, was)| now != was)
+        .map(|(now, _)| now.0)
+        .collect();
+    // The primary is Base, `memory:`, and holds each durable layer's
+    // pointer, so a write to draft moves it with draft's new head; what
+    // Base holds of T is read below. Review does not move.
+    assert_eq!(
+        moved,
+        ["primary", "memory:", "memory:draft"],
+        "step 3: the tick writes draft and its pointer, and no other layer"
+    );
     assert_eq!(
         (
             at.rows(&done_in(":memory")).await?,
@@ -3083,6 +3110,17 @@ async fn it_runs_the_milestone_1_demo() -> Result<()> {
         shown(&at, &t)?.title,
         "Tea",
         "step 3: T stays shown while Base lists it"
+    );
+    at.on_layer("memory", "visible").await?;
+    ensure!(
+        shown(&at, &t).is_err(),
+        "step 3: with Base hidden, no shown layer lists T, and T is not shown"
+    );
+    at.on_layer("memory", "visible").await?;
+    assert_eq!(
+        shown(&at, &t)?.title,
+        "Tea",
+        "step 3: Base shown again lists T again"
     );
     at.on_todo(&u, "remove", &Typed::default()).await?;
     assert_eq!(
