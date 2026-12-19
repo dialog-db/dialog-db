@@ -122,3 +122,11 @@ The maintainer approved this for pull requests into `feat/layered-todo-m1` and `
 - **A. Merging.** Merge on a READY independent review plus the fast checks (Lint Rust, Lints, and the native debug tests). The full matrix and the Perf gate run on #1025 before it is marked ready.
 - **B. Perf rows.** Record the rows the maintainer approved in the same push as the fix: from a local callgrind sweep, or from an already finished CI run. Do not add a CI round only to record.
 - **C. CI.** `test.yml` also runs on pushes to the two integration branches, to the end like `main`, so the Perf gate finds the base's sweep. It lands with #1063. The `patches/m1-base-*` workaround is not needed after that.
+
+**#1063 merged (2026-12-19 ~03:10Z)** into `feat/layered-todo-m1` as **d9745cad**, the squash of 153dd13a1. Every M1 pull request is now in: #1054, #1061, #1062, #1076 and #1063.
+- **The merge:** the re-review read READY at 222e47143. Lint and the native and web debug tests were green there. 153dd13a1 adds no Rust behaviour.
+- **Left for the close:** the Perf gate at 153dd13a1 failed only on read-keyed-range, +1.008% against `perf/baseline`, which the maintainer approved up to +1.2%. Re-record that row from CI's sweep, in the close, before #1025 is marked ready.
+- **Next:**
+  - the close (criterion 16's combined review, #1025's body and full green, the demo);
+  - file the keyed-read limits as M1.1 issues (SF3, SF4, caveat (a), probe P7);
+  - M1.5's criterion 6 measurement.
