@@ -646,14 +646,10 @@ impl ConceptQuery {
     /// and the key it reads a keyed collection's entry at, where its terms
     /// hold one.
     fn identity(&self) -> Identity {
-        let key = self
-            .predicate
-            .attribute_field()
-            .filter(|(_, field)| matches!(field.the(), The::Collection { .. }))
-            .and_then(|_| match self.terms.get(entry_key()) {
-                Some(Term::Constant(key)) => Some(key),
-                _ => None,
-            });
+        let key = match self.terms.get(entry_key()) {
+            Some(Term::Constant(key)) => Some(key),
+            _ => None,
+        };
         Identity::of(self.predicate.identity_cell(), key)
     }
 
