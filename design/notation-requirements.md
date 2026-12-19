@@ -389,8 +389,13 @@ that pin behavior".
 With R41's `/`: until decimals land, `/` gives a float. Whether `/` of
 decimals requires the rounding to be said, and where decimals sit in
 R41's number types, is open decision 25. What the agent designed and he
-did not state is under "Taken by agents, to confirm"; a read that
-rounds instead of filtering is open decision 24.
+did not state is under "Taken by agents, to confirm".
+A read through a decimal type rounds down: a read of 4.369 through
+`decimal:2` gives 4.36, and only infinity is filtered. Source:
+2026-12-19, his answer typed in the coordinator's session, "round down",
+to the choice between rounding down and filtering the value out. That
+answer supersedes "Reads could just filter out" (2026-12-15) and closes
+open decision 24. PR #1050 already implements it.
 State: PR #1050 (`feat/decimal-arithmetic` into `main`, design under
 `design/decimal-arithmetic*` on that branch) is open, not merged. It is
 the dialog-query API (`decimal:` types); the notation has no decimal
@@ -1659,10 +1664,9 @@ item; a closed item names the R entry that closed it.
     positional list hold a member at several positions on purpose, so
     deduplication would be opted into, per read or per claim; and the
     losing entries stay stored.
-24. A read through a decimal type: his "Reads could just filter out"
-    (2026-12-15, R69) against the agent's table that PR #1050 implements,
-    where a read of 4.369 through `decimal:2` gives 4.36 (floor on read)
-    and only infinity is filtered. He did not answer this point.
+24. Closed 2026-12-19 (R69): a read through a decimal type rounds down,
+    "round down", as PR #1050 implements; it supersedes "Reads could just
+    filter out" (2026-12-15).
 25. Decimals in the notation: how they are spelled, and where they sit in
     R41's number types and lossless widening. Is integer to decimal
     lossless? Is float to decimal refused? Does `/` of decimals require
