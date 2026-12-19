@@ -114,3 +114,11 @@ The four native and web test jobs were still running. Re-record only from CI's `
 **Approved by the maintainer (2026-12-19):** window-joined (instructions +1.3% over the base sweep at d260e60b) and commit-derived (alloc bytes +1.0%), both as keyed read's cost. At d260e60b the rows to re-record from CI's `perf-current` at the final head are read-keyed-range, window-joined and commit-derived. number-point no longer fails, so it is not re-recorded.
 
 **Re-review at d260e60b2 (2026-12-19 ~01:40Z): NOT READY.** The M-A fix holds, and all tests pass on CI. One regression blocks the merge: MF1, a negation cycle through a relation and its own entry (probe C) is no longer caught. Should-fix: SF1 (the race test's hold points cut on native), SF2, SF5 (CHANGELOG) and N2. SF3 and SF4 go to M1.1. The review is posted on #1063, the probes are `probes/keyed_review_d260_*.rs`, and the brief for the fixing agent is `prompt-mf1.md`.
+
+## Faster process for the M1 integration branches (maintainer, 2026-12-19)
+
+The maintainer approved this for pull requests into `feat/layered-todo-m1` and `feat/notation-integration` **only**. Nothing changes for `main`.
+
+- **A. Merging.** Merge on a READY independent review plus the fast checks (Lint Rust, Lints, and the native debug tests). The full matrix and the Perf gate run on #1025 before it is marked ready.
+- **B. Perf rows.** Record the rows the maintainer approved in the same push as the fix: from a local callgrind sweep, or from an already finished CI run. Do not add a CI round only to record.
+- **C. CI.** `test.yml` also runs on pushes to the two integration branches, to the end like `main`, so the Perf gate finds the base's sweep. It lands with #1063. The `patches/m1-base-*` workaround is not needed after that.
