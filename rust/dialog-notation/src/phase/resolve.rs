@@ -2022,8 +2022,19 @@ pub(crate) fn tied_across_number_types(
     };
     let plain: std::collections::BTreeSet<String> =
         premises.iter().filter_map(&hole_value).collect();
-    let members_of: std::collections::BTreeSet<String> =
-        holes.difference(&plain).cloned().collect();
+    // Decided read by read: a variable some read takes as a member or a
+    // concept's field is such a hole, though another reads it plainly.
+    let members_of: std::collections::BTreeSet<String> = premises
+        .iter()
+        .filter(|premise| premise.applies() != Some("unless"))
+        .flat_map(|premise| {
+            let read = [Member::at(premise.clone(), Vec::new())];
+            let as_plain: Option<String> = hole_value(premise);
+            any_reads(&read, relations)
+                .into_iter()
+                .filter(move |name| as_plain.as_deref() != Some(name.as_str()))
+        })
+        .collect();
     let mut unlensed: std::collections::BTreeSet<String> = Default::default();
     for premise in premises {
         if premise.applies() != Some("unless") {

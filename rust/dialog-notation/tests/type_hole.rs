@@ -606,6 +606,11 @@ async fn it_refuses_a_number_tied_to_a_hole_it_cannot_read_through() -> Result<(
     for document in [
         format!("{concept} (select (?p :c/u {{:x ?v}}) (?p :a/f32 ?v) (?v = 0.1))"),
         format!("{concept} (select (?p :a/f32 ?v) (?p :c/u {{:x ?v}}) (?v = 0.1))"),
+        format!("{concept} (select (?p :c/u {{:x ?v}}) (?p :a/f32 ?v) (?p :a/any ?v) (?v = 0.1))"),
+        format!(
+            "{concept} (select (?p :c/u {{:x ?v}}) (?p :a/f32 ?w) (?p :a/any ?v) (?v = ?w) \
+             (?w = 0.1))"
+        ),
         "(select (?p :a/any ?v) (?p :a/f32 ?v) (?v = 0.1) (unless (?p :a/any ?v)))".to_string(),
         "(select (?p :a/f32 ?v) (?p :a/any ?v) (?v = 0.1) (unless (?p :a/any ?v)))".to_string(),
         "(deduce (?p :dst/any ?v) (?p :a/any ?v) (?p :a/f32 ?v) (?v = 0.1) \
