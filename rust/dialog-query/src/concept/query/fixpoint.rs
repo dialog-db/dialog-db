@@ -50,6 +50,7 @@
 //! afterwards.
 
 use super::ConceptQuery;
+use super::nesting::Descent;
 use crate::attribute::{Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Fact;
@@ -513,6 +514,26 @@ fn in_component(
     analysis: &ProgramAnalysis,
     root: &Entity,
 ) -> Result<Option<ConceptQuery>, EvaluationError> {
+    // An attribute read of a keyed collection's entries reads the
+    // collection top-down: inside its own cycle it would read it anew at
+    // every step. The analysis sets a rule of such a cycle aside
+    // (`Polarity::Opaque`); one left is refused here, as an absence test
+    // is, rather than recursing without end.
+    let read = match premise {
+        Premise::Assert(Proposition::Attribute(read))
+        | Premise::Unless(Negation(Proposition::Attribute(read))) => Some(&**read),
+        Premise::Assert(Proposition::OptionalAttribute(read)) => Some(read.query()),
+        _ => None,
+    };
+    if let Some((collection, _, _)) = read.and_then(|read| read.unrewritten_collection_read()) {
+        let target = ProgramAnalysis::node(&collection.predicate);
+        if analysis.in_same_cycle(root, &target) {
+            return Err(EvaluationError::AbsenceThroughRecursion {
+                concept: root.to_string(),
+                target: target.to_string(),
+            });
+        }
+    }
     let (query, absence, plain) = match premise {
         Premise::Assert(Proposition::Concept(query)) => (query.clone(), query.widens(), true),
         Premise::Unless(Negation(Proposition::Concept(query))) => (query.clone(), true, true),
@@ -742,6 +763,7 @@ async fn collect_rule_rows<'a, Env>(
     matched: Match,
     scope: &Environment,
     env: &'a Env,
+    descent: &Descent<'a>,
 ) -> Result<Vec<Answer>, EvaluationError>
 where
     Env: crate::Scope<'a>,
@@ -756,6 +778,7 @@ where
         scope.clone(),
         &mut Vec::new(),
         env,
+        descent,
     )
     .await?;
     Ok(results
@@ -787,6 +810,7 @@ async fn join_rest<'a, Env>(
     mut scope: Environment,
     stages: &mut Vec<Stage>,
     env: &'a Env,
+    descent: &Descent<'a>,
 ) -> Result<Vec<Match>, EvaluationError>
 where
     Env: crate::Scope<'a>,
@@ -796,7 +820,7 @@ where
     if !stages.is_empty() {
         for stage in stages.iter() {
             partials = match stage {
-                Stage::Plan(plan) => evaluate_stage(plan, partials, env).await?,
+                Stage::Plan(plan) => evaluate_stage(plan, partials, env, descent).await?,
                 Stage::Sibling(index) => {
                     join_sibling(partials, &split.occurrences[*index], &totals[*index])
                 }
@@ -822,7 +846,7 @@ where
                 .map_err(|error| EvaluationError::Planning {
                     message: error.to_string(),
                 })?;
-            partials = evaluate_stage(&plan, partials, env).await?;
+            partials = evaluate_stage(&plan, partials, env, descent).await?;
             scope.extend(&plan.binds);
             stages.push(Stage::Plan(plan));
         } else if !siblings.is_empty() {
@@ -862,6 +886,7 @@ async fn evaluate_stage<'a, Env>(
     plan: &Conjunction,
     partials: Vec<Match>,
     env: &'a Env,
+    descent: &Descent<'a>,
 ) -> Result<Vec<Match>, EvaluationError>
 where
     Env: crate::Scope<'a>,
@@ -870,7 +895,7 @@ where
     for partial in partials {
         let rows: Vec<Match> = plan
             .clone()
-            .evaluate(partial.seed(), env)
+            .evaluate_within(partial.seed(), env, descent.clone())
             .try_collect()
             .await?;
         next.extend(rows);
@@ -913,25 +938,6 @@ fn answer_complete(member: &Member, split: &SplitRule, matched: &Match) -> Optio
     })
 }
 
-/// [`collect_rule_rows`], staging every row into the table.
-async fn stage_rule_rows<'a, Env>(
-    member: &Member,
-    split: &SplitRule,
-    rest: Vec<Premise>,
-    matched: Match,
-    scope: &Environment,
-    table: &mut InMemoryAnswerTable,
-    env: &'a Env,
-) -> Result<(), EvaluationError>
-where
-    Env: crate::Scope<'a>,
-{
-    for answer in collect_rule_rows(member, split, rest, matched, scope, env).await? {
-        table.insert(&ProgramAnalysis::node(&member.descriptor), answer);
-    }
-    Ok(())
-}
-
 /// Run semi-naive delta rounds to convergence: per rule and per
 /// recursive occurrence, that occurrence reads the previous round's
 /// delta while its siblings read the running total.
@@ -940,6 +946,7 @@ async fn delta_rounds<'a, Env>(
     members: &HashMap<Entity, Member>,
     table: &mut InMemoryAnswerTable,
     env: &'a Env,
+    descent: &Descent<'a>,
 ) -> Result<(), EvaluationError>
 where
     Env: crate::Scope<'a>,
@@ -979,7 +986,8 @@ where
                         continue;
                     }
                     derived.extend(
-                        fire_occurrence(member, split, delta_index, &delta, &totals, env).await?,
+                        fire_occurrence(member, split, delta_index, &delta, &totals, env, descent)
+                            .await?,
                     );
                 }
                 let node = ProgramAnalysis::node(&member.descriptor);
@@ -1002,6 +1010,7 @@ async fn fire_occurrence<'a, Env>(
     delta: &[&Answer],
     totals: &[Vec<&Answer>],
     env: &'a Env,
+    descent: &Descent<'a>,
 ) -> Result<Vec<Answer>, EvaluationError>
 where
     Env: crate::Scope<'a>,
@@ -1036,6 +1045,7 @@ where
             scope,
             &mut stages,
             env,
+            descent,
         )
         .await?;
         derived.extend(
@@ -1059,6 +1069,22 @@ pub async fn evaluate_table<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
+    evaluate_table_within(root, analysis, env, table, &Descent::default()).await
+}
+
+/// [`evaluate_table`], the reads of the rules' bodies polled on
+/// `descent`: that of the read the component is evaluated for (see
+/// [`nesting`](super::nesting)).
+pub(crate) async fn evaluate_table_within<'a, Env>(
+    root: &ConceptDescriptor,
+    analysis: &ProgramAnalysis,
+    env: &'a Env,
+    table: &mut InMemoryAnswerTable,
+    descent: &Descent<'a>,
+) -> Result<Vec<Answer>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
     let root_entity = ProgramAnalysis::node(root);
     let members = discover(root, analysis, env).await?;
 
@@ -1075,7 +1101,7 @@ where
                 continue;
             }
             let plan = split.rule.plan(&Environment::new());
-            let body = plan.evaluate(Match::eager().seed(), env);
+            let body = plan.evaluate_within(Match::eager().seed(), env, descent.clone());
             let results: Vec<Match> = match split.rule.reducer() {
                 Some(reducer) => reducer.fold(body).await?,
                 None => body.try_collect().await?,
@@ -1092,7 +1118,7 @@ where
         }
     }
 
-    delta_rounds(&root_entity, &members, table, env).await?;
+    delta_rounds(&root_entity, &members, table, env, descent).await?;
     Ok(table.total(&root_entity))
 }
 
@@ -1107,8 +1133,22 @@ pub async fn evaluate<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
+    evaluate_within(root, analysis, env, &Descent::default()).await
+}
+
+/// [`evaluate`], the reads of the rules' bodies polled on `descent`:
+/// that of the read the component is evaluated for.
+pub(crate) async fn evaluate_within<'a, Env>(
+    root: &ConceptDescriptor,
+    analysis: &ProgramAnalysis,
+    env: &'a Env,
+    descent: &Descent<'a>,
+) -> Result<Vec<Answer>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
     let mut table = InMemoryAnswerTable::default();
-    evaluate_table(root, analysis, env, &mut table).await
+    evaluate_table_within(root, analysis, env, &mut table, descent).await
 }
 
 /// How a base premise participates in addition-seeding.
@@ -1280,6 +1320,22 @@ pub async fn extend<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
+    extend_within(root, analysis, env, table, additions, &Descent::default()).await
+}
+
+/// [`extend`], the reads of the rules' bodies polled on `descent`: that
+/// of the read the component is evaluated for.
+pub(crate) async fn extend_within<'a, Env>(
+    root: &ConceptDescriptor,
+    analysis: &ProgramAnalysis,
+    env: &'a Env,
+    table: &mut InMemoryAnswerTable,
+    additions: &[Fact],
+    descent: &Descent<'a>,
+) -> Result<Option<Vec<Answer>>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
     let root_entity = ProgramAnalysis::node(root);
     let members = discover(root, analysis, env).await?;
     // A reducing seed rule's folded rows are a function of its whole
@@ -1397,15 +1453,26 @@ where
                         if !compatible {
                             continue;
                         }
-                        stage_rule_rows(member, split, rest.clone(), matched, &scope, table, env)
-                            .await?;
+                        let rows = collect_rule_rows(
+                            member,
+                            split,
+                            rest.clone(),
+                            matched,
+                            &scope,
+                            env,
+                            descent,
+                        )
+                        .await?;
+                        for answer in rows {
+                            table.insert(&ProgramAnalysis::node(&member.descriptor), answer);
+                        }
                     }
                 }
             }
         }
     }
 
-    delta_rounds(&root_entity, &members, table, env).await?;
+    delta_rounds(&root_entity, &members, table, env, descent).await?;
     Ok(Some(table.total(&root_entity)))
 }
 
@@ -1437,6 +1504,22 @@ pub async fn retract<'a, Env>(
     env: &'a Env,
     table: &mut InMemoryAnswerTable,
     deletions: &[Fact],
+) -> Result<Option<()>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    retract_within(root, analysis, env, table, deletions, &Descent::default()).await
+}
+
+/// [`retract`], the reads of the rules' bodies polled on `descent`:
+/// that of the read the component is evaluated for.
+pub(crate) async fn retract_within<'a, Env>(
+    root: &ConceptDescriptor,
+    analysis: &ProgramAnalysis,
+    env: &'a Env,
+    table: &mut InMemoryAnswerTable,
+    deletions: &[Fact],
+    descent: &Descent<'a>,
 ) -> Result<Option<()>, EvaluationError>
 where
     Env: crate::Scope<'a>,
@@ -1610,6 +1693,7 @@ where
                             matched,
                             &scope,
                             env,
+                            descent,
                         )
                         .await?;
                         let entity = ProgramAnalysis::node(&member.descriptor);
@@ -1650,7 +1734,7 @@ where
             };
             let mut survived: Vec<Vec<u8>> = Vec::new();
             for (key, row) in rows {
-                if let Some(answer) = derivable(member, row, table, env).await? {
+                if let Some(answer) = derivable(member, row, table, env, descent).await? {
                     table.insert(&entity, answer);
                     survived.push(key.clone());
                     rederived = true;
@@ -1672,7 +1756,7 @@ where
     }
 
     // Phase 3: propagate anything the re-insertions enable.
-    delta_rounds(&root_entity, &members, table, env).await?;
+    delta_rounds(&root_entity, &members, table, env, descent).await?;
     Ok(Some(()))
 }
 
@@ -1688,6 +1772,7 @@ async fn derivable<'a, Env>(
     row: &Row,
     table: &InMemoryAnswerTable,
     env: &'a Env,
+    descent: &Descent<'a>,
 ) -> Result<Option<Answer>, EvaluationError>
 where
     Env: crate::Scope<'a>,
@@ -1742,8 +1827,16 @@ where
             if !compatible {
                 continue;
             }
-            let rows =
-                collect_rule_rows(member, split, split.base.clone(), matched, &scope, env).await?;
+            let rows = collect_rule_rows(
+                member,
+                split,
+                split.base.clone(),
+                matched,
+                &scope,
+                env,
+                descent,
+            )
+            .await?;
             for candidate in rows {
                 if candidate.row != *row {
                     continue;
@@ -1811,6 +1904,7 @@ impl Continuation {
         root: &ConceptDescriptor,
         analysis: &ProgramAnalysis,
         env: &'a Env,
+        descent: &Descent<'a>,
     ) -> Result<Vec<Answer>, EvaluationError>
     where
         Env: crate::Scope<'a>,
@@ -1822,7 +1916,8 @@ impl Continuation {
                 let retracted = if self.deletions.is_empty() {
                     Some(())
                 } else {
-                    retract(root, analysis, env, &mut table, &self.deletions).await?
+                    retract_within(root, analysis, env, &mut table, &self.deletions, descent)
+                        .await?
                 };
                 match retracted {
                     None => None,
@@ -1831,7 +1926,7 @@ impl Continuation {
                             let rows = table.total(&ProgramAnalysis::node(root));
                             Some((table, rows))
                         } else {
-                            extend(root, analysis, env, &mut table, &self.additions)
+                            extend_within(root, analysis, env, &mut table, &self.additions, descent)
                                 .await?
                                 .map(|rows| (table, rows))
                         }
@@ -1844,7 +1939,7 @@ impl Continuation {
             Some(outcome) => outcome,
             None => {
                 let mut table = InMemoryAnswerTable::default();
-                let rows = evaluate_table(root, analysis, env, &mut table).await?;
+                let rows = evaluate_table_within(root, analysis, env, &mut table, descent).await?;
                 (table, rows)
             }
         };

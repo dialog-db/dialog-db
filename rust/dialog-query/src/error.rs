@@ -1051,6 +1051,24 @@ pub enum EvaluationError {
         target: String,
     },
 
+    /// A concept read inside its own read, again and again, by rules
+    /// reading one another round a cycle the program analysis did not
+    /// send to its fixpoint or set a rule of aside. The read fails
+    /// rather than descending without end. An acyclic program never
+    /// fails so, however deep its chains of rules are.
+    #[error(
+        "`{concept}` is read inside its own read, round a cycle of rules the analysis did not \
+         set aside"
+    )]
+    ReadsItself {
+        /// The concept read inside itself.
+        concept: String,
+        /// The concepts of the cycle, in the order the descent read
+        /// them, `concept`'s first: what an environment sets a rule of
+        /// aside over ([`SetAside`](crate::source::SetAside)).
+        cycle: Vec<crate::Entity>,
+    },
+
     /// A recursive concept's semi-naive fixpoint did not converge
     /// within the round cap. A round derives at least one new row,
     /// so purely fact-driven recursion terminates well under the

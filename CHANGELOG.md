@@ -38,6 +38,202 @@ Why: the maintainer ruled on 2026-12-17 that a type nobody declared is a hole th
 
 - Nothing stored is rewritten, the encoding does not change, and an older build reads what this one writes. A stored rule, a peer's included, that joins an `any` read with a typed one answers as it did with #1073's engine fix. A document that concludes a hole tied to a typed read into a field of another type, accepted before, is now refused at the check; a rule of it stored before keeps answering, and the same document submitted again is refused.
 
+### A cycle of rules through a fact read is set aside whatever order its rules arrive in; reads nest to any depth
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025) (branch `feat/m1-keyed-read`).
+
+A branch analyses the rules a read can reach before it evaluates them,
+and sets a rule aside where a cycle runs through a negation, an optional
+read or an election. The walk followed a rule's concept premises only,
+so a cycle running through a premise read as a fact, `(?l :list/next* ?t)`
+or a keyed read `(?l :list/item* {?k ?t})`, was seen from one end alone.
+Installed in one order the cycle was set aside; in the other, or synced
+from a peer, nothing was, and a select of either relation read the two
+rules into each other until the stack overflowed and the process
+aborted. The walk now follows every premise the evaluation follows, so
+the same rule is set aside from every end, in every install order, local
+or synced. Concept reads nest inside one another to any depth: a read
+polled inside 16 others is polled from the top of the outermost read's
+poll instead, so a chain of two hundred concepts each reading the next
+answers through a select, a view and a peer's sync, on a bounded stack.
+A read handed over that way wakes the task that polled it when it
+yields, and when the outermost read's poll ends without polling it, so
+it answers beneath a combinator that polls only the children it was
+woken for. Were a cycle ever missed by the analysis, the read
+that finds its deriving read's concept on its own derivation path fails
+with `EvaluationError::ReadsItself`, naming the cycle; a read feeding
+another its input is not on that path, so a concept read by every link
+of a chain, or many times over in one body, is no cycle, and an acyclic
+program never fails so, however deep. The branch then sets the newest
+rule of that cycle aside, as the analysis would have, and the read runs
+again without it and answers.
+
+What this changes for you:
+
+- A cycle through a negation closed by a rule reading a relation as a
+  fact (named or keyed) is reported in `dialog.rule/quarantined` and left
+  out of reads; a select of it aborted the process.
+- New: `EvaluationError::ReadsItself` (with the `cycle` it went
+  round), `Polarity::Opaque` and `Absence::Opaque` (a keyed read left an
+  attribute read, which the fixpoint cannot follow inside its own cycle,
+  so its cycle sets a rule aside), `ProgramAnalysis::reads`,
+  `ProgramAnalysis::set_aside_over`, and `Relation::as_str`.
+- A rule set aside because a read went round a cycle through it that
+  the analysis did not see is reported in the read's report as
+  `Entry::RuleSkipped` with the new `RuleError::ReadsItself`, and
+  answered under `dialog.rule/quarantined` and `dialog.rule/error`, from
+  the first read that meets the cycle until a rule fact changes. A read
+  that had already yielded rows when it met the cycle ends with
+  `EvaluationError::ReadsItself` after them, its report empty, and the
+  next read answers each row once without the rule. Which rule is set
+  aside depends on the cycle the read meets, not on where the read
+  entered it, so replicas holding the same rules set aside the same
+  rules whatever order they read in. Two rules committed concurrently on
+  two replicas are equally new: the hash of the version carrying each
+  breaks the tie, alike on every replica.
+- Reads and commits that meet such a cycle together, on threads sharing
+  the branch or as tasks polled in turn, end as one reader alone does:
+  none fails with `ReadsItself` because another got there first, every
+  one answers what a lone reader answers, and exactly the rules a lone
+  reader sets aside are set aside. A run notes the epoch of the rules set
+  aside when it begins and reads every rule set without the rules set
+  aside by then; a rule is chosen only where that epoch still stands, and
+  a run that met a cycle after it moved sets nothing aside and runs
+  again.
+- What is set aside for a cycle the analysis missed is kept in memory
+  only: each process holding the branch, and each replica, learns it
+  again from the first read that meets the cycle.
+- A commit whose evaluation goes round such a cycle sets a rule of it
+  aside as a read does: an inductive rule's body (in full, seeded by the
+  commit's writes, or a command premise asked alone) and the read a
+  write under cardinality one makes to succeed a derived value. The
+  commit lands with its own facts and what its rules derive without the
+  rule. The commit's result names no rule: what it set aside is visible
+  through `dialog.rule/quarantined` after the commit, and where the
+  commit itself installs a rule (which changes the rule facts the rule
+  was set aside under) from the next read that meets the cycle. Before,
+  the evaluation went round the cycle until the stack overflowed, as a
+  read did.
+- Where no rule of the cycle can be set aside (no rule the branch has
+  installed concludes the cycle's concepts; no program found so far
+  reaches this), an inductive firing that met the cycle is set aside
+  alone and reported under `dialog.rule/set-aside`, and a write whose
+  succession met it fails the commit with `CommitError::Read` holding
+  `EvaluationError::ReadsItself`.
+- `dialog_query`'s `it_reads_a_deep_chain_reading_each_concept_a_few_times`
+  was rebuilt: it nested a concept's read inside its own read as a
+  derivation, and that is now the definition of a cycle, which fails with
+  `EvaluationError::ReadsItself`. It now reads each concept a few times
+  as input, which is no cycle.
+- The `helpers` feature's `hide_from_analysis` takes the branch to hide
+  the relation on, and hides it on that branch only.
+- An evaluation environment (`dialog_query::Scope`) provides the new
+  `dialog_query::source::SetAside`, which takes a
+  `dialog_query::source::MissedCycle` (the cycle and the epoch the run
+  began at) and which an environment whose analysis sees every rule
+  answers with `false`, and `dialog_query::source::AsideEpoch`, which
+  such an environment answers with `0`.
+- A read handed to the outermost read that is polled by that read's own
+  task is not woken a second time as it yields or is let go: the task is
+  already being polled. A read polled by another task's waker is woken
+  as before.
+- A chain of rules each reading the next answers however long it is;
+  there is no nesting limit.
+- Rules on different text keys of one keyed collection close no cycle.
+  A rule concluding the entry under `"c"`, `(deduce (list:todos
+  :list/item* {"c" ?t}) … (unless (?t :todo/done _)))`, and a rule
+  reading the entry under `"b"` into `todo/done` meet at no entry, and
+  neither is set aside; a named relation of a domain some rule concludes
+  entries of is the entry under its name, so `(?t :todo/title "b")`
+  meets only a rule concluding the entry under `"title"`. In an
+  unreleased build the analysis took the whole collection for one
+  relation and set one of the rules aside (or a read of the collection
+  went round the rule concluding `"seen"` from the entry under `"title"`
+  and set it aside with `ReadsItself`), so the read of `"c"` answered
+  nothing. A rule concluding entries at a key it binds may conclude any
+  entry and meets every read of one; a read at a key it binds reads every
+  entry. A read of the entry at a text key evaluates no rule concluding
+  another text key, and a read of an entry inside a read of another
+  entry of the same collection is no cycle to the check above. A cycle
+  through one entry is still one: a negation through the entry under
+  `"c"` sets the newest rule aside, the same rule whichever read meets
+  the cycle first, and a recursion through it reaches its fixpoint. A
+  collection one of whose own entries or variable-key rules is on a cycle
+  is analysed whole, as before, so a cycle through a negation from one
+  entry to another of such a collection still sets a rule aside, the same
+  from every read. A recursion of the rules of a relation alone, such as
+  `todo/tag` reading `todo/tag`, neither folds the collection over its
+  domain nor sets a rule of it aside, whichever read meets it first.
+  Where a relation that is also the entry under its name has rules of
+  its own and a rule of the collection concludes that entry (`todo/tag`
+  and `todo/meta* {"tag" …}`), a negation through the two is a cycle,
+  caught from every read: in an unreleased build no rule was set aside
+  and the reads contradicted each other.
+- A read of such a relation, at the top or in a rule's body (also when
+  written `(?t :todo/meta* {"tag" _})`), runs the relation's own rules
+  and the entries written under it, not the entries a collection rule
+  concludes under its name, which a read of the collection
+  (`(select (?t :todo/meta* {"tag" ?v}))`) answers. Likewise a top-level
+  read of a relation with no rules of its own reads the entries written
+  under it alone. Treat a relation and the entry under its name as one
+  only in a rule's body, and only where one kind of rule derives it;
+  this is a known limit.
+- A rule set aside over a cycle the analysis missed is reported
+  (`RuleError::ReadsItself`, `dialog.rule/error`, the read's report) with
+  the cycle named by the relations it runs through, `xyz.todo/_symbol`,
+  where it named a concept's identity, `concept:2SS4…`.
+
+Why: data a peer writes must never break a working replica, and what
+the checker accepts must run.
+
+### A rule reading a keyed collection sees the entries another rule concludes into it
+
+[#1025](https://github.com/dialog-db/dialog-db/pull/1025) (branch `feat/m1-keyed-read`).
+
+A stored concept or `deduce` whose premise reads a keyed collection,
+`(?l :list/item* {?k ?r})` or `(?l :list/item* {"b" ?r})`, read only the
+entries written there: the entries a `deduce` concludes into the
+collection were not seen, though a select and a view read them. Such a
+read now reads the collection's attribute concept wherever some rule
+concludes entries of it, by a variable key, a text key or a range of
+keys, starred or unstarred, through a recursion over the collection,
+and under a subscription.
+
+What this changes for you:
+
+- A concept, `deduce` or view reading a collection a rule concludes
+  into answers the concluded entries beside the written ones; it
+  answered the written ones alone.
+- `dialog_query::source::DerivesRelation` takes a
+  `dialog_query::rule::statement::Reach` (a relation, or a domain half
+  of entries) instead of a `Relation`, and answers `true` for an entry
+  of a collection some rule concludes entries of;
+  `RuleRegistry::derives_relation` takes a `&Reach`. New:
+  `DeductiveRule::reading_collections`, `Reach::half`, and
+  `From<NameShape> for Keyed`.
+- `DeductiveRule::reading_derived` (in v0.5.0) also rewrites a premise
+  reading an entry of a keyed collection `derived` holds, at a text key
+  or at a variable key, into a read of the collection's attribute
+  concept at that key; it left such a premise as an attribute read. A
+  caller passing a `derived` that answers `true` for a
+  `The::Collection` gets the rewritten rule, where it got `None` or the
+  premise unchanged.
+- A read of a relation no rule reaches still asks for no rules and
+  builds nothing: the branch marks the domains a rule concludes entries
+  of in the set of derived relations it keeps.
+
+Why: what the checker accepts must run; a keyed read in a rule was
+accepted and answered less than the same read in a select.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A rule is stored as it was written; the
+  rewrite of its keyed reads is made when a branch assembles the rules a
+  read reaches, so a rule v0.5.0 stored reads concluded entries after
+  the upgrade with nothing run, and v0.5.0 reads the rules this release
+  stores as before (it answers their keyed reads from written entries
+  alone).
+
 ### A value read as two types no value is of is refused by name at the check, and a select whose first read takes a record apart joins
 
 [#1074](https://github.com/dialog-db/dialog-db/issues/1074).
