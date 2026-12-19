@@ -34,8 +34,9 @@ What this changes for you:
 - Removing a todo takes it off the selected layer. A todo another shown
   layer lists stays on the list until that layer is hidden; one the
   selected layer does not list is not touched.
-- A todo is on the list only where a shown layer both lists and places
-  it. The notebook always writes the two together, into one layer.
+- A todo is on the list only while a shown layer lists it and a shown
+  layer places it. The notebook always writes the two together, into one
+  layer.
 - A notebook from before this keeps its list in Base, which still shows
   it.
 
