@@ -1905,6 +1905,83 @@ async fn it_converges_todos_two_replicas_change_at_once_on_a_filesystem_stack() 
     Ok(())
 }
 
+/// Demo step 3: the layer edits go to is the target of every change to
+/// the list. Adding a todo lists it there; removing one takes it off that
+/// layer alone, so a todo another shown layer lists stays until that
+/// layer is hidden, and one the selected layer does not list is not
+/// touched.
+#[dialog_common::test]
+async fn it_adds_and_removes_a_todo_in_the_layer_edits_go_to() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    let milk = at.add("Milk", 1.0).await?;
+    at.create("draft", 2.0).await?;
+    at.on_layer("memory:draft", "edit").await?;
+    let bread = at.add("Bread", 3.0).await?;
+    let listed = |layer: &str| format!("(select (cfg:sidebar :todo/item* ?todo :in {layer}))");
+    let base = at.rows(&listed(":memory")).await?;
+    ensure!(
+        base.len() == 1 && base[0].contains(&milk),
+        "Base lists Milk alone: {base:?}"
+    );
+    let draft = at.rows(&listed("memory:draft")).await?;
+    ensure!(
+        draft.len() == 1 && draft[0].contains(&bread),
+        "draft lists Bread, added while it was selected: {draft:?}"
+    );
+    let shown = |at: &Session<'_, _>| -> Result<Vec<String>> {
+        let mut titles: Vec<String> = at.titles()?.into_iter().map(|(title, _)| title).collect();
+        titles.sort();
+        Ok(titles)
+    };
+    assert_eq!(shown(&at)?, ["Bread", "Milk"]);
+
+    // draft does not list Milk: removing it there changes nothing.
+    at.on_todo(&milk, "remove", &Typed::default()).await?;
+    assert_eq!(shown(&at)?, ["Bread", "Milk"], "draft holds no Milk to remove");
+
+    // A peer lists Bread in Base too: removed from draft, the layer edits
+    // go to, Base still lists it, until Base is hidden.
+    let sidebar = "cfg:sidebar".parse::<dialog_query::Entity>()?;
+    let mut changes = dialog_corpus::Changes::new();
+    {
+        use dialog_corpus::Statement as _;
+        dialog_query::the!("app.todo/item")
+            .of(sidebar)
+            .is(bread.parse::<dialog_query::Entity>()?)
+            .assert(&mut changes);
+    }
+    dialog_repository::arrive(at.host.branch(), &env, changes).await?;
+    at.host.branch().refresh(&env).await?;
+    at.host.step(&env).await?;
+    at.page.sync(&at.host)?;
+    ensure!(at.rows(&listed(":memory")).await?.len() == 2, "Base lists both");
+    at.on_todo(&bread, "remove", &Typed::default()).await?;
+    assert_eq!(shown(&at)?, ["Bread", "Milk"], "Base still lists Bread");
+    assert!(
+        at.rows(&listed("memory:draft")).await?.is_empty(),
+        "draft lists nothing"
+    );
+    at.on_layer("memory", "visible").await?;
+    assert!(shown(&at)?.is_empty(), "with Base hidden, nothing lists either");
+    at.on_layer("memory", "visible").await?;
+    assert_eq!(shown(&at)?, ["Bread", "Milk"], "shown again");
+
+    // Removed from Base, the last layer listing each, both go.
+    at.on_layer("memory", "edit").await?;
+    at.on_todo(&milk, "remove", &Typed::default()).await?;
+    at.on_todo(&bread, "remove", &Typed::default()).await?;
+    assert!(shown(&at)?.is_empty(), "no shown layer lists either");
+    assert_eq!(
+        at.title_in(":memory", &milk).await?.len(),
+        1,
+        "what Base holds of Milk's title stays"
+    );
+    Ok(())
+}
+
 /// Creating a layer that is one already creates nothing, sent twice or
 /// named for Base, whose name is empty: no second position, no move in the
 /// sidebar.

@@ -32,8 +32,8 @@
 ; position the first member of an empty list takes.
 (claim (:sidebar/layer* entity :in :memory) :app.sidebar/layer)
 (claim (:layer/position text :in :memory) :app.layer/position)
-(claim (:todo/item* entity :in :memory) :app.todo/item)
-(claim (:todo/position text :in :memory) :app.todo/position)
+(claim (:todo/item* entity) :app.todo/item)
+(claim (:todo/position text) :app.todo/position)
 
 (assert (memory: :layer/label "Base" :layer/position "N"))
 (assert (cfg:sidebar :sidebar/layer* :memory))
@@ -239,35 +239,53 @@
   ({:title ?title :at ?at} entity/from ?todo)
   (cfg:sidebar :sidebar/editing {:layer ?layer}))
 
+; The list is what the shown layers list: a todo is on it where any
+; shown layer lists it, and stands at the position the highest-ranked
+; shown layer that places it gives. Every change to the list, adding,
+; removing or moving a todo, is written into the layer edits go to, as
+; a title is.
+(concept (?todo :todo/listed {:rank (max ?rank)})
+  (?layer :layer/visibility {:visible true})
+  (?layer :layer/rank {:at ?rank})
+  (cfg:sidebar :todo/item* ?todo :in ?layer))
+(concept (?todo :todo/placed {:rank (max ?rank) :at ?at})
+  (?layer :layer/visibility {:visible true})
+  (?layer :layer/rank {:at ?rank})
+  (?todo :todo/position ?at :in ?layer))
+
 ; The greatest position of the todo list.
 (concept (cfg:sidebar :todo/last {:at (max ?at)})
-  (cfg:sidebar :todo/item* ?todo)
-  (?todo :todo/position ?at))
+  (?todo :todo/listed _)
+  (?todo :todo/placed {:at ?at}))
 
-(assert* [(cfg:sidebar :todo/item* ?todo) (?todo :todo/position ?place)]
+(assert* [(cfg:sidebar :todo/item* ?todo :in ?layer) (?todo :todo/position ?place :in ?layer)]
   (_ :todo/add! {:title ?title :at ?at})
   ({:title ?title :at ?at} entity/from ?todo)
+  (cfg:sidebar :sidebar/editing {:layer ?layer})
   (cfg:sidebar :todo/last {:at ?last})
   ({:member ?todo :after ?last :before ""} dialog/position ?place))
-(assert* [(cfg:sidebar :todo/item* ?todo) (?todo :todo/position ?place)]
+(assert* [(cfg:sidebar :todo/item* ?todo :in ?layer) (?todo :todo/position ?place :in ?layer)]
   (_ :todo/add! {:title ?title :at ?at})
   ({:title ?title :at ?at} entity/from ?todo)
+  (cfg:sidebar :sidebar/editing {:layer ?layer})
   (unless (cfg:sidebar :todo/last _))
   ({:member ?todo :after "" :before ""} dialog/position ?place))
 
-; Removing a todo takes it off the list. What any layer holds of it
-; stays.
-(retract (cfg:sidebar :todo/item* ?todo)
+; Removing a todo takes it off the layer edits go to. A todo another
+; shown layer lists stays on the list until that layer is hidden; what
+; any layer holds of its title and completion stays.
+(retract (cfg:sidebar :todo/item* ?todo :in ?layer)
   (_ :todo/remove! {:item ?todo})
-  (cfg:sidebar :todo/item* ?todo))
+  (cfg:sidebar :sidebar/editing {:layer ?layer})
+  (cfg:sidebar :todo/item* ?todo :in ?layer))
 
 ; The todo just above another in the list: of the lesser positions, the
 ; greatest.
 (concept (?todo :todo/previous {:at (max ?at) :item ?other})
-  (cfg:sidebar :todo/item* ?todo)
-  (?todo :todo/position ?mine)
-  (cfg:sidebar :todo/item* ?other)
-  (?other :todo/position ?at)
+  (?todo :todo/listed _)
+  (?todo :todo/placed {:at ?mine})
+  (?other :todo/listed _)
+  (?other :todo/placed {:at ?at})
   (?at < ?mine))
 
 ; Dragging a todo onto another moves it to just above the one it is
@@ -283,20 +301,22 @@
 
 (assert (cfg:sidebar :list/dragging ?todo)
   (_ :todo/drag-todo! {:item ?todo}))
-(assert (?todo :todo/position ?at)
+(assert (?todo :todo/position ?at :in ?layer)
   (_ :todo/drop-todo! {:onto ?onto})
+  (cfg:sidebar :sidebar/editing {:layer ?layer})
   (cfg:sidebar :list/dragging ?todo)
   (?todo != ?onto)
   (?onto :todo/previous {:item ?above :at ?lo})
   (?above != ?todo)
-  (?onto :todo/position ?hi)
+  (?onto :todo/placed {:at ?hi})
   ({:member ?todo :after ?lo :before ?hi} dialog/position ?at))
-(assert (?todo :todo/position ?at)
+(assert (?todo :todo/position ?at :in ?layer)
   (_ :todo/drop-todo! {:onto ?onto})
+  (cfg:sidebar :sidebar/editing {:layer ?layer})
   (cfg:sidebar :list/dragging ?todo)
   (?todo != ?onto)
   (unless (?onto :todo/previous _))
-  (?onto :todo/position ?hi)
+  (?onto :todo/placed {:at ?hi})
   ({:member ?todo :after "" :before ?hi} dialog/position ?at))
 (retract (cfg:sidebar :list/dragging ?todo)
   (_ :todo/drag-todo-end! _)
@@ -396,8 +416,8 @@
 ; can be removed from the list. Above them, a form adds one.
 (view/html (cfg:sidebar :todo/list ?html)
   (cfg:sidebar :sidebar/top _)
-  (cfg:sidebar :todo/item* ?todo)
-  (?todo :todo/position ?at)
+  (?todo :todo/listed _)
+  (?todo :todo/placed {:at ?at})
   (?todo :todo/visible-title {:layer ?layer :title ?title})
   (?todo :todo/status {:done ?done})
   (?done boolean/not ?undone)
