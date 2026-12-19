@@ -494,6 +494,7 @@ fn primary(mut parameters: Parameters) -> Parameters {
 ///
 /// A set's members are tried in [`Order::Ranked`]; [`matches_in`] takes
 /// the order.
+#[cfg(test)]
 pub fn matches(tree: &Syntax, pattern: &Syntax, bindings: Bindings) -> Option<Bindings> {
     matches_in(tree, pattern, bindings, Order::Ranked)
 }
@@ -791,6 +792,7 @@ fn rests(parts: &[Syntax]) -> impl Iterator<Item = &Syntax> {
 /// call it reads as ([`called`]).
 ///
 /// A set is built in [`Order::Ranked`]; [`fill_in`] takes the order.
+#[cfg(test)]
 pub fn fill(template: &Syntax, bindings: &Bindings, fresh: &str) -> Result<Syntax, Error> {
     fill_in(template, bindings, fresh, Order::Ranked)
 }

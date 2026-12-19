@@ -17,15 +17,6 @@ pub const ROW: &str = dialog_query::notation::ROW;
 /// names the part by, so that each definition derives one relation.
 pub const PART: &str = "part";
 
-/// What collects the whole of a field.
-pub const COLLECT: &str = "collect";
-
-/// What a read gathers is marked with: `(distinct ?x)`, the set of the
-/// distinct values the field takes, Datomic's word. `collect`, the word
-/// before it, names the gathering in the analyzed tree, and a document
-/// that writes it is refused ([`COLLECT`]).
-pub const DISTINCT: &str = "distinct";
-
 /// Whether a tree is a set: a map whose every key is the empty name.
 pub fn is_set(tree: &Syntax) -> bool {
     match tree {

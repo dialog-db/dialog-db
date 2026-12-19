@@ -8,25 +8,21 @@
 //!
 //! ## A document
 //!
-//! A document is a text of forms, read top to bottom. A `concept`
-//! declares a record and the attributes it is stored as; `assert` and
-//! `retract` write, alone or with premises that say what they write of;
-//! a `rule` installs what Dialog-DB keeps deriving or writing; a `query`
-//! names an answer; a `select` asks one; a view is a select whose answer
-//! is markup.
-//!
-//! An author writes each attribute of a concept as a line: the
-//! attribute by its full name, its entity under `of:` and its value
-//! under `is:`, the value's type under `as:` and how many claims an
-//! entity holds under `cardinality:`. Reads and writes of the concept
-//! then name its fields alone.
+//! A document is a text of forms, read top to bottom. A `claim`
+//! declares a relation, its value type and the attribute it is stored
+//! under; `concept` defines a derived relation; `assert` and `retract`
+//! write, alone or with premises that say what they write of; `deduce`
+//! and `induce` install rules; `select` asks an answer; `view/html` is
+//! a macro that checks markup and expands to a concept.
 //!
 //! ```clj
-//! (concept (todo ?t title: ?x done: ?d)
-//!   (xyz.todo/title of: ?t is: ?x as: :text cardinality: :one)
-//!   (xyz.todo/done of: ?t is: ?d as: :boolean cardinality: :one))
-//! (assert (todo todo:1 title: "Buy milk" done: false))
-//! (select (todo ?t title: ?x done: false))
+//! (claim (:todo/title text) :xyz.todo/title)
+//! (claim (:todo/done boolean) :xyz.todo/done)
+//! (concept (?t :todo/item {:title ?x :done ?d})
+//!   (?t :todo/title ?x)
+//!   (?t :todo/done ?d))
+//! (assert (todo:1 :todo/title "Buy milk" :todo/done false))
+//! (select (?t :todo/item {:title ?x :done false}))
 //! ```
 //!
 //! ## Checking and applying one
@@ -48,14 +44,16 @@
 //! let mut analyzer = Analyzer::new()?;
 //! let checked = check(
 //!     &mut analyzer,
-//!     r#"(concept (todo ?t title: ?x done: ?d)
-//!          (xyz.todo/title of: ?t is: ?x as: :text cardinality: :one)
-//!          (xyz.todo/done of: ?t is: ?d as: :boolean cardinality: :one))
-//!        (assert (todo todo:1 title: "Buy milk" done: false))
-//!        (assert (todo todo:2 title: "Call mom" done: false))
-//!        (assert (xyz.todo/done of: ?t is: true cardinality: :one)
-//!          (todo ?t title: "Call mom" ...))
-//!        (select (todo ?t title: ?x done: false))"#,
+//!     r#"(claim (:todo/title text) :xyz.todo/title)
+//!        (claim (:todo/done boolean) :xyz.todo/done)
+//!        (concept (?t :todo/item {:title ?x :done ?d})
+//!          (?t :todo/title ?x)
+//!          (?t :todo/done ?d))
+//!        (assert (todo:1 :todo/title "Buy milk" :todo/done false))
+//!        (assert (todo:2 :todo/title "Call mom" :todo/done false))
+//!        (assert (?t :todo/done true)
+//!          (?t :todo/title "Call mom"))
+//!        (select (?t :todo/item {:title ?x :done false}))"#,
 //! );
 //! assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
 //! let applied = apply(&branch, &checked, &operator).await?;
@@ -63,7 +61,7 @@
 //!     panic!("{:?}", applied.answers.forms[0].answered);
 //! };
 //! let rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
-//! assert_eq!(rows, [r#"(xyz.todo todo:1 done: false title: "Buy milk")"#]);
+//! assert_eq!(rows, [r#"(todo:1 :todo/item {:done false :title "Buy milk"})"#]);
 //! # Ok(())
 //! # }
 //! ```
@@ -125,9 +123,8 @@
 //! use dialog_notation::{Analyzer, compile, parse};
 //!
 //! let trees = parse(
-//!     "(concept (task ?t title: ?x)
-//!        (xyz.todo/text of: ?t is: ?x as: :text cardinality: :one))
-//!      (select (task ?t title: ?x))",
+//!     "(claim (:todo/text text) :xyz.todo/text)
+//!      (select (?t :todo/text ?x))",
 //! )?;
 //! let mut analyzer = Analyzer::new()?;
 //! let analysis = analyzer.analyze(&trees);
@@ -210,15 +207,7 @@ mod check;
 mod compile;
 mod data;
 mod declare;
-/// What a definition is and how it is named, `definition:` and its
-/// reference: for the tests, not yet part of the crate's surface.
-#[cfg(feature = "inspect")]
-pub mod definition;
-#[cfg(not(feature = "inspect"))]
-#[allow(dead_code)]
-mod definition;
 mod diagnostic;
-mod expand;
 mod form;
 #[cfg(feature = "repository")]
 pub mod live;
@@ -248,9 +237,6 @@ pub use diagnostic::{Diagnostic, LeftOut, Severity};
 pub use form::{Form, Part, read};
 pub use parse::{Parsed, parse, parse_document, parse_written};
 pub use print::print;
-/// What names a definition: for the tests.
-#[cfg(feature = "inspect")]
-pub use syntax::Signature;
 pub use syntax::{Parameters, Syntax};
 pub use view::plan::Layered;
 /// A view's plan, its parts: for the tests.

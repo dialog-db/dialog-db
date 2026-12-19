@@ -9,8 +9,6 @@ use dialog_query::{AttributeDescriptor, ConceptDescriptor};
 
 use crate::Error;
 use crate::analyze::Analyzer;
-use crate::compile::{Step, compile};
-use crate::form::Kind;
 use crate::syntax::{Parameters, Syntax};
 use crate::written::{Segment, Span, Written};
 
@@ -173,102 +171,6 @@ pub(crate) fn said(written: &Written, path: &[Segment]) -> Option<String> {
     crate::written::description(written.comments(path))
 }
 
-fn keyword(node: Option<&Syntax>) -> Option<String> {
-    node.and_then(Syntax::as_label).map(str::to_string)
-}
-
-/// The lines a body part says: one, for a line, or one a field, for a
-/// read of a domain, as the walker writes the lines of one entity.
-fn lines_of(part: &Syntax, description: Option<String>) -> Result<Vec<Line>, Error> {
-    let (Some(name), Some(operand)) = (part.applies(), part.operand()) else {
-        return Ok(Vec::new());
-    };
-    if Kind::of(name) == Kind::Attribute {
-        let (of, is) = match (operand.items.as_slice(), operand.terms.get("is")) {
-            ([of], Some(is)) => (of.clone(), is.clone()),
-            ([of, is], None) => (of.clone(), is.clone()),
-            _ => (Syntax::Blank, Syntax::Blank),
-        };
-        let key = keyword(operand.terms.get("by")).map(|by| {
-            let field = name
-                .split_once('/')
-                .map(|(_, field)| field)
-                .unwrap_or_default();
-            Key {
-                term: match field.strip_prefix('?') {
-                    Some(variable) => Syntax::Variable(variable.to_string()),
-                    None => Syntax::Constant(dialog_corpus::Value::String(field.to_string())),
-                },
-                by,
-                parameter_name: None,
-            }
-        });
-        return Ok(vec![Line {
-            attribute: name.to_string(),
-            of,
-            is,
-            kind: operand.terms.get("as").cloned(),
-            cardinality: keyword(operand.terms.get("cardinality")),
-            optional: matches!(
-                operand.terms.get("optional"),
-                Some(Syntax::Constant(dialog_corpus::Value::Boolean(true)))
-            ),
-            layer: operand.terms.get("in").map(|layer| {
-                layer
-                    .as_label()
-                    .map_or_else(|| layer.to_string(), str::to_string)
-            }),
-            key,
-            description,
-            parameter_name: None,
-            descriptor: None,
-        }]);
-    }
-    // A read, `(xyz.todo ?t title: (:last (:text ?x)))`: a line a field,
-    // what it is written under taken off it as the primitive forms read it.
-    let of = operand.items.first().cloned().unwrap_or(Syntax::Blank);
-    operand
-        .terms
-        .iter()
-        .map(|(label, term)| {
-            let wrapped = crate::primitive::wrapped(term)?;
-            let cardinality = wrapped.cardinality.or(match wrapped.pick.as_deref() {
-                Some("last") => Some("one".into()),
-                // `all` reads every claim, and an elector chooses one of
-                // several: the attribute holds many.
-                Some(_) => Some("many".into()),
-                None => None,
-            });
-            let attribute = if label.contains('/') {
-                label.clone()
-            } else {
-                format!("{name}/{label}")
-            };
-            Ok(Line {
-                attribute,
-                of: of.clone(),
-                is: wrapped.inner.clone(),
-                kind: wrapped.cases.or(wrapped.kind.map(|(_, written)| written)),
-                cardinality,
-                optional: wrapped.optional,
-                layer: wrapped.layer.as_ref().map(|layer| {
-                    crate::primitive::written_layer(layer)
-                        .trim_start_matches(':')
-                        .to_string()
-                }),
-                key: wrapped.key.map(|(at, by, _)| Key {
-                    term: at.clone(),
-                    by,
-                    parameter_name: None,
-                }),
-                description: description.clone(),
-                parameter_name: None,
-                descriptor: None,
-            })
-        })
-        .collect()
-}
-
 /// A concept written as a fact. Resolve each relation through the declarations
 /// in force, using the same attribute descriptors as a read.
 fn fact_concept(
@@ -325,7 +227,12 @@ fn fact_concept(
                     .find(|(_, v)| bare(v) == *term && matches!(term, Syntax::Variable(_)))
                     .map(|(k, _)| k.clone())
             };
-            let value = bare(&value);
+            let value = match (&fact.the, bare(&value)) {
+                (The::Entry { .. }, Syntax::Map(entries)) if entries.len() == 1 => {
+                    bare(&entries[0].1)
+                }
+                (_, other) => other,
+            };
             let (attribute, key) = match &fact.the {
                 The::Attribute(name) => (name.clone(), None),
                 The::Entry { domain, key, by } => (
@@ -409,117 +316,5 @@ pub(crate) fn concept(
     if crate::phase::is_fact(head) {
         return fact_concept(head, body, at, written, analyzer);
     }
-    let (Some(name), Some(head_operand)) = (head.applies(), head.operand()) else {
-        return Ok(None);
-    };
-    let name = name.to_string();
-    let entity = match head_operand.items.first() {
-        Some(Syntax::Variable(variable)) => Some(variable.clone()),
-        _ => None,
-    };
-    let mut lines: Vec<Line> = Vec::new();
-    for (index, part) in body.iter().enumerate() {
-        let mut these = lines_of(
-            part,
-            said(written, &[Segment::Item(at), Segment::Item(index + 1)]),
-        )?;
-        // The descriptor each line compiles to: the primitive read the part
-        // is, a field a line. Its cardinality is the line's, as Dialog-DB
-        // reads it.
-        let read = match crate::expand::line(part)? {
-            Some(read) => Some(read),
-            None if part.is_read() => Some(part.clone()),
-            None => None,
-        };
-        if let Some(read) = read {
-            let read = crate::primitive::read(&read)?;
-            if read.fields.len() == these.len() {
-                for (line, field) in these.iter_mut().zip(&read.fields) {
-                    let descriptor = crate::compile::descriptor(field)?;
-                    line.cardinality = Some(
-                        match descriptor.cardinality() {
-                            dialog_query::Cardinality::One => "one",
-                            dialog_query::Cardinality::Many => "many",
-                        }
-                        .into(),
-                    );
-                    line.descriptor = Some(descriptor);
-                }
-            }
-        }
-        lines.extend(these);
-    }
-    // The parameter name the head gives each line's value and key: each a field of
-    // the head, the key the one whose variable the line's name holds.
-    let labelled = |term: &Syntax| {
-        head_operand.terms.iter().find_map(|(label, field)| {
-            let value = match field {
-                Syntax::Map(pair) => match pair.as_slice() {
-                    [(_, value)] => value,
-                    _ => field,
-                },
-                _ => field,
-            };
-            // A field an elector chooses is named as the value it
-            // chooses from.
-            let value = crate::expand::elected(value).map_or(value, |(_, inner)| inner);
-            (value == term && matches!(term, Syntax::Variable(_))).then(|| label.clone())
-        })
-    };
-    for line in &mut lines {
-        line.parameter_name = labelled(&line.is);
-        if let Some(key) = &mut line.key {
-            key.parameter_name = head_operand.terms.iter().find_map(|(label, field)| {
-                (field == &key.term && matches!(key.term, Syntax::Variable(_)))
-                    .then(|| label.clone())
-            });
-        }
-    }
-    // What a read of it compiles to: the descriptors Dialog-DB reads it
-    // through.
-    // The head is asked with what an elector in it chooses from: the
-    // elector is the concept's pick, and a read is of the value.
-    let mut asked = head.clone();
-    if let Syntax::Application(_, operand) = &mut asked {
-        for term in operand.terms.values_mut() {
-            if let Some((_, inner)) = crate::expand::elected(term) {
-                *term = inner.clone();
-            }
-        }
-    }
-    let query = Syntax::Application(
-        Box::new(Syntax::Reference("select".into())),
-        Parameters {
-            items: vec![asked],
-            ..Parameters::default()
-        },
-    );
-    let analysis = analyzer.trial(&[query]);
-    if let Some(error) = analysis
-        .refusals()
-        .find_map(|refused| refused.refusal.clone())
-    {
-        return Err(error);
-    }
-    let mut descriptors = Vec::new();
-    for rule in &analysis.analyzed {
-        for step in compile(rule)? {
-            if let Step::Query(query) = step {
-                descriptors.push(query.select.predicate);
-            }
-        }
-    }
-    Ok(Some(Concept {
-        name,
-        description: said(written, &[Segment::Item(at)]),
-        source: DeclarationSource::new(at, written),
-        entity,
-        fields: head_operand
-            .terms
-            .iter()
-            .map(|(label, term)| (label.clone(), term.clone()))
-            .collect(),
-        lines,
-        descriptors,
-    }))
+    Ok(None)
 }

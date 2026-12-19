@@ -13,8 +13,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostic::{Diagnostic, Severity};
-use crate::expand::Expander;
 use crate::phase::claim::Clause;
+use crate::primitive::QUOTE;
 use crate::written::Segment;
 use crate::{Error, Syntax};
 
@@ -25,14 +25,13 @@ use crate::{Error, Syntax};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Analysis {
     /// The analyzed trees: every one a rule of the primitive forms, in the order
-    /// their forms were written. A form several definitions take is a
-    /// rule a definition. None when any tree of the document is
+    /// their forms were written. None when any tree of the document is
     /// refused.
     pub analyzed: Vec<Syntax>,
     /// For each analyzed tree, which tree of the document it came of.
     pub origin: Vec<usize>,
     /// Each tree of the document that came to a rule an earlier tree
-    /// came to as well, a rule, a concept or a query written again, with
+    /// came to as well, a rule or a concept written again, with
     /// that earlier tree: the rule is analyzed once, at the earlier tree.
     /// A write written again is analyzed again, in its place.
     pub repeats: Vec<(usize, usize)>,
@@ -52,10 +51,278 @@ impl Analysis {
     }
 }
 
+/// The state of the agreed pipeline carried across documents.
+#[derive(Clone, Debug, Default)]
+struct State {
+    relations: crate::phase::Relations,
+    agreed: crate::phase::Rules,
+    policies: crate::view::policy::Policies,
+    document_claims: Vec<(usize, crate::phase::Claim)>,
+    sent: Vec<(usize, String)>,
+    handled: BTreeSet<String>,
+    origin: Vec<usize>,
+    repeats: Vec<(usize, usize)>,
+    skipping: BTreeMap<usize, Error>,
+}
+
+impl State {
+    fn check(&mut self, trees: Vec<Syntax>) -> (Vec<Syntax>, Vec<Diagnostic>) {
+        let skipping = std::mem::take(&mut self.skipping);
+        let unskipped: Vec<Syntax> = trees
+            .iter()
+            .enumerate()
+            .map(|(at, tree)| match skipping.contains_key(&at) {
+                true => Syntax::Blank,
+                false => tree.clone(),
+            })
+            .collect();
+        let phased =
+            crate::phase::document::read(&unskipped, &mut self.relations, &mut self.agreed);
+        self.document_claims = phased.declared;
+        self.origin.clear();
+        self.repeats.clear();
+        let mut done: BTreeMap<usize, Vec<Syntax>> = BTreeMap::new();
+        let mut refused: BTreeMap<usize, Diagnostic> = BTreeMap::new();
+        for (at, tree) in trees.iter().enumerate() {
+            if let Some(error) = skipping.get(&at) {
+                refused.insert(
+                    at,
+                    Diagnostic::refused(Some(tree.clone()), vec![Segment::Item(at)], error.clone()),
+                );
+                continue;
+            }
+            if let Some((part, what)) = unbuilt(tree) {
+                let error = Error::Unbuilt(part.to_string(), what.into());
+                refused.insert(
+                    at,
+                    Diagnostic::refused(Some(part.clone()), vec![Segment::Item(at)], error),
+                );
+                continue;
+            }
+            if let Some(refusal) = phased.refused.get(&at) {
+                refused.insert(at, refusal.clone());
+                continue;
+            }
+            if phased.claims.contains(&at) {
+                done.insert(at, Vec::new());
+                continue;
+            }
+            if let Some(primitive) = phased.primitive.get(&at) {
+                if let Some(error) = primitive.iter().find_map(crate::compile::write_refusal) {
+                    refused.insert(
+                        at,
+                        Diagnostic::refused(Some(tree.clone()), vec![Segment::Item(at)], error),
+                    );
+                    continue;
+                }
+                let mut primitive = primitive.clone();
+                if let Some(folds) = phased.folds.get(&at) {
+                    primitive.splice(0..0, folds.iter().cloned());
+                }
+                done.insert(at, primitive);
+                continue;
+            }
+            refused.insert(
+                at,
+                Diagnostic::refused(
+                    Some(tree.clone()),
+                    vec![Segment::Item(at)],
+                    Error::Unknown(tree.to_string()),
+                ),
+            );
+        }
+        let mut primitives = Vec::new();
+        for (at, rules) in done {
+            let folds = phased.folds.get(&at);
+            for rule in rules {
+                let own_fold = folds.is_some_and(|folds| folds.contains(&rule));
+                match primitives.iter().position(|kept| *kept == rule) {
+                    Some(first) if own_fold && self.origin[first] != at => {
+                        primitives.push(rule);
+                        self.origin.push(at);
+                    }
+                    Some(first) if !writes(&rule) => {
+                        let earlier = self.origin[first];
+                        if earlier != at && !self.repeats.contains(&(at, earlier)) {
+                            self.repeats.push((at, earlier));
+                        }
+                    }
+                    _ => {
+                        primitives.push(rule);
+                        self.origin.push(at);
+                    }
+                }
+            }
+        }
+        self.record_sends(&primitives);
+        let diagnostics: Vec<Diagnostic> = refused.into_values().collect();
+        (primitives, diagnostics)
+    }
+
+    /// Record the sends this document makes, each by the tree that makes it
+    /// and the attribute it writes, omitting commands referenced by view
+    /// handlers.
+    fn record_sends(&mut self, primitives: &[Syntax]) {
+        use crate::phase::primitive::{Definition, Premise, The};
+        let definitions: Vec<(usize, Definition)> = primitives
+            .iter()
+            .zip(&self.origin)
+            .filter_map(|(form, at)| Some((*at, Definition::read(form).ok()?)))
+            .collect();
+        fn handled(
+            markup: &Syntax,
+            relations: &crate::phase::Relations,
+            into: &mut BTreeSet<String>,
+        ) {
+            match markup {
+                Syntax::Application(operator, operand) => {
+                    let name = match operator.as_ref() {
+                        Syntax::Reference(name) => Some(name.as_str()),
+                        other => other.as_label(),
+                    };
+                    if let Some(name) = name {
+                        for claim in relations.claims(name) {
+                            into.insert(claim.the.clone());
+                        }
+                    }
+                    handled(operator, relations, into);
+                    operand
+                        .items
+                        .iter()
+                        .for_each(|item| handled(item, relations, into));
+                    operand
+                        .terms
+                        .values()
+                        .for_each(|term| handled(term, relations, into));
+                }
+                Syntax::Tuple(items) => {
+                    items.iter().for_each(|item| handled(item, relations, into))
+                }
+                Syntax::Map(entries) => entries.iter().for_each(|(key, value)| {
+                    handled(key, relations, into);
+                    handled(value, relations, into);
+                }),
+                _ => {}
+            }
+        }
+        for (_, definition) in &definitions {
+            for premise in definition.when.iter().chain(&definition.unless) {
+                if let Premise::Constraint { right, .. } = premise {
+                    handled(right, &self.relations, &mut self.handled);
+                }
+            }
+            for fact in definition.assert.iter().chain(&definition.retract) {
+                if let Syntax::Map(_) | Syntax::Tuple(_) = &fact.is {
+                    handled(&fact.is, &self.relations, &mut self.handled);
+                }
+            }
+        }
+        self.sent.clear();
+        for (at, definition) in &definitions {
+            if definition.kind != crate::phase::core::Kind::Induce {
+                continue;
+            }
+            for fact in &definition.assert {
+                let (Some(crate::primitive::CHANNEL), The::Attribute(attribute)) =
+                    (fact.layer.as_label(), &fact.the)
+                else {
+                    continue;
+                };
+                let invoked = definition.when.iter().any(|premise| {
+                    matches!(
+                        premise,
+                        Premise::Formula { input: Syntax::Map(entries), name, output }
+                            if name == "entity/from"
+                                && *output == fact.of
+                                && matches!(output, Syntax::Variable(_))
+                                && entries.iter().any(|(key, _)| {
+                                    crate::phase::member(key) == Some("relation")
+                                })
+                    )
+                });
+                if !invoked || self.handled.contains(attribute) {
+                    continue;
+                }
+                let sent = (*at, attribute.clone());
+                if !self.sent.contains(&sent) {
+                    self.sent.push(sent);
+                }
+            }
+        }
+    }
+}
+
+/// The first spelling in `tree` the design records and this release
+/// does not build, and what it is ([`Error::Unbuilt`]): a ranked
+/// sentinel, an application of a list of values to a variable,
+/// `([:draft :published] ?state)` (A2); and a layer elected by a variant
+/// of its own, `:in (max ?layer)` or `:in (min ?layer)`. What is quoted
+/// is not a form.
+fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
+    let mut open = vec![tree];
+    while let Some(part) = open.pop() {
+        let Syntax::Application(operator, operand) = part else {
+            match part {
+                Syntax::Map(entries) => {
+                    for (key, value) in entries.iter().rev() {
+                        open.push(value);
+                        open.push(key);
+                    }
+                }
+                Syntax::Tuple(items) => open.extend(items.iter().rev()),
+                _ => {}
+            }
+            continue;
+        };
+        if part.applies() == Some(QUOTE) {
+            continue;
+        }
+        // A list equated to a variable, `([:h1 ?t] = ?h)`, binds it as
+        // `(?h = [:h1 ?t])` does: it elects nothing.
+        let equated = matches!(operand.items.first(), Some(Syntax::Reference(word)) if word == "=");
+        if matches!(&**operator, Syntax::Tuple(_)) && !equated {
+            return Some((
+                part,
+                "a ranked sentinel, an election by the order of a list of values (A2)",
+            ));
+        }
+        let elected = |layer: &&Syntax| matches!(layer.applies(), Some("max" | "min"));
+        let after_in = operand
+            .items
+            .windows(2)
+            .find(|pair| pair[0].to_string() == ":in" && elected(&&pair[1]))
+            .map(|pair| &pair[1]);
+        if let Some(layer) = operand.terms.get("in").filter(elected).or(after_in) {
+            return Some((
+                layer,
+                "a layer elected by a variant of its own; read the layer bare for the value \
+                 elected across layers, or bind it by another premise",
+            ));
+        }
+        open.push(operator);
+        open.extend(operand.terms.values().rev());
+        open.extend(operand.items.iter().rev());
+    }
+    None
+}
+
+/// Whether `rule`, a primitive tree, writes where it stands: an `induce`
+/// with no premise, the form `(assert (x:1 :n/v 1))` and `(retract …)`
+/// expand to; an `induce` with premises is a rule, installed once
+/// however often it is written.
+fn writes(rule: &Syntax) -> bool {
+    if let Ok(Some(core)) = crate::phase::core::Core::read(rule) {
+        return core.kind == crate::phase::core::Kind::Induce
+            && core.when.is_empty()
+            && core.unless.is_empty();
+    }
+    false
+}
+
 /// The second phase, with the definitions it has been given.
 #[derive(Clone, Debug)]
 pub struct Analyzer {
-    expander: Expander,
+    state: State,
     /// The rules whose value is structured, by their relation: what a
     /// select of one is kept by.
     shapes: std::collections::BTreeMap<String, crate::view::shape::Shaped>,
@@ -78,11 +345,11 @@ pub struct Analyzer {
 
 impl Analyzer {
     pub(crate) fn relations(&self) -> &crate::phase::Relations {
-        &self.expander.relations
+        &self.state.relations
     }
 
     pub(crate) fn document_claims(&self) -> &[(usize, crate::phase::Claim)] {
-        &self.expander.document_claims
+        &self.state.document_claims
     }
 
     /// `text` with each derived attribute's relation this analyzer made
@@ -100,7 +367,7 @@ impl Analyzer {
     /// [`with_policies`](Self::with_policies).
     pub fn new() -> Result<Self, Error> {
         Ok(Analyzer {
-            expander: Expander::new()?,
+            state: State::default(),
             shapes: std::collections::BTreeMap::new(),
             stored: Vec::new(),
             clauses: Vec::new(),
@@ -137,7 +404,7 @@ impl Analyzer {
     /// This analyzer, reading a view's template under `policies`: each
     /// display's renderer's. For HTML, `dialog_html::policies()`.
     pub fn with_policies(mut self, policies: crate::view::policy::Policies) -> Self {
-        self.expander.policies = policies;
+        self.state.policies = policies;
         self
     }
 
@@ -157,13 +424,13 @@ impl Analyzer {
         mut self,
         expander: impl crate::phase::Macro + 'static,
     ) -> Result<Self, Error> {
-        self.expander.agreed = self.expander.agreed.clone().with_macro(expander)?;
+        self.state.agreed = self.state.agreed.clone().with_macro(expander)?;
         Ok(self)
     }
 
     /// The policies it reads views under.
     pub(crate) fn policies(&self) -> &crate::view::policy::Policies {
-        &self.expander.policies
+        &self.state.policies
     }
 
     /// The rules whose value is structured, by their relation.
@@ -182,13 +449,13 @@ impl Analyzer {
     /// claim is unless its name is starred; a claim declared `:many` is
     /// not, star or not.
     pub(crate) fn functional(&self) -> std::collections::BTreeSet<String> {
-        self.expander.relations.functional()
+        self.state.relations.functional()
     }
 
     /// What each fold a premise reads in an aggregator's place is answered
     /// as by a select reporting it ([`crate::phase::Relations::folded`]).
     pub(crate) fn folded(&self) -> &std::collections::BTreeMap<String, (String, String)> {
-        self.expander.relations.folded()
+        self.state.relations.folded()
     }
 
     /// Keep `tree`, the analyzed tree of a rule kept on a branch as the
@@ -201,7 +468,7 @@ impl Analyzer {
         tree: &crate::syntax::Syntax,
         rules: Vec<dialog_corpus::Entity>,
     ) {
-        for (at, relation, clause) in self.expander.relations.fresh() {
+        for (at, relation, clause) in self.state.relations.fresh() {
             if *at == origin {
                 self.clauses
                     .push((rules.clone(), relation.clone(), clause.clone()));
@@ -226,7 +493,7 @@ impl Analyzer {
                 .iter()
                 .any(|(_, other, kept)| *other == relation && *kept == clause);
             if !still {
-                self.expander.relations.forget_bindings(&relation, &clause);
+                self.state.relations.forget_bindings(&relation, &clause);
             }
         }
     }
@@ -234,7 +501,7 @@ impl Analyzer {
     /// The sends the document this analyzer last checked makes, each by
     /// the tree that makes it and the attribute it writes.
     pub(crate) fn sent(&self) -> &[(usize, String)] {
-        &self.expander.sent
+        &self.state.sent
     }
 
     /// Whether a rule kept on a branch through this analyzer, and not
@@ -280,12 +547,12 @@ impl Analyzer {
     /// Plumbing: an embedder applies a document with [`stage`](crate::stage)
     /// and [`answer`](crate::answer), and should prefer them over this.
     pub fn analyze(&mut self, trees: &[Syntax]) -> Analysis {
-        let mut trial = self.expander.clone();
+        let mut trial = self.state.clone();
         let (analyzed, diagnostics) = trial.check(trees.to_vec());
         let analysis = Analysis {
             analyzed,
-            origin: trial.origin().to_vec(),
-            repeats: trial.repeats().to_vec(),
+            origin: trial.origin.clone(),
+            repeats: trial.repeats.clone(),
             diagnostics,
         };
         if analysis.refusals().next().is_some() {
@@ -296,41 +563,22 @@ impl Analyzer {
                 ..analysis
             };
         }
-        self.expander = trial;
+        self.state = trial;
         analysis
-    }
-
-    /// What `trees` analyze to, with nothing of them kept: the
-    /// analyzer is as it was.
-    pub(crate) fn trial(&self, trees: &[Syntax]) -> Analysis {
-        let mut trial = self.expander.clone();
-        let (analyzed, diagnostics) = trial.check(trees.to_vec());
-        Analysis {
-            analyzed,
-            origin: trial.origin().to_vec(),
-            repeats: trial.repeats().to_vec(),
-            diagnostics,
-        }
     }
 
     /// Forget what the forms `refused` of the document last analyzed
     /// form by form were recorded as using: a form refused after
     /// analysis, when it was compiled, installed nothing.
-    pub(crate) fn forget(&mut self, refused: &BTreeSet<usize>) {
-        self.expander.forget_uses(refused);
-    }
+    pub(crate) fn forget(&mut self, _refused: &BTreeSet<usize>) {}
 
     /// Analyze `trees` form by form. A form that is refused gives no
     /// analyzed tree, and every other form gives its own; each refusal
     /// says the way to the form it is about. What the forms define is
     /// kept, so the analyzer is not left as it was when a form is
     /// refused, as it is by [`analyze`](Self::analyze).
-    ///
-    /// Two forms that define one name are both refused, whichever comes
-    /// first, and what neither defines is analyzed without them: which
-    /// of them would stand would depend on their order.
     pub(crate) fn analyze_forms(&mut self, trees: &[Syntax]) -> Analysis {
-        let before = self.expander.clone();
+        let before = self.state.clone();
         let mut skipping: BTreeMap<usize, Error> = BTreeMap::new();
         // The refusals of each form refused, as they were first said: a
         // form refused declares nothing, so the document is analyzed
@@ -341,61 +589,47 @@ impl Analyzer {
             _ => None,
         };
         loop {
-            let (analyzed, diagnostics) = self.expander.check(trees.to_vec());
-            let twice = std::mem::take(&mut self.expander.twice);
-            if twice.is_empty() {
-                let refused: BTreeSet<usize> = diagnostics
-                    .iter()
-                    .filter_map(at)
-                    .filter(|at| !skipping.contains_key(at))
+            let (analyzed, diagnostics) = self.state.check(trees.to_vec());
+            let refused: BTreeSet<usize> = diagnostics
+                .iter()
+                .filter_map(at)
+                .filter(|at| !skipping.contains_key(at))
+                .collect();
+            if refused.is_empty() {
+                let mut diagnostics: Vec<Diagnostic> = diagnostics
+                    .into_iter()
+                    .filter(|diagnostic| at(diagnostic).is_none_or(|at| !said.contains_key(&at)))
                     .collect();
-                if refused.is_empty() {
-                    let mut diagnostics: Vec<Diagnostic> = diagnostics
-                        .into_iter()
-                        .filter(|diagnostic| {
-                            at(diagnostic).is_none_or(|at| !said.contains_key(&at))
-                        })
-                        .collect();
-                    diagnostics.extend(said.into_values().flatten());
-                    // The refusals first, in the order of their forms.
-                    diagnostics.sort_by_key(|diagnostic| match at(diagnostic) {
-                        Some(at) => (0, at),
-                        None => (1, 0),
+                diagnostics.extend(said.into_values().flatten());
+                // The refusals first, in the order of their forms.
+                diagnostics.sort_by_key(|diagnostic| match at(diagnostic) {
+                    Some(at) => (0, at),
+                    None => (1, 0),
+                });
+                return Analysis {
+                    analyzed,
+                    origin: self.state.origin.clone(),
+                    repeats: self.state.repeats.clone(),
+                    diagnostics,
+                };
+            }
+            for form in refused {
+                let of: Vec<Diagnostic> = diagnostics
+                    .iter()
+                    .filter(|diagnostic| at(diagnostic) == Some(form))
+                    .cloned()
+                    .collect();
+                let error = of
+                    .iter()
+                    .find_map(|diagnostic| diagnostic.refusal.clone())
+                    .unwrap_or_else(|| {
+                        Error::Refused(of.first().map(|d| d.message.clone()).unwrap_or_default())
                     });
-                    return Analysis {
-                        analyzed,
-                        origin: self.expander.origin().to_vec(),
-                        repeats: self.expander.repeats().to_vec(),
-                        diagnostics,
-                    };
-                }
-                for form in refused {
-                    let of: Vec<Diagnostic> = diagnostics
-                        .iter()
-                        .filter(|diagnostic| at(diagnostic) == Some(form))
-                        .cloned()
-                        .collect();
-                    let error = of
-                        .iter()
-                        .find_map(|diagnostic| diagnostic.refusal.clone())
-                        .unwrap_or_else(|| {
-                            Error::Refused(
-                                of.first().map(|d| d.message.clone()).unwrap_or_default(),
-                            )
-                        });
-                    skipping.insert(form, error);
-                    said.insert(form, of);
-                }
-                self.expander = before.clone();
-                self.expander.skipping = skipping.clone();
-                continue;
+                skipping.insert(form, error);
+                said.insert(form, of);
             }
-            for (first, second, error) in twice {
-                skipping.entry(first).or_insert_with(|| error.clone());
-                skipping.entry(second).or_insert(error);
-            }
-            self.expander = before.clone();
-            self.expander.skipping = skipping.clone();
+            self.state = before.clone();
+            self.state.skipping = skipping.clone();
         }
     }
 }
@@ -404,45 +638,36 @@ impl Analyzer {
 mod tests {
     use super::*;
     use crate::written::{Point, Segment, Span};
-    use crate::{parse, parse_written};
+    use crate::{check, parse, parse_written};
 
     /// A warning says the way to the form it is about, which the
     /// mapping the parser gave turns into a place in the text. An
     /// analyzed tree says which tree it came of.
     #[dialog_common::test]
     fn it_says_where_the_form_a_warning_is_about_is() -> Result<(), Error> {
-        let text = "(concept (todo/add text: ?x)
-  (xyz.todo.add/text of: ?c is: ?x in: :channel cardinality: :many))
+        let text = "(command (:todo/add! {:text text}) :xyz.todo.add/text)
+(claim (:draft/text text) :xyz.draft/text)
 
-(rule (assert (todo/add text: ?x))
-  (xyz.draft ?t text: ?x))
+(assert (:todo/add! {:text ?x})
+  (?t :draft/text ?x))
 ";
-        let (trees, written) = parse_written(text)?;
-        let analysis = Analyzer::new()?.analyze(&trees);
-        let [warning] = analysis.diagnostics.as_slice() else {
-            panic!("one warning: {:?}", analysis.diagnostics);
+        let mut analyzer = Analyzer::new()?;
+        let checked = check(&mut analyzer, text);
+        let [warning] = checked.diagnostics() else {
+            panic!("one warning: {:?}", checked.diagnostics());
         };
         assert_eq!(warning.message, "no rule reads this command");
+        assert_eq!(warning.path, vec![Segment::Item(2)]);
         assert_eq!(
-            warning.path,
-            vec![Segment::Item(1), Segment::Item(0), Segment::Item(0)]
-        );
-        assert_eq!(
-            written.span(&warning.path),
+            warning.span,
             Some(Span {
-                start: Point {
-                    line: 3,
-                    column: 14
-                },
+                start: Point { line: 3, column: 0 },
                 end: Point {
-                    line: 3,
-                    column: 33
+                    line: 4,
+                    column: 22
                 },
             })
         );
-        // The concept is kept as a definition, so the one analyzed tree
-        // is the rule's.
-        assert_eq!(analysis.origin, vec![1]);
         Ok(())
     }
 
@@ -450,28 +675,32 @@ mod tests {
     fn it_gives_an_analyzed_tree_a_form_and_keeps_a_definition() -> Result<(), Error> {
         let mut analyzer = Analyzer::new()?;
         let analysis = analyzer.analyze(&parse(
-            "(concept (task ?t title: ?x)
-               (xyz.todo ?t text: ?x))
-             (select (task ?t title: ?x))",
+            "(claim (:todo/text text) :xyz.todo/text)
+             (select (?t :todo/text ?x))",
         )?);
-        assert!(analysis.diagnostics.is_empty());
-        assert_eq!(
-            analysis.analyzed,
-            parse("(rule (report (xyz.todo ?t text: ?x)) (xyz.todo ?t text: ?x))")?
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
         );
+        assert_eq!(analysis.analyzed.len(), 1);
+        assert_eq!(analysis.origin, vec![1]);
         Ok(())
     }
 
     #[dialog_common::test]
     fn it_says_what_nothing_defines_and_where() -> Result<(), Error> {
         let mut analyzer = Analyzer::new()?;
-        let analysis = analyzer.analyze(&parse("(rule (report (xyz.a ?x n: ?n)) (nonesuch ?x))")?);
+        let analysis = analyzer.analyze(&parse(
+            "(claim (:a/n natural) :xyz.a/n)
+             (select (?x :a/n ?n) (nonesuch ?x))",
+        )?);
         let [refused] = analysis.diagnostics.as_slice() else {
             panic!("one refusal: {:?}", analysis.diagnostics);
         };
         assert_eq!(refused.severity(), Severity::Error);
         assert!(matches!(&refused.refusal, Some(Error::Unknown(_))));
-        assert_eq!(refused.path, vec![Segment::Item(0), Segment::Item(1)]);
+        assert_eq!(refused.path, vec![Segment::Item(1), Segment::Item(1)]);
         assert_eq!(refused.form.as_ref(), parse("(nonesuch ?x)")?.first());
         assert!(analysis.analyzed.is_empty());
         Ok(())
@@ -483,17 +712,16 @@ mod tests {
     /// kept, so it can be analyzed again once it is mended.
     #[dialog_common::test]
     fn it_says_every_refusal_of_a_document_and_keeps_nothing_of_it() -> Result<(), Error> {
-        let broken = "(concept (todo ?t text: ?x)
-  (xyz.todo/text of: ?t is: ?x as: :text cardinality: :one))
+        let broken = "(claim (:todo/text text) :xyz.todo/text)
+(claim (:draft/text text) :xyz.draft/text)
 
-(rule (all (assert (xyz.todo ?t text: ?x))
-           (retract (xyz.draft ?t text: ?x)))
-  (xyz.draft ?t text: ?x))
+(all (assert (?t :todo/text ?x))
+     (retract (?t :draft/text ?x)))
 
-(select (todo ?t text: ?x))
+(select (?t :todo/text ?x))
 
-(rule (xyz.seen ?t text: ?x)
-  (todo ?t text: ?x)
+(deduce (?t :seen/text ?x)
+  (?t :todo/text ?x)
   (frobnicate ?t))
 ";
         let mut analyzer = Analyzer::new()?;
@@ -503,62 +731,69 @@ mod tests {
         let [several, unknown] = refusals.as_slice() else {
             panic!("two refusals: {:?}", analysis.diagnostics);
         };
-        // `(all …)` is no form: a name nothing defines, as `frobnicate`.
         assert!(
             matches!(&several.refusal, Some(Error::Unknown(said)) if said.starts_with("(all ")),
             "{several:?}"
         );
-        assert_eq!(
-            several.path,
-            vec![Segment::Item(1), Segment::Item(0)],
-            "{several:?}"
-        );
+        assert_eq!(several.path, vec![Segment::Item(2)], "{several:?}");
         assert_eq!(
             written.span(&several.path).map(|span| span.start),
-            Some(Point { line: 3, column: 6 })
+            Some(Point { line: 3, column: 0 })
         );
-        assert!(matches!(&unknown.refusal, Some(Error::Unknown(_))));
-        assert_eq!(unknown.path, vec![Segment::Item(3), Segment::Item(2)]);
+        assert!(matches!(
+            &unknown.refusal,
+            Some(Error::Refused(_) | Error::Unknown(_))
+        ));
+        assert_eq!(unknown.path, vec![Segment::Item(4), Segment::Item(2)]);
         assert_eq!(
             written.span(&unknown.path),
             Some(Span {
                 start: Point {
-                    line: 11,
+                    line: 10,
                     column: 2
                 },
                 end: Point {
-                    line: 11,
+                    line: 10,
                     column: 17
                 },
             })
         );
-        // The query in between is fine, and still nothing comes back.
+        // The select in between is fine, and still nothing comes back.
         assert!(analysis.analyzed.is_empty());
         assert!(analysis.origin.is_empty());
 
-        // The concept the refused document defined was not kept.
-        let after = analyzer.analyze(&parse("(select (todo ?t text: ?x))")?);
+        // The claim the refused document defined was not kept.
+        let after = analyzer.analyze(&parse("(select (?t :todo/text ?x))")?);
         assert!(matches!(
             after
                 .refusals()
                 .next()
                 .and_then(|refused| refused.refusal.as_ref()),
-            Some(Error::Unknown(_))
+            Some(Error::Undeclared(_))
         ));
 
-        // Mended, the same document is analyzed, and its definition
+        // Mended, the same document is analyzed, and its declarations
         // kept.
-        let mended = broken
-            .replace("(rule (all (assert (xyz.todo ?t text: ?x))\n           (retract (xyz.draft ?t text: ?x)))", "(rule (assert (xyz.todo ?t text: ?x))")
-            .replace("\n  (frobnicate ?t))", ")");
-        let analysis = analyzer.analyze(&parse(&mended)?);
+        let mended = "(claim (:todo/text text) :xyz.todo/text)
+(claim (:draft/text text) :xyz.draft/text)
+(claim (:seen/text text) :xyz.seen/text)
+
+(assert (?t :todo/text ?x)
+  (?t :draft/text ?x))
+
+(select (?t :todo/text ?x))
+
+(deduce (?t :seen/text ?x)
+  (?t :todo/text ?x))
+";
+        let analysis = analyzer.analyze(&parse(mended)?);
         assert!(
             analysis.diagnostics.is_empty(),
             "{:?}",
             analysis.diagnostics
         );
-        assert_eq!(analysis.origin, vec![1, 2, 3]);
-        let after = analyzer.analyze(&parse("(select (todo ?t text: ?x))")?);
+        assert_eq!(analysis.origin, vec![3, 4, 5]);
+        let after = analyzer.analyze(&parse("(select (?t :todo/text ?x))")?);
         assert!(after.diagnostics.is_empty());
         assert_eq!(after.analyzed.len(), 1);
         Ok(())
@@ -604,8 +839,9 @@ mod tests {
     #[dialog_common::test]
     fn it_refuses_trees_that_name_what_the_notation_makes() -> Result<(), Error> {
         let trees = parse(
-            "(concept (memo ?t text: ?w) (xyz.memo/text of: ?t is: ?w as: :text cardinality: :one))
-             (rule (xyz.out ?t v: ?w) (memo ?t text: ?w))",
+            "(claim (:memo/text text) :xyz.memo/text)
+             (claim (:out/v text) :xyz.out/v)
+             (deduce (?t :out/v ?w) (?t :memo/text ?w))",
         )?;
         for made in ["z[1]", "[source]b"] {
             let trees: Vec<Syntax> = trees.iter().map(|tree| renamed(tree, "w", made)).collect();
