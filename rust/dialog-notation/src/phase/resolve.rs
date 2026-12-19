@@ -1584,24 +1584,21 @@ fn float_lens(word: &str) -> bool {
     word == "float" || sized_float(word)
 }
 
-/// `constant`, a number written out tied to a variable read as `float`,
-/// as the float it is: `1` as `1.0`, so a rule's read of it, once the
-/// closure writes the number in the read, compares a stored `1.5` with
-/// `1.0` and not, through the lens of a whole number, with `1`. A number
-/// no float holds exactly, past 2^53, is left as it is.
-fn exact_float(constant: &Syntax) -> Option<Syntax> {
+/// `constant`, a whole number written out tied to a variable read as
+/// `float`, as the float nearest it: `1` as `1.0`, so a rule's read of it,
+/// once the closure writes the number in the read, compares a stored `1.5`
+/// with `1.0` and not, through the lens of a whole number, with `1`; and
+/// `9007199254740993`, which no float holds, as `9007199254740992.0`, as a
+/// select's read of `float` takes it (`read_literals`).
+fn float_constant(constant: &Syntax) -> Option<Syntax> {
     let float = match constant {
-        Syntax::Constant(Value::UnsignedInt(natural)) => {
-            let float = *natural as f64;
-            (float as u128 == *natural).then_some(float)?
-        }
-        Syntax::Constant(Value::SignedInt(integer)) => {
-            let float = *integer as f64;
-            (float as i128 == *integer).then_some(float)?
-        }
+        Syntax::Constant(Value::UnsignedInt(natural)) => *natural as f64,
+        Syntax::Constant(Value::SignedInt(integer)) => *integer as f64,
         _ => return None,
     };
-    Some(Syntax::Constant(Value::Float(float)))
+    float
+        .is_finite()
+        .then_some(Syntax::Constant(Value::Float(float)))
 }
 
 /// Whether `word` is a sized number type: a sized float, or a sized
@@ -1856,7 +1853,7 @@ pub(crate) fn hole_lenses(premises: &[Syntax], relations: &Relations) -> Vec<Syn
                     (Syntax::Variable(this), "=", constant)
                     | (constant, "=", Syntax::Variable(this)),
                 ) if lens.get(&find(&root, this)) == Some(&Some("float".to_string())) => {
-                    match (exact_float(constant), premise) {
+                    match (float_constant(constant), premise) {
                         (Some(float), Syntax::Application(input, operand)) => {
                             // `(?v = 1)` holds `?v` as its input and `1`
                             // as its operand's output; `(1 = ?v)` the
@@ -1912,11 +1909,17 @@ fn lensed(
     let Some(Some(word)) = lens.get(&find(root, name)) else {
         return premise.clone();
     };
-    // `float` needs none: the number tied to the hole is written as the
-    // float it is, which matches a stored number as it is.
-    if !sized_float(word) {
+    // A float, sized or not; `float` is read as `float64`, the float it
+    // holds, so the hole reads a stored natural past 2^53 as the float
+    // nearest it, as the `float` read and the number tied to it do.
+    if !float_lens(word) {
         return premise.clone();
     }
+    let word = if word == "float" {
+        "float64"
+    } else {
+        word.as_str()
+    };
     let hole = relation
         .as_label()
         .and_then(|label| relations.fitting(label, subject, &value, false).ok())
@@ -1925,7 +1928,7 @@ fn lensed(
         Syntax::Application(operator, operand) if hole && operand.items.len() > 1 => {
             let mut operand = operand.clone();
             operand.items[1] = Syntax::Application(
-                Box::new(Syntax::Reference(word.as_str().into())),
+                Box::new(Syntax::Reference(word.into())),
                 crate::syntax::Parameters {
                     items: vec![value.clone()],
                     terms: Default::default(),

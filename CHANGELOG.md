@@ -14,14 +14,23 @@ says how to cut a release.
 
 ## Unreleased
 
-### A whole number tied to a `float` read compares exactly in every form
+### Breaking: a whole number tied to a `float` read compares as that float in every form
+
+[#1120](https://github.com/dialog-db/dialog-db/pull/1120).
 
 A whole number tied to a variable read as `float`, `(?p :a/f ?v) (?v = 1)`, answers the stored `1.0` and not `1.5`, as a select, a `deduce`, a `rule` and a concept alike. A read of `any` beside the `float` read, `(?p :a/any ?v) (?p :a/f ?v) (?v = 1)`, is accepted and answers the same way, as it already was beside `float32` or `float64` (#1085).
 
 What this changes for you:
 
-- A `rule` or a concept over such a body concluded a stored `1.5` for `(?v = 1)`. It no longer does: the closure writes the tied number into each read as the float it is (`1.0`), which compares with the stored float as it is, where a whole number written in a read matches through its own lens and reads `1.5` as `1`. A number past 2^53, which no float holds exactly, is left as written.
-- A number tied to a read of `any` beside a plain `float` read was refused as `Error::Unsupported`; it is accepted. Through `integer` or `natural` it stays refused.
+- A `rule` or a concept over such a body concluded a stored `1.5` for `(?v = 1)`. It no longer does: the closure writes the tied number into each read as the float nearest it (`1.0`), which compares with the stored float as it is, where a whole number written in a read matches through its own lens and reads `1.5` as `1`. A number past 2^53 is the float nearest it, `9007199254740993` as `9007199254740992.0`, as a select already read it, and a rule concludes that float.
+- A number tied to a read of `any` beside a plain `float` read was refused as `Error::Unsupported`; it is accepted, the `any` read through the float as it is beside `float64`. Through `integer` or `natural` it stays refused.
+- A refusal of a select whose first premise is such a tie quotes the number as the float, `(== ?v is: 1.0)`.
+
+#### Compatibility and migration
+
+- A rule or concept compiled from such a body is stored with the float in its reads, `(?p :a/f 1.0)`, so it has another identity than the same text compiled by an earlier release.
+- A rule an earlier release stored keeps its body and keeps concluding what it did, a stored `1.5` for `1`. Submitting the same document again installs the new rule beside it; retract the old one to stop its conclusions. `Branch::upgrade_rules` does not rewrite notation bodies.
+- An earlier release reading a rule this one stores answers it as this one does.
 
 Why: R78 drops `float32` and `float64` (the maintainer, 2026-12-19), and what #1085 accepts through them must keep running through `float`. Fixes the plain-`float` case of #1100.
 

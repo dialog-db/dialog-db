@@ -171,3 +171,77 @@ async fn it_compares_a_whole_number_tied_to_a_float_read_exactly() -> Result<()>
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
 }
+
+/// A whole number no float holds, past 2^53, tied to a `float` read is the
+/// float nearest it in every form, and so is a read of `any` beside the
+/// `float` read: each answers the stored numbers that read as that float,
+/// as a `float64` read does (#1085). (A natural past 2^53 stored under the
+/// `float` claim itself is keyed as that natural, so whether a read meets
+/// it depends on whether it is probed or scanned: the band's identity of
+/// numbers past 2^53, left out of #1078.)
+#[dialog_common::test]
+async fn it_reads_a_number_past_two_to_the_53_as_its_nearest_float_in_every_form() -> Result<()> {
+    use Value::{Float, UnsignedInt};
+    const TWO_53: u128 = 1 << 53;
+    let mut notebook = notebook(&[
+        ("xyz.a/f", "x:11", Float(TWO_53 as f64)),
+        ("xyz.a/any", "x:11", UnsignedInt(TWO_53)),
+        ("xyz.a/f", "x:19", Float(TWO_53 as f64)),
+        ("xyz.a/any", "x:19", UnsignedInt(TWO_53 + 1)),
+        ("xyz.a/f", "x:20", Float(1.0)),
+        ("xyz.a/any", "x:20", UnsignedInt(1)),
+    ])
+    .await?;
+    let expected = set(&["x:11", "x:19"]);
+    let mut wrong = Vec::new();
+    for (at, body) in [
+        "(?p :a/f ?v) (?v = 9007199254740993)",
+        "(?p :a/f ?v) (?v = 9007199254740992)",
+        "(?p :a/any ?v) (?p :a/f ?v) (?v = 9007199254740993)",
+        "(?p :a/f ?v) (?p :a/any ?v) (?v = 9007199254740992)",
+        "(?p :a/any ?v) (?p :a/f ?w) (?v = ?w) (?w = 9007199254740993)",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (rows, said) = notebook.submit(&format!("(select {body})")).await?;
+        let mut found = vec![(
+            "select",
+            subjects(&rows),
+            said.iter().any(|said| said.refusal.is_some()),
+        )];
+        for (spelling, install, read) in [
+            (
+                "deduce",
+                format!(
+                    "(claim (:bd{at}/any any) :xyz.bd{at}/any)\n(deduce (?p :bd{at}/any ?p) {body})"
+                ),
+                format!("(select (?p :bd{at}/any ?q))"),
+            ),
+            (
+                "rule",
+                format!(
+                    "(claim (:br{at}/any any) :xyz.br{at}/any)\n(rule (?p :br{at}/any ?v) {body})"
+                ),
+                format!("(select (?p :br{at}/any ?q))"),
+            ),
+            (
+                "concept",
+                format!("(concept (?p :bc{at}/k {{:v ?v}}) {body})"),
+                format!("(select (?p :bc{at}/k {{:v ?q}}))"),
+            ),
+        ] {
+            let (_, said) = notebook.submit(&install).await?;
+            let refused = said.iter().any(|said| said.refusal.is_some());
+            let (rows, _) = notebook.submit(&read).await?;
+            found.push((spelling, subjects(&rows), refused));
+        }
+        for (spelling, answered, refused) in found {
+            if refused || answered != expected {
+                wrong.push(format!("{spelling} {body}: {answered:?} refused {refused}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
