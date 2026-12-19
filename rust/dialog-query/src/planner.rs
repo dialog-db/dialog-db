@@ -110,8 +110,8 @@ impl Planner {
                 let Ok(binds) = premise.feasible(&bound) else {
                     continue;
                 };
-                let cost = self
-                    .ranged_cost(premise, &bound)
+                let cost = relative_cost(premise, &bound, shared.as_deref())
+                    .or_else(|| self.ranged_cost(premise, &bound))
                     .or_else(|| narrowed_cost(premise, &bound, shared.as_deref()))
                     .or_else(|| premise.estimate(&bound))
                     .unwrap_or(usize::MAX);
@@ -140,6 +140,25 @@ impl Planner {
             };
 
             let premise = remaining.remove(index);
+            if std::env::var("SPIKE_TRACE").is_ok()
+                && shared
+                    .as_ref()
+                    .is_some_and(|p| p.iter().any(|n| n.starts_with('\u{0}')))
+            {
+                eprintln!(
+                    "SPIKEPLAN step cost={step_cost} env={:?} binds={:?}",
+                    {
+                        let mut v: Vec<_> = bound.iter().map(str::to_string).collect();
+                        v.sort();
+                        v
+                    },
+                    {
+                        let mut v: Vec<_> = binds.iter().map(str::to_string).collect();
+                        v.sort();
+                        v
+                    }
+                );
+            }
             // The variables already bound when this step runs, before
             // it contributes its own binds.
             let step_env = bound.clone();
@@ -394,6 +413,41 @@ fn narrowed_cost(
     query.narrowed_estimate(bound, proved?)
 }
 
+/// SPIKE (m3-window): a concept read whose collection key a comparison bounds
+/// by a variable already bound is costed as a ranged scan.
+fn relative_cost(
+    premise: &Premise,
+    bound: &Environment,
+    proved: Option<&Environment>,
+) -> Option<usize> {
+    let proved = proved?;
+    let Premise::Assert(Proposition::Concept(query)) = premise else {
+        return None;
+    };
+    for (name, field) in query.predicate.with().iter() {
+        if !matches!(field.the(), crate::attribute::The::Collection { .. }) {
+            continue;
+        }
+        let Some(key) = query
+            .terms
+            .get(&crate::attribute::The::key_operand(name))
+            .and_then(|t| t.name())
+        else {
+            continue;
+        };
+        for entry in proved.iter() {
+            let Some(rest) = entry.strip_prefix("\u{0}rel|") else {
+                continue;
+            };
+            let parts: Vec<&str> = rest.splitn(4, '|').collect();
+            if parts.len() == 4 && parts[0] == key && bound.contains(parts[3]) {
+                return Some(RANGE_SCAN_COST);
+            }
+        }
+    }
+    None
+}
+
 /// The variables that a comparison with a constant filters, among `premises`,
 /// or `None` when no comparison does. A comparison under `unless` filters
 /// nothing of the sort, so it does not count.
@@ -417,6 +471,27 @@ fn proved_ranges(premises: &[Premise]) -> Option<Environment> {
         };
         if let Some(name) = variable {
             proved.get_or_insert_with(Environment::new).add(name);
+            continue;
+        }
+        // SPIKE (m3-window): a comparison of two variables is recorded as a
+        // relative range, `\u{0}rel|<key>|<lower>|<inclusive>|<other>`, for
+        // a keyed scan to read its bound from the incoming row.
+        if let (Some(of_name), Some(with_name)) = (of.name(), with.name()) {
+            let (lower_of, inclusive) = match constraint {
+                Constraint::LessThan(_) => (false, false),
+                Constraint::AtMost(_) => (false, true),
+                Constraint::GreaterThan(_) => (true, false),
+                Constraint::AtLeast(_) => (true, true),
+                _ => continue,
+            };
+            let env = proved.get_or_insert_with(Environment::new);
+            env.add(format!(
+                "\u{0}rel|{of_name}|{lower_of}|{inclusive}|{with_name}"
+            ));
+            env.add(format!(
+                "\u{0}rel|{with_name}|{}|{inclusive}|{of_name}",
+                !lower_of
+            ));
         }
     }
     proved

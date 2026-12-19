@@ -973,6 +973,13 @@ impl ConceptQuery {
                 return;
             };
             let first = first?;
+            if std::env::var("SPIKE_TRACE").is_ok() {
+                eprintln!("SPIKETRACE enter preds={:?} coll={:?} proved={} exact={} installed={} first_keys={:?}",
+                    app.predicate.with().iter().map(|(n,_)|n.to_string()).collect::<Vec<_>>(),
+                    app.predicate.with().iter().map(|(_,f)| matches!(f.the(), The::Collection{..})).collect::<Vec<_>>(),
+                    proved.is_some(), rules.exact().is_some(), rules.installed().len(),
+                    app.terms.iter().map(|(k,t)| format!("{k}={:?}:{}", t.name(), first.contains(t))).collect::<Vec<_>>());
+            }
 
             // A concept on a dependency cycle cannot evaluate top-down (it
             // would recurse unboundedly): its component's semi-naive fixpoint
@@ -1091,6 +1098,37 @@ impl ConceptQuery {
 
             let elect = app.election(&rules);
             let seeds = app.seeds(elect.is_some());
+            // SPIKE (m3-window): a key bound read from each incoming row.
+            if std::env::var("SPIKE_TRACE").is_ok() {
+                eprintln!("SPIKETRACE unsorted pred={:?} proved={:?} first={:?}", app.predicate.with().iter().map(|(n,_)|n.to_string()).collect::<Vec<_>>(), proved.as_ref().map(|p| p.iter().map(str::to_string).collect::<Vec<_>>()), first.value_of("lower"));
+            }
+            if let Some(proved) = &proved
+                && elect.is_none()
+                && !widen
+                && reduced.is_empty()
+                && !app.relative_bounds(&first, proved).is_empty()
+            {
+                let rows = stream::iter([Ok(first)]).chain(selection);
+                for await each in rows {
+                    let input = each?;
+                    let mut bounds = app.bounds(&input, proved);
+                    bounds.extend(app.relative_bounds(&input, proved));
+                    let mut ranged = Environment::new();
+                    for (field, _) in &bounds {
+                        ranged.add(field.clone());
+                    }
+                    let plan = Arc::new(narrow_disjunction(
+                        rules.plan_ranged(&seeds, &input, &ranged).bounded(&bounds),
+                        narrowing.as_deref(),
+                    ));
+                    let exact = narrowing.clone().filter(|n| !n.exact_fields.is_empty());
+                    let single = stream::once(async move { Ok(input) });
+                    for await merged in app.through(&plan, single, env, Reading { elect: None, widen: false, declared: None, exact }, descent.clone()) {
+                        yield merged?;
+                    }
+                }
+                return;
+            }
             let bounds = match &proved {
                 Some(proved) if elect.is_none() && !widen => app.bounds(&first, proved),
                 _ => Vec::new(),
@@ -1924,6 +1962,80 @@ impl ConceptQuery {
             }
         }
         Some(total)
+    }
+
+    /// SPIKE (m3-window): the bounds of each collection field's key that a
+    /// comparison with a variable bound in `row` gives.
+    fn relative_bounds(&self, row: &Match, proved: &Environment) -> Vec<(String, Kind)> {
+        let mut out = Vec::new();
+        for (name, field) in self.predicate.with().iter() {
+            let The::Collection { domain, .. } = field.the() else {
+                continue;
+            };
+            let Some(key) = self.terms.get(&The::key_operand(name)) else {
+                continue;
+            };
+            let Some(key_name) = key.name() else { continue };
+            if std::env::var("SPIKE_TRACE").is_ok() {
+                eprintln!(
+                    "SPIKEREL key={key_name} keybound={} this={:?} rels={:?} vals={:?}",
+                    row.contains(key),
+                    self.terms
+                        .get("this")
+                        .map(|t| (t.name().map(str::to_string), row.contains(t))),
+                    proved
+                        .iter()
+                        .filter(|e| e.starts_with('\u{0}'))
+                        .map(str::to_string)
+                        .collect::<Vec<_>>(),
+                    proved
+                        .iter()
+                        .filter_map(|e| e.strip_prefix("\u{0}rel|"))
+                        .filter_map(|r| r.rsplit('|').next())
+                        .map(|o| (o.to_string(), row.value_of(o).cloned()))
+                        .collect::<Vec<_>>()
+                );
+            }
+            if row.contains(key) {
+                continue;
+            }
+            let Some(mut attribute) = field.the().kind() else {
+                continue;
+            };
+            let mut bounded = false;
+            for entry in proved.iter() {
+                let Some(rest) = entry.strip_prefix("\u{0}rel|") else {
+                    continue;
+                };
+                let parts: Vec<&str> = rest.splitn(4, '|').collect();
+                let [k, lower, inclusive, other] = parts[..] else {
+                    continue;
+                };
+                if k != key_name {
+                    continue;
+                }
+                let Some(Value::String(bound)) = row.value_of(other) else {
+                    continue;
+                };
+                let Ok(relation) = CorpusRelation::try_from(format!("{}/{bound}", domain.as_str()))
+                else {
+                    continue;
+                };
+                let Some(next) = attribute.clone().with_interval(
+                    &Value::Symbol(relation),
+                    inclusive == "true",
+                    lower == "true",
+                ) else {
+                    continue;
+                };
+                attribute = next;
+                bounded = true;
+            }
+            if bounded {
+                out.push((The::attribute_variable(name), attribute));
+            }
+        }
+        out
     }
 
     /// The bound that a proved range of the key of the collection field

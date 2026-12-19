@@ -690,3 +690,68 @@ async fn it_filters_a_signed_key_by_a_bound_of_no_sign() -> Result<()> {
     }
     Ok(())
 }
+
+/// SPIKE (m3-window): the rows a window of `WIDTH` held as facts reads over
+/// a keyed collection of `size` entries, at its first read, at a move by one
+/// row, at a move to the adjacent window, and at a move back. Prints a line
+/// per size for the record; asserts only that each read answers its window.
+async fn spike_walk(shape: Shape, size: u64) -> Result<Vec<(String, usize, usize, usize)>> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let list = List {
+        shape,
+        model: MODEL.to_string(),
+        size,
+    };
+    list.write(&branch, &operator).await?;
+    let start = size / 2;
+    list.bound(&branch, &operator, start, start + WIDTH).await?;
+    let mut transaction = branch.transaction();
+    for rule in list.rules(Held::Fact, start, start + WIDTH)? {
+        transaction = transaction.assert(&rule);
+    }
+    transaction.commit().publish().perform(&operator).await?;
+    let mut subscription = branch.subscribe(list.query()?).counting();
+    let mut out = Vec::new();
+    let delta = polled(&mut subscription, &operator).await?;
+    assert_eq!(
+        positions(&delta.asserted)?,
+        (start..start + WIDTH).collect::<Vec<_>>()
+    );
+    let mut seen = rows_read(&subscription)?;
+    out.push(("open".to_string(), seen, delta.asserted.len(), 0));
+    let moves = [
+        ("shift +1", start + 1),
+        ("adjacent +50", start + 1 + WIDTH),
+        ("reverse -50", start + 1),
+        ("jump to head", 0),
+    ];
+    for (name, lower) in moves {
+        list.bound(&branch, &operator, lower, lower + WIDTH).await?;
+        let delta = polled(&mut subscription, &operator).await?;
+        let now = rows_read(&subscription)?;
+        out.push((
+            name.to_string(),
+            now - seen,
+            delta.asserted.len(),
+            delta.retracted.len(),
+        ));
+        seen = now;
+    }
+    Ok(out)
+}
+
+#[dialog_common::test]
+async fn spike_m3_window_walk() -> Result<()> {
+    for shape in [Shape::Keyed, Shape::Induced] {
+        for size in [512, 10_000] {
+            for (step, rows, came, left) in spike_walk(shape, size).await? {
+                println!(
+                    "SPIKE {shape:?} size={size} step={step:<13} rows_read={rows:>7} asserted={came:>3} retracted={left:>3}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
